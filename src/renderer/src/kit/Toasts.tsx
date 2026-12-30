@@ -201,7 +201,10 @@ export default function Toasts({ snapshot, notifications, writeClipboard = mainC
         <button type="button" className="toast-clear-all" aria-label="Clear all notifications" title="Clear All Notifications" onClick={clearAll}><Icon name="clear-all" />Clear all</button>
       </div>}
       {snapshot.visible.map(toast => <ToastView key={toast.id} toast={toast} notifications={notifications} writeClipboard={writeClipboard} leave={leave} />)}
-      {snapshot.queued > 0 && <p className="toast-more">{snapshot.queued === 1 ? '1 more notification' : `${snapshot.queued} more notifications`}</p>}
+      {snapshot.queued > 0 && <p className="toast-more" data-has-error={(snapshot.queuedErrors ?? 0) > 0 ? '' : undefined}>
+        {(snapshot.queuedErrors ?? 0) > 0 && <Icon name="error" className="toast-more-icon" />}
+        {`${snapshot.queued === 1 ? '1 more notification' : `${snapshot.queued} more notifications`}${(snapshot.queuedErrors ?? 0) > 0 ? `, ${snapshot.queuedErrors === 1 ? '1 error' : `${snapshot.queuedErrors} errors`}` : ''}`}
+      </p>}
     </section>}
     <ToastAnnouncements announcement={snapshot.announcement} />
   </div>

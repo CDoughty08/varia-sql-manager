@@ -113,7 +113,7 @@ describe('About dialog', () => {
     const action = view.button('Check for Updates')
     action.focus()
     act(() => { view.api.pushUpdate({ ...base, status: 'checking', manual: true }) })
-    expect(view.button('Update in progress')).toBe(action)
+    expect(view.button('Checking…')).toBe(action)
     expect(document.activeElement).toBe(action)
     expect(action.getAttribute('aria-disabled')).toBe('true')
     // An arrow says the button goes somewhere, which it does not while Varia works.
@@ -121,12 +121,14 @@ describe('About dialog', () => {
     await act(async () => { action.click() })
     expect(view.runs['help.checkForUpdates']).not.toHaveBeenCalled()
     act(() => { view.api.pushUpdate({ ...base, status: 'downloading', version: '0.9.0', received: 42, total: 100 }) })
+    expect(view.button('Downloading…')).toBe(action)
     expect(view.host.querySelector('[role="progressbar"]')?.getAttribute('aria-valuenow')).toBe('42')
     const announcement = () => view.host.querySelector('[aria-label="Application updates"] [role="status"]')?.textContent
     const before = announcement()
     act(() => { view.api.pushUpdate({ ...base, status: 'downloading', version: '0.9.0', received: 43, total: 100 }) })
     expect(announcement()).toBe(before)
     act(() => { view.api.pushUpdate({ ...base, status: 'preparing', version: '0.9.0' }) })
+    expect(view.button('Preparing…')).toBe(action)
     expect(view.host.textContent).toContain('Preparing update…')
     expect(() => view.button('Restart to Update')).toThrow()
     act(() => { view.api.pushUpdate({ ...base, status: 'ready', version: '0.9.0' }) })
@@ -158,5 +160,15 @@ describe('About dialog', () => {
     expect(view.host.textContent).toContain('The details could not be copied.')
     act(() => { view.api.pushUpdate({ ...base, status: 'upToDate', checkedAt: 1 }) })
     expect(view.host.textContent).not.toContain('Details copied.')
+  })
+  it('scrolls Version details into view when expanded (UI-197)', async () => {
+    const view = await mount()
+    const details = view.host.querySelector<HTMLDetailsElement>('details.about-details')!
+    const scrollIntoView = vi.fn()
+    details.scrollIntoView = scrollIntoView
+    act(() => { details.open = true })
+    expect(scrollIntoView).toHaveBeenCalledExactlyOnceWith({ block: 'nearest' })
+    act(() => { details.open = false })
+    expect(scrollIntoView).toHaveBeenCalledTimes(1)
   })
 })

@@ -41,7 +41,7 @@ export default function TitleBar({ title, switcher, center, actions }: { title: 
     return () => { overlay.removeEventListener('geometrychange', update) }
   }, [])
 
-  const button = (id: MenubarId, label: string, mnemonic: string) => <button key={id} id={'menubar-' + id} data-menu={id} role="menuitem" aria-haspopup="menu"
+  const button = (id: MenubarId, label: string, mnemonic: string) => <button key={id} id={'menubar-' + id} data-menu={id} data-menubar-focused={focused === id && !open ? '' : undefined} role="menuitem" aria-haspopup="menu"
     aria-expanded={open === id} aria-controls={open === id ? dropdown?.id : undefined} tabIndex={(focused ?? effectiveFocus ?? 'file') === id ? 0 : -1} className={open === id ? 'active' : ''} disabled={!available(id)}
     onFocus={() => setHoldsFocus(id)} onBlur={() => setHoldsFocus(current => current === id ? null : current)}
     // Pressing a menubar button never moves focus: Cut or Undo in its menu acts on the editor or field focused before.
@@ -61,7 +61,7 @@ export default function TitleBar({ title, switcher, center, actions }: { title: 
         </nav>}
         {platform === 'darwin' && <span className="title-bar-caption" title={title}>{title}</span>}
         {switcher && <>
-          <span className="title-bar-switcher-sep" aria-hidden="true" />
+          {platform === 'darwin' && <span className="title-bar-switcher-sep" aria-hidden="true" />}
           {switcher}
         </>}
       </div>

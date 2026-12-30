@@ -25,6 +25,22 @@ export const operationsPresetSpecs: { readonly [P in OperationsPreset]: Operatio
   operations: { title: 'All Operations', command: 'ssis.allOperations', mnemonic: 'p' }
 }
 
+function sameFilterSet<T>(a: readonly T[] | undefined, b: readonly T[] | undefined): boolean {
+  const left = a ?? [], right = b ?? []
+  if (left.length !== right.length) return false
+  const set = new Set(left)
+  return set.size === right.length && right.every(item => set.has(item))
+}
+
+/** The Operations header subtitle matching the active kind and status filters: the matching preset's title (All Operations when none are set), or undefined when no preset fits. */
+export function operationsFilterSubtitle(filters: { readonly kinds?: readonly OperationKind[]; readonly statuses?: readonly number[] }): string | undefined {
+  for (const preset of operationsPresets) {
+    const spec = operationsPresetSpecs[preset]
+    if (sameFilterSet(filters.kinds, spec.kinds) && sameFilterSet(filters.statuses, spec.statuses)) return spec.title
+  }
+  return undefined
+}
+
 /** The Window filter's choices, in hours (D-ssis 6.2: 1 h, 24 h, 7 days, and longer up to the catalog's default retention of a
  *  year); a window from Tools › Options that is none of them is offered beside them. */
 export const operationsWindows: readonly { readonly hours: number; readonly label: string }[] = [

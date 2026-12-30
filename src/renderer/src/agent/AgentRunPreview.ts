@@ -14,6 +14,7 @@ export interface DrawerPreview {
   readonly steps: readonly JobHistoryStep[]
   readonly truncated?: boolean
   readonly running?: boolean
+  readonly idle?: boolean
   readonly note?: string
   readonly error?: string
 }
@@ -127,7 +128,7 @@ export function watchRunPreview(handle: LiveHandle, job: string, requested: Hist
       if (!valid()) return
       const row = head.rows[0], run = row && runOf(row)
       if (head.incomplete) fail(cut)
-      else if (flag === 'No') update({ steps: [], note: 'This job is not running.' })
+      else if (flag === 'No') update({ steps: [], idle: true, note: 'This job is not running.' })
       else if (flag !== 'Yes') fail('The current job status is unavailable.')
       else if (!run || !runIsInProgress(run)) update({ steps: [], note: 'Waiting for the first history row' })
       else if (run.key.job !== job || row('runJobId').toLowerCase() !== job) fail(unavailable)

@@ -116,25 +116,12 @@ function laidOutWidth(element: HTMLElement | null): number | undefined {
 /** Whether the side panel goes under the graph at this width, as the container queries in styles.css have it: the editor needs more room. */
 const isStacked = (width: number | undefined, editing: boolean) => width !== undefined && width <= (editing ? 1040 : 760)
 
-const forcedQuery = '(forced-colors: active)'
-/** Forced colours replace the canvas's colours, so Flow then offers List instead (as the plan viewer offers its outline). */
-export function useForcedColors(): boolean {
-  const [forced, setForced] = useState(() => typeof matchMedia === 'function' && matchMedia(forcedQuery).matches)
-  useEffect(() => {
-    if (typeof matchMedia !== 'function') return
-    const query = matchMedia(forcedQuery), changed = () => setForced(query.matches)
-    query.addEventListener('change', changed)
-    return () => query.removeEventListener('change', changed)
-  }, [])
-  return forced
-}
-
 function Check({ check, editable, service, id }: { readonly check: FlowCheck; readonly editable: boolean; readonly service: JobDocumentService; readonly id: string }) {
   return <div className="agent-flow-check" role="listitem">
     <Icon name={check.kind === 'loop' || check.kind === 'closedLoop' ? 'sync' : 'warning'} />
     <span className="agent-flow-check-title">{check.title}</span>
-    {check.fix && <button type="button" disabled={!editable} onClick={() => service.applyFlowFix(id, check.key, check.fix!)}>{check.fixLabel}</button>}
     <span className="agent-flow-check-detail">{check.detail}</span>
+    {check.fix && <button type="button" disabled={!editable} onClick={() => service.applyFlowFix(id, check.key, check.fix!)}>{check.fixLabel}</button>}
   </div>
 }
 
@@ -142,7 +129,7 @@ export default function JobStepsFlow({ state, model, draft, editable, service, s
   const { theme, commands, menuTargets, platform } = useWorkbench()
   const colors = useServiceSnapshot(theme).active.colors
   const steps = draft.steps.steps
-  const selectedStep = service.selectedStep(state.id)
+  const selectedStep = service.flowStep(state.id)
   const selected = selectedStep ? steps.indexOf(selectedStep) : -1
   const [adding, setAdding] = useState('TSQL')
   const [zoomStore] = useState(() => new ZoomStore())
@@ -164,9 +151,9 @@ export default function JobStepsFlow({ state, model, draft, editable, service, s
   const checks = useMemo(() => truncated ? [] : flowChecks(draft.steps, flow), [draft.steps, flow, truncated])
   // Show: Steps, or a run drawn over the graph (Run, or Live run while the job runs).
   const run = useFlowRun(state, model, draft.steps, flow, service)
-  const running = !!state.live?.running
   // The switch shows the overlay chosen, even while its run is not readable yet (no connection): the panel says why nothing is drawn.
   const shown = service.flowOverlayOf(state.id) ?? 'targets'
+  const running = !!state.live?.running
   // A job not saved yet has no history to draw.
   const unsaved = !model.job?.jobId
   // Live run turning on or off by itself unmounts the panel (or disables its radio) under the keyboard focus: it goes to the Show switch, and
@@ -372,7 +359,7 @@ export default function JobStepsFlow({ state, model, draft, editable, service, s
   const menuTarget = useMenuTarget<HTMLElement>((tree, from) => {
     const item = from.closest('[data-step-key]')
     const key = item ? item.getAttribute('data-step-key')
-      : from === tree ? service.selectedStep(state.id)?.key
+      : from === tree ? service.flowStep(state.id)?.key
         : latest.current.steps[canvas.current?.pressedNode() ?? -1]?.key
     return key ? { kind: 'agentStep', tabId: state.id, key } : null
   }, () => root.current ?? undefined)
@@ -414,10 +401,12 @@ export default function JobStepsFlow({ state, model, draft, editable, service, s
       <div className="agent-flow-fact"><dt>Reached from</dt><dd>{flowReachedFrom(flow, selected)}</dd></div>
     </dl>
     <span className="agent-step-inline">
-      <button type="button" onClick={() => service.openStepEditor(state.id, selectedStep.key)}><Icon name="edit" />Edit step</button>
+      <button type="button" onClick={() => service.openStepEditor(state.id, selectedStep.key)}><Icon name={editable ? 'edit' : 'eye'} />{editable ? 'Edit step' : 'View step'}</button>
       <button type="button" disabled={!canStartHere} title={canStartHere ? undefined : 'Save the step first; the job must not be running.'} onClick={() => void service.startAtStep(state.id, selectedStep.key)}><Icon name="play" />{`Start at step ${selected + 1}`}</button>
     </span>
-    {!run && <p className="field-note">Double-click a step, or press Enter, to edit it here. Right-click it, or press Shift+F10, for its actions. Drag a step’s success or failure port onto a step to go to it.</p>}
+    {!run && <p className="field-note">{editable
+      ? 'Double-click a step, or press Enter, to edit it here. Right-click it, or press Shift+F10, for its actions. Drag a step’s success or failure port onto a step to go to it.'
+      : 'Double-click a step, or press Enter, to view it here. Right-click it, or press Shift+F10, for its actions.'}</p>}
   </section>
   return <div className="agent-flow" data-agent-steps="" ref={rootRef}>
     <div className="agent-flow-toolbar" role="toolbar" aria-label="Steps flow" ref={toolbarRef}>
@@ -487,8 +476,9 @@ export default function JobStepsFlow({ state, model, draft, editable, service, s
         onReset={resetSideWidth}
       />
       <div className="agent-flow-side" ref={sideRef}>
+        <div className="agent-flow-side-inner">
         {run && !editing ? <>
-          {run.overlay === 'last' ? <LastRunPanel state={state} model={model} run={run} service={service} select={at => { const step = steps[at]; if (step) service.selectStep(state.id, step.key) }} />
+          {run.overlay === 'last' ? <LastRunPanel state={state} model={model} run={run} selected={selected} service={service} pick={instance => service.pickRunPass(state.id, instance)} />
             : <LiveRunPanel state={state} model={model} run={run} flow={flow} service={service} />}
           {selectedSection}
         </> : shown !== 'targets' && !editing ? <>
@@ -504,7 +494,7 @@ export default function JobStepsFlow({ state, model, draft, editable, service, s
             <h4 id={`agent-flow-${state.id}-checks`}>Flow checks<span className="agent-flow-sec-right">{truncated ? 'Not checked' : problemCount === 0 ? 'No problems' : `${problemCount} ${problemCount === 1 ? 'problem' : 'problems'}`}</span></h4>
             {truncated ? <p className="field-note" role="note">{stepText.stepsTruncated}{flow.startUnread !== undefined ? ` The job starts at step ${flow.startUnread}, past the steps read.` : ''}</p> : <div role="list" aria-labelledby={`agent-flow-${state.id}-checks`}>
               {checks.map(check => <Check key={`${check.kind}:${check.key}:${check.field}`} check={check} editable={editable} service={service} id={state.id} />)}
-              {missing.map(edge => <div key={`${edge.from}:${edge.which}`} className="agent-flow-check" role="listitem">
+              {missing.map(edge => <div key={`${edge.from}:${edge.which}`} className="agent-flow-check" role="listitem" data-tone="error">
                 <Icon name="error" /><span className="agent-flow-check-title">{`Step ${edge.from + 1} goes to a step that no longer exists`}</span>
                 <span className="agent-flow-check-detail">{`Its On ${edge.which === 'success' ? 'success' : 'failure'} action needs another step, or a Quit.`}</span>
               </div>)}
@@ -528,6 +518,7 @@ export default function JobStepsFlow({ state, model, draft, editable, service, s
             </ul>
           </section>
         </>}
+        </div>
       </div>
     </div>
   </div>

@@ -19,6 +19,7 @@ import { SsisDocumentService } from '../src/renderer/src/ssis-studio/SsisDocumen
 import { SsisStudioService } from '../src/renderer/src/ssis-studio/SsisStudioService'
 import { sharedScriptOpenRequest } from '../src/renderer/src/ssis-studio/services/workspace-collection'
 import { useSsisDocumentSync } from '../src/renderer/src/ssis-studio/useSsisDocumentSync'
+import { stylesheetRules } from './fixtures/css-rules'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -142,6 +143,58 @@ function makeMockWorkbench(librariesLoading: readonly string[] = []): Workbench 
 }
 
 describe('SolutionExplorerPane chrome parity & decomposition', () => {
+  it('uses the Object Explorer text size and keeps long names separate from Startup and Unlock', () => {
+    const name = 'FinanceWarehouseReportingForAllInternationalRegions'
+    const workspace: SsisWorkspaceSnapshot = { ...sampleWorkspace, projects: [{ ...sampleWorkspace.projects[0]!, name, state: 'locked' }] }
+    const host = document.createElement('div'), root = createRoot(host)
+    cleanups.push(() => { act(() => { root.unmount() }) })
+    act(() => { root.render(createElement(WorkbenchProvider, {
+      workbench: makeMockWorkbench(), children: createElement(SolutionExplorerPane, makeProps({ workspace }))
+    })) })
+    const row = host.querySelector<HTMLElement>('.ssis-tree-row[data-ssis-node-kind="project"]')!
+    expect(row.title).toContain(name)
+    expect(row.querySelector('.ssis-tree-lbl')?.textContent).toBe(name)
+    expect(row.querySelector('.ssis-tree-badges .is-startup')?.textContent).toBe('Startup')
+    expect(row.querySelector('.ssis-tree-badges button[title="Unlock Project…"]')?.getAttribute('aria-label')).toBe(`Unlock ${name}`)
+    const rules = stylesheetRules()
+    const declarations = (selector: string) => rules.filter(rule => !rule.at.length && rule.selector === selector).flatMap(rule => rule.declarations)
+    for (const selector of ['.explorer-row', '.ssis-tree-row']) expect(declarations(selector)).toContainEqual({ property: 'font-size', value: 'var(--varia-size-md)' })
+    expect(declarations('.ssis-tree-lbl')).toContainEqual({ property: 'text-overflow', value: 'ellipsis' })
+    expect(declarations('.ssis-tree-badges')).toContainEqual({ property: 'flex', value: 'none' })
+  })
+
+  it('keeps an open favorite at full width until hover or keyboard focus reveals its actions', () => {
+    const name = 'FinanceWarehouseReportingForAllInternationalRegions'
+    const recent = { id: 'recent', kind: 'sln' as const, name: sampleWorkspace.name, displayPath: sampleWorkspace.displayLocation, openedAt: '2026-12-08T10:00:00Z', pinned: true, alias: name }
+    const onOpenRecent = vi.fn(), onEditAppearance = vi.fn(), onToggleFavorite = vi.fn()
+    const host = document.createElement('div'), root = createRoot(host)
+    document.body.append(host)
+    cleanups.push(() => { act(() => { root.unmount() }); host.remove() })
+    act(() => { root.render(createElement(WorkbenchProvider, {
+      workbench: makeMockWorkbench(), children: createElement(SolutionExplorerPane, makeProps({ recent: [recent], onOpenRecent, onEditAppearance, onToggleFavorite }))
+    })) })
+    const band = host.querySelector<HTMLElement>('[data-ssis-favorites-band]')!
+    expect(band.nextElementSibling?.classList.contains('ssis-explorer-filter-row')).toBe(true)
+    const [main, edit, remove] = [...band.querySelectorAll<HTMLButtonElement>('.ssis-favorite-row button')]
+    expect(main!.getAttribute('aria-label')).toBe(`${name} (open)`)
+    expect(main!.title).toContain(recent.displayPath)
+    expect(main!.querySelector('.ssis-favorite-open-dot')).not.toBeNull()
+    edit!.focus()
+    expect(document.activeElement).toBe(edit)
+    act(() => { edit!.click(); remove!.click() })
+    expect(onEditAppearance).toHaveBeenCalledWith(expect.objectContaining({ solutionId: 'sln-1', recentId: 'recent' }))
+    expect(onToggleFavorite).toHaveBeenCalledWith({ solutionId: 'sln-1', recentId: 'recent', favorite: false })
+    expect(onOpenRecent).not.toHaveBeenCalled()
+    const rules = stylesheetRules()
+    const style = (selector: string) => rules.find(rule => rule.selector === selector)?.declarations
+    const active = '.ssis-favorite-row:is(:hover, :focus-within)'
+    expect(style('.ssis-favorite-main')).toContainEqual({ property: 'grid-column', value: '1 / -1' })
+    expect(style('.ssis-favorite-actions')).toContainEqual({ property: 'pointer-events', value: 'none' })
+    expect(style(`${active} .ssis-favorite-main`)).toContainEqual({ property: 'grid-column-end', value: '2' })
+    expect(style(`${active} .ssis-favorite-actions`)).toContainEqual({ property: 'pointer-events', value: 'auto' })
+    expect(style(`${active}:has(.ssis-favorite-act) .ssis-favorite-open-dot`)).toContainEqual({ property: 'display', value: 'none' })
+  })
+
   it('renders shared .explorer-header.pane-header, .pane-title, PaneMenuButton, and .explorer-footer without duplicate .ssis-pane-header CSS', () => {
     const css = readFileSync('src/renderer/src/styles.css', 'utf8')
     expect(css).not.toMatch(/\.ssis-pane-header\b/)
@@ -392,6 +445,7 @@ describe('SolutionExplorerPane chrome parity & decomposition', () => {
     // The bar, its scrollbar, its time beside a state that is only an icon, and its fold once every button that can is in More actions.
     expect(css.match(/^\.ssis-studio-run-bar\b[^{]*\{/gm)).toEqual(['.ssis-studio-run-bar {', '.ssis-studio-run-bar::-webkit-scrollbar {', '.ssis-studio-run-bar > .ssis-bar-sep[data-overflowed] ~ .ssis-run-timer > [data-icon] {', '.ssis-studio-run-bar:not(:has([data-overflow-item]:not([data-overflowed]))) {'])
     expect(css).not.toMatch(/\.ssis-run-bar\b/)
+    expect(css).toMatch(/\.ssis-trust-banner\.is-compact \{[^}]*border-bottom-color: var\(--varia-editorGroup-border\);/)
     expect(css).toMatch(/\.ssis-tree-row:focus-visible \{ outline: 1px solid var\(--varia-list-focusOutline\); outline-offset: -1px; \}/)
   })
 

@@ -768,7 +768,7 @@ export default function ScriptComponentEditor({
           </button>
         </div>
 
-        <div className="ssis-ed-grid-2">
+        <div className="ssis-ed-grid-2 ssis-script-ed-fields">
           <ObjectNameField label="Component Name" ariaLabel="Script Component Name" value={config.name} check={nameCheck} onChange={name => updateConfig(prev => ({ ...prev, name }))} />
 
           <label className="ssis-ed-field">

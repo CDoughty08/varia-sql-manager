@@ -72,7 +72,7 @@ function GeneralSection({ state, model, draft, editable, problems, changed, serv
           data-changed={isChanged('name') || undefined} {...fieldAria(ids.name, { ...name, changed: isChanged('name') })} onChange={event => update({ name: event.target.value })} />
       </PropertyField>
       <PropertyField id={ids.enabled} label="Enabled" changed={isChanged('enabled')} description="A disabled operator is sent nothing.">
-        <Switch id={ids.enabled} checked={draft.enabled} disabled={!editable} changed={isChanged('enabled')} onChange={checked => update({ enabled: checked })} />
+        <Switch id={ids.enabled} checked={draft.enabled} states={{ on: 'Enabled', off: 'Disabled' }} disabled={!editable} changed={isChanged('enabled')} onChange={checked => update({ enabled: checked })} />
       </PropertyField>
       <PropertyField id={ids.email} label="E-mail" changed={isChanged('email')} {...email}>
         <div className="agent-field-stack">
@@ -193,12 +193,13 @@ export default function OperatorDocument({ documentId }: { documentId: string })
     {failure && <InlineError message={failure.message} code={failure.code} context={`Operator ${name} on ${state.server}`} actions={recovery} />}
   </>
   const pill = !model ? null : !model.operator ? <StatusPill tone="neutral" label="Not saved yet" /> : <StatusPill tone={model.operator.enabled ? 'success' : 'neutral'} label={model.operator.enabled ? 'Enabled' : 'Disabled'} />
+  const scriptBlocked = operatorDocuments.scriptBlocked(state.id)
   return <FieldHints resetKey={state.frame.section}><ObjectInspectorFrame id={`agent-operator-${state.id}`} surface="full" title={name} subtitle={model?.operator || saved ? 'Operator Properties' : 'New Operator'}
     crumbs={[{ label: state.server, title: state.login ? `${state.server} (${state.login})` : state.server }, { label: 'SQL Server Agent' }, { label: 'Operators' }]}
     state={<DocumentState progress={phaseLabel} readOnly={model?.readOnly} unread={unreadNotice(state)} live={live} kept={keptNotice(state, 'operator', live)} keptTarget={{ documentId, server: state.server, noun: 'operator', isLive: () => operatorDocuments.live(documentId) }} room="Enabled">{pill}</DocumentState>} verbs={verbs} banner={banner} tabs={tabs} activeTab={state.frame.section}
     onSelectTab={id => operatorDocuments.setFrame(state.id, selectSection(state.frame, operatorSections, id))}
     attributes={{ 'data-agent-operator': state.id }}
-    script={{ content: state.script, notice: state.scriptNotice, onDeliver: destination => void operatorDocuments.deliver(state.id, destination) }}
+    script={{ content: state.script, notice: state.scriptNotice, canDeliver: !scriptBlocked, disabledReason: scriptBlocked, onDeliver: destination => void operatorDocuments.deliver(state.id, destination) }}
     scriptOpen={state.frame.scriptOpen} scriptSize={state.frame.scriptSize}
     onScriptToggle={() => operatorDocuments.setFrame(state.id, setScriptOpen(state.frame, !state.frame.scriptOpen))}
     onScriptResize={size => operatorDocuments.setFrame(state.id, resizeScript(state.frame, size))}

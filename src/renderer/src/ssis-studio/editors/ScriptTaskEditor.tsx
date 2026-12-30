@@ -757,7 +757,7 @@ export default function ScriptTaskEditor({
           </span>
         </div>}
 
-        <div className="ssis-ed-grid-2">
+        <div className="ssis-ed-grid-2 ssis-script-ed-fields">
           <ObjectNameField label="Task Name" ariaLabel="Script Task Name" value={objectName} check={nameCheck} onChange={setObjectName} />
           <label className="ssis-ed-field">
             <span className="ssis-ed-label-row">

@@ -82,7 +82,7 @@ try {
   await documentTab(page, 'Job Properties - Nightly').click()
   await expect(unsavedMark(documentTab(page, 'Job Properties - Nightly'))).toBeVisible()
   await expect(description()).toHaveValue('Kept across a restart.')
-  await seeToast(page, 'Your unsaved changes were restored on the job as read now.', { timeout: 30000 })
+  await seeToast(page, 'Your unsaved changes were restored, and the job was read again.', { timeout: 30000 })
   await expect(description()).toHaveValue('Kept across a restart.')
   await expect(documentVerb(job(), 'Nightly', 'Save · 1 change')).toBeEnabled()
   await page.screenshot({ path: 'artifacts/agent-hot-exit.png' })
@@ -102,7 +102,7 @@ try {
 
   step = 'recover'
   await launch()
-  const recover = page.getByRole('dialog', { name: 'Recover Unsaved Queries', exact: true })
+  const recover = page.getByRole('dialog', { name: 'Recover Unsaved Documents', exact: true })
   await recover.getByRole('button', { name: 'Recover Selected', exact: true }).click({ timeout: 30000 })
   await expect(recover).toHaveCount(0)
   await expect(description()).toHaveValue('Kept across a crash.')
@@ -118,7 +118,7 @@ try {
   await expect(connect.dialog.getByLabel('Server Name', { exact: true })).toHaveValue('server-a')
   await expect(connect.dialog.getByLabel('Authentication', { exact: true })).toHaveValue('windows')
   await submitConnect(connect.window, connect.dialog, { timeout: 30000 })
-  await seeToast(page, 'Your unsaved changes were restored on the job as read now.', { timeout: 30000 })
+  await seeToast(page, 'Your unsaved changes were restored, and the job was read again.', { timeout: 30000 })
   await expect(documentTab(page, 'Job Properties - Nightly')).toHaveAttribute('aria-selected', 'true')
   await expect(description()).toHaveValue('Kept across a crash.')
   await expect(documentVerb(job(), 'Nightly', 'Save · 1 change')).toBeEnabled()

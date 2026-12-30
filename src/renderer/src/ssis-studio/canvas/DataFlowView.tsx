@@ -64,6 +64,7 @@ import { itemBeside } from './canvas-selection'
 import { CANVAS_TOP_INSET, computeRevealItemsCamera, computeRevealLineCamera, measureCanvasOverlays, showsNone, type CanvasCamera } from './canvas-overlays'
 import CanvasInlineRename, { computeSafeRenamePan, type CanvasInlineRenameTarget } from './CanvasInlineRename'
 import type { SelectionOverflowItem } from './CanvasSelectionOverflow'
+import { componentCount } from './lineage-count'
 import DesignerSaveState from './DesignerSaveState'
 import { CanvasZoomPercentButton, useSsisCanvasColors } from './ControlFlowCanvasView'
 import {
@@ -3999,7 +4000,7 @@ export default function DataFlowView({
               <span className="ssis-df-lineage-hud-hops">
                 {activeTrace.originComponentName}
                 <Icon name="arrow-right" />
-                {activeTrace.highlightedComponentIds.length} stages
+                {componentCount(activeTrace)}
               </span>
               {activeTrace.errorBranchPathIds.length > 0 && <span className="ssis-pill err">
                 Error Output

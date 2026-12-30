@@ -315,16 +315,20 @@ describe('MemoryIndicator live label and quick-free actions', () => {
   it('shows the live combined MB figure beside the rings and falls back to Memory when 0 MB or unavailable', async () => {
     const unavailable = await mountIndicator({ pin: false })
     expect(unavailable.trigger().textContent).toBe('Memory')
-    // The first figure is narrower than the word, so its room is kept: nothing beside it moves.
+    // Keep room for the word and for the largest figure before formatBytes switches to GB.
     const kept = (trigger: HTMLElement) => [...trigger.querySelectorAll('.reserved-label > [data-reserve]')].map(item => item.getAttribute('data-reserve'))
-    expect(kept(unavailable.trigger())).toEqual(['Memory'])
+    expect(kept(unavailable.trigger())).toEqual(['Memory', '9,999 MB'])
     expect(unavailable.trigger().getAttribute('aria-label')).toBe('Memory usage. Search Indexer unavailable, Results unavailable.')
 
     const live = await mountIndicator({ indexBytes: 32 * MB, indexBudget: 512 * MB, resultBytes: 115 * MB, resultBudget: 256 * MB, pin: false })
     expect(live.trigger().textContent).toBe('147 MB')
-    expect(kept(live.trigger())).toEqual(['Memory'])
+    expect(kept(live.trigger())).toEqual(['Memory', '9,999 MB'])
     expect(live.trigger().getAttribute('aria-label')).toContain('Memory usage, 147 MB.')
     expect(live.trigger().getAttribute('aria-label')).toContain('Search Indexer 6%, Results 44%')
+
+    const large = await mountIndicator({ resultBytes: 1024 * MB, resultBudget: 2048 * MB, pin: false })
+    expect(large.trigger().textContent).toBe('1,024 MB')
+    expect(kept(large.trigger())).toEqual(kept(unavailable.trigger()))
 
     await act(async () => {
       live.indexMemory.update({ usedBytes: 0, globalBytes: 512 * MB, generation: 1, seq: 2 })

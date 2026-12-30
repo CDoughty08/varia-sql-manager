@@ -1,12 +1,16 @@
-import type { DatabaseInfo } from '../../shared/contracts'
+import type { BackendStatus, DatabaseInfo } from '../../shared/contracts'
 import type { LiveConnection } from './services/connections'
 import type { ConnectionTarget } from '../../shared/connection-targets'
+import { backendAdvice } from './explorer/connection-state'
 import { queryConnectionPresentation } from './query-connection'
 import { isLiveConnection } from './services/connection-availability'
 
 /** Tooltip text with the command's key on this platform, such as "Open File… (Ctrl+O)". */
 export function withKey(text: string, label: { text: string } | undefined): string { return label ? `${text} (${label.text})` : text }
-export const lostHint = "This query's connection was lost when the SQL backend restarted. Reconnect to run queries."
+/** Why a query whose connection was lost cannot run, and what to do. */
+export function lostHint(backend: BackendStatus): string {
+  return `This query's connection was lost because the SQL backend stopped. ${backendAdvice(backend, 'It') ?? 'Reconnect to run queries.'}`
+}
 
 /** Compact live elapsed duration for the morphing Cancel button (e.g. `1.4s`, `1m 04s`). */
 export function formatElapsed(ms: number): string {
@@ -33,7 +37,7 @@ export interface QueryContextInput {
   readonly lastServer?: string
   readonly database: string
   readonly connections: readonly LiveConnection[]
-  /** The databases listed for the document's connection, when it is live. */
+  /** The connection's cached databases, retained during disconnect in case it fails. */
   readonly databases: readonly DatabaseInfo[]
   /** A query document: a value opened from the results or a table designer keeps its own server and database. */
   readonly query: boolean
@@ -79,7 +83,9 @@ export function queryContextModel({ connectionId, targetId, target, lastServer, 
       disabled: value === connection ? !live : !isLiveConnection(value)
     }))]
   if (!connection && presentation.server) servers.push({ id: serverValue, label: presentation.label, shortLabel: currentShortLabel, disabled: true })
-  const listed = live ? databases.map(value => value.name) : []
+  // Keep the cached options in the disabled picker until the server label changes.
+  const disconnecting = connection?.lifecycle?.state === 'disconnecting' && !presentation.disconnected
+  const listed = live || disconnecting ? databases.map(value => value.name) : []
   const datasets = (connection?.providerId ?? connection?.options.provider) === 'bigquery'
   const choices = listed.includes(database) ? listed : [database, ...listed]
   return {

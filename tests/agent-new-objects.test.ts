@@ -131,7 +131,7 @@ const cases: readonly Case[] = [
 const nightly = {
   jobId: '11111111-2222-3333-4444-555555555555', name: 'Nightly', enabled: true, description: '', category: uncategorizedCategory, owner: 'sa', emailLevel: 0, emailOperator: '', pageLevel: 0, pageOperator: '',
   netSendLevel: 0, netSendOperator: '', eventLogLevel: 0, deleteLevel: 0, created: '2026-01-02T03:04:05', modified: '2026-11-20T14:32:07.123', version: 7, startStepId: 1, lastOutcome: 5
-}
+} as const
 
 /** Every Agent document with a header of its own for its server's state. */
 const documentCases: readonly Pick<Case, 'title' | 'document' | 'open'>[] = [
@@ -356,6 +356,54 @@ describe('a document a command opens', () => {
   it('Operators and notifications goes to the matrix, whose arrow keys then work', async () => {
     await openAndRead(f => f.operatorsDocuments.open('c1', { kind: 'agent' }), OperatorsDocument)
     expect(window.document.activeElement?.getAttribute('data-cell')).toBe('0:0')
+  })
+})
+
+describe('the Agent Script preview', () => {
+  it('explains a missing error number before and after leaving the field, even when a previous script returns late', async () => {
+    const fixture = workbench(), alerts = fixture.alertDocuments, id = alerts.openNew('c1')
+    await settled()
+    alerts.updateDraft(id, draft => ({ ...draft, name: 'Disk', raiseOn: 'message' }))
+    alerts.setFrame(id, { ...alerts.get(id)!.frame, scriptOpen: true })
+    await vi.waitFor(() => expect(alerts.get(id)?.script).toEqual({ state: 'idle', message: agentAlertText.messageRequired }), { timeout: 5000 })
+    expect(alerts.shownProblems(id).some(problem => problem.severity === 'error')).toBe(false)
+    expect(fixture.api.scriptObjectAction).not.toHaveBeenCalled()
+    alerts.leaveField(id, 'errorNumber')
+    let finish!: () => void
+    fixture.api.scriptObjectAction.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve({ ok: false, error: 'Too late.' }) }))
+    alerts.updateDraft(id, draft => ({ ...draft, messageId: '823' }))
+    await vi.waitFor(() => expect(fixture.api.scriptObjectAction).toHaveBeenCalledOnce(), { timeout: 5000 })
+    alerts.updateDraft(id, draft => ({ ...draft, messageId: '' }))
+    const blocked = { state: 'idle', message: 'Fix the marked fields first.' }
+    await vi.waitFor(() => expect(alerts.get(id)?.script).toEqual(blocked), { timeout: 5000 })
+    finish()
+    await settled()
+    expect(alerts.get(id)?.script).toEqual(blocked)
+    expect(fixture.api.scriptObjectAction).toHaveBeenCalledOnce()
+  })
+  it('names the alert over the notification limit when there is no individual field to mark', async () => {
+    const operators = Array.from({ length: agentLimits.notificationChanges + 1 }, (_, i) => ({ ...operator, id: i + 1, name: `Operator ${i}` }))
+    const fixture = workbench({ agentOperators: { ...operatorsModel, operators, notifications: [] } })
+    const service = fixture.operatorsDocuments, id = service.open('c1', { kind: 'agent' })
+    await settled()
+    service.updateDraft(id, draft => operators.reduce((matrix, item) => withCell(matrix, 'Severity 017', item.name, notifyEmail), draft))
+    await service.deliver(id, 'clipboard')
+    expect(service.get(id)?.script).toEqual({ state: 'idle', message: `Severity 017: ${agentAlertText.tooManyChanges}` })
+    expect(fixture.api.scriptObjectAction).not.toHaveBeenCalled()
+  })
+  it('distinguishes an unchanged document from a draft with errors', async () => {
+    const fixture = workbench({ agentJobDocument: { ...jobModel, job: nightly } })
+    const jobs = fixture.jobDocuments, job = jobs.openJob('c1', nightly.name)
+    const proxies = fixture.proxyDocuments, proxy = proxies.newProxy('c1')
+    await settled()
+    await jobs.deliver(job, 'clipboard')
+    expect(jobs.get(job)?.script).toEqual({ state: 'idle', message: 'There is no action to be scripted.' })
+    jobs.updateDraft(job, { name: '' })
+    proxies.leaveField(proxy, 'name')
+    await jobs.deliver(job, 'clipboard')
+    await proxies.deliver(proxy, 'clipboard')
+    for (const state of [jobs.get(job), proxies.get(proxy)]) expect(state?.script).toEqual({ state: 'idle', message: 'Fix the marked fields first.' })
+    expect(fixture.api.scriptObjectAction).not.toHaveBeenCalled()
   })
 })
 
@@ -620,9 +668,11 @@ describe('the keyboard focus after a save or a read', () => {
       await settled()
       const host = await mount(fixture, JobDocument, id)
       const choice = host.querySelector<HTMLButtonElement>('.agent-job-start-choice')!, other = document.createElement('button')
+      const hints = [...host.querySelectorAll('.agent-job-start .field-note')].map(note => note.textContent)
+      expect(hints).toEqual([expect.stringContaining('Create'), expect.stringContaining('until Create'), expect.stringContaining('until Create')])
       document.body.append(other)
       cleanups.push(() => other.remove())
-      ;(way === 'elsewhere' ? other : choice).focus()
+      await act(async () => { (way === 'elsewhere' ? other : choice).focus(); await settled() })
       if (way === 'copy') answers(fixture, { agentJobDocument: { ...jobModel, job: nightly, alerts: [], alertsEditable: true } as AgentJobDocumentModel })
       await act(async () => { if (way === 'copy') void fixture.jobDocuments.startCopy(id, 'Nightly'); else fixture.jobDocuments.startBlank(id); await settled() })
       expect(host.querySelector('.agent-job-start'), way).toBeNull()
@@ -694,6 +744,7 @@ describe('the keyboard focus after a save or a read', () => {
     const host = await mount(fixture, JobDocument, id)
     const press = async (button: HTMLElement) => { await act(async () => { button.focus(); button.click(); await settled() }) }
     const named = (label: string) => host.querySelector(`[aria-label="${label}"]`)
+    expect(host.textContent).toContain(agentJobText.newHint)
     await press(buttonOf(host, createSeveralText.start))
     expect(named('Name, row 1')).not.toBeNull()
     expect(document.activeElement).toBe(named('Name, row 1'))
@@ -705,6 +756,10 @@ describe('the keyboard focus after a save or a read', () => {
     // The app waits for the new tab to be drawn; here it is mounted after the move was asked for, so that move is made again.
     await act(async () => { focusJobDocument(focus.mock.lastCall![0]); await settled() })
     expect(editor.contains(document.activeElement)).toBe(true)
+    await press([...editor.querySelectorAll<HTMLElement>('[role="tab"]')].find(tab => tab.textContent?.includes('Changes from source'))!)
+    expect(editor.querySelector('[data-agent-job-copy]')).not.toBeNull()
+    expect(editor.textContent).not.toContain(agentJobText.newHint)
+    expect(editor.textContent).toContain(createSeveralText.editorBanner(2))
     // The same button goes to the editor it already opened.
     await press(buttonOf(host, createSeveralText.openEditor))
     expect(editor.contains(document.activeElement)).toBe(true)
@@ -733,18 +788,29 @@ describe('the keyboard focus after a save or a read', () => {
     // While jobs are being created no button leads back: the focus waits, off the Open link of a job already there, for the results' way back.
     await act(async () => { service.setSeveralCell(id, 'r1', 'name', 'Hourly'); await settled() })
     await act(async () => { review().focus(); review().click(); await settled() })
-    const answer: (() => void)[] = []
-    fixture.api.executeObjectAction.mockImplementation(() => new Promise(resolve => { answer.push(() => resolve({ ok: true, value: { steps: [], messages: [], elapsedMs: 1 } })) }))
+    const answer: ((ok: boolean) => void)[] = []
+    fixture.api.executeObjectAction.mockImplementation(() => new Promise(resolve => { answer.push(ok => resolve(ok ? { ok: true, value: { steps: [], messages: [], elapsedMs: 1 } } : { ok: false, error: 'Refused.' })) }))
     await press(buttonOf(host, createSeveralText.create(2)))
-    await act(async () => { answer[0]!(); await settled() })
+    await act(async () => { answer[0]!(true); await settled() })
     expect(answer).toHaveLength(2)
     const link = buttonOf(host, createSeveralText.open)
     expect(service.get(id)?.several?.phase).toBe('creating')
     expect(link).toBeDefined()
     expect(document.activeElement).toBe(document.body)
-    await act(async () => { answer[1]!(); await settled() })
+    await act(async () => { answer[1]!(false); await settled() })
     expect(service.get(id)?.several?.phase).toBe('done')
     expect(document.activeElement).toBe(buttonOf(host, createSeveralText.backToTable))
+    expect(host.textContent).toContain(createSeveralText.backHint)
+    await press(buttonOf(host, createSeveralText.backToTable))
+    await press(review())
+    await press(buttonOf(host, createSeveralText.create(1)))
+    await act(async () => { answer[2]!(true); await settled() })
+    expect(document.activeElement).toBe(buttonOf(host, createSeveralText.close))
+    expect(buttonOf(host, createSeveralText.backToTable)).toBeUndefined()
+    expect(host.textContent).not.toContain(createSeveralText.backHint)
+    const success = '.agent-several-results tr[data-state="created"] [data-icon="pass"]'
+    expect(host.querySelectorAll(success)).toHaveLength(2)
+    expect(stylesheetRules().find(rule => rule.selector === success)?.declarations).toContainEqual({ property: 'color', value: 'var(--varia-successForeground)' })
   })
   const record = { ...defaultSchedule(20261122), id: 4, name: 'Hourly', owner: 'sa', jobCount: 0, version: 1, modified: '2026-11-20T10:00:00.000' } as AgentScheduleRecord
   it('goes to a created schedule\'s row, and back to the field a save turned off', async () => {
@@ -943,6 +1009,24 @@ describe('the Agent\'s fields and facts', () => {
     // The focus ring, inside the box, stays clear of the words, which start where the facts' do.
     expect([value(readOnly, 'padding-inline'), value(readOnly, 'margin-inline-start')]).toEqual(['var(--varia-space-1)', 'calc(-1 * var(--varia-space-1))'])
   })
+  it.each(documentCases.filter(item => ['New Alert', 'New Operator', 'New Proxy'].includes(item.title)))('shows the switch state in $title', async ({ title, document, open }) => {
+    const fixture = workbench()
+    const host = await mount(fixture, document, open(fixture))
+    const field = rowOf(host, 'Enabled')
+    const control = field.querySelector<HTMLInputElement>('[role="switch"]')!
+    const text = () => field.querySelector('.switch-state')?.textContent
+    expect(text()).toBe('Enabled')
+    await act(async () => { control.click(); await settled() })
+    expect(text()).toBe('Disabled')
+    if (title === 'New Proxy') {
+      const group = host.querySelector('.agent-proxy-subsystems')!
+      const count = group.querySelector('[aria-live="polite"]')!
+      expect(count.classList.contains('visually-hidden')).toBe(true)
+      await act(async () => { group.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click(); await settled() })
+      expect(host.querySelector('.agent-proxy-subsystems')?.previousElementSibling?.textContent).toBe('Active Subsystems · 1 of 1')
+      expect(count.textContent).toBe('1 of 1 subsystems')
+    }
+  })
   it('keeps the labels of Add Recommended Alerts and Delete apart from their fields, in the shared rows', async () => {
     const fixture = workbench()
     const id = fixture.operatorsDocuments.open('c1', { kind: 'agent' })
@@ -951,7 +1035,9 @@ describe('the Agent\'s fields and facts', () => {
     await press('Add Recommended Alerts')
     const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!
     // The list scrolls, so it keeps room of its own for the focus ring of the checkboxes at its edge.
-    expect(dialog.querySelector('.agent-recommended-list')).not.toBeNull()
+    expect(dialog.querySelectorAll('.agent-recommended-list > li')).toHaveLength(11)
+    expect(value('.agent-recommended-list', 'max-height')).toBe('min(320px, 40vh)')
+    expect(value('.agent-recommended-list', 'overflow')).toBe('auto')
     // The labels are the size of the dialog's own text, here and in Delete, also Object Explorer's.
     for (const place of ['.sub-dialog', '.object-dialog-delete']) expect([value(`${place} .property-field-label`, 'font-size'), value(`${place} .property-field-label`, 'line-height')], place).toEqual(['var(--varia-size-sm)', 'var(--varia-line-sm)'])
     expect([value('.connection-modal', 'font-size'), !!dialog.closest('.sub-dialog')]).toEqual(['var(--varia-size-sm)', true])

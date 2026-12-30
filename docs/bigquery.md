@@ -583,15 +583,16 @@ BigQuery" (`RemoteResult.cs`, `SqlService.BigQueryResidence.cs`; the protocol is
   result's own statement again in BigQuery (read from its job with `jobs.get`, free, with the default dataset it ran
   with: a script statement's alone), after its estimate and the cost prompts, outside the tab's session, and the new
   result replaces the old one in place, keeping its number, column widths and place; its sort and filters are removed
-  (the screen reader hears so). While it runs the strip says so and offers Stop, which leaves the result as it was, and
-  closing the result cancels it. Only a query's own result (or a re-run's) runs again: a view, value list or sample reads
-  a table that may be gone, so its query is run again from the editor. A result whose job BigQuery names a script, or
-  anything but one SELECT (a script whose statements were not listed; in emulator mode, which names no type, text that
-  is not one query), is refused with `INVALID_PARAMS`, so a script never runs again whole, and a legacy SQL job with
-  `LEGACY_SQL`. It runs outside the session, so a statement that reads the tab's temp tables or variables fails
-  as BigQuery says, and session settings (`@@dataset_id`) and an open transaction's changes do not carry over: its rows
-  may differ, and when the job ran in a session Messages says so. A cache hit's destination table is an older one, which may expire sooner, so a
-  windowed cache hit's caption adds "cached result: may expire early".
+  (the screen reader hears so). Until the cost prompt is answered the strip says that the query is being estimated, then
+  that it runs; both offer Stop, which leaves the result as it was, and closing the result cancels it. Only a query's
+  own result (or a re-run's) runs again: a view, value list or sample reads a table that may be gone, so its query is
+  run again from the editor. A result whose job BigQuery names a script, or anything but one SELECT (a script whose
+  statements were not listed; in emulator mode, which names no type, text that is not one query), is refused with
+  `INVALID_PARAMS`, so a script never runs again whole, and a legacy SQL job with `LEGACY_SQL`. It runs outside the
+  session, so a statement that reads the tab's temp tables or variables fails as BigQuery says, and session settings
+  (`@@dataset_id`) and an open transaction's changes do not carry over: its rows may differ, and when the job ran in a
+  session Messages says so. A cache hit's destination table is an older one, which may expire sooner, so a windowed
+  cache hit's caption adds "cached result: may expire early".
 - **What waits.** Search, in-memory `results.profile`, pivots, row identities and comparisons of a windowed result (its sorts, filters,
   value lists and opt-in push-down column profiling run in BigQuery, below) answer "This result is windowed in BigQuery" (`REMOTE_RESULT`) for now; a request whose result switches to
   windowed while it runs gets the same answer, and a grid's sort and filters are removed when its result switches (the
@@ -690,8 +691,8 @@ Messages).
   beside Execute ("≈ 1.24 GiB · < $0.01"): neutral, amber above the cost-prompt threshold (its tooltip says whether
   Execute asks on this connection), and after a run what the job processed and cost, unless the text changed while it
   ran. Its tooltip says the estimate is free and on demand, and why it may be low. While a new estimate is on its way the
-  last figure stays, dimmed with a spinner. The chip and its Cost hygiene badge keep one width, so the buttons after them
-  stay in place whatever it says.
+  last figure stays, dimmed with a spinner. The Cost hygiene badge follows the figure. The pair share a fixed space
+  so Session and Read-Only stay in place as the estimate changes.
 - **Diagnostics.** After a 1 s pause in editing, a dry run (one in flight per tab; the latest text wins) marks the error
   BigQuery reports at its `[line:column]` (owner `varia.googlesql.dryRun`, so Alt+F8 reaches it) and updates the chip; the
   status bar reads "BigQuery: 1 error" or "BigQuery: no issues". A dry run carries no session id, so it never waits
@@ -707,7 +708,7 @@ Messages).
   first, and a pending diagnostics run is dropped. Varia asks in only two cases, each as a dialog with a
   **Cost settings…** link (where it shows and when it takes focus: [Where the prompt shows](#where-the-prompt-shows)):
   - **Above the threshold** (default 10 GiB): "This query will process 1.41 TiB (about $8.81 on demand), more than the
-    10.00 GiB threshold. Run it?", with Run, Cancel and **Don't ask again** (Don't ask again in this tab, below). The threshold is
+    10.00 GiB threshold.", with Run, Cancel and **Don't ask again** (Don't ask again in this tab, below). The threshold is
     the connection's own when its Advanced Properties › Cost › **Prompt above** sets one (1 to 1,048,576 GiB, as Options'),
     else Options'; the chip's amber follows the same one (read from the saved entry when the tab connects and before each
     prompt, and at once after a Connect or Save that changes it). Like the choice below, it is a preference of the saved entry,
@@ -998,11 +999,11 @@ table, and Labels is last), so no tab moves as it arrives:
   storage billing model.
 - **Definition** (`fill`, omitted for datasets): Views, materialized views and routines render their free `tables.get` /
   `routines.get` SQL immediately in a read-only Monaco GoogleSQL editor with **Copy** and **Open in New Query** (noting
-  truncation if over 1,000,000 characters). Native, external, snapshot and clone tables (and routines with no stored body,
-  such as remote functions) never run billed SQL automatically; instead they show an explicit **Load DDL** prompt that runs
-  a free dry-run estimate of `INFORMATION_SCHEMA.TABLES` / `INFORMATION_SCHEMA.ROUTINES` and applies BigQuery's cost prompts
-  before reading the CREATE statement. Refresh clears the loaded statement; a reconnect, and Retry after a failed
-  read, keep it unless the object was modified since its metadata was last read. When a refresh fails, the page keeps what
+  truncation if over 1,000,000 characters). For native, external, snapshot and clone tables and routines with no stored body
+  (such as remote functions), choose **Show CREATE Statement**. Varia runs a free dry-run estimate of
+  `INFORMATION_SCHEMA.TABLES` or `INFORMATION_SCHEMA.ROUTINES` and applies BigQuery's cost prompts before the billed read.
+  Opening Definition alone never runs billed SQL. Refresh clears the loaded statement. Reconnecting or retrying a failed
+  read keeps it unless the object was modified since its metadata was last read. When a refresh fails, the page keeps what
   it read before and a **Refresh failed** chip in the header has the error and Retry.
 - **Storage & Layout** (`flow`, when storage, layout or snapshot/clone metadata is present): Active vs. Long-Term logical
   storage `RatioBar` and storage/layout facts (rows, logical, active, long-term, physical, compression ratio, partitioning,
@@ -1124,7 +1125,7 @@ without going to BigQuery Studio. Everything comes from BigQuery's free REST cal
 - **Details** (Enter, or the header's Details) reads the selected job with `bigquery.jobs.get`: its facts (times, bytes
   processed, bytes billed with their cost, slot time, cache hit, rows affected, default dataset, destination, maximum bytes billed, whether it ran
   in a session, labels), its error with its position, its whole SQL with GoogleSQL highlighting (up to 1,000,000
-  characters), and a script's statements. Dates and durations read as they do in the grid. Another user's job without `bigquery.jobs.get` is refused once, remembered for
+  characters), and a script's statements, each with its state, type, SQL and job ID. Dates and durations read as they do in the grid. Another user's job without `bigquery.jobs.get` is refused once, remembered for
   the connection, and shown as hidden from then on.
 - **Actions** (the grid's context menu, the details pane, and Cancel Job in the header), each greyed with its reason where
   it does not apply. A menu opened on a row other than the active one (a right-click inside a multi-row selection, which
@@ -1144,7 +1145,7 @@ without going to BigQuery Studio. Everything comes from BigQuery's free REST cal
     or CREATE OR REPLACE TABLE, a script, or a statement BigQuery did not name) and when another user ran it (it runs as you); the cost prompts name the job too
     ("Re-run this job?"). Re-run and Cancel Job are not in the palette, where their words would outrank Execute and
     Cancel Executing Query.
-  - **Cancel Job…** on a running or pending job asks first ("Cancel job …, started 12 minutes ago?", or who started another user's), beside its button, then calls
+  - **Cancel Job…** on a running or pending job asks first ("Cancel job …, started 12 minutes ago?", or who started another user's), beside the button pressed (Cancel Job in the header, or the details pane's More job actions, where Re-run asks too), then calls
     `bigquery.jobs.cancel`; a notification says what came of it. Canceling another user's job needs `bigquery.jobs.update`; a refusal grays it for the
     connection, with the reason.
   - **Copy Job ID** copies `project:LOCATION.job_id`, and **Copy Console Link** the job's address in the BigQuery console

@@ -7,7 +7,7 @@ import { compileWhen, evaluateWhen } from '../src/shared/commands/when'
 import { liveProbes } from '../src/shared/live/catalog'
 import { liveArgsSchemas } from '../src/shared/live/schema'
 import { operationStatuses, operationTiles, ssisLimits } from '../src/shared/ssis/catalog'
-import { operationStatusOrder, operationStoppable, operationsPresetSpecs, operationsWindows, windowLabel } from '../src/shared/ssis/operations'
+import { operationStatusOrder, operationStoppable, operationsFilterSubtitle, operationsPresetSpecs, operationsWindows, windowLabel } from '../src/shared/ssis/operations'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import SsisOperations from '../src/renderer/src/ssis/SsisOperations'
@@ -144,6 +144,15 @@ describe('Integration Services Operations filters', () => {
     expect(operationStoppable(200, 8)).toBe(false)
     expect(operationStoppable(101, 2)).toBe(false)
     expect(operationStoppable(undefined, 2)).toBe(false)
+  })
+  it('derives the Operations subtitle from active kind/status filters so Clear filters shows All Operations', () => {
+    expect(operationsFilterSubtitle(base)).toBe('All Operations')
+    expect(operationsFilterSubtitle({ ...base, statuses: [1, 2, 5, 8] })).toBe('Active Operations')
+    expect(operationsFilterSubtitle(withText({ ...base, statuses: [8, 5, 2, 1] }, 'folder', 'Finance'))).toBe('Active Operations')
+    expect(operationsFilterSubtitle({ ...base, kinds: ['execution'] })).toBe('All Executions')
+    expect(operationsFilterSubtitle({ ...base, kinds: ['validation'] })).toBe('All Validations')
+    expect(operationsFilterSubtitle({ ...base, statuses: [4] })).toBeUndefined()
+    expect(operationsFilterSubtitle({ ...base, kinds: ['execution'], statuses: [2] })).toBeUndefined()
   })
 })
 

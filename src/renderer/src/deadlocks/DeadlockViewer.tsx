@@ -16,6 +16,7 @@ import { layoutDeadlockGraph } from './layout'
 
 export interface DeadlockViewerProps {
   readonly graph: DeadlockGraph
+  /** Copy Summary includes the full timestamp. The event list shows it beside the source. */
   readonly timestampUtc?: string
   readonly sourceLabel?: string
   readonly onOpenXml?: () => void
@@ -80,8 +81,10 @@ export default function DeadlockViewer({ graph, timestampUtc, sourceLabel, onOpe
   const canvasLayoutRef = useRef(layout)
   const canvasSelectedRef = useRef(selectedId)
   const themeColorsRef = useRef(themeColors)
+  const forcedColorsRef = useRef(!!system)
   const optionRefs = useRef(new Map<string, HTMLButtonElement>())
   themeColorsRef.current = themeColors
+  forcedColorsRef.current = !!system
   canvasGraphRef.current = graph
   canvasLayoutRef.current = layout
   canvasSelectedRef.current = selectedId
@@ -97,6 +100,7 @@ export default function DeadlockViewer({ graph, timestampUtc, sourceLabel, onOpe
       graph: initialGraph,
       layout: initialLayout,
       colors: themeColorsRef.current,
+      forcedColors: forcedColorsRef.current,
       selectedId: canvasSelectedRef.current,
       select: id => setSelectedId(id),
       cameraChanged: cam => zoomStore.set(cam.scale),
@@ -122,8 +126,8 @@ export default function DeadlockViewer({ graph, timestampUtc, sourceLabel, onOpe
   }, [graph, layout, defaultSelected])
 
   useEffect(() => {
-    canvasRef.current?.setColors(themeColors)
-  }, [themeColors])
+    canvasRef.current?.setColors(themeColors, !!system)
+  }, [themeColors, system])
 
   useEffect(() => {
     if (selectedId) canvasRef.current?.select(selectedId, false)
@@ -202,7 +206,6 @@ export default function DeadlockViewer({ graph, timestampUtc, sourceLabel, onOpe
         <span className="deadlock-toolbar-stat">{graph.processes.length} {graph.processes.length === 1 ? 'Process' : 'Processes'}</span>
         <span className="deadlock-toolbar-stat">{graph.resources.length} {graph.resources.length === 1 ? 'Resource' : 'Resources'}</span>
         {sourceLabel && <span className="deadlock-toolbar-stat">{sourceLabel}</span>}
-        {timestampUtc && <span className="deadlock-toolbar-stat" title={timestampUtc}>{timestampUtc.replace('T', ' ').replace('Z', ' UTC')}</span>}
       </div>
 
       <div className="deadlock-toolbar-actions">

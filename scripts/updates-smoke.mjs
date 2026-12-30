@@ -10,7 +10,7 @@ import { join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { loadReleaseArchive } from './release-notes.mjs'
 import { gettingStartedSmoke } from './fixtures/help.mjs'
-import { pressToClose, clickToClose, aboutDialog, backendReady, memoryBreakdown, memoryIndicator, movePane, dockPopoutBack, popoutTab, popoutTabs, quickInputBox, releaseNotesPage, statusBar, toastMessage, toasts, dialogClosed, dialogWindow } from './fixtures/ui.mjs'
+import { pressToClose, clickToClose, aboutDialog, backendReady, caretStatus, inputModeStatus, memoryBreakdown, memoryIndicator, movePane, dockPopoutBack, popoutTab, popoutTabs, quickInputBox, releaseNotesPage, statusBar, toastMessage, toasts, dialogClosed, dialogWindow } from './fixtures/ui.mjs'
 
 await mkdir('artifacts', { recursive: true })
 const profile = await mkdtemp(resolve('artifacts', 'updates-profile-'))
@@ -229,6 +229,9 @@ try {
   await dialogClosed(aboutWindow, 'About Varia')
 
   // A content filter's page where the manifest should be: the failure, its remedy and its details.
+  await menu('file.new')
+  await expect(caretStatus(page)).toBeVisible()
+  await expect(inputModeStatus(page)).toBeVisible()
   await memoryIndicator(page).click()
   await expect(memoryBreakdown(page)).toBeVisible()
   await menu('help.checkForUpdates')
@@ -246,14 +249,19 @@ try {
   await page.screenshot({ path: 'artifacts/updates-blocked.png' })
 
   // The real manifest: Try again from the status bar downloads, with progress, and verifies.
+  const positions = () => Promise.all([caretStatus(page), inputModeStatus(page), memoryIndicator(page)].map(
+    item => item.evaluate(button => Math.round(button.getBoundingClientRect().left))))
+  const beforeRetry = await positions()
   mode = 'feed'
   await retry.click()
   const progress = bar.getByRole('progressbar', { name: 'Downloading update' })
   await expect(progress).toBeVisible()
   await expect(progress).toContainText(/Downloading update \d+%/)
+  expect(await positions()).toEqual(beforeRetry)
   await expect.poll(async () => Number(await progress.getAttribute('aria-valuenow') ?? -1)).toBeGreaterThan(0)
   const restart = bar.getByRole('button', { name: `Restart to update to ${version}` })
   await expect(restart).toBeVisible({ timeout: 30000 })
+  expect(await positions()).toEqual(beforeRetry)
   await expect(toasts(page).filter({ hasText: `Varia SQL Manager ${version} is ready to install.` })).toBeVisible()
   await toasts(page).filter({ hasText: `Varia SQL Manager ${version} is ready to install.` }).getByRole('button', { name: 'Release notes', exact: true }).click()
   await expect(notes).toContainText(`Notes for ${version} are not bundled with this copy`)
@@ -265,7 +273,12 @@ try {
   aboutWindow = await dialogWindow(application, 'About Varia')
   about = aboutDialog(aboutWindow)
   await expect(about).toContainText(`Version ${version} is ready`)
-  await expect(about.getByRole('button', { name: 'Restart to Update', exact: true })).toBeEnabled()
+  const restartAction = about.getByRole('button', { name: 'Restart to Update', exact: true })
+  await expect(restartAction).toBeEnabled()
+  const readyHeading = updateBox(aboutWindow).getByRole('heading', { name: `Version ${version} is ready`, exact: true })
+  expect(Math.abs((await restartAction.boundingBox()).x - (await readyHeading.boundingBox()).x)).toBeLessThan(1)
+  const border = button => button.evaluate(element => getComputedStyle(element).borderTop)
+  expect(await border(restartAction)).toBe(await border(about.getByRole('button', { name: 'Copy Version Details', exact: true })))
   // At rest everything fits without a scroll bar, with room kept for the progress bar.
   const readyBox = await updateBox(aboutWindow).evaluate(box => ({ height: box.offsetHeight, width: box.offsetWidth, scrolls: box.parentElement.scrollHeight - box.parentElement.clientHeight }))
   expect(readyBox.height).toBeGreaterThanOrEqual(128)

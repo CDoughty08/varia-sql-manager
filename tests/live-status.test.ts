@@ -81,6 +81,12 @@ describe("Object Explorer's live health (footer)", () => {
     expect(explorerLiveHealth([view('explorer:status'), view('document:1', { status: 'dormant', waiting: true })])).toBeUndefined()
     expect(explorerLiveHealth([view('activity:1', {}, { a: probe({ effectiveIntervalMs: 8000 }) })])).toBeUndefined()
   })
+  it('describes and ranks a slowdown against the interval actually requested in the background', () => {
+    const background = view('explorer:agent.jobs', {}, { a: probe({ intervalMs: 10_000, requestedIntervalMs: 30_000, effectiveIntervalMs: 45_000 }) })
+    const foreground = view('explorer:status', {}, { b: probe({ intervalMs: 10_000, effectiveIntervalMs: 20_000 }) })
+    expect(explorerLiveHealth([background])).toEqual({ state: 'slowed', intervalMs: 30_000, effectiveMs: 45_000 })
+    expect(explorerLiveHealth([background, foreground])).toEqual({ state: 'slowed', intervalMs: 10_000, effectiveMs: 20_000 })
+  })
   it('says waiting over slowed, since its oldest newest sample, and slowed by the worst ratio, per connection', () => {
     const slowed = view('explorer:agent.jobs', { shared: 12 }, { a: probe({ effectiveIntervalMs: 6000 }), b: probe({ intervalMs: 10_000, effectiveIntervalMs: 12_000 }) })
     expect(explorerLiveHealth([slowed])).toEqual({ state: 'slowed', intervalMs: 2000, effectiveMs: 6000, shared: 12 })

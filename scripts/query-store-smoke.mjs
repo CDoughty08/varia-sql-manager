@@ -22,7 +22,7 @@ let app
 let page
 const failures = []
 // Long enough that the toolbar has to shorten it.
-const server = 'qs-smoke-sql.reporting.example.com'
+const server = 'qs-smoke-production-sql-01.emea.reporting.example.com'
 const watchdog = setTimeout(() => { console.error('Query Store smoke suite exceeded its time limit.'); app?.process()?.kill(); process.exit(1) }, 180_000)
 
 const calls = async method => parseCalls(await readFile(join(control, 'calls.jsonl'), 'utf8').catch(() => '')).filter(call => call.method === method)
@@ -109,7 +109,9 @@ try {
     await divider.dblclick()
     await expect.poll(heights, name).toEqual(before)
   }
-  // Script button previews the ActionService T-SQL in the docked Script drawer, which takes its room from the plan alone.
+  // Script button previews the ActionService T-SQL in the docked Script drawer, as high as its script; the plan keeps its height and zoom.
+  const planLook = async () => ({ height: Math.round((await queryStorePlanArea(page).boundingBox()).height), zoom: await queryStorePlanArea(page).getByRole('button', { name: 'Reset zoom to 100%', exact: true }).textContent() })
+  const planBefore = await planLook()
   await planActions.getByRole('button', { name: 'Script', exact: true }).click()
   const scriptText = page.getByLabel('Script text', { exact: true })
   const plans = page.getByRole('group', { name: 'Query Store plans', exact: true })
@@ -120,6 +122,8 @@ try {
   await expect(scriptText).toHaveValue(/sp_query_store_unforce_plan .*@plan_id = 107;/)
   expect(await calls('actions.execute')).toHaveLength(0)
   expect(await heights()).toEqual(before)
+  await expect.poll(() => scriptText.evaluate(text => text.scrollHeight <= text.clientHeight), 'the whole script in view').toBe(true)
+  expect(await planLook()).toEqual(planBefore)
   // The button closes the drawer it opened, and shows as pressed while it is open.
   const scriptButton = planActions.getByRole('button', { name: 'Script', exact: true })
   for (const open of [false, true]) {
@@ -172,7 +176,7 @@ try {
   await expect(comparison.getByRole('combobox', { name: 'Left comparison input', exact: true })).toHaveValue('initial:0')
   await expect(comparison.getByRole('combobox', { name: 'Right comparison input', exact: true })).toHaveValue('initial:1')
   await expect(comparison).not.toContainText('Input unavailable')
-  await expect(comparison.getByRole('status').filter({ hasText: /paired statements/ })).toContainText(/[1-9]\d* paired operators/)
+  await expect(comparison.getByRole('status').filter({ hasText: /paired statements?\b/ })).toContainText(/[1-9]\d* paired operators?\b/)
   const leftView = comparison.getByRole('region', { name: 'Left plan view', exact: true })
   const rightView = comparison.getByRole('region', { name: 'Right plan view', exact: true })
   await expect(leftView).toBeVisible()
@@ -184,17 +188,23 @@ try {
   await expect(cmpTab).toHaveCount(0)
   await expect(qsTab).toHaveAttribute('aria-selected', 'true')
 
-  // The filters a view adds take no room from the server's name, so the View list stays where it was just used.
+  // The filters a view adds take no room from the server's name, so the View list stays where it was just used,
+  // and Tracked Queries places its search box and Find button at the top of its list where both stay fully in view.
   const viewList = controls.getByLabel('Query Store view', { exact: true })
-  const source = controls.getByTitle(`${server} / AppData`, { exact: true })
-  for (const width of [1280, 1600]) {
+  const rankedPane = page.getByRole('region', { name: 'Ranked queries', exact: true })
+  for (const width of [1024, 1152, 1280, 1440, 1600]) {
     await resizeContent(app, page, width, 960)
     const offsets = []
-    for (const [view, last] of [['overview', viewList], ['regressed', controls.getByLabel('Statistic', { exact: true })], ['tracked', controls.getByRole('button', { name: 'Find', exact: true })]]) {
+    for (const [view, last] of [['overview', viewList], ['regressed', controls.getByLabel('Statistic', { exact: true })], ['tracked', rankedPane.getByRole('button', { name: 'Find', exact: true })]]) {
       await viewList.selectOption(view)
       await expect(last).toBeVisible()
-      // From the name's start: the arrows of a row that scrolls are not part of this.
-      offsets.push(await source.evaluate((badge, select) => Math.round(select.getBoundingClientRect().left - badge.getBoundingClientRect().left), await viewList.elementHandle()))
+      // Where the filters have their room, a long server name takes none of it: all of them are in view.
+      if (width >= 1440) await expect(controls.getByRole('button', { name: /Scroll .* right$/ })).toHaveCount(0)
+      if (view === 'tracked') {
+        await expect(rankedPane.getByRole('searchbox', { name: 'Query ID or SQL text', exact: true })).toBeInViewport({ ratio: 1 })
+        await expect(last).toBeInViewport({ ratio: 1 })
+      }
+      offsets.push(await viewList.evaluate(select => Math.round(select.getBoundingClientRect().left)))
     }
     expect(offsets, `View list at ${width} px`).toEqual(offsets.map(() => offsets[0]))
   }
@@ -202,19 +212,18 @@ try {
   // Exercise the same overflow affordance with mixed filters and actions at the minimum window size.
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1024, 700))
   await controls.getByLabel('Query Store view', { exact: true }).selectOption('tracked')
-  // Status and Refresh stay in view beside the filters that scroll.
+  // Status and Refresh stay in view; Tracked Queries search box and Find stay visible in the list header.
   const pinned = [controls.getByRole('button', { name: /^Query Store status/ }), controls.getByRole('button', { name: 'Refresh', exact: true })]
-  for (const [toolbar, last] of [[controls, 'Find'], [planActions, 'Script']]) {
-    const right = toolbar.getByRole('button', { name: /Scroll .* right$/ })
-    const left = toolbar.getByRole('button', { name: /Scroll .* left$/ })
-    await expect(right).toBeEnabled()
-    await expect(left).toBeDisabled()
-    for (const control of pinned) await expect(control).toBeInViewport({ ratio: 1 })
-    await right.click()
-    await expect(left).toBeEnabled()
-    if (await right.isEnabled()) await right.click()
-    await expect(toolbar.getByRole('button', { name: last, exact: true })).toBeInViewport({ ratio: 1 })
-  }
+  for (const control of pinned) await expect(control).toBeInViewport({ ratio: 1 })
+  await expect(rankedPane.getByRole('button', { name: 'Find', exact: true })).toBeInViewport({ ratio: 1 })
+  const right = planActions.getByRole('button', { name: /Scroll .* right$/ })
+  const left = planActions.getByRole('button', { name: /Scroll .* left$/ })
+  await expect(right).toBeEnabled()
+  await expect(left).toBeDisabled()
+  await right.click()
+  await expect(left).toBeEnabled()
+  if (await right.isEnabled()) await right.click()
+  await expect(planActions.getByRole('button', { name: 'Script', exact: true })).toBeInViewport({ ratio: 1 })
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1600, 960))
   await expect(planActions.getByRole('button', { name: /Scroll .* right$/ })).toHaveCount(0)
 

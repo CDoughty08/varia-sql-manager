@@ -310,7 +310,10 @@ describe('a run of the package designer', () => {
     expect(panel()!.textContent).toContain(waiting)
     expect([chip(), off('Pause')]).toEqual(['Ready', false])
     await meta('run-2')
-    expect(panel()!.textContent).toContain('0 shown / 0 seen')
+    const controls = panel()!.querySelector('[aria-label="Live Data Viewer controls"]')!
+    expect(controls.querySelector('[role="tab"][aria-selected="true"] .ssis-sub-tab-count')?.textContent).toBe('0')
+    expect(controls.querySelector('.ssis-dv-metrics')?.textContent).toBe('1 col')
+    expect(controls.textContent).not.toMatch(/shown|seen/)
   })
 
   it('shows the first task it reaches when it opens the output, and only then', async () => {
@@ -2039,6 +2042,17 @@ describe('what the designers pass on', () => {
     await vi.waitFor(async () => { await act(async () => {}); expect(columnLineage.binding).toMatchObject({ unread: 'loading', components: [] }) })
     await act(async () => { fail(new Error('The package file is gone.')) })
     expect(columnLineage.binding).toMatchObject({ unread: 'failed', components: [] })
+  })
+
+  it('shows a divider after the surface tabs only with the Undo group', async () => {
+    const { host } = await mountDesigner('Control Flow', { ...nightly, executables: [...nightly.executables, loadTask] }, 3)
+    const tabs = () => host.querySelector<HTMLElement>('[role="tablist"][aria-label="Package design surfaces"]')!
+    for (const surface of ['Data Flow', 'Event Handlers', 'Control Flow']) {
+      await act(async () => { [...tabs().querySelectorAll<HTMLElement>('[role="tab"]')].find(tab => tab.textContent!.includes(surface))!.click() })
+      const divider = tabs().nextElementSibling
+      expect(divider?.classList.contains('ssis-bar-sep'), surface).toBe(surface !== 'Data Flow')
+      if (surface !== 'Data Flow') expect(divider?.nextElementSibling?.getAttribute('aria-label')).toBe('Undo')
+    }
   })
 
   it('gives the keyboard to the surface that opens, when it was in the one that closes', async () => {

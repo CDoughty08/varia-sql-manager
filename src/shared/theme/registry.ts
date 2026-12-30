@@ -67,7 +67,7 @@ const groups = {
     'errorForeground': ['V', '$error', 'Error text.', 'css monaco'],
     'warningForeground': ['X', '$warning', 'Warning text, and the results head\'s icon for a run that completed with errors or was cancelled.', 'css'],
     'successForeground': ['X', '$success', 'Success text, such as the Execute button and confirmations.', 'css'],
-    'infoForeground': ['X', '$info', 'Information text.', ''],
+    'infoForeground': ['X', '$info', 'Information text.', 'css'],
     'focusBorder': ['V', '$focus', 'Focus ring around the focused control.', 'css monaco'],
     'icon.foreground': ['V', '$icon', 'Default glyph color.', 'css monaco'],
     'widget.shadow': ['V', '$shadow', 'Shadow of dialogs and editor widgets.', 'css monaco'],

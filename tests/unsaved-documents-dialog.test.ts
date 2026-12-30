@@ -63,6 +63,24 @@ describe('the Save Changes dialog', () => {
     await act(async () => { f.dialog()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })) })
     expect(await f.answer()).toBeUndefined()
   })
+  it('keeps the file name separate from the part that shrinks in Save Changes and AutoRecover', async () => {
+    const f = harness()
+    const documents = [
+      { id: 'a', name: 'Report', place: 'C:\\Users\\someone\\Documents\\SQL Server Management Studio\\Projects\\Sales\\report.sql' },
+      { id: 'b', name: 'Totals', place: '/home/someone/Documents/SQL Server Management Studio/Projects/Sales/totals.sql' }
+    ]
+    await act(async () => { void f.unsavedReview.ask(documents) })
+    const recovery = new SnapshotStore({ entries: documents.map(({ id, name, place }) => ({ id, name, path: place, savedAt: '2026-01-01T00:00:00Z' })) })
+    const container = document.body.appendChild(document.createElement('div')), root = createRoot(container)
+    act(() => { root.render(createElement(WorkbenchProvider, { workbench: { recovery, documents: {} } as unknown as Workbench, children: createElement(RecoveryDialog) })) })
+    cleanups.push(() => { act(() => { root.unmount() }); container.remove() })
+    for (const dialog of [f.dialog()!, container]) {
+      const files = [...dialog.querySelectorAll<HTMLTableCellElement>('tbody td:nth-child(3)')]
+      expect(files.map(cell => cell.title)).toEqual(documents.map(item => item.place))
+      expect(files.map(cell => cell.textContent)).toEqual(documents.map(item => item.place))
+      expect(files.map(cell => cell.querySelector('.path-text-name')?.textContent)).toEqual(['report.sql', 'totals.sql'])
+    }
+  })
   it('keeps Tab inside, both ways', async () => {
     const f = harness()
     await f.ask()
@@ -88,14 +106,14 @@ describe('the Save Changes dialog', () => {
     await f.check('Select all documents')
     expect([...f.dialog()!.querySelectorAll('button')].find(button => button.textContent === 'Save Selected')!.disabled).toBe(true)
   })
-  it('shows Select all as mixed while only some are selected, as Recover Unsaved Queries does', async () => {
+  it('shows Select all as mixed while only some are selected, as Recover Unsaved Documents does', async () => {
     const f = harness()
     await f.ask()
     const recovery = new SnapshotStore({ entries: listed.map(({ id, name }) => ({ id, name, savedAt: '2026-01-01T00:00:00Z' })) })
     const container = document.body.appendChild(document.createElement('div')), root = createRoot(container)
     act(() => { root.render(createElement(WorkbenchProvider, { workbench: { recovery, documents: {} } as unknown as Workbench, children: createElement(RecoveryDialog) })) })
     cleanups.push(() => { act(() => { root.unmount() }); container.remove() })
-    for (const [dialog, all, one, other] of [[f.dialog()!, 'Select all documents', 'Save a.sql', 'Save b.sql'], [container, 'Select all queries', 'Recover a.sql', 'Recover b.sql']] as const) {
+    for (const [dialog, all, one, other] of [[f.dialog()!, 'Select all documents', 'Save a.sql', 'Save b.sql'], [container, 'Select all documents', 'Recover a.sql', 'Recover b.sql']] as const) {
       const box = (label: string) => dialog.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!
       const after = async (label: string) => { await act(async () => { box(label).click() }); return [box(all).checked, box(all).indeterminate] }
       expect([box(all).checked, box(all).indeterminate]).toEqual([true, false])

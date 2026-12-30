@@ -497,6 +497,9 @@ describe('OpenTransactionChip & OpenTransactionPopover UI', () => {
     const popover = document.body.querySelector('.state-chip-popover.query-txn-popover')!
     expect(popover.textContent).not.toContain('Commit All')
     expect(popover.textContent).not.toContain('XACT_STATE()')
+    // UI-276: BigQuery has no nested transactions, so the @@TRANCOUNT / "Session 1" row is omitted.
+    expect([...popover.querySelectorAll('.query-txn-details dt')].map(el => el.textContent)).toEqual(['Open for', 'Project', 'Dataset'])
+    expect(popover.textContent).not.toContain('Session')
 
     const commands = new CommandService({ state: () => contextRecord('win32', { activeDocumentIsQuery: true, activeDocumentProvider: 'sqlserver', activeDocumentConnected: true, queryRunning: false, documentBusy: false, activeDocumentIsMultiServer: false, activeTabHasOpenTransaction: true }) })
     commands.register('query.commitTransaction', { run: () => {} })

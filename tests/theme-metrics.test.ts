@@ -5,7 +5,7 @@ import { gridLimits } from '../src/renderer/src/grid/constants'
 import { explorerLimits } from '../src/shared/explorer/catalog'
 import { defaultSettings } from '../src/shared/settings/catalog'
 import {
-  defaultDensity, densities, densityUse, glyphConditions, glyphSizes, glyphUse, minimumFontSize, motion, radii, reducedMotion, reducedMotionRoot, renderMetricDocs, shadows, spaceScale, typeScale, typeScalePending, windowControls,
+  defaultDensity, densities, densityUse, glyphConditions, glyphSizes, glyphUse, minimumFontSize, motion, radii, reducedMotion, reducedMotionRoot, renderMetricDocs, scaledOverlayHeight, shadows, spaceScale, typeScale, typeScalePending, windowControls,
   type DensityMetrics, type GlyphSizeName, type TypeStepName
 } from '../src/shared/theme/metrics'
 import { cssRules, stylesheetRules, type CssRule } from './fixtures/css-rules'
@@ -73,8 +73,16 @@ describe('metric tokens', () => {
     expect(ascending(Object.values(shadows).map(shadow => shadow.blur))).toBe(true)
     expect([motion.fast.ms, motion.base.ms]).toEqual([80, 120])
     expect(defaultDensity).toBe('compact')
-    // The native controls are centred in the header of each density.
+    // The native controls are centred in the header of each density, and scale with page zoom so the bar never clips controls.
     expect([windowControls(), windowControls('comfortable')]).toEqual([{ overlayHeight: 39, trafficLights: { x: 12, y: 12 } }, { overlayHeight: 43, trafficLights: { x: 12, y: 14 } }])
+    expect([1, 1.2, 1.44, 1.58, 1.728, 1.89].map(factor => scaledOverlayHeight(factor))).toEqual([39, 47, 56, 62, 67, 74])
+    expect(scaledOverlayHeight(1.44, 'comfortable')).toBe(62)
+    expect([scaledOverlayHeight(0), scaledOverlayHeight(-1), scaledOverlayHeight(Number.NaN)]).toEqual([39, 39, 39])
+    expect(scaledOverlayHeight(0.01)).toBe(1)
+    // Main passes the zoom-scaled overlay height to setTitleBarOverlay and refreshes it on every zoom change (UI-186).
+    const main = readFileSync('src/main/index.ts', 'utf8')
+    expect(main).toContain('scaledOverlayHeight(zoomFactor(window.webContents.getZoomLevel()))')
+    expect(main).toContain('window.setTitleBarOverlay({ ...chrome.overlay, height })')
     for (const [name, value] of Object.entries(densities.compact)) expect(densities.comfortable[name as keyof typeof densities.compact], name).toBeGreaterThanOrEqual(value)
   })
   it('sizes all text from the type scale, so nothing is under 11 px, and icons from the glyph sizes', () => {
@@ -161,7 +169,7 @@ describe('metric tokens', () => {
     const loops = timed.filter(({ value }) => /\binfinite\b/.test(value))
     // Transitions run once and use fast, base or move, which reduced motion sets to 0, in every rule but the ones that turn
     // motion off; loops use their own periods.
-    expect(timed.filter(({ value, selector }) => !reduced(selector) && value !== 'none' && !loops.some(loop => loop.value === value) && !/var\(--varia-motion-(?:fast|base|move)\)/.test(value)).map(({ where }) => where)).toEqual([])
+    expect(timed.filter(({ value, selector }) => !reduced(selector) && !/^none(?: !important)?$/.test(value) && !loops.some(loop => loop.value === value) && !/var\(--varia-motion-(?:fast|base|move)\)/.test(value)).map(({ where }) => where)).toEqual([])
     expect(loops.filter(({ value }) => !/var\(--varia-motion-(?:spin|pulse)\)/.test(value)).map(({ where }) => where)).toEqual([])
     const stopped = (selector: string) => rules.some((rule: CssRule) => reduced(rule.selector) && parts(rule.selector).map(unreduced).includes(selector)
       && rule.declarations.some(({ property, value }) => property === 'animation' && value === 'none'))

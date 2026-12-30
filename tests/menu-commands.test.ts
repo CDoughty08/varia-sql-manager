@@ -1191,6 +1191,18 @@ describe('Query Output commands', () => {
     results.closeResults(tab.id)
     expect(commands.isEnabled('output.copyColumnName', args)).toBe(false)
   })
+  it('enables both clear commands only for a result with highlights', async () => {
+    const { commands, resultSelection, tab, on, block } = await ran('win32', { ...queryOutput, resultSets: [descriptor(1), descriptor(2, { index: 1 })] })
+    const first = on('grid'), second = on('grid', { place: 1 })
+    const enabled = (args: CommandArgs) => [commands.isEnabled('output.clearHighlight', args), commands.isEnabled('output.clearAllHighlights', args)]
+    resultSelection.set(tab.id, block())
+    expect(enabled(first)).toEqual([false, false])
+    expect(await commands.execute('output.highlightRows', first, 'menu')).toBe(true)
+    expect(enabled(first)).toEqual([true, true])
+    expect(enabled(second)).toEqual([false, false])
+    expect(await commands.execute('output.clearHighlight', first, 'menu')).toBe(true)
+    expect(enabled(first)).toEqual([false, false])
+  })
   it('act on the result a target was opened on after a result before it has gone, and on nothing for the one that went', async () => {
     const { commands, api, results, resultSelection, tab, on, key, block } = await ran('win32', { ...queryOutput, resultSets: [descriptor(1), descriptor(2, { index: 1 }), descriptor(3, { index: 2 })] })
     // Menus opened on Result 2 and Result 3, with cells selected in Result 3, before Result 2 goes.

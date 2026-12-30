@@ -4,9 +4,10 @@ import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { connectLive } from './fixtures/live-rows.mjs'
 import { enlargeOutput, sizeOutput } from './fixtures/results-pane.mjs'
+import { focusRingSides } from './fixtures/focus-ring.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
 import { checkCanvasUx } from './fixtures/plan-canvas-ux.mjs'
-import { backendReady, clickQueryPlanOption, connectDialogWindow, localGrid, estimateChip, estimateDetails, planCanvas, planViewer, queryBarButton, queryPlanButton, queryPlanOption, documentTabs, editorGroups, editorSlotMismatches, outputPane, outputPosition, outputSash, outputView, outputViews, selectOpenDocument, submitConnect, editorTextbox, toasts } from './fixtures/ui.mjs'
+import { backendReady, caretStatus, inputModeStatus, clickQueryPlanOption, connectDialogWindow, localGrid, estimateChip, estimateDetails, planCanvas, planViewer, queryBarButton, queryPlanButton, queryPlanOption, documentTabs, editorGroups, editorSlotMismatches, outputPane, outputPosition, outputSash, outputView, outputViews, selectOpenDocument, submitConnect, editorTextbox, toasts } from './fixtures/ui.mjs'
 import { parseCalls } from './fixtures/call-log.mjs'
 
 await mkdir('artifacts', { recursive: true })
@@ -146,6 +147,12 @@ try {
     await operatorTree.focus()
     await page.keyboard.press(`${mod}+c`)
     await expect.poll(clipboardText).toMatch(operatorRow)
+    // Its focus ring is clear of the divider beside Object Explorer, and drawn over the selected first row, whose own 1 px
+    // outline lies above it. The click gave it focus from the mouse, and neither focus() nor Ctrl+C counts as the keyboard,
+    // so a plain key has to come first for the ring to show.
+    await page.keyboard.press('Shift')
+    await expect(operatorTree).toBeFocused()
+    await expect.poll(() => focusRingSides(page, operatorTree)).toMatchObject({ left: 2, right: 2, top: 3 })
     // Edit › Copy reaches the focused outline as a copy event, and copies the operator as Ctrl+C does.
     await application.evaluate(({ clipboard }) => clipboard.writeText('before'))
     await operatorTree.dispatchEvent('copy')
@@ -345,15 +352,21 @@ try {
       await viewer.getByRole('treeitem').first().click()
       await properties.getByText('Spill details (2)', { exact: true }).click()
       await expect(properties).toContainText('WritesToTempDb')
-      await properties.getByText('Thread runtime (3 retained entries)', { exact: true }).click()
+      await properties.getByText('Thread runtime (3 entries)', { exact: true }).click()
       await expect(properties.getByText('Thread 0 · entry 1', { exact: true })).toBeVisible()
       await viewer.getByRole('combobox', { name: 'Operator ranking' }).selectOption('rows')
       await expect(viewer.getByRole('treeitem').first()).toContainText('5× underestimate')
+      await expect(caretStatus(page)).toHaveCount(0)
+      await expect(inputModeStatus(page)).toHaveCount(0)
       await page.screenshot({ path: resolve('artifacts', 'plan-diagnostics.png') })
       await page.getByRole('group', { name: 'Execution plan document views' }).getByRole('radio', { name: 'XML source', exact: true }).click()
       await expect(page.getByRole('code')).toContainText('ShowPlanXML')
+      await expect(caretStatus(page)).toBeVisible()
+      await expect(inputModeStatus(page)).toBeVisible()
       await page.screenshot({ path: resolve('artifacts', 'plan-diagnostics-source.png') })
       await page.getByRole('radio', { name: 'Graph', exact: true }).click()
+      await expect(caretStatus(page)).toHaveCount(0)
+      await expect(inputModeStatus(page)).toHaveCount(0)
       // A document-tab round trip while XML source is showing leaves the graph selection independent of the unmoved XML caret.
       const views = page.getByRole('group', { name: 'Execution plan document views' })
       await viewer.getByRole('treeitem').filter({ hasText: 'Sort' }).first().click()

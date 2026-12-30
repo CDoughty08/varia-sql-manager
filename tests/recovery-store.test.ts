@@ -114,12 +114,12 @@ describe('the AutoRecover store', () => {
     const second = new RecoveryStore(folder)
     await expect(second.write({ ...kept, text: 'DROP TABLE x' }, 1)).rejects.toThrow('This AutoRecover copy belongs to an earlier window.')
     // Not listed to it yet: nothing to take or discard.
-    await expect(second.take(kept.id, 1)).rejects.toThrow('This query is no longer offered for recovery.')
+    await expect(second.take(kept.id, 1)).rejects.toThrow('This document is no longer offered for recovery.')
     await second.discard([kept.id], 1)
     expect(await records()).toEqual([kept.id + '.json'])
     await second.list(1)
     // Offered to generation 1: generation 2 still cannot take it.
-    await expect(second.take(kept.id, 2)).rejects.toThrow('This query is no longer offered for recovery.')
+    await expect(second.take(kept.id, 2)).rejects.toThrow('This document is no longer offered for recovery.')
     expect((await second.take(kept.id, 1)).text).toBe('SELECT 1')
     // Taking it moved it to generation 1 of this run, which deletes it as its window closes.
     await second.discardOwned(1)
@@ -162,7 +162,7 @@ describe('the AutoRecover store', () => {
     await store.write({ ...kept[0], text: 'SELECT 2' }, 1)
     await expect(store.write({ ...kept[0], text: 'x'.repeat(2000) }, 1)).rejects.toThrow(recoveryCapMessage)
     expect(await records()).toHaveLength(3)
-    expect(recoveryCapMessage).toBe('AutoRecover keeps at most 64 queries (256 MB).')
+    expect(recoveryCapMessage).toBe('AutoRecover keeps at most 64 documents (256 MB).')
     expect([recoveryLimits.records, recoveryLimits.totalBytes, recoveryLimits.recordBytes]).toEqual([64, 268_435_456, 33_554_432])
     // The largest query, escaped as JSON could be, fits one record.
     expect(JSON.stringify({ text: '\u0001'.repeat(5_000_000) }).length).toBeLessThan(recoveryLimits.recordBytes)
@@ -273,10 +273,10 @@ describe('the AutoRecover store', () => {
     const store = new RecoveryStore(folder)
     await store.list(1)
     expect((await store.take(kept.id, 1)).text).toBe('SELECT 1')
-    await expect(store.take(kept.id, 1)).rejects.toThrow('This query is no longer offered for recovery.')
+    await expect(store.take(kept.id, 1)).rejects.toThrow('This document is no longer offered for recovery.')
     // Nor once it wrote its own copy since.
     await store.write({ ...kept, text: 'SELECT 2' }, 1)
-    await expect(store.take(kept.id, 1)).rejects.toThrow('This query is no longer offered for recovery.')
+    await expect(store.take(kept.id, 1)).rejects.toThrow('This document is no longer offered for recovery.')
   })
 
   it.skipIf(!posix)('makes the folder 0700 and each record 0600', async () => {

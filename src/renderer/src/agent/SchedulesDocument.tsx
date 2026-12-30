@@ -264,7 +264,7 @@ export default function SchedulesDocument({ documentId }: { readonly documentId:
     </div>
     {failure && <InlineError message={failure.message} code={failure.code} context={`Schedules on ${state.server}`} actions={[{ label: 'Retry', disabled: !service.canRefresh(documentId), run: () => service.refresh(documentId) }]} />}
     {model?.truncated && <p className="field-note">{schedulesText.truncated}</p>}
-    {state.phase === 'loading' && !model ? <Skeleton /> : model && timeline && timelineRead ? <SchedulesTimeline documentId={documentId} model={timelineRead} span={state.span ?? 'day'}
+    {state.phase === 'loading' && !model ? <Skeleton /> : model && timeline && timelineRead ? <SchedulesTimeline documentId={documentId} model={timelineRead} filtered={!!timelineFilter.trim()} span={state.span ?? 'day'}
       onSpan={span => service.setSpan(documentId, span)} onOpenJob={name => service.openJob(documentId, name)} onOpenSchedule={id => service.openSchedule(documentId, id)} />
       : model && <ResizableSplit className="agent-schedules-split" mainClassName="agent-schedules-main" railClassName="agent-schedules-rail"
         storageKey="agent.schedules.detail" side="right" defaultWidth={472} minWidth={360} maxWidth={660} minOtherWidth={340} narrowStackWidth={680}

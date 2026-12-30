@@ -214,7 +214,7 @@ try {
   await expect.poll(async () => (await rows()).length).toBe(12)
   await expect(liveGridOverlay(frame)).toHaveCount(0)
   await app.evaluate(() => globalThis.__variaTest.kill())
-  await expect(liveGridOverlay(frame)).toHaveText('This live view lost its rows because the SQL backend restarted.')
+  await expect(liveGridOverlay(frame)).toHaveText('This live view lost its rows because the SQL backend stopped.')
   expect((await live('grid')).lost).toBe(true)
   await page.screenshot({ path: 'artifacts/live-grid-lost.png' })
   await live('unmountGrid')

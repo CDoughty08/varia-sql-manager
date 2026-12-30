@@ -13,7 +13,7 @@ import type { Workbench } from '../src/renderer/src/core/workbench'
 import type { ResultGridProps } from '../src/renderer/src/grid/ResultGrid'
 import { gridLimits as g } from '../src/renderer/src/grid/constants'
 import { scrollbarSize } from '../src/renderer/src/grid/ResultsStack'
-import ResultsTabs, { groupView, selectedEntry, tabsFold, tabsLeast, tabsNeed, tabWindow, topItems } from '../src/renderer/src/grid/ResultsTabs'
+import ResultsTabs, { groupView, measureStripLayout, selectedEntry, tabsFold, tabsLeast, tabsNeed, tabWindow, topItems } from '../src/renderer/src/grid/ResultsTabs'
 import { comparisonSideChars, comparisonTabLabel, filterRows, jumpResult, pickerRequests, pickerRows, pickerScroll, pickerSummary, pickerWindow, shortenDistinct, shortenMiddle, stackReveals, stepResult, stepView } from '../src/renderer/src/grid/result-picker'
 import { pickerRowHeight, pickerRowsShown } from '../src/renderer/src/grid/ResultsPicker'
 import { minGridHeight, revealLeft } from '../src/renderer/src/grid/stack'
@@ -219,9 +219,10 @@ describe('results as tabs', () => {
     const small = tabsNeed({ ...tab, settled })
     expect(small).toBeLessThan(g.resultTabsHeight + floor)
     expect(small).toBeGreaterThan(g.resultTabsHeight)
-    // The strip's divider stops before an empty result's row of tabs would fold away, as it does in the room it needs.
+    // A completed empty result now has as much room for its message as a one-row set has for its row and summary.
     settled.set(`${tab.sets[0].descriptor.generation}:${tab.sets[0].descriptor.resultId}`, { rows: 0, strip: false })
-    expect(tabsFold(tabsNeed({ ...tab, settled }), scrollbarSize(), false)).toBe('none')
+    expect(tabsNeed({ ...tab, settled })).toBe(small)
+    expect(tabsFold(tabsNeed({ ...tab, settled }), scrollbarSize(), false)).toBeUndefined()
     const empty = tabsLeast({ ...tab, settled })
     expect(tabsFold(empty, scrollbarSize(), false)).toBeUndefined()
     // A comparison shows its toolbar over the same rows.
@@ -1169,6 +1170,8 @@ describe('named results as tabs', () => {
     expect(all('.rt-tab').map(element => element.dataset.named ?? null)).toEqual(['true', null, 'true', null])
     // The name is the tab's text alone: the tab's widest is a theme metric and the text ends in an ellipsis there.
     expect(all('.rt-tab .rt-name')[0].textContent).toBe(long)
+    expect(all('.rt-tab .rt-name')[0].classList.contains('tab-label')).toBe(true)
+    expect(all('.rt-tab .rt-name')[0].getAttribute('data-label')).toBe(long)
     expect(all('.rt-tab .rt-name')[0].children).toHaveLength(0)
     // A named result's tab and close button are named with its number too, for a screen reader; others as before.
     expect(resultTabs().map(button => button.getAttribute('aria-label'))).toEqual([`${long}, Result 1`, null, 'Totals, Result 3', `Differences: ${long} → Result 2`])
@@ -1312,5 +1315,50 @@ describe('a comparison\'s tab label', () => {
     expect(Array.from(right).length).toBeLessThanOrEqual(comparisonSideChars)
     expect(left).toContain('🚀')
     expect(right).toContain('🔥')
+  })
+})
+
+describe('measureStripLayout in a narrow strip (UI-190)', () => {
+  it('keeps an 87 px selected tab whole in an 89 px strip with 1 hidden and no fade over it', () => {
+    const row = document.createElement('div')
+    const strip = document.createElement('div')
+    row.append(strip)
+    const tab1 = document.createElement('div')
+    tab1.className = 'rt-tab'
+    const tab2 = document.createElement('div')
+    tab2.className = 'rt-tab'
+    tab2.setAttribute('data-selected', '')
+    strip.append(tab1, tab2)
+    Object.defineProperty(strip, 'clientWidth', { value: 89, configurable: true })
+    Object.defineProperty(strip, 'scrollWidth', { value: 176, configurable: true })
+    Object.defineProperty(tab1, 'offsetLeft', { value: 0, configurable: true })
+    Object.defineProperty(tab1, 'offsetWidth', { value: 87, configurable: true })
+    Object.defineProperty(tab2, 'offsetLeft', { value: 89, configurable: true })
+    Object.defineProperty(tab2, 'offsetWidth', { value: 87, configurable: true })
+    strip.scrollLeft = 0
+
+    const hidden = measureStripLayout(strip, 2, true)
+    expect(hidden).toBe(1)
+    expect(strip.scrollLeft).toBe(87)
+    expect(row.hasAttribute('data-clip-start')).toBe(false)
+    expect(row.hasAttribute('data-clip-end')).toBe(false)
+
+    // With Result 1 selected in the same 89 px strip, Result 1 stays whole with no end fade over its close button.
+    tab2.removeAttribute('data-selected')
+    tab1.setAttribute('data-selected', '')
+    const hiddenFirst = measureStripLayout(strip, 2, true)
+    expect(hiddenFirst).toBe(1)
+    expect(strip.scrollLeft).toBe(0)
+    expect(row.hasAttribute('data-clip-start')).toBe(false)
+    expect(row.hasAttribute('data-clip-end')).toBe(false)
+
+    // Scrolled by the reader so that the edge cuts it, the selected tab fades there like any other.
+    strip.scrollLeft = 30
+    expect(measureStripLayout(strip, 2, false)).toBe(2)
+    expect(row.hasAttribute('data-clip-start')).toBe(true)
+    tab1.removeAttribute('data-selected')
+    tab2.setAttribute('data-selected', '')
+    expect(measureStripLayout(strip, 2, false)).toBe(2)
+    expect(row.hasAttribute('data-clip-end')).toBe(true)
   })
 })

@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
+import { compare, specificity } from './fixtures/css-cascade'
 import { stylesheetRules } from './fixtures/css-rules'
 
 // Steps › Flow in a narrow pane (a split editor): the side panel, 380 px or 560 px with the docked editor, would leave the graph no width,
@@ -35,4 +36,24 @@ it('stacks the Flow side panel under the graph when the pane cannot fit both, on
   // Stacked, the graph keeps a height of its own: a grid row, not what is left of a fixed body.
   expect(valueOf('.agent-flow-body, .agent-flow-body[data-wide]', 'grid-template-rows', narrow)).toBe('clamp(280px, 50vh, 520px) auto')
   expect(valueOf('.agent-flow-body, .agent-flow-body[data-wide]', 'height', narrow)).toBe('auto')
+})
+
+it('keeps the Flow run steps header flush with the top of its scroll panel and draws a bottom line', () => {
+  expect(valueOf('.agent-flow-side', 'padding')).toBe('0')
+  expect(valueOf('.agent-flow-side-inner', 'padding')).toBe('var(--varia-space-3)')
+  // One line, not the table's own border with a shadow above it.
+  const head = '.agent-table.agent-flow-passes thead th'
+  expect(valueOf(head, 'box-shadow')).toBe('inset 0 -1px 0 var(--varia-panel-border)')
+  expect(valueOf(head, 'border-bottom')).toBe('0')
+  expect(compare(specificity(head), specificity('.agent-table thead th'))).toBeGreaterThan(0)
+})
+
+it('colors Flow check codicons and SVG icons via data-icon and stacks the fix button under full-width detail', () => {
+  expect(valueOf('.agent-flow-check', 'grid-template-columns')).toBe('18px minmax(0, 1fr)')
+  expect(valueOf('.agent-flow-check > [data-icon]', 'color')).toBe('var(--varia-warningForeground)')
+  expect(valueOf('.agent-flow-check[data-tone="ok"] > [data-icon]', 'color')).toBe('var(--varia-successForeground)')
+  expect(valueOf('.agent-flow-check[data-tone="error"] > [data-icon]', 'color')).toBe('var(--varia-errorForeground)')
+  expect(valueOf('.agent-flow-check > button', 'grid-column')).toBe('2')
+  expect(valueOf('.agent-flow-check > button', 'justify-self')).toBe('start')
+  expect(valueOf('.agent-flow-check > button', 'border-color')).toBe('var(--varia-button-border)')
 })

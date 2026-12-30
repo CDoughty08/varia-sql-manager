@@ -104,6 +104,7 @@ describe('BackendBanner single-crash Copy details', () => {
       api.push({ status: 'restarting', generation: 1, retryInMs: 0, lost: { generation: 1, reason: 'crash', connections: 1, queries: 0 }, details: 'boom' })
       api.push(readyBackend(2))
     })
+    expect([popover()?.dataset.tone, chip()?.dataset.tone]).toEqual(['warning', 'warning'])
     await press('Reconnect All')
     expect(reconnectAll).toHaveBeenCalledOnce()
     expect(document.activeElement).toBe(editor)

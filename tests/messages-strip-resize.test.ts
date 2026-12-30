@@ -166,6 +166,55 @@ describe('the Messages strip', () => {
     live(f, id, 'warning 2', 'server')
     expect(pane.toggle().getAttribute('aria-expanded')).toBe('false')
   })
+  it('keeps the strip line closed in place while a rerun is running, even when row-count info arrives mid-run', () => {
+    const f = fixture(), id = f.query('a.sql')
+    live(f, id, 'q1', 'server')
+    const pane = f.mount(id)
+    expect(pane.strip()).not.toBeNull()
+    // Expand the strip on the first run so tab.strip carries over as true into the rerun.
+    act(() => pane.toggle().click())
+    expect(pane.toggle().getAttribute('aria-expanded')).toBe('true')
+    // Start a rerun: the strip stays mounted and closed as "Messages · running" until a readable message or finish.
+    act(() => { f.results.begin(id, 'q2') })
+    expect(pane.strip()).not.toBeNull()
+    expect(pane.toggle().textContent).toContain('running')
+    expect(pane.toggle().getAttribute('aria-expanded')).toBe('false')
+    // Streaming a non-readable info message mid-run must NOT pop the strip open or flip the line prematurely.
+    act(() => { f.results.addMessage(id, '(1 row affected)', 'info') })
+    expect(pane.toggle().textContent).toContain('running')
+    expect(pane.toggle().getAttribute('aria-expanded')).toBe('false')
+    // Close user preference and rerun without readable messages: when the rerun finishes, the line drops cleanly.
+    act(() => { f.results.finish(id, 'q2', { summary: summaryOf([descriptor(2, { rowsRead: 0, rowsStored: 0, rowsAvailable: 0 })], { messages: [{ text: '(1 row affected)', kind: 'info' }] }) }) })
+    expect(pane.toggle().getAttribute('aria-expanded')).toBe('true')
+    act(() => pane.toggle().click())
+    expect(pane.strip()).toBeNull()
+    live(f, id, 'q3', 'server')
+    act(() => { f.results.begin(id, 'q4') })
+    expect(pane.toggle().textContent).toContain('running')
+    act(() => { f.results.finish(id, 'q4', { summary: summaryOf([descriptor(3, { rowsRead: 0, rowsStored: 0, rowsAvailable: 0 })], { messages: [{ text: '(1 row affected)', kind: 'info' }] }) }) })
+    expect(pane.strip()).toBeNull()
+    pane.close()
+  })
+  it('keeps the focus on its line through a rerun, and gives it to the shown tab when the run leaves nothing to read', async () => {
+    const f = fixture(), id = f.query('a.sql')
+    live(f, id, 'q1', 'server')
+    const pane = f.mount(id), toggle = pane.toggle()
+    act(() => toggle.focus())
+    // Unavailable while the query runs, but focusable: a disabled button would drop the focus, and the next F5 with it.
+    act(() => { f.results.begin(id, 'q2') })
+    expect([pane.toggle(), document.activeElement]).toEqual([toggle, toggle])
+    expect([toggle.disabled, toggle.getAttribute('aria-disabled')]).toEqual([false, 'true'])
+    act(() => toggle.click())
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    const finish = (queryId: string, kind: MessageEntry['kind'], resultId: number) => act(() => { f.results.finish(id, queryId, { summary: summaryOf([descriptor(resultId, { rowsRead: 0, rowsStored: 0, rowsAvailable: 0 })], { messages: [{ text: 'A message', kind }] }) }) })
+    finish('q2', 'server', 2)
+    expect([pane.toggle(), document.activeElement]).toEqual([toggle, toggle])
+    expect(toggle.hasAttribute('aria-disabled')).toBe(false)
+    act(() => { f.results.begin(id, 'q3') })
+    finish('q3', 'info', 3)
+    expect(pane.strip()).toBeNull()
+    await vi.waitFor(() => expect(document.activeElement).toBe(pane.host.querySelector('[data-output-tab="results"]')))
+  })
   it('leaves room for one whole grid in either layout, even over empty results', () => {
     for (const layout of ['stacked', 'tabs'] as const) {
       const f = fixture(), id = f.query('a.sql')
@@ -219,6 +268,20 @@ describe('the Messages strip', () => {
     }
     expect(band().getAttribute('aria-expanded')).toBe('false')
     expect(pane.values()[2]).toBe(600 - floor - multiStackHeaderHeight)
+  })
+})
+
+describe('the Messages line during the next run', () => {
+  it('is marked as starting until the run has gone on long enough to see, so that high contrast grays it no sooner', () => {
+    const { query, run, mount, queries, results } = fixture()
+    const ids = [query('quick.sql'), query('long.sql')], startedAt = [Date.now() + 60_000, Date.now() - 60_000]
+    ids.forEach(id => run(id, 'first'))
+    const snapshot = Object.fromEntries(ids.map((id, index) => [id, { running: { queryId: 'second', connectionId: 'c', startedAt: startedAt[index] } }]))
+    vi.spyOn(queries, 'getSnapshot').mockReturnValue(snapshot as unknown as ReturnType<typeof queries.getSnapshot>)
+    act(() => ids.forEach(id => results.begin(id, 'second')))
+    const [quick, long] = ids.map(id => mount(id))
+    expect([quick, long].map(pane => pane.toggle().getAttribute('aria-disabled'))).toEqual(['true', 'true'])
+    expect([quick, long].map(pane => pane.strip().hasAttribute('data-run-starting'))).toEqual([true, false])
   })
 })
 

@@ -30,24 +30,31 @@ afterEach(() => {
   document.body.replaceChildren()
 })
 
-function fixture(o: { owner?: HTMLElement; hold?: boolean; fails?: Error; anchor?: DOMRect; size?: { width: number; height: number }; onResized?(size: { width: number; height: number }): void } = {}) {
-  const ticks = new Array<boolean>(distinct).fill(true)
+function fixture(o: { owner?: HTMLElement; hold?: boolean; fails?: Error; anchor?: DOMRect; size?: { width: number; height: number }; onResized?(size: { width: number; height: number }): void; distinctCount?: number; nulls?: number; rows?: number } = {}) {
+  const count = o.distinctCount ?? distinct
+  const nulls = o.nulls ?? 0
+  const rows = o.rows ?? count
+  const ticks = new Array<boolean>(count).fill(true)
+  let nullsChecked = true
   const reads: Read[] = [], tickRequests: Tick[] = []
   let hold = o.hold ?? false
   const answer = (o: Read['o']): ResultsDistinctReadResult => {
     const values: DistinctValue[] = []
-    for (let group = o.offset; group < Math.min(distinct, o.offset + o.count); group++) values.push({ group, row: group, text: 'v' + String(group).padStart(5, '0'), count: 1, checked: ticks[group]! })
-    return { total: distinct, offset: o.offset, values, checked: ticks.filter(Boolean).length, nullsChecked: true }
+    for (let group = o.offset; group < Math.min(count, o.offset + o.count); group++) values.push({ group, row: group, text: 'v' + String(group).padStart(5, '0'), count: 1, checked: ticks[group]! })
+    return { total: count, offset: o.offset, values, checked: ticks.filter(Boolean).length, nullsChecked }
   }
   const list: DistinctList = {
     generation: 1, resultId: 3, snapshotId: 7, column: 0,
-    summary: { snapshotId: 7, rows: distinct, complete: true, nulls: 0, distinct, approximate: false, checked: distinct, nullsChecked: true },
+    summary: { snapshotId: 7, rows, complete: true, nulls, distinct: count, approximate: false, checked: count, nullsChecked },
     read: vi.fn((o: Read['o']) => new Promise<ResultsDistinctReadResult>((resolve, reject) => {
       const read = { o, resolve: () => resolve(answer(o)), reject }
       reads.push(read)
       if (!hold) read.resolve()
     })),
-    tick: vi.fn(() => new Promise<ResultsDistinctTickResult>((resolve, reject) => { tickRequests.push({ resolve, reject }) })),
+    tick: vi.fn((req) => new Promise<ResultsDistinctTickResult>((resolve, reject) => {
+      if (req.nulls !== undefined) nullsChecked = req.nulls
+      tickRequests.push({ resolve, reject })
+    })),
     close: vi.fn(async () => undefined)
   }
   const results = { columnValues: vi.fn(async () => { if (o.fails) throw o.fails; return list }), applyColumnFilter: vi.fn(() => true), sortOf: () => undefined }
@@ -148,6 +155,18 @@ describe('column filter popover', () => {
     await left.settle()
     expect([left.dialog().style.left, left.dialog().style.height, left.dialog().dataset.side]).toEqual(['398px', '500px', 'left'])
     expect(left.dialog().classList.contains('sized')).toBe(true)
+  })
+  it('keeps the filter selects compact and names both ends of a range before a choice is made', async () => {
+    const view = fixture()
+    await view.settle()
+    const dialog = view.dialog()
+    const condition = dialog.querySelector<HTMLSelectElement>('select[aria-label="Condition"]')!
+    act(() => { condition.value = 'between'; condition.dispatchEvent(new Event('change', { bubbles: true })) })
+    await view.settle()
+    const selects = Array.from(dialog.querySelectorAll('select'))
+    expect(selects.map(field => field.getAttribute('aria-label'))).toEqual(['Order values by', 'Condition', 'Lowest value', 'Highest value'])
+    expect.soft(selects.every(field => field.classList.contains('ui-field'))).toBe(true)
+    expect(selects.slice(2).map(field => field.options[0]!.textContent)).toEqual(['Lowest value…', 'Highest value…'])
   })
   it('resizes from its corner grip and hands the new size on when the drag ends', async () => {
     const resized = vi.fn()
@@ -756,6 +775,58 @@ describe('column filter popover', () => {
       await act(async () => { view.tickRequests.shift()!.resolve({ checked: 0, nullsChecked: true }); await Promise.resolve() })
       await view.settle()
       expect(tickCalls(view)).toEqual([{ checked: false, all: true }, { checked: true, all: true, search: '  v00' }])
+      view.unmount()
+    } finally { vi.useRealTimers() }
+  })
+
+  it('counts NULL consistently in the summary sentence, search matches and ticked count when the column has NULLs', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const view = fixture({ distinctCount: 67, nulls: 33, rows: 100 })
+      let withU = 0
+      const baseRead = vi.mocked(view.list.read).getMockImplementation()!
+      vi.mocked(view.list.read).mockImplementation(async o => {
+        if (!o.search) return baseRead(o)
+        const needle = o.search.toLowerCase()
+        const matching: DistinctValue[] = []
+        for (let group = 0; group < 67; group++) {
+          const text = 'v' + String(group).padStart(5, '0') + (group < withU ? 'u' : '')
+          if (text.toLowerCase().includes(needle)) matching.push({ group, row: group, text, count: 1, checked: view.ticks[group]! })
+        }
+        return { total: matching.length, offset: o.offset, values: matching.slice(o.offset, o.offset + o.count), checked: view.ticks.filter(Boolean).length, nullsChecked: true }
+      })
+      await view.settle()
+      const foot = () => view.dialog().querySelector('.column-filter-body + .column-filter-note')?.textContent
+      expect(actionNames(view)).toEqual(['Tick all (68)', 'Untick all (68)', 'Invert ticks'])
+      expect(foot()).toBe('67 values and NULL in 100 rows. 68 ticked.')
+      // Searching "null" matches NULL (1 match) and agrees with Tick the matches (1).
+      const search = view.dialog().querySelector('input[type="search"]') as HTMLInputElement
+      const type = async (value: string) => {
+        act(() => {
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, value)
+          search.dispatchEvent(new Event('input', { bubbles: true }))
+        })
+        await act(async () => { vi.advanceTimersByTime(250) })
+        await view.settle()
+      }
+      await type('null')
+      expect(foot()).toBe('NULL matches. 68 ticked.')
+      // NULL is named only when it matches too, and never counted among the values.
+      await type('v00001')
+      expect(foot()).toBe('1 of 67 values match. 68 ticked.')
+      await type('zzz')
+      expect(foot()).toBe('0 of 67 values match. 68 ticked.')
+      withU = 11
+      await type('u')
+      expect(foot()).toBe('11 of 67 values and NULL match. 68 ticked.')
+      expect(actionNames(view)).toContain('Tick the matches (12)')
+      await type('')
+      // Unticking NULL reduces the ticked count by 1 so both counts stay in agreement.
+      const nullRow = view.checkboxes()[0]
+      click(nullRow)
+      await act(async () => { view.tickRequests.shift()?.resolve({ checked: 67, nullsChecked: false }); await Promise.resolve() })
+      await view.settle()
+      expect(foot()).toBe('67 values and NULL in 100 rows. 67 ticked.')
       view.unmount()
     } finally { vi.useRealTimers() }
   })

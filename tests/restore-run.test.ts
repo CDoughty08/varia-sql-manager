@@ -187,6 +187,7 @@ describe('what a restore still needs', () => {
     const fixture = await opened(), { restore, id } = fixture, page = mount(fixture)
     act(() => restore.updateDraft(id, { source: 'device', devices: ['B:\\Backup\\Sales_full1.bak'] }))
     act(() => restore.openDialog(id, 'devices'))
+    expect(document.querySelector('.server-files-label')?.textContent).toBe('Backup media:')
     const row = [...document.querySelectorAll('[role="option"]')].find(item => item.textContent!.includes('Sales_full1.bak'))!
     expect([row.querySelector('.path-text-folder')?.textContent, row.querySelector('.path-text-name')?.textContent]).toEqual(['B:\\Backup\\', 'Sales_full1.bak'])
     act(() => restore.openDialog(id, undefined))

@@ -61,8 +61,25 @@ export function messageTail(tab: Pick<TabResults, 'status' | 'messages' | 'notic
   return lines
 }
 
-function positionOf(instance: MonacoEditor.IStandaloneCodeEditor, following: boolean, shownError: number): MessagePosition {
-  return { top: instance.getScrollTop(), selection: instance.getSelection() ?? undefined, following, shownError }
+function positionOf(instance: MonacoEditor.IStandaloneCodeEditor, following: boolean, shownError: number, automaticStrip: boolean): MessagePosition {
+  return { top: instance.getScrollTop(), selection: instance.getSelection() ?? undefined, following, shownError, automaticStrip }
+}
+
+/** Show the last visual line without cutting the first one, even in a wrapped message. */
+function stripEnd(instance: MonacoEditor.IStandaloneCodeEditor): number {
+  const height = instance.getLayoutInfo().height
+  const scrollHeight = instance.getScrollHeight()
+  const limit = scrollHeight - height
+  const padding = instance.getRawOptions().padding?.bottom ?? compactPaddingBottomPx
+  if (limit <= padding) return 0
+  const first = instance.getTopForLineNumber(1)
+  const line = instance.getLineHeightForPosition({ lineNumber: 1, column: 1 })
+  // Even when the strip is shorter than one line, stop at the start of the last visual line.
+  const content = scrollHeight - padding - first
+  const end = first + Math.ceil((content - Math.max(height, line)) / line) * line
+  // Monaco clamps the requested scroll. Leave just enough space for the final error to fit.
+  if (end > limit) instance.updateOptions({ padding: { top: first, bottom: padding + end - limit } })
+  return end
 }
 
 interface ModelSyncState {
@@ -407,6 +424,13 @@ function MessageLog({ id, tabId, tab, name, firstError, visible = true }: Messag
 
   const atBottom = useRef(true)
   const shownError = useRef(-1)
+  const autoStripTop = useRef<number | undefined>(undefined)
+  const revealStrip = useCallback((instance: MonacoEditor.IStandaloneCodeEditor, line?: number) => {
+    autoStripTop.current = undefined
+    const end = stripEnd(instance)
+    autoStripTop.current = line === undefined ? end : Math.min(instance.getTopForLineNumber(line), end)
+    instance.setScrollTop(autoStripTop.current)
+  }, [])
 
   // Latest state refs read by Monaco event callbacks without tearing down the editor instance.
   const latestRef = useRef<{
@@ -524,7 +548,7 @@ function MessageLog({ id, tabId, tab, name, firstError, visible = true }: Messag
                 hasWrappedLineBelow = posBottom + 1 < instance.getTopForLineNumber(lineNumber + 1)
               } else {
                 const scrollHeight = instance.getScrollHeight?.()
-                const bottomPadding = latestRef.current.firstError ? compactPaddingBottomPx : fullPaddingBottomPx
+                const bottomPadding = latestRef.current.firstError ? instance.getRawOptions().padding?.bottom ?? compactPaddingBottomPx : fullPaddingBottomPx
                 hasWrappedLineBelow = scrollHeight === undefined || posBottom + 1 < scrollHeight - bottomPadding
               }
             }
@@ -698,10 +722,18 @@ function MessageLog({ id, tabId, tab, name, firstError, visible = true }: Messag
       const layout = instance.getLayoutInfo?.()
       const height = layout?.height ?? 0
       // Appending lines changes scrollHeight without a scroll by the reader.
-      if (event.scrollTopChanged !== false) atBottom.current = event.scrollTop + height >= event.scrollHeight - 6
+      if (event.scrollTopChanged !== false) {
+        // Resizing can clamp the automatic position. Any other scroll gives control to the reader.
+        const target = autoStripTop.current
+        if (target !== undefined && event.scrollTop !== Math.min(target, Math.max(0, event.scrollHeight - height))) autoStripTop.current = undefined
+        atBottom.current = event.scrollTop + height >= event.scrollHeight - 6
+        if (!latestRef.current.firstError && !atBottom.current && shownError.current === -1) shownError.current = 0
+      }
       syncVisibleWidgets(!!event.scrollLeftChanged)
     })
     const onLayout = instance.onDidLayoutChange?.(() => {
+      const { doc, firstError, visible } = latestRef.current
+      if (firstError && visible && doc && autoStripTop.current !== undefined && instance.getModel() && instance.getLayoutInfo().height > 0) revealStrip(instance, doc.firstErrorLine)
       const next = editorWrapMetrics(instance)
       if (Math.abs(next.charWidth - lastWrapMetricsRef.current.charWidth) > 0.25 || next.viewportColumn !== lastWrapMetricsRef.current.viewportColumn) {
         applyDecorations()
@@ -744,7 +776,7 @@ function MessageLog({ id, tabId, tab, name, firstError, visible = true }: Messag
       created.dispose()
       editorRef.current = undefined
     }
-  }, [hasMonaco, visible, workbench, ownerDoc, hostVersion, applyDecorations, clearDecorations, clearWidgets, syncVisibleWidgets])
+  }, [hasMonaco, visible, workbench, ownerDoc, hostVersion, applyDecorations, clearDecorations, clearWidgets, syncVisibleWidgets, revealStrip])
 
   // Sync padding when toggling compact strip vs full pane.
   useEffect(() => {
@@ -786,12 +818,22 @@ function MessageLog({ id, tabId, tab, name, firstError, visible = true }: Messag
     return () => {
       const state = modelStateRef.current, instance = editorRef.current?.instance
       if (state?.view === view && state.filter === view.filter && instance && !state.model.isDisposed()) {
-        view.position = positionOf(instance, atBottom.current, shownError.current)
+        view.position = positionOf(instance, atBottom.current, shownError.current, autoStripTop.current !== undefined)
       } else if (!hasMonaco && log && validFilter === view.filter) {
         view.position = { top: log.scrollTop, following: atBottom.current, shownError: shownError.current }
       }
     }
   }, [visible, ownerDoc, view, validFilter, hasMonaco, workbench])
+
+  // The full log jumps to the first error once, the first time it is shown for a finished run. Read while its run ended, it
+  // stays where the reader has it: at the end, or where they scrolled to. Before the effects below, which scroll.
+  const readWhileRunning = useRef<object | undefined>(undefined)
+  useLayoutEffect(() => {
+    const running = tab.status === 'running'
+    if (!firstError && visible && !running && readWhileRunning.current === view && shownError.current === -1) shownError.current = 0
+    readWhileRunning.current = visible && running ? view : undefined
+  }, [visible, view, firstError, tab.status])
+  const jumpsToError = (line: number) => firstError ? shownError.current !== line : tab.status !== 'running' && shownError.current === -1
 
   // Sync text and decorations. Dispose the old model even when its lightweight view state survives.
   useLayoutEffect(() => {
@@ -822,6 +864,7 @@ function MessageLog({ id, tabId, tab, name, firstError, visible = true }: Messag
 
     let state = modelStateRef.current
     const needsNewModel = !state || state.model.isDisposed() || state.view !== view
+    if (needsNewModel || state?.filter !== validFilter) autoStripTop.current = undefined
     let fullSync = needsNewModel
     let restore: MessagePosition | undefined
     if (needsNewModel) {
@@ -911,7 +954,7 @@ function MessageLog({ id, tabId, tab, name, firstError, visible = true }: Messag
           builder.appendTail(tail)
           const nextText = builder.getText()
           if (state.model.getValue() !== nextText) {
-            if (state.filter === validFilter) restore = positionOf(instance, atBottom.current, shownError.current)
+            if (state.filter === validFilter) restore = positionOf(instance, atBottom.current, shownError.current, autoStripTop.current !== undefined)
             state.model.setValue(nextText)
           }
           // Two servers can print identical lines. Their selections still belong to different filters.
@@ -938,29 +981,39 @@ function MessageLog({ id, tabId, tab, name, firstError, visible = true }: Messag
 
     const doc = latestRef.current.doc
     if (!doc) return
+    const errorLine = doc.firstErrorLine
     if (restore) {
       if (restore.selection) instance.setSelection(restore.selection)
-      instance.setScrollTop(restore.top)
+      if (firstError && restore.automaticStrip) revealStrip(instance, errorLine)
+      else {
+        // A reader can scroll back into the space reserved by the earlier reveal.
+        if (firstError && (errorLine !== undefined || tab.status === 'cancelled')) stripEnd(instance)
+        instance.setScrollTop(restore.top)
+      }
       atBottom.current = restore.following
       shownError.current = restore.shownError
     } else if (needsNewModel) {
       atBottom.current = tab.status === 'running'
       shownError.current = -1
     }
-    if (firstError && doc.firstErrorLine !== undefined) {
-      if (shownError.current !== doc.firstErrorLine) {
-        shownError.current = doc.firstErrorLine
-        // At the very top: the line is the error's heading, and the strip is only a few lines tall for the text under it.
-        const top = instance.getTopForLineNumber?.(doc.firstErrorLine)
+    if (errorLine !== undefined && jumpsToError(errorLine)) {
+      shownError.current = errorLine
+      atBottom.current = false
+      // At the very top: the line is the error's heading, and the strip is only a few lines tall for the text under it.
+      if (firstError) revealStrip(instance, errorLine)
+      else {
+        const top = instance.getTopForLineNumber?.(errorLine)
         if (top !== undefined) instance.setScrollTop?.(top)
       }
-    } else if (atBottom.current && doc.lineCount > 0) {
+    } else if (firstError && errorLine === undefined && tab.status === 'cancelled' && atBottom.current && doc.lineCount > 0) {
+      revealStrip(instance)
+    } else if (!(firstError && errorLine !== undefined) && atBottom.current && doc.lineCount > 0) {
       const scrollHeight = instance.getScrollHeight?.()
       const layoutHeight = instance.getLayoutInfo?.()?.height ?? 0
       if (scrollHeight !== undefined && scrollHeight > layoutHeight) instance.setScrollTop?.(scrollHeight - layoutHeight)
     }
     syncVisibleWidgets(fullSync)
-  }, [hasMonaco, editorVersion, visible, tab.messages, tail, multi, showTargetLabels, targetLabels, runKey, view, validFilter, firstError, tab.status, workbench.monaco, ownerDoc, applyDecorations, appendDecorations, clearDecorations, clearWidgets, syncVisibleWidgets])
+  }, [hasMonaco, editorVersion, visible, tab.messages, tail, multi, showTargetLabels, targetLabels, runKey, view, validFilter, firstError, tab.status, workbench.monaco, ownerDoc, applyDecorations, appendDecorations, clearDecorations, clearWidgets, syncVisibleWidgets, revealStrip])
 
   // Fallback DOM scrolling when Monaco is unavailable (SSR / minimal test doubles).
   useLayoutEffect(() => {
@@ -975,15 +1028,13 @@ function MessageLog({ id, tabId, tab, name, firstError, visible = true }: Messag
     if (hasMonaco || !visible) return
     const element = logElementRef.current
     if (!element) return
-    const error = firstError ? filtered.findIndex(item => isRunError(item.entry)) : -1
-    if (error >= 0) {
-      if (shownError.current === error) return
+    const error = firstError || tab.status !== 'running' ? filtered.findIndex(item => isRunError(item.entry)) : -1
+    if (error >= 0 && jumpsToError(error)) {
       shownError.current = error
+      atBottom.current = false
       const line = element.children[error]
       if (line) element.scrollTop += line.getBoundingClientRect().top - element.getBoundingClientRect().top - element.clientTop
-      return
-    }
-    if (atBottom.current) element.scrollTop = element.scrollHeight
+    } else if (!(firstError && error >= 0) && atBottom.current) element.scrollTop = element.scrollHeight
   }, [hasMonaco, visible, filtered, tail.length, tab.summary?.job, multiJobs.length, firstError, runKey, validFilter, tab.status])
 
   const resolvedStatus = endedStatus(tab.status, tab.closedFrom)

@@ -9,7 +9,7 @@ import { resolve } from 'node:path'
 import { explorerRow, explorerStatics } from './fixtures/explorer-tree.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
 import {
-  anyResultGrid, backendReady, connectDialogWindow, crossEngineBar, crossEngineGuardStrip, crossEnginePane,
+  anyResultGrid, backendReady, connectDialogWindow, crossEngineBar, crossEngineChips, crossEngineGuardStrip, crossEnginePane,
   expectEditorShown, explorerMultiBar, explorerTree, part, editorTextbox, gridCell, messages, messagesFilterBar, outputPane, outputPosition, multiExecuteDialog, multiRunSummary, multiTargetPopover,
   multiTargetTrigger, outputView, placesDuring, queryBarButton, quickInputBox, resultTab, serverTypeChoice, submitConnect, toolbarButton,
   queryCostPrompt
@@ -386,6 +386,20 @@ try {
   const bqPane = crossEnginePane(page, 'bigquery')
   await expect(sqlPane).toBeVisible()
   await expect(bqPane).toBeVisible()
+  // A server name shows whole before any database gets room, and a database is readable or left out.
+  let databasesLeftOut = 0
+  for (const width of [1360, 1200, 1100, 1024]) {
+    await resizeContent(application, page, width, 860)
+    for (const pane of [sqlPane, bqPane]) {
+      await expect.poll(async () => {
+        const chips = await crossEngineChips(pane)
+        return chips.length > 0 && !(chips.some(chip => chip.cut) && chips.some(chip => chip.database)) && chips.every(chip => !chip.databaseCut || chip.database >= 40)
+      }, { message: `target chips at ${width} px` }).toBe(true)
+      databasesLeftOut += (await crossEngineChips(pane)).filter(chip => !chip.database).length
+    }
+  }
+  expect(databasesLeftOut).toBeGreaterThan(0)
+  await resizeContent(application, page, 1360, 860)
   await setEditorValue('SELECT TOP 5 1 AS Id;', sqlPane)
   await setEditorValue('SELECT 1 AS Id LIMIT 5;', bqPane)
 
@@ -436,7 +450,9 @@ try {
   const costDialog = queryCostPrompt(page)
   await expect(costDialog).toBeVisible()
   await expect(costDialog).toContainText('bq-analytics-01')
-  await expect(costDialog).toContainText('14.60 GiB')
+  expect((await costDialog.innerText()).match(/14\.60 GiB/g)).toHaveLength(1)
+  await expect(costDialog).toHaveAccessibleDescription(/bq-analytics-01.*14\.60 GiB.*Exceeds/)
+  await expect(costDialog).toContainText('All 2 BigQuery projects (1 flagged): 17.00 GiB')
   await costDialog.getByRole('button', { name: 'Cancel', exact: true }).click()
   await expect(costDialog).toHaveCount(0)
   await expect(outputPane(page, { panel: 'messages' })).toBeVisible()
@@ -454,6 +470,12 @@ try {
   await expect(scope).toBeEnabled()
   await expect(scope).toHaveAccessibleDescription('Until this tab closes or changes connection. Other tabs still ask.')
   await expect(dontAsk).toHaveAccessibleDescription('Until this tab closes or changes connection. Other tabs still ask.')
+  const positions = () => Promise.all(['Run', 'Cancel'].map(name => costDialog.getByRole('button', { name, exact: true }).boundingBox()))
+  const original = await positions()
+  await scope.selectOption('connection')
+  await expect(scope).toHaveAccessibleDescription('Saved per connection. Turn it back on in Advanced Properties.')
+  expect(await positions()).toEqual(original)
+  await scope.selectOption('tab')
   await dontAsk.uncheck()
   await costDialog.getByRole('button', { name: 'Run', exact: true }).click()
   await expect(costDialog).toHaveCount(0)
