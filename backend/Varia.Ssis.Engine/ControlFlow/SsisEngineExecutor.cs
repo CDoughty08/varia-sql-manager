@@ -726,7 +726,10 @@ public sealed class SsisEngineExecutor
                 {
                     state.IncrementPackageErrors();
                     var errText = errorMessage ?? $"Task '{exec.ObjectName}' failed.";
-                    state.Telemetry.EmitLog("error", exec.ObjectName, errText, taskOutcome.ErrorCode, hostOrigin: nodeHostOrigin);
+                    if (taskOutcome.ErrorLogged)
+                        state.Telemetry.EmitLog("info", exec.ObjectName, $"'{exec.ObjectName}' failed: the package it runs failed.", hostOrigin: nodeHostOrigin);
+                    else
+                        state.Telemetry.EmitLog("error", exec.ObjectName, errText, taskOutcome.ErrorCode, hostOrigin: nodeHostOrigin);
                     await FireEventHandlersAsync("OnError", exec.ObjectName, exec.DtsId, taskOutcome.ErrorCode ?? -1, errText, childAncestors, state, runners, cancellationToken).ConfigureAwait(false);
                 }
             }
@@ -769,10 +772,12 @@ public sealed class SsisEngineExecutor
                 status = SsisExecutionStatus.Succeeded;
                 errorMessage = null;
             }
-            else if (forceResult == 1)
+            else if (forceResult == 1 && status != SsisExecutionStatus.Failed)
             {
+                // Not the error of a child that the container tolerated, which is in the log already.
                 status = SsisExecutionStatus.Failed;
-                errorMessage ??= $"Executable '{exec.ObjectName}' forced to Failure via ForceExecutionResult.";
+                errorMessage = $"Executable '{exec.ObjectName}' forced to Failure via ForceExecutionResult.";
+                state.Telemetry.EmitLog("error", exec.ObjectName, errorMessage, hostOrigin: nodeHostOrigin);
             }
         }
 
