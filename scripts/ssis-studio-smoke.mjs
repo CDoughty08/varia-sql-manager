@@ -18,6 +18,7 @@ import {
   editorSurface,
   editorText,
   editorTextbox,
+  expectDialogFooter,
   expectEditorShown,
   menubar,
   menuItemNames,
@@ -25,6 +26,7 @@ import {
   queryPlanButton,
   queryPlanMenu,
   paneGroup,
+  part,
   popoutTab,
   popoutTabs,
   searchBox,
@@ -806,6 +808,7 @@ try {
   remoteHostsWin.setDefaultTimeout(15000)
   const remoteHostsDialog = remoteHostsWin.getByRole('dialog', { name: 'SSIS Remote Execution Hosts' })
   await expect(remoteHostsDialog).toBeVisible({ timeout: 15_000 })
+  const footerHeight = await expectDialogFooter(remoteHostsDialog)
   await expect(remoteHostsDialog.getByRole('tab', { name: /^Paired Hosts \d+$/ })).toBeVisible({ timeout: 15_000 })
   await remoteHostsDialog.getByRole('tab', { name: 'Pair New Host', exact: true }).click()
   await expect(remoteHostsDialog.getByRole('radio', { name: /Direct mTLS/ })).toBeVisible({ timeout: 15_000 })
@@ -1086,10 +1089,20 @@ try {
   await exprInput.fill('"BATCH_" + (DT_WSTR, 10)@[User::RowThreshold]')
   await expect(exprDialog.getByRole('status')).toContainText('BATCH_500', { timeout: 15_000 })
   const exprInputTop = (await exprInput.boundingBox()).y
-  await exprDialog.getByRole('button', { name: 'Cancel', exact: true }).click()
-  // The question replaces the footer's buttons: the form keeps its place and the safe answer has the focus.
-  await expect(exprDialog.getByRole('button', { name: 'Keep Editing', exact: true })).toBeFocused()
+  expect(await expectDialogFooter(exprDialog)).toBe(footerHeight)
+  const cancelExpression = exprDialog.getByRole('button', { name: 'Cancel', exact: true })
+  await cancelExpression.focus()
+  await cancelExpression.press('Enter')
+  // The question replaces the footer's buttons. The form keeps its place and the safe answer takes focus.
+  const keepExpression = exprDialog.getByRole('button', { name: 'Keep Editing', exact: true })
+  await expect(keepExpression).toBeFocused()
+  expect(await expectDialogFooter(exprDialog, { confirming: true })).toBe(footerHeight)
   expect((await exprInput.boundingBox()).y).toBe(exprInputTop)
+  await keepExpression.click()
+  await expect(cancelExpression).toBeFocused()
+  await expect(exprInput).toHaveValue('"BATCH_" + (DT_WSTR, 10)@[User::RowThreshold]')
+  expect(await expectDialogFooter(exprDialog)).toBe(footerHeight)
+  await cancelExpression.click()
   await clickToClose(exprDialog.getByRole('button', { name: 'Discard & Close', exact: true }))
   await dialogClosed(exprWin, 'SSIS Expression Editor')
   console.log('SSIS Studio smoke [3/12]: Project.params masking, Scoped Variables & live Expression Editor verified.')
@@ -1190,19 +1203,20 @@ try {
     }))
     expect(Math.max(...centres) - Math.min(...centres), labels.join(', ')).toBeLessThanOrEqual(1)
   }
-  const checkScriptEditor = async (name, neighbour) => {
+  const openScriptEditor = async (name, neighbour) => {
     const view = await dialogWindow(application, name)
     const dialog = view.getByRole('dialog', { name })
     await expectLabelRow(dialog, neighbour, 'Execution Tier')
-    await clickToClose(dialog.getByRole('button', { name: 'Cancel', exact: true }))
-    await dialogClosed(view, name)
+    return dialog
   }
   await dfToolbox.locator('[data-ssis-df-toolbox-kind="ScriptComponent"]').dblclick()
   const chooser = page.getByRole('dialog', { name: /Select Script Component Type/ })
   await expectLabelRow(chooser.getByRole('radiogroup', { name: 'Script Component Role' }), 'Source', 'Transformation', 'Destination')
   await expectLabelRow(chooser, 'Component Name', 'Execution Tier')
   await chooser.getByRole('button', { name: 'Create & Configure…', exact: true }).click()
-  await checkScriptEditor(/Script Component Editor/, 'Script Source')
+  const componentDialog = await openScriptEditor(/Script Component Editor/, 'Script Source')
+  await clickToClose(componentDialog.getByRole('button', { name: 'Cancel', exact: true }))
+  await dialogClosed(componentDialog.page(), /Script Component Editor/)
   await clickToolbarAction(dfToolbar, 'Undo Data Flow')
   await expect(saveDataFlow).toBeDisabled()
 
@@ -1324,6 +1338,7 @@ try {
   await bpItem.dblclick()
   const bpDialog = page.getByRole('dialog', { name: 'Insert Blueprint' })
   await expect(bpDialog).toBeVisible()
+  expect(await expectDialogFooter(bpDialog)).toBe(footerHeight)
   // The dialog opens from the package's pane, but its backdrop covers the whole window.
   expect(await bpDialog.evaluate(dialog => { const { x, y, width, height } = dialog.parentElement.getBoundingClientRect(); return [x, y, width, height] }))
     .toEqual(await page.evaluate(() => [0, 0, innerWidth, innerHeight]))
@@ -1345,7 +1360,26 @@ try {
   await toolbox.locator('[data-ssis-toolbox-kind="ScriptTask"]').dblclick()
   await cfCanvasHost.focus()
   await page.keyboard.press('Enter')
-  await checkScriptEditor(/Script Task Editor/, 'Script Language')
+  const scriptTaskDialog = await openScriptEditor(/Script Task Editor/, 'Script Language')
+  await scriptTaskDialog.getByLabel('Script Task Description', { exact: true }).fill('Unsaved description')
+  // Constrain the action row independently of the native window minimum. The question replaces the whole
+  // wrapped bar, so the editor body must not grow and lose its position at the bottom.
+  await scriptTaskDialog.evaluate(dialog => { dialog.style.maxHeight = '440px' })
+  await scriptTaskDialog.locator(part.connectionFooter).evaluate(bar => { bar.style.maxWidth = '280px' })
+  const wrappedHeight = await expectDialogFooter(scriptTaskDialog)
+  expect(wrappedHeight).toBeGreaterThan(footerHeight)
+  const scriptBody = scriptTaskDialog.locator(part.ssisEditorBody)
+  const scrolled = await scriptBody.evaluate(body => {
+    body.scrollTop = body.scrollHeight
+    return body.scrollTop
+  })
+  expect(scrolled).toBeGreaterThan(0)
+  await scriptTaskDialog.getByRole('button', { name: 'Cancel', exact: true }).click()
+  await expect(scriptTaskDialog.getByRole('button', { name: 'Keep Editing', exact: true })).toBeFocused()
+  expect(await expectDialogFooter(scriptTaskDialog, { confirming: true })).toBe(wrappedHeight)
+  expect(await scriptBody.evaluate(body => body.scrollTop)).toBe(scrolled)
+  await clickToClose(scriptTaskDialog.getByRole('button', { name: 'Discard & Close', exact: true }))
+  await dialogClosed(scriptTaskDialog.page(), /Script Task Editor/)
   await clickToolbarAction(cfToolbar, 'Undo')
 
   const cfBoxBeforeSelect = await cfCanvasHost.boundingBox()
@@ -1434,7 +1468,10 @@ try {
   await execSqlWin.keyboard.press('End')
   await execSqlWin.keyboard.type('X')
   await expect(taskName).toHaveValue('Renamed Smoke SQLX')
+  expect(await expectDialogFooter(execSqlDialog)).toBe(footerHeight)
   await execSqlDialog.getByRole('button', { name: 'Cancel', exact: true }).click()
+  await expect(execSqlDialog.getByRole('button', { name: 'Keep Editing', exact: true })).toBeFocused()
+  expect(await expectDialogFooter(execSqlDialog, { confirming: true })).toBe(footerHeight)
   await clickToClose(execSqlWin.getByRole('button', { name: 'Discard & Close', exact: true }))
   await dialogClosed(execSqlWin, /Execute SQL Task/)
 

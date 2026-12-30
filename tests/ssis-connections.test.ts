@@ -564,11 +564,14 @@ describe('Calm Pro Connection Managers UI & cross-workspace SQL Workbench bridge
 
     // Closing with changes asks in the footer; Keep Editing goes back to them.
     const named = (label: string) => [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent === label)
-    await act(async () => { named('Cancel')!.click() })
-    expect(host.textContent).toContain('Closing discards your unsaved changes.')
+    await act(async () => { named('Cancel')!.focus(); named('Cancel')!.click() })
+    const confirming = host.querySelector('.dialog-footer.is-confirming[role="alert"]')
+    expect(confirming?.textContent).toContain('Closing discards your unsaved changes.')
+    expect(confirming?.querySelector('.danger')?.textContent).toBe('Discard & Close')
+    expect(document.activeElement).toBe(named('Keep Editing'))
     await act(async () => { named('Keep Editing')!.click() })
-    expect(host.textContent).not.toContain('Closing discards your unsaved changes.')
-    expect(named('Cancel')).toBeDefined()
+    expect(host.querySelector('.dialog-footer.is-confirming')).toBeNull()
+    expect(document.activeElement).toBe(named('Cancel'))
 
     // Click Test Connection inside modal -> surfaces feedback.
     const testBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('Test Connection'))!

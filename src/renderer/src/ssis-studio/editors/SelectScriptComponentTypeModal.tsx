@@ -9,6 +9,7 @@ import {
   type SsisScriptTier
 } from '../../../../shared/ssis-studio/scripts'
 import { focusToReturn, returnFocusTo } from '../../core/focus'
+import DialogFooter from '../../kit/DialogFooter'
 import { isBackdropPress } from '../../kit/backdrop'
 import { useOptionalWorkbench } from '../../core/WorkbenchContext'
 import Icon from '../../Icon'
@@ -208,8 +209,7 @@ export default function SelectScriptComponentTypeModal({
         </div>
       </div>
 
-      <div className="ssis-ed-footer">
-        <div className="ssis-ed-spacer" />
+      <DialogFooter trailing={<>
         <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => submit(false)}>
           Insert on Canvas
         </button>
@@ -220,7 +220,7 @@ export default function SelectScriptComponentTypeModal({
         <button type="button" className="ui-button" data-control-variant="secondary" onClick={close}>
           Cancel
         </button>
-      </div>
+      </>} />
     </div>
   </div>
 }

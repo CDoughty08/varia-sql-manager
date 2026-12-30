@@ -848,6 +848,7 @@ export default function SsisEditorModal({
       {pendingAction && <DialogFooter
         className="ssis-ed-confirm"
         confirm={{
+          replaces: dialogEl?.querySelector<HTMLElement>('.ssis-ed-footer') ?? null,
           message: pendingAction === 'toggleView'
             ? 'Switching views discards your unsaved changes.'
             : pendingAction === 'openWinForms'
