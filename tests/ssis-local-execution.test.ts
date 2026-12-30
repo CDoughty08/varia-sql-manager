@@ -2018,7 +2018,18 @@ describe('PR 8F — ExecutionOutputLog Grouped/Flat tree, Smart Auto-Expand, Jum
       expect(studio.getSnapshot().perfByPackage['pkg']?.totalDurationMs).toBe(300)
       const timer = bar(run(studio)!)
       expect(timer.textContent).toContain('1.32')
-      expect(timer.title).toContain('The package itself ran for 300ms')
+      expect(timer.title).toBe('1.32s in all, with starting the runner. The runner reports 300ms, as the Timeline shows.')
+      studio.dispose()
+    })
+
+    it('says nothing of a time the runner reports when the run was stopped before it started', async () => {
+      const studio = studioWith(async () => reply)
+      at(400)
+      await start(studio)
+      at(2_670)
+      studio.applyExecutionEvent({ type: 'completed', ...ids, status: 'cancelled', elapsedMs: 372, errorCount: 0, warningCount: 0, droppedEvents: 0, message: 'Canceled' })
+      expect(runBarClock(run(studio)!)).toEqual({ startedAtMs: requested, elapsedMs: 2_670 })
+      expect(bar(run(studio)!).getAttribute('title')).toBeNull()
       studio.dispose()
     })
 

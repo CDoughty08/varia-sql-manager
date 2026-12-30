@@ -6,6 +6,8 @@ import CanvasSelectionOverflow, { type SelectionOverflowItem } from './canvas/Ca
 
 /** Marks a toolbar button that may fold into the toolbar's More actions menu when the toolbar is too narrow. */
 export const overflowItem = { 'data-overflow-item': '' } as const
+/** Marks the toolbar's main button, its first: rows of choices become lists before it folds. */
+export const overflowMainItem = { 'data-overflow-item': 'main' } as const
 /** Marks a toolbar text that may be cut short, and goes entirely where less than a word of it would fit. */
 export const overflowText = { 'data-overflow-text': '' } as const
 /** Marks a label its toolbar takes away before it folds any button: all of step 1 first, then of step 2 and so on, until the rest fit. */
@@ -72,7 +74,7 @@ function dropLabels(bar: HTMLElement): void {
  * Marked labels (`overflowLabel`) go before any button folds, so a button keeps its icon in the toolbar as long as it can.
  * What a button needs to stay goes that way, never by a style for a toolbar with every button folded: that would leave a gap as wide as the button.
  * Marked text (`overflowText`) with room for less than a word goes first, leaving no gap where it was.
- * A row of choices (`BarChoice`) becomes a list only when every button is folded, and then gives buttons their place back. So do the last labels (`overflowLastLabel`), after the choices.
+ * A row of choices (`BarChoice`) becomes a list only when every button is folded (`overflowMainItem` with them), and then gives buttons their place back. So do the last labels (`overflowLastLabel`), after the choices.
  * `keepTrigger`: the menu has actions of its own, so its button is there whether or not anything folds.
  */
 export function fitToolbar(bar: HTMLElement, keepTrigger = false): HTMLElement[] {
@@ -103,8 +105,9 @@ export function fitToolbar(bar: HTMLElement, keepTrigger = false): HTMLElement[]
     }
   }
   fold()
+  const main = items.find(item => item.dataset.overflowItem === 'main')
   for (const choice of choicesOf(bar).reverse()) {
-    if (!overflows(bar)) break
+    if (!overflows(bar) && !main?.hasAttribute(overflowedAttribute)) break
     choice.setAttribute(overflowedAttribute, '')
     fold()
   }

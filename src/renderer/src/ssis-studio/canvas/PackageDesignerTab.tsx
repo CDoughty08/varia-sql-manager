@@ -2443,7 +2443,11 @@ export default function PackageDesignerTab({
     }
   }, [outputOpen, activeDockTab])
 
-  const activeHeatMapMetrics = heatMapEnabled && perfSnapshot ? perfSnapshot.heatMapByNodeId : undefined
+  // A short run can end before the reply to its start is here.
+  const isStartingNewRun = startingRun !== null && execState?.runId === startingRun.previousRunId && (execStatus === 'idle' || execStatus === 'succeeded' || execStatus === 'failed' || execStatus === 'cancelled')
+  // An imported SSISDB run is not the last run's, so it stays.
+  const shownPerf = isStartingNewRun && perfSnapshot?.source !== 'ssisdb' ? null : perfSnapshot
+  const activeHeatMapMetrics = heatMapEnabled && shownPerf ? shownPerf.heatMapByNodeId : undefined
   const perfSourceLabel = perfSnapshot
     ? (perfSnapshot.source === 'ssisdb' && perfSnapshot.executionId !== undefined
       ? `SSISDB #${perfSnapshot.executionId}`
@@ -3624,8 +3628,6 @@ export default function PackageDesignerTab({
 
   void revisionTick
 
-  // A short run can end before the reply to its start is here.
-  const isStartingNewRun = startingRun !== null && execState?.runId === startingRun.previousRunId && (execStatus === 'idle' || execStatus === 'succeeded' || execStatus === 'failed' || execStatus === 'cancelled')
   const effectiveExecStatus = isStartingNewRun ? 'starting' : execStatus
   /** The run that the bar, the canvases and the docks show: none while a new one is starting. */
   const shownExec = isStartingNewRun ? undefined : execState
@@ -4188,7 +4190,7 @@ export default function PackageDesignerTab({
       lintConfigLoaded={diagState?.lintConfigLoaded ?? false}
       diagnosticsTruncated={(diagState?.lintTruncated ?? false) || (diagState?.validationTruncated ?? false)}
       validateDisabledReason={validateDisabledReason}
-      perfSnapshot={perfSnapshot}
+      perfSnapshot={shownPerf}
       selectedNodeId={selectedNodes.size === 1 ? [...selectedNodes][0] : null}
       heatMapEnabled={heatMapEnabled}
       onToggleHeatMap={handleToggleHeatMap}

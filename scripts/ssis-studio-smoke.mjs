@@ -1737,6 +1737,22 @@ try {
   // The editor pane goes down to 320 px, and a half of a split editor below that: More actions stays in the Run Bar and in the bar of every tab.
   const dockViews = page.getByRole('tablist', { name: 'Bottom dock views' }), dock = dockViews.locator('xpath=ancestor::section[1]')
   const barHosts = [[cpRunBar, cpRunBar.locator('..')], ...[['Build & Execution Output', 'Execution output controls'], ['Problems', 'Problems controls'], ['Timeline', 'Timeline controls']].map(([tab, name]) => [dock.getByRole('toolbar', { name }), dock, tab])]
+  // Validate stays in the Problems bar down to the width of a default window, and nothing beside the result moves when it comes.
+  await dockViews.getByRole('tab', { name: 'Problems' }).click()
+  const problemsBar = dock.getByRole('toolbar', { name: 'Problems controls' }), validate = problemsBar.getByRole('button', { name: /^Validat(e$|e\s|ing)/ })
+  const problemsBarPlaces = () => problemsBar.evaluate(bar => [...bar.querySelectorAll('[data-overflow-item], input, [role="radiogroup"], select')].filter(item => item.checkVisibility()).map(item => { const { left, width } = item.getBoundingClientRect(); return [Math.round(left), Math.round(width)].join('+') }))
+  for (const width of [670, 830]) {
+    await dock.evaluate((node, limit) => { node.style.width = limit + 'px' }, width)
+    await expect.poll(async () => ({ width: Math.round((await dock.boundingBox()).width), shown: await validate.isVisible(), ...await toolbarReach(problemsBar) }), { timeout: 15_000 }).toEqual({ width, shown: true, overflow: 0, covered: [] })
+  }
+  const placesBefore = await problemsBarPlaces()
+  await validate.click()
+  const resultChip = problemsBar.getByRole('button', { name: /^(Valid|Failed|Validated)\b.*: / })
+  await expect(resultChip).toBeVisible({ timeout: 30_000 })
+  expect((await resultChip.boundingBox()).width).toBeGreaterThanOrEqual(20)
+  await expect(validate).toBeEnabled()
+  await expect.poll(problemsBarPlaces).toEqual(placesBefore)
+  await dock.evaluate(node => { node.style.removeProperty('width') })
   for (const [bar, host, tab] of barHosts) {
     if (tab) await dockViews.getByRole('tab', { name: tab }).click()
     // At 500 px the tabs are just wide enough to keep their names.

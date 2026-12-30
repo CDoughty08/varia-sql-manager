@@ -10097,6 +10097,8 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 .ssis-exec-log-toolbar, .ssis-problems-toolbar, .ssis-gantt-summary { gap: 6px; background: var(--varia-sideBar-background); border-bottom: 1px solid var(--varia-panel-border); }
 :is(.ssis-exec-log-toolbar, .ssis-problems-toolbar, .ssis-gantt-summary, .ssis-dv-bar) > :where(button), :is(.ssis-exec-log-toolbar, .ssis-problems-toolbar, .ssis-gantt-summary, .ssis-dv-bar) > :where(div), :is(.ssis-exec-log-toolbar, .ssis-problems-toolbar, .ssis-gantt-summary, .ssis-dv-bar) > :where(select), :is(.ssis-exec-log-toolbar, .ssis-problems-toolbar, .ssis-gantt-summary, .ssis-dv-bar) > :where(span) { flex-shrink: 0; }
 :is(.ssis-exec-log-toolbar, .ssis-problems-toolbar) > .ssis-exec-search-box { flex: 0 1 184px; min-width: 96px; }
+/* With its choices as lists, the filter gives up what the validation chip and its gap take, so Validate folds no sooner than without the chip. */
+.ssis-problems-toolbar:not(:has(> .ssis-bar-choice:not([data-overflowed]))) > .ssis-exec-search-box { min-width: calc(96px - 28px - 6px); }
 :is(.ssis-exec-log-toolbar, .ssis-problems-toolbar):not(:has([data-overflow-item]:not([data-overflowed]))) > .ssis-exec-search-box { min-width: 56px; }
 /* No wider than its row's gaps, so a button folds only where it has no room. */
 :is(.ssis-exec-log-toolbar, .ssis-problems-toolbar, .ssis-dv-bar) > .ssis-bar-spacer { min-width: 0; }
@@ -10207,15 +10209,11 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 .ssis-dock-tab.is-active { background: var(--varia-list-inactiveSelectionBackground); color: var(--varia-panelTitle-activeForeground); border-color: transparent; font-weight: 600; transition: none; }
 .ssis-problems-panel { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .ssis-problem-config-pill { font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); padding: 1px 6px; }
-.ssis-problem-status { display: inline-grid; flex: none; align-items: center; justify-items: end; }
-.ssis-problem-status > span { grid-area: 1 / 1; display: inline-flex; align-items: center; gap: var(--varia-space-1); }
-.ssis-problem-status-reserve { visibility: hidden; }
-/* In a narrow panel the filters need the room of the chip's text to stay readable. */
-.ssis-problems-panel { container: ssis-problems / inline-size; }
-@container ssis-problems (max-width: 560px) { .ssis-problem-status [data-overflow-label] { display: none; } }
-@container ssis-problems (max-width: 320px) { .ssis-problem-status > span { gap: 0; } .ssis-problem-status .ssis-problem-status-chip, .ssis-problem-status .ssis-problem-status-room { padding: 0 var(--varia-space-1); } }
-.ssis-problem-status-chip, .ssis-problem-status-room { display: inline-flex; align-items: center; gap: var(--varia-space-1); flex: none; height: 20px; padding: 0 var(--varia-space-2); border-radius: var(--varia-radius-pill); font-size: var(--varia-size-xs); font-weight: 600; white-space: nowrap; }
-.ssis-problem-status-room .codicon { font-size: var(--varia-glyph-sm); }
+.ssis-problem-status { flex: 1 0 28px; display: flex; align-items: center; justify-content: flex-end; min-width: 28px; font-size: var(--varia-size-xs); container: ssis-problem-status / inline-size; }
+.state-chip-trigger.ssis-problem-status-chip { min-width: 28px; max-width: 100%; justify-content: center; padding: 0 var(--varia-space-2); border-radius: var(--varia-radius-pill); font-size: var(--varia-size-xs); font-weight: 600; }
+.ssis-problem-status-text { display: none; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* The text only where the row has the room of the widest one to spare. */
+@container ssis-problem-status (min-width: 14em) { .ssis-problem-status-text { display: inline; } }
 .state-chip-trigger.ssis-problem-status-chip[data-tone="success"],
 .state-chip-trigger.ssis-problem-status-chip[data-tone="success"]:is(:hover, [aria-expanded="true"]) { background: var(--varia-statusPill-successBackground); color: var(--varia-statusPill-successForeground); }
 .state-chip-trigger.ssis-problem-status-chip[data-tone="warning"],
@@ -10225,7 +10223,7 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 .state-chip-trigger.ssis-problem-status-chip[data-tone="info"],
 .state-chip-trigger.ssis-problem-status-chip[data-tone="info"]:is(:hover, [aria-expanded="true"]) { background: var(--varia-statusPill-infoBackground); color: var(--varia-statusPill-infoForeground); }
 .state-chip-trigger.ssis-problem-status-chip[aria-expanded="true"] { outline: 1px solid var(--varia-focusBorder); outline-offset: -1px; }
-@media (forced-colors: active) { .ssis-problem-status-room, .state-chip-trigger.ssis-problem-status-chip { border: 1px solid CanvasText; } }
+@media (forced-colors: active) { .state-chip-trigger.ssis-problem-status-chip { border: 1px solid CanvasText; } }
 .ssis-problem-status-popover { display: flex; flex-direction: column; gap: 6px; max-width: 420px; font-size: var(--varia-size-xs); line-height: 1.45; }
 .ssis-problem-status-popover-row { display: flex; align-items: flex-start; gap: 6px; color: var(--varia-foreground); }
 .ssis-problem-status-popover-row > [data-icon], .ssis-problem-status-popover-row > .codicon { flex: none; margin-top: 1px; }

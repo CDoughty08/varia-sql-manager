@@ -178,12 +178,11 @@ describe('PR 8C — ProblemsPanel interpolated Validate diagnostics & banner pol
     const toolbar = () => [...host.querySelector('.ssis-problems-toolbar')!.children].map(item => item.className || item.tagName)
     const live = () => [...host.querySelectorAll<HTMLElement>('.visually-hidden:is([role="status"], [role="alert"])')]
     render()
-    const before = toolbar(), regions = live(), room = host.querySelector('.ssis-problem-status-reserve')!.innerHTML
+    const before = toolbar(), regions = live()
     expect(regions.map(item => item.textContent)).toEqual(['', '', '', ''])
     const result = { validationSummary: "Local .NET validation succeeded for 'LoadSales'.", validationStatus: 'succeeded' }
     render(result)
     expect(toolbar()).toEqual(before)
-    expect(host.querySelector('.ssis-problem-status-reserve')!.innerHTML).toBe(room)
     expect(live()).toEqual(regions)
     expect(regions.map(item => item.textContent)).toEqual([result.validationSummary, '', '', ''])
     render({ ...result, validationStale: true, truncated: true, lintError: 'The rules file is not valid.' })
@@ -192,6 +191,13 @@ describe('PR 8C — ProblemsPanel interpolated Validate diagnostics & banner pol
     // An open popover repeats none of it.
     act(() => { host.querySelectorAll<HTMLButtonElement>('button.ssis-problem-status-chip').forEach(chip => chip.click()) })
     expect([...document.querySelectorAll('[role="status"], [role="alert"]')].filter(item => !regions.includes(item as HTMLElement) && item.textContent)).toEqual([])
+    // Once every notice is gone, the next result does not open it again.
+    render()
+    render(result)
+    expect(host.querySelector('button.ssis-problem-status-chip')?.getAttribute('aria-expanded')).toBe('false')
+    expect(document.querySelector('.ssis-problem-status-popover')).toBeNull()
+    // Buttons fold from the end: Validate is the last to go.
+    expect([...host.querySelectorAll<HTMLElement>('[data-overflow-item]')].map(item => item.textContent || item.title)[0]).toContain('Validate')
     act(() => root.unmount())
     host.remove()
   })
@@ -234,7 +240,6 @@ describe('PR 8C — ProblemsPanel interpolated Validate diagnostics & banner pol
     const chip = el.querySelector<HTMLButtonElement>('.ssis-problem-status-chip')!
     expect(chip.textContent).toBe('Valid · 3 warnings')
     expect(chip.hasAttribute('data-overflow-text')).toBe(false)
-    expect(chip.querySelector('.ssis-problem-status-text')?.getAttribute('data-overflow-label')).toBe('last')
 
     // 6 merged rows (not 10), and the 4 shared rows display both Validate and Linter labels.
     const list = el.querySelector('.ssis-problems-list')

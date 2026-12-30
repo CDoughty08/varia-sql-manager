@@ -472,7 +472,7 @@ describe('designer layout rules', () => {
     // Name, bar and the actions that fold; what is not listed never does.
     for (const [file, bar, folding] of [
       ['ExecutionOutputLog', 'ssis-exec-log-toolbar', ['Expand all groups', 'Collapse all groups', 'Copy visible execution output', 'Clear execution output']],
-      ['ProblemsPanel', 'ssis-problems-toolbar', ['Re-lint', "'Validate'}", 'Clear live validation results']],
+      ['ProblemsPanel', 'ssis-problems-toolbar', ["'Validate'}", 'Re-lint', 'Clear live validation results']],
       ['ExecutionTimelineDock', 'ssis-gantt-summary', ['aria-label="Critical Path"', 'aria-label="Heat Map"', 'aria-label="Import SSISDB Run"', 'aria-label="Clear performance telemetry"']],
       ['DataViewerPanel', 'ssis-dv-bar', ['>Next Buffer<', '>Detach<', 'Find in Data Viewer"', '>Transpose<', "'Export'}"]]
     ] as const) {
@@ -480,7 +480,7 @@ describe('designer layout rules', () => {
       const body = source.slice(from, source.indexOf('\n    </div>', from))
       expect(body.slice(0, body.indexOf('>')), bar).toContain('role="toolbar"')
       expect(body, bar).toContain('<ToolbarOverflow />')
-      const buttons = body.split('<button').slice(1).filter(button => button.includes('{...overflowItem}'))
+      const buttons = body.split('<button').slice(1).filter(button => /\{\.\.\.overflow(Main)?Item\}/.test(button))
       expect(buttons.length, bar).toBe(folding.length)
       for (const [index, text] of folding.entries()) expect(buttons[index], text).toContain(text)
     }
@@ -613,12 +613,12 @@ describe('designer layout rules', () => {
     expect(rule('.ssis-exec-log-row.is-warning')).toContain('border-left-color: var(--varia-warningForeground);')
   })
 
-  it('keeps the validation chip and its room at their own width, without text where the filters need it', () => {
-    expect(rule('.ssis-problem-status')).toContain('flex: none;')
-    expect(rule('.ssis-problem-status > span')).toContain('grid-area: 1 / 1;')
-    expect(rule('.ssis-problem-status-reserve')).toContain('visibility: hidden;')
-    expect(rule('.ssis-problem-status-chip, .ssis-problem-status-room')).toContain('flex: none;')
-    expect(css).toMatch(/@container ssis-problems \(max-width: 560px\) \{ \.ssis-problem-status \[data-overflow-label\] \{ display: none; \} \}/)
+  it('gives the validation chip the free room of its row and at least that of its icon, whatever it says', () => {
+    expect(rule('.ssis-problem-status')).toContain('flex: 1 0 28px;')
+    expect(rule('.ssis-problem-status')).toContain('container: ssis-problem-status / inline-size;')
+    expect(rule('.state-chip-trigger.ssis-problem-status-chip')).toContain('min-width: 28px;')
+    expect(rule('.ssis-problems-toolbar:not(:has(> .ssis-bar-choice:not([data-overflowed]))) > .ssis-exec-search-box')).toContain('min-width: calc(96px - 28px - 6px);')
+    expect(css).toMatch(/@container ssis-problem-status \(min-width: 14em\) \{ \.ssis-problem-status-text \{ display: inline; \} \}/)
   })
 
   it('reserves extra height for the Data Flow toolbar when Data Viewers and Output are open', () => {

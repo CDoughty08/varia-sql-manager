@@ -692,7 +692,10 @@ public sealed class SsisEngineExecutor
                     {
                         state.IncrementPackageErrors();
                         var errText = errorMessage ?? $"Remote leaf task '{exec.ObjectName}' failed.";
-                        state.Telemetry.EmitLog("error", exec.ObjectName, errText, hybridOutcome.Outcome.ErrorCode, hostOrigin: nodeHostOrigin);
+                        if (hybridOutcome.Outcome.ErrorLogged)
+                            state.Telemetry.EmitLog("info", exec.ObjectName, $"'{exec.ObjectName}' failed on the remote host.", hostOrigin: nodeHostOrigin);
+                        else
+                            state.Telemetry.EmitLog("error", exec.ObjectName, errText, hybridOutcome.Outcome.ErrorCode, hostOrigin: nodeHostOrigin);
                         await FireEventHandlersAsync("OnError", exec.ObjectName, exec.DtsId, hybridOutcome.Outcome.ErrorCode ?? -1, errText, childAncestors, state, runners, cancellationToken).ConfigureAwait(false);
                     }
                 }

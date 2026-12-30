@@ -282,7 +282,7 @@ export class SsisExecutionEventReducer {
             skippedMap[id] = 'skipped'
             skippedMap[id.toLowerCase()] = 'skipped'
           }
-          next = { ...base, packageName: event.packageName, scope: event.scope, targetBand: event.targetBand, ...(event.targetKind ? { targetKind: event.targetKind } : {}), status: 'running', startedAtMs: Date.now(), requestedAtMs: base.requestedAtMs ?? base.startedAtMs, ssisHostPid: event.ssisHostPid, nodeStatuses: skippedMap }
+          next = { ...base, packageName: event.packageName, scope: event.scope, targetBand: event.targetBand, ...(event.targetKind ? { targetKind: event.targetKind } : {}), status: 'running', engineStarted: true, startedAtMs: Date.now(), requestedAtMs: base.requestedAtMs ?? base.startedAtMs, ssisHostPid: event.ssisHostPid, nodeStatuses: skippedMap }
           this.startEngineClock(this.ensureLivePerfTracker(event.packageId, event.runId, event.packageName, next.startedAtMs, 'running'), next.startedAtMs)
           dirtyPerfPackages.add(event.packageId)
           break

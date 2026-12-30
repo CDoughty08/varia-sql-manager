@@ -116,8 +116,10 @@ export interface SsisPackageExecutionState {
   readonly startedAtMs: number
   /** When the run was asked for here, before its runner started: the Run Bar's clock counts from it. */
   readonly requestedAtMs?: number
+  /** Set by `started`: a run that is stopped before it has no time of its own. */
+  readonly engineStarted?: boolean
   readonly finishedAtMs?: number
-  /** The engine's own duration of the run. */
+  /** The duration that the runner reports. */
   readonly elapsedMs?: number
   readonly ssisHostPid?: number
   readonly scriptProxyPid?: number
@@ -135,13 +137,13 @@ export interface SsisPackageExecutionState {
 
 /**
  * The Run Bar's clock for a run. It counts from the request, so launching the runner is in it, and its last figure is no
- * less than the clock showed. `engineMs` is the engine's own duration, which the Timeline and the task times use.
+ * less than the clock showed. `engineMs` is what the runner reports, as in the Timeline; a run that never started has none.
  */
-export function runBarClock(exec: Pick<SsisPackageExecutionState, 'startedAtMs' | 'requestedAtMs' | 'finishedAtMs' | 'elapsedMs'>): { readonly startedAtMs: number; readonly elapsedMs?: number; readonly engineMs?: number } {
+export function runBarClock(exec: Pick<SsisPackageExecutionState, 'startedAtMs' | 'requestedAtMs' | 'finishedAtMs' | 'elapsedMs' | 'engineStarted'>): { readonly startedAtMs: number; readonly elapsedMs?: number; readonly engineMs?: number } {
   const startedAtMs = exec.requestedAtMs ?? exec.startedAtMs
   if (exec.elapsedMs === undefined) return { startedAtMs }
   const shown = exec.finishedAtMs === undefined ? 0 : exec.finishedAtMs - startedAtMs
-  return { startedAtMs, elapsedMs: Math.max(exec.elapsedMs, shown), engineMs: exec.elapsedMs }
+  return { startedAtMs, elapsedMs: Math.max(exec.elapsedMs, shown), ...(exec.engineStarted ? { engineMs: exec.elapsedMs } : {}) }
 }
 
 /** Whether a package's latest run is still going, also while it starts or is paused. */

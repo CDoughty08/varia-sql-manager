@@ -331,7 +331,10 @@ public static partial class HybridTaskProxyExecutor
 
         var taskOutcome = result.Succeeded
             ? SsisTaskExecutionOutcome.Success(result.RowsProcessed)
-            : SsisTaskExecutionOutcome.Failure(result.ErrorMessage ?? $"Remote leaf task '{exec.ObjectName}' failed on {effectiveOrigin}.", result.ErrorCode);
+            : SsisTaskExecutionOutcome.Failure(result.ErrorMessage ?? $"Remote leaf task '{exec.ObjectName}' failed on {effectiveOrigin}.", result.ErrorCode) with
+            {
+                ErrorLogged = result.Logs?.Any(entry => string.Equals(entry.Level, "error", StringComparison.OrdinalIgnoreCase)) == true,
+            };
 
         return new HybridLeafExecutionOutcome(taskOutcome, effectiveOrigin, Cancelled: false);
     }

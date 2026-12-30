@@ -307,7 +307,7 @@ export default function DataFlowView({
   // P1-48: Check per-project trust matching PackageDesignerTab.
   const workspaceTrusted = ownerProject ? ownerProject.trusted : workspaceTrustedGlobal
   const attachedViewers = useMemo(() => attachedViewersSlice ?? [], [attachedViewersSlice])
-  const heatMapMetrics = heatMapMetricsProp ?? (heatMapEnabled && perfSnapshot ? perfSnapshot.heatMapByNodeId : undefined)
+  const heatMapMetrics = heatMapMetricsProp ?? (heatMapEnabled && perfSnapshot && (!startingNewRun || perfSnapshot.source === 'ssisdb') ? perfSnapshot.heatMapByNodeId : undefined)
   const portabilityTiers = portabilityTiersProp ?? portabilityNodeTiers
 
   const [loading, setLoading] = useState(false)

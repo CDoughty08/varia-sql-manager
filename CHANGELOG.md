@@ -163,9 +163,9 @@
 - **Keyboard focus was lost when a run started or stopped:** In New Database and the Properties pages, the focus now moves to Stop when a run starts, and back to OK, Apply or the field you started it from when it ends. That includes a run that ends because the server was lost.
 - **A connection folder's count left out saved connections:** The number on a folder in Object Explorer now shows how many of all its connections are open, for example 1/6, including saved ones you have not opened yet.
 - **The output said nothing while an SSIS package was starting:** Build & Execution Output now says "Starting the package…" until the first message arrives, and nothing of the previous run is shown meanwhile.
-- **The time of an SSIS run jumped back:** The time on the run bar now counts from when you run the package until it ends, with starting the runner included. Its tooltip gives the time of the package alone, which is the one the Timeline shows.
+- **The time of an SSIS run jumped back:** The time on the run bar now counts from when you run the package until it ends, with starting the runner included. Its tooltip gives the time that the runner reports, which is the one the Timeline shows.
 - **A canceled SSIS run was orange in the output:** Its group is now gray, as on the run bar and the canvas.
-- **One failed SSIS task counted as two errors:** Each failure is now in the output once, also when the task is in a child package. A task that is set to fail says so in the output.
+- **One failed SSIS task counted several times as an error:** When SSIS or the local runner has given the reason, Varia's own lines about the failed task are no longer further errors. SSIS itself can still report more than one error for a task. With the local .NET runner, a task that is set to fail now says so in the output.
 - **Validate listed problems twice:** A problem that both Validate and the linter find now has one row that names both.
 - **The validation result pushed the list of problems down:** It is now a short label in the toolbar of the Problems panel. Click it for the whole message.
 - **The SSIS run bar moved while a package's portability was checked:** Its buttons now stay in place.
