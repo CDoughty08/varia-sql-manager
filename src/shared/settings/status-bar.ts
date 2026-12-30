@@ -1,4 +1,4 @@
-import { defaultInactiveTabOpacity } from '../theme/tab-emphasis'
+import { defaultInactiveTabOpacity, defaultIndicatorThicknessPx } from '../theme/tab-emphasis'
 import type { SettingDef } from './types'
 
 /**
@@ -70,7 +70,7 @@ export const statusBarSettings = [
     description: 'Hex color (#rrggbb) used for the active tab indicator when Focus indicator color is set to Custom.'
   },
   {
-    key: 'textEditor.editorTab.indicatorThicknessPx', page: 'textEditor.editorTabAndStatusBar', group: 'Editor Tab Emphasis', label: 'Indicator thickness', type: 'enum', default: '2.5',
+    key: 'textEditor.editorTab.indicatorThicknessPx', page: 'textEditor.editorTabAndStatusBar', group: 'Editor Tab Emphasis', label: 'Indicator thickness', type: 'enum', default: defaultIndicatorThicknessPx,
     values: [
       { value: '1.5', label: '1.5 px' },
       { value: '2', label: '2 px' },
