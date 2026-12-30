@@ -150,12 +150,12 @@ try {
   await page.keyboard.press('Enter')
   await expect(documentTab(page, 'Month end')).toBeFocused()
   await expect(tabNameBox(page)).toHaveCount(0)
-  // A double-click renames too; the tooltip names what it would be called otherwise.
+  // A double-click renames too. The tooltip keeps the original name below the new one.
   await typeInNew('SELECT 3 AS totals')
   await documentTab(page, 'SQLQuery3.sql').dblclick()
   await page.keyboard.insertText('Totals')
   await page.keyboard.press('Enter')
-  await expect(documentTab(page, 'Totals')).toHaveAttribute('title', 'SQLQuery3.sql (unsaved changes)')
+  await expect(documentTab(page, 'Totals')).toHaveAttribute('title', 'Totals\nSQLQuery3.sql (unsaved changes)')
   await expect(documentTab(page, 'Totals')).toBeFocused()
   // The tab menu's Rename Tab…; Escape keeps the old name, and so does an empty one, which takes a rename away.
   await tabMenuItem('SQLQuery1.sql', 'Rename Tab…')
@@ -172,7 +172,7 @@ try {
   await tabMenuItem('orders.sql', 'Rename Tab…')
   await page.keyboard.insertText('Orders report')
   await page.keyboard.press('Enter')
-  await expect(documentTab(page, 'Orders report')).toHaveAttribute('title', orders)
+  await expect(documentTab(page, 'Orders report')).toHaveAttribute('title', `Orders report\n${orders}`)
   await expect(documentTab(page, 'Orders report')).toBeFocused()
   expect(await tabNames()).toEqual(['Welcome', 'Orders report', 'Month end', 'Totals'])
   console.log('Hot exit checks: Rename Tab by F2, a double-click and the tab menu, Escape keeping the old name.')

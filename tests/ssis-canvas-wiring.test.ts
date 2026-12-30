@@ -2731,6 +2731,14 @@ describe('an open editor with changes', () => {
     expect(savePackageGraph.mock.calls[0]![0].executables[1]!.objectName).toBe('Prepare Again')
   })
 
+  it('names the untrusted folder in the metadata refresh drawer', async () => {
+    const { host, press } = await mountDesigner('Data Flow', nightly, 2, {
+      snapshot: { workspace: { kind: 'standalone', name: 'Nightly.dtsx', folderLabel: 'alpha', displayLocation: 'Nightly.dtsx', trusted: false, projects: [], hostState: { supported: false, state: { status: 'unsupported', reason: 'windows-only' } } } }
+    })
+    await press('Refresh Metadata')
+    expect(host.querySelector('.ssis-df-refresh-drawer .ssis-trust-banner-copy > span')?.textContent).toMatch(/^"Nightly\.dtsx \(alpha\)" is untrusted\. Metadata Refresh never auto-runs/)
+  })
+
   it.each(['Control Flow', 'Data Flow'] as const)('is asked about before an extension\'s editor opens from the %s, which gets the new name', async designer => {
     const guard = asking('cancel', 'save'), openRemoteExtensionEditor = vi.fn(async () => {}), openWinFormsEditor = vi.fn(async () => ({ supported: false, message: '' }))
     const { host, engine } = await mountDesigner(designer, nightly, 2, {

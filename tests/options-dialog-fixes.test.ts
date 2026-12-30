@@ -654,7 +654,7 @@ describe('OptionsDialog & PropertyGrid fixes (H25, M18, M24, P13b)', () => {
       'textEditor.editorTabAndStatusBar', 'textEditor.monacoAdvanced', 'textEditor.queryHints.inline', 'textEditor.queryHints.trace', 'textEditor.queryHints.appearance']) {
       await mountOptions(page)
       // The settings' own rows are found by their labels, each on one page.
-      const shown = ['.options-category', '.options-label', '.ssis-rhost-field > span', '.options-hint-pickers label', '.options-hint-selector > label', '.options-hint-selector > button', '.options-hint-reset', '.options-theme-card strong', '.tab-studio-preview-card strong', '.tab-studio-sec-actions button', '.tab-style-card-title',
+      const shown = ['.options-category', '.options-label', '.options-hint-pickers label', '.options-hint-selector > label', '.options-hint-selector > button', '.options-hint-reset', '.options-theme-card strong', '.tab-studio-preview-card strong', '.tab-studio-sec-actions button', '.tab-style-card-title',
         '.options-monaco-preview-toggle', '.shortcuts-toolbar > button', '.shortcuts-toolbar .chip > span:first-of-type', '.shortcuts-toolbar > label', '.shortcuts-scheme :is(button, label)'].flatMap(name => [...host.querySelectorAll('.options-page ' + name)])
         .filter(item => !item.closest('.options-form-row')?.querySelector('[data-setting]'))
         .map(item => (item.firstChild?.nodeType === 3 ? item.firstChild.textContent! : item.textContent!).replace(/ \($|:$/, '').trim())

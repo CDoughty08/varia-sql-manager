@@ -53,7 +53,7 @@ export const dialogWindowKinds = {
   ssisEditor: { title: 'SSIS Editor', width: 1060, height: 760, minWidth: 720, minHeight: 520, resizable: true, maximizable: true },
   ssisExpression: { title: 'SSIS Expression Editor', width: 960, height: 700, minWidth: 680, minHeight: 500, resizable: true, maximizable: true },
   ssisConnection: { title: 'Connection Manager', width: 760, height: 680, minWidth: 580, minHeight: 480, resizable: true, maximizable: true },
-  ssisNewProject: { title: 'New SSIS Project', width: 640, height: 540, minWidth: 520, minHeight: 440, resizable: true, maximizable: false },
+  ssisNewProject: { title: 'New SSIS Project', width: 640, height: 590, minWidth: 520, minHeight: 440, resizable: true, maximizable: false },
   ssisVault: { title: 'Saved SSIS Project Passwords', width: 640, height: 480, minWidth: 480, minHeight: 380, resizable: true, maximizable: false },
   ssisUnlock: { title: 'Unlock Encrypted SSIS Project', width: 520, height: 340, minWidth: 440, minHeight: 300, resizable: false, maximizable: false },
   ssisDeploy: { title: 'Deploy SSIS Project', width: 820, height: 640, minWidth: 620, minHeight: 460, resizable: true, maximizable: true },

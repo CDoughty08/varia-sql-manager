@@ -140,7 +140,7 @@ interface FolderTreeEntry {
 const cleanGitTreeEntries: readonly FolderTreeEntry[] = [
   { path: 'ContosoEtl/', depth: 0, icon: 'folder-opened', kind: 'ssdt', note: 'Git repository root' },
   { path: 'SalesEtl.sln', depth: 1, icon: 'ssis-solution', kind: 'ssdt', note: 'Standard VS solution (.sln or .slnx)' },
-  { path: 'SalesDW/SalesDW.dtproj', depth: 1, icon: 'project', kind: 'ssdt', note: 'Project Deployment Model manifest' },
+  { path: 'SalesDW/SalesDW.dtproj', depth: 1, icon: 'ssis-project', kind: 'ssdt', note: 'Project Deployment Model manifest' },
   { path: 'SalesDW/OrdersLoad.dtsx', depth: 2, icon: 'ssis-package', kind: 'ssdt', note: 'Canonical logical XML (no noisy layout churn)' },
   { path: 'SalesDW/Project.params', depth: 2, icon: 'ssis-parameters', kind: 'ssdt', note: 'Project parameters (sensitive values masked)' },
   { path: 'SalesDW/DW.conmgr', depth: 2, icon: 'plug', kind: 'ssdt', note: 'Shared project connection manager' },

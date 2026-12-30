@@ -20,10 +20,12 @@ const buildRecord = <TPaneId extends string, T>(ids: readonly TPaneId[], value: 
 export class GenericPaneService<TPaneId extends string> extends SnapshotStore<GenericPaneVisibility<TPaneId>> implements Disposable {
   protected readonly ids: readonly TPaneId[]
   private locations: Readonly<Record<TPaneId, PaneLocation>>
+  private outerTabs: Readonly<Record<TPaneId, boolean>>
   constructor(ids: readonly TPaneId[]) {
     super(buildRecord(ids, () => false))
     this.ids = ids
     this.locations = buildRecord(ids, () => 'closed')
+    this.outerTabs = buildRecord(ids, () => false)
   }
   set(visible: GenericPaneVisibility<TPaneId>, locations?: Readonly<Record<TPaneId, PaneLocation>>): void {
     const before = this.locations
@@ -34,7 +36,17 @@ export class GenericPaneService<TPaneId extends string> extends SnapshotStore<Ge
       this.publish(buildRecord(this.ids, id => visible[id]))
     }
   }
+  setOuterTabs(tabbed: Readonly<Record<TPaneId, boolean>>): void {
+    const before = this.outerTabs
+    const next = buildRecord(this.ids, id => tabbed[id])
+    if (this.ids.some(id => before[id] !== next[id])) {
+      this.outerTabs = next
+      const current = this.getSnapshot()
+      this.publish(buildRecord(this.ids, id => current[id]))
+    }
+  }
   location(id: TPaneId): PaneLocation { return this.locations[id] }
+  hasOuterTab(id: TPaneId): boolean { return this.outerTabs[id] }
   dispose(): void { this.clearListeners() }
 }
 

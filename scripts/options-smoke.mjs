@@ -695,6 +695,20 @@ try {
     const pane = await studioPreview.boundingBox()
     const controls = [sourcePicker, studioPreview.getByRole('radiogroup', { name: 'Preview view mode' }), reportButton, copyPreview, studioApply]
     const boxes = await Promise.all(controls.map(control => control.boundingBox()))
+    // Measure a copy with the same icon and font so a four-digit answer cannot shift the picker and view controls.
+    expect(await reportButton.evaluate(button => {
+      const copy = button.cloneNode(false)
+      copy.style.cssText = 'position: absolute; visibility: hidden; width: max-content'
+      copy.append(button.firstElementChild.cloneNode(true))
+      button.after(copy)
+      try {
+        const clear = copy.getBoundingClientRect().width
+        const count = document.createElement('span')
+        count.textContent = '1024'
+        copy.append(count)
+        return copy.getBoundingClientRect().width - clear
+      } finally { copy.remove() }
+    })).toBe(0)
     const middle = boxes[0].y + boxes[0].height / 2
     let previousRight = pane.x
     for (const box of boxes) {
