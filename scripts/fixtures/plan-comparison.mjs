@@ -18,7 +18,7 @@ export async function checkLargeComparison({ application, page, folder, expect, 
   if (!live) return
   for (const side of ['Left', 'Right']) await comparison.getByRole('combobox', { name: side + ' comparison input', exact: true }).selectOption({ label: 'Document · comparison-wide-2000.sqlplan' })
   await comparison.getByRole('button', { name: 'Compare selected plans', exact: true }).click()
-  await expect(comparison.getByRole('status').filter({ hasText: /paired statements/ })).toContainText('1 paired operators · 3998 ambiguous entries')
+  await expect(comparison.getByRole('status').filter({ hasText: /paired statements?\b/ })).toContainText('1 paired operator · 3998 ambiguous operators')
   const left = comparison.getByRole('region', { name: 'Left plan view', exact: true }), right = comparison.getByRole('region', { name: 'Right plan view', exact: true })
   for (const view of [left, right]) await expect(planCanvas(view).locator('canvas')).toHaveCount(1)
   await left.getByRole('treeitem').first().click()
@@ -33,5 +33,5 @@ export async function checkLargeComparison({ application, page, folder, expect, 
   await left.getByRole('button', { name: 'Fit batch', exact: true }).click()
   await comparison.getByRole('button', { name: 'Close comparison', exact: true }).click()
   await expect(comparison).toHaveCount(0)
-  console.log('Large comparison: two real 2,000-operator Pixi views; 3,998 ambiguous entries, bounded pairing DOM, linked selection/pan and close.')
+  console.log('Large comparison: two real 2,000-operator Pixi views; 3,998 ambiguous operators, bounded pairing DOM, linked selection/pan and close.')
 }

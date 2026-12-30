@@ -1,6 +1,7 @@
 import { activityIntervalsSeconds, chartWindowsMinutes } from '../../../shared/activity/catalog'
 import type { CommandArgs, Disposable } from '../core/types'
 import type { Workbench } from '../core/workbench'
+import { formatInterval } from '../kit/format'
 import { explorerNodeOf, outputOf, type LiveRowAction, type LiveRowActions } from '../menus/targets'
 import { focusedOutput } from './output-target'
 import { serverItems } from './query'
@@ -77,7 +78,7 @@ export function activityContribution({ commands, activity, documents, connection
       const current = activity.get(id)?.intervalSeconds
       quickInput.show({
         ariaLabel: 'Set Refresh Interval', placeholder: 'Sample the server every…', noun: 'intervals', sort: 'none', activeId: String(current),
-        items: activityIntervalsSeconds.map(seconds => ({ id: String(seconds), label: `Every ${seconds} s`, ...seconds === current ? { description: 'Current' } : {} })),
+        items: activityIntervalsSeconds.map(seconds => ({ id: String(seconds), label: `Every ${formatInterval(seconds * 1_000)}`, ...seconds === current ? { description: 'Current' } : {} })),
         onDidAccept: item => activity.setInterval(id, Number(item.id))
       })
     })),

@@ -131,11 +131,18 @@ describe('results toolbar in a narrow pane', () => {
     expect(Number(value(`${header} > .rg-ct`, 'flex-shrink'))).toBeGreaterThanOrEqual(1e6)
     expect(Number(value('.rt-strip', 'flex')?.split(' ')[1])).toBeGreaterThanOrEqual(1e6)
     expect(value('.rt-inline-right', 'flex')).toBe('0 1 auto')
+    expect(value('.rt-results', 'gap')).toBe('2px')
+    expect(value('.rt-results:has(> .rt-overflow + .rt-inline-right)', '--rt-inline-gap')).toBe('var(--varia-space-2)')
+    expect(value('.rt-overflow + .rt-inline-right', 'margin-left')).toBe('var(--rt-inline-gap)')
+    // The tab owns the hover, leaving the selected tab's top line and the Close button clear.
+    expect(value('.rt-tab:not([data-selected]):hover', 'background')).toBe('var(--varia-button-secondaryHoverBackground)')
+    expect(value('.rt-tab > [role="tab"]:hover:not(:disabled)', 'background')).toBe('transparent')
+    expect(value('.rt-tab > .rt-close:hover:not(:disabled)', 'background')).toBe('var(--varia-toolbar-hoverBackground)')
     // A selected comparison's tab stays whole (ResultsTabs sets its room) while the overflow button and its filters have
     // theirs. There the facts give way before the filters' words, all at once.
     expect(value('.rt-strip', 'min-width')).toBe('max(min(40%, var(--varia-resultTab)), min(var(--rt-selected-room, 0px), 100% - var(--rt-beside)))')
     // Room is kept only for what is there: a row without filters leaves theirs to the tab, before any fact.
-    expect(['.rt-results', '.rt-results:has(> .rt-overflow)', '.rt-results:has(.rs-filters)'].map(selector => value(selector, '--rt-beside'))).toEqual(['4px', '60px', '140px'])
+    expect(['.rt-results', '.rt-results:has(> .rt-overflow)', '.rt-results:has(.rs-filters)'].map(selector => value(selector, '--rt-beside'))).toEqual(['4px', 'calc(60px + var(--rt-inline-gap, 0px))', 'calc(140px + var(--rt-inline-gap, 0px))'])
     // In a strip narrower than that its name is cut, clear of the fade on each side with more tabs, and not its Close button.
     const chosen = '.rt-tab[data-comparison][data-selected]'
     expect([chosen, `${chosen}:not(:only-child)`, `${chosen}:not(:first-child, :last-child)`].map(selector => value(selector, 'max-width'))).toEqual(['100%', 'calc(100% - var(--varia-space-4))', 'calc(100% - 2 * var(--varia-space-4))'])

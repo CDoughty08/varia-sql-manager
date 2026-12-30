@@ -163,7 +163,10 @@ export interface GridViewport { readonly firstRow: number; readonly lastRow: num
  * held in the renderer (LocalSource, grid/local-source.ts). The row-size bar needs `rowBytes` and `profile` as well, so a
  * source without them has none.
  */
-export type GridSource = Pick<ResultHandle, 'getSnapshot' | 'subscribe' | 'getWindow' | 'peekWindow' | 'prefetch' | 'promoteWindow' | 'measure'> & Partial<Pick<ResultHandle, 'rowBytes' | 'profile'>>
+export type GridSource = Pick<ResultHandle, 'getSnapshot' | 'subscribe' | 'getWindow' | 'peekWindow' | 'prefetch' | 'promoteWindow' | 'measure'> & Partial<Pick<ResultHandle, 'rowBytes' | 'profile'>> & {
+  /** `measure` for rows held here: a grid's first measure is then done in the frame that first draws them, at their fitted widths. */
+  measureNow?(first: number, count: number, colStart: number, colEnd: number): { readonly rows: number; readonly widths: Uint16Array }
+}
 
 export interface GridViewOptions {
   /** The grid's root (`role="grid"`) and its scroller, both rendered by the React shell; the view owns the scroller's children. */
@@ -199,6 +202,8 @@ export interface GridViewOptions {
   readonly whitespace?: WhitespaceMode
   /** A bar behind each row number shows the row's bytes (queryResults.grid.rowSize); off by default. */
   readonly rowSize?: boolean
+  /** Rows whose tracked key has not been placed yet on initial mount: withhold their selection highlight until placed or changed. */
+  readonly unplaced?: readonly number[]
   /** Per-cell storage caps active for this result's query run (used in truncation tooltips). */
   readonly cellCaps?: CellCapLimits
   onSelection(selection: GridSelection | undefined): void
@@ -372,6 +377,8 @@ export class GridView {
   private overviewShown = false
   /** Rows a live revision lists as departed: muted, whatever their tone column says. */
   private muted: ReadonlySet<number> = new Set()
+  /** Rows whose tracked key has not been placed in this revision yet: keep selection state without drawing a highlight on another row. */
+  private unplaced: ReadonlySet<number> = new Set()
   /** Highlighted rows (setHighlights); only those of the handle shown are drawn. */
   private highlights: RowHighlights | undefined
   private highlightSets: readonly RowHighlights[] = []
@@ -469,6 +476,14 @@ export class GridView {
   private unread = false
   private waiting = false
   private waitTimer: ReturnType<typeof setTimeout> | undefined
+  /** Headers and cells wait, hidden, for the first widths (holdColumns); the timer ends the wait, which is for the first
+   *  rows until `heldForMeasure`. */
+  private columnsHeld: 'all' | 'rows' | undefined
+  /** The widths whose headers each shell's root has on screen. A settling result's new view takes over the root and what it
+   *  shows; a hidden grid shows nothing, and another tab, group or window has a root of its own. */
+  private static readonly headersOn = new WeakMap<HTMLElement, object>()
+  private heldForMeasure = false
+  private holdTimer: ReturnType<typeof setTimeout> | undefined
   private waitRow = -1
   private waitColumn = -1
   private scrollSettleAt = 0
@@ -488,6 +503,7 @@ export class GridView {
 
   constructor(o: GridViewOptions) {
     this.o = o
+    if (o.unplaced?.length) this.unplaced = new Set(o.unplaced)
     this.visible = o.visible ?? true
     GridView.alive.set(o.entry, (GridView.alive.get(o.entry) ?? 0) + 1)
     this.root = o.root
@@ -537,6 +553,10 @@ export class GridView {
         o.state.widths = Float64Array.from(o.descriptor.columns.slice(0, this.columns), (column, index) => initialWidth(this.headerTextWidth(index), typeHintChars(column), this.charWidth, startMostWidth(o.startMost?.[index], undefined)))
         o.state.sized = false
         delete o.state.fillBase
+        // Other columns than the state last showed: these have not been on screen.
+        delete o.state.waitedForRows
+        delete o.state.columnsShown
+        GridView.headersOn.delete(o.root)
       } else if (o.state.widths.some(Number.isNaN)) {
         // A rebuilt Pivot keeps the widths of the columns it shares with the old one by name; the rest start as new.
         o.state.widths = o.state.widths.map((width, index) => Number.isNaN(width) ? initialWidth(this.headerTextWidth(index), typeHintChars(o.descriptor.columns[index]), this.charWidth, startMostWidth(o.startMost?.[index], undefined)) : width)
@@ -646,6 +666,12 @@ export class GridView {
   selectAll(): void {
     if (this.o.pickedRows && this.drawnRows() <= 0) return
     this.select(selectAll(this.o.entry, this.selection()?.active))
+  }
+  /** Selects a drawn row and scrolls it into view. */
+  selectRow(row: number): void {
+    if (this.disposed || this.rotated || row < 0 || row >= this.drawnRows() || this.drawnColumns() <= 0) return
+    this.select(cellSelection(this.o.entry, row, 0))
+    this.reveal(row, 0)
   }
   /** Selects a whole column of the result (a column profile card) and scrolls it into view, keeping the active row and
    *  leaving the focus where it is. Transposed, the column is a drawn row. */
@@ -1049,13 +1075,22 @@ export class GridView {
     this.schedule()
   }
 
+  /** Marks rows whose tracked key is not yet placed in this revision so the highlight of a selection held there is withheld until placed. */
+  setUnplaced(rows: readonly number[]): void {
+    if (this.disposed) return
+    const next = new Set(rows)
+    if (next.size === this.unplaced.size && [...next].every(row => this.unplaced.has(row))) return
+    this.unplaced = next
+    this.schedule()
+  }
+
   /**
    * Shows another result with the same columns in place of this one (a live table's next revision or segment): widths and
    * scroll stay, the first row shown, the active cell and each block move through `mapRow` (swap.ts), and `muted` rows
    * (departed) are muted until the next swap; `top` puts the view at that offset instead (a restarted live log). Reads of
    * the old result stop; the old result is not closed (its owner does).
    */
-  swap(handle: GridSource, descriptor: ResultDescriptor, mapRow: RowMap, o: { readonly muted?: readonly number[]; readonly top?: number } = {}): void {
+  swap(handle: GridSource, descriptor: ResultDescriptor, mapRow: RowMap, o: { readonly muted?: readonly number[]; readonly top?: number; readonly unplaced?: readonly number[] } = {}): void {
     if (this.disposed) return
     if (toneColumnOf(descriptor) !== this.tone || visibleColumnCount(descriptor) !== this.columns || descriptor.columns.length !== this.descriptor.columns.length) throw new Error('A swapped result must have the grid\'s columns.')
     const state = this.o.state
@@ -1078,6 +1113,7 @@ export class GridView {
     if (this.sizes) { this.sizes.dispose(); this.sizes = this.sizesFor(handle) }
     this.stopHandle = handle.subscribe(() => this.schedule())
     this.muted = new Set(o.muted ?? [])
+    this.unplaced = new Set(o.unplaced ?? [])
     this.highlights = this.highlightSets.find(set => set.handle === handle)
     const selection = this.sourceSelection()
     if (selection) {
@@ -1146,6 +1182,7 @@ export class GridView {
    *  other was chosen in its place. */
   clearSelection(): void {
     const { state } = this.o
+    this.unplaced = new Set()
     if (state.cleared && !state.selection) return
     state.cleared = true
     state.selection = state.drawnSelection = undefined
@@ -1186,6 +1223,7 @@ export class GridView {
     }
   }
   private suspendReads(): void {
+    GridView.headersOn.delete(this.root)
     this.cancelMeasure()
     this.data.suspend()
     this.sizes?.suspend()
@@ -1200,6 +1238,7 @@ export class GridView {
     if (this.ariaTimer !== undefined) { clearTimeout(this.ariaTimer); this.ariaTimer = undefined }
     if (this.orderTimer !== undefined) { clearTimeout(this.orderTimer); this.orderTimer = undefined }
     if (this.waitTimer !== undefined) { clearTimeout(this.waitTimer); this.waitTimer = undefined }
+    if (this.holdTimer !== undefined) { clearTimeout(this.holdTimer); this.holdTimer = undefined }
   }
   dispose(): void {
     if (this.disposed) return
@@ -1208,6 +1247,7 @@ export class GridView {
     this.cancelMeasure()
     // The root is the shell's too: the next view on it waits out its own placeholder delay.
     this.root.classList.remove('rg-waiting')
+    if (this.columnsHeld) this.root.removeAttribute('data-measuring')
     for (const waiter of this.toneWaiters.splice(0)) waiter.resolve(undefined)
     const alive = (GridView.alive.get(this.o.entry) ?? 1) - 1
     if (alive > 0) GridView.alive.set(this.o.entry, alive); else GridView.alive.delete(this.o.entry)
@@ -1290,18 +1330,20 @@ export class GridView {
   /** Takes a selection as drawn; the state and the owner get it in the result's rows and columns. */
   private select(selection: GridSelection): void {
     this.o.state.cleared = undefined
+    const hadUnplaced = this.unplaced.size > 0
+    if (hadUnplaced) this.unplaced = new Set()
     if (!this.rotated) {
       if (this.columnView.isDefault) {
-        if (selection === this.o.state.selection) return
+        if (selection === this.o.state.selection && !hadUnplaced) return
         this.o.state.drawnSelection = undefined
         this.o.state.selection = selection
       } else {
-        if (selection === this.o.state.drawnSelection) return
+        if (selection === this.o.state.drawnSelection && !hadUnplaced) return
         this.o.state.drawnSelection = selection
         this.o.state.selection = mapSelectionToDescriptor(selection, this.columnView)
       }
     } else {
-      if (selection === this.selection()) return
+      if (selection === this.selection() && !hadUnplaced) return
       this.o.state.drawnSelection = undefined
       this.turnedTo = selection
       this.o.state.selection = this.turnedFrom = rotateSelection(selection)
@@ -2232,11 +2274,20 @@ export class GridView {
     return changed
   }
 
-  /** The first frame after rows arrive sizes columns the user has not sized, or one shared width when transposed. */
-  private measureColumns(rows: number, revision: number | undefined): void {
+  /** The first frame after rows arrive sizes columns the user has not sized, or one shared width when transposed. True when
+   *  the widths changed before this frame is laid out (a source that measures at once). */
+  private measureColumns(rows: number, revision: number | undefined): boolean {
     const state = this.o.state, kept = this.rotated ? state.transposed! : state
-    if (kept.sized && this.o.growColumns && !this.rotated) { this.growWidths(rows); return }
-    if (kept.sized || this.unmeasured === kept || this.measuring || this.measureRetry !== undefined || rows <= 0 || this.columns === 0) return
+    if (kept.sized && this.o.growColumns && !this.rotated) { this.growWidths(rows); return false }
+    if (kept.sized || this.unmeasured === kept || this.measuring || this.measureRetry !== undefined || rows <= 0 || this.columns === 0) return false
+    const count = Math.min(g.measureInitialRows, rows), end = this.rotated ? this.columns : this.measuredEnd()
+    const now = this.handle.measureNow?.(0, count, 0, end)
+    if (now) {
+      this.applyMeasured(kept, now.rows, now.widths, this.rowHeaderFor(rows, this.viewportWidth))
+      // A growing list's next frame measures the rows past these.
+      if (this.o.growColumns) this.schedule()
+      return true
+    }
     const abort = new AbortController()
     this.measuring = abort
     const current = () => {
@@ -2250,29 +2301,10 @@ export class GridView {
       this.schedule()
       return false
     }
-    this.handle.measure(0, Math.min(g.measureInitialRows, rows), 0, this.rotated ? this.columns : this.measuredEnd(), abort.signal).then(({ rows: measured, widths }) => {
+    this.handle.measure(0, count, 0, end, abort.signal).then(({ rows: measured, widths }) => {
       if (!current()) return
       if (measured <= 0 && this.measureShort++ < g.measureRetries) { this.measureShortly(); return }
-      if (this.uniform) {
-        let chars = 0
-        for (let index = 0; index < widths.length; index++) chars = Math.max(chars, widths[index])
-        this.uniform.setShared(this.sharedWidth(chars))
-      } else {
-        const { viewportWidth, rowHeader } = this.pinMetrics()
-        // What the columns before this one leave in view.
-        let room = viewportWidth - rowHeader
-        for (let column = 0; column < this.columns; room -= state.widths![column]!, column++) {
-          if (state.userSized?.has(column)) continue
-          const extra = this.decorationExtraChars(column, measured)
-          const chars = Math.max(widths[column] ?? 0, displayColumns(this.o.widest?.[column] ?? ''))
-          const nextWidth = initialWidth(this.headerTextWidth(column), withPrevious(chars + extra, widths[this.previousOf(column)] ?? 0), this.charWidth, startMostWidth(this.o.startMost?.[column], viewportWidth > 0 ? room : undefined))
-          if (this.mappedAxis) this.mappedAxis.setDescriptorWidth(column, nextWidth)
-          else this.layout.setWidth(column, nextWidth)
-        }
-        state.measured = state.widths!.map((width, column) => state.userSized?.has(column) ? Number.NaN : width)
-      }
-      kept.sized = true
-      delete state.fillBase
+      this.applyMeasured(kept, measured, widths, this.rowHeader)
       this.schedule()
     }, error => {
       if (!current()) return
@@ -2283,6 +2315,32 @@ export class GridView {
       this.unmeasured = kept
       if ((error as Error)?.name !== 'AbortError') this.schedule()
     })
+    return false
+  }
+
+  /** Gives the columns the widths their first `measured` rows ask for. */
+  private applyMeasured(kept: { sized: boolean }, measured: number, widths: Uint16Array, rowHeader: number): void {
+    const state = this.o.state
+    if (this.uniform) {
+      let chars = 0
+      for (let index = 0; index < widths.length; index++) chars = Math.max(chars, widths[index])
+      this.uniform.setShared(this.sharedWidth(chars))
+    } else {
+      const { viewportWidth } = this.pinMetrics()
+      // What the columns before this one leave in view.
+      let room = viewportWidth - rowHeader
+      for (let column = 0; column < this.columns; room -= state.widths![column]!, column++) {
+        if (state.userSized?.has(column)) continue
+        const extra = this.decorationExtraChars(column, measured)
+        const chars = Math.max(widths[column] ?? 0, displayColumns(this.o.widest?.[column] ?? ''))
+        const nextWidth = initialWidth(this.headerTextWidth(column), withPrevious(chars + extra, widths[this.previousOf(column)] ?? 0), this.charWidth, startMostWidth(this.o.startMost?.[column], viewportWidth > 0 ? room : undefined))
+        if (this.mappedAxis) this.mappedAxis.setDescriptorWidth(column, nextWidth)
+        else this.layout.setWidth(column, nextWidth)
+      }
+      state.measured = state.widths!.map((width, column) => state.userSized?.has(column) ? Number.NaN : width)
+    }
+    kept.sized = true
+    delete state.fillBase
   }
 
   /** The state whose first measure the shown result refused: it is not asked again. */
@@ -2450,12 +2508,12 @@ export class GridView {
     const userScrolledUp = wasScrolled && !!previous && scrollTop < this.lastTop - 0.5
     this.scrolled = false
     this.moved = false
-    this.measureColumns(rows, snapshot.revision)
+    const sizedNow = this.measureColumns(rows, snapshot.revision)
     // Resize step updates column widths/nameWidth purely in JS memory before rowHeader & drag deltas are computed.
     this.resizeStep()
     // A name column sized in a wider pane still leaves a drawn column in view in this one; the saved width is kept.
     const rowHeader = this.rowHeaderFor(rows, width)
-    let columnsMoved = this.fillWidth(rowHeader, width)
+    let columnsMoved = this.fillWidth(rowHeader, width) || sizedNow
     if (this.pendingMatch) {
       const target = this.offsetsFor(this.pendingMatch.row, this.pendingMatch.column, rowHeader)
       this.pendingMatch = undefined
@@ -2649,6 +2707,7 @@ export class GridView {
     if (this.syncPinnedPools(nextPinnedCount)) columnsMoved = true
     this.unread = false
     this.paint(range, headerRange, drawnRows, drawnColumns, rebased, columnsMoved, scrollMoved)
+    if (!widths.columnsShown) this.holdColumns(widths, rows, snapshot.state)
     this.markWaiting(range)
     if (this.rotated) this.paintBands(headerRange, Math.max(0, Math.min(height - g.headerHeight, drawnRows * g.rowHeight - virtualTop)))
     this.aria(snapshot.state, rows)
@@ -2685,8 +2744,13 @@ export class GridView {
   private paint(range: VisibleRange, headerRange: VisibleRange, rows: number, columns: number, rebased: boolean, columnsMoved: boolean, scrollMoved: boolean): void {
     const selection = this.selection()
     const window: CellRange = { top: range.firstRow, bottom: range.lastRow, left: this.pinnedCount > 0 ? 0 : range.firstColumn, right: Math.max(range.lastColumn, this.pinnedCount - 1) }
-    const ranges = selection ? windowRanges(selection, rows, columns, window) : []
+    // A block is drawn whole or not at all: with one end at another row's place, the rows between are not the chosen ones either.
+    const hideUnplaced = !this.rotated && this.unplaced.size > 0
+    const held = (cell: { readonly row: number }) => !this.unplaced.has(Math.min(cell.row, rows - 1))
+    const drawn = hideUnplaced && selection ? { ...selection, blocks: selection.blocks.filter(block => block.kind === 'columns' || block.kind === 'all' || held(block.anchor) && held(block.focus)) } : selection
+    const ranges = drawn ? windowRanges(drawn, rows, columns, window) : []
     const active = selection && rows > 0 && columns > 0 ? { row: Math.min(selection.active.row, rows - 1), column: Math.min(selection.active.column, columns - 1) } : undefined
+    const drawnActive = hideUnplaced && active && !held(active) ? undefined : active
     const tiles = new Map<number, RowWindow | null>()
     const shape = this.tiles
     const tile = (row: number, column: number): RowWindow | null => {
@@ -2704,21 +2768,21 @@ export class GridView {
       for (let row = range.firstRow; row <= range.lastRow; row++) {
         const slot = this.rowSlots[slotOf(ring, row, count)]
         used.add(slot)
-        const cell = this.paintRow(slot, row, range, ranges, active, tile, rebased, columnsMoved)
+        const cell = this.paintRow(slot, row, range, ranges, drawnActive, tile, rebased, columnsMoved)
         if (cell) activeCell = cell
       }
     }
     for (const slot of this.rowSlots) if (!used.has(slot)) this.hideRow(slot)
     // The active row always has a slot, so aria-activedescendant resolves even when it is scrolled out of view; it sits
     // before or after the rows shown, as its row does.
-    if (active && (active.row < range.firstRow || active.row > range.lastRow)) {
-      const first = active.row < range.firstRow
+    if (drawnActive && (drawnActive.row < range.firstRow || drawnActive.row > range.lastRow)) {
+      const first = drawnActive.row < range.firstRow
       if (first !== this.pinFirst) {
         this.pinFirst = first
         if (first) this.rowsEl.prepend(this.pinSlot.el)
         else this.rowsEl.append(this.pinSlot.el)
       }
-      const cell = this.paintRow(this.pinSlot, active.row, { ...range, firstColumn: active.column, lastColumn: active.column - 1 }, ranges, active, tile, rebased, columnsMoved)
+      const cell = this.paintRow(this.pinSlot, drawnActive.row, { ...range, firstColumn: drawnActive.column, lastColumn: drawnActive.column - 1 }, ranges, drawnActive, tile, rebased, columnsMoved)
       if (cell) activeCell = cell
     } else this.hideRow(this.pinSlot)
     this.paintHeaders(headerRange, ranges, columnsMoved, tile)
@@ -3328,12 +3392,44 @@ export class GridView {
     else target.removeAttribute('aria-sort')
   }
 
+  /** Until columns have been on screen with rows: keeps the headers and cells hidden in place while the first rows are on
+   *  their way and while they are measured, each for at most g.measureRevealMs, so the columns appear once, at their fitted
+   *  widths. Headers on screen now (`headersOn`: an empty grid's, or after the wait for the rows) stay, and only the rows wait:
+   *  the headers then move once, as the rows appear. Columns shown with rows are never held again (`columnsShown`),
+   *  whatever has them measured again. */
+  private holdColumns(kept: NonNullable<GridViewState['transposed']> | GridViewState, rows: number, state: string): void {
+    if (kept.sized || this.unmeasured === kept || this.columns === 0 || rows <= 0 && (state !== 'open' || kept.waitedForRows)) { this.showColumns(kept, rows > 0); return }
+    const held = GridView.headersOn.get(this.root) === kept ? 'rows' : 'all'
+    if (held !== this.columnsHeld) this.root.setAttribute('data-measuring', this.columnsHeld = held)
+    const measuring = rows > 0
+    if (this.holdTimer !== undefined) {
+      if (!measuring || this.heldForMeasure) return
+      clearTimeout(this.holdTimer)
+    }
+    this.heldForMeasure = measuring
+    this.holdTimer = setTimeout(() => { this.holdTimer = undefined; this.showColumns(kept, measuring) }, g.measureRevealMs)
+  }
+  private showColumns(kept: { waitedForRows?: boolean; columnsShown?: boolean }, withRows: boolean): void {
+    kept.waitedForRows = true
+    GridView.headersOn.set(this.root, kept)
+    if (withRows && this.columns > 0) kept.columnsShown = true
+    if (this.holdTimer !== undefined) { clearTimeout(this.holdTimer); this.holdTimer = undefined }
+    if (this.columnsHeld) { this.columnsHeld = undefined; this.root.removeAttribute('data-measuring') }
+  }
+
+  /** Extra room reserved in a live/growing header so its sort arrow and funnel never cut the column name. */
+  private headerControlsWidth(column: number): number {
+    if (!this.o.growColumns || this.rotated) return 0
+    return (this.o.onSort ? g.sortButtonWidth : 0) + (this.canFilter(column) ? g.funnelWidth : 0)
+  }
+
   /** What a column's header needs for its text: the name with a comparison's marks, and the gap and type after it when types are shown. */
   private headerTextWidth(column: number): number {
     let name = this.headerWidth(columnTitle(this.descriptor.columns[column].name))
     if (this.diff && this.o.diffKeys?.[column]) name += this.headerWidth('⚷') + g.headerMarkGap
     if (this.diff && this.o.diffChanged?.[column]) name += this.headerWidth('•') + g.headerMarkGap
-    return this.showTypes ? name + g.typeGap + this.typeWidth(this.types[column]) : name
+    const text = this.showTypes ? name + g.typeGap + this.typeWidth(this.types[column]) : name
+    return text + this.headerControlsWidth(column)
   }
 
   /** The grid's own ARIA: counts change at most once a second while rows stream in. */

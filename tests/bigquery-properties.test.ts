@@ -707,12 +707,12 @@ describe('BigQueryPropertiesTab UI', () => {
       expect(el.textContent).toContain('Canonical order ledger synced hourly.')
       expect(el.querySelector('.cap-chips')).not.toBeNull()
 
-      // Definition tab for a native table shows explicit Load DDL prompt (no automatic billed SQL).
+      // A billed read needs an explicit action, named as in Search Objects.
       act(() => { tabs[1].click() })
       expect(el.textContent).toContain('Load CREATE statement on demand')
       expect(el.querySelector('[data-bq-definition-editor]')).toBeNull()
-      const loadDdlBtn = [...el.querySelectorAll('button')].find(btn => btn.textContent?.includes('Load DDL'))
-      expect(loadDdlBtn).toBeDefined()
+      const showCreate = () => [...el.querySelectorAll('button')].find(btn => btn.textContent === 'Show CREATE Statement')
+      expect(showCreate()?.classList.contains('primary')).toBe(true)
 
       // Storage & Layout tab renders card-mode RatioBar and storage facts.
       act(() => { tabs[2].click() })
@@ -737,10 +737,9 @@ describe('BigQueryPropertiesTab UI', () => {
       await act(async () => { copyDomain.click(); await Promise.resolve() })
       expect(writeClipboardText).toHaveBeenCalledWith('domain=commerce')
 
-      // Definition tab explicit Load DDL loads Monaco GoogleSQL editor on click.
+      // Requesting the CREATE statement loads the Monaco GoogleSQL editor.
       act(() => { tabs[1].click() })
-      const loadBtn = [...el.querySelectorAll('button')].find(btn => btn.textContent?.includes('Load DDL'))!
-      await act(async () => { loadBtn.click(); await new Promise(resolve => setImmediate(resolve)) })
+      await act(async () => { showCreate()!.click(); await new Promise(resolve => setImmediate(resolve)) })
       expect(el.querySelector('[data-bq-definition-editor]')).not.toBeNull()
       expect(el.textContent).toContain('Copy')
       expect(el.textContent).toContain('Open in New Query')
@@ -875,13 +874,13 @@ describe('BigQueryPropertiesTab UI', () => {
       expect(el.querySelector('.inspector-kpi-strip')?.textContent).not.toContain('Rows')
       expect(el.querySelector('.inspector-kpi-strip')?.textContent).toContain('US')
 
-      // Definition tab renders the free Monaco GoogleSQL editor immediately without Load DDL + shows truncation notice.
+      // A free definition opens immediately with a truncation notice and no billed action.
       act(() => { tabs[1].click() })
       expect(el.querySelector('[data-bq-definition-editor]')).not.toBeNull()
       expect(createdModels.some(m => m.language === 'googlesql' && m.text.includes('SELECT order_id'))).toBe(true)
       expect(el.textContent).toContain('Free · tables.get')
       expect(el.textContent).toContain('truncated at 1,000,000 characters')
-      expect(el.textContent).not.toContain('Load DDL')
+      expect(el.textContent).not.toContain('Show CREATE Statement')
 
       // Columns tab shows schema truncation notice.
       act(() => { tabs[2].click() })
@@ -910,7 +909,7 @@ describe('BigQueryPropertiesTab UI', () => {
     }
   })
 
-  it('shows loading state instead of Load DDL while view metadata is pending, falls back to value.columns when schema is [], and scopes heading IDs', async () => {
+  it('withholds Show CREATE Statement while view metadata is pending, falls back to value.columns when schema is [], and scopes heading IDs', async () => {
     const fixture = workbenchFixture({ platform: 'win32', activeElement: () => document.activeElement })
     fixture.connections.add({ id: 'bq-1', server: 'analytics_prod', displayName: 'bq-analytics (ADC)', database: 'commerce', login: 'user@example.com', serverVersion: 'BigQuery', providerId: 'bigquery', generation: 1 }, { provider: 'bigquery', project: 'analytics_prod', authentication: 'gcloud' })
     const pendingView = deferred<ApiResult<BigQueryProperties>>()
@@ -974,12 +973,12 @@ describe('BigQueryPropertiesTab UI', () => {
         expect(after).toEqual(expect.arrayContaining(['storage', 'columns', 'labels']))
       }
 
-      // Pending view: clicking Definition shows loading metadata, NOT Load DDL.
+      // A pending view shows metadata progress until the free definition is available.
       const viewRoot = el.querySelector(`[data-bigquery-properties="${viewId}"]`)!
       const viewDefTab = viewRoot.querySelector<HTMLButtonElement>('[data-inspector-tab="definition"]')!
       act(() => { viewDefTab.click() })
       expect(viewRoot.textContent).toContain('Loading object metadata')
-      expect(viewRoot.textContent).not.toContain('Load DDL')
+      expect(viewRoot.textContent).not.toContain('Show CREATE Statement')
 
       // Fallback to value.columns when schema is [].
       const tbl1Root = el.querySelector(`[data-bigquery-properties="${tbl1}"]`)!

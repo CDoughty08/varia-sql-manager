@@ -1431,7 +1431,8 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
   generated into `src/shared/commands/monaco-keys.generated.ts` by `tests/fixtures/monaco-runtime.ts`.
 - **Output ownership.** Each SQL query's `DocumentPanel` puts its Query Bar and `QuerySplit` around the
   editor, including the two dialect editors in Cross-Engine. The query modifier and output slot clip overflow.
-  The split excludes the sash from the percentage base. At least 485 px are needed for Right. Reserve one
+  The split excludes the sash from the percentage base. Right needs 481 px for two 240 px panes and a
+  1 px divider whose 5 px drag target overlaps their edges. Reserve one
   toolbar row, two below 400 px, where the run's status is in the first while the results tools have the second. An inactive tab reserves exactly the same bar, sash and shown output space
   for the first editor measure. Only the visible tab mounts viewers, and a tab shown again mounts its output
   in a task after the editor's (`useDeferredValue` in `QuerySplit`): closing or switching a tab must not do
@@ -1619,7 +1620,7 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     the run is seen running, so an answered prompt goes straight to a quick query's outcome. Until then
     the status bars and the output's line keep what they said before, and a bar whose controls the run turned off carries
     `data-run-starting` (`useRunStarting`: the Query Bar, a cross-engine pane's targets; `useOutputStarting`: the results
-    tools), which delays only their graying. A surface that shows a query running asks the same hook (the switcher, which speaks for every query, its
+    tools and the Messages line), which delays only their graying. A surface that shows a query running asks the same hook (the switcher, which speaks for every query, its
     `useLongEnough`), except what is built anew for each run:
     the grids, the messages, and the summary of a multi-server run, whose servers' phases are live from the start. The scope label has a room of one width (`.query-scope-room`), and the open transaction chip
     appears in it, so a transaction moves no button either. A bar without that room (700 px or less, or 860 px beside

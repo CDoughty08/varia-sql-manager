@@ -36,6 +36,7 @@ import {
   ssisExplorerHeader,
   ssisPane,
   ssisPaneMenuButton,
+  ssisClosePaneButton,
   ssisPaneTab,
   ssisTreeFit,
   statusBar,
@@ -673,10 +674,22 @@ try {
   await expect(trustTile.getByText('Restricted', { exact: true })).toBeVisible()
   await expect(overview.getByRole('button', { name: /Trust Folder/ })).toHaveCount(0)
   const salesCard = overview.locator('article').filter({ hasText: 'SalesEtl' }).first()
+  const favorite = overview.getByRole('button', { name: 'Favorite', exact: true })
+  const appearanceButton = overview.getByRole('button', { name: 'Color & Alias…', exact: true })
+  const appearanceLeft = (await appearanceButton.boundingBox()).x
+  await favorite.click()
+  await expect(favorite).toHaveAttribute('aria-pressed', 'true')
+  await expect(favorite).toBeEnabled()
+  expect((await appearanceButton.boundingBox()).x).toBe(appearanceLeft)
+  await favorite.click()
+  await expect(favorite).toHaveAttribute('aria-pressed', 'false')
+  await expect(favorite).toBeEnabled()
   // Zoomed in, the solution's name and the host give way in the status bar, not the notification bell after them.
   await resizeContent(application, page, 1024, 700)
   const zoom = level => application.evaluate(({ BrowserWindow }, level) => BrowserWindow.getAllWindows()[0].webContents.setZoomLevel(level), level)
   const restricted = statusBar(page).getByRole('button', { name: /Restricted Mode/ })
+  await expect(restricted).toHaveCSS('border-top-left-radius', '0px')
+  await expect(restricted).toHaveCSS('border-bottom-left-radius', '0px')
   const solutionPanel = page.getByRole('complementary', { name: 'Solution Explorer', exact: true })
   const solutionFilter = solutionPanel.getByRole('searchbox', { name: 'Filter solution items', exact: true }), solutionTools = solutionPanel.getByRole('toolbar', { name: 'Solution Explorer actions', exact: true })
   for (const [level, most] of [[2, 720], [4, 520], [5, 420]]) {
@@ -806,6 +819,7 @@ try {
     )
     return titles
   }).toEqual(['project-sensitive-aes256', 'SalesEtl'])
+  await expect(explorerTree.locator('[data-ssis-node-kind="project"]').first()).toHaveCSS('font-size', '13px')
   const salesPkgFolder = explorerTree.locator('[data-ssis-node-kind="folder"][data-ssis-folder-kind="packages"]').last()
   await expect(salesPkgFolder).toBeVisible()
   if ((await salesPkgFolder.getAttribute('aria-expanded')) !== 'true') {
@@ -883,6 +897,15 @@ try {
   await secretCancelBtn.click()
   // However narrow its pane, the bar holds what it shows and More actions, until it wraps and shows everything.
   const paramsBar = page.getByRole('toolbar', { name: 'Project Parameters toolbar' })
+  const checkSaveGap = async button => {
+    await expect(button).toBeVisible()
+    const excess = await button.evaluate(node => {
+      const icon = node.firstElementChild, label = icon.nextElementSibling.firstElementChild
+      return label.getBoundingClientRect().left - icon.getBoundingClientRect().right - parseFloat(getComputedStyle(node).columnGap)
+    })
+    expect(Math.abs(excess)).toBeLessThanOrEqual(1)
+  }
+  await checkSaveGap(paramsBar.getByRole('button', { name: 'Saved', exact: true }))
   const barsFitAt = async (pane, bars, width) => {
     await pane.evaluate((node, limit) => { node.style.flex = 'none'; node.style.width = limit + 'px' }, width)
     for (const bar of bars) await expect.poll(() => toolbarReach(bar), { message: `${await bar.getAttribute('aria-label')} at ${width} px` }).toEqual({ overflow: 0, covered: [] })
@@ -1101,8 +1124,17 @@ try {
     return !!box && box.width > 100 && box.height > 100
   }, { timeout: 20_000 }).toBe(true)
 
+  // Beside Find in Solution the pane's tab says what it is, so the bar names the package only.
+  await expect(ssisPaneTab(page, 'variables')).toBeVisible()
+  for (const [index, width] of varsBarWidths.entries()) expect(await varsBarAt(width, { title: false, name: true }), `Variables toolbar under its tab at ${width} px`).toEqual(overviewVarsBar[index])
+  // Alone again it has no tab, and says so itself.
+  await ssisPaneTab(page, 'search').click()
+  await ssisClosePaneButton(page, 'search').click()
+  await expect(ssisPaneTab(page, 'variables')).toBeHidden()
   for (const [index, width] of varsBarWidths.entries()) expect(await varsBarAt(width, { title: true, name: false }), `Variables toolbar at ${width} px`).toEqual(overviewVarsBar[index])
   for (const width of [540, 332]) await varsBarAt(width, { title: false, name: false })
+  await nativeLayout('ssisWindow.search')
+  await ssisPaneTab(page, 'variables').click()
   await varsPane.evaluate(node => { node.style.removeProperty('width') })
 
   // Switch to Data Flow sub-tab and verify PixiJS Data Flow canvas + interactive Column Lineage trace.
@@ -1110,10 +1142,12 @@ try {
   await designTabs.getByRole('tab', { name: /Data Flow/ }).click()
   const lineageInspector = page.getByRole('complementary', { name: 'Column Lineage Inspector' })
   await expect(lineageInspector).toBeVisible()
-  await expect(lineageInspector).toContainText('GrossAmount')
-  await lineageInspector.getByRole('button', { name: /GrossAmount/ }).first().click()
+  const grossAmount = lineageInspector.getByRole('region', { name: 'All pipeline columns' }).getByRole('button', { name: /GrossAmount/ }).first()
+  await expect(grossAmount).toContainText('3 components')
+  await grossAmount.click()
   const activeTrace = lineageInspector.getByRole('region', { name: 'Active Column Lineage trace' })
   await expect(activeTrace).toBeVisible()
+  await expect(activeTrace).toContainText('3 components')
   await expect(activeTrace).toContainText('Src Sales')
   await expect(activeTrace).toContainText('Calc NetAmount')
   await expect(activeTrace).toContainText('Dst FactSales')
@@ -1122,6 +1156,7 @@ try {
   await expect(dfToolbar.locator('button').filter({ hasText: 'Refresh Metadata' })).toBeEnabled()
   // The same in the narrowest half of a split editor, for the bar of the traced column over the canvas too.
   const dfPane = dfToolbar.locator('..'), lineageBar = dfPane.getByRole('status').filter({ hasText: 'GrossAmount' })
+  await expect(lineageBar).toContainText('3 components')
   for (const width of [440, 340, 243, 208]) {
     await barsFitAt(dfPane, [dfToolbar], width)
     await expect.poll(() => toolbarReach(lineageBar), { message: `Lineage bar at ${width} px` }).toEqual({ overflow: 0, covered: [] })
@@ -1145,8 +1180,37 @@ try {
   await expect.poll(edgesAt, { message: 'Data Flow toolbar with unsaved changes' }).toEqual(cleanEdges)
   await clickToolbarAction(dfToolbar, 'Undo Data Flow')
   await expect(saveDataFlow).toBeDisabled()
+
+  // Compare text centres, since a label inside a row with a hint is shorter than a standalone label.
+  const expectLabelRow = async (surface, ...labels) => {
+    const centres = await Promise.all(labels.map(async label => {
+      const text = surface.getByText(label, { exact: true })
+      await expect(text).toBeVisible()
+      const box = await text.boundingBox()
+      return box.y + box.height / 2
+    }))
+    expect(Math.max(...centres) - Math.min(...centres), labels.join(', ')).toBeLessThanOrEqual(1)
+  }
+  const checkScriptEditor = async (name, neighbour) => {
+    const view = await dialogWindow(application, name)
+    const dialog = view.getByRole('dialog', { name })
+    await expectLabelRow(dialog, neighbour, 'Execution Tier')
+    await clickToClose(dialog.getByRole('button', { name: 'Cancel', exact: true }))
+    await dialogClosed(view, name)
+  }
+  await dfToolbox.locator('[data-ssis-df-toolbox-kind="ScriptComponent"]').dblclick()
+  const chooser = page.getByRole('dialog', { name: /Select Script Component Type/ })
+  await expectLabelRow(chooser.getByRole('radiogroup', { name: 'Script Component Role' }), 'Source', 'Transformation', 'Destination')
+  await expectLabelRow(chooser, 'Component Name', 'Execution Tier')
+  await chooser.getByRole('button', { name: 'Create & Configure…', exact: true }).click()
+  await checkScriptEditor(/Script Component Editor/, 'Script Source')
+  await clickToolbarAction(dfToolbar, 'Undo Data Flow')
+  await expect(saveDataFlow).toBeDisabled()
+
   const rowsFitAt = async (toolbox, width) => {
     await toolbox.evaluate((node, limit) => { node.style.width = limit + 'px' }, width)
+    // A double-click lower in the list can leave the first category scrolled behind the header.
+    await toolbox.getByRole('list').evaluate(list => { list.scrollTop = 0 })
     await expect.poll(() => toolboxRowFaults(toolbox), { message: `${await toolbox.getAttribute('aria-label')} at ${width} px` }).toEqual([])
   }
   const dfToolboxWidth = await dfToolbox.evaluate(node => node.style.width)
@@ -1154,6 +1218,7 @@ try {
   await dfToolbox.evaluate((node, width) => { node.style.width = width }, dfToolboxWidth)
   await freePane(dfPane)
   const designerBar = page.getByRole('toolbar', { name: 'LoadSales designer toolbar' }), designerBars = [designerBar, page.getByRole('toolbar', { name: 'Local SSIS execution controls' })]
+  await checkSaveGap(designerBar.getByRole('button', { name: 'Save', exact: true }))
   const trayBar = connTray.getByRole('button', { name: /^(?:Collapse|Expand) Connection Managers Tray$/ }).locator('../..')
   for (const width of [340, 243, 208]) await barsFitAt(designerBar.locator('..'), designerBars, width)
   for (const width of [600, 440, 340, 243]) {
@@ -1204,6 +1269,10 @@ try {
   await expect(propsPane).toBeVisible()
   // The Event Handlers bar keeps its lists and its main action in view, before and after there is a handler.
   const handlerBar = page.getByRole('toolbar', { name: 'Event handler scope' }), handlerPane = handlerBar.locator('..')
+  const toolboxHeading = page.getByRole('complementary', { name: 'SSIS Toolbox', exact: true }).getByText('SSIS Toolbox', { exact: true }).locator('..')
+  await expect(toolboxHeading).toBeVisible()
+  const [handlerBox, toolboxHeaderBox] = await Promise.all([handlerBar.boundingBox(), toolboxHeading.boundingBox()])
+  expect(handlerBox.y + handlerBox.height).toBeCloseTo(toolboxHeaderBox.y + toolboxHeaderBox.height, 0)
   // Without the Toolbox the window has room for the widest of them.
   const toggleToolbox = designerBar.getByRole('button', { name: 'Toggle SSIS Toolbox', exact: true })
   await toggleToolbox.click()
@@ -1272,6 +1341,12 @@ try {
   await page.keyboard.press(process.platform === 'darwin' ? 'Meta+Shift+z' : 'Control+y')
   await expect(undoBtn).toBeEnabled({ timeout: 10_000 })
   const cfToolbar = page.getByRole('toolbar', { name: /LoadSales.*designer toolbar/ })
+  await clickToolbarAction(cfToolbar, 'Undo')
+
+  await toolbox.locator('[data-ssis-toolbox-kind="ScriptTask"]').dblclick()
+  await cfCanvasHost.focus()
+  await page.keyboard.press('Enter')
+  await checkScriptEditor(/Script Task Editor/, 'Script Language')
   await clickToolbarAction(cfToolbar, 'Undo')
 
   const cfBoxBeforeSelect = await cfCanvasHost.boundingBox()
@@ -1449,6 +1524,15 @@ try {
   await clickToolbarAction(runBar, 'Problems')
   const problemsPanel = page.getByRole('region', { name: /Problems for LoadSales/ })
   await expect(problemsPanel).toBeVisible()
+  // The dock's shown tab has the colours of the query output's shown tab.
+  const problemsTab = page.getByRole('region', { name: 'Problems', exact: true }).getByRole('tab', { name: /^Problems/, selected: true })
+  await expect.poll(() => problemsTab.evaluate(tab => {
+    const probe = document.body.appendChild(document.createElement('i'))
+    probe.style.cssText = 'background: var(--varia-list-inactiveSelectionBackground); color: var(--varia-panelTitle-activeForeground)'
+    const [shown, wanted] = [tab, probe].map(element => { const style = getComputedStyle(element); return [style.backgroundColor, style.color] })
+    probe.remove()
+    return shown.every((value, at) => value === wanted[at])
+  })).toBe(true)
   await expect(problemsPanel.getByRole('list', { name: 'Package diagnostics' })).toContainText(/SSIS00[1-9]|SSIS01[0-2]/, { timeout: 15_000 })
   await clickToolbarAction(runBar, 'Timeline')
   // Beside the Properties dock the run bar folds its secondary buttons; a folded toggle's menu entry shows its new state.
@@ -1525,6 +1609,21 @@ try {
 
   const portSash = page.getByRole('separator', { name: 'Resize Portability Report', exact: true })
   const portBefore = await portabilityDrawer.boundingBox()
+  const reportTitle = portabilityDrawer.getByText('Portability Report', { exact: true })
+  const elapsedTime = portabilityDrawer.getByText(/^\d+ ms$/)
+  for (const label of [reportTitle, elapsedTime]) {
+    await expect(label).toBeVisible()
+    expect(await label.evaluate(el => {
+      const range = document.createRange()
+      range.selectNodeContents(el)
+      return new Set([...range.getClientRects()].map(rect => rect.top)).size
+    })).toBe(1)
+  }
+  if (portBefore.width >= 410) {
+    const tiers = portabilityDrawer.getByRole('tablist', { name: 'Filter findings by portability tier' }).getByRole('tab')
+    await expect(tiers).toHaveCount(5)
+    expect(await tiers.evaluateAll(items => new Set(items.map(node => node.getBoundingClientRect().top)).size)).toBe(1)
+  }
   await dragSash(portSash, -56, 0)
   await expect.poll(async () => (await portabilityDrawer.boundingBox())?.width ?? 0).toBeGreaterThanOrEqual(portBefore.width + 36)
   await portabilityDrawer.getByRole('button', { name: 'Close Portability Report', exact: true }).click()
@@ -1644,6 +1743,10 @@ try {
     for (const width of tab ? [500, 320, 240] : [320, 240]) {
       await host.evaluate((node, limit) => { node.style.width = limit + 'px' }, width)
       await expect.poll(async () => ({ bar: tab ?? 'Run Bar', width, ...await toolbarReach(bar) }), { timeout: 15_000 }).toEqual({ bar: tab ?? 'Run Bar', width, overflow: 0, covered: [] })
+      if (tab === 'Build & Execution Output' && width === 320) {
+        await expect(bar.getByRole('combobox', { name: 'Output event filters' })).toBeVisible()
+        await expect(bar.getByRole('radiogroup', { name: 'Output event filters' })).toBeHidden()
+      }
       if (tab) await expect.poll(async () => {
         const [panel, hide] = await Promise.all([dock.boundingBox(), dock.getByRole('button', { name: 'Hide Build & Execution Output', exact: true }).boundingBox()])
         return panel && hide ? Math.round(hide.x + hide.width - panel.x - panel.width) : Infinity
@@ -2168,6 +2271,11 @@ try {
   await contosoMenu.getByRole('menuitem', { name: 'Set Color and Alias…', exact: true }).click()
   const appearanceDialog = page.locator('[data-ssis-appearance-dialog]')
   await expect(appearanceDialog).toBeVisible({ timeout: 10_000 })
+  const appearanceBounds = () => Promise.all([appearanceDialog, ...['Red solution color', 'Save', 'Cancel'].map(name => appearanceDialog.getByRole('button', { name, exact: true }))].map(item => item.boundingBox()))
+  const defaultBounds = await appearanceBounds()
+  await appearanceDialog.getByLabel('Custom solution color', { exact: true }).fill('#d946ef')
+  await expect(appearanceDialog.getByText(/Custom \(#d946ef\)/)).toBeVisible()
+  expect(await appearanceBounds()).toEqual(defaultBounds)
   await appearanceDialog.locator('#ssis-solution-alias').fill('Finance Prod')
   await appearanceDialog.getByRole('button', { name: 'Red solution color', exact: true }).click()
   await appearanceDialog.getByRole('checkbox', { name: 'Save to Favorites' }).check()
@@ -2191,6 +2299,23 @@ try {
   await expect(favBand).toBeVisible({ timeout: 10_000 })
   await expect(favBand).toContainText('Finance Prod')
   await expect(favBand).toContainText('Ops Staging')
+  await page.mouse.move(0, 0)
+  const finance = favBand.getByRole('button', { name: 'Finance Prod (open)', exact: true })
+  const openDot = finance.getByTitle('Currently open')
+  await expect(openDot).toBeVisible()
+  const [dotBox, rowBox] = await Promise.all([openDot.boundingBox(), finance.locator('..').boundingBox()])
+  expect(rowBox.x + rowBox.width - dotBox.x - dotBox.width).toBeLessThanOrEqual(12)
+  await finance.hover()
+  await expect(openDot).toBeHidden()
+  await page.mouse.move(0, 0)
+  await finance.focus()
+  await expect(openDot).toBeHidden()
+  await page.keyboard.press('Tab')
+  const editFavorite = favBand.getByRole('button', { name: 'Set Color and Alias for Finance Prod' })
+  await expect(editFavorite).toBeFocused()
+  await expect(editFavorite.locator('..')).toHaveCSS('opacity', '1')
+  await page.keyboard.press('Tab')
+  await expect(favBand.getByRole('button', { name: 'Remove Finance Prod from Favorites' })).toBeFocused()
   const loadSalesAccentEl = loadSalesMultiTab.locator('[data-tab-accent]').first()
   const refreshOpsAccentEl = refreshOpsTab.locator('[data-tab-accent]').first()
   await expect(loadSalesAccentEl).toBeVisible({ timeout: 10_000 })

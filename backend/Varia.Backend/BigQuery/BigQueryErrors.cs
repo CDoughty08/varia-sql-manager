@@ -140,9 +140,10 @@ internal static partial class BigQueryErrors
     /// <paramref name="permission"/> is the permission the call needs (the connect probe's bigquery.jobs.create);
     /// <paramref name="kind"/> is the credential's kind, since a refused refresh means different things for a user
     /// sign-in and a service account key. <paramref name="quote"/> false leaves Google's text out of a permission refusal,
-    /// for callers whose messages name no object (the Search Objects index). A cancellation the caller asked for passes through.
+    /// for callers whose messages name no object (the Search Objects index). A dry run defers the project hint until it
+    /// knows what was missing. A cancellation the caller asked for passes through.
     /// </summary>
-    public static Exception Map(Exception error, string? project = null, string? permission = null, string? kind = null, long? cap = null, CancellationToken token = default, bool prices = true, bool quote = true)
+    public static Exception Map(Exception error, string? project = null, string? permission = null, string? kind = null, long? cap = null, CancellationToken token = default, bool prices = true, bool quote = true, bool projectHint = true)
     {
         // Callers that know no project pass null or "": the messages then name none.
         if (project is { Length: 0 }) project = null;
@@ -155,7 +156,7 @@ internal static partial class BigQueryErrors
             {
                 case OperationCanceledException when token.IsCancellationRequested: return current;
                 case TokenResponseException refused: return Refused(refused.Error?.Error, kind);
-                case GoogleApiException api: return Api(api, project, permission, cap, prices, quote);
+                case GoogleApiException api: return Api(api, project, permission, cap, prices, quote, projectHint);
                 // A source that timed out, was cancelled or could not be reached is not a bad configuration: the loops on either
         // side answer it.
                 case SubjectTokenException when !Interrupted(current.InnerException): return new RequestException("AUTH_KEY_FILE", "The federation configuration's subject token could not be read.");
@@ -190,7 +191,15 @@ internal static partial class BigQueryErrors
         return new("AUTH_KEY_FILE", "Google refused the credential" + reason + ". Check the key file or sign in again with " + SignInCommand + ".");
     }
 
-    static RequestException Api(GoogleApiException error, string? project, string? permission, long? cap, bool prices, bool quote)
+    internal static RequestException NotFound(string message, string? project)
+    {
+        if (message.Length == 0) message = "Not found.";
+        if (string.IsNullOrEmpty(project)) return new("NOT_FOUND", message);
+        if (message[^1] is not ('.' or '!' or '?' or '…')) message += ".";
+        return new("NOT_FOUND", message + " Check the project id and that the account can see project " + project + ".");
+    }
+
+    static RequestException Api(GoogleApiException error, string? project, string? permission, long? cap, bool prices, bool quote, bool projectHint)
     {
         var reasons = error.Error?.Errors?.Select(item => item.Reason).Where(reason => reason is not null).ToArray() ?? [];
         bool Has(string reason) => reasons.Contains(reason, StringComparer.Ordinal);
@@ -213,7 +222,7 @@ internal static partial class BigQueryErrors
                 : "The account lacks the " + permission + " permission in " + where + ". Ask for a role that grants it" + RoleFor(permission) + ", or choose another project.")
                 + (quote && google.Length > 0 ? " Google says: " + google : "")));
         if (Has("notFound") || status == HttpStatusCode.NotFound)
-            return new("NOT_FOUND", (google.Length > 0 ? google : "Not found.") + (project is null ? "" : " Check the project id and that the account can see " + where + "."));
+            return NotFound(google, projectHint ? project : null);
         if (status is >= HttpStatusCode.InternalServerError || Has("backendError") || Has("internalError"))
             return new("BACKEND_ERROR", "BigQuery reported an internal error (HTTP " + (int)status + "). Try again.");
         return new("SQL_ERROR", google.Length > 0 ? google : "BigQuery refused the request (HTTP " + (int)status + ").");

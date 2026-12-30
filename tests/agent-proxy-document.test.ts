@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { noScriptNotice } from '../src/shared/actions/database'
 import { commandDescriptor } from '../src/shared/commands/catalog'
 import type { ExplorerMenuNode } from '../src/renderer/src/menus/targets'
 import {
@@ -101,6 +102,23 @@ function opened(proxy = proxyModel(), credential = credentialModel()) {
 const holds = (value: unknown, text: string) => JSON.stringify(value).includes(text)
 
 describe('the proxy document', () => {
+  it('offers Script exactly while there is something to script, and says why not, as the credential document does', async () => {
+    const { proxyDocuments, credentialDocuments, connections } = opened()
+    const proxy = proxyDocuments.openProxy('c1', 'FileShareWriter'), credential = credentialDocuments.openCredential('c1', 'FileShareWriterCred')
+    const blocked = () => [proxyDocuments.scriptBlocked(proxy), credentialDocuments.scriptBlocked(credential)]
+    expect(blocked()).toEqual([noScriptNotice, noScriptNotice])
+    await settled()
+    expect(blocked()).toEqual([noScriptNotice, noScriptNotice])
+    proxyDocuments.updateDraft(proxy, { name: '' })
+    credentialDocuments.setChange(credential, true)
+    credentialDocuments.updateDraft(credential, { identity: '' })
+    for (const reason of blocked()) { expect(reason).toBeTruthy(); expect(reason).not.toBe(noScriptNotice) }
+    proxyDocuments.updateDraft(proxy, { name: 'Renamed' })
+    credentialDocuments.updateDraft(credential, { identity: 'CONTOSO\\other' })
+    expect(blocked()).toEqual([undefined, undefined])
+    connections.markLostBefore(2)
+    for (const reason of blocked()) expect(reason).toMatch(/Reconnect|disconnected/)
+  })
   it('opens one tab per proxy and saves only the changes under the id it read', async () => {
     const { proxyDocuments, documents, executes, notifications } = opened()
     const id = proxyDocuments.openProxy('c1', 'FileShareWriter')

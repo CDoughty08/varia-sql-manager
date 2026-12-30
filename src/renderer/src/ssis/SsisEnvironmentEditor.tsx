@@ -78,6 +78,18 @@ function StepResultsList({ steps }: { readonly steps: readonly ActionStep[] }) {
 /** Whether an ended write left steps to look at: a Clone Environment's, or a target it left incomplete. */
 const hasSteps = (notice: CatalogWriteNotice | undefined) => (notice?.steps?.length ?? 0) > 1 || !!notice?.partialCloneTarget
 
+function writeLabel(writing: NonNullable<WriteStatusProps['writing']>): string {
+  if (writing.stopping) return 'Stopping…'
+  switch (writing.verb) {
+    case undefined: return `${writing.text}…`
+    case 'createFolder': case 'createEnvironment': case 'createEnvironmentVariable': return 'Creating…'
+    case 'deleteEnvironment': case 'deleteEnvironmentVariable': return 'Deleting…'
+    case 'cloneEnvironment': return 'Cloning…'
+    case 'clearObjectParameterValue': return 'Clearing…'
+    default: return 'Saving…'
+  }
+}
+
 /**
  * A catalog toolbar's place for what a write is doing: a status chip with a floating popover, for a write in flight (with
  * Stop) and for the steps of a Clone Environment (with optional cleanup of a partial clone target). The place is there from
@@ -85,7 +97,7 @@ const hasSteps = (notice: CatalogWriteNotice | undefined) => (notice?.steps?.len
  * cut, and whole in the popover. Outcomes themselves go to NotificationService toasts only, never in-flow above the toolbar
  * or grid.
  */
-function CatalogWriteStatus({ readOnly, ...props }: WriteStatusProps & { readonly readOnly?: string }) {
+export function CatalogWriteStatus({ readOnly, ...props }: WriteStatusProps & { readonly readOnly?: string }) {
   if (readOnly && !props.writing && !hasSteps(props.notice)) return <span className="ssis-properties-note">{readOnly}</span>
   return <div className="ssis-env-status"><CatalogWriteStatusChip {...props} /></div>
 }
@@ -93,11 +105,12 @@ function CatalogWriteStatus({ readOnly, ...props }: WriteStatusProps & { readonl
 interface WriteStatusProps {
   readonly documentId: string
   readonly notice?: CatalogWriteNotice
-  readonly writing?: { readonly requestId: string; readonly text: string; readonly stopping?: boolean }
+  readonly writing?: { readonly requestId: string; readonly verb?: SsisAction['verb']; readonly text: string; readonly stopping?: boolean }
   readonly canWrite: boolean
+  readonly stoppable?: boolean
 }
 
-function CatalogWriteStatusChip({ documentId, notice, writing, canWrite }: WriteStatusProps) {
+function CatalogWriteStatusChip({ documentId, notice, writing, canWrite, stoppable = true }: WriteStatusProps) {
   const { ssisProperties: service } = useWorkbench()
   const [open, setOpen] = useState(false)
   const summary = hasSteps(notice)
@@ -106,6 +119,7 @@ function CatalogWriteStatusChip({ documentId, notice, writing, canWrite }: Write
   }, [writing, summary])
 
   if (writing) {
+    const label = writeLabel(writing)
     return <>
       <StateChipPopover
         open={open}
@@ -115,17 +129,17 @@ function CatalogWriteStatusChip({ documentId, notice, writing, canWrite }: Write
         align="end"
         autoFocusOnKeyboard
         triggerClassName="ssis-tool ssis-env-status-chip"
-        triggerAriaLabel={`Catalog write in progress: ${writing.text}`}
-        triggerContent={<><Icon name="loading" spin /><span className="ssis-env-status-text">{writing.stopping ? 'Stopping…' : `${writing.text}…`}</span></>}
+        triggerAriaLabel={writing.verb || writing.stopping ? `${label} ${writing.text}` : `Catalog write in progress: ${writing.text}`}
+        triggerContent={<><Icon name="loading" spin /><span className="ssis-env-status-text">{label}</span></>}
         popoverAriaLabel="Catalog write status"
       >
         <div className="ssis-env-status-popover">
           <p className="ssis-properties-note">{writing.stopping ? 'Canceling request in SQL Server…' : `${writing.text}…`}</p>
         </div>
       </StateChipPopover>
-      <button type="button" className="danger" disabled={writing.stopping} onClick={() => service.stopCatalogAction(documentId)}>
+      {stoppable && <button type="button" className="danger" disabled={writing.stopping} onClick={() => service.stopCatalogAction(documentId)}>
         <Icon name="debug-stop" />Stop
-      </button>
+      </button>}
     </>
   }
 

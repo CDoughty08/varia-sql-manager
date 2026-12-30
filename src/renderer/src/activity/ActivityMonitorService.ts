@@ -55,7 +55,7 @@ export interface MonitorState {
   readonly expanded: readonly number[]
   /** Bumps when the monitor subscribes again (Retry), so the view takes the new handle. */
   readonly generation: number
-  /** Sessions' view chip, Show chips, filter box and column value filters, sent as the source's args (the backend filters). */
+  /** Sessions' view, Show chips, filter box and column value filters, sent as the source's args (the backend filters). */
   readonly processes: ProcessesFilter
   /** Resource Waits: by category or by type, and Hide benign waits (both tables), sent as the source's args. */
   readonly waits: WaitsFilter
@@ -255,6 +255,8 @@ export class ActivityMonitorService extends SnapshotStore<ActivityMonitorSnapsho
   private readonly factsStore = new (class extends SnapshotStore<ActivityFactsSnapshot> { set(value: ActivityFactsSnapshot) { this.publish(value) } clear() { this.clearListeners() } })({ byMonitor: {} })
   /** Each monitor's tile tones as last shown, so a view remounted by a tab switch never repeats a crossing already said. */
   private readonly tones = new Map<string, readonly (TileTone | undefined)[]>()
+  /** Each monitor's last known server facts, kept dimmed across disconnect/backend loss and tab switches. */
+  private readonly lastServerFacts = new Map<string, readonly { readonly label: string; readonly value: string }[]>()
   private readonly registration: Disposable
   private readonly connectionsSubscription?: () => void
   private readonly contextStore = new (class extends SnapshotStore<ActivityContextState> { set(value: ActivityContextState) { this.publish(value) } clear() { this.clearListeners() } })({ byDocument: {} })
@@ -289,6 +291,12 @@ export class ActivityMonitorService extends SnapshotStore<ActivityMonitorSnapsho
   /** Facets and status values per monitor: a store of its own, so a sample that changes neither redraws nothing. */
   get facts(): ExternalStore<ActivityFactsSnapshot> { return this.factsStore }
   factsOf(id: string): MonitorFacts { return this.factsStore.getSnapshot().byMonitor[id] ?? noFacts }
+  rememberServerFacts(id: string, facts: readonly { readonly label: string; readonly value: string }[]): void {
+    if (facts.length > 0) this.lastServerFacts.set(id, facts)
+  }
+  serverFacts(id: string): readonly { readonly label: string; readonly value: string }[] {
+    return this.lastServerFacts.get(id) ?? []
+  }
   /** A pane grid's scroll, widths and selection, kept across tab switches and pane changes. */
   gridState(id: string, pane: ActivityPane | ActivityTable): LiveGridState {
     const key = id + '/' + pane
@@ -337,7 +345,7 @@ export class ActivityMonitorService extends SnapshotStore<ActivityMonitorSnapsho
     this.put(next)
     if (before !== JSON.stringify(after)) this.handles.get(state.id)?.setArgs(after)
   }
-  /** Clear filters: the view chip, the filter box and the column filters; the toggles stay as chosen. */
+  /** Clear filters: the view, the filter box and the column filters; the toggles stay as chosen. */
   clearProcessesFilter(id: string): void {
     const state = this.get(id)
     if (state) this.setProcessesFilter(id, { view: 'all', text: '', columnFilters: [] })
@@ -361,7 +369,7 @@ export class ActivityMonitorService extends SnapshotStore<ActivityMonitorSnapsho
     }
     const connection = this.options.connections.get(connectionId)
     if (!connection) throw new Error('Connect to the server first.')
-    if (connection.lost) throw new Error('This connection was lost when the SQL backend restarted. Reconnect it first.')
+    if (connection.lost) throw new Error('This connection was lost because the SQL backend stopped. Reconnect it first.')
     if (isBigQueryConnection(connection)) throw new Error('Activity Monitor is available for SQL Server connections only.')
     if (connection.lifecycle && connection.lifecycle.state !== 'connected') throw new Error('Wait for this connection to finish changing before opening Activity Monitor.')
     const label = connection.displayName || connection.server
@@ -810,10 +818,12 @@ export class ActivityMonitorService extends SnapshotStore<ActivityMonitorSnapsho
   }
 
   /** What the tiles' live region says for these readings: each threshold crossed upward since the monitor's last ones. */
-  noteTones(id: string, readings: readonly Pick<TileReading, 'caption' | 'tone'>[]): string | undefined {
+  noteTones(id: string, readings: readonly Pick<TileReading, 'caption' | 'tone' | 'stale'>[]): string | undefined {
     if (!this.get(id)) return undefined
-    const said = crossings(this.tones.get(id) ?? [], readings)
-    this.tones.set(id, readings.map(reading => reading.tone))
+    const before = this.tones.get(id) ?? []
+    const said = crossings(before, readings)
+    // A held figure is no news either way: the tone before it stays the one the next sample is compared with.
+    this.tones.set(id, readings.map((reading, index) => reading.stale ? before[index] : reading.tone))
     return said
   }
 
@@ -866,6 +876,7 @@ export class ActivityMonitorService extends SnapshotStore<ActivityMonitorSnapsho
     const handle = this.handles.get(id)
     this.handles.delete(id)
     this.tones.delete(id)
+    this.lastServerFacts.delete(id)
     this.ticks.get(id)?.dispose()
     this.ticks.delete(id)
     for (const key of [...this.gridStates.keys()]) if (key.startsWith(id + '/')) this.gridStates.delete(key)

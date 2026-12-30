@@ -170,8 +170,10 @@ function EntryEditor(props: DetailProps & { readonly entry: JobScheduleEntry; re
   const fresh = entry.id === undefined
   const problems = scheduleProblems(entry.fields, now, { platform: model.platform, idleDefined: state.shared?.model?.idleDefined }).filter(problem => !fresh || !problem.required || service.nameSeen(state.id, entry.key))
   // Without a version even its owner or sysadmin cannot save it (the guard needs it): say that, not who owns it.
-  const readOnly = !changeable ? record && (record.version === undefined || !record.modified) && model.sysadmin ? jobScheduleText.unread
-    : record?.owner ? jobScheduleText.readOnly(record.owner) : jobScheduleText.unknownOwner : undefined
+  const readOnly = !changeable ? record && (record.version === undefined || !record.modified) && model.sysadmin
+    ? (editable ? jobScheduleText.unread : jobScheduleText.unreadView)
+    : record?.owner ? (editable ? jobScheduleText.readOnly(record.owner) : jobScheduleText.readOnlyView(record.owner))
+      : (editable ? jobScheduleText.unknownOwner : jobScheduleText.unknownOwnerView) : undefined
   // A shared schedule that may be changed has a notice above its fields, which names the other jobs, offers the copy and warns once it is
   // changed. The card under them lists every job, as the notice's one line of names is cut.
   // The count is the job's read and the names the shared read, which can be newer: the larger counts, so neither undercounts the other.
@@ -277,7 +279,7 @@ export default function JobSchedules(props: Props) {
       {picked ? <PickPreview {...detail} record={picked} />
         : entry?.remove ? <RemovedPanel {...detail} entry={entry} {...record ? { record } : {}} />
         : entry ? <EntryEditor {...detail} entry={entry} {...record ? { record } : {}} />
-        : draft.schedules.length ? <EmptyState icon="agent-schedule" title="No schedule selected" detail="Choose a schedule to edit it here." />
+        : draft.schedules.length ? <EmptyState icon="agent-schedule" title="No schedule selected" detail={editable ? 'Choose a schedule to edit it here.' : 'Choose a schedule to view it here.'} />
         : <EmptyState icon="agent-schedule" title="No schedules yet" detail={jobScheduleText.noneYet} />}
     </div>
   </ResizableSplit>

@@ -1,5 +1,6 @@
 import { CustomDocumentTargets, type CustomDocumentTargetOptions } from '../services/custom-document-targets'
 import { actionLimits } from '../../../shared/actions/catalog.ts'
+import { noScriptNotice } from '../../../shared/actions/database.ts'
 import {
   isRestoreSystemDatabase, restoreFilesSections, restoreMessages, restoreModeTitles, restoreSections, restoreSetIdPattern, type RestoreMode, type RestoreModel, type RestoreSource
 } from '../../../shared/actions/restore.ts'
@@ -522,6 +523,14 @@ export class RestoreService extends SnapshotStore<RestoreSnapshot> implements Di
 
   // --- Script ---------------------------------------------------------------------------------------------------------
 
+  scriptBlocked(id: string): string | undefined {
+    const state = this.get(id), connectionId = this.connectionOf(id)
+    if (!state?.draft || !connectionId) return noScriptNotice
+    const request = this.request(state, { connectionId, requestId: '' })
+    if ('problem' in request) return request.problem
+    if (!this.live(id)) return restoreServiceMessages.disconnected
+    return undefined
+  }
   /** The drawer's ways out: the current script, made again when the preview is behind. */
   async deliver(id: string, destination: ScriptDestination): Promise<void> {
     const state = this.get(id), connectionId = this.connectionOf(id)

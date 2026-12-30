@@ -334,6 +334,7 @@ describe('DeadlockViewer UI rendering', () => {
     })
 
     expect(container.textContent).toContain('1 Victim')
+    expect(container.querySelector('.deadlock-toolbar-summary')?.textContent).toContain('.xdl file')
     expect(container.textContent).toContain('2 Processes')
     expect(container.textContent).toContain('2 Resources')
     expect(container.textContent).toContain('SPID 54')
@@ -936,6 +937,14 @@ describe('Round 1 review regressions (H3, H4, M2, M5)', () => {
 })
 
 describe('deadlock graph colors', () => {
+  it('uses the same tile for Light process and resource cards without overriding a distinct input fill', () => {
+    const theme = resolveBuiltin('light').colors
+    const colors = deadlockCanvasColors(theme)
+    expect(colors.resourceCard).toBe(theme['tile.background'])
+    expect(colors.card).toBe(colors.resourceCard)
+    expect(deadlockCanvasColors({ ...theme, 'input.background': '#aaaaaa' }).card).toBe('#aaaaaa')
+  })
+
   it('draws the victim badge\'s icon on the victim\'s card alone, and the outline of a survivor\'s badge on the others', () => {
     const parsed = parseDeadlockXml(sampleDeadlockXml)
     if (!parsed.ok) throw new Error('The sample did not parse.')

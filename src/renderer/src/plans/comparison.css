@@ -5,7 +5,7 @@
 /* The lists give way first, so the controls keep to one row as long as they can. */
 .comparison-controls label:has(> select) { flex: 1 1 150px; max-width: 240px; }
 .comparison-controls label > select { flex: 1; width: 100%; }
-.comparison-controls button { padding: var(--varia-space-1) var(--varia-space-2); font-size: inherit; }
+.comparison-controls button { font-size: inherit; }
 .comparison-note { margin: var(--varia-space-1) var(--varia-space-2); overflow-wrap: anywhere; }
 /* One row: each input's line, then the counts and the statement pair, which take a row of their own in a narrow pane. The lines
    say how each capture ended, so they get more of the row than the counts. */
@@ -22,7 +22,8 @@
 .plan-comparison > .plan-paused { flex: 1 0 100px; }
 .comparison-viewers { display: grid; flex: 1 0 320px; grid-template-columns: repeat(2, minmax(0, 1fr)); min-width: 0; min-height: 320px; }
 .comparison-viewers > section { display: flex; flex-direction: column; min-width: 0; min-height: 0; border-right: 1px solid var(--varia-panel-border); }
-.comparison-viewers [data-comparison-change] { border-left: 3px solid var(--varia-warningForeground); }
+/* The sash overlaps the first 2px. Keep the marker in the row padding and clear of the selection outline. */
+.comparison-viewers [data-comparison-change]::before { content: ''; position: absolute; inset: 1px auto 1px 3px; border-left: 3px solid var(--varia-warningForeground); pointer-events: none; }
 .comparison-pairing { flex: none; max-height: 25%; overflow: auto; }
 .comparison-pairing > button { display: block; width: 100%; text-align: left; font-size: inherit; }
 .comparison-pairing > button[aria-pressed="true"] { outline: 1px solid var(--varia-focusBorder); }

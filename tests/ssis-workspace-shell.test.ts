@@ -17,6 +17,7 @@ import { WindowRegistry } from '../src/renderer/src/core/windows'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { documentOwner, LiveService, type LiveOwner, type LiveSpec, type PageVisibility } from '../src/renderer/src/live/LiveService'
+import { explorerLiveHealth } from '../src/renderer/src/explorer/explorer-live'
 import type { LivePatch, LiveStream, ResultHandle } from '../src/renderer/src/results/ResultClient'
 import { ResultVisibilityService } from '../src/renderer/src/results/ResultVisibilityService'
 import type { ResultKey } from '../src/renderer/src/results/worker-protocol'
@@ -229,6 +230,35 @@ describe('KeybindingService workspace scoping', () => {
 })
 
 describe('LiveService hidden workspace throttling', () => {
+  it('keeps the Explorer footer steady until SQL resumes, but reports the same interval when the server slows down', async () => {
+    const settings = new FakeSettings(), workspace = new WorkspaceService({ settings })
+    const fake = fakeLiveClient()
+    const live = new LiveService({ client: fake.client, settings, workspaceHidden: workspace.sqlHidden, page: { hidden: () => false, subscribe: () => () => {} } })
+    const probe = 'explorer.agent', connectionId = 'c1', ownerKey = 'explorer:status'
+    const view = live.open({ connectionId, source: 'explorer', probes: [{ probe, intervalMs: 10_000 }] }, { key: ownerKey, visible: () => true, subscribe: () => () => {} })
+    const health = () => explorerLiveHealth([{ ownerKey, connectionId, snapshot: view.getSnapshot() }])
+    try {
+      const stream = fake.streams[0]
+      openFakeStream(stream)
+      workspace.switchTo('ssis')
+      await settle()
+      expect(health()).toBeUndefined()
+      workspace.switchTo('sql')
+      // Before live.update answers, lateness still follows the background cadence.
+      expect(view.getSnapshot().probes[probe].effectiveIntervalMs).toBe(limits.live.hiddenIntervalMs)
+      expect(health()).toBeUndefined()
+      await settle()
+      expect(view.getSnapshot().probes[probe].effectiveIntervalMs).toBe(10_000)
+      expect(health()).toBeUndefined()
+      stream.onEvent({ type: 'live.tick', seq: 1, sampledAt: Date.now(), samples: [{ probe, costMs: 1, effectiveIntervalMs: limits.live.hiddenIntervalMs }] }, 64)
+      await settle()
+      expect(health()).toEqual({ state: 'slowed', intervalMs: 10_000, effectiveMs: limits.live.hiddenIntervalMs })
+    } finally {
+      live.dispose()
+      workspace.dispose()
+    }
+  })
+
   it('immediately throttles docked SQL live views to hiddenIntervalMs (30 s) when switching to SSIS Studio and keeps popped-out live windows active', async () => {
     const settings = new FakeSettings({ 'liveData.pauseWhenHidden': false })
     const workspace = new WorkspaceService({ settings })
@@ -446,6 +476,8 @@ describe('Dual Dockview root preservation & PixiJS ticker pause', () => {
 
     const buttons = Array.from(host.querySelectorAll<HTMLButtonElement>('.ssis-start-card'))
     expect(buttons).toHaveLength(4)
+    for (const button of buttons) expect(button.querySelector('.ssis-start-card-icon.tone-accent')).not.toBeNull()
+    expect(host.querySelector('.ssis-pill.ok')?.textContent).toContain('No Visual Studio or VSTA required')
     act(() => { buttons[0].click(); buttons[1].click(); buttons[2].click(); buttons[3].click() })
     expect(onOpenSolution).toHaveBeenCalledTimes(1)
     expect(onNewProject).toHaveBeenCalledTimes(1)
@@ -702,6 +734,24 @@ describe('Dual Dockview root preservation & PixiJS ticker pause', () => {
     }
   })
 
+  it.each(['win32', 'linux'] as const)('leaves just the switcher border after the menu on %s', platform => {
+    const fixture = workbenchFixture({ platform })
+    const host = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(host)
+    try {
+      act(() => root.render(createElement(WorkbenchProvider, {
+        workbench: { ...fixture, platform } as unknown as Workbench,
+        children: createElement(TitleBar, { title: 'Query', switcher: createElement(WorkspaceSwitcher) })
+      })))
+      expect(host.querySelector('.title-bar-menus + .workspace-switcher')).not.toBeNull()
+      expect(host.querySelector('.title-bar-switcher-sep')).toBeNull()
+    } finally {
+      act(() => root.unmount())
+      host.remove()
+      fixture.dispose()
+    }
+  })
+
   it('renders WorkspaceSwitcher inside macOS TitleBar with caption truncation hook and supports keyboard tab switching', () => {
     const fixture = workbenchFixture({ platform: 'darwin' })
     const workbench = { ...fixture, platform: 'darwin' as const } as unknown as Workbench
@@ -726,6 +776,7 @@ describe('Dual Dockview root preservation & PixiJS ticker pause', () => {
       expect(header?.getAttribute('data-platform')).toBe('darwin')
       expect(host.querySelector('.title-bar-left')?.getAttribute('data-has-switcher')).toBe('true')
       expect(host.querySelector('.title-bar-caption')?.textContent).toContain('Very Long Server')
+      expect(host.querySelector('.title-bar-caption + .title-bar-switcher-sep + .workspace-switcher')).not.toBeNull()
 
       const tablist = host.querySelector<HTMLDivElement>('.workspace-switcher[role="tablist"]')
       const sqlTab = host.querySelector<HTMLButtonElement>('#workspace-tab-sql')

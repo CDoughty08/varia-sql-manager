@@ -91,11 +91,17 @@ describe('document frame state', () => {
     expect(spySection(tops, view(900))).toBe(3)
     expect(spySection(tops, view(900), 2)).toBe(2)
     expect(spySection([0, 400, 900, 1150], { scrollTop: 800, clientHeight: 300, scrollHeight: 1100 }, 2)).toBe(2)
+    // Scrolled slightly past the chosen section's heading at the bottom of the scroll: chosen === reached still holds.
+    expect(spySection([0, 300, 580, 820], { scrollTop: 600, clientHeight: 400, scrollHeight: 1000 }, 2)).toBe(2)
     // A chosen section above the one the scroll reached, or one that is gone, does not hold.
     expect(spySection([0, 400, 900, 1000], { scrollTop: 900, clientHeight: 300, scrollHeight: 1200 }, 0)).toBe(3)
     expect(spySection(tops, view(900), 7)).toBe(3)
-    // Away from the end, the scroll decides whatever was chosen.
+    // Away from the end, the scroll decides whatever was chosen unless keepChosen holds while its heading is still in view.
     expect(spySection(tops, view(450), 3)).toBe(1)
+    expect(spySection(tops, { scrollTop: 850, clientHeight: 300, scrollHeight: 1500 }, 3, true)).toBe(3)
+    // Once the chosen section's heading scrolls out of the viewport, keepChosen yields back to the scroll position.
+    expect(spySection(tops, { scrollTop: 0, clientHeight: 300, scrollHeight: 1500 }, 3, true)).toBe(0)
+    expect(spySection(tops, { scrollTop: 1050, clientHeight: 300, scrollHeight: 1500 }, 2, true)).toBe(3)
   })
 })
 
@@ -285,12 +291,20 @@ describe('document frame markup', () => {
     expect(open).toContain('aria-expanded="true"')
     expect(open).toContain('<span class="document-script-notice" role="status">Script copied to the clipboard.</span>')
     expect(open).toContain('<div class="document-script-body" id="doc-3-script"><textarea class="document-script-text" readOnly="" aria-label="Script text" spellCheck="false" wrap="off">ALTER DATABASE [x] SET READ_ONLY\nGO\n</textarea></div>')
-    // Nothing to deliver yet: the actions wait for a script.
+    // Nothing to deliver yet: the actions wait for a script, and their tooltips say why.
     for (const content of [{ state: 'idle', message: 'No changes to script.' }, { state: 'loading' }, { state: 'ready', text: '' }, { state: 'failed', error: { message: 'Could not script.', code: 'SCRIPT_FAILED' } }] as ScriptContent[]) {
       const markup = drawer(true, content)
       expect(markup.match(/class="icon-button"[^>]*disabled=""/g)?.length, content.state).toBe(3)
       expect(markup, content.state).not.toContain('document-script-lines')
     }
+    expect(drawer(false, { state: 'idle', message: 'No changes to script.' })).toContain('title="Open in Query Window — No changes to script."')
+    // A document whose deliver() builds the script on demand enables the buttons even while the drawer is closed.
+    const onDemand = html(createElement(ScriptDrawer, { id: 'doc-3', open: false, size: 0.4, content: { state: 'idle', message: 'No changes to script.' }, canDeliver: true, onToggle: () => {}, onResize: () => {}, onDeliver: () => {} }))
+    expect(onDemand).not.toContain('disabled=""')
+    expect(onDemand).toContain('title="Open in Query Window"')
+    const blocked = html(createElement(ScriptDrawer, { id: 'doc-3', open: false, size: 0.4, content: { state: 'idle', message: 'No changes to script.' }, canDeliver: false, disabledReason: 'No changes to script.', onToggle: () => {}, onResize: () => {}, onDeliver: () => {} }))
+    expect(blocked.match(/class="icon-button"[^>]*disabled=""/g)?.length).toBe(3)
+    expect(blocked).toContain('title="Copy — No changes to script."')
     expect(drawer(true, { state: 'idle', message: 'No changes to script.' })).toContain('<p class="document-script-empty">No changes to script.</p>')
     expect(drawer(true, { state: 'loading' })).toContain('<div class="skeleton" role="status"><span class="visually-hidden">Scripting…</span>')
     expect(drawer(true, { state: 'ready', text: '' })).toContain('<p class="document-script-empty">The script is empty.</p>')

@@ -30,7 +30,7 @@ export const recoveryLimits = {
   multiTargets: 32
 } as const
 /** Why a write was refused at the caps; a fixed sentence, as the banner shows it. */
-export const recoveryCapMessage = 'AutoRecover keeps at most 64 queries (256 MB).'
+export const recoveryCapMessage = 'AutoRecover keeps at most 64 documents (256 MB).'
 
 /** One target hint of a multi-server or cross-engine query kept by AutoRecover (never `targetId`, `attachWanted`, `connectionId` or `jobKey`). */
 export interface MultiTargetRecoveryEntry {

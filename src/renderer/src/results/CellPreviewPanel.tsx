@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react'
 import type { editor as MonacoEditor } from 'monaco-editor'
 import type { IconId } from '../../../shared/icons'
-import type { PreviewOptions, TargetCell } from './CellPreviews'
+import type { CellPreviews, PreviewOptions, PreviewViewState, TargetCell } from './CellPreviews'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import { isElement } from '../core/focus'
 import { observeResize, windows } from '../core/windows'
@@ -23,7 +23,7 @@ import { useMenuTarget } from '../menus/useMenuTarget'
 import {
   cellPreviewRequests, cellPreviewWidthBounds, cellPreviewWidthIn, clipboardRawText,
   detectPreviewLanguage, formatPreviewContent,
-  inspectPreviewText, previewChunkEnd, previewSizeText, previewSource, previewWorkerThreshold, unformattedReason, type CellPreviewRequest, type PreviewLanguage, type ResolvedPreviewLanguage
+  inspectPreviewText, isUnwrappablePreviewText, previewChunkEnd, previewSizeText, previewSource, previewWorkerThreshold, unformattedReason, wordWrapUnavailableReason, type CellPreviewRequest, type PreviewLanguage, type ResolvedPreviewLanguage
 } from './cell-preview'
 import { PreviewSlot } from './PreviewPool'
 import { entryOf, type EntryKey, type TabResults } from './ResultsService'
@@ -213,7 +213,14 @@ function usePreviewRoom(panel: { current: HTMLElement | null }, paneVisible: boo
 /** The narrow panel's line number column has room for three digits; a longer value widens it before it fills. */
 const minNumberChars = 3
 
-function usePreviewEditor(enabled: boolean) {
+function restorePreviewView(instance: MonacoEditor.IStandaloneCodeEditor, saved: PreviewViewState): void {
+  instance.layout?.()
+  if (saved.viewState) instance.restoreViewState?.(saved.viewState)
+  if (typeof instance.getScrollTop === 'function' && instance.getScrollTop() !== saved.scrollTop) instance.setScrollTop?.(saved.scrollTop)
+  if (typeof instance.getScrollLeft === 'function' && instance.getScrollLeft() !== saved.scrollLeft) instance.setScrollLeft?.(saved.scrollLeft)
+}
+
+function usePreviewEditor(enabled: boolean, previews: CellPreviews, tabId: string, queryId: string) {
   const workbench = useWorkbench()
   const editorHostRef = useRef<HTMLDivElement>(null)
   const editorRef = useRef<QueryEditorInstance | undefined>(undefined)
@@ -236,7 +243,7 @@ function usePreviewEditor(enabled: boolean) {
     return () => adopted.dispose()
   }, [])
 
-  const localOptionsRef = useRef({ wordWrap: true, showWhitespace: false, displayText: '', resolvedLang: 'plaintext' as ResolvedPreviewLanguage, editorVisible: false })
+  const localOptionsRef = useRef({ wordWrap: true, showWhitespace: false, displayText: '', resolvedLang: 'plaintext' as ResolvedPreviewLanguage, editorVisible: false, entryKey: undefined as EntryKey | undefined, viewKey: '' })
 
   const cancelFill = useCallback(() => {
     fillCancelRef.current?.()
@@ -244,12 +251,14 @@ function usePreviewEditor(enabled: boolean) {
   }, [])
 
   /** Loads `text` into Monaco without blocking the UI thread: disables bracket work above 64 KiB and fills >16 KiB a chunk a frame. */
-  const loadModelText = useCallback((instance: MonacoEditor.IStandaloneCodeEditor, text: string, doc: Document, preserveCRLF: boolean) => {
+  const loadModelText = useCallback((instance: MonacoEditor.IStandaloneCodeEditor, text: string, doc: Document, preserveCRLF: boolean, viewKey: string) => {
     if (!workbench.monaco) return
     cancelFill()
     lastTextRef.current = text
     const large = text.length > g.documentBracketChars
-    const hugeSingleLine = large && !text.slice(0, g.documentFirstChunk).includes('\n')
+    const hugeSingleLine = isUnwrappablePreviewText(text)
+    const saved = viewKey ? previews.getViewState(tabId, queryId, viewKey) : undefined
+    if (viewKey && !saved) previews.clearViewState(tabId)
     // Once a model has requested a bracket tree Monaco keeps updating it. Start large values on a
     // model that has never requested one, even after a small cell in this same editor.
     if (!modelRef.current || large !== largeModel.current) {
@@ -284,11 +293,19 @@ function usePreviewEditor(enabled: boolean) {
     instance.setScrollLeft(0)
     if (first >= text.length) {
       fillDoneRef.current = true
+      if (saved) restorePreviewView(instance, saved)
       return
     }
     fillDoneRef.current = false
     let at = first
     let cancelled = false
+    // The user may scroll or put the caret somewhere before the rest is here: the saved position must not take them back.
+    let moved = false
+    const watches = saved ? [
+      instance.onDidScrollChange?.(event => { if (event.scrollTopChanged || event.scrollLeftChanged) moved = true }),
+      instance.onDidChangeCursorPosition?.(() => { moved = true })
+    ] : []
+    const unwatch = () => { for (const watch of watches.splice(0)) watch?.dispose() }
     let rafId: number | undefined
     const view = doc.defaultView
     const schedule = (fn: () => void) => {
@@ -296,6 +313,7 @@ function usePreviewEditor(enabled: boolean) {
     }
     const cancel = () => {
       cancelled = true
+      unwatch()
       if (rafId !== undefined) {
         if (view && typeof view.cancelAnimationFrame === 'function') view.cancelAnimationFrame(rafId)
         else cancelAnimationFrame(rafId)
@@ -313,9 +331,11 @@ function usePreviewEditor(enabled: boolean) {
       if (at < text.length) { schedule(step); return }
       fillDoneRef.current = true
       if (fillCancelRef.current === cancel) fillCancelRef.current = undefined
+      unwatch()
+      if (saved && !moved && localOptionsRef.current.viewKey === viewKey) restorePreviewView(instance, saved)
     }
     schedule(step)
-  }, [cancelFill, workbench.monaco, workbench.editorOptions])
+  }, [cancelFill, workbench.monaco, workbench.editorOptions, previews, tabId, queryId])
 
   // Detach the Monaco model and cancel pending fills on hide or transfer. Only a pin may keep a value off screen.
   useEffect(() => {
@@ -333,7 +353,7 @@ function usePreviewEditor(enabled: boolean) {
     const applyLocalOptions = () => {
       const cur = localOptionsRef.current
       const large = (!!modelRef.current && largeModel.current) || cur.displayText.length > g.documentBracketChars
-      const hugeSingleLine = large && !cur.displayText.slice(0, g.documentFirstChunk).includes('\n')
+      const hugeSingleLine = isUnwrappablePreviewText(cur.displayText)
       created.instance.updateOptions({
         wordWrap: cur.wordWrap && !hugeSingleLine ? 'on' : 'off',
         renderWhitespace: cur.showWhitespace ? 'all' : 'none',
@@ -351,6 +371,14 @@ function usePreviewEditor(enabled: boolean) {
     const watchResize = observeResize(container, () => created.instance.layout())
     editorRef.current = created
     return () => {
+      const cur = localOptionsRef.current
+      if (cur.editorVisible && cur.entryKey !== undefined && cur.viewKey && fillDoneRef.current && lastTextRef.current !== undefined) {
+        previews.saveViewState(tabId, queryId, cur.entryKey, cur.viewKey, {
+          viewState: created.instance.saveViewState?.() ?? null,
+          scrollTop: created.instance.getScrollTop?.() ?? 0,
+          scrollLeft: created.instance.getScrollLeft?.() ?? 0
+        })
+      }
       cancelFill()
       watchResize.dispose()
       unsubGlobal?.()
@@ -362,7 +390,7 @@ function usePreviewEditor(enabled: boolean) {
       lastTextRef.current = undefined
       fillDoneRef.current = true
     }
-  }, [workbench, ownerDoc, cancelFill, enabled])
+  }, [workbench, ownerDoc, cancelFill, enabled, previews, tabId, queryId])
 
   return { editorHostRef, editorRef, modelRef, lastTextRef, fillDoneRef, ownerDoc, localOptionsRef, cancelFill, loadModelText }
 }
@@ -469,7 +497,7 @@ function PreviewDrawer({ preview, profileOpen, pivotOpen }: {
     if (element && owner && slot.explicit && owner.activeElement === owner.body) element.focus({ preventScroll: true })
   }, [slot])
   const { editorHostRef, editorRef, modelRef, lastTextRef, fillDoneRef, ownerDoc, localOptionsRef, cancelFill, loadModelText } =
-    usePreviewEditor(paneVisible && !paused)
+    usePreviewEditor(paneVisible && !paused, previews, tabId, queryId)
 
   // Preserve scroll/focus (including Monaco's own scroll position) when docking side flips.
   const side = useRef(docksLeft)
@@ -550,9 +578,11 @@ function PreviewDrawer({ preview, profileOpen, pivotOpen }: {
   const showEditor = !!currentLoaded && !isFormattingCell && !currentLoaded.error && rawText.length > 0
   const editorVisible = showEditor && paneVisible
   const noCell = !pinnedMissing && held && (!target || !columnInfo || !rowValid)
+  const wrapDisabled = isUnwrappablePreviewText(displayText)
+  const viewKey = cellKey ? `${cellKey}|${showingPretty ? 'pretty' : 'raw'}|${resolvedLang}` : ''
 
   // Keep latest local options accessible so recreating Monaco or global EditorOptionsService updates never clobber them.
-  localOptionsRef.current = { wordWrap, showWhitespace, displayText, resolvedLang, editorVisible }
+  localOptionsRef.current = { wordWrap, showWhitespace, displayText, resolvedLang, editorVisible, entryKey: entry?.key, viewKey }
 
   // Sync text chunk-by-chunk while visible; pause background fills if the panel or Results pane hides so active tabs stay responsive.
   useEffect(() => {
@@ -569,8 +599,8 @@ function PreviewDrawer({ preview, profileOpen, pivotOpen }: {
       return
     }
     if (lastTextRef.current === displayText) return
-    loadModelText(instance, displayText, ownerDoc, crlf)
-  }, [displayText, crlf, editorVisible, ownerDoc, loadModelText, cancelFill])
+    loadModelText(instance, displayText, ownerDoc, crlf, viewKey)
+  }, [displayText, crlf, editorVisible, ownerDoc, loadModelText, cancelFill, viewKey])
 
   // Sync syntax language independently without touching text or scroll.
   useEffect(() => {
@@ -583,13 +613,11 @@ function PreviewDrawer({ preview, profileOpen, pivotOpen }: {
   useEffect(() => {
     const instance = editorRef.current?.instance
     if (!instance) return
-    const large = displayText.length > g.documentBracketChars
-    const hugeSingleLine = large && !displayText.slice(0, g.documentFirstChunk).includes('\n')
     instance.updateOptions({
-      wordWrap: wordWrap && !hugeSingleLine ? 'on' : 'off',
+      wordWrap: wordWrap && !wrapDisabled ? 'on' : 'off',
       renderWhitespace: showWhitespace ? 'all' : 'none'
     })
-  }, [wordWrap, showWhitespace, displayText])
+  }, [wordWrap, showWhitespace, wrapDisabled])
 
   useEffect(() => {
     editorRef.current?.setVisible(editorVisible)
@@ -709,20 +737,20 @@ function PreviewDrawer({ preview, profileOpen, pivotOpen }: {
           { value: 'pretty', label: 'Pretty', disabled: !canFormat, title: canFormat ? 'Pretty-print JSON or XML' : formatPending ? 'Formatting…' : currentLoaded ? unformattedReason(currentLoaded.raw, resolvedLang, pretty) : undefined },
           { value: 'raw', label: 'Raw', title: 'Show exact stored characters' }
         ]} />
-        <select className="cell-preview-lang" aria-label="Syntax language" value={languageChoice} onChange={event => target && change({ language: { row: target.row, column: target.column, source: pinned ? 'pinned' : drawnSource, choice: event.target.value as PreviewLanguage } })}>
+        <select className="cell-preview-lang" aria-label="Syntax language" title={languageChoice === 'auto' ? `Auto (${languageLabels[autoLang]})` : languageLabels[languageChoice]} value={languageChoice} onChange={event => target && change({ language: { row: target.row, column: target.column, source: pinned ? 'pinned' : drawnSource, choice: event.target.value as PreviewLanguage } })}>
           <option value="auto">Auto ({languageLabels[autoLang]})</option>
           <option value="json">JSON</option>
           <option value="xml">XML</option>
           <option value="sql">SQL</option>
           <option value="plaintext">Plain Text</option>
         </select>
-        <button type="button" className="icon-button" aria-label="Word Wrap" title="Toggle Word Wrap" aria-pressed={wordWrap}
+        <button type="button" className="icon-button" aria-label="Word Wrap" title={wrapDisabled ? wordWrapUnavailableReason(canFormat ? pretty.text : undefined) : 'Toggle Word Wrap'} aria-pressed={wrapDisabled ? false : wordWrap} disabled={wrapDisabled}
           onClick={() => change({ wordWrap: !wordWrap })}><Icon name="word-wrap" /></button>
         <button type="button" className="icon-button" aria-label="Show White Space" title="Show White Space" aria-pressed={showWhitespace}
           onClick={() => change({ showWhitespace: !showWhitespace })}><Icon name="whitespace" /></button>
         <button type="button" className="cell-preview-copy" disabled={!currentLoaded || currentLoaded.raw.error}
           title="Copy exact raw cell value (preserves line breaks and tabs)" onClick={copyRaw}>
-          <Icon name={copiedNote ? 'check' : 'copy'} /><span>{copiedNote ? 'Copied' : 'Copy Raw'}</span>
+          <Icon name={copiedNote ? 'check' : 'copy'} /><span className="cell-preview-copy-label">{copiedNote ? 'Copied' : 'Copy Raw'}</span>
         </button>
       </div>
     </div>}

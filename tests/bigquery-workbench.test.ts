@@ -509,7 +509,7 @@ describe('BigQuery connections in the workbench', () => {
     } finally { value.dispose() }
   })
 
-  it('names a page without a database in Go to Query by its server alone', async () => {
+  it('names Search Objects by its server in Go to Query and leaves out the server for an all-server search', async () => {
     const value = workbenchFixture()
     value.api.push(readyBackend())
     try {
@@ -518,7 +518,7 @@ describe('BigQuery connections in the workbench', () => {
       const query = value.documents.newQuery('', undefined, id(82), 'Sales')
       await value.commands.execute('workbench.quickOpen', undefined, 'keybinding')
       const described = Object.fromEntries(value.quickInput.getSnapshot().rows.map(row => [row.item.id, row.item.description]))
-      expect(described).toMatchObject({ [search]: 'sql-one', [everywhere]: 'Disconnected', [query.id]: 'sql-one · Sales' })
+      expect(described).toMatchObject({ [search]: 'sql-one', [everywhere]: '', [query.id]: 'sql-one · Sales' })
     } finally { value.dispose() }
   })
 

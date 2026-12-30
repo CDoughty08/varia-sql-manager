@@ -8,7 +8,7 @@ export interface AboutUpdatePresentation {
   readonly title: string
   readonly detail: string
   readonly action?: { readonly command: AboutUpdateCommand; readonly label: string }
-  readonly busy?: boolean
+  readonly busyLabel?: string
   readonly percent?: number
 }
 
@@ -21,12 +21,12 @@ export function aboutUpdate(state: UpdateState, platform: Platform): AboutUpdate
   if (!state.currentVersion) return { title: 'Version information unavailable', detail: 'Varia has not received its application version and update status.' }
   if (!state.enabled) return { title: 'Development build', detail: 'This copy does not check for updates.' }
   switch (state.status) {
-    case 'checking': return { title: 'Checking for updates…', detail: 'You can keep working while Varia checks for a newer release.', busy: true }
+    case 'checking': return { title: 'Checking for updates…', detail: 'You can keep working while Varia checks for a newer release.', busyLabel: 'Checking…' }
     case 'downloading': return {
-      title: `Downloading ${state.version}`, detail: `${formatBytes(state.received)} of ${formatBytes(state.total)}. It installs only when you choose Restart to Update.`, busy: true,
+      title: `Downloading ${state.version}`, detail: `${formatBytes(state.received)} of ${formatBytes(state.total)}. It installs only when you choose Restart to Update.`, busyLabel: 'Downloading…',
       percent: state.total > 0 ? Math.min(100, Math.max(0, Math.floor(state.received / state.total * 100))) : undefined
     }
-    case 'preparing': return { title: 'Preparing update…', detail: `Version ${state.version} is verified and is being prepared so restarting to update is quicker.`, busy: true }
+    case 'preparing': return { title: 'Preparing update…', detail: `Version ${state.version} is verified and is being prepared so restarting to update is quicker.`, busyLabel: 'Preparing…' }
     case 'ready': return { title: `Version ${state.version} is ready`, detail: 'Restart closes Varia and asks you to save any unsaved work before installing.', action: { command: 'help.restartToUpdate', label: 'Restart to Update' } }
     case 'available': return state.size !== undefined
       ? { title: `Version ${state.version} is available`, detail: `${formatBytes(state.size)} to download. It installs only when you choose Restart to Update.`, action: { command: 'help.downloadUpdate', label: 'Download Update' } }

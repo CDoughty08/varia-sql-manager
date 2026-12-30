@@ -118,13 +118,13 @@ export const endedStatus = (status: StatusKind, closedFrom?: Exclude<StatusKind,
  * how long it took (hh:mm:ss, ticking, while it runs) and when it ended. Results closed to free memory keep how the run
  * ended (`closedFrom`); a run the backend lost says only that, closed or not.
  */
-export function runSummary(o: { status: StatusKind; closedFrom?: Exclude<StatusKind, 'running' | 'closed'>; elapsedMs: number; rows: number; completedBatches: number; totalBatches: number; completedAt?: string; bytesProcessed?: number; prices?: boolean; parseOnly?: boolean; canceling?: boolean }): RunSummary {
+export function runSummary(o: { status: StatusKind; closedFrom?: Exclude<StatusKind, 'running' | 'closed'>; elapsedMs: number; rows?: number; completedBatches: number; totalBatches: number; completedAt?: string; bytesProcessed?: number; prices?: boolean; parseOnly?: boolean; canceling?: boolean }): RunSummary {
   const status = endedStatus(o.status, o.closedFrom)
   if (status === 'lost') { const lost = lostSentence(o.parseOnly); return { tone: 'error', icon: 'error', outcome: lost, facts: [], sentence: lost } }
   const running = status === 'running', canceling = running && !!o.canceling, [tone, icon] = tones[status]
   const facts = o.parseOnly
     ? [running ? formatElapsed(o.elapsedMs) : formatDuration(o.elapsedMs)]
-    : [`${formatCount(o.rows)} ${plural(o.rows, 'row')}`, running ? formatElapsed(o.elapsedMs) : formatDuration(o.elapsedMs)]
+    : [...o.rows === undefined ? [] : [`${formatCount(o.rows)} ${plural(o.rows, 'row')}`], running ? formatElapsed(o.elapsedMs) : formatDuration(o.elapsedMs)]
   // A BigQuery job's bytes processed and their on-demand price, beside the row count (docs/bigquery.md, Cost).
   if (!o.parseOnly && o.bytesProcessed !== undefined) facts.splice(1, 0, processedFact(o.bytesProcessed, o.prices !== false))
   const time = running ? '' : endedAt(o.completedAt)

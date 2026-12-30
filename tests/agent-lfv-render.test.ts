@@ -286,12 +286,13 @@ describe('LogFileViewer Option A', () => {
     expect(sourcesRegion.textContent).toContain('2 / 2')
     expect(sourcesRegion.textContent).toContain('0 / 2')
     expect(sourcesRegion.querySelector('.lfv-rail-foot')?.textContent).toContain('Retention: 10,000 rows · 500/job')
+    expect(sourcesRegion.querySelector('.lfv-rail-foot .agent-mono')).toBeNull()
 
     // Filter bar: Segmented Window radiogroup, Outcome select, Job, step or message, Step # mono input, Clear
     const toolbar = host.querySelector('[role="toolbar"][aria-label="History filters"]')!
     expect(toolbar.querySelector('[role="radiogroup"]')).not.toBeNull()
     expect(toolbar.querySelector<HTMLSelectElement>('select[aria-label="Outcome"]')?.options[0].textContent).toBe('Outcome: All')
-    expect(toolbar.querySelector<HTMLInputElement>('input[type="search"]')).not.toBeNull()
+    expect(toolbar.querySelector<HTMLInputElement>('input[aria-label="Job, step or message contains"]')?.placeholder).toBe('Filter runs')
     expect(toolbar.querySelector<HTMLInputElement>('input[aria-label="Step"]')?.className).toContain('agent-mono')
     expect(toolbar.querySelector('button[aria-label="Clear filters"]')).not.toBeNull()
 
@@ -417,6 +418,7 @@ describe('LogFileViewer Option A', () => {
     const before = buttons()
     await act(async () => { fixture.logViewer.toggleLog(id, 0); fixture.logViewer.toggleServerLog(id, 0); await settled() })
     expect(fixture.logViewer.get(id)).toMatchObject({ logs: [0], serverLogs: [0] })
+    expect(host.querySelector<HTMLInputElement>('input[aria-label="Job, step or message contains"]')?.placeholder).toBe('Filter text')
     expect(buttons()).toEqual(before)
     const trigger = host.querySelector<HTMLButtonElement>('button[aria-label="Recycle"]')!
     expect(trigger.disabled).toBe(false)
@@ -669,6 +671,7 @@ describe('LogFileViewer Option A', () => {
     const stepInput = errorOnly.host.querySelector<HTMLInputElement>('input[aria-label="Step"]')!
     expect(outcomeSelect.disabled).toBe(true)
     expect(stepInput.disabled).toBe(true)
+    expect(errorOnly.host.querySelector<HTMLInputElement>('input[aria-label="Job, step or message contains"]')?.placeholder).toBe('Filter logs')
 
     const jobsView = await mountViewer()
     const jobsOutcome = jobsView.host.querySelector<HTMLSelectElement>('select[aria-label="Outcome"]')!
@@ -702,7 +705,7 @@ describe('LogFileViewer Option A', () => {
     expect(jobsStep.value).toBe('')
 
     // M1: clearing TextBox or StepBox to empty commits immediately without waiting 300 ms.
-    const textInput = jobsView.host.querySelector<HTMLInputElement>('input[placeholder="Job, step or message"]')!
+    const textInput = jobsView.host.querySelector<HTMLInputElement>('input[aria-label="Job, step or message contains"]')!
     await act(async () => {
       jobsView.fixture.logViewer.setText(jobsView.id, 'timeout')
       jobsView.fixture.logViewer.setStep(jobsView.id, 3)

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest'
+import { noScriptNotice } from '../src/shared/actions/database'
 import { validateRequest } from '../src/main/validation'
 import { restoreMessages, type BackupSetRow, type RestoreModel, type RestoreServerFacts } from '../src/shared/actions/restore'
 import { restoreOptionsProblems, type RestoreRequest } from '../src/shared/actions/restore-schema'
@@ -65,6 +66,20 @@ function opened(database: string | undefined = 'Sales', options: Options = {}, c
 }
 
 describe('Restore Database as a document', () => {
+  it('offers Script exactly while the restore can be scripted, and says why not', async () => {
+    const { restore, id, connections } = opened()
+    expect(restore.scriptBlocked(id)).toBe(noScriptNotice)
+    await settled()
+    expect(restore.scriptBlocked(id)).toBeUndefined()
+    restore.updateDraft(id, { destination: '' })
+    const reason = restore.scriptBlocked(id)
+    expect(reason).toBeTruthy()
+    expect(reason).not.toBe(noScriptNotice)
+    restore.updateDraft(id, { destination: 'Sales_copy' })
+    expect(restore.scriptBlocked(id)).toBeUndefined()
+    connections.markLostBefore(2)
+    expect(restore.scriptBlocked(id)).toBe(restoreServiceMessages.disconnected)
+  })
   it('blocks Restore as teardown begins and keeps the loaded choices attached until completion', async () => {
     const f = opened('Sales', {}, true)
     await settled()

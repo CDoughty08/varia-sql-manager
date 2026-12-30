@@ -245,7 +245,7 @@ function onward(from: HTMLElement, skip: HTMLElement, except?: HTMLElement | nul
 }
 
 export default function MemoryIndicator() {
-  const { indexMemory, resultMemory, menus } = useWorkbench()
+  const { indexMemory, resultMemory, menus, documents } = useWorkbench()
   const indexUsage = useServiceSnapshot(indexMemory)
   const index = reading('index', indexUsage)
   const resultUsage = useServiceSnapshot(resultMemory)
@@ -257,11 +257,30 @@ export default function MemoryIndicator() {
   const [mode, setMode] = useState<'preview' | 'pinned'>()
   const open = mode !== undefined
   const group = useRef<HTMLDivElement>(null), panel = useRef<HTMLElement>(null), trigger = useRef<HTMLButtonElement>(null), enter = useRef<HTMLSpanElement>(null), pressed = useRef(false)
+  /** Puts the focus back in the query it was in before the pointer opened the panel; undefined when it was elsewhere. */
+  const returnToQuery = useRef<(() => void) | undefined>(undefined)
   const id = useId(), heading = useId()
+  const focusInQuery = useCallback((doc: Document): (() => void) | undefined => {
+    const active = doc.activeElement as HTMLElement | null, focusEditor = () => { documents?.focusActive?.() }
+    // The output has more than one place for the keyboard, such as a grid: it goes back to the one it left, while that is shown.
+    if (active?.closest('.query-output-slot')) return () => { active.focus({ preventScroll: true }); if (doc.activeElement !== active) focusEditor() }
+    if (active?.closest('.editor-container, .monaco-editor')) return focusEditor
+    const activeId = documents?.getSnapshot().activeId
+    return activeId && documents?.editorOf?.(activeId)?.hasTextFocus?.() ? focusEditor : undefined
+  }, [documents])
   const peek = () => { if (!modalOpen() && !menus.ownsKeyboard()) setMode(current => current ?? 'preview') }
   /** Focus inside the panel goes back to the Memory control before the panel hides, rather than to the page's body. */
   const keepFocus = () => { if (panel.current?.contains(panel.current.ownerDocument.activeElement)) trigger.current?.focus({ preventScroll: true }) }
-  const endPreview = () => { if (mode === 'preview') { keepFocus(); setMode(undefined) } }
+  const restoreOnClose = useCallback(() => {
+    const doc = panel.current?.ownerDocument
+    const active = doc?.activeElement
+    const inside = !!(panel.current?.contains(active ?? null) || active === trigger.current || !active || active === doc?.body)
+    const back = returnToQuery.current
+    returnToQuery.current = undefined
+    if (back && inside) back()
+    else keepFocus()
+  }, [])
+  const endPreview = () => { if (mode === 'preview') { keepFocus(); returnToQuery.current = undefined; setMode(undefined) } }
   const focusPanelHeader = useCallback(() => {
     const headerButton = panel.current?.querySelector<HTMLElement>('.memory-nerd-toggle')
     if (headerButton && headerButton.tabIndex >= 0) { headerButton.focus({ preventScroll: true }); return }
@@ -272,10 +291,10 @@ export default function MemoryIndicator() {
   useLayoutEffect(() => {
     const trigger = group.current, details = panel.current
     if (!open || !trigger || !details) return
-    const dismiss = () => setMode(undefined)
+    const dismiss = () => { returnToQuery.current = undefined; setMode(undefined) }
     if (modalOpen() || menus.ownsKeyboard()) { dismiss(); return }
-    // Escape returns focus to the Memory control; a press elsewhere, a menu or a dialog takes focus where it goes.
-    const escape = () => { keepFocus(); dismiss() }
+    // Escape returns focus to the query when pinned with the mouse from one, else to the Memory control; a press elsewhere, a menu or a dialog takes focus where it goes.
+    const escape = () => { restoreOnClose(); setMode(undefined) }
     const doc = details.ownerDocument
     const outside = (event: PointerEvent) => {
       const path = event.composedPath()
@@ -292,7 +311,7 @@ export default function MemoryIndicator() {
       stopWatchingMenus()
       observer.dispose()
     }
-  }, [menus, open])
+  }, [menus, open, restoreOnClose])
 
   return <div ref={group} className="memory-status"
     onPointerEnter={event => { if (event.pointerType !== 'touch') peek() }}
@@ -304,10 +323,23 @@ export default function MemoryIndicator() {
     <button ref={trigger} type="button" className="memory-indicator" data-level={alert}
       aria-label={`Memory usage${totalLabel ? `, ${totalLabel}` : ''}. ${summary}.${alert ? ` ${levelLabels[alert]}.` : ''}`} aria-expanded={open} aria-controls={id}
       onFocus={event => { if (event.currentTarget.matches(':focus-visible')) peek() }}
-      onClick={() => { if (!modalOpen() && !menus.ownsKeyboard()) setMode(current => current === 'pinned' ? undefined : 'pinned') }}>
+      onPointerDown={event => { if (mode !== 'pinned') returnToQuery.current = focusInQuery(event.currentTarget.ownerDocument) }}
+      onClick={event => {
+        if (modalOpen() || menus.ownsKeyboard()) return
+        const keyboard = event.detail === 0
+        if (mode === 'pinned') {
+          setMode(undefined)
+          const back = returnToQuery.current
+          returnToQuery.current = undefined
+          if (!keyboard) back?.()
+        } else {
+          if (keyboard) returnToQuery.current = undefined
+          setMode('pinned')
+        }
+      }}>
       {alert && <Icon name="warning" />}
       {readings.map(item => <Ring key={item.feature} reading={item} />)}
-      <span className="memory-indicator-label"><ReservedLabel text={totalLabel ?? 'Memory'} options={['Memory']} /></span>
+      <span className="memory-indicator-label"><ReservedLabel text={totalLabel ?? 'Memory'} options={['Memory', '9,999 MB']} /></span>
     </button>
     {/* The panel is portaled to the end of the page, so while it is pinned these stops carry Tab into it right after the
         Memory control, and out of it back to what follows the control. Each only hands focus on: no key listener. */}
@@ -319,7 +351,13 @@ export default function MemoryIndicator() {
     {/* Escape the footer's clipping while letting other workbench surfaces take priority. */}
     {/* A press inside a preview pins it: the pointer leaving no longer closes what the user is working in. */}
     {createPortal(<section ref={panel} id={id} className="memory-details" hidden={!open} aria-labelledby={heading}
-      onPointerDown={() => { pressed.current = true; setMode(current => current === 'preview' ? 'pinned' : current) }}>
+      onPointerDown={event => {
+        pressed.current = true
+        if (mode === 'preview') {
+          returnToQuery.current = focusInQuery(event.currentTarget.ownerDocument)
+          setMode('pinned')
+        }
+      }}>
       {/* Which way focus came decides where a stop sends it: from inside the panel it leaves (back to the Memory control,
           or on to what follows it); from the page it was passing by, so it goes on (forward) or into the panel (backward).
           With nothing focused before (a press on the panel's text), Tab starts from the press: at the start stop that is

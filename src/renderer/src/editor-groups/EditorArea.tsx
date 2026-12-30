@@ -104,6 +104,10 @@ function DocumentPanel({ api }: { readonly api: IDockviewPanelProps['api'] }) {
     setMounted(group)
     return () => area.unmount(group, element)
   }, [area, api.id, group, visible, custom, multiMode])
+  // Changing a graph to XML or back keeps the same mounted editor and model.
+  useLayoutEffect(() => {
+    if (visible && (kind === 'sqlplan' || kind === 'xdl')) area.syncStatus()
+  }, [area, visible, kind, planSource, xdlSource])
   if (!custom) {
     const plan = kind === 'sqlplan', xdl = kind === 'xdl', sql = kind === 'sql'
     const activatePanel = () => {

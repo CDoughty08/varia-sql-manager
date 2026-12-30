@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { dialogWindowKinds } from '../src/shared/popouts'
 import { densities, windowControls } from '../src/shared/theme/metrics'
+import { computed, withNegations } from './fixtures/css-cascade'
 
 const css = readFileSync(new URL('../src/renderer/src/styles.css', import.meta.url), 'utf8')
 /** The declarations of the one top-level rule whose selector is exactly `selector`. */
@@ -75,6 +76,40 @@ describe('UI alignment', () => {
     for (const selector of ['.ssis-port-target-chip', '.ssis-port-tier-pill', '.ssis-port-hybrid-pill', '.ssis-port-card-hdr']) expect(rule(selector), selector).toContain('line-height: var(--varia-line-xs);')
   })
 
+  it('lets the portability target shorten while the report title and elapsed time stay on one line', () => {
+    for (const selector of ['.ssis-port-drawer-title', '.ssis-port-elapsed']) expect(rule(selector), selector).toContain('white-space: nowrap;')
+    expect(rule('.ssis-port-target-chip')).toContain('min-width: 0;')
+    expect(rule('.ssis-port-drawer')).toContain('container: ssis-port / inline-size;')
+    expect(css).toMatch(/@container ssis-port \(width < 320px\) \{[\s\S]*?\.ssis-port-target-chip > \[data-icon\] \{ display: none; \}/)
+    expect(rule('.ssis-port-target-chip > span')).toContain('text-overflow: ellipsis;')
+    expect(rule('.ssis-port-count-chip')).toContain('padding: 0 var(--varia-space-1);')
+    expect(rule('.ssis-port-counts')).toContain('flex-wrap: wrap;')
+  })
+
+  it('keeps the solution accent in the page margin', () => {
+    expect(rule('.ssis-overview-header')).toContain('position: relative;')
+    expect(rule('.ssis-overview-stripe')).toContain('position: absolute;')
+    expect(rule('.ssis-overview-stripe')).toContain('inset-inline-end: calc(100% + var(--varia-space-3));')
+  })
+
+  it.each([
+    ['New SSIS Project', '.ssis-form-field', false],
+    ['Connection Manager', '.ssis-form-field', true],
+    ['connection expression', '.ssis-cm-fx-inline', true],
+    ['Execute SQL Task', '.ssis-ed-field', true],
+    ['Script Source', '.ssis-ed-inline-add', true],
+    ['plain task editor select', '.ssis-ed-field', false]
+  ] as const)('aligns %s select values with the text fields', (_name, field, styled) => {
+    const control = withNegations(styled ? ['select', '.ui-field'] : ['select'])
+    for (const forced of [false, true]) {
+      const form = field === '.ssis-ed-inline-add' ? [['.ssis-ed-field'], [field]] : [[field]]
+      const select = computed(control, forced, [['.connection-modal'], ...form])
+      expect(select.get('padding-inline-start')).toBe('var(--varia-space-1)')
+      expect(select.get('border-inline-start-width')).toBe('1px')
+      if (styled) expect(select.get('border-inline')).toBe('var(--varia-space-0) solid transparent')
+    }
+  })
+
   // display: flex took the cell out of the table row, offsetting its text and its selection fill.
   it('keeps the Shortcuts source column a table cell', () => {
     expect(css).not.toMatch(/^\.shortcuts-source-cell \{/m)
@@ -120,10 +155,10 @@ describe('UI alignment', () => {
     expect(rule('.status-bar > .backend-status')).toContain('gap: 8px;')
     expect(rule('.state-chip-trigger .codicon')).toContain('font-size: var(--varia-glyph-sm);')
     expect(rule('.status-bar > .backend-status.notice')).toContain('gap: var(--varia-space-0);')
-    // Without its word the chip takes the plain segment's 10 px (2 + 6 + 2), and its own edge, focus ring included, ends 3 px short of the 6 px gap's end.
+    // Without its word the chip starts where the full one does, so the notice anchored to it stays put, and takes the plain segment's 10 px (-4 + 3 + 12 + 2 - 3).
     expect(rule('.status-bar > .backend-status.compact')).toContain('padding: 0 2px;')
-    expect(rule('.status-bar > .backend-status.state-chip-trigger.compact')).toContain('padding: 0 var(--varia-space-0); margin-inline: -3px;')
-    expect(rule('.status-bar > .status-environment + .backend-status.state-chip-trigger.compact')).toContain('margin-inline-start: 5px;')
+    expect(rule('.status-bar > .backend-status.state-chip-trigger.compact')).toContain('padding: 0 var(--varia-space-0) 0 3px; margin-inline-end: -3px;')
+    expect(rule('.status-bar > .status-environment + .backend-status.state-chip-trigger')).toContain('margin-inline-start: 4px;')
     expect(rule('.status-bar > .backend-status.compact + .query-status')).toContain('margin-left: 6px;')
   })
 

@@ -86,6 +86,14 @@ async function mount(setup: { initial?: ProviderConnectionOptions; bigQuery?: Bi
 }
 
 describe('Connect dialog: BigQuery', () => {
+  it('limits the Connect suggestion chevrons to the two list fields for each server type', async () => {
+    const view = await mount()
+    const suggestions = () => [...view.host.querySelectorAll<HTMLInputElement>('.connect-dialog input.ui-field[list]')].map(input => [input.id, input.getAttribute('list')])
+    expect(suggestions()).toEqual([['connect-server', 'known-servers'], ['connect-database', 'available-databases']])
+    await view.setServerType('bigquery')
+    expect(suggestions()).toEqual([['connect-bq-project', 'bq-projects'], ['connect-bq-dataset', 'bq-datasets']])
+  })
+
   it('swaps the field block for BigQuery, keeps each type\'s fields across switches, and Undo restores the previous type', async () => {
     const view = await mount()
     await view.set('#connect-server', 'sql01.example')
@@ -289,11 +297,12 @@ describe('Connect dialog: BigQuery', () => {
     expect(view.api.confirmFederationSource).toHaveBeenCalledTimes(1)
   })
 
-  it('lists projects across pages for the Project combo and Browse, and the project\'s datasets with their locations', async () => {
+  it('lists projects across pages for the Project combo and Browse, reports how many loaded, and lists datasets with their locations', async () => {
     const view = await mount({ initial: { provider: 'bigquery', project: '', authentication: 'gcloud' } })
     await view.click('Load projects')
     await vi.waitFor(() => expect([...view.host.querySelectorAll('#bq-projects option')].map(option => (option as HTMLOptionElement).value)).toEqual(['varia-alpha', 'varia-beta', 'varia-gamma']))
     expect(view.api.bigQueryProjects).toHaveBeenLastCalledWith({ authentication: 'gcloud', pageToken: 'page-2' })
+    expect(view.$('#connect-bq-project-note')?.textContent).toBe('3 projects loaded.')
     await view.click('Browse')
     const beta = [...view.host.querySelectorAll<HTMLButtonElement>('.discovered-server')].find(row => row.textContent?.includes('varia-beta'))!
     await act(async () => beta.click())
@@ -953,5 +962,15 @@ describe('Connect dialog: BigQuery', () => {
     await view.set('.connection-filter input', '  no-such-server  ')
     expect(view.host.querySelectorAll('.discovered-server')).toHaveLength(0)
     expect(view.host.querySelector('.connection-empty')?.textContent).toBe('No matching servers.')
+  })
+
+  it('omits misleading live-apply copy on BigQuery Advanced and reports singular project count (UI-154, UI-255)', async () => {
+    const view = await mount({ initial: { provider: 'bigquery', project: '', authentication: 'gcloud' } })
+    view.api.bigQueryProjects.mockResolvedValueOnce({ ok: true, value: { projects: [{ id: 'varia-one', friendlyName: 'One' }] } })
+    await view.click('Load projects')
+    await vi.waitFor(() => expect(view.$('#connect-bq-project-note')?.textContent).toBe('1 project loaded.'))
+    await view.click('Advanced')
+    expect(view.text()).not.toContain('Changes apply live')
+    expect(view.$<HTMLButtonElement>('.connect-advanced-toolbar button')!.disabled).toBe(true)
   })
 })

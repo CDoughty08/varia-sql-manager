@@ -578,6 +578,7 @@ export class QueryHistoryService extends SnapshotStore<QueryHistoryState> implem
     if (!this.disposed) {
       this.publish({ ...this.getSnapshot(), recordingEnabled: next })
       this.options.notifications?.notify({
+        key: 'query-history-recording',
         severity: 'info',
         message: next ? 'Query history recording resumed.' : 'Query history recording paused.'
       })

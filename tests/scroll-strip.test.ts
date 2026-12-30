@@ -73,7 +73,7 @@ describe('scroll strip arrows', () => {
     root = createRoot(host)
   })
   afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi.restoreAllMocks() })
-  const parts = async (arrows?: 'around' | 'after', end?: string) => {
+  const parts = async (arrows?: 'around' | 'after' | 'between', end?: string) => {
     await act(async () => root.render(createElement(ScrollStrip, { key: String(wide), label: 'Tools', className: 'tools', arrows, end, children: 'Controls' })))
     return [...host.querySelector('.scroll-strip')!.children].map(element => element.getAttribute('aria-label') ?? (element.className === 'scroll-strip-end' ? 'pinned' : 'controls'))
   }
@@ -90,5 +90,10 @@ describe('scroll strip arrows', () => {
     // What joins the pinned controls later leaves the arrows where they are, too.
     expect(await parts('after', 'New')).toEqual(['controls', 'pinned', 'Scroll Tools left', 'Scroll Tools right'])
     expect(await parts('around', 'New')).toEqual(['Scroll Tools left', 'controls', 'Scroll Tools right', 'pinned'])
+  })
+  it('keeps them between the controls and what stays in view when asked, so neither moves', async () => {
+    expect(await parts('between')).toEqual(['controls'])
+    wide = true
+    expect(await parts('between', 'New')).toEqual(['controls', 'Scroll Tools left', 'Scroll Tools right', 'pinned'])
   })
 })

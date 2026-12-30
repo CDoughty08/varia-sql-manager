@@ -520,10 +520,10 @@ export function ColumnFilterPopover({ source, columnName, target, filtered, grid
     else if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !event.altKey && !event.defaultPrevented) { event.preventDefault(); void apply() }
   }
 
-  const valueSelect = (label: string, value: DistinctValue | undefined, set: (value: DistinctValue | undefined) => void) => {
+  const valueSelect = (label: string, value: DistinctValue | undefined, set: (value: DistinctValue | undefined) => void, placeholder = 'Choose a value…') => {
     const options = [...value && !choices?.values.some(choice => choice.group === value.group) ? [value] : [], ...choices?.values ?? []]
-    return <select aria-label={label} value={value?.group ?? ''} onChange={event => { setError(undefined); set(options.find(choice => String(choice.group) === event.target.value)) }}>
-      <option value="">Choose a value…</option>
+    return <select className="ui-field" aria-label={label} value={value?.group ?? ''} onChange={event => { setError(undefined); set(options.find(choice => String(choice.group) === event.target.value)) }}>
+      <option value="">{placeholder}</option>
       {options.map(choice => <option key={choice.group} value={choice.group}>{shown(choice)}</option>)}
     </select>
   }
@@ -579,9 +579,11 @@ export function ColumnFilterPopover({ source, columnName, target, filtered, grid
   const selectedRows = selectedCount(selection)
   // The counts last read stay while a search's are pending, so the line does not come and go with every key.
   const known = useRef('')
-  if (summary && total !== undefined) known.current = needle ? `${formatCount(total)} of ${formatCount(summary.distinct)} ${plural(summary.distinct, 'value')} match.`
-    : `${formatCount(summary.distinct)} ${plural(summary.distinct, 'value')} in ${formatCount(summary.rows)} ${plural(summary.rows, 'row')}.`
-  const note = !summary ? '' : [known.current, `${formatCount(ticks.checked)} ticked${selectedRows > 1 ? `, ${formatCount(selectedRows)} selected` : ''}.`,
+  if (summary && total !== undefined) known.current = needle
+    ? total === 0 && showNull ? 'NULL matches.' : `${formatCount(total)} of ${formatCount(summary.distinct)} ${plural(summary.distinct, 'value')}${showNull ? ' and NULL' : ''} match.`
+    : `${formatCount(summary.distinct)} ${plural(summary.distinct, 'value')}${summary.nulls > 0 ? ' and NULL' : ''} in ${formatCount(summary.rows)} ${plural(summary.rows, 'row')}.`
+  const tickedCount = ticks.checked + (summary && summary.nulls > 0 && ticks.nullChecked ? 1 : 0)
+  const note = !summary ? '' : [known.current, `${formatCount(tickedCount)} ticked${selectedRows > 1 ? `, ${formatCount(selectedRows)} selected` : ''}.`,
     summary.complete ? '' : 'Values in rows still arriving will be shown.', summary.approximate ? 'Long values were compared by their first characters.' : '', sourceNote ?? ''].filter(Boolean).join(' ')
   const empty = !!summary && total === 0 && !showNull
   // Equals and Between offer one window of the values. The note that says so keeps its place, unseen, while a search leaves
@@ -716,7 +718,7 @@ export function ColumnFilterPopover({ source, columnName, target, filtered, grid
     <div className="column-filter-head">
       <span className={codiconClass('filter')} aria-hidden="true" />
       <h2 id={titleId}>Filter <bdi>{columnName}</bdi></h2>
-      <select aria-label="Order values by" value={order} onChange={event => setOrder(event.target.value as 'count' | 'value')}>
+      <select className="ui-field" aria-label="Order values by" value={order} onChange={event => setOrder(event.target.value as 'count' | 'value')}>
         <option value="count">Most frequent</option>
         <option value="value">Value</option>
       </select>
@@ -773,20 +775,24 @@ export function ColumnFilterPopover({ source, columnName, target, filtered, grid
     </div>
     {/* One line that is always there: what went wrong, else the last counts known, which stay while the next are read. */}
     {error || readError ? <p className="column-filter-note error" role="alert">{error ?? readError}</p> : <p className="column-filter-note">{note}</p>}
-    <div className="column-filter-condition">
-      <select aria-label="Condition" value={condition} onChange={event => { setError(undefined); setCondition(event.target.value as Condition) }}>
+    <div className={'column-filter-condition' + (condition === 'between' ? ' range' : '')}>
+      <select className="ui-field" aria-label="Condition" value={condition} onChange={event => { setError(undefined); setCondition(event.target.value as Condition) }}>
         {offered.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
       </select>
       {(condition === 'equals' || condition === 'notEquals') && valueSelect('Value', first, setFirst)}
-      {condition === 'between' && <>{valueSelect('Lowest value', first, setFirst)}{valueSelect('Highest value', second, setSecond)}</>}
+      {condition === 'between' && <>
+        {valueSelect('Lowest value', first, setFirst, 'Lowest value…')}
+        <span>and</span>
+        {valueSelect('Highest value', second, setSecond, 'Highest value…')}
+      </>}
     </div>
     {choosing && choiceNote.current && <p className="column-filter-note column-filter-choices" style={cut ? undefined : { visibility: 'hidden' }}>{choiceNote.current}</p>}
     {ranged && choosing && <p className="column-filter-note">The column's range limits the values listed. Clear filter to choose others.</p>}
     <div className="column-filter-actions">
-      {filtered && <button type="button" onClick={clear}>Clear filter</button>}
+      {filtered && <button type="button" className="ui-button" data-control-variant="secondary" onClick={clear}>Clear filter</button>}
       <span className="column-filter-gap" />
-      <button type="submit" className="primary" disabled={!summary}>OK</button>
-      <button type="button" onClick={() => onClose()}>Cancel</button>
+      <button type="submit" className="ui-button primary" disabled={!summary}>OK</button>
+      <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => onClose()}>Cancel</button>
     </div>
     {/* Pointer only: Options › Query Results sets the same size from the keyboard. */}
     <div className={'column-filter-grip' + (gripX < 0 ? ' start' : '') + (gripY < 0 ? ' top' : '')} aria-hidden="true" title="Drag to resize"

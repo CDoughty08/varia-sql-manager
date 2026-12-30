@@ -114,7 +114,9 @@ to column commands in Tools > Options > Environment > Shortcuts.
   1 yet sort apart, filter apart and compare as changed. In the funnel's list, and its search, a value the grid rounds
   shows its exact digits (1.0000000000000002, or 0.30000000000000004 for 0.1E0 + 0.2E0).
 - With filters, the result's caption counts the rows kept ("34 of 100 rows") and lists each filter with a Remove button;
-  a column's funnel stays filled while that column has a filter.
+  a column's funnel stays filled while that column has a filter. An empty result says "No rows". If no rows match the
+  filters, **Clear Filters** in the grid restores the rows and keeps the sort. Keeping a sort on a windowed BigQuery
+  result runs a billed query after an estimate.
 - **Highlight** (grid menu) colors rows yellow, green, blue, purple or red, while the tab is open; the menu shows a chip of each color (macOS native menus show the names only); Ctrl+Shift+H applies the last color picked. A highlight follows its row by a
   unique key column (else the whole row) through sorting and re-runs; when a re-run loses the key column, the grid says so and **Clear All
   Highlights** starts again.
@@ -126,7 +128,8 @@ to column commands in Tools > Options > Environment > Shortcuts.
   and Save Results As follow the filtered rows.
 - A column header's funnel (**Filter Column Values…**, Alt+Down in a grid) lists every distinct value with its count,
   most frequent first or by value, as a checklist with a search and NULL as an entry; OK keeps the ticked values. It also
-  filters by a condition: equals, does not equal, between, is NULL, is not NULL.
+  filters by a condition such as Equals, Does not equal, Between, Is NULL or Is not NULL. For **Between**, choose the
+  lowest and highest values side by side. Both are included.
 - Beside the values, an **action list** changes with what you are doing, and each action shows how many values it
   touches: **Tick all**, **Untick all** and **Invert ticks**; with a search, **Tick the matches**, **Tick only the
   matches** (unticking every other value) and **Untick the matches**, with Tick all and Untick all apart; with two or more
@@ -224,9 +227,10 @@ to column commands in Tools > Options > Environment > Shortcuts.
   Once open, Cell preview follows the active cell as you move through the grid unless **Pin** is active. Its bar shows the
   column's SQL type, line count and UTF-8 byte size (a binary value's stored bytes instead, "3 B" for `0x02FF00`; "first
   64 KB" when Varia keeps only the start), stored line-ending kind (`CRLF`, `LF`, `CR`, or `Mixed`), **Pretty / Raw**
-  formatting for valid JSON and XML (offloaded to a worker for large payloads; truncated cells stay unformatted, and the tooltip of **Pretty** says why while it is off), a syntax **Language** override (`Auto`, `JSON`, `XML`, `SQL`, `Plain Text`), **Word Wrap**, **Show White
+  formatting for valid JSON and XML (offloaded to a worker for large payloads; truncated cells stay unformatted, and the tooltip of **Pretty** says why while it is off), a syntax **Language** override (`Auto`, `JSON`, `XML`, `SQL`, `Plain Text`), **Word Wrap** (unavailable for values over 65,536 characters without an early line break, with the reason in its tooltip, which suggests **Pretty** where that breaks the value into lines), **Show White
   Space**, **Find** (`Ctrl+F` inside the editor; its box moves the text down and never covers the match it is on, and counts the matches
-  unless the panel is narrower than its default width), and **Copy Raw**. Like Column Profile, it docks on the right or left
+  unless the panel is narrower than its default width), and **Copy Raw**. In a narrow panel, the copy icon alone stands for **Copy Raw**.
+  Like Column Profile, it docks on the right or left
   (`queryResults.grid.cellPreviewPosition`) and keeps the same width on either side (`queryResults.grid.cellPreviewWidth`,
   220 to 900 px). When Column Profile and Cell Preview fit on the same side, they sit
   side by side with **Column Profile closest to the grid**.
@@ -458,8 +462,8 @@ added and removed rows). New comparisons use **Options › Query Results › SQL
 Rows of a comparison** (`queryResults.compare.rows`, All rows by default); the toolbar changes one comparison in place.
 With Changes only and no sort or filter on the comparison, a dashed rule above a row marks unchanged rows left out before
 it, and one under the last row those after it; the row's number names them ("312 unchanged rows hidden", "12 unchanged
-rows hidden after it") in its tooltip and for screen readers. The toolbar counts the unchanged rows, "(hidden)" with
-Changes only.
+rows hidden after it") in its tooltip and for screen readers. The toolbar counts the unchanged rows, and says how many
+of them Changes only hides ("312 unchanged (310 hidden)"). Rows that differ only by collation stay in view.
 
 When the result memory cannot hold every row, All rows is refused: in the Compare popover it says "Not enough result
 memory for all rows." with **Show changes only**; once the popover has closed, the results toolbar says it for that pair,
@@ -783,8 +787,10 @@ messages follow the same rules as those of a run with results. A successful run 
 **Execution plan**.
 
 Click the strip's line to open or close it. Closing it lasts for this run. Opening it also applies to later runs, even
-those with only row counts, until you close it. A pane too short for the grids and the strip still starts it closed. After
-a run with only row counts, closing the strip removes its line, and the messages stay in the **Messages** tab.
+those with only row counts, until you close it. When you run the query again, the line stays where it is, closed, and says
+"Messages · running" until the run ends or prints something to read. Only then does it open. A pane too short for the
+grids and the strip still starts it closed. After a run with only row counts, closing the strip removes its line, and
+the messages stay in the **Messages** tab.
 
 Drag the divider at the top of an open strip to resize it, or focus the divider and press **Up** and **Down** (with
 **Shift** for larger steps, **End** for the tallest). By itself the strip shows a few lines. You can make it taller, as
@@ -796,7 +802,11 @@ didn't open it in this run. The divider doesn't respond while the pane has no ro
 The full **Messages** log and the strip under **Results** remember separate selections, scroll positions
 and server filters for the current run. You can read an earlier error in the strip while the full log follows
 new messages. If you scroll up to pause, switching tabs keeps your place. Scroll back to the bottom to follow
-new messages again. The strip takes you to the first error once, so reopening it leaves you where you were.
+new messages again.
+
+Each goes to the first error once, so coming back to it leaves you where you were. The strip does so as soon as the error
+arrives. The full log does so the first time you show it after the run has ended. If it is already open when the run ends,
+it doesn't move.
 
 **Close Results** releases the grids and keeps the log. Running the query again starts a new log.
 

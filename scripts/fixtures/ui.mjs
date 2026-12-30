@@ -38,6 +38,7 @@ export const part = {
   titleBarBrand: '.title-bar-brand',
   /** The Tier 2 floating popovers for SQL backend notices and theme notices. */
   backendBanner: '.backend-banner',
+  backendStatus: '.backend-status',
   themeNotice: '.theme-notice',
   workbench: '.workbench',
   /** A workbench panel's content (Object Explorer, the Query editor), `data-pane` its id, and the Dockview
@@ -129,6 +130,9 @@ export const part = {
   localGrid: '.local-grid',
   // Multi-Server & Cross-Engine
   crossEnginePane: '.cross-engine-pane',
+  crossEngineChip: '.cross-engine-chip',
+  crossEngineChipName: '.cross-engine-chip-name',
+  crossEngineChipDatabase: '.cross-engine-chip-db',
   crossEngineGuardStrip: '.cross-engine-guard-strip',
   // Object Explorer
   explorerLabel: '.oe-label',
@@ -318,6 +322,8 @@ export const part = {
   chartSwatch: '.live-chart-swatch',
   chartTableWrap: '.live-chart-table-wrap',
   chartTableCaption: '.live-chart-table-caption',
+  // Restore Database's stopped or unknown outcome (src/renderer/src/restore/RestoreDatabase.tsx).
+  restoreWarningIcon: '.restore-run-warning > [data-icon]',
   // Restore Database's Backup Timeline (src/renderer/src/restore/BackupTimeline.tsx): a backup's mark on the track (full,
   // differential or log, by kind) and the legend's samples, which draw the same shapes.
   restoreTimelineFull: '.restore-timeline-track .restore-timeline-full',
@@ -328,6 +334,7 @@ export const part = {
   // The Schedules Timeline (src/renderer/src/agent/TimelineView.ts): a run's bar in a lane (hidden from assistive technology, as
   // the live region announces the active run), to click one where it is drawn.
   agentTimelineBar: '.agent-timeline-bar:not([hidden])',
+  agentTimelineTooltip: '.agent-timeline-tooltip',
   // Job › Steps balanced 3-column step card flow row (src/renderer/src/agent/JobSteps.tsx).
   stepFlow: '.agent-step-flow',
   stepFlowType: '.agent-step-type',
@@ -1584,7 +1591,7 @@ export const openRenameSchemaMenu = (page, schema) => explorerTree(page).locator
 /** One choice of the Connect dialog's Server type: 'SQL Server' or 'BigQuery'. */
 export const serverTypeChoice = (dialog, name) => dialog.getByRole('radiogroup', { name: 'Server type', exact: true }).getByRole('radio', { name, exact: true })
 /** The Connect dialog's Error details expander under a failed connect, or under the database note (Load databases). */
-export const connectErrorDetails = dialog => dialog.locator(`${part.connectFailure} > details`)
+export const connectErrorDetails = dialog => dialog.locator(`${part.connectFailure} details`)
 export const databaseErrorDetails = dialog => dialog.locator('[role="status"] + details')
 /** The Connect dialog's failure box, and its sentence and note (the note is read with the sentence and lines up with it). */
 export const connectFailure = dialog => dialog.locator(part.connectFailure)
@@ -1945,6 +1952,11 @@ export const multiRunSummary = page => outputPane(page).getByRole('region', { na
 export const messagesFilterBar = page => outputPane(page).getByRole('region', { name: 'Filter messages by server', exact: true })
 export const crossEngineBar = page => page.getByRole('toolbar', { name: 'Cross-Engine editor layout', exact: true })
 export const crossEnginePane = (page, dialect) => page.locator(`${part.crossEnginePane}[data-cross-dialect="${dialect}"]`)
+/** A pane's target chips as drawn: whether each server name is cut, and the width of its database (0 when left out). */
+export const crossEngineChips = pane => pane.locator(part.crossEngineChip).evaluateAll((chips, [name, database]) => chips.map(chip => {
+  const server = chip.querySelector(name), shown = chip.querySelector(database), hidden = chip.hasAttribute('data-hide-db')
+  return { name: server.textContent, cut: server.scrollWidth > server.clientWidth, database: hidden ? 0 : shown.clientWidth, databaseCut: !hidden && shown.scrollWidth > shown.clientWidth }
+}), [part.crossEngineChipName, part.crossEngineChipDatabase])
 export const crossEngineGuardStrip = scope => scope.locator(part.crossEngineGuardStrip)
 
 // Job Activity Monitor (AP-3): slim KPI tiles, single grouped toolbar, and portal action menus.

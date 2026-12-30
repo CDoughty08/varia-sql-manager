@@ -39,7 +39,10 @@ const serverKeySchema = z.string().min(1).max(explorerPinsLimits.maxServerKeyCha
   .refine(value => isSafeRecordKey(value) && !hiddenChars.test(value), 'Invalid server target key.')
 
 const explorerIconSet: ReadonlySet<string> = new Set(explorerIcons)
-const pinIconSchema = z.string().min(1).max(64).refine((value): value is ExplorerIcon => explorerIconSet.has(value), 'Unknown explorer icon id.')
+// Older pin files used the references glyph for foreign keys and their columns. Keep the new id within its byte budget.
+const pinIconSchema = z.string().min(1).max(64)
+  .transform(value => value === 'references' ? 'key-arrow' : value)
+  .refine((value): value is ExplorerIcon => explorerIconSet.has(value), 'Unknown explorer icon id.')
 
 /** Durable connection-free object path key (reuses `refKey` with an empty connectionId). */
 export function pinObjectPathKey(object: ObjectRef): string {

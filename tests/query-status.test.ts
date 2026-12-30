@@ -492,6 +492,12 @@ describe('grouped calm status bar and condensed SQL status chip', () => {
     expect(tab.id).toBeTruthy()
     const html = renderToStaticMarkup(createElement(WorkbenchProvider, { workbench, children: createElement(EditorStatus) }))
     expect(html).toContain('editor-status-caret')
+    expect(html).toContain('data-reserve="OVR"')
+    const multiple = { ...workbench, editorStatus: new SnapshotStore({ line: 9, column: 28, character: 28, eol: 'crlf', cursors: 4 }) } as unknown as Workbench
+    const cursors = renderToStaticMarkup(createElement(WorkbenchProvider, { workbench: multiple, children: createElement(EditorStatus) }))
+    expect(cursors).toContain('<span>4 cursors</span>')
+    expect(cursors).toContain('aria-label="4 cursors. Line 9, column 28, character 28. Go to line')
+    expect(cursors).toContain('class="editor-status-coordinates" aria-hidden="true"')
     expect(html).toContain('editor-status-file')
     expect(html).toContain('editor-status-sql')
     expect(html).toContain('aria-haspopup="dialog"')
@@ -578,7 +584,7 @@ describe('grouped calm status bar and condensed SQL status chip', () => {
     const querySeg = rules.find(rule => rule.selector === '.query-status .query-status-segment ~ .query-status-segment::before')
     expect(querySeg?.declarations.find(d => d.property === 'content')?.value).toBe("'·'")
     const groupDivider = rules.find(rule => rule.selector === '.editor-status-group + .editor-status-group::before')
-    expect(groupDivider?.declarations.find(d => d.property === 'width')?.value).toBe('1px')
+    expect(groupDivider?.declarations.find(d => d.property === 'border-left')?.value).toBe('1px solid var(--varia-statusBar-separatorForeground)')
     const popover = rules.find(rule => rule.selector === '.intellisense-popover')
     expect(popover?.declarations.find(d => d.property === 'inset')?.value).toBe('auto clamp(8px, anchor(right), max(8px, calc(100vw - 432px))) anchor(top) auto')
     expect(popover?.declarations.find(d => d.property === 'width')?.value).toBe('min(424px, calc(100vw - 16px))')
@@ -674,7 +680,8 @@ describe('grouped calm status bar and condensed SQL status chip', () => {
     expect(shrink('.query-status .query-status-segments')).toBeGreaterThan(100 * shrink('.query-status .query-status-state'))
     expect(value('.query-status .query-status-state', 'min-width')).toBe('0')
     expect(value('.query-status .query-status-text', 'text-overflow')).toBe('ellipsis')
-    // In the narrowest bar an idle script item leaves its room to them, without leaving the page: it is a live region.
+    // The idle live region gives up its padding first, then the rest of its margin.
+    expect(rules.find(rule => rule.at.includes('@media (max-width: 560px)') && rule.selector.endsWith('> .status-scripting:empty'))?.declarations).toEqual([{ property: 'margin', value: '0 4px' }, { property: 'padding', value: '0' }])
     expect(rules.find(rule => rule.at.includes('@media (max-width: 460px)') && rule.selector.endsWith('> .status-scripting:empty'))?.declarations).toEqual([{ property: 'margin', value: '0' }, { property: 'padding', value: '0' }])
     // The footer spreads its parts out; the connection stays at the dot.
     expect(value('.status-bar.query-popout-footer > .query-status', 'margin-right')).toBe('auto')

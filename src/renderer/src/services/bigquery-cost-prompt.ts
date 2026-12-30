@@ -375,7 +375,7 @@ const optOutScopes = (connection: string, plural = false): CostOptOutScopes => (
   tab: 'in this tab', connection,
   notes: {
     tab: 'Until this tab closes or changes connection. Other tabs still ask.',
-    connection: plural ? 'Saved with each connection. Their Advanced Properties turn the prompt back on.' : 'Saved with the connection. Its Advanced Properties turn the prompt back on.'
+    connection: `Saved per connection. Turn it back on in ${plural ? "each connection's " : ''}Advanced Properties.`
   }
 })
 
@@ -389,10 +389,10 @@ export function costPromptText(request: CostPromptRequest): { readonly title: st
   const job = request.rerunOf === undefined ? undefined : request.rerunOf.length > 40 ? request.rerunOf.slice(0, 39) + '…' : request.rerunOf
   const title = job ? 'Re-run this job?' : 'Run this query?'
   if (prompt.kind === 'threshold')
-    return { title, sentence: `${job ? `Re-running job ${job}` : 'This query'} will process ${figure(prompt.bytes, prices)}, more than the ${formatBytes(request.thresholdBytes)} threshold. Run it?`,
+    return { title, sentence: `${job ? `Re-running job ${job}` : 'This query'} will process ${figure(prompt.bytes, prices)}, more than the ${formatBytes(request.thresholdBytes)} threshold.`,
       note: `${estimate} ${cap}${request.ownThreshold ? ' The threshold is this connection\'s own, set in its Advanced Properties (Prompt above).' : ''}`,
       ...request.tabScope ? { optOut: "Don't ask again", scopes: optOutScopes(`for ${request.connection}`) } : { optOut: `Don't ask again for ${request.connection}` } }
-  return { title, sentence: `The estimate for ${job ? `re-running job ${job}` : 'this query'}, ${figure(prompt.bytes, prices)}, may be low. ${incompleteText[prompt.reason]} Run it?`,
+  return { title, sentence: `The estimate for ${job ? `re-running job ${job}` : 'this query'}, ${figure(prompt.bytes, prices)}, may be low. ${incompleteText[prompt.reason]}`,
     note: `${estimate} ${cap}`, optOut: "Don't warn me about incomplete estimates again" }
 }
 
@@ -423,20 +423,16 @@ export function multiCostPromptText(request: MultiProjectCostPromptRequest): Mul
   const count = projects.length
   const run = request.run ?? { projects: count, estimated: count, bytes: totalBytes }
   const thresholdProjects = projects.filter(entry => entry.prompt.kind === 'threshold')
-  const title = count === 1 ? 'Run this query?' : `Run across ${count} BigQuery projects?`
-  const sentence = thresholdProjects.length > 0
-    ? count === 1
-      ? `${projects[0]!.label} will process ${figure(projects[0]!.prompt.bytes, prices)}, more than its ${formatBytes(projects[0]!.thresholdBytes)} threshold. Run it?`
-      : `${count} BigQuery projects require cost confirmation (total ${figure(totalBytes, prices)}). Run the query?`
-    : count === 1
-      ? `The estimate for ${projects[0]!.label}, ${figure(projects[0]!.prompt.bytes, prices)}, may be low. ${incompleteText[projects[0]!.prompt.kind === 'incomplete' ? projects[0]!.prompt.reason : 'unknown']} Run it?`
-      : `Estimates for ${count} BigQuery projects may be low (total ${figure(totalBytes, prices)}). Run the query?`
+  const title = count === 1 ? 'Run this query?' : `Run across ${run.projects} BigQuery projects?`
+  // Each row already gives the figure and the reason. Only add a subtotal when it differs from the whole run.
+  const sentence = count > 1 && run.projects > count && run.bytes !== totalBytes
+    ? `The ${count} flagged projects account for ${figure(totalBytes, prices)}.` : ''
 
   const rows: MultiCostPromptRow[] = projects.map(entry => {
     const exceedsCap = entry.cap !== undefined && entry.prompt.bytes > entry.cap
     const detail = entry.prompt.kind === 'threshold'
       ? `Exceeds ${entry.ownThreshold ? 'connection ' : ''}threshold (${formatBytes(entry.thresholdBytes)})`
-      : incompleteText[entry.prompt.reason]
+      : `Estimate may be low. ${incompleteText[entry.prompt.reason]}`
     const capText = entry.cap === undefined
       ? undefined
       : exceedsCap
@@ -454,9 +450,13 @@ export function multiCostPromptText(request: MultiProjectCostPromptRequest): Mul
     }
   })
 
-  const billed = run.estimated < run.projects ? `${run.estimated} of ${run.projects} BigQuery projects estimated` : run.projects === 1 ? 'Total' : `All ${run.projects} BigQuery projects`
-  const totalText = `${billed}${run.projects > count ? ` (${count} flagged)` : ''}: ${figure(run.bytes, prices)}`
-  const note = 'Estimates from free dry runs.' + (prices ? ' Projects that use reserved capacity are not billed per byte.' : '')
+  const billed = run.estimated < run.projects ? `${run.estimated} of ${run.projects} BigQuery projects estimated` : `All ${run.projects} BigQuery projects`
+  const label = billed + (run.projects > count ? ` (${count} flagged)` : '')
+  const singleFigure = count === 1 && run.bytes === totalBytes
+  const totalText = run.projects === 1 ? '' : singleFigure ? label : `${label}: ${figure(run.bytes, prices)}`
+  const note = (run.projects === 1 ? 'Estimate from a free dry run.' : 'Estimates from free dry runs.') +
+    (prices && singleFigure ? ' Prices assume billing on demand.' : '') +
+    (prices ? ' Projects that use reserved capacity are not billed per byte.' : '')
   const projectsScope = thresholdProjects.length === 1 ? `for ${thresholdProjects[0]!.label}` : `for these ${thresholdProjects.length} projects`
   if (thresholdProjects.length && request.tabScope)
     return { title, sentence, rows, totalText, note, optOut: "Don't ask again", scopes: optOutScopes(projectsScope, thresholdProjects.length > 1) }

@@ -245,6 +245,7 @@ export const timelineText = {
   rowsLeftOut: (count: number) => `${plural(count, 'more row')} not drawn (the Timeline draws at most ${timelineLimits.rows}).`,
   runsCut: `Some rows have more runs in this window than the Timeline draws (at most ${timelineLimits.runsPerRow.toLocaleString('en-US')} a row, ${timelineLimits.runs.toLocaleString('en-US')} in all); their later runs are left out.`,
   none: 'No job runs on a schedule in this window.',
+  noMatch: 'No schedule or job matches the filter.',
   /** A run as hover and the keyboard announce it. */
   run: (model: Pick<TimelineModel, 'start' | 'seconds'>, row: TimelineRow, run: TimelineRun) => {
     const schedule = row.schedules.find(item => item.id === run.scheduleId)

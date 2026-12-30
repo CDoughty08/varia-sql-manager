@@ -3,10 +3,13 @@ export interface Point { readonly x: number; readonly y: number }
 export interface Rect { readonly left: number; readonly top: number; readonly right: number; readonly bottom: number }
 export interface Size { readonly width: number; readonly height: number }
 /**
- * Where a menu opens: at the pointer; below a menubar button, tree row, tab, or cell; or to the right of a submenu's
+ * Where a menu opens: at the pointer; below a menubar button, caret, tree row, tab, or cell; or to the right of a submenu's
  * parent item, whose rect spans the parent menu's left and right and the item's top and bottom.
  */
-export type Anchor = { readonly kind: 'point'; readonly x: number; readonly y: number } | { readonly kind: 'below' | 'right'; readonly rect: Rect }
+export type Anchor =
+  | { readonly kind: 'point'; readonly x: number; readonly y: number }
+  | { readonly kind: 'below'; readonly rect: Rect; readonly caret?: boolean }
+  | { readonly kind: 'right'; readonly rect: Rect }
 export interface Placement { readonly x: number; readonly y: number; readonly maxHeight: number }
 
 /** Distance kept from the viewport's edges. */
@@ -36,6 +39,12 @@ export function placeMenu(anchor: Anchor, size: Size, viewport: Size, avoid?: Re
     const below = Math.max(0, vh - m - rect.bottom), above = Math.max(0, rect.top - topLimit)
     if (h <= below) y = rect.bottom
     else if (h <= above) y = rect.top - h
+    // The caret line can sit behind a full menu. Keep buttons, tree rows and grid cells exposed.
+    else if (anchor.caret && h <= vh - m - topLimit) y = vh - m - h
+    else if (anchor.caret && avoid && h <= vh - 2 * m && avoid.left - w >= m) {
+      x = avoid.left - w
+      y = vh - m - h
+    }
     else if (below >= above) { y = rect.bottom; maxHeight = below }
     else { y = topLimit; maxHeight = above }
   } else {
