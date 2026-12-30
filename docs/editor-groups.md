@@ -198,8 +198,10 @@ Last Query, or results while focus is in the results pane):
   document's server and database and focuses it (double-clicking a tab renames it). Ctrl+N (Cmd+N on macOS) also works, and
   takes the keyboard from a focused tab or Object Explorer. A page with no database of its own (Search Objects, Job
   History) gives the connection's default database or BigQuery dataset. With no tab open, or from one that belongs to no server
-  (Getting Started, an XML value), a new query uses the server and database selected in Object Explorer, or the only
-  connected server. From a query or page whose server is disconnected, the new query is disconnected too, for the
+  (Getting Started, an XML value), a new query uses the server and database selected in Object Explorer. Only when no
+  server is selected can it use the sole connected server in the tree. If the selected server is unavailable, the query
+  opens disconnected for that engine. This also applies when the tree has focus and another query is active.
+  From a query or page whose server is disconnected, the new query is disconnected too, for the
   same engine and with the same database or dataset, unless a connected server is selected in Object Explorer and the tree
   has focus.
 - **Reopen Closed Query** (File or a tab's menu; Ctrl+Shift+T, Cmd+Shift+T on macOS) reopens the last successfully closed

@@ -1,5 +1,6 @@
 import type { CommandId } from '../../../shared/commands/catalog'
 import type { ApiResult, RecentFile, VariaApi } from '../../../shared/contracts'
+import type { ProviderId } from '../../../shared/providers'
 import { parentDirectory, pathFolderKeywords, shortenPath } from '../../../shared/files/recent'
 import { browserTimers, type Timers } from '../core/timers'
 import { focusOpened } from '../core/focus-opened'
@@ -20,11 +21,11 @@ export const procedureQueries = { 'query.newSpHelp': 'EXEC sp_help;', 'query.new
  * File commands act on the tab a toolbar button or query tab menu names (`tabId`), otherwise on the active query. New
  * Query with Object Explorer focused opens on the selected node's server and database, as in SSMS. With no tab
  * open, or on one that belongs to no server (Getting Started, an XML value), it uses the selected node wherever the focus
- * is, or else the only live connection. From a page whose server is disconnected it never moves to another server, and
- * keeps that server's engine.
+ * is, or the only live connection if no server is selected. An unavailable selection opens disconnected. A page whose
+ * server is disconnected keeps that server's engine.
  */
 export function filesContribution({ files, commands, documents, context, explorer, connections, recentFiles, quickInput, recovery, editorGroups, ssisStudio, ssisDocuments, ssisEditorGroups }: Pick<Workbench, 'files' | 'commands' | 'documents'> & {
-  readonly context: Pick<Workbench['context'], 'get'>; readonly explorer: Pick<Workbench['explorer'], 'queryTarget'>; readonly connections: Pick<Workbench['connections'], 'get' | 'live'>
+  readonly context: Pick<Workbench['context'], 'get'>; readonly explorer: Pick<Workbench['explorer'], 'queryTarget' | 'target'>; readonly connections: Pick<Workbench['connections'], 'get' | 'live'>
   readonly recentFiles?: ExternalStore<readonly RecentFile[]>; readonly quickInput?: Pick<Workbench['quickInput'], 'pick'>
   readonly recovery?: Pick<Workbench['recovery'], 'getSnapshot' | 'refresh' | 'openDialog' | 'flush'>
   readonly editorGroups?: Pick<Workbench['editorGroups'], 'getSnapshot'> & Partial<Pick<Workbench['editorGroups'], 'withTargetGroup' | 'groupOf' | 'windowOf'>>
@@ -87,24 +88,34 @@ export function filesContribution({ files, commands, documents, context, explore
     if (!args?.tabId) await ssisStudio?.closeActiveTab()
   }
   // SSMS's procedure shortcuts are T-SQL: never opened on a BigQuery connection.
-  const refused = (sqlServer: boolean, connectionId: string | undefined) => {
-    if (!sqlServer || !connectionId) return false
-    const connection = connections.get(connectionId)
-    if (!connection || !isBigQueryConnection(connection)) return false
+  const refused = (sqlServer: boolean, connectionId: string | null | undefined, provider?: ProviderId) => {
+    if (!sqlServer) return false
+    const connection = connectionId ? connections.get(connectionId) : undefined
+    if (provider !== 'bigquery' && (!connection || !isBigQueryConnection(connection))) return false
     commands.reportError('This is a SQL Server command. Select a SQL Server connection first.')
     return true
   }
   /** A query, or a page of a server: New Query copies it, connected or not. */
   const hasTargetSource = (document: QueryDocument | undefined): boolean =>
     !!document && (isQueryDocument(document) || !!document.connectionId || !!document.targetId)
-  const fallbackTarget = (): { connectionId: string; database?: string } | undefined => {
+  type NewQueryTarget = { connectionId: string | null; database?: string; provider?: ProviderId }
+  const selectedTarget = (): NewQueryTarget | undefined => {
     const selected = explorer.queryTarget()
+    if (selected && connections.get(selected.connectionId)?.inExplorer !== false) return selected
+    const id = selected?.connectionId ?? explorer.target()?.connectionId
+    if (!id) return undefined
+    // null explicitly suppresses both active-tab inheritance and the sole-live-server fallback.
+    const connection = connections.get(id)
+    return { connectionId: null, provider: connection && isBigQueryConnection(connection) ? 'bigquery' : undefined }
+  }
+  const fallbackTarget = (): NewQueryTarget | undefined => {
+    const selected = selectedTarget()
     if (selected) return selected
     const live = connections.live().filter(connection => connection.inExplorer !== false)
     return live.length === 1 ? { connectionId: live[0].id, database: live[0].database || undefined } : undefined
   }
-  const targetDatabase = (target: { readonly connectionId: string; readonly database?: string }): string =>
-    target.database ?? documents.defaultDatabase(target.connectionId)
+  const targetDatabase = (target: NewQueryTarget): string =>
+    target.database ?? documents.defaultDatabase(target.connectionId ?? undefined, target.provider)
   // The workspace shown now, not a menu's captured args.state: opening an SSIS file switches it.
   const focusFile = () => focusOpened(documents, () => inSsis())
   const newQuery = (args?: CommandArgs, sql = '', sqlServer = false) => {
@@ -115,17 +126,17 @@ export function filesContribution({ files, commands, documents, context, explore
       const source = group.active ? documents.get(group.active) : documents.active
       const fallback = hasTargetSource(source) ? undefined : fallbackTarget()
       const connectionId = fallback ? fallback.connectionId : source?.connectionId ?? null
-      if (refused(sqlServer, connectionId ?? undefined)) return
-      const provider = shortcutProvider ?? (fallback ? undefined : documents.inheritedProvider(source))
+      if (refused(sqlServer, connectionId, fallback?.provider)) return
+      const provider = shortcutProvider ?? (fallback ? fallback.provider : documents.inheritedProvider(source))
       const database = fallback ? targetDatabase(fallback) : documents.inheritedDatabase(source, connectionId ?? undefined, provider)
       const create = () => files.newFile(connectionId, database, sql, provider)
       const created = editorGroups.withTargetGroup ? editorGroups.withTargetGroup(args.editorGroup, create) : create()
       if (created) documents.focusActive()
       return
     }
-    const target = !hasTargetSource(documents.active) ? fallbackTarget() : context.get().activePanel === 'explorer' ? explorer.queryTarget() : undefined
-    if (refused(sqlServer, target ? target.connectionId : documents.active?.connectionId)) return
-    const created = target ? files.newFile(target.connectionId, targetDatabase(target), sql) : files.newFile(undefined, undefined, sql, shortcutProvider)
+    const target = !hasTargetSource(documents.active) ? fallbackTarget() : context.get().activePanel === 'explorer' ? selectedTarget() : undefined
+    if (refused(sqlServer, target ? target.connectionId : documents.active?.connectionId, target?.provider)) return
+    const created = target ? files.newFile(target.connectionId, targetDatabase(target), sql, target.provider) : files.newFile(undefined, undefined, sql, shortcutProvider)
     if (!created) return
     focusOpened(documents)
   }

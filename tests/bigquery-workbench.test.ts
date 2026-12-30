@@ -432,6 +432,34 @@ describe('BigQuery connections in the workbench', () => {
     } finally { value.dispose() }
   })
 
+  it.each(['disconnected', 'lost', 'connecting'])('keeps Ctrl+N off Production when the selected Dev server is %s', async state => {
+    const value = workbenchFixture()
+    const { connections, explorer, commands, documents } = value
+    value.api.push(readyBackend())
+    try {
+      await commands.execute('file.closeAll', undefined, 'palette')
+      const dev = { server: 'dev', database: 'Sandbox', authentication: 'sql' as const, username: 'reader', trustServerCertificate: true }
+      const attempt = connections.beginConnect(dev, 1, id(80))!
+      if (state !== 'connecting') {
+        connections.accept({ id: id(81), generation: 1, server: dev.server, database: dev.database, serverVersion: '17' }, dev, id(80),
+          { principal: { provider: 'sqlserver', authentication: 'sql', id: 'reader' } }, attempt)
+        if (state === 'disconnected') connections.disconnected(id(81))
+      }
+      if (state === 'lost') connections.markLostBefore(2)
+      connections.add({ id: id(82), generation: state === 'lost' ? 2 : 1, server: 'production', database: 'Orders', serverVersion: '17' },
+        { ...dev, server: 'production', database: 'Orders' })
+      expect(connections.get(id(80))?.lifecycle?.state).toBe(state)
+      expect(connections.live().map(c => c.id)).toEqual([id(82)])
+      const row = explorer.getSnapshot().rows.ids.find(rowId => explorer.node(rowId)?.connectionId === connections.get(id(80))?.id)
+      expect(row).toBeDefined()
+      explorer.select(row!)
+      expect(await commands.execute('file.new', undefined, 'keybinding')).toBe(true)
+      expect(documents.active?.connectionId).toBeUndefined()
+      expect(documents.active?.database).toBe('master')
+      expect(value.api.execute).not.toHaveBeenCalled()
+    } finally { value.dispose() }
+  })
+
   it('resolves New Query from Object Explorer or the sole live connection when no query is open, across SQL Server and BigQuery', async () => {
     const value = workbenchFixture()
     value.api.push(readyBackend())
@@ -455,15 +483,19 @@ describe('BigQuery connections in the workbench', () => {
       value.connections.disconnected(id(63))
       const bqRow = value.explorer.getSnapshot().rows.ids.find(rowId => value.explorer.node(rowId)?.connectionId === id(63))
       expect(bqRow).toBeDefined()
-      // A second target that is still connecting does not count as live, so the sole live SQL Server is still used.
+      // A second target is still connecting, leaving SQL Server as the only live connection.
       const pending = value.connections.beginConnect({ server: 'sql-connecting', database: 'Temp', authentication: 'sql', username: 'sa', trustServerCertificate: true }, 1)
       expect(pending).toBeDefined()
       value.explorer.select(bqRow!)
       expect(value.explorer.queryTarget()).toBeUndefined()
 
-      // Nothing usable is selected and exactly one live connection exists: New Query uses that live SQL Server.
+      // The disconnected BigQuery selection takes precedence over the sole live SQL Server.
+      await value.commands.execute('query.newSpWho', undefined, 'palette')
+      expect(value.documents.active).toBeUndefined()
+      expect(reportError).toHaveBeenCalledTimes(2)
       await value.commands.execute('file.new', undefined, 'toolbar')
-      expect(value.documents.active).toMatchObject({ connectionId: id(64), database: 'Sales' })
+      expect(value.documents.active).toMatchObject({ database: '', provider: 'bigquery' })
+      expect(value.documents.active?.connectionId).toBeUndefined()
       await value.commands.execute('file.closeAll', undefined, 'palette')
       value.connections.cancelAttempt(pending!)
 
@@ -472,7 +504,7 @@ describe('BigQuery connections in the workbench', () => {
       value.explorer.select(bqRow!)
       await value.commands.execute('file.new', undefined, 'toolbar')
       expect(value.documents.getSnapshot().documents).toHaveLength(1)
-      expect(value.documents.active).toMatchObject({ database: 'master' })
+      expect(value.documents.active).toMatchObject({ database: '', provider: 'bigquery' })
       expect(value.documents.active?.connectionId).toBeUndefined()
     } finally { value.dispose() }
   })
