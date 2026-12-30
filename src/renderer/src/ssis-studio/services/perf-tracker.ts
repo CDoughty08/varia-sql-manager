@@ -52,7 +52,8 @@ export interface LivePerfRunTracker {
   readonly runId: string
   readonly packageId: string
   packageName: string
-  readonly startedAtMs: number
+  /** Zero on the engine's clock, which the times of the spans count from. */
+  startedAtMs: number
   status: 'starting' | 'paused' | 'running'
   readonly spans: MutableLiveSpan[]
   readonly activeByNodeKey: Map<string, MutableLiveSpan[]>

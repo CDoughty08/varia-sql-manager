@@ -43,6 +43,7 @@ internal static class ExecutionPerfSpanChecks
         CheckMaxSpansCapAndTruncation(check);
         CheckRowsPerSecAndMultiHopAccounting(check);
         CheckParentRefIdResolutionUnclosedFlushAndRetryStatus(check);
+        CheckFailureIsOneError(check);
         CheckExecutionHandlerBuildOutcomeSpans(check);
     }
 
@@ -378,6 +379,50 @@ internal static class ExecutionPerfSpanChecks
         var failedNoPostSpan = perf.Spans.FirstOrDefault(s => s.NodeId == unclosedFailed.ID);
         check(failedNoPostSpan is not null && failedNoPostSpan.Status == "failed",
             $"Unclosed failed span without OnPostExecute flushed as failed (got {failedNoPostSpan?.Status})");
+    }
+
+    /// <summary>Varia's own lines about a failed task are errors only when SSIS gave no error of its own for it.</summary>
+    private static void CheckFailureIsOneError(Action<bool, string> check)
+    {
+        var emitted = new List<Dictionary<string, object?>>();
+        using var batcher = new ExecutionEventBatcher(
+            "run-errors",
+            (payload, _) => { if (payload is Dictionary<string, object?> dict) emitted.Add(dict); },
+            flushIntervalMs: 0);
+        var bridge = new DtsEventsBridge(batcher, () => false);
+        FakeExecutable Task(string digit, string container) => new()
+        {
+            ID = "{" + new string(digit[0], 8) + "-0000-0000-0000-000000000000}",
+            RefId = $@"Package\{container}\Load",
+            Name = "Load",
+        };
+        List<(string Level, string Message)> Run(FakeExecutable task, bool error, bool taskFailed)
+        {
+            emitted.Clear();
+            bridge.Invoke("OnPreExecute", new object?[] { task, true });
+            if (error) bridge.Invoke("OnError", new object?[] { task, -1073647612, "", "Division by zero.", "", 0, "" });
+            if (taskFailed) bridge.Invoke("OnTaskFailed", new object?[] { task });
+            bridge.Invoke("OnPostExecute", new object?[] { task, true });
+            batcher.Flush(essential: true);
+            return emitted
+                .Where(e => (string?)e["type"] == "execution.log")
+                .SelectMany(e => ((System.Collections.IEnumerable)e["entries"]!).Cast<Dictionary<string, object?>>())
+                .Select(e => ((string)e["level"]!, (string)e["message"]!))
+                .ToList();
+        }
+        string Errors(List<(string Level, string Message)> log) => string.Join("; ", log.Where(e => e.Level == "error").Select(e => e.Message));
+
+        var first = Task("a", "One");
+        var both = Run(first, error: true, taskFailed: true);
+        check(Errors(both) == "Division by zero." && both.Any(e => e.Message == "Task 'Load' failed.") && both.Any(e => e.Message.StartsWith("Finished 'Load' (failed", StringComparison.Ordinal)),
+            "A task that SSIS reported an error for has no further error of Varia's own: " + Errors(both));
+        check(Errors(Run(first, error: true, taskFailed: false)) == "Division by zero.", "Nor has one that only ends as failed");
+        // The next pass, and a task of the same name, start afresh.
+        check(Errors(Run(first, error: false, taskFailed: true)) == "Task 'Load' failed.", "A failure that SSIS gives no error for stays one error");
+        Run(first, error: true, taskFailed: false);
+        check(Errors(Run(Task("b", "Two"), error: false, taskFailed: true)) == "Task 'Load' failed.", "An error of a task of the same name does not hide it");
+        var perf = bridge.GetPerformanceOutcome();
+        check(perf.Spans.Count == 5 && perf.Spans.All(s => s.Status == "failed") && bridge.ErrorCount == 3, "Every one of these runs is still a failed one");
     }
 
     private static void CheckExecutionHandlerBuildOutcomeSpans(Action<bool, string> check)

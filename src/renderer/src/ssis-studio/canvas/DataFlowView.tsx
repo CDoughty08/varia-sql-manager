@@ -232,6 +232,7 @@ export default function DataFlowView({
   heatMapMetrics: heatMapMetricsProp,
   portabilityTiers: portabilityTiersProp,
   runActive = false,
+  startingNewRun = false,
   focusComponentId,
   focusComponentSeq,
   focusOpenEditor = false,
@@ -262,7 +263,7 @@ export default function DataFlowView({
   const workspaceTrustedGlobal = ownerSolution.trusted
   const hostSupported = ownerSolution.hostState.supported
   const solutionId = ownerSolution.solutionId
-  const pathRowCounts = useServiceSelector(ssisStudio, s => s.executionsByPackage[packageGraph.packageId]?.pathRowCounts)
+  const pathRowCounts = useServiceSelector(ssisStudio, s => startingNewRun ? undefined : s.executionsByPackage[packageGraph.packageId]?.pathRowCounts)
   const attachedViewersSlice = useServiceSelector(ssisStudio, s => s.attachedViewersByPackage[packageGraph.packageId])
   const perfSnapshot = useServiceSelector(ssisStudio, s => s.perfByPackage[packageGraph.packageId] ?? null)
   const heatMapEnabled = useServiceSelector(ssisStudio, s => s.heatMapEnabledByPackage[packageGraph.packageId] === true)
@@ -312,7 +313,7 @@ export default function DataFlowView({
   // P1-48: Check per-project trust matching PackageDesignerTab.
   const workspaceTrusted = ownerProject ? ownerProject.trusted : workspaceTrustedGlobal
   const attachedViewers = useMemo(() => attachedViewersSlice ?? [], [attachedViewersSlice])
-  const heatMapMetrics = heatMapMetricsProp ?? (heatMapEnabled && perfSnapshot ? perfSnapshot.heatMapByNodeId : undefined)
+  const heatMapMetrics = heatMapMetricsProp ?? (heatMapEnabled && perfSnapshot && (!startingNewRun || perfSnapshot.source === 'ssisdb') ? perfSnapshot.heatMapByNodeId : undefined)
   const portabilityTiers = portabilityTiersProp ?? portabilityNodeTiers
 
   const [loading, setLoading] = useState(false)

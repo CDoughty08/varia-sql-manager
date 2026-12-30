@@ -1068,7 +1068,7 @@ export default function ExecutionOutputLog({
         : status === 'idle'
           ? <EmptyState icon="output" title="No output yet" detail="Run the package or selected tasks to see their messages and row counts here." />
           // Also after Clear, so neither says that the run had no events.
-          : <EmptyState icon="output" title={ssisRunIsOver(status) ? 'No messages to show' : 'Waiting for events…'} detail={summary} /> : viewMode === 'grouped' ? <div className="ssis-exec-groups" data-testid="ssis-exec-grouped-list">
+          : <EmptyState icon="output" title={ssisRunIsOver(status) ? 'No messages to show' : status === 'starting' ? 'Starting the package…' : 'Waiting for events…'} detail={summary} /> : viewMode === 'grouped' ? <div className="ssis-exec-groups" data-testid="ssis-exec-grouped-list">
         {(() => {
           let totalExpandedRows = 0
           const expandedFlags = groups.map(group => {

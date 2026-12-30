@@ -204,6 +204,18 @@
 - **Delete in Schedules seemed to do nothing:** Its question opened below the visible part of the details. It now stays at the bottom edge of the details, with Cancel focused and the confirming Delete in red. Escape cancels too. The toolbar above the schedules wraps in a narrow tab, so Delete is no longer cut off there.
 - **Keyboard focus was lost when a run started or stopped:** In New Database and the Properties pages, the focus now moves to Stop when a run starts, and back to OK, Apply or the field you started it from when it ends. That includes a run that ends because the server was lost.
 - **A connection folder's count left out saved connections:** The number on a folder in Object Explorer now shows how many of all its connections are open, for example 1/6, including saved ones you have not opened yet.
+- **The output said nothing while an SSIS package was starting:** Build & Execution Output now says "Starting the package…" until the first message arrives, and nothing of the previous run is shown meanwhile.
+- **The time of an SSIS run jumped back:** The time on the run bar now counts from when you run the package until it ends, with starting the runner included. Its tooltip gives the time that the runner reports, which is the one the Timeline shows.
+- **A canceled SSIS run was orange in the output:** Its group is now gray, as on the run bar and the canvas.
+- **One failed SSIS task counted several times as an error:** When SSIS or the local runner has given the reason, Varia's own lines about the failed task are no longer further errors. SSIS itself can still report more than one error for a task, and a task that a hybrid run sends to a remote Windows host can still be listed twice. With the local .NET runner, a task that is set to fail now says so in the output.
+- **Validate listed problems twice:** A problem that both Validate and the linter find now has one row that names both.
+- **The validation result pushed the list of problems down:** It is now in the toolbar of the Problems panel, as a short label, or as an icon where there is no room for the label. Click it for the whole message.
+- **The SSIS run bar moved while a package's portability was checked:** Its buttons now stay in place.
+- **The buttons of the script editor moved while you typed:** Save and the other buttons now stay in place while the code is checked.
+- **Data Viewers and the output covered the Data Flow:** With both open, they now get smaller so the diagram stays usable.
+- **The forms of + File, + NuGet and + Lib in the script editor needed the mouse:** The first field now has the focus, and Escape closes the form.
+- **The Binding Contract panel left no room for file names in a narrow script editor:** It now stays closed there, and **Bindings** opens it over the code.
+- **A shared script that no package uses was labeled Linked:** It is now labeled Shared, and Detach shows only for a script that you open from a package's task.
 - **Changed words were hard to see in a text comparison:** The words that differ within a changed line now have a green or red underline as well as their background.
 - **View activity opened an empty page after a job had finished:** It now shows Last run once the job you started has ended, and Current run until then.
 - **Stop, Start and Restart SQL Server Agent asked their question again when they were done:** The dialog now says that the service is stopped or running.

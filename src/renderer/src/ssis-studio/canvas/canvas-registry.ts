@@ -247,6 +247,8 @@ export interface SsisDataFlowSlotProps {
   readonly portabilityTiers?: Readonly<Record<string, SsisPortabilityTier>>
   /** The package runs, or is about to. */
   readonly runActive?: boolean
+  /** A new run is starting: the last one's row counts are no longer shown. */
+  readonly startingNewRun?: boolean
   readonly focusComponentId?: string | null
   readonly focusComponentSeq?: number
   readonly focusOpenEditor?: boolean

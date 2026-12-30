@@ -27,6 +27,13 @@ export interface ManagedFlexPane<TId extends string = string> {
   readonly collapsedSize?: number
 }
 
+/** The room to keep for the surface beside the panes: `wanted`, or down to `least` where the panes would otherwise go under their own minimums. */
+export function minPrimaryBesidePanes(containerSize: number | undefined, fixedOverhead: number, wanted: number, least: number, panes: readonly ManagedFlexPane[]): number {
+  if (containerSize === undefined) return wanted
+  const paneMinimums = panes.reduce((sum, pane) => pane.open ? sum + (pane.collapsed ? pane.collapsedSize ?? 0 : pane.bounds.minSize) : sum, 0)
+  return Math.min(wanted, Math.max(least, containerSize - fixedOverhead - paneMinimums))
+}
+
 /**
  * Coordinates stacked horizontal docks or dual vertical side rails sharing one primary surface
  * via a single-pass `allocateFlexPanes` call, persisting user-chosen sizes under `varia.split.*`

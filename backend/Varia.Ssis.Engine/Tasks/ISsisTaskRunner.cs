@@ -10,6 +10,9 @@ public sealed record SsisTaskExecutionOutcome(
     int? ErrorCode = null,
     long? RowsProcessed = null)
 {
+    /// <summary>Set when the failure is in the log as an error already, so that it is not counted as another one.</summary>
+    public bool ErrorLogged { get; init; }
+
     public static SsisTaskExecutionOutcome Success(long? rowsProcessed = null) =>
         new(Succeeded: true, RowsProcessed: rowsProcessed);
 

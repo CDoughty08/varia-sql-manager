@@ -37,7 +37,7 @@ import { liveSourceKeyForDataFlow, liveSourceKeyForPackage, SsisPropertiesStore 
 
 interface Placed extends Rect { readonly id: string }
 interface Line { readonly id: string; readonly mid: { readonly x: number; readonly y: number } }
-interface FakeEngine { readonly options: SsisCanvasOptions; drawn: readonly Line[]; items: readonly Placed[]; selected: ReadonlySet<string>; lines: ReadonlySet<string>; readonly cameras: Camera[]; readonly runReveals: number; readonly redraws: number; readonly fits: number; readonly revealPending: boolean; readonly runActive: boolean; readonly dropContainer: string | null }
+interface FakeEngine { readonly options: SsisCanvasOptions; drawn: readonly Line[]; items: readonly Placed[]; selected: ReadonlySet<string>; lines: ReadonlySet<string>; readonly cameras: Camera[]; readonly runReveals: number; readonly redraws: number; readonly fits: number; readonly revealPending: boolean; readonly runActive: boolean; readonly statuses?: Readonly<Record<string, string>>; readonly heat?: unknown; readonly dropContainer: string | null }
 const engines = vi.hoisted((): FakeEngine[] => [])
 /** While `held`, a canvas is not laid out, like that of a tab in the background. `release` shows it. */
 const layout = vi.hoisted(() => ({ held: false, waiting: [] as (() => void)[] }))
@@ -54,11 +54,15 @@ vi.mock('../src/renderer/src/ssis-studio/canvas/SsisCanvasEngine', () => ({
     fits = 0
     revealPending = false
     runActive = false
+    statuses?: Readonly<Record<string, string>>
+    heat?: unknown
     dropContainer: string | null = null
     ready = !layout.held
     constructor(readonly options: SsisCanvasOptions) {
       this.items = options.dataFlow?.scene.components ?? options.scene.nodes
       this.selected = options.dataFlow?.selectedComponents ?? options.selectedNodes
+      this.statuses = options.nodeExecutionStatuses
+      this.heat = options.dataFlow ? options.dataFlow.heatMapMetrics : options.heatMapMetrics
       engines.push(this)
       const start = () => { this.ready = true; options.onInitialized?.() }
       if (layout.held) layout.waiting.push(start)
@@ -77,7 +81,7 @@ vi.mock('../src/renderer/src/ssis-studio/canvas/SsisCanvasEngine', () => ({
     zoomToFit() { this.fits++ }
     setRunActive(active: boolean) { this.runActive = active }
     redraw() { this.redraws++ }
-    update(scene: SsisCanvasOptions['scene'], selected: ReadonlySet<string>, lines: ReadonlySet<string>) { this.options.scene = scene; this.items = scene.nodes; this.drawn = scene.constraints; this.selected = selected; this.lines = lines }
+    update(scene: SsisCanvasOptions['scene'], selected: ReadonlySet<string>, lines: ReadonlySet<string>, _mode?: unknown, statuses?: Readonly<Record<string, string>>, _icon?: unknown, _tip?: unknown, heat?: unknown) { this.statuses = statuses; this.heat = heat; this.options.scene = scene; this.items = scene.nodes; this.drawn = scene.constraints; this.selected = selected; this.lines = lines }
     updateDataFlow(scene: { components: readonly Placed[]; paths: readonly Line[] }, selected: ReadonlySet<string>, lines: ReadonlySet<string>) { this.items = scene.components; this.drawn = scene.paths; this.selected = selected; this.lines = lines }
     hitTestClient() { return { kind: 'canvas' } }
     hitTestDataFlowClient() { return { kind: 'canvas' } }
@@ -427,6 +431,66 @@ describe('a run of the package designer', () => {
     expect([...host.querySelectorAll('.ssis-studio-run-bar button')].find(item => /^Stop/.test(item.getAttribute('title') ?? ''))?.getAttribute('title')).toBe('Stop active local SSIS execution')
     changeStudio(execution('succeeded'))
     expect([engine.runActive, flowEngine.runActive]).toEqual([false, false])
+  })
+
+  it('starts to show a run only once its questions are answered, then nothing of the run before it', async () => {
+    let answer!: (saved: boolean) => void, reply!: (value: object) => void
+    const failed = execution('failed', { finishedAtMs: 5, elapsedMs: 4, errorCount: 2, nodeStatuses: { a: 'failed' } })
+    const startLocalExecution = vi.fn((_input: object, _name: string, _requestedAtMs: number) => new Promise<object>(resolve => { reply = resolve }))
+    const { engine, host, press, changeStudio } = await mountDesigner('Control Flow', nightly, 2, {
+      snapshot: { ...failed, dirtyDocuments: [{ id: `ssis-editor:${packageId}:task:a`, name: 'Child' }] }, studio: { confirmPackageEditorsDirty: () => new Promise<boolean>(resolve => { answer = resolve }), startLocalExecution }
+    })
+    const status = () => host.querySelector('.ssis-run-status-chip')!.textContent
+    const statuses = () => engine.statuses?.a ?? 'none'
+    expect([status(), statuses()]).toEqual([expect.stringContaining('Failed'), 'failed'])
+    await press('Run Package')
+    expect([status(), statuses()]).toEqual([expect.stringContaining('Failed'), 'failed'])
+    expect(startLocalExecution).not.toHaveBeenCalled()
+    const answeredAtMs = Date.now()
+    await act(async () => { answer(true) })
+    await vi.waitFor(() => expect(startLocalExecution).toHaveBeenCalledTimes(1))
+    expect(startLocalExecution.mock.calls[0]![2]).toBeGreaterThanOrEqual(answeredAtMs)
+    expect([status(), statuses()]).toEqual([expect.stringContaining('Starting'), 'none'])
+    // It ends before the reply is here.
+    changeStudio(execution('succeeded', { runId: 'run-2', finishedAtMs: 9, elapsedMs: 3 }))
+    expect(status()).toContain('Succeeded')
+    await act(async () => { reply({ supported: true, runId: 'run-2' }) })
+    expect(status()).toContain('Succeeded')
+    // A start that is canceled in its questions leaves the last run as it was.
+    await press('Run Package')
+    await act(async () => { answer(false) })
+    expect(status()).toContain('Succeeded')
+    expect(startLocalExecution).toHaveBeenCalledTimes(1)
+  })
+
+  it('takes the Timeline and the heat map of the last run away while a new one starts, but not an imported one', async () => {
+    let refuse!: () => void
+    for (const [source, stays] of [['local', false], ['ssisdb', true]] as const) {
+      const perf = { packageId, packageName: 'Nightly', source, executionId: 77, status: 'succeeded', totalDurationMs: 4_020, criticalPathMs: 5, criticalPathNodeIds: [], peakParallelism: 1, matchedNodeCount: 0, nodeMetrics: [], spans: [], warnings: [], heatMapByNodeId: {} }
+      const shown = { perfByPackage: { [packageId]: perf }, heatMapEnabledByPackage: { [packageId]: true } }
+      const { engine, host, press, unmount } = await mountDesigner('Control Flow', nightly, 2, {
+        snapshot: { ...execution('succeeded', { elapsedMs: 4_020 }), ...shown }, studio: { startLocalExecution: () => new Promise(resolve => { refuse = () => resolve({ supported: false, reason: 'No runner' }) }) }
+      })
+      await act(async () => { host.querySelector<HTMLButtonElement>('.ssis-studio-run-bar button[aria-label="Timeline"], .ssis-studio-run-bar button[title*="Timeline"]')!.click() })
+      const dock = () => host.querySelector('.ssis-exec-output-dock')!.textContent
+      expect(dock()).toContain('4.02s')
+      expect(engine.heat).toBe(perf.heatMapByNodeId)
+      await press('Run Package')
+      await vi.waitFor(() => expect(host.querySelector('.ssis-run-status-chip')!.textContent).toContain('Starting'))
+      expect(dock()!.includes('4.02s')).toBe(stays)
+      expect(dock()!.includes('Starting the package…')).toBe(!stays)
+      expect(dock()).not.toContain('No timeline yet')
+      expect(engine.heat).toBe(stays ? perf.heatMapByNodeId : undefined)
+      await act(async () => refuse())
+      expect(dock()).toContain('4.02s')
+      expect(engine.heat).toBe(perf.heatMapByNodeId)
+      unmount()
+      for (const startingNewRun of [false, true]) {
+        const dataFlow = await mountDesigner('Data Flow', nightly, 2, { snapshot: shown, view: { startingNewRun } })
+        expect(dataFlow.engine.heat).toBe(stays || !startingNewRun ? perf.heatMapByNodeId : undefined)
+        dataFlow.unmount()
+      }
+    }
   })
 
   it('names the process of its target in the Paused popup', async () => {
