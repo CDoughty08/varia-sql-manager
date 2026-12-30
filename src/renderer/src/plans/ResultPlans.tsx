@@ -51,7 +51,7 @@ export default function ResultPlans({ queryId, tabId, plans, order, live, visibl
   const navigating = useRef<AbortController | undefined>(undefined)
   useEffect(() => () => navigating.current?.abort(), [])
   const subscribeHandles = useCallback((listener: () => void) => {
-    const unsubs = plans.map(entry => entry.handle.subscribe(listener))
+    const unsubs = plans.flatMap(entry => typeof entry.handle?.subscribe === 'function' ? [entry.handle.subscribe(listener)] : [])
     return () => { for (const unsub of unsubs) unsub() }
   }, [plans])
   const readHandlesKey = () => plans.map(entry => {
