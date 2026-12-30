@@ -293,7 +293,7 @@ describe('Kept document chip popover rebind & connect actions (UI-013)', () => {
     const designChip = [...designMount.host.querySelectorAll('button')].find(button => button.textContent?.includes('Restored'))!
     await act(async () => { designChip.click() })
     expect(document.body.querySelector('[role="dialog"]')?.textContent).toContain(keptDesignerText.notReread)
-    expect(document.body.querySelectorAll('[role="dialog"] button')).toHaveLength(0)
+    expect([...document.body.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].map(button => button.textContent?.trim())).toEqual(['Retry'])
 
     // 2. Drop the connection while mounted -> buttons must reappear live even behind memoized TableDesigner Toolbar.
     await act(async () => {
