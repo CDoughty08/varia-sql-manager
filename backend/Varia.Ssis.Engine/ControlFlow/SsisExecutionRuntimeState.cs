@@ -701,7 +701,7 @@ public sealed class SsisExecutionRuntimeState : IAsyncDisposable
     {
         foreach (var param in Package.PackageParameters)
         {
-            var dt = SsisDataType.FromProjectParamTypeCode(param.DataType);
+            var dt = SsisDataType.FromDtsxVariableTypeCode(param.DataType);
             object? value = null;
             if (param.Value is not null && SsisValue.TryParseDesignValue(param.Value, dt, out var parsed))
             {

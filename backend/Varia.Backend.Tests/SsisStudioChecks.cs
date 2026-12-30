@@ -2604,7 +2604,7 @@ internal static class SsisStudioChecks
             {
                 ObjectName = "ApiSecret",
                 DtsId = "{" + Guid.NewGuid().ToString("D").ToUpperInvariant() + "}",
-                DataType = 18,
+                DataType = 8,
                 Sensitive = true,
                 Value = "TOP_SECRET_INLINE_VALUE",
             });

@@ -743,8 +743,7 @@ internal static class SsisEngineAuditSecurityChecks
         {
             ObjectName = "ParamOverridePkg",
             DtsId = "{B1550001-0000-0000-0000-000000000001}",
-            // DtsxPackageParameter.DataType uses System.TypeCode (18 == TypeCode.String)
-            PackageParameters = { new DtsxPackageParameter { ObjectName = "AllowedParam", DataType = 18, Value = "orig" } },
+            PackageParameters = { new DtsxPackageParameter { ObjectName = "AllowedParam", DataType = 8, Value = "orig" } },
             Variables =
             {
                 new DtsxVariable { ObjectName = "ReadOnlyVar", Namespace = "User", DataType = 8, Value = "ro", ReadOnly = true },

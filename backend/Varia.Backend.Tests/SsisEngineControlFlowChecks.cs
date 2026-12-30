@@ -17,6 +17,7 @@ using Varia.Ssis.Engine.ControlFlow;
 using Varia.Ssis.Engine.Tasks;
 using Varia.Ssis.Engine.Telemetry;
 using Varia.Ssis.ScriptSdk;
+using SsisDataType = Varia.Ssis.Core.Expressions.SsisDataType;
 
 namespace Varia.Backend.Tests;
 
@@ -27,6 +28,7 @@ internal static class SsisEngineControlFlowChecks
     public static async Task RunAsync(Action<bool, string> check)
     {
         CheckExpressionUpgrades(check);
+        await CheckParameterTypesAsync(check);
         CheckTsqlParameterRewriter(check);
         CheckOleDbTranslatorAndOdbcDiagnostics(check);
         await CheckControlFlowDagAndContainersAsync(check);
@@ -41,6 +43,56 @@ internal static class SsisEngineControlFlowChecks
         await CheckTelemetrySecretScrubbingAndProtectionFailClosedAsync(check);
         await CheckAdversarialRegressionsAsync(check);
         await CheckWave6ControlFlowAndConnectionFixesAsync(check);
+    }
+
+    private static async Task CheckParameterTypesAsync(Action<bool, string> check)
+    {
+        // The 13 SSISDB parameter types with their raw .dtsx VARENUM codes and expected runtime values, independent of either type mapper.
+        (int Code, string Text, SsisDataType Type, object Value)[] cases =
+        [
+            (2, "-321", SsisDataType.I2, (short)-321),
+            (3, "42", SsisDataType.I4, 42),
+            (4, "1.25", SsisDataType.R4, 1.25f),
+            (5, "-2.5", SsisDataType.R8, -2.5d),
+            (7, "2025-01-02T03:04:05", SsisDataType.DbTimestamp, new DateTime(2025, 1, 2, 3, 4, 5)),
+            (8, "batch", SsisDataType.Wstr(), "batch"),
+            (11, "-1", SsisDataType.Bool, true),
+            (14, "123.4567", SsisDataType.Decimal(4), 123.4567m),
+            (16, "-120", SsisDataType.I1, (sbyte)-120),
+            (17, "250", SsisDataType.UI1, (byte)250),
+            (19, "3000000000", SsisDataType.UI4, 3000000000u),
+            (20, "-5000000000", SsisDataType.I8, -5000000000L),
+            (21, "9223372036854775808", SsisDataType.UI8, 9223372036854775808UL),
+        ];
+        var pkg = new DtsxPackage { ObjectName = "ParameterTypes" };
+        foreach (var item in cases)
+            pkg.PackageParameters.Add(new DtsxPackageParameter { ObjectName = $"P{item.Code}", DataType = item.Code, Value = item.Text });
+
+        // The same numeric codes have different meanings in Project.params.
+        var options = new SsisExecutionOptions
+        {
+            ProjectParameters = new ProjectParamsDocument
+            {
+                Parameters =
+                [
+                    new SsisProjectParameter { Name = "P3", DataType = 3, Value = "True" },
+                    new SsisProjectParameter { Name = "P8", DataType = 18, Value = "project" },
+                ],
+            },
+        };
+        await using var state = new SsisExecutionRuntimeState(pkg, options, new SsisExecutionTelemetryCollector(),
+            new SsisEngineConnectionManager(pkg.ConnectionManagers), "{00000000-0000-0000-0000-000000000002}");
+        foreach (var item in cases)
+        {
+            check(state.RootScope.TryResolve("$Package", $"P{item.Code}", out var variable) && variable is { ReadOnly: true }
+                && variable.DataType == item.Type && Equals(variable.Value, item.Value),
+                $"Package parameter VARENUM {item.Code} seeds a read-only {item.Type.Kind} with its typed default");
+        }
+        check(state.RootScope.TryResolve("$Project", "P3", out var flag) && flag?.DataType == SsisDataType.Bool && flag.Value is true
+            && state.RootScope.TryResolve("$Project", "P8", out var text) && text?.DataType == SsisDataType.Wstr() && text.Value is "project",
+            "Project parameters retain System.TypeCode for Boolean and String alongside same-named package parameters");
+        var expression = state.EvaluateExpression("@[$Project::P3] ? @[$Package::P3] + 1 : 0", state.RootScope);
+        check(expression.Valid && expression.Value?.RawValue is 43, "Expressions use the project Boolean and the package Int32 in their own scopes");
     }
 
     private static void CheckExpressionUpgrades(Action<bool, string> check)
@@ -1132,7 +1184,7 @@ internal static class SsisEngineControlFlowChecks
             DtsId = "{70000000-0000-0000-0000-000000000002}",
             PackageParameters =
             {
-                new DtsxPackageParameter { ObjectName = "InputTag", DataType = 18, Value = "default" },
+                new DtsxPackageParameter { ObjectName = "InputTag", DataType = 8, Value = "default" },
             },
             Variables = { MakeVar("Echo", 8, "") },
             Executables =
