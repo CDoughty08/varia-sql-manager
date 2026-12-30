@@ -41,10 +41,11 @@ const tabTargetKey = (target: ConnectionTarget) => {
   return `${target.id}:${lc}:${target.details.displayName ?? ''}:${targetServerName(target.options)}:${target.details.color ?? ''}:${target.details.environment ?? ''}`
 }
 
-/** A tab's tooltip: its file's path (or the name it would have, when renamed), its state, and where a reopened query was. */
+/** A renamed tab keeps its path or original name below the full name shown on the tab. */
 export function tabTooltip(tab: QueryTab): string {
-  const what = tab.file?.path ?? tab.baseName ?? tab.name
-  return `${what}${tab.file?.readOnly ? ' (read-only)' : ''}${tab.dirty ? ' (unsaved changes)' : ''}${tab.lastServer ? `\nLast connected to ${tab.lastServer}` : ''}`
+  const source = tab.file?.path ?? tab.baseName ?? tab.name
+  const custom = tab.name === source || tab.name === tab.file?.name ? '' : `${tab.name}\n`
+  return `${custom}${source}${tab.file?.readOnly ? ' (read-only)' : ''}${tab.dirty ? ' (unsaved changes)' : ''}${tab.lastServer ? `\nLast connected to ${tab.lastServer}` : ''}`
 }
 
 const pageFirstKinds: readonly QueryTab['kind'][] = ['activityMonitor', 'deadlocks', 'queryStore', 'agentOverview', 'agentJobActivity', 'agentLogViewer', 'agentSchedules', 'agentOperators', 'ssisOperations', 'bigQueryJobs',

@@ -23,7 +23,7 @@ import { agentSchedulesTabName } from '../src/shared/actions/agent-schedule'
 import { logViewerTabName } from '../src/shared/agent/history'
 import { jobActivityTabName } from '../src/shared/agent/jobs'
 import { agentOverviewTabName } from '../src/shared/agent/overview'
-import { tabNameParts } from '../src/renderer/src/editor-groups/SqlDocumentTab'
+import { tabNameParts, tabTooltip } from '../src/renderer/src/editor-groups/SqlDocumentTab'
 import { queryStoreTitle } from '../src/renderer/src/query-store/QueryStoreService'
 import { jobHistoryTabName } from '../src/shared/bigquery/history-catalog'
 import { commandDescriptor } from '../src/shared/commands/catalog'
@@ -169,6 +169,22 @@ const tabButtons = (text: string) => buttonsOf(text).filter(button => button.inc
 const sharedTab = /className=(?:"[^"]*\bpage-tab\b|\{`(?:ssis-sub-tab|ssis-dock-tab)(?![\w-]))/
 
 describe('tabs', () => {
+  it('shows the full custom name above an untitled query’s original name and state', () => {
+    const tab = { id: 'q', database: 'master', dirty: true, savedVersionId: null, name: 'SQLQuery4.sql' }
+    const name = 'Monthly revenue by region and customer segment.sql'
+    expect(tabTooltip({ ...tab, name, baseName: tab.name })).toBe(`${name}\nSQLQuery4.sql (unsaved changes)`)
+    expect(tabTooltip(tab)).toBe('SQLQuery4.sql (unsaved changes)')
+    expect(tabTooltip({ ...tab, baseName: tab.name })).toBe('SQLQuery4.sql (unsaved changes)')
+  })
+  it('keeps a saved query’s path, status and last server without repeating its file name or path', () => {
+    const file = { id: 'f', name: 'orders.sql', path: 'C:/q/orders.sql', readOnly: true, encoding: 'utf8' as const }
+    const tab = { id: 'q', database: 'master', dirty: true, savedVersionId: 1, name: file.name, file, lastServer: 'sql01' }
+    const details = 'C:/q/orders.sql (read-only) (unsaved changes)\nLast connected to sql01'
+    expect(tabTooltip({ ...tab, name: 'Orders report', baseName: file.name })).toBe(`Orders report\n${details}`)
+    expect(tabTooltip(tab)).toBe(details)
+    expect(tabTooltip({ ...tab, baseName: file.name })).toBe(details)
+    expect(tabTooltip({ ...tab, name: file.path, baseName: file.name })).toBe(details)
+  })
   it('are one of the two shared styles in every file', () => {
     // Tabs of another kind: a result's own, the workspace switch, and rows of more than four filters.
     const own = ['grid/ResultsTabs.tsx', 'results/CompareNotice.tsx', 'ssis-studio/ExpressionEditorModal.tsx', 'ssis-studio/PortabilityDrawer.tsx', 'ssis-studio/WorkspaceSwitcher.tsx']
