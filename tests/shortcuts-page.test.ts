@@ -360,8 +360,8 @@ describe('Shortcuts page', () => {
     return createElement(ShortcutsPage, { draft, stored: emptyShortcutFile, onChange: setDraft, platform: 'win32', files: service, capture, salvaged, onStatus: text => { status = text } })
   }
   const render = (initial: ShortcutFile = emptyShortcutFile, capture?: CaptureSource) => act(() => root.render(createElement(Harness, { initial, capture })))
-  const q = <T extends Element = HTMLElement>(selector: string) => host.querySelector<T>(selector)
-  const button = (name: string) => [...host.querySelectorAll<HTMLButtonElement>('button')].find(item => (item.getAttribute('aria-label') ?? item.textContent?.trim()) === name)
+  const q = <T extends Element = HTMLElement>(selector: string) => host.querySelector<T>(selector) ?? document.body.querySelector<T>(`.shortcuts-scrim ${selector}, ${selector}.shortcuts-scrim`)
+  const button = (name: string) => [...host.querySelectorAll<HTMLButtonElement>('button'), ...document.body.querySelectorAll<HTMLButtonElement>('.shortcuts-scrim button')].find(item => (item.getAttribute('aria-label') ?? item.textContent?.trim()) === name)
   const click = (element: Element | null | undefined) => act(() => { (element as HTMLElement).click() })
   const row = (id: string, index = 0) => q(`tr[data-row="${id}:${index}"]`)
   const press = (target: Element, init: KeyboardEventInit) => act(() => { target.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init })) })
@@ -984,10 +984,10 @@ describe('Options dialog over the shortcuts service', () => {
       await act(async () => { removeBtn.click() })
       const resetAllBtn = [...dialogHost.querySelectorAll<HTMLButtonElement>('button')].find(item => item.textContent?.trim() === 'Reset All…')!
       await act(async () => { resetAllBtn.click() })
-      const sheet = dialogHost.querySelector<HTMLElement>('.shortcuts-sheet')!
+      const sheet = dialogDoc.body.querySelector<HTMLElement>('.shortcuts-sheet')!
       expect(sheet).not.toBeNull()
       await act(async () => { sheet.dispatchEvent(new KeyboardEvent('keydown', { key: 'w', metaKey: true, bubbles: true, cancelable: true })) })
-      expect(dialogHost.querySelector('.shortcuts-sheet')).toBeNull()
+      expect(dialogDoc.body.querySelector('.shortcuts-sheet')).toBeNull()
       expect(settings.dialog.getSnapshot().open).toBe(true)
       expect(dialogHost.textContent).not.toContain('Discard changes?')
     } finally {

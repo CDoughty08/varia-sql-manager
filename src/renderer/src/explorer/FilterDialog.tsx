@@ -54,8 +54,6 @@ export default function FilterDialog({ folderId }: { readonly folderId: number }
   const keyDown = (event: KeyboardEvent<HTMLFormElement>) => {
     trapFocus(event)
     if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close() }
-    // Text and date fields submit the form themselves; a closed list does not.
-    else if (event.key === 'Enter' && event.target instanceof HTMLSelectElement) { event.preventDefault(); apply() }
   }
   const title = pageTitle('Filter Settings', displayText(node?.label ?? 'Folder'))
   return <div className="modal-backdrop"><form ref={form} className="connection-modal filter-dialog" role="dialog" aria-modal="true" aria-labelledby="filter-title" noValidate tabIndex={-1}

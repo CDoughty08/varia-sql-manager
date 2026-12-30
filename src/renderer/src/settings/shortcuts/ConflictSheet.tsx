@@ -1,4 +1,5 @@
-import { useEffect, useId, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import { commandDescriptor } from '../../../../shared/commands/catalog'
 import type { ShortcutVerdict } from '../../../../shared/commands/conflicts'
 import type { KeybindingLabel } from '../../../../shared/commands/keybindings'
@@ -8,7 +9,7 @@ import { KeyCaps } from './CaptureField'
 import { windows } from '../../core/windows'
 import { focusNowhere, isElement, returnFocusTo } from '../../core/focus'
 import { useOptionalWorkbench } from '../../core/WorkbenchContext'
-import { closesDialogWindow } from '../../popouts/DialogWindow'
+import { closesDialogWindow, useDialogWindow } from '../../popouts/DialogWindow'
 import { ruleScopeTitle } from './shortcut-draft'
 
 /** The id of the "Press shortcut keys" box, which Enter on a table row focuses. */
@@ -31,10 +32,17 @@ interface SheetProps {
 export function Sheet({ title, role = 'alertdialog', onCancel, children, className, fallback }: SheetProps) {
   const id = useId()
   const platform = useOptionalWorkbench()?.platform ?? 'win32'
+  const { ownerDocument } = useDialogWindow()
+  const markerRef = useRef<HTMLSpanElement | null>(null)
+  const [portalTarget, setPortalTarget] = useState<HTMLElement | null>(null)
   // The element that opened the sheet (read while rendering, before the sheet's autoFocus moves focus) takes focus back
   // when the sheet closes, so Options' focus trap and Escape keep working.
   // Options may be in a dialog window of its own: the document is the one the user is in.
   const [opener] = useState(() => { const doc = windows.activeDocument() ?? document; return isElement(doc.activeElement) && doc.activeElement !== doc.body ? doc.activeElement : undefined })
+  useLayoutEffect(() => {
+    const targetDoc = markerRef.current?.ownerDocument ?? opener?.ownerDocument ?? ownerDocument
+    setPortalTarget(targetDoc.body ?? null)
+  }, [opener, ownerDocument])
   useEffect(() => () => {
     // Only when focus was lost with the sheet: an action that focused something else keeps it, and StrictMode's
     // replayed cleanup (focus still in the sheet) does nothing.
@@ -54,12 +62,16 @@ export function Sheet({ title, role = 'alertdialog', onCancel, children, classNa
   const blockScrim = (event: { target: EventTarget | null; currentTarget: EventTarget | null; preventDefault(): void; stopPropagation(): void }) => {
     if (event.target === event.currentTarget) { event.preventDefault(); event.stopPropagation() }
   }
-  return <div className="shortcuts-scrim" onPointerDown={blockScrim} onMouseDown={blockScrim}>
+  const sheet = <div className="shortcuts-scrim modal-portal" onPointerDown={blockScrim} onMouseDown={blockScrim}>
     <div className={'shortcuts-sheet' + (className ? ' ' + className : '')} role={role} aria-modal="true" aria-labelledby={id} tabIndex={-1} onKeyDown={keyDown}>
       <h4 id={id}>{title}</h4>
       {children}
     </div>
   </div>
+  return <>
+    <span ref={markerRef} hidden />
+    {portalTarget && createPortal(sheet, portalTarget)}
+  </>
 }
 
 interface Props {

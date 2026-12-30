@@ -364,7 +364,7 @@ function AppStatusBar({ activeWorkspace, versions, onNoticeFocusLost }: { readon
     {activeWorkspace === 'sql' ? statusEnvironmentTag : null}
     <BackendBanner compact={activeWorkspace === 'sql' && compactConnection} idle={!activeConnected} tooltip={backendTooltip} onFocusLost={onNoticeFocusLost} />
     {activeWorkspace === 'ssis' ? <SsisFooterSegments /> : <SqlFooterSegments active={active} queryStatusBar={queryStatusBar} queryStatus={queryStatus} />}
-    <ThemeNotice />
+    <ThemeNotice onFocusLost={onNoticeFocusLost} />
     <NotificationBell onFocusLost={onNoticeFocusLost} />
   </footer>
 }
@@ -460,8 +460,8 @@ export default function App() {
     const remembered = workspacePlacesRef.current?.last(workspace)
     // A query waiting at its own prompt gives focus to the prompt; its editor is inert.
     if (remembered?.isConnected && layer?.contains(remembered)) focusInPlace(remembered)
-    else if (workspace === 'sql') documents.focusActive()
-    // What was remembered may be in a closed panel, and an empty solution has no row to focus.
+    // What was remembered may be in a parked, hidden, or closed panel; fall back to the active document or solution.
+    if (workspace === 'sql' && (!layer || !layer.contains(document.activeElement))) documents.focusActive()
     if (workspace === 'ssis' && layer && !layer.contains(document.activeElement)) {
       // One query for them all would answer in the page's order.
       const places = ['[data-ssis-solution-explorer] [tabindex="0"]', '[data-ssis-solution-explorer] button:not(:disabled)', 'button:not(:disabled), [tabindex="0"]']

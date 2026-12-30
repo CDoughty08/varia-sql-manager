@@ -648,11 +648,11 @@ export default function ResultsTabs({ tabId, tab, visible = true, pickerHost }: 
             if (firstSet) select(firstSet.key)
           }} />
         : selected && <>
+            <ResultGrid visible={visible} key={setKey(selected.descriptor)} tabId={tabId} entry={selected} count={tab.numbered} focused budget={budget} sort={sort}
+              view={group?.planSet ? 'plan' : selectedSlot?.view} group={group?.ordinal} onFocus={select} />
             <EntryNoticeBars key={selected.key} tabId={tabId} tab={tab} entry={selected} running={running}
               onClose={!tab.bare ? (key, event) => close(key, 'result', event) : undefined}
               onRebuiltFocus={() => (panelGrid() ?? rootRef.current?.querySelector<HTMLElement>('[data-tab-row="result"] [role="tab"][aria-selected="true"]') ?? resultsTab())?.focus({ preventScroll: true })} />
-            <ResultGrid visible={visible} key={setKey(selected.descriptor)} tabId={tabId} entry={selected} count={tab.numbered} focused budget={budget} sort={sort}
-              view={group?.planSet ? 'plan' : selectedSlot?.view} group={group?.ordinal} onFocus={select} />
           </>}
     </div>
   </div>

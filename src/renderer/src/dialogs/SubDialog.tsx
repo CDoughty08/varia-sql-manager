@@ -94,7 +94,7 @@ export default function SubDialog({ title, okLabel = 'OK', cancelLabel = 'Cancel
       if (event.repeat) { event.preventDefault(); return }
       // A button presses itself and a drop-down list opens; a ListBox (Select Database Owner's) chooses, as OK does.
       // A destructive or alert OK runs only from its own button: prevent implicit form submission from inputs/checkboxes.
-      if (isElement(event.target) && (event.target.tagName === 'BUTTON' || event.target.tagName === 'SELECT')) return
+      if (isElement(event.target) && (event.target.tagName === 'BUTTON' || event.target.tagName === 'SELECT' || event.target.tagName === 'TEXTAREA' || event.target.tagName === 'A' || !!event.target.closest('a[href]'))) return
       event.preventDefault()
       if (destructive || alert) return
       if (!okDisabled) onOk()
