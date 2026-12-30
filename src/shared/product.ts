@@ -3,7 +3,7 @@ import { updateRepository } from './updates'
 
 export const productName = 'Varia SQL Manager'
 export const productAppId = 'com.varia.sqlmanager'
-export const productDescription = 'A focused workspace for SQL Server.'
+export const productDescription = 'A focused workspace for SQL Server and BigQuery.'
 /** As LICENSE states them (tests/license.test.ts). */
 export const productLicense = 'MIT License'
 export const productCopyright = '© 2026 Cody Doughty'

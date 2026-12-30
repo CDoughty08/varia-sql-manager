@@ -111,6 +111,7 @@
 - **Buttons cut off on the BigQuery job card:** With the output on the right in a small window, the card's last buttons ran past its edge. They now move to another row.
 - **BigQuery cost prompts and warnings** now show each estimate once and keep Run and Cancel in place when you change where **Don't ask again** applies. The warning badge sits next to the estimate. When a project cannot be found, the suggestion to check the project ID starts a new sentence.
 - **AutoRecover and Save Changes** keep the file name visible when a long path needs shortening.
+- **About Varia** names both SQL Server and BigQuery in the product description.
 - **About Varia** now distinguishes checking for updates from downloading and preparing one. The update button lines up with the status text.
 - **Keyboard focus lost after using the BigQuery Session chip:** Choosing a mode or pressing Close with the mouse left the focus nowhere, so F5 and typing did nothing. The focus now stays in the query. If you opened the popover with the keyboard, it goes back to the chip.
 - **BigQuery Session popover cut off with many temp tables:** In a short window, the mode switch, Reset and Close were past the bottom edge. The popover now stays inside the window and its list of temp tables scrolls.
