@@ -1,7 +1,7 @@
 // The SQL Server Agent proxy document (docs/sql-server-agent.md › Proxies and credentials): one screen with Proxy (name, the credential, picked or
 // created in place with its password, description, enabled), Subsystems, Principals and References. ProxyDocumentService keeps every state;
 // this only draws it. The password fields are uncontrolled and remount empty whenever the service empties the secret slot.
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import {
   agentProxyText, changedAgentProxyFields, credentialText, initialAgentProxyDraft, proxyPrincipalKindLabel, subsystemLabel,
   type AgentProxyDocumentModel, type AgentProxyDraft, type AgentProxyField, type AgentProxyProblem, type NewCredentialPart, type ProxyPrincipal
@@ -19,6 +19,7 @@ import PropertyField, { FieldHints, FieldHintStrip, fieldAria } from '../kit/Pro
 import Skeleton from '../kit/Skeleton'
 import StatusPill from '../kit/StatusPill'
 import Switch from '../kit/Switch'
+import { secretClearedOnTabSwitchNote } from './AgentObjectDocumentService'
 import { agentDocumentArgs } from './document-args'
 import { errorInDocument } from './document-feedback'
 import ReloadQuestion from './ReloadQuestion'
@@ -54,7 +55,11 @@ function NewCredential({ state, model, draft, editable, problems, service, onUse
   const ids = { name: fieldId(state.id, 'new-credential-name'), identity: fieldId(state.id, 'new-credential-identity'), secret: fieldId(state.id, 'new-credential-secret'), confirm: fieldId(state.id, 'new-credential-confirm') }
   const name = { description: 'The credential\'s name, unique on this server.', ...partText('newName', problems) }
   const identity = { description: agentProxyText.windowsOnlyIdentity, ...partText('newIdentity', problems) }
-  const secret = { description: 'The account\'s password; sent once when you save, never read back.', ...partText('newSecret', problems) }
+  const secret = {
+    description: 'The account\'s password; sent once when you save, never read back.',
+    ...state.secretClearedOnSwitch ? { note: secretClearedOnTabSwitchNote } : {},
+    ...partText('newSecret', problems)
+  }
   const confirm = { description: 'The password again.', ...partText('newConfirm', problems) }
   const leave = (field: string) => () => service.leaveField(state.id, field)
   return <div className="agent-proxy-new-credential" role="group" aria-label="New credential">
@@ -203,6 +208,7 @@ export default function ProxyDocument({ documentId }: { documentId: string }) {
   const live = useDocumentLive(proxyDocuments, documentId)
   const state = documents[documentId]
   useFocusWhenRead(openDocuments, documentId, !!state?.model)
+  useEffect(() => () => proxyDocuments.clearSecretOnTabSwitch(documentId), [proxyDocuments, documentId])
   if (!state) return <div className="agent-proxy-document" />
   const { model, draft } = state
   const editable = proxyDocuments.canEdit(state.id), problems = proxyDocuments.shownProblems(state.id), problemSections = proxyDocuments.problemSections(state.id)

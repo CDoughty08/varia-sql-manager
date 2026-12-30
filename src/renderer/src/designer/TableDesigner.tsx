@@ -63,7 +63,7 @@ function StateChip({ label, icon, detail, restored }: {
   label: string
   icon: 'lock' | 'history'
   detail: string
-  restored?: { readonly documentId: string; readonly server: string; readonly isLive: () => boolean }
+  restored?: { readonly documentId: string; readonly server: string; readonly isLive: () => boolean; readonly onRetry?: () => void }
 }) {
   const [open, setOpen] = useState(false)
   const workbench = useOptionalWorkbench()
@@ -77,13 +77,18 @@ function StateChip({ label, icon, detail, restored }: {
     autoFocusOnKeyboard={!!restored} onFocusLost={restored ? () => workbench?.documents.focusAfterRead(restored.documentId) : undefined}
     triggerContent={<><Icon name={icon} /><span>{label}</span></>}>
     {dismiss => restored
-      ? <KeptRebindPopoverContent documentId={restored.documentId} server={restored.server} isLive={restored.isLive}
-        disconnectedText={detail} connectedText={keptDesignerText.notReread} attachText={attachText} dismiss={dismiss} />
+      ? <>
+          <KeptRebindPopoverContent documentId={restored.documentId} server={restored.server} isLive={restored.isLive}
+            disconnectedText={detail} connectedText={keptDesignerText.notReread} attachText={attachText} dismiss={dismiss} />
+          {live && restored.onRetry && <div className="agent-suspend-pop-actions">
+            <button type="button" className="ui-button" data-control-size="dense" data-control-variant="primary" onClick={() => { dismiss(); restored.onRetry!() }}>Retry</button>
+          </div>}
+        </>
       : <p className="table-designer-chip-detail">{detail}</p>}
   </StateChipPopover>
 }
 
-const Toolbar = memo(function Toolbar({ id, propertiesVisible, phase, notice, server, restored }: { id: string; propertiesVisible: boolean; phase: DesignerState['phase']; notice?: string; server: string; restored?: boolean }) {
+const Toolbar = memo(function Toolbar({ id, propertiesVisible, phase, notice, server, restored, restoreFailed }: { id: string; propertiesVisible: boolean; phase: DesignerState['phase']; notice?: string; server: string; restored?: boolean; restoreFailed?: boolean }) {
   const { commands: service, designers } = useWorkbench()
   // Its buttons say what works in this designer, also while a document in another group is the active one.
   const args = { tabId: id, judgedBy: id }
@@ -101,7 +106,7 @@ const Toolbar = memo(function Toolbar({ id, propertiesVisible, phase, notice, se
     {phase === 'saving' && <button className="ui-button" data-control-size="dense" data-control-variant="secondary"
       onClick={() => { void service.execute('tableDesigner.stop', { tabId: id }, 'toolbar'); designers.focus(id) }}>Stop</button>}
     {notice && <StateChip label={phase === 'saved' ? designerStrings.savedChip : designerStrings.restoredChip} icon={phase === 'saved' ? 'lock' : 'history'} detail={notice}
-      restored={phase !== 'saved' && restored ? { documentId: id, server, isLive: () => designers.live(id) } : undefined} />}
+      restored={phase !== 'saved' && restored ? { documentId: id, server, isLive: () => designers.live(id), ...restoreFailed ? { onRetry: () => designers.retryRestoredRefresh(id) } : {} } : undefined} />}
   </div>
 })
 
@@ -114,7 +119,7 @@ export default function TableDesigner({ documentId }: { documentId: string }) {
   const service = workbench.designers
   const { designers } = useServiceSnapshot(service)
   const state = designers[documentId]
-  const [split, setSplit] = useState(0.55)
+  const split = state?.split ?? 0.55
   const [focusedProperty, setFocusedProperty] = useState<string>()
   const [focusedTableProperty, setFocusedTableProperty] = useState<string>()
   const content = useRef<HTMLDivElement | null>(null)
@@ -160,14 +165,18 @@ export default function TableDesigner({ documentId }: { documentId: string }) {
     if (!box || event.button !== 0) return
     // No text selection starts under the drag, as with the other splitters.
     event.preventDefault()
-    followPointerDrag(event.currentTarget, event.pointerId, moved => setSplit(Math.min(0.85, Math.max(0.15, (moved.clientY - box.top) / box.height))))
+    followPointerDrag(event.currentTarget, event.pointerId, moved => service.setSplit(state.id, (moved.clientY - box.top) / box.height))
   }
   const splitterKey = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.key === 'ArrowUp' || event.key === 'ArrowDown') { event.preventDefault(); setSplit(value => Math.min(0.85, Math.max(0.15, value + (event.key === 'ArrowUp' ? -0.05 : 0.05)))) }
+    if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+      event.preventDefault()
+      const current = service.get(state.id)?.split ?? split
+      service.setSplit(state.id, current + (event.key === 'ArrowUp' ? -0.05 : 0.05))
+    }
   }
   const prompt = state.prompt
   return <div className="table-designer" data-designer={state.id}>
-    <Toolbar id={state.id} propertiesVisible={state.propertiesVisible} phase={state.phase} notice={state.notice} server={state.server} restored={state.restored} />
+    <Toolbar id={state.id} propertiesVisible={state.propertiesVisible} phase={state.phase} notice={state.notice} server={state.server} restored={state.restored} restoreFailed={state.restoreFailed} />
     <div className="table-designer-main">
       <div className="table-designer-content" ref={content}>
         <div className="table-designer-top" style={{ flexBasis: `${split * 100}%` }}>
