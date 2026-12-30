@@ -605,7 +605,7 @@ internal static partial class SsisEngineParityLiveChecks
         {
             DtsId = NewGuid(),
             ObjectName = "BatchPrefix",
-            DataType = 18,
+            DataType = 8,
             Value = "BATCH",
             Sensitive = false,
         });
@@ -613,7 +613,7 @@ internal static partial class SsisEngineParityLiveChecks
         {
             DtsId = NewGuid(),
             ObjectName = "ServiceSecretToken",
-            DataType = 18,
+            DataType = 8,
             Value = "SHOULD-NEVER-LEAVE",
             Sensitive = true,
         });
