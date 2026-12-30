@@ -58,22 +58,16 @@ internal static class SsisStudioExpressionHelpers
         return (project, canonicalProjectDir, password, needsPassword, locked);
     }
 
-    private static bool HasRootEncryptionMarker(System.Xml.Linq.XElement? root)
-    {
-        if (root is null) return false;
-        if (root.Name.LocalName.Equals("EncryptedData", StringComparison.Ordinal)) return true;
-        var hasSalt = false;
-        var hasIv = false;
-        foreach (var attr in root.Attributes())
-        {
-            if (attr.Name.LocalName.Equals("Salt", StringComparison.Ordinal)) hasSalt = true;
-            else if (attr.Name.LocalName.Equals("IV", StringComparison.Ordinal)) hasIv = true;
-            if (hasSalt && hasIv) return true;
-        }
-        return root.Elements().Any(el => el.Name.LocalName.Equals("EncryptedData", StringComparison.Ordinal));
-    }
+    /// <summary>The project parameters for reading only: none where the file is encrypted and cannot be decrypted.</summary>
+    public static ProjectParamsDocument LoadProjectParams(SsisStudioWorkspaceState state, string canonicalProjectDir, bool needsPassword, string? password) =>
+        TryLoadProjectParams(state, canonicalProjectDir, needsPassword, password) ?? new ProjectParamsDocument();
 
-    public static ProjectParamsDocument LoadProjectParams(
+    /// <summary>The project parameters for a save, which replaces the whole file: throws where they cannot be read.</summary>
+    public static ProjectParamsDocument LoadProjectParamsForEditing(SsisStudioWorkspaceState state, string canonicalProjectDir, bool needsPassword, string? password) =>
+        TryLoadProjectParams(state, canonicalProjectDir, needsPassword, password) ?? throw SsisCiphertext.Unreadable("Project.params");
+
+    /// <summary>Null where the file is encrypted as a whole and was not decrypted. A missing file has no parameters.</summary>
+    public static ProjectParamsDocument? TryLoadProjectParams(
         SsisStudioWorkspaceState state,
         string canonicalProjectDir,
         bool needsPassword,
@@ -86,7 +80,7 @@ internal static class SsisStudioExpressionHelpers
         var paramsXmlDoc = SsisXml.LoadFile(canonicalProjectDir, paramsPath);
         var paramsXml = SsisXml.WriteCanonical(paramsXmlDoc);
         var hasEncrypted = SsisProjectInspector.HasEncryptedXml(paramsXmlDoc);
-        var rootEncrypted = HasRootEncryptionMarker(paramsXmlDoc.Root);
+        var wholeFile = SsisCiphertext.IsWholeFile(paramsXmlDoc);
 
         if (hasEncrypted && needsPassword && !string.IsNullOrEmpty(password))
         {
@@ -96,7 +90,7 @@ internal static class SsisStudioExpressionHelpers
                 return ProjectParamsSerializer.Parse(decryptedXml);
             }
 
-            if (rootEncrypted)
+            if (wholeFile)
             {
                 throw new SsisCoreException(SsisCryptoErrorCodes.UnsupportedProtectionLevel, "Password decryption provider does not support EncryptAllWithPassword Project.params.");
             }
@@ -118,12 +112,7 @@ internal static class SsisStudioExpressionHelpers
             return parsed;
         }
 
-        if (rootEncrypted)
-        {
-            return new ProjectParamsDocument();
-        }
-
-        return ProjectParamsSerializer.Parse(paramsXml);
+        return wholeFile ? null : ProjectParamsSerializer.Parse(paramsXml);
     }
 
     public static SsisStudioProjectParamsResult BuildRedactedParamsResult(
@@ -133,7 +122,8 @@ internal static class SsisStudioExpressionHelpers
         SsisProject project,
         ProjectParamsDocument paramsDoc,
         bool needsPassword,
-        bool locked)
+        bool locked,
+        bool unreadable = false)
     {
         var list = new List<SsisStudioProjectParamDto>(paramsDoc.Parameters.Count);
         foreach (var param in paramsDoc.Parameters.Take(SsisStudioLimits.MaxParamsPerProject))
@@ -163,7 +153,8 @@ internal static class SsisStudioExpressionHelpers
             project.ProtectionLevel.ToString(),
             needsPassword,
             locked,
-            list);
+            list,
+            unreadable);
     }
 
     public static DtsxPackage LoadPackage(
@@ -179,6 +170,10 @@ internal static class SsisStudioExpressionHelpers
             if (string.IsNullOrEmpty(password))
                 throw new SsisCoreException(SsisCryptoErrorCodes.InvalidPassword, "Package is password-encrypted. Unlock the project first.");
             pkgXml = state.PasswordCrypto.DecryptPackageXml(pkgXml, password.AsSpan());
+        }
+        else
+        {
+            SsisCiphertext.RequireReadable(pkgDoc, Path.GetFileName(resolvedPkgPath));
         }
         return DtsxSerializer.Parse(pkgXml);
     }
@@ -735,7 +730,8 @@ internal sealed class GetProjectParamsHandler(SsisStudioWorkspaceState state) : 
         var (project, canonicalProjectDir, password, needsPassword, locked) = SsisStudioExpressionHelpers.LoadProjectContext(
             state, args.SolutionSessionId, args.RootPath, args.ProjectPath, args.ProjectKey);
 
-        var paramsDoc = SsisStudioExpressionHelpers.LoadProjectParams(state, canonicalProjectDir, needsPassword, password);
+        var readable = SsisStudioExpressionHelpers.TryLoadProjectParams(state, canonicalProjectDir, needsPassword, password);
+        var paramsDoc = readable ?? new ProjectParamsDocument();
 
         // Cache decrypted sensitive values into backend session memory (only if no newer write-only secret is staged)
         // so saving unchanged sensitive parameters preserves their values even across edits to other parameters.
@@ -752,7 +748,7 @@ internal sealed class GetProjectParamsHandler(SsisStudioWorkspaceState state) : 
         }
 
         var result = SsisStudioExpressionHelpers.BuildRedactedParamsResult(
-            state, args.SolutionSessionId, args.ProjectKey, project, paramsDoc, needsPassword, locked);
+            state, args.SolutionSessionId, args.ProjectKey, project, paramsDoc, needsPassword, locked, unreadable: readable is null && !locked);
         return Task.FromResult<object>(result);
     }
 }
@@ -856,7 +852,8 @@ internal sealed class SaveProjectParamsHandler(SsisStudioWorkspaceState state) :
                 $"Protection level '{nextProtectionLevel}' requires DPAPI UserKey encryption, which is not supported for writing sensitive project parameters. Switch to EncryptSensitiveWithPassword or DontSaveSensitive.");
         }
 
-        var existingDoc = SsisStudioExpressionHelpers.LoadProjectParams(state, canonicalProjectDir, needsPassword, password);
+        if (nextProtectionLevel != project.ProtectionLevel) SsisProjectProtectionCascade.RequireReadableManifest(project, resolvedDtproj);
+        var existingDoc = SsisStudioExpressionHelpers.LoadProjectParamsForEditing(state, canonicalProjectDir, needsPassword, password);
         var stored = SsisStudioExpressionHelpers.MatchStored(
             args.Parameters, existingDoc.Parameters, p => p.Id, p => p.Id, p => p.Name, p => p.PreviousName, p => p.Name.Trim());
 

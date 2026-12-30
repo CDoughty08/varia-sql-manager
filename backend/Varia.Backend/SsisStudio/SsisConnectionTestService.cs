@@ -422,6 +422,7 @@ internal static class SsisConnectionProjectIo
             xml = provider.DecryptConnectionManagerXml(xml, projectPassword.AsSpan());
             return ConnectionManagerSerializer.Parse(xml);
         }
+        SsisCiphertext.RequireReadable(xmlDoc, safeRel);
         return ConnectionManagerSerializer.Parse(xmlDoc);
     }
 
@@ -436,6 +437,9 @@ internal static class SsisConnectionProjectIo
         var safeRel = SsisPathGuard.NormalizeRelativeSsisPath(relativePath);
         var resolved = SsisPathGuard.ResolveContainedPath(canonicalProjectDir, safeRel);
         var encryptOnDisk = CanEncryptOnDisk(state, protectionLevel, projectPassword);
+        // A new connection manager can take the name of a file that the project does not list.
+        if (File.Exists(resolved) && SsisXml.LoadFile(canonicalProjectDir, resolved) is var existing && !SsisProjectInspector.HasEncryptedXml(existing))
+            SsisCiphertext.RequireReadable(existing, safeRel);
         var xml = ConnectionManagerSerializer.Write(doc, stripSensitive: !encryptOnDisk);
         if (encryptOnDisk && state.PasswordCrypto is SsisPasswordCryptoProvider provider)
         {
@@ -458,6 +462,10 @@ internal static class SsisConnectionProjectIo
             if (string.IsNullOrEmpty(projectPassword))
                 throw new RequestException("PERMISSION_DENIED", "Unlock this encrypted SSIS package before viewing or editing connection managers.");
             xml = state.PasswordCrypto.DecryptPackageXml(xml, projectPassword.AsSpan());
+        }
+        else
+        {
+            SsisCiphertext.RequireReadable(xmlDoc, Path.GetFileName(resolved));
         }
         return (DtsxSerializer.Parse(xml), resolved);
     }
@@ -836,7 +844,16 @@ internal sealed class ListConnectionsHandler(SsisStudioWorkspaceState state) : I
             var resolved = SsisPathGuard.ResolveContainedFromCanonicalRoot(canonicalProjectDir, rel, canonicalizeRegularSegments: false);
             if (!File.Exists(resolved)) continue;
             var fileSha256 = SsisFileRevisions.HashFile(resolved);
-            var doc = SsisConnectionProjectIo.LoadConmgr(state, canonicalProjectDir, rel, password, canonicalizeRegularSegments: false);
+            ConnectionManagerDocument doc;
+            try
+            {
+                doc = SsisConnectionProjectIo.LoadConmgr(state, canonicalProjectDir, rel, password, canonicalizeRegularSegments: false);
+            }
+            catch (SsisCoreException error) when (error.Code == SsisCryptoErrorCodes.UnsupportedProtectionLevel)
+            {
+                // One that cannot be decrypted must not hide the others.
+                doc = new ConnectionManagerDocument { CreationName = string.Empty, ObjectName = Path.GetFileNameWithoutExtension(rel) };
+            }
             items.Add(SsisConnectionProjectIo.ToRedactedDto(state, args.SolutionSessionId, args.ProjectKey, "project", doc, relativePath: rel, fileSha256: fileSha256));
         }
 

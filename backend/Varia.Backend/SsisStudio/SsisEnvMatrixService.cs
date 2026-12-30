@@ -88,8 +88,9 @@ internal sealed class SsisEnvMatrixService
         }
         else
         {
-            var paramsDoc = SsisStudioExpressionHelpers.LoadProjectParams(state, canonicalProjectDir, needsPassword, password);
-            foreach (var p in paramsDoc.Parameters)
+            var paramsDoc = SsisStudioExpressionHelpers.TryLoadProjectParams(state, canonicalProjectDir, needsPassword, password);
+            if (paramsDoc is null) warnings.Add("Project.params is encrypted and cannot be decrypted, so the matrix leaves out the project's local parameters.");
+            foreach (var p in paramsDoc?.Parameters ?? [])
             {
                 var (typeName, supported) = SsisEnvDataTypes.FromProjectParamTypeCode(p.DataType);
                 localParams.Add(new SsisEnvLocalParam(

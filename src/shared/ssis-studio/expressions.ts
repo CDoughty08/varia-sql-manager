@@ -41,6 +41,8 @@ export interface SsisProjectParamsSnapshot {
   readonly requiresPassword: boolean
   readonly locked: boolean
   readonly parameters: readonly SsisProjectParamView[]
+  /** The file is encrypted as a whole and was not decrypted: `parameters` is empty, whatever it holds, and a save is refused. */
+  readonly unreadable?: boolean
 }
 
 export interface SsisProjectParamSaveItem {

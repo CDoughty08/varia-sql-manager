@@ -123,6 +123,14 @@ internal static class SsisProjectProtectionCascade
     }
 
     /// <summary>
+    /// A manifest that is still ciphertext names no packages or connection managers, so a new protection level would reach none of them.
+    /// </summary>
+    public static void RequireReadableManifest(SsisProject project, string resolvedDtproj)
+    {
+        if (project.EncryptedSsisProjectElement is not null) throw SsisCiphertext.Unreadable($"The project file {Path.GetFileName(resolvedDtproj)}");
+    }
+
+    /// <summary>
     /// Validates and prepares all member `.dtsx` and `.conmgr` XML payloads in memory before anything is
     /// written to disk, failing closed on DPAPI UserKey encrypted files or missing encryption keys.
     /// </summary>
@@ -496,6 +504,8 @@ internal sealed class SaveProjectPropertiesHandler(SsisStudioWorkspaceState stat
                     "Project file contains DPAPI UserKey encrypted payloads and cannot be modified outside Varia.SsisHost.");
             }
 
+            SsisProjectProtectionCascade.RequireReadableManifest(project, resolvedDtproj);
+
             var previousProtectionLevel = project.ProtectionLevel;
             var nextProtectionLevel = requestedProtectionLevel ?? previousProtectionLevel;
             var protectionChanged = nextProtectionLevel != previousProtectionLevel;
@@ -621,7 +631,7 @@ internal sealed class SaveProjectPropertiesHandler(SsisStudioWorkspaceState stat
                             "Project.params contains DPAPI UserKey encrypted payloads and cannot be migrated automatically.");
                     }
 
-                    var paramsDoc = SsisStudioExpressionHelpers.LoadProjectParams(state, canonicalProjectDir, oldNeedsPassword, cachedPassword);
+                    var paramsDoc = SsisStudioExpressionHelpers.LoadProjectParamsForEditing(state, canonicalProjectDir, oldNeedsPassword, cachedPassword);
                     var paramsXml = ProjectParamsSerializer.Write(paramsDoc, stripSensitive: stripSensitive);
                     if (nextNeedsPassword)
                     {

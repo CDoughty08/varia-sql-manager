@@ -172,6 +172,7 @@
 - **Search counts moving the results:** Searching again no longer wraps the counts onto a second row.
 - **Properties beside Column Lineage** no longer repeats its title and Close button, and the list of objects keeps its width when another tab comes to the front.
 - **Two Close buttons on a pane in its own window:** Properties and Column Lineage now show one.
+- **Saving over encrypted SSIS files:** In a project with the protection level EncryptAllWithUserKey, Project.params opened as an empty list, and saving it replaced the encrypted file and lost its parameters. The tab now says that the file cannot be read. Saves and protection level changes are refused for any package, connection manager, project file or Project.params that Varia cannot decrypt.
 - **Setting a secret in Project.params** puts the cursor in the field, and back on the button when you are done. If the value is refused, the cursor stays in the field.
 - **SSISDB Override Preview in Project.params** is wider and scrolls into view when you choose an environment. Point at a cut-off value to read it all.
 - **Environment Matrix** keeps its toolbar and the More actions button in view in a small window.

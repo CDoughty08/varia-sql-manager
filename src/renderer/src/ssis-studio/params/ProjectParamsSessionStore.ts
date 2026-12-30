@@ -305,7 +305,7 @@ export class ProjectParamsSessionStore implements Disposable {
   ): Promise<boolean> {
     const { projectId } = session
     // A save replaces every parameter of the file, so nothing is sent before the file has been read.
-    if (!session.loaded) return false
+    if (!session.loaded || session.snapshot?.unreadable) return false
     const { issues, refused } = validateProjectParamRows(session.rows)
     if (refused) {
       this.refuseSave(session, formatRefusal('Project.params', refused, issues.length), refused)
