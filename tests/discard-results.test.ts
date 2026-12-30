@@ -272,8 +272,8 @@ describe('discard results after execution', () => {
     const root = createRoot(split)
     act(() => { root.render(createElement(WorkbenchProvider, { workbench, children: createElement(OutputPane, { tabId: 't1', name: 'Query', axis: 'below', cross: false, activate: () => {} }) })) })
     try {
-      const progress = () => split.querySelector('[role="group"][aria-label="Output progress"]')
-      act(() => { split.querySelector<HTMLButtonElement>('button[aria-label="Output progress"]')!.click() })
+      const progress = () => split.querySelector('[role="group"][aria-label="Output Progress"]')
+      act(() => { split.querySelector<HTMLButtonElement>('button[aria-label="Output Progress"]')!.click() })
       expect(progress()).not.toBeNull()
       // The query waits: its prompt takes the focus, and is pressed.
       split.inert = true
@@ -307,7 +307,7 @@ describe('discard results after execution', () => {
     onTestFinished(() => { act(() => root.unmount()); host.remove(); operations.dispose() })
     const draw = (axis: 'below' | 'right') => act(() => { root.render(createElement(WorkbenchProvider, { workbench, children: createElement(OutputPane, { tabId: 't1', name: 'Query', axis, cross: false, activate: () => {} }) })) })
     const click = () => act(() => { operations.refused('t1') })
-    const pulse = () => host.querySelector<HTMLElement>('button[aria-label="Output progress"]')?.dataset.pulse
+    const pulse = () => host.querySelector<HTMLElement>('button[aria-label="Output Progress"]')?.dataset.pulse
     draw('below')
     expect(pulse()).toBeUndefined()
     const pulses = [1, 2, 3].map(() => { click(); return pulse() })
@@ -323,14 +323,14 @@ describe('discard results after execution', () => {
     click()
     expect(pulse()).toBe('b')
     // Played, it goes, so moving the pane's elements to another group does not play it again.
-    act(() => { host.querySelector('button[aria-label="Output progress"]')!.dispatchEvent(new Event('animationend', { bubbles: true })) })
+    act(() => { host.querySelector('button[aria-label="Output Progress"]')!.dispatchEvent(new Event('animationend', { bubbles: true })) })
     expect(pulse()).toBeUndefined()
     click()
     expect(pulse()).toBe('a')
-    act(() => { host.querySelector('button[aria-label="Output progress"]')!.dispatchEvent(new Event('animationend', { bubbles: true })) })
+    act(() => { host.querySelector('button[aria-label="Output Progress"]')!.dispatchEvent(new Event('animationend', { bubbles: true })) })
     // Once every operation has ended the clicks are counted anew: the first one refused by the next sort pulses too.
     act(() => { second.end('dropped') })
-    expect(host.querySelector('button[aria-label="Output progress"]')).toBeNull()
+    expect(host.querySelector('button[aria-label="Output Progress"]')).toBeNull()
     act(() => { operations.begin('t1', { kind: 'sort', target: 'Result 1', entry: 'e0', cancel: () => {} }) })
     click()
     expect(pulse()).toBe('a')
@@ -416,13 +416,13 @@ describe('discard results after execution', () => {
     }
     const end = (id: string) => act(async () => { await f.results.finish(tab.id, id + '-again', { summary: summaryOf([]) }) })
     const tool = (name: string) => host.querySelector<HTMLElement>(`.results-toolbar button[aria-label^="${name}"]`)!
-    for (const name of ['White space', 'Cell Preview Panel', 'Row Size', 'Column Profile']) {
+    for (const name of ['White Space', 'Cell Preview Panel', 'Row Size', 'Column Profile']) {
       expect((await waitAfter(name, () => tool(name).focus())).matches(':disabled'), name).toBe(true)
       expect(document.activeElement, name).toBe(more())
       await end(name)
       expect(document.activeElement?.getAttribute('data-output-tab'), name).toBe('messages')
     }
-    expect((await waitAfter('menu', () => tool('White space').click())).getAttribute('role')).toBe('menuitemradio')
+    expect((await waitAfter('menu', () => tool('White Space').click())).getAttribute('role')).toBe('menuitemradio')
     expect(document.activeElement).toBe(more())
     await end('menu')
     // With another application in front the focus waits, and goes where it belongs by the time the user is back.

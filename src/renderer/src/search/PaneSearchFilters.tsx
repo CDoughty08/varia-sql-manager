@@ -24,7 +24,7 @@ export default function PaneSearchFilters({ id, scope, types, onScope, onTypes, 
   const label = chosen.length ? `${chosen.length} ${chosen.length === 1 ? 'type' : 'types'}` : allTypesLabel
   return <div ref={root} className="object-search-pane-filters">
     <div className="object-search-pane-filter-row">
-      <span id={scopeLabel} className="visually-hidden">Search in</span>
+      <span id={scopeLabel} className="visually-hidden">Search In</span>
       <Segmented id={`${id}-scope`} labelledBy={scopeLabel} segments={searchScopeSegments} value={scope} onChange={value => onScope(value as SearchScope)} />
       <SearchPopover label={`Object types: ${chosen.length ? chosen.map(type => type.label).join(', ') : allTypesLabel}`} title="Object types" icon={chosen.length ? 'filter-filled' : 'filter'} active={!!chosen.length}
         trigger={<><span className="object-search-type-label">{label}</span><span className="object-search-type-short" aria-hidden>{chosen.length ? `Types · ${chosen.length}` : 'Types'}</span></>}>
@@ -35,7 +35,7 @@ export default function PaneSearchFilters({ id, scope, types, onScope, onTypes, 
       </SearchPopover>
     </div>
     {!!chosen.length && <div className="object-search-chosen-types"><span title={chosen.map(type => type.label).join(', ')}>{summary}</span>
-      <button type="button" aria-label="Clear object type filters" onClick={() => { root.current?.querySelector<HTMLButtonElement>('[aria-haspopup="dialog"]')?.focus(); onTypes([]) }}>Clear</button>
+      <button type="button" aria-label="Clear Object Type Filters" onClick={() => { root.current?.querySelector<HTMLButtonElement>('[aria-haspopup="dialog"]')?.focus(); onTypes([]) }}>Clear</button>
     </div>}
   </div>
 }

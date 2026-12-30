@@ -105,7 +105,7 @@ keep their place.
   works), and Reload clears what it made out of date. In jobs, alerts, operators, proxies and credentials, Reload with
   unsaved changes asks first (`ReloadQuestion.tsx`), as closing the tab does. A second one stands beside it only when
   unsaved schedule changes were dropped because their schedule was deleted. A started job has the one notification every
-  Start has (**View activity**).
+  Start has (**View Activity**).
 - **A job being read** already has its tabs, facts, tools and Vitals, with placeholders and the tools off, so nothing
   moves when it arrives. The header keeps room for the job's state, where **Reading the job…** stands meanwhile, as it does
   for an alert's, an operator's and a proxy's. A long owner is cut where its row ends, with the whole name in its tooltip. New Job shows only
@@ -133,7 +133,7 @@ keep their place.
   moves the fields. Create stays unavailable with what is missing in its tooltip. The tab's dot, the question on closing
   and hot exit count it as unsaved only once it differs from how it opened (or a password is typed); a copy is unsaved
   from the start. A value that is wrong rather than missing is said at once, and a password's confirmation that differs
-  once **Confirm password** was left, also when the password changes afterwards. If validation blocks the Script
+  once **Confirm Password** was left, also when the password changes afterwards. If validation blocks the Script
   preview, the drawer points to marked fields or explains what is missing before any fields are marked.
 - **Section marks.** A section with an error has a red mark after its tab's name, one with only warnings an amber
   triangle. A new object shows none until something is typed, a required field is left empty or Save is tried, unless it
@@ -143,7 +143,7 @@ keep their place.
   while a save or a read turns its controls off. The control has it back once it can take it, or the one drawn in its
   place, or else the section's tab, and a run's Stop has it meanwhile; in Schedules the selected schedule's row, so a schedule just created has it. A
   button that opens a part in its own place passes it into that part, and back when the part closes (`useFocusNext`): a
-  proxy's **New credential** and **Use an existing one**, an alert's **New operator**, an SSIS step's **Show as
+  proxy's **New Credential** and **Use an existing one**, an alert's **New Operator**, an SSIS step's **Show as
   fields**. New Job's first choice passes it to the new job's Name, and attaching, removing, restoring or copying a
   job's schedule to that schedule's row.
 - **A document takes the focus as it opens**: on its section's tab or a header button until its first read lands, then
@@ -215,15 +215,15 @@ registry of starts, keyed by authenticated connection target and immutable job I
 handle and generation), so a job is not started twice by accident.
 
 - **Start requested** means Agent accepted the request: `sp_start_job` only posts it, so a row can still show the
-  previous run. **View activity** opens Current run in Job Activity Monitor by job ID, keeping the monitor's selection
+  previous run. **View Activity** opens Current run in Job Activity Monitor by job ID, keeping the monitor's selection
   and filters, and goes to Last run once the job has ended. While the requested run has not been seen to end it stays on
   Current run, as Last run could still be the run before it. A start whose reply was lost goes to Last run once a run
   newer than the request, or than the last one known before it, has ended; it still needs acknowledgment.
-  **View current run** is offered for a job already running.
+  **View Current Run** is offered for a job already running.
 - A definite refusal releases the reservation. After an accepted request, a completed run seen in either monitor, Job
   Properties, History or the status bar releases it when the run started at or after the server-dated request and after
   the previous run. This works for fast jobs and for jobs outside the status bar's watch limit.
-- If the watch ended before it read the server time, choose **View activity** in **Review starts**, then **Open Job** in
+- If the watch ended before it read the server time, choose **View Activity** in **Review starts**, then **Open Job** in
   the Current run drawer: Job Properties reads the server time on its next status update.
 - When a newer job takes a watch slot, the earlier job stays protected. It appears in **Review starts** only if the
   connection changes or five minutes pass without evidence of activity or completion.
@@ -278,7 +278,7 @@ open one document per connection ("Job Activity Monitor - server"), focused if o
 - **Toolbar** (`JobToolbar.tsx`): the filter box (it matches the job's own columns, never the last run), Clear filters,
   Category, Start, Stop, Enable / Disable ▾, Suspend Jobs… and More actions ▾ (Change Owner…, Attach Schedule…, Change
   Category…, View History, Create Job Like This…, Compare Job…, Copy Job to Server…), then at the right end the
-  selection count, the Suspended chip and the **Last run** drawer's toggle. Picking jobs never moves its buttons or the
+  selection count, the Suspended chip and the **Last Run** drawer's toggle. Picking jobs never moves its buttons or the
   list: the right end has a width of its own, and verbs move into More actions ▾ by the bar's width alone.
 - **Selection.** No job is selected until you pick one (a click, or an arrow key for the first job in view). Shift
   extends the selection, Ctrl+click adds a job (a second one does not remove it), and Ctrl+A or the corner selects every
@@ -305,14 +305,14 @@ open one document per connection ("Job Activity Monitor - server"), focused if o
 **Run drawer.** A resizable split pane (`agent.jam.lastRunMessage`) with the steps beside the selected step's message:
 Copy, Open Job and Log File Viewer shortcuts, and `agent.historyMessage` for a message the grid cut.
 
-- **Last run** reads the job outcome and step rows from the newest `lastRunRows` rows of `sp_help_jobhistory`
+- **Last Run** reads the job outcome and step rows from the newest `lastRunRows` rows of `sp_help_jobhistory`
   (`args.expand`). When that read stops inside the run, the panel says only its newest steps show, or that no finished
   run is among those rows. A job that left the list says so.
-- **Current run** looks for the latest row of the selected job. While following a run, each refresh reads up to 10,000
+- **Current Run** looks for the latest row of the selected job. While following a run, each refresh reads up to 10,000
   of that job's history rows and returns the selected run and its steps. The drawer keeps the inspected run and step
-  through refresh and completion; **View current run** follows a newer start. It releases the read when the run
+  through refresh and completion; **View Current Run** follows a newer start. It releases the read when the run
   finishes, the drawer hides or a tab takes over.
-- **Open in tab** and **Open beside** are offered here and in Job Properties › History once history identifies the run.
+- **Open in Tab** and **Open Beside** are offered here and in Job Properties › History once history identifies the run.
   A run tab is read-only, keeps the selected step, ignores newer runs, never stops a job when closed and releases its
   detail while hidden.
 - A job with no recorded row yet shows its activity only. When the recorded row is unavailable or history is incomplete,
@@ -321,7 +321,7 @@ Copy, Open Job and Log File Viewer shortcuts, and `agent.historyMessage` for a m
 
 **Bulk actions.** Start, Stop, Enable, Disable, Change Owner and Attach Schedule act on at most `startJobs` selected
 jobs: one request per job in turn, each with the job's identity from the list and its own result line, so a refusal
-fails only that job. **Cancel remaining** skips queued starts; **Stop** on the results of the other actions sends no
+fails only that job. **Cancel Remaining** skips queued starts; **Stop** on the results of the other actions sends no
 more.
 
 - Change Owner…, Attach Schedule… and [Change Category…](#job-categories) open a form under the list, where the results
@@ -344,17 +344,17 @@ Activity…**) opens one monitor over several servers (`src/shared/agent/fleet.t
 
 - Connected servers are filtered through `agentPlatform()`: Standard, Enterprise/Developer, Personal and Managed
   Instance.
-- A page opened for selected servers keeps to them through Disconnect and Reconnect; **Include all servers** ends that.
+- A page opened for selected servers keeps to them through Disconnect and Reconnect; **Include All Servers** ends that.
 - To protect the live-stream and statement budgets (`live.portStreams`, `live.statements`), at most 16 servers are
-  followed at once (1 to 24: **Servers read at once** in **Environment › Live Data › Fleet Job Activity** and on the
-  toolbar), with **Refresh every** at 15 to 300 s (30 s minimum for `agent.jobs.service`). Slots open in waves of 3
+  followed at once (1 to 24: **Servers Read at Once** in **Environment › Live Data › Fleet Job Activity** and on the
+  toolbar), with **Refresh Every** at 15 to 300 s (30 s minimum for `agent.jobs.service`). Slots open in waves of 3
   servers (at most 6 concurrent statements), and a toolbar chip shows when more servers are connected than Fleet reads
   at once.
 - One grid shows up to 10,000 rows, with a truncation chip and a per-server popover when more match. A Server column
   carries the connection's color dot and `[ENV]` badge. A value a server has none of reads NULL. Selection and column
   widths work as in Job Activity Monitor.
 - KPI tiles (Running, Failed, Disabled, Servers) filter; there are server chips, a deferred search and outcome filters.
-  Double-click or Enter opens the job's document. Select one job and choose **View run** to inspect its activity on its
+  Double-click or Enter opens the job's document. Select one job and choose **View Run** to inspect its activity on its
   own connection.
 - The toolbar is Job Activity Monitor's, with View run beside Suspend Jobs… and Open Job in More actions ▾. Its right
   end keeps its own width too: chips drop their words, then cut their text, before they reach the commands or the count.
@@ -415,7 +415,7 @@ the login may see in each. SQLAgentUserRole may read both tables; `sysjobs_view`
 ### Status bar
 
 **Watching** lists jobs and SSIS executions grouped by connection, with a count of the active watches. A job's name
-opens **Current run** in Job Activity Monitor.
+opens **Current Run** in Job Activity Monitor.
 
 - **Stop** is available only when a fresh sample shows the same job still running with the same start time; after a
   reconnect it waits for one. **Dismiss** removes the watch and leaves the job running. It does not acknowledge an
@@ -477,7 +477,7 @@ outcome), Start with a step menu (Start once at step, which leaves the job's sta
 Vitals rail (`Live Status`, `Identity`, `Problems`), Reload and Save, above tiles for `Last Run`, `Duration`, `Next Run`
 and `Owner`. The tabs (Ctrl+1 to 5):
 
-- **General**: name, owner (only sysadmin changes it), category, description, enabled, and **Target Server**, always
+- **General**: name, owner (only sysadmin changes it), category, description, enabled, and **Target server**, always
   this server.
 - **Steps**, **Schedules** and **History** (below). Changes from source replaces History while copying a job.
 - **Notifications & Alerts**: e-mail, page, net send, Windows event log and delete, each a level and an operator, with
@@ -512,13 +512,13 @@ The editor shows the step's name and type, then the type's fields. In a narrow e
 step and Delete buttons show only their icons. The types come from the server's `syssubsystems`,
 within the [platform gates](#platform-gates).
 
-- **T-SQL**: a Monaco editor that completes against the step's database, with **Parse** and **Open in query window** (a
+- **T-SQL**: a Monaco editor that completes against the step's database, with **Parse** and **Open in Query Window** (a
   new query tab on the job's connection and the step's database). Parse is `language.parse`: ScriptDom's parser on a
   large-stack backend thread, nothing runs; text nested more than 128 parentheses deep is reported too deep to parse.
   Parsing and "no errors" show beside the command's buttons, errors in a list under the command, where the last ones
   stay until the next answer. Another command or type drops the result.
 - **PowerShell** and **CmdExec**: their own editors, with Run as (the SQL Server Agent service account, or a proxy
-  granted to the step's type, `sp_help_proxy @subsystem_name`) and CmdExec's success exit code. **Load from file…**
+  granted to the step's type, `sp_help_proxy @subsystem_name`) and CmdExec's success exit code. **Load from File…**
   opens main's own dialog filtered to the type's scripts (`.ps1`, `.psm1`, `.psd1`; `.bat`, `.cmd`) plus All files. The
   page names only the step type (`openAgentStepScript`) and gets back only the text, never the path. Main reads with
   Open's encoding detection (a byte order mark, UTF-8, BOM-less UTF-16, else the system's ANSI code page), up to a
@@ -527,7 +527,7 @@ within the [platform gates](#platform-gates).
 - **SSIS package**: [below](#ssis-package-steps).
 - **Analysis Services Command** and **Query**: the command and the Server they run on.
 
-**On success** and **On failure** choose next step, quit with success, quit with failure or go to a named step. On the
+**On Success** and **On Failure** choose next step, quit with success, quit with failure or go to a named step. On the
 last step, Go to the next step makes Agent fail the job even when the step succeeds ("JobManager tried to run a
 non-existent step"), though msdb accepts it. So Add step gives a new last step Quit reporting success, and the step it
 follows goes to the next step if it still quit reporting success. A step read from the job keeps its action, and the
@@ -546,9 +546,9 @@ so Varia never writes a cut command or a renumbering it could not see.
 ##### SSIS package steps
 
 One scroll with the package, its parameters, environment, 32-bit runtime and logging. A command Varia cannot read field
-by field, such as the T-SQL of a step whose type you changed, is edited as text. **Choose a package…** beside it clears
+by field, such as the T-SQL of a step whose type you changed, is edited as text. **Choose a Package…** beside it clears
 the text and opens the fields on the package; the notification's Undo puts the text back, and goes as soon as the step has a
-command again. Once the text can be read, the button is **Show as fields**.
+command again. Once the text can be read, the button is **Show as Fields**.
 
 The package is one combobox (`SsisPackagePicker`) holding its `\SSISDB\Folder\Project\Package` path.
 
@@ -587,7 +587,7 @@ camera, zoom and label pool.
   does not read", and a Start past the steps read is named under Flow checks.
 - An action changed since the job was read is drawn in the accent and tagged "changed".
 - Beside the graph (under it in a narrow pane, which then scrolls, also with the wheel over a command that has nothing
-  more to scroll): the selected step's summary with **Reached from**, the **Flow checks** and the key.
+  more to scroll): the selected step's summary with **Reached From**, the **Flow checks** and the key.
 
 **Flow checks** are warnings that never block Save, and List tags the same steps: a step that never runs (Make Start
 step when its paths lead to the current Start step), a loop (Agent does not count passes), a loop with no way out, and
@@ -637,7 +637,7 @@ graph from History's own `agent.history` view, which runs while an overlay shows
 - The panel has the run (started, duration against the usual time, invoked by, the step that failed, Agent's message),
   every pass in order and the chosen pass's message with Copy. With History's Failed on, the box lists failed runs only
   and says so.
-- **Live run** turns on by itself when the job starts and returns to the previous overlay when it ends (keyboard focus
+- **Live Run** turns on by itself when the job starts and returns to the previous overlay when it ends (keyboard focus
   goes to the Show switch, and the change is announced). It rings the current step with its time on the server's clock
   against its usual time, lights both ways it can go next, and fades the steps to come: Waiting where the steps so far
   lead on success, else On failure only. Its panel has the run against its usual time, the current step (Longer than
@@ -715,7 +715,7 @@ existing job) opens New Job filled from the job's describe ("Copy of …"; `src/
 
 #### Create several
 
-**Create several…** on Changes from source turns the copy into a table in the same tab, one row per new job, with the
+**Create Several…** on Changes from source turns the copy into a table in the same tab, one row per new job, with the
 copy as the template (`src/shared/agent/create-several.ts`).
 
 - An empty cell uses the template's value (grey). A typed one overrides that field for that row only (accent edge);
@@ -730,20 +730,20 @@ copy as the template (`src/shared/agent/create-several.ts`).
 - Check, the last column, stays in view while the others scroll under it, and a field reached with the keyboard scrolls
   clear of it.
 - The selected row's details list every field that differs from the template, with Reset for those not in a visible
-  column. **Open full editor** opens the row as an unsaved job tab ("Row n · name") whose edits go straight back to the
+  column. **Open Full Editor** opens the row as an unsaved job tab ("Row n · name") whose edits go straight back to the
   row (shown as Other changes). Save and Reload are off there, it is read-only while the table shows its review or
   results, and a row removed or created meanwhile leaves the editor a copy of its own.
 - Checks run before anything is sent. A duplicate name among the rows, a name msdb already lists, a cell that cannot be
   used and every error New Job's save refuses block a row. Warnings (a required SSIS parameter without a value, an
   operator not notified) only show.
-- **Review and create** lists what each row sends and the rows it skips. Create sends each row as its own New Job save,
+- **Review and Create** lists what each row sends and the rows it skips. Create sends each row as its own New Job save,
   one after another. Created rows lock with Open; a failed row says msdb's error and was rolled back; a lost connection
   marks the row on its way unknown and sends no more; while the server is gone the header says **Disconnected** and the
-  rows stay where they are. If any jobs remain, **Back to the table** lets you fix and retry those rows.
+  rows stay where they are. If any jobs remain, **Back to the Table** lets you fix and retry those rows.
   **Enable the created jobs** reads the job list once for their ids, then enables each with its own result.
-- The focus: **Create several…** and a row's **Back to the table** put it in the selected row's Name, **Open full
+- The focus: **Create Several…** and a row's **Back to the Table** put it in the selected row's Name, **Open full
   editor** in the editor, **Reset** on the next difference's Reset (after the last one, in Name), and the review and the
-  results on **Back to the table**. When every job was created, the results focus **Close** instead.
+  results on **Back to the Table**. When every job was created, the results focus **Close** instead.
 
 #### Schedules section
 
@@ -809,11 +809,11 @@ Run analytics above a resizable list and detail (rules in `src/shared/agent/job-
   usual time (here, in the header, in Vitals and in the run view, always as hh:mm:ss) is the median of the last 10
   successful runs, so it can differ from the Median tile. A step's usual duration is of its passes together: for a step
   that ran more than once the difference is on its last pass only, marked **total**. The slowest step is named. The last
-  failed step opens with its full message (`agent.historyMessage` for text cut in the grid), **Copy**, **Edit step**
-  (the step of that name as the job is now) and **Start at step**.
+  failed step opens with its full message (`agent.historyMessage` for text cut in the grid), **Copy**, **Edit Step**
+  (the step of that name as the job is now) and **Start at Step**.
 
-**SSIS execution.** A step whose complete message identifies a single SSIS Catalog execution offers **SSIS execution**:
-choose the connected server that hosts the catalog, then **Inspect candidate** or **Inspect beside**. The same execution
+**SSIS execution.** A step whose complete message identifies a single SSIS Catalog execution offers **SSIS Execution**:
+choose the connected server that hosts the catalog, then **Inspect Candidate** or **Inspect Beside**. The same execution
 number can exist on several servers, so compare the package and time with the job step first. The snapshot is read-only
 with no Stop or Re-run, and cannot be the source of **Compare Executions**; start a comparison from a catalog's menu
 instead. The activity drawer and run tabs offer the same. For an ambiguous or shortened reference, **Look up in
@@ -857,7 +857,7 @@ then offers one of:
 - **Copy Job to Right Server…** to create a new job there, also when the right job is missing.
 
 **Copy Job to Server…** (`agent.copyJobToServer`) opens a New Job draft on the destination: disabled by default, proxies
-mapped by name, schedules copied as local ones. A live **Destination Preflight** panel checks:
+mapped by name, schedules copied as local ones. A live **Destination preflight** panel checks:
 
 - step types the destination's platform cannot run (`platformSubsystems`), and proxies, alerts and CPU-idle schedules on
   Managed Instance;
@@ -901,7 +901,7 @@ whose read has the links) and when schedules run.
   `@enabled`, as msdb allows that role. `sysjobschedules` is closed to these logins, so a schedule's jobs are read when
   it is selected (`sp_help_jobs_in_schedule`, which shows SQLAgentUserRole only its own), and Unused counts every job,
   the unseen included.
-- **New schedule** and **Duplicate** edit a draft that Create adds. **Delete** asks at the bottom edge of the
+- **New Schedule** and **Duplicate** edit a draft that Create adds. **Delete** asks at the bottom edge of the
   details, with the focus on Cancel (Escape cancels too), and never forces, so msdb refuses one a job uses (`IN_USE`,
   14372), and says how many jobs.
 
@@ -990,12 +990,12 @@ One screen; the header shows when the alert last fired and how often.
   saved in whole minutes; undoing an edit keeps the stored time as it was.
 - **Notifications**: the alerts that notify it, each a method toggle, and the jobs that notify it, read-only.
 
-**Send test e-mail** runs `sp_notify_operator` through Agent's own Database Mail profile. It is refused before anything
+**Send Test E-mail** runs `sp_notify_operator` through Agent's own Database Mail profile. It is refused before anything
 is sent when Agent has none, the operator is disabled or Database Mail XPs is off. The Agent mail check (Database Mail
 XPs, a profile, Agent using it) shows on the operator and among an alert's warnings. **Delete** on an operator that
 alerts or jobs notify offers Reassign to (`sp_delete_operator @reassign_to_operator`).
 
-#### Operators and notifications
+#### Operators and Notifications
 
 **Operators and Notifications…** (the Alerts and Operators folders' menus or the palette) opens one document per
 connection ("Operators and Notifications - server"). It has two tabs, read-only when there are more notifications than it
@@ -1055,12 +1055,12 @@ job by its name, a header button has it until the jobs are read, then the runs, 
 meanwhile (`LogViewerService.show`). A list that a refused or failed read takes away passes it to the header.
 
 The header has a **Sources** toggle, a **Recycle** menu, Refresh, Delete History… and the Live pill; in a narrow
-document the commands show as icons. Recycle's **Agent log…** and **SQL Server log…** always show, and one that does not
+document the commands show as icons. Recycle's **Agent Log…** and **SQL Server Log…** always show, and one that does not
 apply is grayed and says why. The **Select logs** rail has a search, the jobs the login may see with All jobs, and the
 error logs; at most `historyJobs` jobs may be checked unless all are. The filter bar has Window (24 h, Last 7 days,
 30 days or All), Outcome, a text filter, Step # and Clear. The window uses the server's clock from the same sample.
-**Filter runs** matches job names, step names and messages. **Filter logs** matches error log messages. When you
-check both jobs and error logs, **Filter text** searches both. Each Message column takes the width the others leave
+**Filter Runs** matches job names, step names and messages. **Filter Logs** matches error log messages. When you
+check both jobs and error logs, **Filter Text** searches both. Each Message column takes the width the others leave
 (`fillColumn` in `GridView.ts`), unless you size it.
 
 While Agent cannot run jobs, a header chip (**Agent stopped**, **Agent XPs off**, **Agent unavailable**) says why, as in
@@ -1123,7 +1123,7 @@ no archives, as on Linux, Current shows alone.
   Managed Instance, not on Azure SQL Database. Archives whose last write is before the window are skipped. A row's tone
   follows its parsed `Severity:` (16 and up error, 11 to 15 warning, 10 and below none), and keywords only when there is
   none. **Recycle SQL Server Error Log…** (Recycle ▾ › SQL Server log… in the viewer; `recycleServerErrorLog`,
-  `master.dbo.sp_cycle_errorlog`) works on box SQL Server only, then reloads Management › SQL Server Logs.
+  `master.dbo.sp_cycle_errorlog`) works on box SQL Server only, then reloads Management › SQL Server logs.
 - **Agent error logs** (`agent.errorLog`, `agent.errorLogs`, sysadmin) are listed as "Current - date" and "Archive #1 -
   date", in archive order. Object Explorer's labels come from the same parser (`ErrorLogTime`). **Recycle Agent Error
   Log…** (Recycle ▾ › Agent log… in the viewer, the Error Logs folder or a log, or the palette; `recycleAgentErrorLog`,
@@ -1677,7 +1677,7 @@ msdb error numbers the actions map (AG-2 onward; reads map 15281 to `AGENT_DISAB
 | `ownerLogins` | 1,000 | Logins the job document's owner picker lists (sysadmin; the owner can still be typed) |
 | `scheduleJobChanges` | 64 | Jobs one schedule save may attach or detach |
 | `lastRunRows` | 202 | History rows Job Activity Monitor's last run reads, newest first, before it cancels the rest |
-| `startJobs` | 100 | Jobs one Start, Stop, Enable, Disable, Change owner or Attach schedule from Job Activity Monitor may name |
+| `startJobs` | 100 | Jobs one Start, Stop, Enable, Disable, Change Owner or Attach Schedule from Job Activity Monitor may name |
 | `watchedJobs` | 3 | Jobs the status bar follows with live progress |
 | `serviceStatementMs` | 30,000 | One service Start or Stop statement, in ms |
 | `serviceWaitMs` | 60,000 | How long a Start or Stop waits for the service's new state, in ms |
@@ -1685,7 +1685,7 @@ msdb error numbers the actions map (AG-2 onward; reads map 15281 to `AGENT_DISAB
 | `servicePollMs` | 500 | How often a Start or Stop's wait polls the service's state, in ms |
 | `agentUpWaitMs` | 120,000 | How long the live checks wait for Agent after the server is up, in ms |
 | `profileMs` | 10,000 | The budget of `agent.profile` once it has its Object Explorer slot, in ms (a TIMEOUT value past it, unless msdb already refused the login: then the profile with no role) |
-| `historyMaxRows` | 999,999 | The largest Maximum job history log size SQL Server Agent Properties sends, in rows (rows per job are 1 to it) |
+| `historyMaxRows` | 999,999 | The largest Maximum Job History Log Size SQL Server Agent Properties sends, in rows (rows per job are 1 to it) |
 | `retentionDays` | 7 | The days of history "What this keeps" measures each job's rate over |
 | `retentionJobs` | 200 | Jobs "What this keeps" lists, those with the most rows first; more set `truncated` |
 | `historyAgeDays` | 400 | Whole days of age the purge's row estimate counts separately (older rows count together) |
@@ -1700,22 +1700,22 @@ msdb error numbers the actions map (AG-2 onward; reads map 15281 to `AGENT_DISAB
 | `cryptographicProviders` | 64 | Cryptographic providers New Credential lists (`sys.cryptographic_providers`) |
 | `purgeCount` | 999 | The most days, weeks or months "Delete old history now" goes back (999 months stays inside `datetime`) |
 | `notificationChanges` | 64 | Notification changes one alert or operator save makes (each one msdb call) |
-| `newOperators` | 4 | Operators an alert save creates in place (the inline New operator) |
+| `newOperators` | 4 | Operators an alert save creates in place (the inline New Operator) |
 | `alertMessageChars` | 512 | Characters of an alert's additional notification message |
-| `alertKeywordChars` | 100 | Characters of an alert's "Message contains" text |
+| `alertKeywordChars` | 100 | Characters of an alert's "Message Contains" text |
 | `conditionChars` | 512 | Characters of a performance condition (object\|counter\|instance\|comparator\|value) |
 | `addressChars` | 100 | Characters of an operator's e-mail, pager and net send addresses |
 | `alertDelaySeconds` | 86,400 | The most seconds an alert waits between responses |
 | `counterRows` | 4,000 | Performance counters the alert document's pickers list |
 | `counterInstances` | 500 | Instances one counter's current values list |
-| `recommendedAlerts` | 16 | Alerts one Add recommended alerts creates |
-| `alertRows` | 1,000 | Alerts the Operators and notifications grid reads |
+| `recommendedAlerts` | 16 | Alerts one Add Recommended Alerts creates |
+| `alertRows` | 1,000 | Alerts the Operators and Notifications grid reads |
 | `operatorRows` | 500 | Operators one listing reads |
 | `stepCommandChars` | 100,000 | Characters of one step's command in a job save |
 | `stepCommandTotalChars` | 1,000,000 | Characters of all the steps' commands in one job save |
 | `stepOutputChars` | 200 | Characters of a step's output file path (`sysjobsteps.output_file_name`) |
-| `stepRetries` | 9,999 | A step's largest Retry attempts |
-| `stepRetryMinutes` | 9,999 | A step's largest Retry interval, in minutes |
+| `stepRetries` | 9,999 | A step's largest Retry Attempts |
+| `stepRetryMinutes` | 9,999 | A step's largest Retry Interval, in minutes |
 | `parseChars` | 250,000 | Characters the step editor's Parse sends (`language.parse`) |
 | `parseErrors` | 100 | Errors one Parse reports; more set `truncated` |
 

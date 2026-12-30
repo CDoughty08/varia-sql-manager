@@ -443,7 +443,7 @@ describe('Compare popover', () => {
     vi.mocked(view.handle(view.keys[0]).diff).mockImplementationOnce(() => new Promise<DiffAnswer>(yes => { finish = yes }))
     await act(async () => { view.button('Compare')!.click() })
     view.draw()
-    const swap = view.popover()!.querySelector<HTMLButtonElement>('button[aria-label="Swap old and new"]')!
+    const swap = view.popover()!.querySelector<HTMLButtonElement>('button[aria-label="Swap Old and New"]')!
     swap.focus()
     act(() => { swap.click() })
     view.draw()

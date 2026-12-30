@@ -198,7 +198,7 @@ export const agentOperatorText = {
   deleteTitle: (name: string) => `Delete operator ${name}?`,
   deleteUses: (alerts: number, jobs: number) => `It is notified by ${alerts} alert${alerts === 1 ? '' : 's'} and ${jobs} job${jobs === 1 ? '' : 's'}.`,
   deleteUnused: 'Nothing notifies it.',
-  reassign: 'Move its notifications to',
+  reassign: 'Move Its Notifications To',
   dropAll: 'Nobody (drop them)',
   deleteNow: 'Delete runs at once: it is not part of Save.'
 } as const

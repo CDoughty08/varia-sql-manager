@@ -159,9 +159,9 @@ function Filters({ state, service, clearSeq, onClear }: { readonly state: JobHis
       <label className="checkbox-label"><input type="checkbox" checked={filters.varia} onChange={event => { const varia = event.target.checked; updateWithDrafts(current => ({ ...current, varia })) }} /><span>Started from Varia</span></label>
       <CommitField id={`${id}-jobs-search`} label="Search" type="search" value={state.text} draft={searchDraft} onDraft={setSearchDraft} placeholder="Job ID, user, destination, SQL" size="wide" onCommit={text => service.setText(id, text)} />
       {filters.jobs?.length ? <span className="bq-jobs-pinned">{filters.jobs.length === 1 ? `Job ${filters.jobs[0].jobId}` : `${filters.jobs.length} jobs`}
-        <button type="button" aria-label="Show every job" onMouseDown={preventBlur} onClick={() => updateWithDrafts(({ jobs: _jobs, ...current }) => current)}><Icon name="close" /></button></span> : null}
+        <button type="button" aria-label="Show Every Job" onMouseDown={preventBlur} onClick={() => updateWithDrafts(({ jobs: _jobs, ...current }) => current)}><Icon name="close" /></button></span> : null}
       <button type="button" className="ssis-filter-clear" disabled={jobHistoryActiveFilters(filters, state.text) === 0 && !hasDraft} onMouseDown={preventBlur}
-        onClick={() => { setStatementsDraft(''); setSearchDraft(''); onClear() }}><Icon name="clear-all" />Clear filters</button>
+        onClick={() => { setStatementsDraft(''); setSearchDraft(''); onClear() }}><Icon name="clear-all" />Clear Filters</button>
     </div>
   </div>
 }
@@ -201,7 +201,7 @@ function ConfirmPopover({ id, confirm, service, root }: {
       <p id={textId}>{confirm.question}</p>
       <div className="ssis-stop-actions">
         <button type="button" className={cancel ? 'danger' : undefined} onClick={() => service.answerConfirm(id, true)}>{cancel ? 'Cancel Job' : 'Re-run'}</button>
-        <button type="button" data-autofocus="" onClick={() => service.answerConfirm(id, false)}>{cancel ? 'Keep running' : "Don't Re-run"}</button>
+        <button type="button" data-autofocus="" onClick={() => service.answerConfirm(id, false)}>{cancel ? 'Keep Running' : "Don't Re-run"}</button>
       </div>
     </div>
   </StateChipPopover>
@@ -274,7 +274,7 @@ function Details({ state, service, prices }: { readonly state: JobHistoryState; 
   return <section className="bq-jobs-details" aria-label="Job details">
     <div className="bq-jobs-details-head">
       <strong>{selected ? selected.jobId : 'Job details'}</strong>
-      <button type="button" className="icon-button" aria-label="Close details" onClick={() => service.closeDetails(state.id)}><Icon name="close" /></button>
+      <button type="button" className="icon-button" aria-label="Close Details" onClick={() => service.closeDetails(state.id)}><Icon name="close" /></button>
     </div>
     {selected && <div className="bq-jobs-actions" role="group" aria-label="Job actions">
       {visibleActions.map(({ action, command, label }) => {
@@ -284,9 +284,9 @@ function Details({ state, service, prices }: { readonly state: JobHistoryState; 
       })}
       {service.canToggleStatements(state.id) && <button type="button" className="ui-button" data-control-variant="secondary" data-control-size="dense" aria-pressed={service.expanded(state.id, selected.jobId)}
         onClick={() => service.toggleExpanded(state.id, { jobId: selected.jobId, ...selected.location ? { location: selected.location } : {} })}>
-        {service.expanded(state.id, selected.jobId) ? 'Hide statements in grid' : 'Show statements in grid'}</button>}
-      <button type="button" ref={moreRef} className="ui-button icon-button" data-control-variant="secondary" data-control-size="dense" aria-label="More job actions"
-        aria-haspopup="menu" aria-expanded={!!menuFor && menuFor === moreButton.current} title="More job actions"
+        {service.expanded(state.id, selected.jobId) ? 'Hide Statements in Grid' : 'Show Statements in Grid'}</button>}
+      <button type="button" ref={moreRef} className="ui-button icon-button" data-control-variant="secondary" data-control-size="dense" aria-label="More Job Actions"
+        aria-haspopup="menu" aria-expanded={!!menuFor && menuFor === moreButton.current} title="More Job Actions"
         onClick={event => { menus.openForElement(event.currentTarget, { keyboard: event.detail === 0 }) }}><Icon name="ellipsis" /></button>
     </div>}
     <div className="bq-jobs-details-body">

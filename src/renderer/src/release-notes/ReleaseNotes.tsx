@@ -39,7 +39,7 @@ export default function ReleaseNotes({ documentId }: { readonly documentId: stri
   const installedNotes = installed && releaseNotesFor(installed)
   return <DocumentFrame key={version ?? 'unavailable'} id={documentId} title="Release Notes" subtitle={version ? `Version ${version}` : 'Version unavailable'}
     attributes={{ 'data-release-notes': documentId }}
-    tools={<label className="release-note-picker">Release<select aria-label="Release version" value={version ?? ''} onChange={event => releaseNotes.select(event.target.value)}>
+    tools={<label className="release-note-picker">Release<select data-release-version aria-label="Release Version" value={version ?? ''} onChange={event => releaseNotes.select(event.target.value)}>
       {!version && <option value="">Choose a release</option>}
       {options.map(option => <option key={option} value={option}>{option}{option === installed ? ' — installed' : ''}{releaseNotesFor(option) ? '' : ' — notes unavailable'}</option>)}
     </select></label>}

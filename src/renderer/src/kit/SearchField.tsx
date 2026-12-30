@@ -6,7 +6,7 @@ interface Props extends Omit<InputHTMLAttributes<HTMLInputElement>, 'type' | 'va
   readonly label: string
   readonly value: string
   readonly onChange: (value: string) => void
-  /** The clear button's name, where the page has another button called Clear search. */
+  /** The clear button's name, where the page has another button called Clear Search. */
   readonly clearLabel?: string
   readonly inputRef?: Ref<HTMLInputElement>
   /** A class for the box's place and width only; its height, text and focus ring are the shared ones. */
@@ -22,7 +22,7 @@ interface Props extends Omit<InputHTMLAttributes<HTMLInputElement>, 'type' | 'va
  * is text. Escape clears the text first; in an empty box it goes on to whatever holds the box, so the next Escape closes a
  * popover or dialog. A field's own `onKeyDown` runs first and keeps a key by preventing its default.
  */
-export default function SearchField({ label, value, onChange, clearLabel = 'Clear search', inputRef, className, landmark, children, onKeyDown, disabled, ...input }: Props) {
+export default function SearchField({ label, value, onChange, clearLabel = 'Clear Search', inputRef, className, landmark, children, onKeyDown, disabled, ...input }: Props) {
   const keyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     onKeyDown?.(event)
     if (event.defaultPrevented || event.key !== 'Escape' || !value || event.nativeEvent.isComposing || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return

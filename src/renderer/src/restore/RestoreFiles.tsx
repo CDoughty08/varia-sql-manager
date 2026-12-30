@@ -31,7 +31,7 @@ export function FilesGeneralSection({ state, draft, facts, service, problems }: 
     <Problems problems={problems} />
     <h3 className="properties-group-title">Destination to restore</h3>
     <div className="properties-fields">
-      <PropertyField id={destinationId} label="To database:" note={note} error={destinationError} onLeave={() => service.leaveDestination(state.id)} {...draft.destination ? {} : { reserve: restoreNeeds.filesDatabase }}>
+      <PropertyField id={destinationId} label="To Database:" note={note} error={destinationError} onLeave={() => service.leaveDestination(state.id)} {...draft.destination ? {} : { reserve: restoreNeeds.filesDatabase }}>
         <select id={destinationId} className="property-input" {...fieldAria(destinationId, { note, error: destinationError })} value={draft.destination} onChange={event => update({ destination: event.target.value })}>
           {!draft.destination && <option value="" />}
           {toDatabase.map(name => <option key={name} value={name}>{displayText(name)}</option>)}
@@ -129,13 +129,13 @@ export function FilesOptionsSection({ state, draft, facts, service, problems, br
       {!standby && <p className="field-note" id={standbyId}>{restoreMessages.standbyOnline}</p>}
     </fieldset>
     <div className="properties-fields">
-      <PathField id={fieldId(state.id, 'standby')} label="Rollback undo file:" value={draft.standbyFile} disabled={draft.recovery !== 'standby'} purpose="backup" mustExist={false} browse={browse} onChange={standbyFile => update({ standbyFile })} />
+      <PathField id={fieldId(state.id, 'standby')} label="Rollback Undo File:" value={draft.standbyFile} disabled={draft.recovery !== 'standby'} purpose="backup" mustExist={false} browse={browse} onChange={standbyFile => update({ standbyFile })} />
     </div>
     <h3 className="properties-group-title">Log backup</h3>
     {check('Back up the log and restore it to bring the files online (WITH COPY_ONLY)', files.logBackup && backup, logBackup => update({ files: { ...files, logBackup } }), !backup,
       backup || backupWhy ? `${logBackupFileId}-note` : undefined)}
     <div className="properties-fields">
-      <PathField id={logBackupFileId} label="Log backup file:" value={files.logBackupFile} disabled={!(files.logBackup && backup)} purpose="backup" mustExist={false} browse={browse}
+      <PathField id={logBackupFileId} label="Log Backup File:" value={files.logBackupFile} disabled={!(files.logBackup && backup)} purpose="backup" mustExist={false} browse={browse}
         note={backup ? restoreMessages.filesStayRestoring : backupWhy} onChange={logBackupFile => update({ files: { ...files, logBackupFile } })} />
     </div>
   </div>

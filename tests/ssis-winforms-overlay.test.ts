@@ -93,7 +93,7 @@ describe('WinFormsOverlay & SsisStudioService WinForms state', () => {
     expect(host.textContent).toContain('OLE DB Source — Customers')
     expect(host.textContent).toContain('Data Flow Component (IDtsComponentUI)')
     expect(host.textContent).toContain('SQL Server 2025 (17.0)')
-    expect(host.textContent).toContain('Starting Host')
+    expect(host.textContent).toContain('Starting host')
   })
 
   it('syncs winFormsSession through SsisStudioService onWinFormsChanged and clears overlay on forceCloseWinFormsHost', async () => {

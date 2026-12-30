@@ -1,4 +1,4 @@
-// The React shell of a live chart: it mounts the canvas, the legend and "View as table", and hands everything else to
+// The React shell of a live chart: it mounts the canvas, the legend and "View as Table", and hands everything else to
 // ChartView, which draws from the probe's ring and redraws on the view's ticks. The table is a results grid (LocalGrid,
 // card) in the plot's place, as many rows tall as the plot has room for, so neither the card nor the canvas changes size
 // when it shows; each tick swaps in a newly sampled table. Sparklines (a tile's trace) have
@@ -31,12 +31,12 @@ export interface LiveChartProps {
   readonly labels?: ChartLabels
   readonly surface?: ChartSurface
   readonly link?: ChartLink
-  /** Rows "View as table" shows at most (up to 120). */
+  /** Rows "View as Table" shows at most (up to 120). */
   readonly tableRows?: number
   /** Whether the table shows instead of the plot; the chart keeps this itself unless it is given. */
   readonly tableShown?: boolean
   readonly onTableShownChange?: (shown: boolean) => void
-  /** The "View as table" button under the plot; true by default. A document that offers the choice elsewhere (its catalogue,
+  /** The "View as Table" button under the plot; true by default. A document that offers the choice elsewhere (its catalogue,
    *  a card's title row with ChartTableToggle) passes false, and drives the table with `tableShown`. */
   readonly tableToggle?: boolean
   /** A table toggle in the card's title row, and any buttons after it, stay clear of the tooltip. */
@@ -102,7 +102,7 @@ export function ChartLineSwatch({ at, color, width = 2 }: { readonly at: number;
 
 /** Swaps a chart's plot and its table. It says what a press shows, and keeps the room of either label. */
 export function ChartTableToggle({ shown, onToggle, ref }: { readonly shown: boolean; readonly onToggle: () => void; readonly ref?: RefObject<HTMLButtonElement | null> }) {
-  return <button ref={ref} type="button" className="live-chart-toggle" data-label={shown ? 'View as table' : 'View as chart'} onClick={onToggle}>{shown ? 'View as chart' : 'View as table'}</button>
+  return <button ref={ref} type="button" className="live-chart-toggle" data-label={shown ? 'View as Table' : 'View as Chart'} onClick={onToggle}>{shown ? 'View as Chart' : 'View as Table'}</button>
 }
 
 export function LiveChart(props: LiveChartProps) {

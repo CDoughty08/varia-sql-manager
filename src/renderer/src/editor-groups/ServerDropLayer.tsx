@@ -222,7 +222,7 @@ function DropCard({ hover, drag, mode }: { hover: DropHover; drag: ServerDrag; m
     const existing = targets.find(item => item.connectionId === drag.connectionId)
       ?? (to?.targetId ? targets.find(item => item.targetId === to.targetId) : undefined)
     const previewDb = drag.database ?? existing?.database ?? to?.database
-    const dbText = several ? '' : `${dragProvider === 'bigquery' ? 'Default dataset' : 'Database'}: ${previewDb || (dragProvider === 'bigquery' ? 'none' : 'master')}.`
+    const dbText = several ? '' : `${dragProvider === 'bigquery' ? 'Default Dataset' : 'Database'}: ${previewDb || (dragProvider === 'bigquery' ? 'none' : 'master')}.`
     const paneNote = document?.multiMode === 'cross'
       ? ` Targets the ${dragProvider === 'bigquery' ? 'GoogleSQL' : 'Transact-SQL'} pane.`
       : ''

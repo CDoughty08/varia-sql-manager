@@ -408,7 +408,7 @@ describe('SSIS Studio Downstream Schema Propagation (PR 7A)', () => {
       onDismissPropagationBanner: () => {}
     }))
     expect(bannerHtml).toContain('4 downstream schema changes detected')
-    expect(bannerHtml).toContain('Review &amp; Propagate')
+    expect(bannerHtml).toContain('Review &amp; propagate')
     expect(bannerHtml).toContain('1 safe')
     expect(bannerHtml).toContain('2 warnings')
     expect(bannerHtml).toContain('1 breaking')

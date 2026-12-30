@@ -939,7 +939,7 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
   /** Why the form's Change or Attach is not offered now, or undefined when it is. */
   formUnavailable(id: string): string | undefined {
     const state = this.get(id), form = state?.form
-    if (!state || !form) return 'Open Change owner, Attach schedule or Change category first.'
+    if (!state || !form) return 'Open Change Owner, Attach Schedule or Change Category first.'
     if (!this.live(id)) return 'Connect to the server first.'
     if (state.bulk?.running) return 'A bulk action is running in this monitor.'
     if (form.state === 'loading') return 'Reading…'

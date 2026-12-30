@@ -59,7 +59,7 @@ function StopAction({ item, target }: { readonly item: Item; readonly target: st
   }
   if (confirmation === 'asking') return <div className="watching-confirm" role="group" aria-label={`Stop ${target}?`}>
     <span>Stop #{executionId} after its current work?</span>
-    <button type="button" className="ui-button" data-control-variant="secondary" onClick={send} aria-label={`Confirm stop ${target}`}>Stop Operation</button>
+    <button type="button" className="ui-button" data-control-variant="secondary" onClick={send} aria-label={`Confirm Stop Operation ${target}`}>Stop Operation</button>
     <button type="button" className="ui-button" data-control-variant="secondary" autoFocus onClick={() => setConfirmation('cancelled')}>Cancel</button>
   </div>
   return <button type="button" className="ui-button" data-control-variant="secondary" autoFocus={confirmation === 'cancelled'} aria-label={`Stop ${target}`} onClick={() => {
@@ -190,7 +190,7 @@ export default function WatchingStatus() {
               {!enabled && <span className="field-note">Connection unavailable</span>}
               {items.map(item => <div key={item.entry.key} className="watching-entry" data-displaced={item.displaced}>
                 <WatchLink item={item} enabled={enabled} onOpen={() => show(item.entry, item.open)}
-                  label={`${catalog ? 'Open execution' : 'View job activity for'} ${item.name} on ${label}`} />
+                  label={`${catalog ? 'Open Execution' : 'View Job Activity for'} ${item.name} on ${label}`} />
                 <div className="watching-actions">
                   {item.stop && <WatchStop item={item} label={label} enabled={enabled} />}
                   <button type="button" className="ui-button" data-control-variant="secondary"

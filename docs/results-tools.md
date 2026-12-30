@@ -6,7 +6,7 @@ Open two queries in separate [editor groups](editor-groups.md) and execute both.
 messages and plans. You can keep one grid visible while you read the other query's messages. Moving a query
 to another group or window takes its output with it.
 
-Each query tab remembers its **Tabs** or **Stacked** layout, **White space**, **Sort text by** and **Row Size**
+Each query tab remembers its **Tabs** or **Stacked** layout, **White Space**, **Sort Text By** and **Row Size**
 choices. It also remembers whether **Column Profile** and **Cell Preview** are open, their widths, the
 profile's **Selected Columns Only** choice and the height of the [Messages strip](#reading-messages). These
 choices last across reruns until you close the query tab or Varia. Set defaults for the grid's choices in
@@ -19,12 +19,12 @@ second monitor, move the query there.
 
 - **Ctrl+R** (**⌘R** on macOS) shows or hides output for the current query. **F5** runs the query again while the focus is anywhere in its output, such as after a click on its text or a blank part.
   An F5 shortcut of your own goes first there. **Options › Environment › Shortcuts** lists this one with the scope **Query Output**; removing it keeps F5 in the editor.
-  **F6** moves focus between that query's editor and output. **Hide output** returns the space to the editor and keeps the data.
+  **F6** moves focus between that query's editor and output. **Hide Output** returns the space to the editor and keeps the data.
   An ordinary run opens output when it starts. If you hide output during the run, it opens again on completion
   without changing your active tab or window.
-- **Output hidden** on the Query Bar brings back the selected view. A dot marks new content. Errors in
+- **Output Hidden** on the Query Bar brings back the selected view. A dot marks new content. Errors in
   Messages or a failed plan estimate change the button's appearance. In a narrow group, look for its icon.
-- After a single SELECT, choose **View retained results** beside the SQL to reopen the matching grid without
+- After a single SELECT, choose **View Retained Results** beside the SQL to reopen the matching grid without
   executing the query again. This [query hint](language-services.md#revisit-a-completed-statement) works in
   Tabs and Stacked layouts while Varia still holds the result and the SQL and connection match the run.
 - Choose **Window › Toggle Output Position** to switch between Right and Below, then drag the divider
@@ -52,14 +52,14 @@ where a `SELECT *` stood stops naming for the rest of the batch.
 
 ## Grid menu
 
-Right-click a header or cell, or press Shift+F10 in the grid. The grid menu and **More results tools** keep the
+Right-click a header or cell, or press Shift+F10 in the grid. The grid menu and **More Results Tools** keep the
 query and result you chose when you opened the menu. If you rerun the query or replace the result, reopen the menu
 on the new result. A header's menu is shorter than a cell's: it leaves out **Preview Cell** and **Update Pivot**, and **Compare Results…**, **Pin as
 Baseline…**, **Pivot Results…**, the **View** switches other than **Column Profile**, **Export All Results to Excel…** and
-**Close Results**, which **More results tools** also has. Reopen the grid menu after a sort or filter changes which rows it shows, too. Assign shortcuts
+**Close Results**, which **More Results Tools** also has. Reopen the grid menu after a sort or filter changes which rows it shows, too. Assign shortcuts
 to column commands in Tools > Options > Environment > Shortcuts.
 
-- **Copy** (`Ctrl+C` / `⌘C`) copies a single selected cell **raw** by default (retaining line breaks, tabs and leading/trailing spaces verbatim, replacing only NUL bytes with a space so the clipboard never truncates). Multi-cell selections follow **Line breaks and tabs when copying multiple cells** (`queryResults.grid.copyMultiline` under Options › Query Results › SQL Server › Results to Grid: Replace with spaces, Quote for spreadsheets, or Retain verbatim (Raw)). **Copy with Headers** (`Ctrl+Shift+C` / `⇧⌘C`), and **Copy** when **Include column headers when copying results** is on, always flattens cells to tab-separated text so header-aligned pastes stay on one line per row. Overlapping non-aligned Ctrl-selected blocks are refused with a clear message (matching Excel) so cells are never silently duplicated; blocks sharing exact rows or exact columns still merge cleanly.
+- **Copy** (`Ctrl+C` / `⌘C`) copies a single selected cell **raw** by default (retaining line breaks, tabs and leading/trailing spaces verbatim, replacing only NUL bytes with a space so the clipboard never truncates). Multi-cell selections follow **Line Breaks and Tabs When Copying Multiple Cells** (`queryResults.grid.copyMultiline` under Options › Query Results › SQL Server › Results to Grid: Replace with spaces, Quote for spreadsheets, or Retain verbatim (Raw)). **Copy with Headers** (`Ctrl+Shift+C` / `⇧⌘C`), and **Copy** when **Include column headers when copying results** is on, always flattens cells to tab-separated text so header-aligned pastes stay on one line per row. Overlapping non-aligned Ctrl-selected blocks are refused with a clear message (matching Excel) so cells are never silently duplicated; blocks sharing exact rows or exact columns still merge cleanly.
 - **Copy Raw** (under **Copy Special**) copies the current selection (one cell or many) without flattening line breaks or tabs inside cells.
 - **Copy Special** also offers **Copy as Quoted TSV (Excel)** (RFC-style double-quoted tab-separated fields so spreadsheets keep multiline cells inside one cell), **Copy as CSV** (RFC 4180), **Copy as JSON** (JSON array of row objects, one object per line), **Copy as SQL IN** / **Copy as SQL IN (Distinct)** (single-column selections formatted as dialect-aware `IN (...)` predicates, omitting `NULL`s cleanly), **Copy as INSERT INTO** (dialect-aware multi-row `INSERT INTO ... VALUES` statements using `#Name` or a clean fallback table name, chunked at 1,000 rows per statement for SQL Server), and **Copy as Markdown Table** (pipe/HTML-escaped GFM tables with numeric columns right-aligned).
 - **Copy Column Name**: the raw name only (an unnamed column copies an empty string).
@@ -69,7 +69,7 @@ to column commands in Tools > Options > Environment > Shortcuts.
   The initial width of a result column is capped at 400 px. An ellipsis marks text that does not fit.
   Widen the column or open **Preview Cell** to see more. Copy reads the stored value. If a storage limit
   truncated that value, its ellipsis stays visible even after you widen the column.
-- **Columns** (grid menu › **Columns**, results toolbar **Choose Columns** button, **More results tools**, or Command Palette):
+- **Columns** (grid menu › **Columns**, results toolbar **Choose Columns** button, **More Results Tools**, or Command Palette):
   the grid context menu offers **Pin / Unpin Column**, **Pin Columns Up to Here**, **Hide Column**, **Unpin All Columns**,
   **Show All Columns**, and **Choose Columns…** on the clicked or active column; the Command Palette offers
   **Choose Columns…**, **Unpin All Columns**, and **Show All Columns**.
@@ -109,10 +109,10 @@ to column commands in Tools > Options > Environment > Shortcuts.
   header shows only active sort and filter indicators. Right-click the header to sort or filter at that width.
 - A column header's sort button sorts ascending, then descending, then back to the original order. Shift+click adds
   further columns. The grid menu has Sort Ascending, Sort Descending, **Then Sort** (Ascending or Descending, as a further column) and Clear Sort.
-- **Sort text by** orders text by value (the column's collation, NULL first ascending), character count or byte count.
+- **Sort Text By** orders text by value (the column's collation, NULL first ascending), character count or byte count.
   Byte count also applies to binary columns. Changing this choice re-sorts affected in-memory grids in the current
   query tab. It leaves windowed BigQuery results alone. Sorting those grids directly runs a billed query after an estimate.
-- **White space** marks spaces and tabs or all white space, including line breaks, without changing copied or saved
+- **White Space** marks spaces and tabs or all white space, including line breaks, without changing copied or saved
   values. The results toolbar changes the marks only in that query tab. Other grids, including live grids, share
   the setting in Options.
 - float and real values show SSMS's 15 and 7 significant digits, but sorts, filters, the funnel's distinct values,
@@ -137,9 +137,9 @@ to column commands in Tools > Options > Environment > Shortcuts.
   filters by a condition such as Equals, Does not equal, Between, Is NULL or Is not NULL. For **Between**, choose the
   lowest and highest values side by side. Both are included.
 - Beside the values, an **action list** changes with what you are doing, and each action shows how many values it
-  touches: **Tick all**, **Untick all** and **Invert ticks**; with a search, **Tick the matches**, **Tick only the
-  matches** (unticking every other value) and **Untick the matches**, with Tick all and Untick all apart; with two or more
-  values selected, **Tick the selected**, **Untick the selected** and **Tick only the selected**. An action that would
+  touches: **Tick All**, **Untick All** and **Invert Ticks**; with a search, **Tick the Matches**, **Tick Only the
+  Matches** (unticking every other value) and **Untick the Matches**, with Tick All and Untick All apart; with two or more
+  values selected, **Tick the Selected**, **Untick the Selected** and **Tick Only the Selected**. An action that would
   touch no value is off. The line under the lists counts the values and the ticked ones.
 - Selecting a value is not ticking it: the highlight marks the values you are about to act on, the check box what the
   filter keeps. A click ticks a value and selects it alone; Ctrl+click (⌘-click on macOS) adds a value to the selection
@@ -166,7 +166,7 @@ to column commands in Tools > Options > Environment > Shortcuts.
   transposed grid's row), narrower than its kept width when neither side has room for that, so it covers the values it
   filters only when a column leaves too little room on both sides. Drag its corner grip to resize it; it stays on the
   side it was on while you drag. The size is kept
-  for every grid as **Column filter width** and **Column filter height** in Options › Query Results › SQL Server ›
+  for every grid as **Column Filter Width** and **Column Filter Height** in Options › Query Results › SQL Server ›
   Results to Grid.
 - A sort or filter that fails leaves the grid as it was and shows the whole reason in a notification, which stays until
   you dismiss it or the same action fails again on that result. A funnel's values that cannot be listed say why in the funnel.
@@ -208,7 +208,7 @@ to column commands in Tools > Options > Environment > Shortcuts.
   A comparison's panel is titled Column profile with the comparison's name under it ("Differences: Result 1 →
   Result 3"), and a Pivot's names the Pivot, never the number Varia gave it. A comparison's cards show each column's
   changes instead of its values: a bar and "N changed · N differ only by collation · N added · N removed · N same", with
-  ⚷ on key columns; **Show value statistics** shows the usual figures and histogram, of the new side's values (the old
+  ⚷ on key columns; **Show Value Statistics** shows the usual figures and histogram, of the new side's values (the old
   side's for removed rows), as its caption says. Each comparison remembers this choice while you view other
   results. Rebuilding the comparison starts with change counts again.
   The panel follows the grid's selection: the cards of the selected columns are tinted, the active cell's column's card
@@ -301,10 +301,10 @@ its column's sort button and a bar along the grid's top.
 grid's strip says so while the query keeps reading and counting, with **Stop query** (Cancel Executing Query, Alt+Pause on
 Windows and Linux; Tab reaches it from the grid, Enter or Space presses it; it then reads **Canceling…** until the server has stopped the query). Kept rows stay; when the query ends the
 button goes and focus returns to the grid. Messages names the budget's size as the strip does ("<1 MB" for a budget below
-one). The **Maximum rows kept per execution** strip has no button; the toolbar's Cancel still stops the query. That limit
+one). The **Maximum Rows Kept per Execution** strip has no button; the toolbar's Cancel still stops the query. That limit
 counts over every result set of one execution, SQL Server's batches and a BigQuery script's statements alike. Per-cell
-storage caps (**Maximum characters retrieved (non-XML data)**, **Maximum characters retrieved (XML and JSON data)**, and
-**Maximum bytes retrieved (binary data)** under Options › Query Results › SQL Server › Results to Grid) default to
+storage caps (**Maximum Characters Retrieved (non-XML data)**, **Maximum Characters Retrieved (XML and JSON data)**, and
+**Maximum Bytes Retrieved (binary data)** under Options › Query Results › SQL Server › Results to Grid) default to
 65,535 characters, 2,097,152 characters, and 32,766 bytes respectively and can be adjusted up to 2,097,152 characters
 (non-XML text) or 4,194,304 characters/bytes (XML/JSON and binary), always bounded by the 8 MiB per-row limit and the
 result memory limit.
@@ -382,12 +382,12 @@ and the result's sort or filter, and is not offered once the backend has stopped
 
 **Compare Results…** (grid menu; palette, not offered while Results is hidden; toolbar **Compare Results**, hidden when
 narrow) opens the Compare popover under the toolbar button or at the grid's top right. That grid is new (+),
-the picked result old (−); **Swap old and new** turns them. Names read old → new ("Differences: Result 1 → Result 3"),
+the picked result old (−); **Swap Old and New** turns them. Names read old → new ("Differences: Result 1 → Result 3"),
 with " (exact text)" after them when Exact text is on.
 
 - Offered: complete in-memory Tables sharing 1 to 4,092 columns (never Pivots, comparisons, or plan sets; the backend
-  refuses them too), grouped into **This tab** (the current run's other results), **Pinned Baselines (N)**, and
-  **Open Results from Other Tabs**. Windowed BigQuery results in other tabs appear disabled with **Load result into
+  refuses them too), grouped into **This tab** (the current run's other results), **Pinned baselines (N)**, and
+  **Open results from other tabs**. Windowed BigQuery results in other tabs appear disabled with **Load result into
   memory first** (and **Expired in BigQuery** / **Not enough free memory** when unavailable). One same-tab candidate with
   no baselines or other-tab targets shows no list; otherwise each candidate shows its rows and an amber "2 of 3 columns"
   chip when a column does not pair.
@@ -396,8 +396,8 @@ with " (exact text)" after them when Exact text is on.
   after re-running or from any other query tab. Up to **8 baselines** may be pinned at once, sharing a dedicated
   **25% share of result memory** (`TOO_LARGE` when either limit is exceeded; windowed BigQuery results must be loaded into
   memory first). Baselines survive tab re-execution and tab close, and clear automatically if the SQL backend restarts.
-  Both the Compare popover (**Pinned Baselines**) and the status bar's **Memory** popover (**Pinned baselines**, listed
-  independently of the largest-results list) offer inline **Rename** and **Unpin / Release** (plus **Release all** in
+  Both the Compare popover (**Pinned baselines**) and the status bar's **Memory** popover (**Pinned baselines**, listed
+  independently of the largest-results list) offer inline **Rename** and **Unpin / Release** (plus **Release All** in
   Memory). Pinning shares immutable page payloads copy-on-write so pinning is fast. A baseline reserves its full size on
   its own against both the 25% baseline limit and overall result memory until unpinned (or the backend restarts); while
   its source result is still open, those rows are counted twice.
@@ -459,14 +459,14 @@ closes the popover. Closing a picked result clears the selection.
 
 A comparison's strip links its two inputs while open; a closed input reads "Result 1 (closed)" (and an unpinned baseline
 or closed other-tab result names the gone side). The comparison itself stays readable when an input tab closes, re-runs,
-or a pinned baseline is unpinned, while in-place rebuild actions (Swap sides, Match, Rows, Layout, Exact text) become
+or a pinned baseline is unpinned, while in-place rebuild actions (Swap Sides, Match, Rows, Layout, Exact text) become
 unavailable and say why; if an input closes or is unpinned while a change runs, that change is cancelled.
 
 ### Rows of a comparison
 
 **Rows** in the comparison toolbar is **All rows** (every row, unchanged ones uncoloured) or **Changes only** (changed,
 added and removed rows). New comparisons use **Options › Query Results › SQL Server › Results to Grid › Comparisons ›
-Rows of a comparison** (`queryResults.compare.rows`, All rows by default); the toolbar changes one comparison in place.
+Rows of a Comparison** (`queryResults.compare.rows`, All rows by default); the toolbar changes one comparison in place.
 With Changes only and no sort or filter on the comparison, a dashed rule above a row marks unchanged rows left out before
 it, and one under the last row those after it; the row's number names them ("312 unchanged rows hidden", "12 unchanged
 rows hidden after it") in its tooltip and for screen readers. The toolbar counts the unchanged rows, and says how many
@@ -480,7 +480,7 @@ with Changes only.
 
 ### Match rows by
 
-**Match** in the comparison toolbar (**Match Rows By…** in More results tools and the palette) opens a menu: **Automatic**
+**Match** in the comparison toolbar (**Match Rows By…** in More Results Tools and the palette) opens a menu: **Automatic**
 (a column unique in both, else whole rows), **Row position** (1st with 1st), **Whole rows** (every compared column equal)
 or **Key columns**, a searchable list of the paired columns with their types where you tick up to 16 for a composite key
 (arrows move, Space ticks). NULL matches NULL. **Apply** changes the comparison in place; Escape or Cancel closes it.
@@ -507,23 +507,23 @@ buttons are unavailable and say why.
 
 ### The comparison toolbar
 
-Above each comparison's grid: its title, its sides (each a link to that result, − old then + new) with **⇄ Swap sides**
-between them, **Match**, **Rows**, **Layout** (One row, Two rows), **Exact text**, the chips, **Previous difference**
-and **Next difference** with the position ([Moving between differences](#moving-between-differences)), **Column
+Above each comparison's grid: its title, its sides (each a link to that result, − old then + new) with **⇄ Swap Sides**
+between them, **Match**, **Rows**, **Layout** (One row, Two rows), **Exact text**, the chips, **Previous Difference**
+and **Next Difference** with the position ([Moving between differences](#moving-between-differences)), **Column
 Profile** (of the comparison) and **Save Results As**. In a narrow pane the chips first shrink to their sign and count
 and the position hides; then Exact text, Layout, Rows, Match, the sides, Column Profile and Save fold away in that order into
-More results tools (the title, chips and arrows stay; the sides and Match shorten only a little before anything folds), which holds Match Rows By…, Changes Only, One Row per Entry,
+More Results Tools (the title, chips and arrows stay; the sides and Match shorten only a little before anything folds), which holds Match Rows By…, Changes Only, One Row per Entry,
 Exact Text, Swap Sides, Go to Old Result, Go to New Result, Save Results As and Go to Next and Previous Difference while
-a comparison has the focus. Match, Rows, Layout, Exact text and Swap sides each change that comparison in place: the same result
+a comparison has the focus. Match, Rows, Layout, Exact text and Swap Sides each change that comparison in place: the same result
 tab, number and place, renamed when its sides or Exact text change, keeping its column widths (by column name across a
 swap, as are the key columns it matched by) and its highlights, which follow their rows; its sort, filters and scroll
-reset. Swap onto a pair the run already has the other way round goes to that comparison instead. Open **Output progress**
+reset. Swap onto a pair the run already has the other way round goes to that comparison instead. Open **Output Progress**
 to follow a change or cancel it. The comparison toolbar shows the requested settings; while Rows, Layout or Exact text
 changes, Automatic keeps the column it matched by, so no control moves. A newer change replaces one still running
-and builds on it (Swap sides then Exact text keeps both). While a comparison is swapped away from its pair, that pair
+and builds on it (Swap Sides then Exact text keeps both). While a comparison is swapped away from its pair, that pair
 reads as being compared (its Cancel stops the swap) until the swap lands. If a change fails or is cancelled the
-comparison stays as it was and **Output progress** explains why ("The comparison was not changed: …", "The change was canceled.").
-While an input is closed, Swap sides, Match, Rows, Layout and Exact text (and their commands) are unavailable and say which input is closed; closing an
+comparison stays as it was and **Output Progress** explains why ("The comparison was not changed: …", "The change was canceled.").
+While an input is closed, Swap Sides, Match, Rows, Layout and Exact text (and their commands) are unavailable and say which input is closed; closing an
 input while a change runs cancels it ("Result 1 was closed, so the change was canceled."). The Layout setting applies to
 new comparisons; the toolbar's Layout changes one comparison. Screen readers hear "Comparison ready: …" when a comparison
 is shown and "Comparison updated: …" after a change, with what it matched by and how many rows changed, were added and
@@ -535,7 +535,7 @@ were removed, then any notice it newly shows.
 previous change, wrapping round: each changed value (on a changed row's + row in Two rows), and each added or removed
 row, which is selected whole. A row whose changes are not all listed ("More changes in this row are not listed") counts
 its unlisted changes as one more, which selects the row. The keys work while a comparison's grid has the focus; the
-palette, the grid's menu, More results tools and the toolbar's arrow buttons work from anywhere. The toolbar shows "Change
+palette, the grid's menu, More Results Tools and the toolbar's arrow buttons work from anywhere. The toolbar shows "Change
 2 of 31" until the active cell leaves that row, and screen readers hear the same; otherwise it shows the total ("31
 changes"), or nothing under a chip or filter until you move. Its room stays the same, so no control moves. Under a chip or
 another filter the counts are of the rows shown ("Change 2 of 5 shown"). Some Linux window managers take Alt+F5, macOS
@@ -558,14 +558,14 @@ gives it room for its header and about four rows under its toolbar and notices. 
 notices, it keeps its height, so its toolbar stays in place, until the pane or the results change. Showing another query
 and coming back moves nothing either. To size the results automatically again, double-click a splitter between them, or
 press **Enter** on it. The arrow keys scroll the stack too when the selected cell would leave the view.
-**Show results** (`queryResults.grid.layout`) in Options sets the default. The button is among the first buttons to
+**Show Results** (`queryResults.grid.layout`) in Options sets the default. The button is among the first buttons to
 fold in [narrow panes](#narrow-and-short-panes).
 
 ![Results as tabs in the Dark theme: three result tabs, Result 1 selected, with its Table and Pivot view tabs and the Pivot shown](images/results-tabs-dark.png)
 
 ![The same in the Light theme](images/results-tabs-light.png)
 
-- The top row holds the result tabs, then the comparisons. The row below shows **Table** (or **Plan set**), the row
+- The top row holds the result tabs, then the comparisons. The row below shows **Table** (or **Plan Set**), the row
   and column counts, any filter chips and **Save Results As**. A **Pivot** and its status share this row. Adding the
   first filter or removing the last keeps the grid in place. A comparison shows its counts and filters at the end of
   the tab row and has Save in its own toolbar.
@@ -650,7 +650,7 @@ A [named result](#named-results) shows its name wherever an unnamed one says "Re
 
 ## Save Results As names and Excel (.xlsx) export
 
-**Save Results As…** saves the focused grid to **CSV (Comma delimited)**, **Text (Tab delimited)**, **JSON**, or native **Excel Workbook (`*.xlsx`)** (local tables in Peek and Properties and windowed BigQuery results stay CSV/TSV/JSON). **Export All Results to Excel…** (results toolbar button, grid context menu, **⋯** More results tools, or the Command Palette) exports every in-memory result set of the current query run (up to 64 sheets) into one multi-sheet `.xlsx` workbook, honouring each grid's active sort, filter and transposed view and using each result's `#Name` or `Result N` as its sanitized worksheet name. Windowed BigQuery results must be loaded into memory first (`Load into Memory`) or saved individually as CSV/TSV/JSON.
+**Save Results As…** saves the focused grid to **CSV (Comma delimited)**, **Text (Tab delimited)**, **JSON**, or native **Excel Workbook (`*.xlsx`)** (local tables in Peek and Properties and windowed BigQuery results stay CSV/TSV/JSON). **Export All Results to Excel…** (results toolbar button, grid context menu, **⋯** More Results Tools, or the Command Palette) exports every in-memory result set of the current query run (up to 64 sheets) into one multi-sheet `.xlsx` workbook, honouring each grid's active sort, filter and transposed view and using each result's `#Name` or `Result N` as its sanitized worksheet name. Windowed BigQuery results must be loaded into memory first (`Load into Memory`) or saved individually as CSV/TSV/JSON.
 
 Native `.xlsx` export streams OOXML directly from the backend with zero third-party packages:
 - **Formula injection safety:** all text strings are written as `inlineStr` (never `<f>` formulas), and cells starting with `=`, `+`, `-`, `@`, tab, or CR are marked with `quotePrefix="1"`.
@@ -660,7 +660,7 @@ Native `.xlsx` export streams OOXML directly from the backend with zero third-pa
 A save can finish after you switch tabs, run the query again or close its results. Check the notification
 for the outcome. **Show results** opens that query's Results pane while the saved result is still available.
 
-**Output progress** names the view during a copy, for example "Copying Pivot of Result 2… 40%".
+**Output Progress** names the view during a copy, for example "Copying Pivot of Result 2… 40%".
 The same name is used when suggesting a file name.
 
 | Saved | Suggested file name |
@@ -679,13 +679,13 @@ The same name is used when suggesting a file name.
 
 ## Narrow and short panes
 
-The results toolbar uses borderless icon groups separated by hairline dividers, and collapses **White space** and **Sort
-text by** to compact 1-button popover menus when at their defaults (`Off` / `Value`), expanding into tinted state chips
+The results toolbar uses borderless icon groups separated by hairline dividers, and collapses **White Space** and **Sort
+Text By** to compact 1-button popover menus when at their defaults (`Off` / `Value`), expanding into tinted state chips
 only when a non-default mode (`Spaces`, `All`, `Chars`, `Bytes`) is active. The run summary keeps the outcome and the row
 count while a tool group is left to fold, a run that ended with errors too, and drops whole facts as its room shrinks: the
 batches of a script of several, then the time it ended (`at 22:44:51`), the duration, the bytes and cost of a BigQuery job,
 and last the rows. Its tooltip has them all. Once every group has folded it may shrink to the outcome's icon. **Output
-progress** and the notice of a finished copy take their room from the summary while they show, so no tool folds or moves
+Progress** and the notice of a finished copy take their room from the summary while they show, so no tool folds or moves
 for them. The label of a tool that is not at its default (`1 pinned`, `Spaces`) takes the room of the
 summary's facts the same way, up to the outcome, so choosing one does not fold the toolbar while the summary has that room,
 and `Completed with errors` stays whole. **Transposed** stays where it was pressed: **Headers** beside it takes the same
@@ -696,10 +696,10 @@ While a query that showed results runs again, **Results** stays open with its to
 result arrives, and the summary keeps the room the last run's needed until the new run ends. A run that then returns no rows ends in **Messages**. The new grids open at the column widths the last
 run's rows needed when the columns are the same, and fit themselves to the new rows; widths you set are not carried over.
 
-Each toolbar folds to fit its own editor group. **Export All Results to Excel** moves to **⋯** (More results
-tools) first, already in a window of the default size, then **Results as Tabs**. The search box then loses its magnifier, Previous and Next buttons.
+Each toolbar folds to fit its own editor group. **Export All Results to Excel** moves to **⋯** (More Results
+Tools) first, already in a window of the default size, then **Results as Tabs**. The search box then loses its magnifier, Previous and Next buttons.
 Clear stays available. Enter, Shift+Enter, F3 and Shift+F3 still step through matches. **Choose Columns**,
-**Transposed**, **Headers** and **Compare Results** fold next, followed by **Sort text by**, **White space** and
+**Transposed**, **Headers** and **Compare Results** fold next, followed by **Sort Text By**, **White Space** and
 finally Column Profile, Row Size and Pivot Results. The search field narrows last. When the output pane is narrower
 than 730 px, the tools move to a second toolbar row, whether the pane is below or beside the editor. The outcome stays
 between the view tabs and the output buttons. In **Messages**, **Execution plan** and **Client Statistics**, the
@@ -820,7 +820,7 @@ it doesn't move.
 
 ## Error source navigation
 
-Errors with a location in the submitted query have **Go to line** in Messages (keyboard, or double-click the error), which
+Errors with a location in the submitted query have **Go to Line** in Messages (keyboard, or double-click the error), which
 focuses the query at that line, allowing for selection and `GO` batch offsets. Editing disables the old location;
 re-executing replaces it. Copying Messages copies only text. Procedure-relative errors and batches that can run nested
 SQL have no link (SQL Server may report a nested line); errors without a location, cancellation and connection failures

@@ -215,12 +215,12 @@ function OverviewPane({ view, onFollow }: { readonly view: BigQueryPropertiesVie
 
   return <div className="bq-props-flow">
     <section aria-labelledby={identityId}>
-      <h2 id={identityId} className="bq-props-subhead">Identity &amp; Lifecycle</h2>
+      <h2 id={identityId} className="bq-props-subhead">Identity &amp; lifecycle</h2>
       <FactGrid facts={overviewFacts} />
     </section>
 
     {capabilities.length > 0 && <section aria-labelledby={capabilitiesId}>
-      <h2 id={capabilitiesId} className="bq-props-subhead">Capabilities &amp; Flags</h2>
+      <h2 id={capabilitiesId} className="bq-props-subhead">Capabilities &amp; flags</h2>
       <CapabilityChips items={capabilities} label="Capabilities and flags" />
     </section>}
 
@@ -284,7 +284,7 @@ function DefinitionPane({ controller, connection, live, inEditorPane, beforeOpen
       <StatusPill tone="neutral" size="small" icon={null} label={sourceLabel} />
       <span className="bq-props-toolbar-spacer" />
       <button type="button" className="bq-props-tool-btn" disabled={!canCopy}
-        title={sqlText && sqlText.length > maxClipboardText ? 'The definition is too long for the clipboard.' : 'Copy SQL to clipboard'}
+        title={sqlText && sqlText.length > maxClipboardText ? 'The definition is too long for the clipboard.' : 'Copy SQL to Clipboard'}
         onClick={() => { if (sqlText) copy('definition', 'definition SQL', sqlText) }}>
         <Icon name={copiedId === 'definition' ? 'check' : 'copy'} />
         <span>{copiedId === 'definition' ? 'Copied' : 'Copy'}</span>
@@ -348,10 +348,10 @@ function StoragePane({ value }: { readonly value: BigQueryProperties }) {
   const facts = bigQueryStorageFacts(value)
   return <div className="bq-props-flow">
     {ratio.length > 0 && value.storage?.logicalBytes !== undefined && (
-      <RatioBar title="Active vs. Long-Term Logical Storage" totalLabel={formatBytes(value.storage.logicalBytes)} segments={ratio} />
+      <RatioBar title="Active vs. long-term logical storage" totalLabel={formatBytes(value.storage.logicalBytes)} segments={ratio} />
     )}
     {facts.length > 0 && <section aria-labelledby={detailsId}>
-      <h2 id={detailsId} className="bq-props-subhead">Storage &amp; Layout</h2>
+      <h2 id={detailsId} className="bq-props-subhead">Storage &amp; layout</h2>
       <FactGrid facts={facts} />
     </section>}
   </div>
@@ -413,7 +413,7 @@ function ColumnsPane({ view, value, preset }: { readonly view: BigQueryPropertie
 
   return <>
     <div className="bq-props-fill-toolbar">
-      <SearchField className="bq-props-search" label="Filter columns" placeholder="Filter columns or types" value={filter} onChange={setFilter} />
+      <SearchField className="bq-props-search" label="Filter Columns" placeholder="Filter columns or types" value={filter} onChange={setFilter} />
       <span className="bq-props-toolbar-meta">{countText}</span>
       <span className="bq-props-toolbar-spacer" />
       {structPaths.length > 0 && !filtering && <>
@@ -426,7 +426,7 @@ function ColumnsPane({ view, value, preset }: { readonly view: BigQueryPropertie
         <button type="button" className="bq-props-tool-btn" onClick={toggleAllStructs}
           title={allExpanded ? 'Collapse all nested STRUCT fields' : 'Expand all nested STRUCT fields'}>
           <Icon name={allExpanded ? 'collapse-all' : 'list-tree'} />
-          <span>{allExpanded ? 'Collapse all' : 'Expand all'}</span>
+          <span>{allExpanded ? 'Collapse All' : 'Expand All'}</span>
         </button>
       </>}
     </div>
@@ -454,7 +454,7 @@ function ParametersPane({ view, value, preset }: { readonly view: BigQueryProper
 
   return <>
     <div className="bq-props-fill-toolbar">
-      <SearchField className="bq-props-search" label="Filter parameters" placeholder="Filter parameters or types" value={filter} onChange={setFilter} />
+      <SearchField className="bq-props-search" label="Filter Parameters" placeholder="Filter parameters or types" value={filter} onChange={setFilter} />
       <span className="bq-props-toolbar-meta">{countText}</span>
     </div>
 
@@ -477,7 +477,7 @@ function LabelsPane({ labels }: { readonly labels: readonly BigQueryLabel[] }) {
       <h2 className="bq-props-subhead">Labels ({formatCount(labels.length)})</h2>
       <button type="button" className="bq-props-tool-btn" onClick={() => copy('all-labels', 'all labels', allText)}>
         <Icon name={copiedId === 'all-labels' ? 'check' : 'copy'} />
-        <span>{copiedId === 'all-labels' ? 'Copied' : 'Copy all'}</span>
+        <span>{copiedId === 'all-labels' ? 'Copied' : 'Copy All'}</span>
       </button>
     </div>
     <ul className="bq-label-chips" aria-label="Labels">
@@ -488,7 +488,7 @@ function LabelsPane({ labels }: { readonly labels: readonly BigQueryLabel[] }) {
           <span className="bq-label-key">{label.key}</span>
           <span className="bq-label-val">{label.value || '—'}</span>
           <button type="button" className={isCopied ? 'bq-label-copy copied' : 'bq-label-copy'}
-            aria-label={isCopied ? `Copied label ${label.key}` : `Copy label ${label.key}`}
+            aria-label={isCopied ? `Copied label ${label.key}` : `Copy Label ${label.key}`}
             title={isCopied ? 'Copied' : `Copy ${pair}`}
             onClick={() => copy(label.key, `label ${label.key}`, pair)}>
             <Icon name={isCopied ? 'check' : 'copy'} />
@@ -555,12 +555,12 @@ function VitalsRail({ kind, value }: { readonly kind: BigQueryPropertiesView['ki
   const ratio = storageRatioSegments(value.storage)
   const storageFacts = bigQueryVitalsStorageFacts(value)
   const lifecycleFacts = bigQueryLifecycleFacts(value)
-  const detailsTitle = kind === 'bqRoutine' ? 'Routine' : kind === 'bqDataset' ? 'Dataset' : 'Storage & Layout'
+  const detailsTitle = kind === 'bqRoutine' ? 'Routine' : kind === 'bqDataset' ? 'Dataset' : 'Storage & layout'
   return <>
     {ratio.length > 0 && value.storage?.logicalBytes !== undefined && (
       <div className="vitals-block">
-        <h3 className="vitals-block-title">Logical Storage</h3>
-        <RatioBar flat title="Active vs. Long-Term" totalLabel={formatBytes(value.storage.logicalBytes)} segments={ratio} />
+        <h3 className="vitals-block-title">Logical storage</h3>
+        <RatioBar flat title="Active vs. long-term" totalLabel={formatBytes(value.storage.logicalBytes)} segments={ratio} />
       </div>
     )}
     {storageFacts.length > 0 && (

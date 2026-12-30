@@ -53,7 +53,7 @@ function setup(options: Parameters<typeof workbenchFixture>[0] = {}) {
   return { ...f, host, mount, rendered }
 }
 
-it('shows the fixed owner in Operations and lets Focus run activate it', async () => {
+it('shows the fixed owner in Operations and lets Focus Run activate it', async () => {
   const { operations, documents, connections, host, mount } = setup()
   const id = operations.openExecution('source', 11)
   await operations.openSelectedTab(id)
@@ -62,7 +62,7 @@ it('shows the fixed owner in Operations and lets Focus run activate it', async (
   documents.activate(id)
   await mount([id])
   expect(host.textContent).toContain('This execution is open in its own tab.')
-  const focus = () => [...host.querySelectorAll('button')].find(button => button.textContent === 'Focus run')
+  const focus = () => [...host.querySelectorAll('button')].find(button => button.textContent === 'Focus Run')
   expect(focus()).toBeDefined()
   expect(focus()!.disabled).toBe(false)
   await act(async () => focus()!.click())
@@ -207,7 +207,7 @@ it('keeps the run, its path and the focus on the page while the run stepped to i
   await settle()
   const crumbs = () => host.querySelector('.ssis-crumbs')!.textContent
   const title = () => host.querySelector('.document-title')!.textContent
-  const older = button(host, 'Older run')
+  const older = button(host, 'Older Run')
   expect(title()).toBe('Execution 105')
   // What acts on the shown run's own package, parameters and tasks: off while they are not those of the run in the title.
   const acting = () => ['Re-run…', 'Open in SSIS Studio'].map(name => button(host.querySelector('.document-header')!, name).disabled)
@@ -235,7 +235,7 @@ it('keeps the run, its path and the focus on the page while the run stepped to i
   expect(crumbs()).toContain('Daily.dtsx')
   expect(host.querySelector('.ssis-run')!.getAttribute('aria-busy')).toBeNull()
   expect(acting()).toEqual([false, false])
-  expect(button(host, 'Older run')).toBe(older)
+  expect(button(host, 'Older Run')).toBe(older)
   expect(document.activeElement).toBe(older)
   // At the oldest run it stays focusable and leads nowhere.
   api.executionSsis.mockImplementation((async ({ executionId }: { executionId: number }) => run(executionId)) as never)
@@ -249,7 +249,7 @@ it('keeps the run, its path and the focus on the page while the run stepped to i
   expect(document.activeElement).toBe(older)
 })
 
-it('steps on as often as Newer run is pressed, never saying there is no later run before the run shown is read', async () => {
+it('steps on as often as Newer Run is pressed, never saying there is no later run before the run shown is read', async () => {
   const { operations, api, host, mount } = setup()
   document.body.append(host)
   cleanups.push(() => host.remove())
@@ -266,7 +266,7 @@ it('steps on as often as Newer run is pressed, never saying there is no later ru
   await mount([id])
   await answer()
   const title = () => host.querySelector('.document-title')!.textContent
-  const older = button(host, 'Older run'), newer = button(host, 'Newer run')
+  const older = button(host, 'Older Run'), newer = button(host, 'Newer Run')
   const says = (arrow: HTMLElement) => [title(), arrow.getAttribute('aria-disabled'), arrow.title]
   const press = async (arrow: HTMLElement, times: number) => { arrow.focus(); for (let at = 0; at < times; at++) await act(async () => arrow.click()) }
   await press(newer, 3)
@@ -277,7 +277,7 @@ it('steps on as often as Newer run is pressed, never saying there is no later ru
   expect(says(newer)).toEqual(['Execution 104', null, 'Reading execution 104'])
   await answer()
   expect(says(newer)).toEqual(['Execution 104', null, 'Newer run: execution 105, the run of Daily.dtsx after this one'])
-  // Older run takes a press back: the runs go no further. Nor do they past the last one.
+  // Older Run takes a press back: the runs go no further. Nor do they past the last one.
   await press(newer, 2)
   await press(older, 1)
   await answer()
@@ -313,7 +313,7 @@ it('keeps the path, the arrows and the focus without the server, offering no run
   await act(async () => { operations.openExecution('source', 105) })
   await settle()
   const shown = () => [host.querySelector('.document-title')!.textContent, host.querySelector('.document-heading .status-pill, .document-heading .ssis-state-chip')!.textContent]
-  const older = button(host, 'Older run')
+  const older = button(host, 'Older Run')
   older.focus()
   await act(async () => connections.remove('source'))
   await settle()
@@ -333,13 +333,13 @@ it('keeps the path, the arrows and the focus without the server, offering no run
   expect(host.querySelector('.skeleton')).toBeNull()
   expect(host.querySelector('.ssis-page')!.textContent).toContain('is not connected')
   expect(host.querySelector('.ssis-crumbs')!.textContent).toContain('Daily.dtsx')
-  expect(button(host, 'Older run').getAttribute('aria-disabled')).toBe('true')
+  expect(button(host, 'Older Run').getAttribute('aria-disabled')).toBe('true')
   expect(host.querySelector('.ssis-document')!.contains(document.activeElement)).toBe(true)
   // The package's runs lead to none either, and a package never read is not on its way.
   await act(async () => operations.step(id, -1))
   await settle()
   expect(shown()).toEqual(['Daily.dtsx', 'Disconnected'])
-  expect(button(host, 'Last execution').disabled).toBe(true)
+  expect(button(host, 'Last Execution').disabled).toBe(true)
   const { trail } = operations.get(id)!
   await openRow(host)
   expect(operations.get(id)!.trail).toBe(trail)
@@ -361,8 +361,8 @@ it('never keeps a run read before a reconnect while the next one is read', async
   await settle()
   let answer = () => {}
   api.executionSsis.mockImplementation((({ executionId }: { executionId: number }) => new Promise(resolve => { answer = () => resolve(run(executionId)) })) as never)
-  button(host, 'Older run').focus()
-  await act(async () => button(host, 'Older run').click())
+  button(host, 'Older Run').focus()
+  await act(async () => button(host, 'Older Run').click())
   expect(host.querySelector('.ssis-run')!.getAttribute('aria-busy')).toBe('true')
   await act(async () => { connections.replace('source', connectionInfo('source', 2), connectionOptions) })
   await settle()
@@ -372,11 +372,11 @@ it('never keeps a run read before a reconnect while the next one is read', async
   expect(host.querySelector('.skeleton')).not.toBeNull()
   expect(button(host, 'Re-run…').disabled).toBe(true)
   // The arrow waits with the rest of the header, and keeps its focus.
-  expect(document.activeElement).toBe(button(host, 'Older run'))
-  expect(button(host, 'Older run').getAttribute('aria-disabled')).toBe('true')
+  expect(document.activeElement).toBe(button(host, 'Older Run'))
+  expect(button(host, 'Older Run').getAttribute('aria-disabled')).toBe('true')
   await act(async () => answer())
   await settle()
-  expect(document.activeElement).toBe(button(host, 'Older run'))
+  expect(document.activeElement).toBe(button(host, 'Older Run'))
 })
 
 /** A running execution's page, read before it logged anything, over a live view that has sampled once. */
@@ -410,7 +410,7 @@ it('says why a running execution no longer updates and reads it again, with the 
   expect(isLive()).toBe(true)
   expect(chip()).toBeNull()
   expect(host.querySelector('.document-heading .live-pill')).not.toBeNull()
-  const interval = () => host.querySelector<HTMLSelectElement>('[aria-label="Live update interval"]')!
+  const interval = () => host.querySelector<HTMLSelectElement>('[aria-label="Live Update Interval"]')!
   expect(interval().disabled).toBe(false)
   await act(async () => messages().focus())
   await end()
@@ -447,7 +447,7 @@ it('says why a running execution no longer updates and reads it again, with the 
   expect(isLive()).toBe(false)
   expect(document.activeElement).toBe(messages())
   // A focus outside the messages is left where it is.
-  const older = button(host, 'Older run')
+  const older = button(host, 'Older Run')
   older.focus()
   api.executionSsis.mockImplementation((async ({ executionId }: { executionId: number }) => run(executionId, 2)) as never)
   await act(async () => operations.refreshPlace(id))
@@ -489,7 +489,7 @@ it('keeps the messages a running execution streamed while the run stepped to is 
   const grid = messages(), view = views()[0]!
   let answer = () => {}
   api.executionSsis.mockImplementation((({ executionId }: { executionId: number }) => new Promise(resolve => { answer = () => resolve(run(executionId)) })) as never)
-  await act(async () => button(host, 'Older run').click())
+  await act(async () => button(host, 'Older Run').click())
   await settle()
   expect(host.querySelector('.document-title')!.textContent).toBe('Execution 104')
   expect(host.querySelector('.ssis-run')!.hasAttribute('inert')).toBe(true)
@@ -498,7 +498,7 @@ it('keeps the messages a running execution streamed while the run stepped to is 
   // Out of the page's sight, it samples no more than a hidden tab's.
   expect(view.owner.visible()).toBe(false)
   // A second step before the first is read keeps them too.
-  await act(async () => button(host, 'Older run').click())
+  await act(async () => button(host, 'Older Run').click())
   await settle()
   expect(host.querySelector('.document-title')!.textContent).toBe('Execution 103')
   expect(messages()).toBe(grid)
@@ -541,7 +541,7 @@ it('leads on from a run that cannot be read, and moves the focus to the bar of t
   const id = operations.openExecution('source', 105)
   await mount([id])
   await settle()
-  const older = button(host, 'Older run')
+  const older = button(host, 'Older Run')
   older.focus()
   await act(async () => older.click())
   await settle()
@@ -549,12 +549,12 @@ it('leads on from a run that cannot be read, and moves the focus to the bar of t
   expect(host.querySelector('.ssis-page .inline-error')!.textContent).toContain('Timed out')
   expect(document.activeElement).toBe(older)
   // Which run comes before it is known, and so is the one after it: the run stepped from.
-  expect([older.title, button(host, 'Newer run').title].map(title => title.split(',')[0])).toEqual(['Older run: execution 103', 'Newer run: execution 105'])
+  expect([older.title, button(host, 'Newer Run').title].map(title => title.split(',')[0])).toEqual(['Older run: execution 103', 'Newer run: execution 105'])
   await act(async () => older.click())
   await settle()
   expect(host.querySelector('.document-title')!.textContent).toBe('Execution 103')
   // Stepped to from before it, only its own answer names the run after it: that is not known, rather than none.
-  const newer = button(host, 'Newer run')
+  const newer = button(host, 'Newer Run')
   await act(async () => { newer.focus(); newer.click() })
   await settle()
   expect([host.querySelector('.document-title')!.textContent, newer.getAttribute('aria-disabled'), newer.title]).toEqual(['Execution 104', 'true', 'Execution 104 was not read, so the run after it is not known'])
@@ -576,7 +576,7 @@ it('keeps the focus in the page across Alt+Left and Alt+Right: on the same contr
   const id = operations.openExecution('source', 105)
   await mount([id])
   await settle()
-  await act(async () => button(host, 'Older run').click())
+  await act(async () => button(host, 'Older Run').click())
   await settle()
   const title = () => host.querySelector('.document-title')!.textContent
   const step = async (delta: -1 | 1) => { await act(async () => operations.step(id, delta)); await settle() }
@@ -601,7 +601,7 @@ it('keeps the focus in the page across Alt+Left and Alt+Right: on the same contr
   await step(-1)
   expect((document.activeElement as HTMLElement).dataset.run).toBe('105')
   // Enter held on an arrow steps once.
-  const older = button(host, 'Older run'), enter = (repeat: boolean) => new KeyboardEvent('keydown', { key: 'Enter', repeat, bubbles: true, cancelable: true })
+  const older = button(host, 'Older Run'), enter = (repeat: boolean) => new KeyboardEvent('keydown', { key: 'Enter', repeat, bubbles: true, cancelable: true })
   expect([false, true].map(repeat => older.dispatchEvent(enter(repeat)))).toEqual([true, false])
   // While the next run is read, the page it was in is inert: the document holds the focus, not the page's body.
   let answer = () => {}
@@ -675,16 +675,16 @@ it('takes the focus along from a run\'s own tab: to the same arrow or bar of the
   await show()
   // Opened, it leaves the focus to what opened it.
   expect(document.activeElement).toBe(document.body)
-  button(host, 'Older run').focus()
+  button(host, 'Older Run').focus()
   for (const expected of ['Execution 103', 'Execution 102']) {
     await press(document.activeElement as HTMLElement)
     expect(title()).toBe(expected)
-    expect(document.activeElement).toBe(button(host, 'Older run'))
+    expect(document.activeElement).toBe(button(host, 'Older Run'))
   }
   // A tab already open takes it the same way, and does not take it again when it is only shown.
-  await press(button(host, 'Newer run'))
+  await press(button(host, 'Newer Run'))
   expect(title()).toBe('Execution 103')
-  expect(document.activeElement).toBe(button(host, 'Newer run'))
+  expect(document.activeElement).toBe(button(host, 'Newer Run'))
   await act(async () => documents.activate(first))
   await show()
   expect(document.activeElement).toBe(document.body)
@@ -692,12 +692,12 @@ it('takes the focus along from a run\'s own tab: to the same arrow or bar of the
   expect(title()).toBe('Execution 102')
   expect((document.activeElement as HTMLElement).dataset.run).toBe('102')
   // A run that cannot be read has no run beside it to step to: its first button that works.
-  await press(button(host, 'Older run'))
+  await press(button(host, 'Older Run'))
   expect(title()).toBe('Execution 101')
   expect(document.activeElement).toBe(button(host, 'Refresh'))
   await act(async () => documents.activate(first))
   await show()
-  await press(button(host, 'All runs'))
+  await press(button(host, 'All Runs'))
   expect(document.activeElement).toBe(host.querySelector('[data-ssis-page="package"] [role="grid"]'))
   // While the run is read, its document holds the focus; a tab left meanwhile does not take it when it is shown again.
   const list = documents.active!.id
@@ -705,7 +705,7 @@ it('takes the focus along from a run\'s own tab: to the same arrow or bar of the
   await show()
   let answer = () => {}
   api.executionSsis.mockImplementation((({ executionId }: { executionId: number }) => new Promise(resolve => { answer = () => resolve(run(executionId)) })) as never)
-  await press(button(host, 'Newer run'))
+  await press(button(host, 'Newer Run'))
   const newer = documents.active!.id
   expect(document.activeElement).toBe(host.querySelector('.ssis-document'))
   await act(async () => documents.activate(first))
@@ -722,7 +722,7 @@ it('takes the focus along from a run\'s own tab: to the same arrow or bar of the
   // From Operations to a run's own tab, in front of it or beside it: the run is the tab the user is in either way.
   await act(async () => { operations.go(list, { kind: 'execution', executionId: 105 }) })
   await settle()
-  for (const verb of ['Open in tab', 'Open beside']) {
+  for (const verb of ['Open in Tab', 'Open Beside']) {
     await press(button(host, verb))
     const own = documents.active!.id
     expect(own).not.toBe(list)
@@ -733,13 +733,13 @@ it('takes the focus along from a run\'s own tab: to the same arrow or bar of the
     await show()
   }
   // To a run that has its own tab already.
-  await press(button(host, 'Older run'))
+  await press(button(host, 'Older Run'))
   expect(documents.active!.id).toBe(first)
-  expect(document.activeElement).toBe(button(host, 'Older run'))
+  expect(document.activeElement).toBe(button(host, 'Older Run'))
   // In another group the document left stays in view, with the focus until the step takes it; a focus elsewhere is not taken.
   await mount([first, list])
   const inside = (id: string) => host.querySelector<HTMLElement>(`[data-ssis-operations="${id}"]`)!
-  await act(async () => { const all = button(inside(first), 'All runs'); all.focus(); all.click() })
+  await act(async () => { const all = button(inside(first), 'All Runs'); all.focus(); all.click() })
   await settle()
   expect(document.activeElement).toBe(inside(list).querySelector('[role="grid"]'))
   const elsewhere = document.body.appendChild(document.createElement('button'))
@@ -810,7 +810,7 @@ it('reads the chosen message only for its own run: the next run stepped to start
   await act(async () => grids.filter(({ label }) => label === 'Messages').at(-1)!
     .onSelection({ entry: 'document', active: { row: 0, column: 1 }, anchor: { row: 0, column: 1 }, blocks: [{ anchor: { row: 0, column: 1 }, focus: { row: 0, column: 1 } }] } as never))
   expect(detail()).toContain('Message of 105')
-  await act(async () => button(host, 'Older run').click())
+  await act(async () => button(host, 'Older Run').click())
   await settle()
   expect(host.querySelector('.document-title')!.textContent).toBe('Execution 104')
   expect(detail()).toContain(none)
@@ -834,7 +834,7 @@ it('asks before a stop, and shows one on its way, over the page rather than in i
   const question = () => document.querySelector<HTMLElement>('[role="alertdialog"][aria-label="Stop Operation"]')
   expect(question()).not.toBeNull()
   expect(host.contains(question())).toBe(false)
-  expect(document.activeElement!.textContent).toBe('Keep running')
+  expect(document.activeElement!.textContent).toBe('Keep Running')
   expect(document.getElementById(question()!.getAttribute('aria-describedby')!)!.textContent).toContain('Daily.dtsx')
   expect(flow()).toEqual(before)
   // A press elsewhere leaves the run alone, as Escape does. The page has the focus before the press lands, so what is
@@ -859,7 +859,7 @@ it('asks before a stop, and shows one on its way, over the page rather than in i
     operations.refreshPlace(id)
     await settled(6)
   }
-  for (const [end, from] of [[escape], [escape, () => question()!], [replaced], [() => button(question()!, 'Keep running').click()]] as const) {
+  for (const [end, from] of [[escape], [escape, () => question()!], [replaced], [() => button(question()!, 'Keep Running').click()]] as const) {
     await act(async () => { operations.refreshPlace(id); await settled(6) })
     await act(async () => operations.requestStop(id))
     expect(button(host, 'Stop Operation').disabled).toBe(true)
@@ -881,7 +881,7 @@ it('asks before a stop, and shows one on its way, over the page rather than in i
   expect(flow()).toEqual(before)
   expect(verbs()).toEqual(actions)
   await act(async () => chip.click())
-  await act(async () => button(document, 'Cancel stopping operation 105').click())
+  await act(async () => button(document, 'Cancel Stopping Operation 105').click())
   expect(api.cancelSsis).toHaveBeenCalled()
   await act(async () => answer({ ok: true, value: { steps: [{ status: 'done', title: 'Stop' }], elapsedMs: 1 } }))
   await settle()
@@ -1077,7 +1077,7 @@ it('keeps the preview\'s place in All Executions, and opens the run a double-cli
   await settle()
   await act(async () => { operations.openRunTab('source', 103) })
   row = rowIn('.ssis-monitor-list')
-  const close = () => button(host, 'Close preview')
+  const close = () => button(host, 'Close Preview')
   await act(async () => { press(row, 1); press(close(), 2) })
   expect(operations.place(id)?.kind).toBe('list')
   expect(operations.get(id)!.preview?.executionId).toBe(103)
@@ -1187,8 +1187,8 @@ it('gives a run\'s page its whole header before it is read, so its arrival moves
   await act(async () => operations.preview(id, 103))
   expect(detail().querySelector('.skeleton')).not.toBeNull()
   const awaited = [controls(), facts()]
-  expect(awaited[0]!.slice(0, 5)).toEqual(['Re-run…', 'Open in SSIS Studio', 'Older run', 'Newer run', 'Open'])
-  expect(enabled()).toEqual(['Open', 'Open in tab', 'Open beside'])
+  expect(awaited[0]!.slice(0, 5)).toEqual(['Re-run…', 'Open in SSIS Studio', 'Older Run', 'Newer Run', 'Open'])
+  expect(enabled()).toEqual(['Open', 'Open in Tab', 'Open Beside'])
   // Each dash has the room of what it stands for, so the facts wrap as they will.
   expect([...detail().querySelectorAll('.document-facts dd')].every(fact => fact.textContent === '—' && fact.hasAttribute('data-reserve'))).toBe(true)
   await act(async () => answer())
@@ -1206,7 +1206,7 @@ it('gives a run\'s page its whole header before it is read, so its arrival moves
   expect(detail().querySelector('.skeleton')).not.toBeNull()
   expect(detail().querySelector('.document-subtitle')!.textContent).toBe('Finance \\ Loads \\ Daily.dtsx')
   const running = controls()
-  expect(running).toEqual(['Live update interval', 'Re-run…', 'Open in SSIS Studio', 'Older run', 'Newer run', 'Open', 'Open in tab', 'Open beside', 'Stop Operation', 'Pause', 'Refresh'])
+  expect(running).toEqual(['Live Update Interval', 'Re-run…', 'Open in SSIS Studio', 'Older Run', 'Newer Run', 'Open', 'Open in Tab', 'Open Beside', 'Stop Operation', 'Pause', 'Refresh'])
   await act(async () => answer())
   await settle()
   expect(controls()).toEqual(running)
@@ -1225,8 +1225,8 @@ it('heads a preview as the run\'s own page: its name once, the page\'s verbs on 
   await settle()
   expect(detail().textContent!.match(/Execution 103/g)).toHaveLength(1)
   expect(detail().textContent).not.toContain('Preview')
-  expect(detail().querySelector('.document-heading')!.lastElementChild!.getAttribute('aria-label')).toBe('Close preview')
-  expect(verbs()).toEqual(['Open', 'Open in tab', 'Open beside', 'Refresh'])
+  expect(detail().querySelector('.document-heading')!.lastElementChild!.getAttribute('aria-label')).toBe('Close Preview')
+  expect(verbs()).toEqual(['Open', 'Open in Tab', 'Open Beside', 'Refresh'])
   // Where the run stands against the list is in the heading too, before Close.
   const note = () => detail().querySelector('.document-heading .ssis-preview-note')?.textContent
   expect(note()).toBeUndefined()
@@ -1246,7 +1246,7 @@ it('heads a preview as the run\'s own page: its name once, the page\'s verbs on 
   // A run still on its way offers what its page does, Stop Operation as the danger it is there.
   await act(async () => operations.preview(id, 105))
   await settle()
-  expect(verbs().map(verb => verb.replace(' (off)', ''))).toEqual(['Open', 'Open in tab', 'Open beside', 'Stop Operation', 'Pause', 'Refresh'])
+  expect(verbs().map(verb => verb.replace(' (off)', ''))).toEqual(['Open', 'Open in Tab', 'Open Beside', 'Stop Operation', 'Pause', 'Refresh'])
   const stop = button(detail(), 'Stop Operation')
   expect(stop.disabled).toBe(false)
   expect(stop.classList.contains('danger')).toBe(true)
@@ -1276,8 +1276,8 @@ it('heads a preview as the run\'s own page: its name once, the page\'s verbs on 
   await settle()
   expect(detail().querySelector('.document-title')!.textContent).toBe('Execution 103')
   expect(detail().textContent).toContain('This execution is open in its own tab.')
-  expect(verbs()).toEqual(['Focus run'])
-  await act(async () => button(detail(), 'Close preview').click())
+  expect(verbs()).toEqual(['Focus Run'])
+  await act(async () => button(detail(), 'Close Preview').click())
   expect(operations.get(id)!.preview).toBeUndefined()
 })
 
@@ -1373,7 +1373,7 @@ it('gives a narrow tab\'s rows the room: filters fold behind a button, and the w
   expect(button(host, 'Filters, 2 on')).toBeDefined()
   // Cleared from the keyboard, the filters stay open with the focus where it was, and there is nothing left to clear.
   await act(async () => button(host, 'Filters, 2 on').click())
-  const clear = button(popover()!, 'Clear filters')
+  const clear = button(popover()!, 'Clear Filters')
   await act(async () => { clear.focus(); clear.click() })
   expect(button(host, 'Filters')).toBeDefined()
   expect(popover()).not.toBeNull()
@@ -1388,7 +1388,7 @@ it('gives a narrow tab\'s rows the room: filters fold behind a button, and the w
   host.querySelector<HTMLElement>('.ssis-tile')!.focus()
   await act(async () => operations.preview(id, 103))
   await settle()
-  expect(picker()!.textContent).toBe('Choose another execution')
+  expect(picker()!.textContent).toBe('Choose Another Execution')
   expect(document.activeElement).toBe(picker())
   const focused: string[] = [], scrolls: unknown[] = []
   const focus = operations.focus.bind(operations)
@@ -1487,10 +1487,10 @@ it('shows a stop on its way once: in the list\'s header, or in a narrow tab in t
   const shown = chips().filter(chip => !chip.closest('[inert]'))
   expect(shown).toHaveLength(1)
   await act(async () => shown[0]!.click())
-  expect(button(document, 'Cancel stopping operation 105')).toBeDefined()
+  expect(button(document, 'Cancel Stopping Operation 105')).toBeDefined()
 })
 
-it('keeps the list visible in a narrow group when the previewed run is open in its own tab, keeps Focus run wide, and still keeps the list when that tab closes', async () => {
+it('keeps the list visible in a narrow group when the previewed run is open in its own tab, keeps Focus Run wide, and still keeps the list when that tab closes', async () => {
   const { operations, documents, connections, connect, api, host, mount } = setup()
   document.body.append(host)
   cleanups.push(() => host.remove())
@@ -1515,14 +1515,14 @@ it('keeps the list visible in a narrow group when the previewed run is open in i
   await act(async () => documents.activate(id))
   await settle()
 
-  // Wide group (>= 1040 px) keeps the Focus run placeholder beside the list.
+  // Wide group (>= 1040 px) keeps the Focus Run placeholder beside the list.
   expect([monitor().dataset.compact, monitor().dataset.preview]).toEqual(['false', 'true'])
   expect(list().hasAttribute('inert')).toBe(false)
   expect(picker()).toBeNull()
   expect(detail()!.textContent).toContain('This execution is open in its own tab.')
-  expect(button(detail()!, 'Focus run')).toBeDefined()
+  expect(button(detail()!, 'Focus Run')).toBeDefined()
 
-  // Narrowing a wide group while focus is on Focus run drops the placeholder, keeps the list visible and moves focus back to it after DOM commit.
+  // Narrowing a wide group while focus is on Focus Run drops the placeholder, keeps the list visible and moves focus back to it after DOM commit.
   const focused: unknown[] = [], atFocus: unknown[] = []
   const focus = operations.focus.bind(operations)
   operations.focus = (...args) => {
@@ -1530,7 +1530,7 @@ it('keeps the list visible in a narrow group when the previewed run is open in i
     atFocus.push([monitor().dataset.compact, monitor().dataset.preview, list().hasAttribute('inert'), picker()])
     focus(...args)
   }
-  await act(async () => { button(detail()!, 'Focus run').focus() })
+  await act(async () => { button(detail()!, 'Focus Run').focus() })
   for (const width of [820, 580]) {
     await resize(width)
     expect([monitor().dataset.compact, monitor().dataset.preview]).toEqual(['true', 'false'])
@@ -1548,7 +1548,7 @@ it('keeps the list visible in a narrow group when the previewed run is open in i
   await settle()
   expect([monitor().dataset.compact, monitor().dataset.preview, monitor().dataset.picker]).toEqual(['true', 'true', 'false'])
   expect(list().hasAttribute('inert')).toBe(true)
-  expect(picker()!.textContent).toBe('Choose another execution')
+  expect(picker()!.textContent).toBe('Choose Another Execution')
   expect(detail()!.querySelector('.document-title')!.textContent).toBe('Execution 102')
   expect(operations.actionPlace(id)).toMatchObject({ kind: 'execution', executionId: 102 })
   // Widening while PreviewPicker has focus restores focus only after compact/inert/picker updates have committed.
@@ -1559,7 +1559,7 @@ it('keeps the list visible in a narrow group when the previewed run is open in i
   expect(atFocus).toEqual([['false', 'true', false, null]])
   await resize(580)
   await act(async () => picker()!.click())
-  expect([monitor().dataset.picker, list().hasAttribute('inert'), picker()!.textContent]).toEqual(['true', false, 'Return to execution #102'])
+  expect([monitor().dataset.picker, list().hasAttribute('inert'), picker()!.textContent]).toEqual(['true', false, 'Return to Execution #102'])
 
   // Choosing the already-owned run again in a narrow group while focus is inside the unowned preview keeps the list visible and returns focus after DOM commit.
   await act(async () => picker()!.click())
@@ -1591,7 +1591,7 @@ it('keeps the list visible in a narrow group when the previewed run is open in i
   // Closing the standalone tab while still narrow keeps the list and the focus in it, and the picker offers run 103.
   const listStays = () => {
     expect([monitor().dataset.compact, monitor().dataset.preview, monitor().dataset.picker, list().hasAttribute('inert')]).toEqual(['true', 'true', 'true', false])
-    expect(picker()!.textContent).toBe('Return to execution #103')
+    expect(picker()!.textContent).toBe('Return to Execution #103')
     expect(operations.actionPlace(id)?.kind).toBe('list')
   }
   const inList = list().querySelector<HTMLElement>('button:not(:disabled)')!
@@ -1602,7 +1602,7 @@ it('keeps the list visible in a narrow group when the previewed run is open in i
   listStays()
   expect(document.activeElement).toBe(inList)
   await act(async () => picker()!.click())
-  expect([monitor().dataset.picker, list().hasAttribute('inert'), picker()!.textContent]).toEqual(['false', true, 'Choose another execution'])
+  expect([monitor().dataset.picker, list().hasAttribute('inert'), picker()!.textContent]).toEqual(['false', true, 'Choose Another Execution'])
   expect(detail()!.querySelector('.document-title')!.textContent).toBe('Execution 103')
   expect(detail()!.textContent).not.toContain('This execution is open in its own tab.')
 
@@ -1644,11 +1644,11 @@ it('keeps the list visible in a narrow group when the previewed run is open in i
   expect(detail()!.querySelector('.document-title')!.textContent).toBe('Execution 103')
   expect(detail()!.textContent).not.toContain('This execution is open in its own tab.')
 
-  // Closing the standalone tab in a wide group while Focus run has the focus: the run's page takes its place, and the focus goes to the list.
+  // Closing the standalone tab in a wide group while Focus Run has the focus: the run's page takes its place, and the focus goes to the list.
   const wide = await act(async () => operations.openRunTab('source', 103))
   await act(async () => documents.activate(id))
   await settle()
-  await act(async () => { button(detail()!, 'Focus run').focus() })
+  await act(async () => { button(detail()!, 'Focus Run').focus() })
   focused.length = 0
   await act(async () => { await documents.close(wide) })
   await settle()
@@ -1683,7 +1683,7 @@ it('keeps the part of a wide group worked in, with its focus, when the group tur
   await act(async () => operations.preview(id, 103))
   await settle()
   const monitor = () => host.querySelector<HTMLElement>('.ssis-monitor')!
-  /** Open beside makes the group narrow, and closing that tab makes it wide again. */
+  /** Open Beside makes the group narrow, and closing that tab makes it wide again. */
   const besideAndBack = async () => {
     const fixed = await act(async () => operations.openRunTab('source', 103))
     await act(async () => documents.activate(id))
@@ -1711,7 +1711,7 @@ it('keeps the part of a wide group worked in, with its focus, when the group tur
   expect(operations.actionPlace(id)?.kind).toBe('list')
 })
 
-it('keeps the list when Open beside, chosen in it for another run than the one previewed, makes the group narrow', async () => {
+it('keeps the list when Open Beside, chosen in it for another run than the one previewed, makes the group narrow', async () => {
   const { operations, documents, api, host, mount } = setup()
   document.body.append(host)
   cleanups.push(() => host.remove())
@@ -1735,8 +1735,8 @@ it('keeps the list when Open beside, chosen in it for another run than the one p
   const monitor = host.querySelector<HTMLElement>('.ssis-monitor')!, list = host.querySelector('.ssis-monitor-list')!
   expect([monitor.dataset.compact, monitor.dataset.picker, list.hasAttribute('inert')]).toEqual(['true', 'true', false])
   expect(operations.actionPlace(id)?.kind).toBe('list')
-  expect(button(list, 'Return to execution #105')).toBeDefined()
-  await act(async () => button(list, 'Return to execution #105').click())
+  expect(button(list, 'Return to Execution #105')).toBeDefined()
+  await act(async () => button(list, 'Return to Execution #105').click())
   expect([monitor.dataset.picker, list.hasAttribute('inert')]).toEqual(['false', true])
 })
 
@@ -1764,11 +1764,11 @@ it('moves no row of a narrow list as the way back to the preview comes and goes,
   // Each way leads the focus on, though its button goes with what it stood by.
   const focused = vi.spyOn(operations, 'focus')
   await act(async () => { picker()!.focus(); picker()!.click() })
-  expect(wayBack()).toBe('Return to execution #102')
+  expect(wayBack()).toBe('Return to Execution #102')
   // The row may be too narrow for either text: the tooltips have them whole.
-  expect([host.querySelector<HTMLElement>('.ssis-filter-window')!.title, picker()!.title]).toEqual(['Last 24 hours', 'Return to execution #102'])
+  expect([host.querySelector<HTMLElement>('.ssis-filter-window')!.title, picker()!.title]).toEqual(['Last 24 hours', 'Return to Execution #102'])
   await act(async () => { picker()!.focus(); picker()!.click() })
-  expect(picker()!.textContent).toBe('Choose another execution')
+  expect(picker()!.textContent).toBe('Choose Another Execution')
   expect(focused.mock.calls).toEqual([[id, { preventScroll: true }], [id, { preventScroll: true }]])
   await act(async () => picker()!.click())
   // A run with its own tab is chosen, and that tab closes: the button in the filter row goes and comes.
@@ -1782,11 +1782,11 @@ it('moves no row of a narrow list as the way back to the preview comes and goes,
   await act(async () => { await documents.close(fixed) })
   await mount([id])
   await settle()
-  expect(wayBack()).toBe('Return to execution #103')
+  expect(wayBack()).toBe('Return to Execution #103')
   // Another run starts over from its preview.
   await act(async () => operations.preview(id, 102))
   await settle()
-  expect(picker()!.textContent).toBe('Choose another execution')
+  expect(picker()!.textContent).toBe('Choose Another Execution')
   // The way back stays, with its focus, while the list has stopped, without its filters, and when the list comes back.
   await act(async () => picker()!.click())
   const back = picker()!
@@ -1794,9 +1794,9 @@ it('moves no row of a narrow list as the way back to the preview comes and goes,
   focused.mockClear()
   const handle = operations.handle(id) as unknown as FakeLiveHandle
   await act(async () => handle.set({ status: 'ended', ended: { ended: 'failed', code: 'PERMISSION_DENIED', message: 'No access.', ticks: 0, elapsedMs: 1 } } as never))
-  expect([picker()!.textContent, picker() === back, document.activeElement === back, host.querySelector('.ssis-filter-window')]).toEqual(['Return to execution #102', true, true, null])
+  expect([picker()!.textContent, picker() === back, document.activeElement === back, host.querySelector('.ssis-filter-window')]).toEqual(['Return to Execution #102', true, true, null])
   await act(async () => handle.set({ status: 'live', ended: undefined } as never))
-  expect([wayBack(), picker() === back, document.activeElement === back]).toEqual(['Return to execution #102', true, true])
+  expect([wayBack(), picker() === back, document.activeElement === back]).toEqual(['Return to Execution #102', true, true])
   expect(focused).not.toHaveBeenCalled()
   await act(async () => picker()!.click())
   expect(monitor().dataset.picker).toBe('false')
@@ -2222,13 +2222,13 @@ it('lists an execution\'s details as the properties pages list theirs', async ()
   await act(async () => operations.setRunView(id, 'details'))
   const details = host.querySelector('dl[aria-label="Details"]')!
   expect(details.className).toBe('fact-grid compact')
-  expect([...details.querySelectorAll('dt')].map(term => term.textContent)).toContain('Executed as')
+  expect([...details.querySelectorAll('dt')].map(term => term.textContent)).toContain('Executed As')
   expect(button(details, 'Copy Package')).toBeDefined()
   const row = (label: string) => [...details.querySelectorAll('.fact-grid-row')].find(item => item.querySelector('dt')!.textContent === label)!
   expect(row('Environment').textContent).toContain('None')
   // Names are in the code font, numbers and words in the page's own.
   const names = () => [...details.querySelectorAll('.fact-grid-row')].filter(item => item.querySelector('.fact-grid-val.mono')).map(item => item.querySelector('dt')!.textContent)
-  expect(names()).toEqual(['Folder', 'Project', 'Package', 'Executed as', 'Caller', 'Stopped by', 'Server', 'Machine'])
+  expect(names()).toEqual(['Folder', 'Project', 'Package', 'Executed As', 'Caller', 'Stopped By', 'Server', 'Machine'])
   Object.assign(named.value.model.overview, { environment: 'Production' })
   await act(async () => operations.refreshPlace(id))
   await settle()
@@ -2501,13 +2501,13 @@ it('navigates RunPage tabs with ArrowLeft, ArrowRight, Home and End using roving
   expect([tabs()[0]!.getAttribute('aria-selected'), document.activeElement]).toEqual(['true', tabs()[0]])
 })
 
-it('updates the Operations page subtitle from Active Operations to All Operations when Clear filters is pressed', async () => {
+it('updates the Operations page subtitle from Active Operations to All Operations when Clear Filters is pressed', async () => {
   const { operations, host, mount } = setup()
   const id = operations.open('source', 'active')
   await mount([id])
   const subtitle = () => host.querySelector('.document-subtitle')?.textContent
   expect(subtitle()).toBe('Active Operations')
-  await act(async () => button(host, 'Clear filters').click())
+  await act(async () => button(host, 'Clear Filters').click())
   expect(subtitle()).toBe('All Operations')
 })
 

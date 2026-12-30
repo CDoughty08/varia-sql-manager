@@ -50,7 +50,7 @@ describe('SSIS delete confirmation focus', () => {
     const { key, named, unmount } = await open(false)
     named('Cancel').focus()
     await key({ key: 'Tab' })
-    expect(document.activeElement).toBe(named('Close dialog'))
+    expect(document.activeElement).toBe(named('Close Dialog'))
     await key({ key: 'Tab', shiftKey: true })
     expect(document.activeElement).toBe(named('Cancel'))
     await unmount()

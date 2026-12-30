@@ -6,8 +6,8 @@ import { agentLimits } from './catalog.ts'
 
 /** The step types whose command can be loaded from a file, with the dialog's title and script filter. */
 export const stepScriptFileKinds = {
-  PowerShell: { title: 'Load PowerShell script', filter: { name: 'PowerShell scripts', extensions: ['ps1', 'psm1', 'psd1'] } },
-  CmdExec: { title: 'Load command file', filter: { name: 'Batch files', extensions: ['bat', 'cmd'] } }
+  PowerShell: { title: 'Load PowerShell Script', filter: { name: 'PowerShell scripts', extensions: ['ps1', 'psm1', 'psd1'] } },
+  CmdExec: { title: 'Load Command File', filter: { name: 'Batch files', extensions: ['bat', 'cmd'] } }
 } as const satisfies Readonly<Record<string, { readonly title: string; readonly filter: { readonly name: string; readonly extensions: readonly string[] } }>>
 export type StepScriptSubsystem = keyof typeof stepScriptFileKinds
 export const stepScriptSubsystems = Object.keys(stepScriptFileKinds) as StepScriptSubsystem[]
@@ -24,10 +24,10 @@ export const stepScriptLimits = {
 } as const
 
 export const stepScriptText = {
-  load: 'Load from file…',
+  load: 'Load from File…',
   tooLarge: `The file is longer than a step's command may be (${agentLimits.stepCommandChars.toLocaleString('en-US')} characters).`,
   notText: 'This file is not a text file Varia can read. Use UTF-8 or UTF-16.',
   notFile: 'The selection is not a file.',
-  unavailable: 'Load from file is not available here.',
+  unavailable: 'Load from File is not available here.',
   locked: 'The step could not be edited when the file was chosen, so it was not loaded.'
 } as const

@@ -246,9 +246,9 @@ function FkRelationCard({ model, onFollow }: { readonly model: PeekFkRelationMod
           onClick={() => onFollow(table.link!.target, table.link!.label)}>{table.label}</button>
       : <span className="fk-box-name">{table.label}</span>
 
-  return <section className="peek-section" aria-label="Foreign Key Relationship" data-fk-relationship="">
+  return <section className="peek-section" aria-label="Foreign key relationship" data-fk-relationship="">
     <div className="fk-section-head">
-      <h3 className="peek-section-title">Foreign Key Relationship</h3>
+      <h3 className="peek-section-title">Foreign key relationship</h3>
       {model.statusPills.length > 0 && <span className="fk-status-pills">
         {model.statusPills.map(pill => <StatusPill key={pill.id} tone={pill.tone} label={pill.label} size="small" title={pill.title} />)}
       </span>}
@@ -281,9 +281,9 @@ function FkRelationCard({ model, onFollow }: { readonly model: PeekFkRelationMod
 
 /** Key-column summary block for Primary Key and Unique Constraint objects. */
 function KeySummaryCard({ model, onFollow }: { readonly model: PeekKeySummaryModel; readonly onFollow?: (target: ObjectRef, label: string) => void }) {
-  return <section className="peek-section" aria-label="Key Summary" data-key-summary="">
+  return <section className="peek-section" aria-label="Key summary" data-key-summary="">
     <div className="fk-section-head">
-      <h3 className="peek-section-title">Key Summary</h3>
+      <h3 className="peek-section-title">Key summary</h3>
       {model.statusPills.length > 0 && <span className="fk-status-pills">
         {model.statusPills.map(pill => <StatusPill key={pill.id} tone={pill.tone} label={pill.label} size="small" title={pill.title} />)}
       </span>}
@@ -332,13 +332,13 @@ function ConstraintExpressionCard({ model }: { readonly model: PeekConstraintMod
       timer.current = setTimeout(() => { timer.current = undefined; if (seq.current === token) setCopied(false) }, 1500)
     }, () => {})
   }
-  return <section className="peek-section" aria-label="Constraint Expression" data-constraint-expression="">
+  return <section className="peek-section" aria-label="Constraint expression" data-constraint-expression="">
     <div className="fk-section-head">
       <h3 className="peek-section-title">Expression</h3>
       {model.column && <span className="fk-col-pill" title={`Target column: ${model.column}`}>{model.column}</span>}
       <span className="fk-status-pills">
         <button type="button" className="peek-action" disabled={!copyable} title={!copyable ? tooLongToCopy : undefined}
-          onClick={copy} aria-label={copied ? 'Copied expression' : 'Copy expression'}>
+          onClick={copy} aria-label={copied ? 'Copied expression' : 'Copy Expression'}>
           {copied ? 'Copied' : 'Copy'}
         </button>
       </span>

@@ -14,8 +14,8 @@ export const sqlFormattingSettings = [
     page,
     group,
     type: 'enum',
-    label: 'Parse failure policy',
-    title: 'SQL formatting parse failure policy',
+    label: 'Parse Failure Policy',
+    title: 'SQL Formatting Parse Failure Policy',
     description: 'How the formatter handles a statement with syntax errors: skip only that statement, apply safe token-level casing only, or abort the entire format.',
     values: [
       { value: 'skipStatement', label: 'Skip failing statement' },
@@ -118,8 +118,8 @@ export const sqlFormattingSettings = [
     page,
     group,
     type: 'enum',
-    label: 'Line endings',
-    title: 'SQL formatting line endings',
+    label: 'Line Endings',
+    title: 'SQL Formatting Line Endings',
     description: 'Preserve the document\'s existing line endings or normalize formatted output to LF or CRLF.',
     values: [
       { value: 'preserve', label: 'Preserve' },

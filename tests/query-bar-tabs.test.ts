@@ -234,7 +234,7 @@ describe('unified Plan menu & morphing Execute/Cancel', () => {
     expect(focusSpy).toHaveBeenCalledOnce()
 
     await act(async () => { host.querySelector<HTMLButtonElement>('button.query-lock-button')!.click() })
-    const unlock = [...document.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent!.trim() === 'Unlock tab for writes')!
+    const unlock = [...document.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent!.trim() === 'Unlock Tab for Writes')!
     const press = new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0 })
     unlock.dispatchEvent(press)
     expect(press.defaultPrevented).toBe(true)
@@ -259,7 +259,7 @@ describe('unified Plan menu & morphing Execute/Cancel', () => {
     const lock = host.querySelector<HTMLButtonElement>('button.query-lock-button')!, buttons = order.filter(element => element !== chip)
     buttons.splice(buttons.indexOf(lock) + 1, 0, chip)
     place(buttons)
-    expect([await arrow(order[0]!), await arrow(lock), await arrow(chip)]).toEqual(['Parse', 'Open transaction', 'Query server'])
+    expect([await arrow(order[0]!), await arrow(lock), await arrow(chip)]).toEqual(['Parse', 'Open transaction', 'Query Server'])
   })
 
   it('gives focus to the query once Roll Back from its open transaction\'s popover is done, in its own window', async () => {
@@ -905,7 +905,7 @@ describe('Standard toolbar', () => {
     documents.create('q.sql', 'SELECT 1', 'master')
     const { host } = await mount(createElement(StandardToolbar))
     const buttons = [...host.querySelectorAll('button')]
-    expect(buttons.map(button => button.getAttribute('aria-label'))).toEqual(expect.arrayContaining(['New query', 'Open', 'Save']))
+    expect(buttons.map(button => button.getAttribute('aria-label'))).toEqual(expect.arrayContaining(['New Query', 'Open', 'Save']))
     for (const button of buttons) for (const type of ['pointerdown', 'mousedown']) {
       const press = new MouseEvent(type, { bubbles: true, cancelable: true, button: 0 })
       button.dispatchEvent(press)

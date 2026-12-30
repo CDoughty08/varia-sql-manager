@@ -58,7 +58,7 @@ export async function captureAp2({ outDir, profile, launchMainApp, connectFakeSe
     // 1. General tab + Vitals rail (272px default).
     const vitals = job.getByRole('complementary', { name: 'Vitals', exact: true })
     if (!await vitals.isVisible().catch(() => false)) {
-      await job.getByRole('button', { name: 'Show Vitals panel', exact: true }).click()
+      await job.getByRole('button', { name: 'Show Vitals Panel', exact: true }).click()
     }
     await expect(vitals).toBeVisible()
     await assertNoUnexpectedNestedVerticalScrolls(page, inspectorPanel(job), '01-job-general')
@@ -115,7 +115,7 @@ export async function captureAp2({ outDir, profile, launchMainApp, connectFakeSe
     await inspectorTab(job, 'History').click()
     const history = inspectorPanel(job)
     await expect(history.getByRole('region', { name: 'Step 2 message', exact: true })).toContainText('Violation of PRIMARY KEY constraint.')
-    await expect(history.getByRole('button', { name: 'SSIS execution 48213', exact: true })).toBeVisible()
+    await expect(history.getByRole('button', { name: 'SSIS Execution 48213', exact: true })).toBeVisible()
     await assertNoUnexpectedNestedVerticalScrolls(page, history, '05-job-history')
     await captureMatrix(app, page, outDir, '05-job-history')
 
@@ -123,20 +123,20 @@ export async function captureAp2({ outDir, profile, launchMainApp, connectFakeSe
     await documentTab(page, 'Job Activity Monitor - server-a').click()
     await jobCell('Nightly').click()
     await chooseJamMoreAction(page, documentFrame(page, 'Job Activity Monitor'), 'Create Job Like This…')
-    await documentFrame(page, 'Copy of Nightly').getByRole('button', { name: 'Create several…', exact: true }).click()
-    const several = documentFrame(page, 'Create several jobs')
-    await expect(documentTab(page, 'Create several jobs')).toHaveAttribute('aria-selected', 'true')
+    await documentFrame(page, 'Copy of Nightly').getByRole('button', { name: 'Create Several…', exact: true }).click()
+    const several = documentFrame(page, 'Create Several Jobs')
+    await expect(documentTab(page, 'Create Several Jobs')).toHaveAttribute('aria-selected', 'true')
     const severalBar = several.getByRole('toolbar', { name: 'Create several', exact: true })
-    await severalBar.getByRole('button', { name: 'Paste rows…', exact: true }).click()
-    await several.getByRole('group', { name: 'Paste rows', exact: true }).getByRole('textbox').fill('Nightly HR\nNightly Payroll\n')
-    await several.getByRole('button', { name: 'Add 2 rows', exact: true }).click()
+    await severalBar.getByRole('button', { name: 'Paste Rows…', exact: true }).click()
+    await several.getByRole('group', { name: 'Paste Rows', exact: true }).getByRole('textbox').fill('Nightly HR\nNightly Payroll\n')
+    await several.getByRole('button', { name: 'Add 2 Rows', exact: true }).click()
     await several.getByRole('table', { name: 'Jobs to create', exact: true }).getByRole('button', { name: 'Row 2', exact: true }).click()
     await assertNoUnexpectedNestedVerticalScrolls(page, several, '06-job-create-several')
     await captureMatrix(app, page, outDir, '06-job-create-several')
 
     // Clean the Create several draft so app.close() exits without an interactive save prompt.
-    await severalBar.getByRole('button', { name: 'Review and create 3 jobs', exact: true }).click()
-    await several.getByRole('button', { name: 'Create 3 jobs', exact: true }).click()
+    await severalBar.getByRole('button', { name: 'Review and Create 3 Jobs', exact: true }).click()
+    await several.getByRole('button', { name: 'Create 3 Jobs', exact: true }).click()
     await expect(several.getByRole('status').filter({ hasText: /Done: 3 jobs created/ })).toBeVisible()
 
     await app.close()

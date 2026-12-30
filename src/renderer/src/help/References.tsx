@@ -26,7 +26,7 @@ export function SettingRef({ id, ownLine }: { readonly id: SettingKey; readonly 
   return <span className="help-reference" data-help-setting={id}><strong>{settingTitle(id)}: {settingValueLabel(id, values)}</strong>{' '}
     <span className="help-muted">{path}</span>{' '}
     {/* Named by its setting too: a guide section can show several of these, and each must be told apart by ear. */}
-    <button type="button" aria-label={`Open this Options page for ${settingTitle(id)}`} onClick={open}>Open this Options page</button>
+    <button type="button" aria-label={`Open This Options Page for ${settingTitle(id)}`} onClick={open}>Open This Options Page</button>
   </span>
 }
 

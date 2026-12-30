@@ -108,7 +108,7 @@ export default function AgentOverview({ documentId }: { readonly documentId: str
   const tools = <button type="button" className="document-verb outline" onClick={() => service.properties(documentId)}>
     <Icon name="settings-gear" /><span className="document-verb-label">Properties</span>
   </button>
-  const verbs = [{ command: 'agent.refreshOverview' as const, args: agentDocumentArgs(documentId, 'activeDocumentIsAgentOverview'), label: 'Check again' }]
+  const verbs = [{ command: 'agent.refreshOverview' as const, args: agentDocumentArgs(documentId, 'activeDocumentIsAgentOverview'), label: 'Check Again' }]
   const attentionChecks = checks.filter(check => check.severity === 'error' || check.severity === 'warning')
   const noteChecks = checks.filter(check => check.severity === 'info')
   const okChecks = checks.filter(check => check.severity === 'ok')

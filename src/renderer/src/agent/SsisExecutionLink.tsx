@@ -53,7 +53,7 @@ export default function SsisExecutionLink({ sourceId, message, complete, stillSe
   }
   return <div className="agent-ssis-link">
     <StateChipPopover open={expanded} tone="info" autoFocusOnKeyboard align="start" popoverAriaLabel="SSIS execution lookup" triggerButton={{ size: 'dense', variant: 'secondary' }}
-      triggerContent={<><Icon name="link" />{execution ? `SSIS execution ${execution}` : 'Look up in Operations'}</>}
+      triggerContent={<><Icon name="link" />{execution ? `SSIS Execution ${execution}` : 'Look Up in Operations'}</>}
       onOpenChange={next => {
         setChoice('')
         setError('')
@@ -63,14 +63,14 @@ export default function SsisExecutionLink({ sourceId, message, complete, stillSe
         <p className="field-note">{execution
           ? 'The step does not verify the server. The same execution number can refer to different packages. Choose a server to inspect a read-only candidate.'
           : 'The message does not identify a single SSIS run. Choose a server and check Operations manually.'}</p>
-        <label>Connected server
+        <label>Connected Server
           <select value={selected?.key ?? ''} onChange={event => { setChoice(event.target.value); setError('') }}>
             <option value="">Choose a server…</option>
             {choices.map(item => <option key={item.key} value={item.key}>{item.label}</option>)}
           </select>
         </label>
-        <button type="button" disabled={!selected} onClick={() => open(false)}>{execution ? 'Inspect candidate' : 'Open Operations'}</button>
-        {execution && <button type="button" disabled={!selected} onClick={() => open(true)}>Inspect beside</button>}
+        <button type="button" disabled={!selected} onClick={() => open(false)}>{execution ? 'Inspect Candidate' : 'Open Operations'}</button>
+        {execution && <button type="button" disabled={!selected} onClick={() => open(true)}>Inspect Beside</button>}
         {error && <p role="alert">{error}</p>}
       </div>
     </StateChipPopover>

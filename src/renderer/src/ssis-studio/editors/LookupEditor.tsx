@@ -335,7 +335,7 @@ export default function LookupEditor({
       {tab === 'columns' && <div className="ssis-ed-stack">
         <div className="ssis-ed-section-head">
           <div>
-            <strong>Join Columns (Input to Reference Lookup)</strong>
+            <strong>Join columns (input to reference lookup)</strong>
             <span className="ssis-ed-hint">Map upstream pipeline columns to reference key columns.</span>
           </div>
           <button type="button" className="ui-button" data-control-variant="secondary" onClick={addJoin}>
@@ -363,7 +363,7 @@ export default function LookupEditor({
                     const joinVal = j.inputColumnLineageId || j.inputColumnName
                     return <select
                       className="ui-field ssis-ed-mono"
-                      aria-label="Join input column"
+                      aria-label="Join Input Column"
                       value={joinVal}
                       onChange={event => {
                         const col = upstreamColumns.find(c => c.lineageId === event.target.value)
@@ -381,7 +381,7 @@ export default function LookupEditor({
                   })() : <input
                     type="text"
                     className="ui-field ssis-ed-mono"
-                    aria-label="Join input column"
+                    aria-label="Join Input Column"
                     title={isCanonicalLineageId(j.inputColumnLineageId, j.inputColumnName) ? `Preserved lineage ID: ${j.inputColumnLineageId}` : undefined}
                     value={j.inputColumnName}
                     onChange={event => {
@@ -400,13 +400,13 @@ export default function LookupEditor({
                   <input
                     type="text"
                     className="ui-field ssis-ed-mono"
-                    aria-label="Lookup reference column"
+                    aria-label="Lookup Reference Column"
                     value={j.lookupColumnName}
                     onChange={event => updateJoin(j.id, { lookupColumnName: event.target.value })}
                   />
                 </td>
                 <td className="ssis-ed-actions-cell">
-                  <button type="button" className="ui-button icon-button" aria-label="Remove join key" onClick={() => removeJoin(j.id)}>
+                  <button type="button" className="ui-button icon-button" aria-label="Remove Join Key" onClick={() => removeJoin(j.id)}>
                     <Icon name="trash" />
                   </button>
                 </td>
@@ -417,7 +417,7 @@ export default function LookupEditor({
 
         <div className="ssis-ed-section-head">
           <div>
-            <strong>Lookup Output Columns</strong>
+            <strong>Lookup output columns</strong>
             <span className="ssis-ed-hint">Add matched reference columns to the output or replace an existing input column.</span>
           </div>
           <button type="button" className="ui-button" data-control-variant="secondary" onClick={addOutput}>
@@ -450,7 +450,7 @@ export default function LookupEditor({
                   <input
                     type="text"
                     className="ui-field ssis-ed-mono"
-                    aria-label="Lookup source column"
+                    aria-label="Lookup Source Column"
                     value={o.lookupColumnName}
                     onChange={event => updateOutput(o.id, { lookupColumnName: event.target.value })}
                   />
@@ -458,7 +458,7 @@ export default function LookupEditor({
                 <td>
                   <select
                     className="ui-field ssis-ed-action-select"
-                    aria-label="Lookup output operation"
+                    aria-label="Lookup Output Operation"
                     value={o.mode}
                     onChange={event => {
                       const nextMode = event.target.value as 'add' | 'replace'
@@ -485,7 +485,7 @@ export default function LookupEditor({
                     const replaceVal = o.replaceColumnLineageId || o.outputAlias
                     return <select
                       className="ui-field ssis-ed-mono"
-                      aria-label="Target upstream column to replace"
+                      aria-label="Target Upstream Column to Replace"
                       value={replaceVal}
                       onChange={event => {
                         const col = upstreamColumns.find(c => c.lineageId === event.target.value)
@@ -503,7 +503,7 @@ export default function LookupEditor({
                   })() : <input
                     type="text"
                     className="ui-field ssis-ed-mono"
-                    aria-label="Lookup output alias"
+                    aria-label="Lookup Output Alias"
                     title={o.mode === 'replace' && isCanonicalLineageId(o.replaceColumnLineageId, o.outputAlias) ? `Preserved lineage ID: ${o.replaceColumnLineageId}` : undefined}
                     value={o.outputAlias}
                     onChange={event => {
@@ -519,7 +519,7 @@ export default function LookupEditor({
                 <td>
                   <select
                     className="ui-field ssis-ed-type-select"
-                    aria-label="Lookup output data type"
+                    aria-label="Lookup Output Data Type"
                     value={o.dataType}
                     onChange={event => {
                       const nextType = event.target.value
@@ -548,7 +548,7 @@ export default function LookupEditor({
                       type="text"
                       inputMode="numeric"
                       className="ui-field ssis-ed-num-sm"
-                      aria-label="Lookup column length"
+                      aria-label="Lookup Column Length"
                       title={`Length (0-${maxLen})`}
                       placeholder="Len"
                       value={getFacetText(o, 'length')}
@@ -559,7 +559,7 @@ export default function LookupEditor({
                       type="text"
                       inputMode="numeric"
                       className="ui-field ssis-ed-num-sm"
-                      aria-label="Lookup column precision"
+                      aria-label="Lookup Column Precision"
                       title="Precision"
                       placeholder="Prec"
                       value={getFacetText(o, 'precision')}
@@ -570,7 +570,7 @@ export default function LookupEditor({
                       type="text"
                       inputMode="numeric"
                       className="ui-field ssis-ed-num-sm"
-                      aria-label="Lookup column scale"
+                      aria-label="Lookup Column Scale"
                       title="Scale"
                       placeholder="Scale"
                       value={getFacetText(o, 'scale')}
@@ -581,7 +581,7 @@ export default function LookupEditor({
                       type="text"
                       inputMode="numeric"
                       className="ui-field ssis-ed-num-sm"
-                      aria-label="Lookup column code page"
+                      aria-label="Lookup Column Code Page"
                       title="Code Page"
                       placeholder="1252"
                       value={getFacetText(o, 'codePage')}
@@ -594,7 +594,7 @@ export default function LookupEditor({
                   </div>
                 </td>
                 <td className="ssis-ed-actions-cell">
-                  <button type="button" className="ui-button icon-button" aria-label="Remove lookup output column" onClick={() => removeOutput(o.id)}>
+                  <button type="button" className="ui-button icon-button" aria-label="Remove Lookup Output Column" onClick={() => removeOutput(o.id)}>
                     <Icon name="trash" />
                   </button>
                 </td>

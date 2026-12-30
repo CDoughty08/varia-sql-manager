@@ -180,14 +180,14 @@ export default function ProblemsPanel({
     <span className="visually-hidden" role="status">{truncatedText}</span>
     <span className="visually-hidden" role="alert">{lintText}</span>
     <div className="ssis-problems-toolbar" role="toolbar" aria-label="Problems controls">
-      <BarChoice label="Problem severity" value={severityFilter} options={severities} onChange={chooseSeverity}>
-        <Segmented id={`${filterId}-severity`} label="Problem severity" value={severityFilter} onChange={chooseSeverity} segments={severities} />
+      <BarChoice label="Problem Severity" value={severityFilter} options={severities} onChange={chooseSeverity}>
+        <Segmented id={`${filterId}-severity`} label="Problem Severity" value={severityFilter} onChange={chooseSeverity} segments={severities} />
       </BarChoice>
 
       <span {...overflowLabel(2)} className="ssis-bar-sep" aria-hidden="true" />
 
-      <BarChoice label="Problem source" value={sourceFilter} options={sources} onChange={chooseSource}>
-        <Segmented id={`${filterId}-source`} label="Problem source" value={sourceFilter} onChange={chooseSource} segments={sources} />
+      <BarChoice label="Problem Source" value={sourceFilter} options={sources} onChange={chooseSource}>
+        <Segmented id={`${filterId}-source`} label="Problem Source" value={sourceFilter} onChange={chooseSource} segments={sources} />
       </BarChoice>
 
       {/* It has the room of the chip's longest text, or of its icon once the filter can give way no further, with a result as without one. So nothing moves when one comes. */}
@@ -217,7 +217,7 @@ export default function ProblemsPanel({
         linter.json
       </span>}
 
-      <SearchField className="ssis-exec-search-box" label="Filter problems" placeholder="Filter problems" value={search} onChange={setSearch} />
+      <SearchField className="ssis-exec-search-box" label="Filter Problems" placeholder="Filter problems" value={search} onChange={setSearch} />
 
       <button
         type="button"
@@ -250,8 +250,8 @@ export default function ProblemsPanel({
         {...overflowItem}
         className="ui-button icon-button"
         disabled={validationDiagnostics.length === 0 && !validationSummary}
-        title="Clear live validation results"
-        aria-label="Clear live validation results"
+        title="Clear Live Validation Results"
+        aria-label="Clear Live Validation Results"
         onClick={onClearValidation}
       >
         <Icon name="clear-all" />

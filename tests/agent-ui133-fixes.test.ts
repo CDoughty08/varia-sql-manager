@@ -314,8 +314,8 @@ describe('SQL Server Agent UI fixes (Batch 9)', () => {
     // Steps Flow shows View step and read-only hint.
     await act(async () => { fixture.jobDocuments.setStepsView(id, 'flow'); await settled() })
     const flowSide = host.querySelector('.agent-flow-side')!.textContent!
-    expect(flowSide).toContain('View step')
-    expect(flowSide).not.toContain('Edit step')
+    expect(flowSide).toContain('View Step')
+    expect(flowSide).not.toContain('Edit Step')
     expect(flowSide).toContain('Double-click a step, or press Enter, to view it here.')
     expect(flowSide).not.toContain('Drag a step')
 
@@ -363,7 +363,7 @@ describe('SQL Server Agent UI fixes (Batch 9)', () => {
       fixture.jobDocuments.setStepsView(id, 'flow')
       await settled()
     })
-    // UI-333: in Flow checks (step 3 is last step going to next step -> fix button 'Quit reporting success' or similar),
+    // UI-333: in Flow checks (step 3 is last step going to next step -> fix button 'Quit Reporting Success' or similar),
     // verify the button follows .agent-flow-check-detail in DOM order.
     const checkWithFix = [...host.querySelectorAll('.agent-flow-check')].find(item => item.querySelector('button'))
     expect(checkWithFix).toBeDefined()
@@ -419,7 +419,7 @@ describe('SQL Server Agent UI fixes (Batch 9)', () => {
     expect([graph(), list()]).toEqual(['s2', '2 · Transform'])
   })
 
-  it('UI-304: opens the step an Edit step link from another tab names, whatever the run chose', async () => {
+  it('UI-304: opens the step an Edit Step link from another tab names, whatever the run chose', async () => {
     const { jobs, id, graph, editing } = await openFlowRun()
     await act(async () => { jobs.setFrame(id, { ...jobs.get(id)!.frame, section: 'general' }); await settled() })
     await act(async () => { jobs.editStep(id, 's1'); await settled() })
@@ -440,7 +440,7 @@ describe('SQL Server Agent UI fixes (Batch 9)', () => {
   /** The rows of a run still going, whose key is its first row's. */
   const liveSteps = (instance: number, count: number) => stepRowsOf(instance + count, ([[1, 'Extract', 'Succeeded'], [2, 'Transform', 'Succeeded']] as const).slice(0, count))
     .slice(0, count).map(row => { row[11] = `${jobId}:${instance}`; return row })
-  /** A sample of the job's own live state, which turns Live run on (running at `step`) and off (0). */
+  /** A sample of the job's own live state, which turns Live Run on (running at `step`) and off (0). */
   const watch = ({ fixture, id }: Pick<FlowRunMount, 'fixture' | 'id'>, seq: number, step: number) => act(async () => {
     const handle = (fixture.live.handles as FakeLiveHandle[]).find(item => item.owner.key === 'agent-job:' + id && !item.disposed)!
     handle.deliver({ type: 'live.tick', seq, sampledAt: seq, samples: [{ probe: 'agent.jobs.watched', costMs: 1, effectiveIntervalMs: 2000, metrics: [step ? 1 : 4, step, step ? 2 : 0, 0, 1, 0] }] } as never)
@@ -458,7 +458,7 @@ describe('SQL Server Agent UI fixes (Batch 9)', () => {
       await sendTick(6, [[0, newerRows], [1, []]])
       await sendTick(7, [[0, newerRows], [1, newerSteps]])
     }, undefined],
-    ['a run turns Live run on and off', async flow => {
+    ['a run turns Live Run on and off', async flow => {
       const { jobs, id, sendTick } = flow, going = [live(21), runRow(14)], step = jobs.flowStep(id)?.key
       await watch(flow, 1, 1)
       expect([jobs.flowOverlayOf(id), flow.graph()]).toEqual(['live', step])
@@ -581,7 +581,7 @@ describe('SQL Server Agent UI fixes (Batch 9)', () => {
     await sendTick(2, [[0, rows], [1, stepRowsOf(24, [[1, 'Extract', 'Succeeded'], [2, 'Transform', 'Failed']])]])
     expect([jobs.flowOverlayOf(id), jobs.flowStep(id)?.key]).toEqual(['last', 's1'])
   })
-  it('UI-304: stands on no step while a run turns Live run on and off after a pass of a removed step was picked', async () => {
+  it('UI-304: stands on no step while a run turns Live Run on and off after a pass of a removed step was picked', async () => {
     const flow = await openFlowRun(), { jobs, id, host, graph, sendTick, fixture } = flow
     await act(async () => { jobs.deleteStepOf(id, 's2'); await settled() })
     await act(async () => { [...host.querySelectorAll<HTMLButtonElement>('.agent-flow-passes button')][1]!.click(); await settled() })
@@ -609,7 +609,7 @@ describe('SQL Server Agent UI fixes (Batch 9)', () => {
     await act(async () => { jobs.setStepsView(id, 'flow'); await settled() })
     expect(flow.graph()).toBe('s1')
   })
-  it('UI-304: chooses the default of a run picked under Live run though the job ends before its rows are read', async () => {
+  it('UI-304: chooses the default of a run picked under Live Run though the job ends before its rows are read', async () => {
     const flow = await openFlowRun(), { jobs, id, sendTick } = flow
     await watch(flow, 1, 1)
     await act(async () => { jobs.setFlowOverlay(id, 'last'); jobs.history.selectRun(id, { job: jobId, instance: 24 }); await settled() })
@@ -617,7 +617,7 @@ describe('SQL Server Agent UI fixes (Batch 9)', () => {
     await sendTick(3, [[0, newerRows], [1, newerSteps]])
     expect(flow.graph()).toBe('s1')
   })
-  it('UI-304: selects a removed step a reload brings back under Live run, or after a newer run was followed', async () => {
+  it('UI-304: selects a removed step a reload brings back under Live Run, or after a newer run was followed', async () => {
     for (const under of ['live', 'newer run'] as const) {
       const flow = await openFlowRun(), { jobs, id, host, sendTick, graph } = flow
       await act(async () => { jobs.deleteStepOf(id, 's2'); await settled() })

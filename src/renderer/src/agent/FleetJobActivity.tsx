@@ -491,7 +491,7 @@ export default function FleetJobActivity({ documentId }: { readonly documentId: 
   ]
   const oneJobVerbs: JobToolbarVerb[] = [
     { id: 'suspendJobs', label: 'Suspend Jobs…', icon: bulkIcon('suspendJobs'), folds: 1, disabled: !!suspendWhy, title: suspendWhy ?? 'Suspend enabled jobs for maintenance and record a restore snapshot', onSelect: () => service.askSuspend() },
-    { id: 'viewRun', label: 'View run', icon: 'agent-activity', folds: 1, disabled: !singleSelected, title: singleSelected ? 'Show the current or last run in Job Activity Monitor' : 'Select one job to see its run', onSelect: openRunActivity }
+    { id: 'viewRun', label: 'View Run', icon: 'agent-activity', folds: 1, disabled: !singleSelected, title: singleSelected ? 'Show the current or last run in Job Activity Monitor' : 'Select one job to see its run', onSelect: openRunActivity }
   ]
   const folded: JobMenuItem[] = [...fold >= 2 ? enableMenuItems : [], ...foldedVerbs(oneJobVerbs, fold)]
   const historyWhy = workbench.commands.unavailableReason('agent.viewHistory', { tabId: documentId })
@@ -595,13 +595,13 @@ export default function FleetJobActivity({ documentId }: { readonly documentId: 
         {scoped && (
           <button type="button" className="activity-tool fleet-include-all" onClick={() => service.includeAllServers()}
             title="Show all connected Agent-capable servers instead of only the multi-selected subset">
-            Include all servers
+            Include All Servers
           </button>
         )}
       </div>}
 
       <div ref={toolbar} className="agent-jobs-toolbar" data-fleet="" data-stacked={fold > 2 || undefined} role="toolbar" aria-label="Fleet job actions">
-        <SearchField id={searchId} className="activity-filter-box" label="Filter fleet jobs" spellCheck={false} placeholder="Filter fleet jobs" maxLength={128}
+        <SearchField id={searchId} className="activity-filter-box" label="Filter Fleet Jobs" spellCheck={false} placeholder="Filter Fleet Jobs" maxLength={128}
           value={searchDraft}
           onChange={next => {
             setSearchDraft(next)
@@ -609,7 +609,7 @@ export default function FleetJobActivity({ documentId }: { readonly documentId: 
           }}
           onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); service.setText(searchDraft) } }}
           onBlur={() => { if (searchDraft !== state.filter.text) service.setText(searchDraft) }} />
-        <label htmlFor={outcomeId} className="visually-hidden">Filter by last run outcome</label>
+        <label htmlFor={outcomeId} className="visually-hidden">Filter by Last Run Outcome</label>
         <select id={outcomeId} className="activity-tool fleet-outcome-select" value={state.filter.outcome}
           onChange={event => service.setOutcome(event.target.value as FleetOutcomeFilter)}>
           <option value="">All outcomes</option>
@@ -619,7 +619,7 @@ export default function FleetJobActivity({ documentId }: { readonly documentId: 
           <option value="Unknown">Unknown</option>
         </select>
         <button type="button" className="activity-tool icon-only" disabled={activeFilterCount === 0 && searchDraft === state.filter.text}
-          aria-label="Clear filters" title="Clear all fleet filters" onClick={() => { setSearchDraft(''); service.clearFilters() }}>
+          aria-label="Clear Filters" title="Clear all fleet filters" onClick={() => { setSearchDraft(''); service.clearFilters() }}>
           <Icon name="clear-all" />
         </button>
 
@@ -627,7 +627,7 @@ export default function FleetJobActivity({ documentId }: { readonly documentId: 
         <JobToolbarVerbs verbs={runVerbs} fold={fold} />
         {fold < 2 && <JobToolbarMenu label="Enable / Disable" disabled={!!bulkWhy} title={bulkWhy ?? 'Enable or disable selected jobs'} items={enableMenuItems} />}
         <JobToolbarVerbs verbs={oneJobVerbs} fold={fold} />
-        <JobToolbarMenu label="More actions" disabled={!state.selectedRows.length} title={state.selectedRows.length ? 'More actions for the selected jobs' : 'Select one or more jobs'} items={moreMenuItems} />
+        <JobToolbarMenu label="More Actions" disabled={!state.selectedRows.length} title={state.selectedRows.length ? 'More actions for the selected jobs' : 'Select one or more jobs'} items={moreMenuItems} />
 
         <JobToolbarEnd selection={selection}>
         <FleetSuspendSnapshotsChip />
@@ -672,7 +672,7 @@ export default function FleetJobActivity({ documentId }: { readonly documentId: 
                     <button type="button" onClick={() => {
                       service.selectOnlyServer(item.connectionId)
                       setTruncOpen(false)
-                    }}>Show server</button>
+                    }}>Show Server</button>
                   </li>
                 ))}
               </ul>
@@ -735,13 +735,13 @@ export default function FleetJobActivity({ documentId }: { readonly documentId: 
         >
           <div className="agent-suspend-pop-title"><strong>Fleet refresh</strong></div>
           <label className="fleet-config-row">
-            <span>Refresh every</span>
+            <span>Refresh Every</span>
             <select value={state.pollIntervalMs} onChange={event => service.setPollIntervalMs(Number(event.target.value))}>
               {pollChoices.map(ms => <option key={ms} value={ms}>{Math.round(ms / 1000)} seconds</option>)}
             </select>
           </label>
           <label className="fleet-config-row">
-            <span>Servers read at once</span>
+            <span>Servers Read at Once</span>
             <select value={state.maxServers} onChange={event => service.setMaxServers(Number(event.target.value))}>
               {maxServerChoices.map(cap => <option key={cap} value={cap}>{cap} {plural(cap, 'server')}</option>)}
             </select>
@@ -756,7 +756,7 @@ export default function FleetJobActivity({ documentId }: { readonly documentId: 
       <div className="agent-jobs-grid" ref={menuTarget}>
         {state.servers.length === 0 ? (
           scoped ? <EmptyState icon="agent-activity" title="The selected servers are not connected"
-            detail="Reconnect them to see their jobs here, or choose Include all servers." />
+            detail="Reconnect them to see their jobs here, or choose Include All Servers." />
           : <EmptyState icon="agent-activity" title="No Agent-capable SQL Servers connected"
             detail="Connect to one or more SQL Server Standard, Enterprise, Developer, or Managed Instance servers. Express, Azure SQL Database, Synapse, Fabric, and BigQuery do not run SQL Server Agent." />
         ) : (

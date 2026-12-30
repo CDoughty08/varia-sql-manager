@@ -677,7 +677,7 @@ describe('Execute Package single-use launch', () => {
     const workbench = { ...fixture, platform: 'win32' } as unknown as Workbench
     expect(renderToStaticMarkup(createElement(WorkbenchProvider, {
       workbench, children: createElement(SsisExecutePackageView, { documentId: next })
-    }))).toContain('Start another execution')
+    }))).toContain('Start Another Execution')
     fixture.dispose()
   })
 

@@ -216,7 +216,7 @@ describe('CanvasInlineRename & floating Selection HUD', () => {
     const target: CanvasInlineRenameTarget = {
       id: 'Package\\Execute SQL Task',
       initialName: 'foo',
-      ariaLabel: 'Executable name',
+      ariaLabel: 'Executable Name',
       worldRect: { x: 100, y: 120, width: 176, height: 22 },
       existingSiblingNames: new Set(['other task'])
     }
@@ -226,7 +226,7 @@ describe('CanvasInlineRename & floating Selection HUD', () => {
     })
 
     const wrap = host.querySelector<HTMLDivElement>('.canvas-inline-rename-wrap')!
-    const input = host.querySelector<HTMLInputElement>('input[aria-label="Executable name"]')!
+    const input = host.querySelector<HTMLInputElement>('input[aria-label="Executable Name"]')!
     expect(input.maxLength).toBe(260)
     expect(wrap.style.transform).toBe('translate3d(120px, 150px, 0)')
     expect(wrap.dataset.scale).toBe('sm')
@@ -295,7 +295,7 @@ describe('CanvasInlineRename & floating Selection HUD', () => {
     const target: CanvasInlineRenameTarget = {
       id: 'n2',
       initialName: 'Task A',
-      ariaLabel: 'Component name',
+      ariaLabel: 'Component Name',
       worldRect: { x: 100, y: 100, width: 194, height: 22 },
       existingSiblingNames: new Set()
     }
@@ -303,7 +303,7 @@ describe('CanvasInlineRename & floating Selection HUD', () => {
     act(() => {
       root.render(createElement(CanvasInlineRename, { target, cameraSource: cam.source, onCommit, onCancel, restoreFocus }))
     })
-    const input = host.querySelector<HTMLInputElement>('input[aria-label="Component name"]')!
+    const input = host.querySelector<HTMLInputElement>('input[aria-label="Component Name"]')!
     act(() => { setInputValue(input, 'Task B') })
 
     // Right-click data-menu-target bailout
@@ -329,7 +329,7 @@ describe('CanvasInlineRename & floating Selection HUD', () => {
     act(() => {
       root.render(createElement(CanvasInlineRename, { target: target2, cameraSource: cam.source, onCommit, onCancel, restoreFocus }))
     })
-    const input2 = host.querySelector<HTMLInputElement>('input[aria-label="Component name"]')!
+    const input2 = host.querySelector<HTMLInputElement>('input[aria-label="Component Name"]')!
     act(() => { input2.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
     expect(onCancel).toHaveBeenCalledTimes(1)
     expect(restoreFocus).toHaveBeenCalledTimes(1)
@@ -403,7 +403,7 @@ describe('CanvasInlineRename & floating Selection HUD', () => {
     expect(engineTracker.cameraSets[0]!.y).toBeGreaterThan(0)
 
     // Inline rename renders on both expanded and collapsed containers, and engine.update receives renamingNodeId.
-    expect(host.querySelector<HTMLInputElement>('input[aria-label="Executable name"]')?.value).toBe('Outer Container')
+    expect(host.querySelector<HTMLInputElement>('input[aria-label="Executable Name"]')?.value).toBe('Outer Container')
     // The box starts at the title, after the collapse button and the icon, give or take its border and padding.
     const left = Number(/translate3d\(([-\d.]+)px/.exec(host.querySelector<HTMLElement>('.canvas-inline-rename-wrap')!.style.transform)![1])
     expect(left - engineTracker.cameraSets.at(-1)!.x - 80).toBe(CONTAINER_TITLE_LEFT - 2)
@@ -411,14 +411,14 @@ describe('CanvasInlineRename & floating Selection HUD', () => {
       root.render(renderView({ collapsed: true, renamingNodeId: 'c1', active: true }))
     })
     expect(engineTracker.lastUpdateRenamingId).toBe('c1')
-    expect(host.querySelector<HTMLInputElement>('input[aria-label="Executable name"]')?.value).toBe('Outer Container')
+    expect(host.querySelector<HTMLInputElement>('input[aria-label="Executable Name"]')?.value).toBe('Outer Container')
 
     // Inactive tab hides both floating HUD and inline rename overlay.
     await act(async () => {
       root.render(renderView({ collapsed: true, renamingNodeId: 'c1', active: false }))
     })
     expect(host.querySelector('.ssis-canvas-hud-top')).toBeNull()
-    expect(host.querySelector('input[aria-label="Executable name"]')).toBeNull()
+    expect(host.querySelector('input[aria-label="Executable Name"]')).toBeNull()
   })
 
   it('portals CanvasSelectionOverflow into document.body with Arrow/Escape keyboard navigation and selectionKey reset', () => {
@@ -437,7 +437,7 @@ describe('CanvasInlineRename & floating Selection HUD', () => {
     act(() => {
       root.render(createElement(CanvasSelectionOverflow, { selectionKey: 'cf:n1', items }))
     })
-    const trigger = host.querySelector<HTMLButtonElement>('button[aria-label="More actions"]')!
+    const trigger = host.querySelector<HTMLButtonElement>('button[aria-label="More Actions"]')!
     expect(trigger.getAttribute('aria-expanded')).toBe('false')
     expect(document.body.querySelector('.ssis-selection-overflow')).toBeNull()
 
@@ -491,7 +491,7 @@ describe('CanvasInlineRename & floating Selection HUD', () => {
     const host = document.body.appendChild(document.createElement('div')), root = createRoot(host)
     cleanups.push(() => { act(() => root.unmount()); vi.unstubAllGlobals() })
     act(() => { root.render(createElement(CanvasSelectionOverflow, { selectionKey: 'cf:n1', items: [{ id: 'del', label: 'Delete', onSelect: vi.fn() }] })) })
-    const trigger = host.querySelector<HTMLButtonElement>('button[aria-label="More actions"]')!
+    const trigger = host.querySelector<HTMLButtonElement>('button[aria-label="More Actions"]')!
     const rects = vi.spyOn(trigger, 'getClientRects').mockReturnValue([new DOMRect(500, 90, 28, 26)] as unknown as DOMRectList)
     const laidOut = () => act(() => { for (const { run, targets } of [...watching]) if (targets.includes(trigger)) run() })
     act(() => { trigger.click() })
@@ -536,7 +536,7 @@ describe('CanvasInlineRename & floating Selection HUD', () => {
           target: {
             id,
             initialName,
-            ariaLabel: 'Executable name',
+            ariaLabel: 'Executable Name',
             worldRect: { x: 80, y: 80, width: 176, height: 22 },
             existingSiblingNames: new Set<string>()
           },
@@ -677,7 +677,7 @@ describe('CanvasInlineRename & floating Selection HUD', () => {
         target: {
           id: placedSrc.id,
           initialName: placedSrc.component.name,
-          ariaLabel: 'Component name',
+          ariaLabel: 'Component Name',
           worldRect: { x: placedSrc.x + 42, y: placedSrc.y + 11, width: Math.max(120, placedSrc.width - 52), height: 22 },
           existingSiblingNames: new Set(['dst fact'])
         },
@@ -687,7 +687,7 @@ describe('CanvasInlineRename & floating Selection HUD', () => {
         restoreFocus: noop
       }))
     })
-    const dfInput = host.querySelector<HTMLInputElement>('input[aria-label="Component name"]')!
+    const dfInput = host.querySelector<HTMLInputElement>('input[aria-label="Component Name"]')!
     act(() => { setInputValue(dfInput, 'DST FACT') })
     expect(host.querySelector('[role="alert"]')?.textContent).toContain('already exists in this scope')
     act(() => { setInputValue(dfInput, 'Src Sales Clean') })

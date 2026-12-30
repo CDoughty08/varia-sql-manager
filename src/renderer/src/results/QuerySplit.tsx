@@ -40,11 +40,11 @@ export function OutputIndicator({ tabId }: { tabId: string }) {
   const state = useServiceSelector(workbench.output, () => workbench.output.get(tabId))
   const name = useOutputName(tabId)
   if (state.shown || !state.available.length) return null
-  const label = 'Show output for ' + name + (state.unread ? ', new output' : '') + (state.error ? ', contains errors' : '')
+  const label = 'Output Hidden. Show Output for ' + name + (state.unread ? ', new output' : '') + (state.error ? ', contains errors' : '')
   return <button type="button" className="ui-button query-bar-action output-indicator" data-unread={state.unread || undefined}
     data-error={state.error || undefined} aria-label={label} title={label}
     onClick={() => { if (workbench.output.reveal(tabId)) focusOutput(workbench, tabId, 'tab') }}>
-    <Icon name={state.error ? 'error' : 'output'} /><span className="query-bar-label">Output hidden</span>
+    <Icon name={state.error ? 'error' : 'output'} /><span className="query-bar-label">Output Hidden</span>
   </button>
 }
 

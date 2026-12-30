@@ -22,13 +22,13 @@ on macOS. Press **Up** or **Down** to change the height and **Left** or **Right*
 New labels that would shift the selected columns wait until you finish the selection.
 
 **Smart** visibility shows selected hints automatically. The examples below use the default wording.
-Under **Options › Text Editor › Query Hints › Inline** or **Statements**, set **Label detail** for each
+Under **Options › Text Editor › Query Hints › Inline** or **Statements**, set **Label Detail** for each
 hint to **Brief** or **Detailed**. With the default compact statement density, choosing **Brief** for
-**Execution duration** shortens `Elapsed 42 ms` to `42 ms` while keeping the full names of result links.
+**Execution Duration** shortens `Elapsed 42 ms` to `42 ms` while keeping the full names of result links.
 
 Suppose the SQL Server schema index shows that `dbo.Sample` has a `tinyint` column named `a` and a
 nullable `varchar(64)` column named `b`. Under **Options › Text Editor › Query Hints › Inline**,
-set visibility to **Always** for **Output type**, **Nullability** and **Ordinal column references**.
+set visibility to **Always** for **Output Type**, **Nullability** and **Ordinal Column References**.
 Try this query in the editor.
 
 ```sql
@@ -76,14 +76,14 @@ In BigQuery scripts, local hints continue after top-level `SET` statements. For 
 can show columns from `report-project.Sales.Orders` when the schema is available locally.
 Setting the project omits the tab’s default dataset for the whole job. Set the dataset explicitly
 or write `Sales.Orders`. If a default comes from an expression or a session temporary table could
-hide the table, use a fully qualified path. **Run this statement** stays hidden when isolating
+hide the table, use a fully qualified path. **Run This Statement** stays hidden when isolating
 the query would drop its settings.
 
 ### SQL Server expression types
 
 You can leave `SET STATISTICS TIME, IO ON` above a query while inspecting its output types and
 common table expressions. Local hints also work after `SET XACT_ABORT`, `SET TRANSACTION ISOLATION LEVEL`
-and common lock timeout and deadlock priority settings. **Run statement** still requires a statement
+and common lock timeout and deadlock priority settings. **Run Statement** still requires a statement
 that can run on its own.
 
 Try `DECLARE @price decimal(12,2), @rate decimal(10,4)` followed by `SELECT @price * @rate AS total`.
@@ -91,7 +91,7 @@ The inferred result is `decimal(23,6)`. A `SUM(@price)` in that query's place yi
 These are SQL Server's [precision and scale rules](https://learn.microsoft.com/en-us/sql/t-sql/data-types/precision-scale-and-length-transact-sql).
 A type describes the result shape. A calculation can still overflow or fail.
 
-Under **Output type**, choose **Computed expressions**, **Aggregates** and **Window functions** separately.
+Under **Output Type**, choose **Computed expressions**, **Aggregates** and **Window functions** separately.
 For example, you can keep `SUM(price)` and `ROW_NUMBER() OVER (ORDER BY price)` visible while hiding the
 type of `price * rate`. The editor also handles supported casts, concatenation, `CASE`, `ISNULL` and
 `COALESCE`. A schema-qualified scalar function needs an indexed return type. String widths use
@@ -112,7 +112,7 @@ Turn off **Include source nullability** to show just `nullable`.
 
 ### GoogleSQL expression types
 
-Try this query with **Output type** set to **Always** and local inference on.
+Try this query with **Output Type** set to **Always** and local inference on.
 
 ```sql
 SELECT
@@ -124,7 +124,7 @@ FROM UNNEST([STRUCT(7 AS x)]) AS item
 ```
 
 The field `item.x` has type `INT64`. Division by 2 produces `FLOAT64`, while this windowed sum returns
-`INT64`. Use **Nested type depth** to choose how much of the array type to read. For `entries`, depth
+`INT64`. Use **Nested Type Depth** to choose how much of the array type to read. For `entries`, depth
 0 shows `ARRAY`, 1 shows `ARRAY<STRUCT>` and 2 shows `ARRAY<STRUCT<INT64>>`. The label lists field types in
 order, omits field names and can collapse a large or incomplete structure to its outer kind.
 
@@ -143,7 +143,7 @@ declared type of `PostalCode` to the destination label. The editor uses a known 
 declaration, a `SELECT INTO` projection or the available index. If you omit the target list, **Include
 omitted target lists** also requires a proven order for the writable columns. A CTE can hide a table
 with the same name. In that case the editor omits the destination type. You can still see types on
-the input expressions with **INSERT destination** turned off.
+the input expressions with **INSERT Destination** turned off.
 
 In GoogleSQL, a `STRING(12)` target allows
 12 characters and `BYTES(12)` allows 12 bytes. A read of either column shows the base type. The same
@@ -151,7 +151,7 @@ rule drops precision and scale when you read a `NUMERIC` or `BIGNUMERIC` column.
 
 For positional `UNION`, `INTERSECT` and `EXCEPT`, choose **Show types** in the set mapping settings to see
 the combined result. For example, `SELECT 1 AS id UNION ALL SELECT CAST(2 AS bigint)` combines an
-`int` and a `bigint` into a `bigint`. Both mapping options work with **Output type** turned off. Unknown
+`int` and a `bigint` into a `bigint`. Both mapping options work with **Output Type** turned off. Unknown
 wildcard widths or different column counts can prevent matching. A verified position can still have
 an unknown result type. In GoogleSQL, the editor can also show the common type of two branches
 aligned by name. For instance, `SELECT 1 AS id UNION ALL BY NAME SELECT 2.5 AS id` produces `FLOAT64`.
@@ -159,14 +159,14 @@ Choose **Always** for set mappings to see matching positions that Smart skips.
 
 ### Check conversions before running a query
 
-Turn on **Use local type inference** and choose **Implicit conversion** and **Narrowing risk**
+Turn on **Use local type inference** and choose **Implicit Conversion** and **Narrowing Risk**
 independently under **Query Hints › Inline**. Both work with output types and destination names hidden.
 
-- **Implicit conversion** marks the operand that changes type. In a SQL Server `WHERE` clause, compare a
+- **Implicit Conversion** marks the operand that changes type. In a SQL Server `WHERE` clause, compare a
   `smallint` column with an `int` column to see `Implicit predicate · smallint → int` beside the first column.
   Filter widening and potentially lossy changes separately. A conversion alone cannot tell you whether
   a query uses an index.
-- **Narrowing risk** compares ranges and capacities. For example, assigning `varchar(128)` to
+- **Narrowing Risk** compares ranges and capacities. For example, assigning `varchar(128)` to
   `varchar(64)` can show `Width risk · varchar(128) → varchar(64) · bytes`. The actual value might fit.
   Choose width, encoding, precision and scale changes separately. Include explicit casts to review
   expressions such as `CAST('west' AS varchar(2))`. Turn off **Include possible loss** to keep only
@@ -189,12 +189,12 @@ wildcards can leave conversions unlabelled.
 
 When a wildcard feeds an INSERT, the editor can label a specific expanded column, for example
 `#2 Code · Width risk · varchar(64) → varchar(8) · bytes`. The number is the output position.
-This works with **Expand** and **Preview columns** turned off. The editor needs the complete column
+This works with **Expand** and **Preview Columns** turned off. The editor needs the complete column
 order and both types. A GoogleSQL `REPLACE` uses the replacement expression’s type. A missing
 source or an uncertain match leaves the warning hidden.
 ### Find the source of an output
 
-Turn on **Column source** for aliases or all supported outputs. If a common table expression (CTE) named
+Turn on **Column Source** for aliases or all supported outputs. If a common table expression (CTE) named
 `sales` renames `Orders.Total` to `amount`, a query that selects `sales.amount AS Revenue` can show
 `← sales.amount` for **Nearest** or `← Orders.Total` for **Base**. Choose how much of the name to include
 and how many steps to follow. An origin comes from the SQL and can be visible even without a connection.
@@ -216,8 +216,8 @@ to concentrate on those sets, or choose **Only mismatches** to focus on reordere
 
 ### Inspect a wildcard
 
-For `SELECT *` or `SELECT t.*`, choose **Wildcard column count**, **Wildcard column list** and **Expand wildcard**
-independently. Each has separate switches for qualified and unqualified stars. **Preview columns** opens an ordered
+For `SELECT *` or `SELECT t.*`, choose **Wildcard Column Count**, **Wildcard Column List** and **Expand Wildcard**
+independently. Each has separate switches for qualified and unqualified stars. **Preview Columns** opens an ordered
 list you can filter without editing the query. Choose the maximum preview length and whether to show available types
 and warn about repeated names. The total always describes the entire expansion.
 
@@ -232,12 +232,12 @@ BigQuery can also offer `Expand * · wide table` beside a star already flagged b
 The shortcut reuses the advisory’s cached columns and confirmation. It requires a current index and
 stops after a statement that could change the schema. If the list expires, use the ordinary Quick Fix.
 In a session, use a fully qualified table name so the shortcut can identify the source.
-Turning off **Expand wildcard** leaves the cost marker and cost menu available. The table width alone
+Turning off **Expand Wildcard** leaves the cost marker and cost menu available. The table width alone
 cannot predict the number of output columns.
 
 An INSERT or set mapping can cross a visible wildcard when every branch has a complete, matching shape.
 Start a trace at the destination to follow one particular column through a multi-column star.
-**Column source** prefixes each label with its output name, such as `price ← Orders.price`. Both source labels
+**Column Source** prefixes each label with its output name, such as `price ← Orders.price`. Both source labels
 and mappings work with the three wildcard controls off. In GoogleSQL, `USING` can contribute more than
 one source. A `REPLACE` column follows the replacement expression. If any input is unresolved,
 the base source label stays hidden.
@@ -245,13 +245,13 @@ the base source label stays hidden.
 ### Inspect schemas and references
 
 In **Options › Text Editor › Query Hints › Statements**, choose each count, list and action independently.
-Pick one under **Hint to show**, there or on **Inline**, to see only its settings.
+Pick one under **Hint to Show**, there or on **Inline**, to see only its settings.
 Smart shows a row for the active statement. A temporary declaration can also show its row when you put
 the caret on a use. Choose a row item or use **Inspect Query Hints** from the keyboard. If analysis
 is incomplete, the list explains why some hints are missing. When space runs out, open the **+** menu
 to see more. **Appearance** controls icons, density and the number of items per row.
 
-- **Common table expressions.** Turn on the column count, reference count or **View schema**. Select a
+- **Common table expressions.** Turn on the column count, reference count or **View Schema**. Select a
   reference to reveal its exact range. Choose a column in the schema list to see its expression. For
   example, `WITH sales AS (SELECT 1 AS id) SELECT id FROM sales` has one column and one reference.
   An unknown wildcard width can hide the schema while leaving the reference count available.
@@ -264,7 +264,7 @@ to see more. **Appearance** controls icons, density and the number of items per 
   For example, if a query starts with `WITH sales AS (…)` and later uses `JOIN dbo.Orders AS o`,
   `Peek Orders AS o` appears on the JOIN line. The CTE’s own counts stay beside `sales`. Choose
   **Appearance › Object information › Statement row** to group object details on the first line instead.
-  Each object hint has its own **Name qualification** setting. **Include alias** is the default.
+  Each object hint has its own **Name Qualification** setting. **Include alias** is the default.
   The editor requires a current, unambiguous match in the connected index. SQL Server
   column counts include hidden columns. SQL Server index counts include the physical backing index of
   a key once. BigQuery counts only top-level fields and requires complete field paths. Choose tables,
@@ -295,9 +295,9 @@ description request.
 
 ### Read a BigQuery estimate
 
-With dry-run diagnostics enabled, pause after editing a single GoogleSQL query. **Estimated bytes scanned**,
-**Estimated scan cost** and **Estimate details** reuse a matching dry run. Turning on a hint or opening
-**View estimate** never requests another dry run. For example, you might see `Estimated 5.00 GiB scanned`
+With dry-run diagnostics enabled, pause after editing a single GoogleSQL query. **Estimated Bytes Scanned**,
+**Estimated Scan Cost** and **Estimate Details** reuse a matching dry run. Turning on a hint or opening
+**View Estimate** never requests another dry run. For example, you might see `Estimated 5.00 GiB scanned`
 and `Estimated $0.03 on demand`. A price uses the existing US on-demand rate and can differ
 from actual charges. **Query Execution › BigQuery › Cost › Bytes only** hides prices, including in details.
 
@@ -308,7 +308,7 @@ appears as a numeric zero. These choices leave execution prompts and billing lim
 **Use BigQuery dry-run schemas** can supplement type and nullability hints when the returned schema matches
 every output. Turning it off drops the schema and keeps any matching scan estimate. Turning it back on
 waits for the next ordinary dry run. A single statement preview can supply a schema for that SELECT alone.
-Open **View estimate** during a preview to keep reading its details after releasing the preview keys.
+Open **View Estimate** during a preview to keep reading its details after releasing the preview keys.
 An edit, target change, session change or unverifiable statement removes stale evidence. The hints stay
 hidden when the session defaults are unknown. Script estimates, remote result estimates and ambiguous
 output lists cannot establish a schema for an individual SELECT.
@@ -316,16 +316,16 @@ output lists cannot establish a schema for an individual SELECT.
 ### Review a statement before running it
 
 On a connected tab, clear any selections and choose **Show Query Hints Now**. Next to a statement
-such as `SELECT 42`, choose **Run this statement**. Review the destination, starting position and
-complete SQL. Choose **Cancel** or press Escape to leave the query alone. Choosing **Run statement**
+such as `SELECT 42`, choose **Run This Statement**. Review the destination, starting position and
+complete SQL. Choose **Cancel** or press Escape to leave the query alone. Choosing **Run Statement**
 continues through the usual read-only and safety checks. BigQuery also requires a fresh dry run.
 A change to the selection, tab, connection or settings cancels that approval. Start again on the
 intended tab. The action also stops if a safety check fails or the SQL contains directional
 controls that could rearrange the preview.
 
-In **Options › Text Editor › Query Hints › Statements**, **Run statement** starts on demand.
+In **Options › Text Editor › Query Hints › Statements**, **Run Statement** starts on demand.
 Choose **Smart** to see Run on the statement at the caret or **Always** to see it on every eligible statement.
-With **Limit to** set to **Current statement**, even **Show Query Hints Now** keeps Run on the statement at the caret.
+With **Limit To** set to **Current statement**, even **Show Query Hints Now** keeps Run on the statement at the caret.
 Change the label to **Run** or include the statement kind. Compact and expanded previews both
 show all the SQL. **Only verified reads** limits the action to simple expressions without table or
 function dependencies. Turning it off also allows supported top-level reads and writes. Always
@@ -341,7 +341,7 @@ If format on execute changes the text, choose the action again to review the new
 
 In **Options › Text Editor › Query Hints › Statements**, enable the hints you want before running SQL.
 After a successful run on one connection, look beside each supported statement. For example, after a
-SELECT you might see `Ran just now`, `Elapsed 42 ms`, `1 row returned` and **View retained results**. Choose each hint's
+SELECT you might see `Ran just now`, `Elapsed 42 ms`, `1 row returned` and **View Retained Results**. Choose each hint's
 visibility, level of detail and priority separately. The **Appearance** page limits how many fit on one line.
 
 | Statement hint | How to use it |
@@ -350,11 +350,11 @@ visibility, level of detail and priority separately. The **Appearance** page lim
 | Execution duration | Show elapsed time in milliseconds or seconds, or let Varia choose the unit. |
 | Row count | Choose returned rows, affected rows or both. For truncated results, the detailed label shows how many rows Varia kept in memory. It can also show rows read from SQL Server or the total BigQuery reported. Windowed results use the BigQuery total without fetching pages. On SQL Server, the affected count can include changes made by triggers. An unknown count stays blank. |
 | View results | Return to the [retained grid](results-tools.md#output-travels-with-the-query), even after hiding output. Closing the grid removes the link. Timing and counts can remain. Choose separately whether to include truncated grids and counts. |
-| View query history | With [Query History](query-history.md#opening-query-history) recording on, **View in Query History** opens just this entry. Choose **Show all entries** to clear that filter. **Include whole-run summaries** also allows a link to the saved entry for an entire batch or script. |
-| View execution plan | Choose actual plans, estimates or both for SQL Server. Each link opens its retained snapshot in [Plan History](execution-plans.md#plan-history). A **Batch**, **Run** or **Estimate** prefix marks a whole submission. The label includes the batch and iteration by default. For BigQuery, choose **Check BigQuery plan** to look for [execution stages](bigquery.md#query-plan-stages--slot-timeline). The job ID option is independent of View BigQuery job. A job may have no stages. |
-| View BigQuery job | Choose **View BigQuery job** to fetch that job's details and open [Job History](bigquery.md#job-history) in My jobs. You can include the job ID in the label. |
+| View query history | With [Query History](query-history.md#opening-query-history) recording on, **View in Query History** opens just this entry. Choose **Show All Entries** to clear that filter. **Include whole-run summaries** also allows a link to the saved entry for an entire batch or script. |
+| View execution plan | Choose actual plans, estimates or both for SQL Server. Each link opens its retained snapshot in [Plan History](execution-plans.md#plan-history). A **Batch**, **Run** or **Estimate** prefix marks a whole submission. The label includes the batch and iteration by default. For BigQuery, choose **Check BigQuery Plan** to look for [execution stages](bigquery.md#query-plan-stages--slot-timeline). The job ID option is independent of View BigQuery job. A job may have no stages. |
+| View BigQuery job | Choose **View BigQuery Job** to fetch that job's details and open [Job History](bigquery.md#job-history) in My jobs. You can include the job ID in the label. |
 
-For several SELECTs, use the result number beside each statement. **Result 2 · View retained results** opens the
+For several SELECTs, use the result number beside each statement. **Result 2 · View Retained Results** opens the
 second retained grid even if the two SELECTs have identical columns. The number refers to the grid in
 Results. BigQuery can deliver those grids in a different order from the statements. Use **Inspect Query
 Hints** to see all the links when several statements share a line.
@@ -380,7 +380,7 @@ without a grid link. When the editor can match every output of one SELECT to the
 **Use exact result metadata** on the General page lets returned types and nullability take precedence. Look for **Execution result**
 in the inspector. Turning this option off drops those details. Turning it back on applies to future runs.
 
-**Row count** and **View results** each have an **Include truncated results** switch. It also applies when
+**Row Count** and **View Results** each have an **Include truncated results** switch. It also applies when
 the grid omits BigQuery columns or shortens individual cell values, even if it keeps every row. Inspect
 either hint for details. A grid with missing columns cannot supply types or nullability to the editor.
 
@@ -399,7 +399,7 @@ The review shows the target, the required earlier definitions and a generated SE
 Server or LIMIT in BigQuery. It leaves out the consuming statement, even when it writes data. Inspection
 creates no tab, runs no query or dry run and records no history.
 
-Set **Preview CTE data** separately under **Text Editor › Query Hints › Statements**. Choose a compact or
+Set **Preview CTE Data** separately under **Text Editor › Query Hints › Statements**. Choose a compact or
 expanded SQL review and a row limit from 1 to 1,000. A row limit does not cap BigQuery bytes scanned.
 A disconnected tab, an uncertain session, an open or unconfirmed transaction, a selection or an unverified
 table, view or function can limit a preview to inspection. Execution requires each referenced column to
@@ -407,9 +407,9 @@ resolve to a single local input.
 Joins, set operations, duplicate output names and unresolved columns stay inspection-only. Recursive
 definitions, parameters and ambiguous table references can hide the preview entirely.
 
-For a verified, self-contained read, choose **Run preview** to submit the displayed SQL in Read-Only mode.
+For a verified, self-contained read, choose **Run Preview** to submit the displayed SQL in Read-Only mode.
 It uses the source tab’s connection and replaces that tab’s output. Safety checks, billing limits and query
-history settings still apply. In BigQuery, both **Run preview** and the **Run** hint require a verified
+history settings still apply. In BigQuery, both **Run Preview** and the **Run** hint require a verified
 estimate before submitting the query. Cancel in the source tab or close
 its results as usual. Error lines refer to the generated SQL. Review again if you switch away from the editor,
 change the target or open another review while approval is pending.
@@ -433,7 +433,7 @@ Each edit clears the old hints immediately. Running a query leaves the hints wit
 facts replace them, so the SQL does not move. For a BigQuery query that is often when the run ends, because its session
 answers nothing else meanwhile. The actions at the end of a line go when the run starts. Those of a BigQuery query whose
 SQL is not fully known during the run come back when it ends. With **Appearance › Wait for typing pause** on, set
-**General › Typing pause** to choose how long to wait after the last edit before checking for new hints.
+**General › Typing Pause** to choose how long to wait after the last edit before checking for new hints.
 Turn it off to use the 100 ms minimum. Turning it back on restores your saved delay.
 
 Choose **Per-hint settings** to apply a preset across both providers, or target the overrides
@@ -449,7 +449,7 @@ font size and text opacity for inline hints and statement actions. **Soft fill**
 behind the text by default. Other styles show **Middle dot** (`· tinyint`), **Angle marks** (`⟨tinyint⟩`),
 **Plain text** (`tinyint`) or **Brackets** (`[tinyint]`).
 
-**Show action icons** includes **Preview columns** and **Expand \***. Turning the icons off keeps
+**Show action icons** includes **Preview Columns** and **Expand \***. Turning the icons off keeps
 the same actions available. If the inspector reports a full hint cache, close an editor you no longer
 need and choose **Inspect Query Hints** again.
 
@@ -460,15 +460,15 @@ against the built-in themes. The editor reduces oversized labels to fit the SQL 
 Aim for at least 4.5:1 and check the editor if you use a custom theme. With a Windows contrast theme on,
 every hint takes that theme's colors instead.
 
-**Reset appearance** clears just that hint's overrides and keeps its visibility.
+**Reset Appearance** clears just that hint's overrides and keeps its visibility.
 
-Set **Alignment** and **Maximum alignment gap** for all hints on **Query Hints → General** or under
+Set **Alignment** and **Maximum Alignment Gap** for all hints on **Query Hints → General** or under
 **Appearance → Layout and visibility**. Both pages share the same settings.
 **Alignment** defaults to **Statement**. This lines up trailing output
 labels with position hints in `ORDER BY` and, in GoogleSQL, `GROUP BY` within each statement. Choose
 **Projection group** to align only consecutive outputs within each projection, **Editor** to align across
 queries in the editor, or **Off** to keep hints beside their expressions. Additional columns of labels
-line up where space allows. When alignment is on, **Maximum alignment gap** limits the space between SQL and labels.
+line up where space allows. When alignment is on, **Maximum Alignment Gap** limits the space between SQL and labels.
 A label sits right after the value it describes. It comes before a comma that has more SQL after it on the line,
 as in `SUBSTRING(name, 1 [start], 3 [length])`, and after a comma that ends the line.
 Put one output on each line. Indentation can use tabs or spaces. With **Word Wrap** on, labels align
@@ -477,26 +477,26 @@ lines still line up. Multiple labels on the same output can also align.
 
 Moving the caret updates available actions without clearing unchanged labels. A text selection highlights
 the SQL and leaves the labels and their alignment gaps clear. Copying still copies only the SQL.
-**Maximum hint width** defaults to 400 pixels. **Statement density** set to **Full** adds context
+**Maximum Hint Width** defaults to 400 pixels. **Statement Density** set to **Full** adds context
 to statement labels even when you choose **Brief** for individual result links.
 See [the settings reference](settings.md) for individual controls.
 
 ### Check arguments and joins
 
-Use **Positional argument names** to see what each value supplies. In SQL Server,
+Use **Positional Argument Names** to see what each value supplies. In SQL Server,
 `SUBSTRING('Seattle', 2, 3)` uses 2 for the start and 3 for the length. In GoogleSQL,
 `SUBSTR('Seattle', 2, 3)` labels those positions `position` and `length`. Limit labels to literals,
 hide names that match the expression or choose built-ins, user-defined functions and procedures
 separately. Qualified functions and `EXEC` or `CALL` need one known, complete signature. Named or
 dynamic calls, uncertain overloads and unsupported built-ins can leave the arguments unlabelled.
 
-Use **Join relationship** to follow a declared foreign key (FK) from the referencing alias to the
+Use **Join Relationship** to follow a declared foreign key (FK) from the referencing alias to the
 referenced alias. For example, `o.CustomerId = c.Id AND o.TenantId = c.TenantId` can match both
 columns of a composite key. A **Unique target** label requires a verified SQL Server unique key
 covering the referenced columns. A declared key alone cannot predict the number of returned rows.
 SQL Server keys that are disabled or untrusted appear as declared. BigQuery keys always appear as unenforced.
 
-**Partial composite key** works independently. If a query joins the same tables only on
+**Partial Composite Key** works independently. If a query joins the same tables only on
 `o.CustomerId = c.Id`, the hint can show `FK also uses TenantId`. Choose missing names or a matched
 count. Hover or use **Inspect Query Hints** to preview the other comparison without changing the query.
 If the full comparison is too long, the warning stays visible without a preview. A partial join
@@ -506,12 +506,12 @@ competing keys can hide the hint.
 
 ### Review INSERT and set operations
 
-Use **INSERT destination** to see the name of the target beside each SELECT expression or VALUES item.
+Use **INSERT Destination** to see the name of the target beside each SELECT expression or VALUES item.
 In `INSERT INTO T (city) SELECT town FROM A UNION ALL SELECT place FROM B`, look beside `place`.
 `UNION #1 → town` maps it to the first output of the first branch. `→ INSERT city` identifies its destination.
 
 Add target numbers or table names, hide exact matches and choose whether to label the first VALUES row
-or all rows. **Set operation mapping** compares each branch with the first one. Choose which operators
+or all rows. **Set Operation Mapping** compares each branch with the first one. Choose which operators
 and branches to include, or show only mismatched names. A type on a branch describes that expression
 before the set operation combines inputs. An unknown wildcard width, a missing target list or unequal
 column counts can leave positions blank.
@@ -650,7 +650,7 @@ change the highlight style. Escape, **Clear Column Trace** or an edit clears a p
   Enter accepts a suggestion you arrow to, and any suggestion in a list opened with **Ctrl+Space**; Tab always accepts.
   The renderer decides this against the word as it is when the suggestion is highlighted, from the place the language
   service reported (where a new name may go, and the keywords that can follow there), so it needs no extra request per
-  keystroke. **Accept IntelliSense suggestion on Enter** (Tools › Options › Text Editor › Monaco Advanced) is Smart by
+  keystroke. **Accept IntelliSense Suggestion on Enter** (Tools › Options › Text Editor › Monaco Advanced) is Smart by
   default; On makes Enter always accept, Off leaves it for new lines.
 - **Exact matches first.** A name that matches the typed word exactly, ignoring case and quoting (brackets or backticks),
   is listed and selected first, above names that merely start with it, fuzzy matches and system objects. Monaco's own
@@ -689,7 +689,7 @@ change the highlight style. Escape, **Clear Column Trace** or an edit clears a p
   type, and incoming/outgoing foreign keys; hovering an alias, column, `#temp` table, `@var`, CTE, `@@` global, or
   built-in function shows its resolved schema, type, FK target, or signature.
 - **Lazy schema preview drawer.** Arrowing through completion suggestions lazily resolves a full schema preview in Monaco's details pane from the local Search Objects RAM index (~1 ms, zero extra SQL Server or BigQuery calls): BigQuery items show their path, discovery tier (`Billing`, `★ Starred`, `Discovered`), rows, size, partitioning/clustering, description, nested `STRUCT` field summaries, and top columns; SQL Server items enrich suggestions with columns, types, `PK`/`UK`/`FK`/`IDENTITY` markers, indexes, and incoming/outgoing foreign keys.
-- **Unified status bar IntelliSense popover.** Clicking the status bar's SQL IntelliSense chip opens a Calm Pro popover (dismissible with **Esc** or an outside click) summarizing index and provider health, the shared Search Objects memory budget bar, one-click **Refresh Cache** / **Refresh Local Cache** (`Ctrl+Shift+R`), **Build index** / **Refresh index** when unindexed or memory-capped (`CHILDREN_LEFT_OUT`), and **Settings**. On BigQuery tabs it breaks down the 3-wave index (billing, ★ starred, and discovered / memory-capped projects) and checks the health of each `FROM`/`JOIN` table in the active query; on SQL Server tabs it reports `ScriptDom + Index` for completion, hover, and error checking (`ScriptDom (syntax)` when disconnected or unindexed) and indexed database counts. The status beside the title describes the language service only; errors and warnings in the query show in their own row, in the error or warning color.
+- **Unified status bar IntelliSense popover.** Clicking the status bar's SQL IntelliSense chip opens a Calm Pro popover (dismissible with **Esc** or an outside click) summarizing index and provider health, the shared Search Objects memory budget bar, one-click **Refresh Cache** / **Refresh Local Cache** (`Ctrl+Shift+R`), **Build Index** / **Refresh Index** when unindexed or memory-capped (`CHILDREN_LEFT_OUT`), and **Settings**. On BigQuery tabs it breaks down the 3-wave index (billing, ★ starred, and discovered / memory-capped projects) and checks the health of each `FROM`/`JOIN` table in the active query; on SQL Server tabs it reports `ScriptDom + Index` for completion, hover, and error checking (`ScriptDom (syntax)` when disconnected or unindexed) and indexed database counts. The status beside the title describes the language service only; errors and warnings in the query show in their own row, in the error or warning color.
 - Function help and hover cards open above the line, or below it near the top of the editor so that they leave the query
   bar free. A suggestion list on that side then opens under the function help. Where the window has no room there for both,
   the help goes above the line until the list closes.
@@ -872,7 +872,7 @@ index ([object-search.md](object-search.md#bigquery)) in the backend's memory th
   **Billing → ★ Starred → Recently Queried → Discovered** (with clear tier descriptions including `Names only · memory cap`
   and `Wave 3 indexing…`; Billing and Starred projects are never truncated behind the 500-item page cap). Once 2 or more
   characters are typed at an unqualified `FROM`/`JOIN` position, a bounded cross-project fuzzy jump (`mode: 'jump'`, up to
-  50 hits in RAM) surfaces matching tables, views, routines and models across indexed datasets ranked **Default dataset →
+  50 hits in RAM) surfaces matching tables, views, routines and models across indexed datasets ranked **Default Dataset →
   Billing → ★ Starred → Recently Queried → Discovered**, inserting compact `dataset.table` for the billing project or
   `` `project.dataset.table` `` for cross-project matches. `x.` lists a project's
   datasets or the billing project's dataset `x`'s objects; `x.y.` that dataset's objects. A date-sharded group suggests
@@ -995,16 +995,16 @@ Formats directly over the lossless `GoogleSqlParser` CST and Doc-IR (inline on t
 
 #### Formatter Studio, Workbench Commands, Detect Style & `.varia-format.json` Folder Trust
 
-- **Formatter Studio (`Tools › Options › Text Editor › SQL Formatting`):** Provides **Essentials** and **Show All** filters with a count of rules, four per-class master switches (`Layout`, `Casing`, `Normalize`, `Rewrite`) in the profile card under **Rule classes in this profile**, dialect/class/modified/search filters in a toolbar of their own, rule and preview panes that grow with the window, the description of the rule under the pointer or focus in the panel at the bottom of Options, a message when a number is out of range (it is saved as the nearest allowed one) or its field is emptied (it keeps its value), per-option `T|BQ` split toggles with per-profile split-value caching (collapsing and re-expanding preserves the BigQuery value), per-option `↺` reset comparing against the profile's own `extends` base, explicit dialect-aware enablement dependencies (`alignOnEquals` under `nlBeforeOn: 'on'` or River; `colAliasAs` disabled on T-SQL under `colAliasStyle: 'equalsLeft'`; `indentJoin`/`indentBool`/`nlAfterSelect` disabled under River; `bracket*` under `sqlBrackets: 'always'`; `whereAnchor` sub-options with `T-SQL only`/`BQ only` scope pills when split), Profile Bar (create/duplicate/rename/confirmed delete/import/export as `.varia-profile.json`, `extends`, `baseVersion`, immediate-save profiles & scoped defaults `Folder → Connection / BQ Project → Dialect → Global` with explicit `Clear / Inherit` and 1-click default promotion on auto-clone; every new or renamed profile gets a name no other has, and one no scope uses says **Not in use**), and docked live preview (`SqlFormattingPreview`) backed by real `language.formatSql` (capped at 500 preview lines / 32 KB with `varia:language-cancel` supersession while **Apply to query** delegates to `Format Document` with the Studio's draft Engine Behavior and `lintOnlyMode: false` on the full live editor buffer) with live `maxLineWidth` vertical ruler, canned/live-editor/custom SQL sources (locking dialect to the active editor when previewing Current Editor SQL), hover/focus-to-highlight + per-rule Before → After mini-snippets, Myers Diff view with rule attribution, unified **Formatting Report** popover (its button counts the issues that need a look, not the changes), backend retry recovery, and hard-abort blocking of Apply/Copy on verification failure. The **Apply** button in the Options footer saves pending settings. Changes to profiles and scoped defaults save immediately.
+- **Formatter Studio (`Tools › Options › Text Editor › SQL Formatting`):** Provides **Essentials** and **Show All** filters with a count of rules, four per-class master switches (`Layout`, `Casing`, `Normalize`, `Rewrite`) in the profile card under **Rule classes in this profile**, dialect/class/modified/search filters in a toolbar of their own, rule and preview panes that grow with the window, the description of the rule under the pointer or focus in the panel at the bottom of Options, a message when a number is out of range (it is saved as the nearest allowed one) or its field is emptied (it keeps its value), per-option `T|BQ` split toggles with per-profile split-value caching (collapsing and re-expanding preserves the BigQuery value), per-option `↺` reset comparing against the profile's own `extends` base, explicit dialect-aware enablement dependencies (`alignOnEquals` under `nlBeforeOn: 'on'` or River; `colAliasAs` disabled on T-SQL under `colAliasStyle: 'equalsLeft'`; `indentJoin`/`indentBool`/`nlAfterSelect` disabled under River; `bracket*` under `sqlBrackets: 'always'`; `whereAnchor` sub-options with `T-SQL only`/`BQ only` scope pills when split), Profile Bar (create/duplicate/rename/confirmed delete/import/export as `.varia-profile.json`, `extends`, `baseVersion`, immediate-save profiles & scoped defaults `Folder → Connection / BQ Project → Dialect → Global` with explicit `Clear / Inherit` and 1-click default promotion on auto-clone; every new or renamed profile gets a name no other has, and one no scope uses says **Not in use**), and docked live preview (`SqlFormattingPreview`) backed by real `language.formatSql` (capped at 500 preview lines / 32 KB with `varia:language-cancel` supersession while **Apply to Query** delegates to `Format Document` with the Studio's draft Engine Behavior and `lintOnlyMode: false` on the full live editor buffer) with live `maxLineWidth` vertical ruler, canned/live-editor/custom SQL sources (locking dialect to the active editor when previewing Current Editor SQL), hover/focus-to-highlight + per-rule Before → After mini-snippets, Myers Diff view with rule attribution, unified **Formatting Report** popover (its button counts the issues that need a look, not the changes), backend retry recovery, and hard-abort blocking of Apply/Copy on verification failure. The **Apply** button in the Options footer saves pending settings. Changes to profiles and scoped defaults save immediately.
   The preview toolbar keeps the sample selector, Formatted and Diff views, Report, Copy and Apply together. The number next to
   the Report icon counts issues. Point to a rule or focus it to read its description below the preview. In a narrow window,
   scroll down from the rules to the preview.
-- **Engine Behavior (`[B]`):** Kept strictly outside profiles (`parseFailurePolicy`, `verifyFormattingOutput`, `lintOnlyMode`, `confirmRewriteDiff`, `formatOnSave`, `formatOnPaste`, `formatOnExecute`, `trimTrailingWhitespace`, `insertFinalNewline`, `lineEndings`) and forbidden in `.varia-format.json`. Automatic triggers (`formatOnSave` on already-saved files during Save, Save All, and close-prompt Save — skipping untitled first saves and Save As, and rolling back the format edit if a file-backed save prompt such as read-only, changed-on-disk, or legacy encoding is cancelled — `formatOnPaste`, and opt-in `formatOnExecute`, where heavy ~241 KB single-line-per-statement scripts under the 250 KB cap can add ~645–742 ms before execution) silently skip documents larger than `250,000` UTF-16 code units (`languageLimits.documentCharacters`) and disable Rewrite-class rules whenever `confirmRewriteDiff` is enabled so unconfirmed rewrites are never written or executed. Manual formatting applies per-hunk minimal edits from the Myers/Patience line diff in one atomic undo step (preserving bookmarks, decorations, and compact undo history even when both line 1 and the final newline change), honors explicit `lineEndings` (`lf`/`crlf`) on the Monaco model, cancels F5 execution if the buffer or selection changes while `formatOnExecute` is in flight, and reports non-directive skipped spans (`parseError`, `unsupportedConstruct`, `commentFallback`) rather than claiming "Already formatted": a warning with the count, up to three line ranges, the first reason, **Go to statement** and **Open Formatter Studio**. A `parseError` span is worded as a statement the formatter could not parse, since it is often valid SQL the formatter does not read yet. Span lines are document lines: the backend maps lines hidden by masked `-- fmt: off` regions, templates and Dataform blocks back to the source (Format Selection inside a statement the formatter cannot parse names that statement's lines and parse error, not the selection's own or the script's first error), and also reports where each statement it kept as written landed in the formatted text (`formattedStartLine`/`formattedEndLine`, recorded by the printer where it put the statement's first token and last line, so re-indenting in a block, splitting a line of statements, or an earlier statement or comment with the same text does not shift it). T-SQL statements that fall back (`commentFallback`, `unsupportedConstruct`) are re-cased and re-indented rather than kept byte for byte, and are reported the same way. A T-SQL parse error's `Line N, column M:` prefix names a document line, like the span's own lines; the batch is kept as written, so wherever the span is moved onto the formatted text's lines, that line moves with it (and is dropped if it lies outside the span). After a format applies, the warning and the Formatting Report name those lines, and Formatter Studio's preview report names lines of the preview it sits beside; spans without them (a T-SQL batch kept as written for a parse error, `-- fmt: off` regions) are moved through the line diff, which is exact for text that comes out unchanged. Go to statement follows a decoration over the warning's statements (the first span's first line to the last span's last line), so it still lands there after later edits, and activates the query first when another tab of its editor group has taken the shared editor or the run was on a query not in an editor (Save All keeps the editor of the warning it updates). A warning about skipped statements belongs to its editor model (a Cross-Engine Split tab's SQL Server and BigQuery panes each keep their own, and disposing the model or closing the query closes its warnings): the outcome of the next whole-document run the formatter completes (Format Document, `formatOnSave`, `formatOnExecute` for the whole script) replaces it, and one that skips nothing removes it, so it never cites line numbers from an earlier run. A run that is refused (a read-only editor) or fails (the formatter unavailable, a backend error, an aborted run) learned nothing about skipped statements and left the text as it was, so it leaves the editor's warnings and their Go to statement as they are. A range run (Format Selection, Format Statement at Caret, `formatOnPaste`, `formatOnExecute` for the caret statement) hears only about its own range, so it never removes or rewrites a whole-document run's warning; a manual one shows its own warning beside it, replacing the editor's previous range warning, and the next whole-document run takes both away. A range run of any trigger that skips nothing and whose range covers the range warning's decoration (every statement it names, where they are now) removes that range warning. Automatic whole-document runs raise no new warning but update one still on screen (a range warning becomes the whole-script one, and one that already reads the same stays as it is, not read out again), or remove it once nothing is skipped, and one that fails leaves the warning as it is. When a cancelled save prompt rolls back a `formatOnSave` edit, the editor's warnings go back to what they were when that save's format applied (one dismissed or cleared since, even while the formatter was still running, stays gone), with Go to statement and range coverage on the lines their decorations had followed the statements to by then, not the lines first named. With `confirmRewriteDiff` on, an automatic run already asks for Rewrite rules off, so it takes the ordinary path; only if the formatter still reports Rewrite changes does a safeguard skip it, and then the text stays as it was and the run's report still updates the warning. A manual run cancelled at its Rewrite prompt, or one that cannot show the prompt, leaves the text as it was too, so its report updates the warning the same way (raising none if none is on screen, and leaving one in place if the text was edited while the prompt was open), or removes it when nothing is skipped. Other formatter notices stay unkeyed, so the same one from several editors counts up on one notification. A failure (the formatter unavailable, a backend error, an aborted run) never leaves by itself, so it still takes the place of its editor's previous failure (an abort reason that names a different size each run does not stack up), and that editor's next whole-document run that the formatter completes removes it once no other editor's latest failure is the same notification. Failures count up only among themselves (their own notification `group`), so a failure never folds into another source's notice with the same sentence, and removing it never takes that notice down. Disposing an editor's model or closing its query releases that editor's failure the same way, so a failure it shared still goes once the other editors' runs complete.
+- **Engine Behavior (`[B]`):** Kept strictly outside profiles (`parseFailurePolicy`, `verifyFormattingOutput`, `lintOnlyMode`, `confirmRewriteDiff`, `formatOnSave`, `formatOnPaste`, `formatOnExecute`, `trimTrailingWhitespace`, `insertFinalNewline`, `lineEndings`) and forbidden in `.varia-format.json`. Automatic triggers (`formatOnSave` on already-saved files during Save, Save All, and close-prompt Save — skipping untitled first saves and Save As, and rolling back the format edit if a file-backed save prompt such as read-only, changed-on-disk, or legacy encoding is cancelled — `formatOnPaste`, and opt-in `formatOnExecute`, where heavy ~241 KB single-line-per-statement scripts under the 250 KB cap can add ~645–742 ms before execution) silently skip documents larger than `250,000` UTF-16 code units (`languageLimits.documentCharacters`) and disable Rewrite-class rules whenever `confirmRewriteDiff` is enabled so unconfirmed rewrites are never written or executed. Manual formatting applies per-hunk minimal edits from the Myers/Patience line diff in one atomic undo step (preserving bookmarks, decorations, and compact undo history even when both line 1 and the final newline change), honors explicit `lineEndings` (`lf`/`crlf`) on the Monaco model, cancels F5 execution if the buffer or selection changes while `formatOnExecute` is in flight, and reports non-directive skipped spans (`parseError`, `unsupportedConstruct`, `commentFallback`) rather than claiming "Already formatted": a warning with the count, up to three line ranges, the first reason, **Go to Statement** and **Open Formatter Studio**. A `parseError` span is worded as a statement the formatter could not parse, since it is often valid SQL the formatter does not read yet. Span lines are document lines: the backend maps lines hidden by masked `-- fmt: off` regions, templates and Dataform blocks back to the source (Format Selection inside a statement the formatter cannot parse names that statement's lines and parse error, not the selection's own or the script's first error), and also reports where each statement it kept as written landed in the formatted text (`formattedStartLine`/`formattedEndLine`, recorded by the printer where it put the statement's first token and last line, so re-indenting in a block, splitting a line of statements, or an earlier statement or comment with the same text does not shift it). T-SQL statements that fall back (`commentFallback`, `unsupportedConstruct`) are re-cased and re-indented rather than kept byte for byte, and are reported the same way. A T-SQL parse error's `Line N, column M:` prefix names a document line, like the span's own lines; the batch is kept as written, so wherever the span is moved onto the formatted text's lines, that line moves with it (and is dropped if it lies outside the span). After a format applies, the warning and the Formatting Report name those lines, and Formatter Studio's preview report names lines of the preview it sits beside; spans without them (a T-SQL batch kept as written for a parse error, `-- fmt: off` regions) are moved through the line diff, which is exact for text that comes out unchanged. Go to statement follows a decoration over the warning's statements (the first span's first line to the last span's last line), so it still lands there after later edits, and activates the query first when another tab of its editor group has taken the shared editor or the run was on a query not in an editor (Save All keeps the editor of the warning it updates). A warning about skipped statements belongs to its editor model (a Cross-Engine Split tab's SQL Server and BigQuery panes each keep their own, and disposing the model or closing the query closes its warnings): the outcome of the next whole-document run the formatter completes (Format Document, `formatOnSave`, `formatOnExecute` for the whole script) replaces it, and one that skips nothing removes it, so it never cites line numbers from an earlier run. A run that is refused (a read-only editor) or fails (the formatter unavailable, a backend error, an aborted run) learned nothing about skipped statements and left the text as it was, so it leaves the editor's warnings and their Go to statement as they are. A range run (Format Selection, Format Statement at Caret, `formatOnPaste`, `formatOnExecute` for the caret statement) hears only about its own range, so it never removes or rewrites a whole-document run's warning; a manual one shows its own warning beside it, replacing the editor's previous range warning, and the next whole-document run takes both away. A range run of any trigger that skips nothing and whose range covers the range warning's decoration (every statement it names, where they are now) removes that range warning. Automatic whole-document runs raise no new warning but update one still on screen (a range warning becomes the whole-script one, and one that already reads the same stays as it is, not read out again), or remove it once nothing is skipped, and one that fails leaves the warning as it is. When a cancelled save prompt rolls back a `formatOnSave` edit, the editor's warnings go back to what they were when that save's format applied (one dismissed or cleared since, even while the formatter was still running, stays gone), with Go to statement and range coverage on the lines their decorations had followed the statements to by then, not the lines first named. With `confirmRewriteDiff` on, an automatic run already asks for Rewrite rules off, so it takes the ordinary path; only if the formatter still reports Rewrite changes does a safeguard skip it, and then the text stays as it was and the run's report still updates the warning. A manual run cancelled at its Rewrite prompt, or one that cannot show the prompt, leaves the text as it was too, so its report updates the warning the same way (raising none if none is on screen, and leaving one in place if the text was edited while the prompt was open), or removes it when nothing is skipped. Other formatter notices stay unkeyed, so the same one from several editors counts up on one notification. A failure (the formatter unavailable, a backend error, an aborted run) never leaves by itself, so it still takes the place of its editor's previous failure (an abort reason that names a different size each run does not stack up), and that editor's next whole-document run that the formatter completes removes it once no other editor's latest failure is the same notification. Failures count up only among themselves (their own notification `group`), so a failure never folds into another source's notice with the same sentence, and removing it never takes that notice down. Disposing an editor's model or closing its query releases that editor's failure the same way, so a failure it shared still goes once the other editors' runs complete.
 - **Token-Aware Detect Style (`src/shared/formatting/detect-style.ts`):** Strips strings, comments (including nested T-SQL block comments and BigQuery `#`), and quoted identifiers before scanning; excludes river-aligned clause lines and `CASE`-alignment lines when computing indentation steps; classifies parameterized types (e.g. `VARCHAR(50)`) as data types, skips object names after `INTO`/`TABLE`/`VIEW`/`PROCEDURE`/`FUNCTION`/`EXEC`, and ignores `CAST(... AS type)` for column-alias detection; writes dialect-scoped `{ tsql, bq }` split overrides so detecting T-SQL and BigQuery preserves both dialects; never infers Rewrite rules; says what it found with the rule names of the page; updates `"Detected from Source"` in place on repeated clicks.
 - **Workbench Format Commands & Caret Profile Picker:** **Format Document** (`Alt+Shift+F` on Windows/Linux, `Ctrl+Shift+F` on macOS), **Format Selection** (`Ctrl+K Ctrl+F` / `⌘K ⌘F`), **Format Statement at Caret**, and the caret-anchored IntelliSense-style **Format With Profile…** picker (`Ctrl+K F` / `⌘K F`, opening with the resolved profile selected and visible at the current scope, `Enter` to format, `Shift+Enter` to set default at chosen scope, `Tab` to cycle scope).
 - **Hardened `.varia-format.json` & Dedicated SQL Folder Trust (`<userData>/sql-format-trust.json`):**
   - Supported `.varia-format.json` keys: `defaultProfile` (or alias `profile`) to select a named built-in/custom profile ID, or inline overrides via `extends`, `baseVersion`, `enabledClasses`, `overrides`, `name` (optional; auto-generated folder names truncate cleanly to 64 chars), `description`, and optional `$schema`. URLs/paths in `extends`/`profile` and all `[B]` Engine Behavior keys are forbidden.
-  - **Trust flow:** Folders default to untrusted (ignoring `.varia-format.json` only, never restricting Rewrite rules on the user's own profiles). In **Formatter Studio › Folder Trust**, inspect the full discovered folder and file path (with a parent-folder notice when located above the script's directory) and click **Trust Folder** (bound to the displayed canonical `expectedConfigDir`; refused if a closer config appeared or `ignoredReason !== 'untrusted'`). Trusted-but-invalid configs display their `ignoredReason` and error and fall back cleanly to scoped defaults; trust can be revoked at any time from the same popover.
+  - **Trust flow:** Folders default to untrusted (ignoring `.varia-format.json` only, never restricting Rewrite rules on the user's own profiles). In **Formatter Studio › Folder Trust**, inspect the full discovered folder and file path (with a parent-folder notice when located above the script's directory) and click **Trust folder** (bound to the displayed canonical `expectedConfigDir`; refused if a closer config appeared or `ignoredReason !== 'untrusted'`). Trusted-but-invalid configs display their `ignoredReason` and error and fall back cleanly to scoped defaults; trust can be revoked at any time from the same popover.
   - **Security & caching:** Main resolves script directories strictly via `SqlFileStore.sessionFile(fileId)?.path` (returning `null` cleanly on unsaved tabs), runs `validateRawPathSyntax` + `verifyNoUnsafeSymlinksBeforeRealpath` before `nativeRealpath`, reads via `readRegularFile(..., 65_536, { followLinks: false, expect })`, rejects UNC/device/ADS, `/tmp` and `os.tmpdir()` (hoisting `realpath(tmpdir)` outside the walk loop), caps upward walks at 16 levels (stopping at `.git`, home, or root), caches validated resolutions per trust-store generation + directory/file `(dev, ino, mtimeNs, size)` stamps, and enforces 64 KiB + JSON depth/key limits.
 
 ## Scope and limits
@@ -1022,7 +1022,7 @@ Formats directly over the lossless `GoogleSqlParser` CST and Doc-IR (inline on t
   explicit truncation reporting (`isIncomplete`).
 - When `objectExplorer.search.indexOnConnect` is off or a database is `CHILDREN_LEFT_OUT`, `Skipped`, or `Absent`,
   completion continues serving keywords, built-in functions, `@@` globals, `#temp` tables, `@vars`, and CTEs, diagnostics
-  continue serving live syntax checking, and the status bar popover surfaces a one-click **Build index** / **Refresh
+  continue serving live syntax checking, and the status bar popover surfaces a one-click **Build Index** / **Refresh
   index** action.
 
 ### Documents and concurrency

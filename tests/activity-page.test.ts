@@ -218,12 +218,12 @@ describe('Activity Monitor page', () => {
 
   it('keeps the filter box and Clear filters out of the part of the Sessions toolbar that scrolls', async () => {
     const { host } = await monitor()
-    for (const control of ['input[type="search"]', '[aria-label="Clear filters"]']) expect(host.querySelector(`.activity-pane-strip ${control}`)!.closest('.scroll-strip-end'), control).not.toBeNull()
+    for (const control of ['input[type="search"]', '[aria-label="Clear Filters"]']) expect(host.querySelector(`.activity-pane-strip ${control}`)!.closest('.scroll-strip-end'), control).not.toBeNull()
   })
 
   it('offers the same minute interval in the header and Set Refresh Interval', async () => {
     const fx = await monitor()
-    const minute = fx.host.querySelector('[aria-label="Refresh interval"] option[value="60"]')!
+    const minute = fx.host.querySelector('[aria-label="Refresh Interval"] option[value="60"]')!
     expect(minute.textContent).toBe('Every 1 min')
     await act(async () => { await fx.commands.execute('activity.setInterval', { tabId: fx.documentId }, 'palette') })
     expect(fx.quickInput.getSnapshot().rows.find(row => row.item.id === '60')?.item.label).toBe(minute.textContent)
@@ -240,12 +240,12 @@ describe('Activity Monitor page', () => {
   it('says the filter in the filter box\'s tooltip, the only words an icon-sized box has', async () => {
     const { host } = await monitor(), box = host.querySelector<HTMLInputElement>('.activity-filter-box input')!
     const title = () => box.closest<HTMLElement>('[title]')!.title
-    expect(title()).toMatch(/^Filter sessions\n/)
+    expect(title()).toMatch(/^Filter Sessions\n/)
     act(() => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(box, 'app_orders')
       box.dispatchEvent(new Event('input', { bubbles: true }))
     })
-    expect(title()).toMatch(/^Filter sessions: app_orders\n/)
+    expect(title()).toMatch(/^Filter Sessions: app_orders\n/)
     // What the stylesheet lights the icon by.
     expect(box.placeholder).not.toBe('')
   })
@@ -374,7 +374,7 @@ describe('Activity Monitor page', () => {
     })
     const details = fx.host.querySelector<HTMLElement>('.activity-details')!
     expect(details.querySelector('.activity-details-foot')!.textContent).toBe('Read at 14:05:00 in 12 ms')
-    const needing = () => [...['View live plan', 'View cached plan', 'Refresh details'].map(name => details.querySelector<HTMLButtonElement>(`[aria-label="${name}"]`)!), ...details.querySelectorAll<HTMLButtonElement>('.activity-details-load button'),
+    const needing = () => [...['View Live Plan', 'View Cached Plan', 'Refresh Details'].map(name => details.querySelector<HTMLButtonElement>(`[aria-label="${name}"]`)!), ...details.querySelectorAll<HTMLButtonElement>('.activity-details-load button'),
       ...[...fx.host.querySelectorAll<HTMLButtonElement>('[data-activity-grid="tempdbMemory"] button')].filter(button => button.textContent === 'Capture Buffer Pool Snapshot…')]
     expect(needing().map(button => button.disabled)).toEqual([false, false, false, false, false])
     await act(async () => { fx.connections.remove('c1') })
@@ -416,17 +416,19 @@ describe('Activity Monitor page', () => {
   it('swaps a chart for its table from the card\'s title row, and says what a press shows', async () => {
     const { host } = await monitor()
     const card = host.querySelector<HTMLElement>('.activity-chart')!, toggle = card.querySelector<HTMLButtonElement>('.activity-chart-head > .live-chart-toggle')!
-    expect([card.querySelectorAll('.live-chart-toggle').length, toggle.textContent, card.querySelector('.activity-chart-caption')!.textContent]).toEqual([1, 'View as table', ''])
+    expect([card.querySelectorAll('.live-chart-toggle').length, toggle.textContent, card.querySelector('.activity-chart-caption')!.textContent]).toEqual([1, 'View as Table', ''])
+    expect(toggle.dataset.label).toBe('View as Chart')
     // Both are cut in a narrow card: the pointer reads them whole.
     const heading = card.querySelector<HTMLElement>('.activity-chart-title')!
     expect(heading.title).toBe(heading.textContent)
     await act(async () => { toggle.click() })
-    expect([toggle.textContent, card.querySelector('.activity-chart-caption')!.textContent]).toEqual(['View as chart', 'no samples yet'])
+    expect([toggle.textContent, card.querySelector('.activity-chart-caption')!.textContent]).toEqual(['View as Chart', 'no samples yet'])
+    expect(toggle.dataset.label).toBe('View as Table')
     expect(card.querySelector<HTMLElement>('.activity-chart-caption > span')!.title).toBe('no samples yet')
     // The rows have the whole plot: no caption line of their own over them.
     expect([card.querySelector('.live-chart-table-room') !== null, card.querySelector('.live-chart-table-caption')]).toEqual([true, null])
     await act(async () => { toggle.click() })
-    expect([toggle.textContent, card.querySelector('.live-chart-table-room')]).toEqual(['View as table', null])
+    expect([toggle.textContent, card.querySelector('.live-chart-table-room')]).toEqual(['View as Table', null])
   })
 
   it('asks before a buffer pool snapshot in a dialog, which closes when the server goes', async () => {

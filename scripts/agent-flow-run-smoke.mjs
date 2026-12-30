@@ -1,7 +1,7 @@
 // Steps › Flow's run overlays (docs/sql-server-agent.md › Steps › Flow; mocks rx-flow-lastrun, rx-flow-running) against the fake backend's
 // agent-flow-runs Nightly (tests/fixtures/backend.mjs): four steps whose newest run failed after a loop. Run draws that run with its
 // passes and the failed step; the run box picks an older run, and History's Show in Flow comes back to it. Start begins a run that moves a
-// step after each observed pass. Live run turns on by itself, the current step moves on, and the view goes back to Run when the run ends,
+// step after each observed pass. Live Run turns on by itself, the current step moves on, and the view goes back to Run when the run ends,
 // now drawing the run that just finished. Screenshots in Dark and Light go to artifacts/; VARIA_SMOKE_RECORD=1 also records the window as
 // artifacts/agent-flow-run.png, an animated PNG (scripts/fixtures/recording.mjs).
 import { electron, expect } from './fixtures/smoke.mjs'
@@ -34,7 +34,7 @@ const tree = job.getByRole('tree', { name: 'Steps flow, in step order', exact: t
 const item = n => tree.getByRole('treeitem').nth(n - 1)
 const show = job.getByRole('radiogroup', { name: 'Show', exact: true })
 const passes = job.getByRole('table', { name: 'Steps of the run, in the order they ran', exact: true })
-const runBox = job.getByRole('combobox', { name: 'Run to draw', exact: true })
+const runBox = job.getByRole('combobox', { name: 'Run to Draw', exact: true })
 const shot = async name => {
   await page.screenshot({ path: `artifacts/agent-flow-${name}.png` })
 }
@@ -51,20 +51,20 @@ try {
   await liveGrid(page, 'Jobs').locator(gridPart.row, { has: page.locator(gridPart.cell, { hasText: /^Nightly$/ }) }).locator(gridPart.cell).nth(2).dblclick()
   await expect(documentTab(page, 'Job Properties - Nightly')).toHaveAttribute('aria-selected', 'true')
   await inspectorTab(job, 'Steps').click()
-  await job.getByRole('radiogroup', { name: 'Steps view', exact: true }).getByRole('radio', { name: 'Flow' }).click()
+  await job.getByRole('radiogroup', { name: 'Steps View', exact: true }).getByRole('radio', { name: 'Flow' }).click()
   await expect(tree.getByRole('treeitem')).toHaveCount(4)
 
   step = 'last run'
   recording = recordPage(page)
-  // Steps by default; Live run waits for a running job. Run reads History (its section closed) and draws the newest run:
+  // Steps by default; Live Run waits for a running job. Run reads History (its section closed) and draws the newest run:
   // step 1 retried once and ran twice, step 2 failed back to step 1, step 3 failed to step 4, which quit reporting failure.
   await expect(show.getByRole('radio', { name: 'Steps', exact: true })).toHaveAttribute('aria-checked', 'true')
-  await expect(show.getByRole('radio', { name: 'Live run' })).toBeDisabled()
-  const add = job.getByRole('button', { name: 'Add step', exact: true }), addAt = await add.boundingBox()
+  await expect(show.getByRole('radio', { name: 'Live Run' })).toBeDisabled()
+  const add = job.getByRole('button', { name: 'Add Step', exact: true }), addAt = await add.boundingBox()
   await show.getByRole('radio', { name: 'Run', exact: true }).click()
   await expect(passes.getByRole('row')).toHaveCount(7)
   // The run box is in the run's panel, so the toolbar keeps its place.
-  await expect(inspectorPanel(job).getByRole('region', { name: /^Run/ }).getByRole('combobox', { name: 'Run to draw', exact: true })).toBeVisible()
+  await expect(inspectorPanel(job).getByRole('region', { name: /^Run/ }).getByRole('combobox', { name: 'Run to Draw', exact: true })).toBeVisible()
   expect(await add.boundingBox()).toEqual(addAt)
   await expect(job.getByText('Failed at step 3 (Update statistics)')).toBeVisible()
   await expect(item(1)).toHaveAccessibleName(/This run: ran 2 times: succeeded in 00:00:15 after 1 retry, then succeeded in 00:00:12\.$/)
@@ -74,7 +74,7 @@ try {
   await passes.getByRole('button', { name: '3 · Update statistics' }).click()
   // ...and selects its step on the graph, whose summary stays under the run's panel.
   await expect(item(3)).toHaveAttribute('aria-selected', 'true')
-  await expect(inspectorPanel(job).getByRole('button', { name: 'Start at step 3' })).toBeVisible()
+  await expect(inspectorPanel(job).getByRole('button', { name: 'Start at Step 3' })).toBeVisible()
   await expect(inspectorPanel(job).getByRole('region', { name: 'Step 3 message', exact: true })).toContainText('Lock request time out period exceeded.')
   await shot('lastrun-dark')
   await theme('light')
@@ -98,9 +98,9 @@ try {
   await expect(passes.getByRole('row')).toHaveCount(7)
 
   step = 'live run'
-  // Start: Live run turns on by itself, rings the current step with its time and usual time, and follows Agent from step to step.
+  // Start: Live Run turns on by itself, rings the current step with its time and usual time, and follows Agent from step to step.
   await job.getByRole('button', { name: 'Start', exact: true }).click()
-  await expect(show.getByRole('radio', { name: 'Live run' })).toHaveAttribute('aria-checked', 'true', { timeout: 30000 })
+  await expect(show.getByRole('radio', { name: 'Live Run' })).toHaveAttribute('aria-checked', 'true', { timeout: 30000 })
   await expect(item(1)).toHaveAccessibleName(/This run: running/)
   await expect(job.getByRole('region', { name: 'Current step' })).toContainText('Check integrity')
   await expect(item(3)).toHaveAccessibleName(/This run: waiting\.$/)
@@ -124,13 +124,13 @@ try {
   await completePass(4)
   // The run ends: the view goes back to Run, which now draws the run that just finished (step 3 quit reporting success).
   await expect(show.getByRole('radio', { name: 'Run', exact: true })).toHaveAttribute('aria-checked', 'true', { timeout: 45000 })
-  await expect(show.getByRole('radio', { name: 'Live run' })).toBeDisabled()
+  await expect(show.getByRole('radio', { name: 'Live Run' })).toBeDisabled()
   await expect(documentState(job)).toContainText('Last run succeeded', { timeout: 30000 })
   await expect(passes.getByRole('row')).toHaveCount(6, { timeout: 30000 })
   await expect(item(3)).toHaveAccessibleName(/This run: succeeded in 00:00:06\.$/)
   await expect(item(4)).toHaveAccessibleName(/This run: not run\.$/)
   await shot('lastrun-after-dark')
-  console.log('Flow run overlays passed: Run draws a run\'s passes, the run box and Show in Flow pick runs, and Live run follows a run to its end.')
+  console.log('Flow run overlays passed: Run draws a run\'s passes, the run box and Show in Flow pick runs, and Live Run follows a run to its end.')
 } catch (error) {
   failures.push(`${step}: ${error.message}`)
   await page.screenshot({ path: 'artifacts/agent-flow-run-failure.png' }).catch(() => {})

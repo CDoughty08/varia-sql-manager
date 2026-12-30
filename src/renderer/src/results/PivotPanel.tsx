@@ -90,12 +90,12 @@ export default function PivotPanel({ tabId, tab }: { tabId: string; tab: TabResu
         <ul className="pivot-list">
           {draft.rows.map((column, at) => <li key={column}>
             <span className="pivot-name" title={`${nameOf(columns[column])} (${sqlTypeLabel(columns[column])})`}>{nameOf(columns[column])}</span>
-            <button type="button" className="icon-button" aria-label={`Move ${nameOf(columns[column])} up`} title="Move up" disabled={at === 0} onClick={() => move(at, -1)}><Icon name="arrow-up" /></button>
-            <button type="button" className="icon-button" aria-label={`Move ${nameOf(columns[column])} down`} title="Move down" disabled={at === draft.rows.length - 1} onClick={() => move(at, 1)}><Icon name="arrow-down" /></button>
-            <button type="button" className="icon-button" aria-label={`Remove row group ${nameOf(columns[column])}`} title="Remove" onClick={() => set({ rows: draft.rows.filter(item => item !== column) })}><Icon name="close" /></button>
+            <button type="button" className="icon-button" aria-label={`Move ${nameOf(columns[column])} up`} title="Move Up" disabled={at === 0} onClick={() => move(at, -1)}><Icon name="arrow-up" /></button>
+            <button type="button" className="icon-button" aria-label={`Move ${nameOf(columns[column])} down`} title="Move Down" disabled={at === draft.rows.length - 1} onClick={() => move(at, 1)}><Icon name="arrow-down" /></button>
+            <button type="button" className="icon-button" aria-label={`Remove Row Group ${nameOf(columns[column])}`} title="Remove" onClick={() => set({ rows: draft.rows.filter(item => item !== column) })}><Icon name="close" /></button>
           </li>)}
         </ul>
-        <select className="ui-field" aria-label="Add row group" value="" disabled={draft.rows.length >= wire.pivot.maxRowFields}
+        <select className="ui-field" aria-label="Add Row Group" value="" disabled={draft.rows.length >= wire.pivot.maxRowFields}
           onChange={event => { if (event.target.value !== '') set({ rows: [...draft.rows, Number(event.target.value)] }) }}>
           <option value="">{draft.rows.length >= wire.pivot.maxRowFields ? `At most ${wire.pivot.maxRowFields} row groups` : 'Add a row group…'}</option>
           {usable.filter(column => !draft.rows.includes(column) && column !== draft.column).map(column => <option key={column} value={column}>{nameOf(columns[column])}</option>)}
@@ -103,7 +103,7 @@ export default function PivotPanel({ tabId, tab }: { tabId: string; tab: TabResu
       </section>
       <section className="pivot-section" aria-labelledby={ids + 'columns'}>
         <h3 id={ids + 'columns'}>Columns</h3>
-        <select className="ui-field" aria-label="Column group" value={draft.column ?? ''} onChange={event => set({ column: event.target.value === '' ? undefined : Number(event.target.value) })}>
+        <select className="ui-field" aria-label="Column Group" value={draft.column ?? ''} onChange={event => set({ column: event.target.value === '' ? undefined : Number(event.target.value) })}>
           <option value="">(None)</option>
           {usable.filter(column => !draft.rows.includes(column)).map(column => <option key={column} value={column}>{nameOf(columns[column])}</option>)}
         </select>
@@ -121,11 +121,11 @@ export default function PivotPanel({ tabId, tab }: { tabId: string; tab: TabResu
               {value.aggregate === 'count' && <option value="">(Rows)</option>}
               {usable.map(column => <option key={column} value={column} disabled={!aggregateFits(value.aggregate, columns[column])}>{nameOf(columns[column])}</option>)}
             </select>
-            <button type="button" className="icon-button" aria-label={`Remove value ${at + 1}`} title="Remove" disabled={draft.values.length === 1}
+            <button type="button" className="icon-button" aria-label={`Remove Value ${at + 1}`} title="Remove" disabled={draft.values.length === 1}
               onClick={() => set({ values: draft.values.filter((_, index) => index !== at) })}><Icon name="close" /></button>
           </li>)}
         </ul>
-        <button type="button" className="ui-button" data-control-variant="secondary" disabled={draft.values.length >= wire.pivot.maxValues} onClick={() => set({ values: [...draft.values, { aggregate: 'count' }] })}><Icon name="add" /> Add value</button>
+        <button type="button" className="ui-button" data-control-variant="secondary" disabled={draft.values.length >= wire.pivot.maxValues} onClick={() => set({ values: [...draft.values, { aggregate: 'count' }] })}><Icon name="add" /> Add Value</button>
       </section>
       {/* Explanations go with the fields, so the foot, which never scrolls, keeps its height as they come and go. */}
       {viewed && <div className="profile-note">The pivot reads the rows as the grid shows them, sorted and filtered.</div>}

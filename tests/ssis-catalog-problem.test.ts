@@ -181,7 +181,7 @@ describe('Create Catalog refusing a password', () => {
   })
 
   // So a refusal is only ever about a password: there is no OK to refuse until CLR integration is agreed to.
-  it('offers OK and the password fields only once Enable CLR Integration is ticked', async () => {
+  it('offers OK and the password fields only once Enable CLR integration is ticked', async () => {
     await openDialog(false)
     const dialog = document.querySelector<HTMLFormElement>('.create-catalog-dialog')!, clr = dialog.querySelector<HTMLInputElement>('input[type="checkbox"]')!
     const ok = dialog.querySelector<HTMLButtonElement>('button[type="submit"]')!, fields = document.getElementById('create-catalog-password')!.closest('fieldset')!

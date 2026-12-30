@@ -362,7 +362,7 @@ export default function SsisSearchDock({
   const scopeFilters = <>
     {workspaces && workspaces.length > 1 && <select
       className="ui-field ssis-compact-select"
-      aria-label="Filter by solution"
+      aria-label="Filter by Solution"
       title={chosenSolution ? solutionDisplayName(chosenSolution) : allSolutionsLabel}
       value={solutionId ?? ''}
       onChange={e => {
@@ -380,7 +380,7 @@ export default function SsisSearchDock({
     </select>}
     {loadedProjects.length > 1 && <select
       className="ui-field ssis-compact-select"
-      aria-label="Filter by project"
+      aria-label="Filter by Project"
       title={loadedProjects.find(p => p.id === projectId)?.name ?? allProjectsLabel}
       value={projectId ?? ''}
       onChange={e => {
@@ -406,7 +406,7 @@ export default function SsisSearchDock({
 
   return <section className="ssis-search-dock" aria-label="SSIS Solution Search">
     <form className="ssis-dock-bar ssis-search-toolbar" onSubmit={handleSubmit}>
-      <Segmented id={modeId} label="Search mode" value={mode} segments={searchModes} onChange={next => {
+      <Segmented id={modeId} label="Search Mode" value={mode} segments={searchModes} onChange={next => {
         onOptionsChange({ mode: next as SsisSearchDockProps['mode'] })
         if (query.trim()) onRunSearch()
       }} />
@@ -420,7 +420,7 @@ export default function SsisSearchDock({
         placeholder={mode === 'references'
           ? 'Symbol name (e.g. User::BatchId, $Project::Server, OLEDB_DW, dbo.Orders)'
           : 'Search SQL, expressions, variables, params, connections, components, scripts…'}
-        label={mode === 'references' ? 'Symbol to find references for' : 'Search SSIS solution'}
+        label={mode === 'references' ? 'Symbol to Find References For' : 'Search SSIS Solution'}
         onChange={text => onOptionsChange({ query: text })}
         onKeyDown={e => {
           if (e.key === 'ArrowDown' && visibleRows.length > 0) {
@@ -484,7 +484,7 @@ export default function SsisSearchDock({
         type="button"
         className="ui-button icon-button"
         title="Rebuild search snapshot and re-run"
-        aria-label="Rebuild search snapshot"
+        aria-label="Rebuild Search Snapshot"
         disabled={loading || !query.trim()}
         onClick={() => onRunSearch({ forceRefresh: true })}
       >
@@ -531,7 +531,7 @@ export default function SsisSearchDock({
         <span className="ssis-search-kind-label">Kind</span>
         <select
           className="ui-field ssis-compact-select"
-          aria-label="Reference symbol kind"
+          aria-label="Reference Symbol Kind"
           title={symbolKindLabels[symbolKind]}
           value={symbolKind}
           onChange={e => {
@@ -604,7 +604,7 @@ export default function SsisSearchDock({
       {!activeResult && !loading && !error && <EmptyState
         className="ssis-search-empty"
         icon={mode === 'references' ? 'references' : 'search'}
-        title={mode === 'references' ? 'Impact Analysis & Find All References' : 'Search across the entire SSIS solution'}
+        title={mode === 'references' ? 'Impact analysis & Find All References' : 'Search across the entire SSIS solution'}
         detail={mode === 'references'
           ? 'Enter a variable (User::BatchId), parameter ($Project::Server), connection manager, SQL table, or task name to trace every usage across packages and projects.'
           : 'Searches Execute SQL, Data Flow queries, expressions, Project.params, variables, connections, components, and externalized C# scripts. Sensitive values are always redacted.'}
@@ -680,8 +680,8 @@ export default function SsisSearchDock({
                 {mode === 'search' && <button
                   type="button"
                   className="ui-button icon-button ssis-search-refs-btn"
-                  title={`Find all references to ${match.symbolName}`}
-                  aria-label={`Find all references to ${match.symbolName}`}
+                  title={`Find All References to ${match.symbolName}`}
+                  aria-label={`Find All References to ${match.symbolName}`}
                   onClick={() => onFindReferencesForSymbol(match.symbolName, inferSymbolKindForMatch(match))}
                 >
                   <Icon name="references" />

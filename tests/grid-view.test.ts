@@ -621,7 +621,7 @@ describe('the grid\'s seams', () => {
     await grid.frame()
     const titles = (selector: string) => [...new Set(grid.shown(`.rg-ch ${selector}`).map(button => button.title))]
     const before = [titles('.rg-cs'), titles('.rg-cf')]
-    expect(before).toEqual([['Sort ascending'], ['Filter column values']])
+    expect(before).toEqual([['Sort Ascending'], ['Filter Column Values']])
     grid.view.update({ resultCount: 1, held: heldReason, busy: { column: 1 } })
     await grid.frame()
     expect([titles('.rg-cs'), titles('.rg-cf')]).toEqual([[heldReason], [heldReason]])

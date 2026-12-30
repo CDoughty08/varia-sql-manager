@@ -444,7 +444,7 @@ describe('Job History documents', () => {
     expect(api.bigQueryJob).toHaveBeenCalledTimes(1)
   })
 
-  it.each(['Messages', 'Clear filters'])('drops a pending SELECT action when %s takes over a run pin', async takeover => {
+  it.each(['Messages', 'Clear Filters'])('drops a pending SELECT action when %s takes over a run pin', async takeover => {
     const { service, grid, api, documents, queries } = history()
     const execute = vi.spyOn(queries, 'execute').mockResolvedValue(undefined)
     const restore = vi.spyOn(queries, 'restoreJobs').mockImplementation(() => undefined)

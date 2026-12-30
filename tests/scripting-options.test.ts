@@ -39,9 +39,9 @@ const b7: readonly (readonly [string, string, string, boolean | string, boolean?
   ['tableView', 'scriptViewColumns', 'Script view columns', false],
   ['tableView', 'includeDriSystemNames', 'Include DRI system names', false],
   ['version', 'matchSourceSettings', 'Match script settings to source', true],
-  ['version', 'targetEngineEdition', 'Script for database engine edition', 'enterprise'],
-  ['version', 'targetEngineType', 'Script for database engine type', 'standalone'],
-  ['version', 'targetServerVersion', 'Script for server version', '160']
+  ['version', 'targetEngineEdition', 'Script for Database Engine Edition', 'enterprise'],
+  ['version', 'targetEngineType', 'Script for Database Engine Type', 'standalone'],
+  ['version', 'targetServerVersion', 'Script for Server Version', '160']
 ]
 const defs = scriptingOptionDefs as readonly ScriptingOptionDef[]
 const valid = (value: unknown) => scriptingOptionsSchema.safeParse(value).success

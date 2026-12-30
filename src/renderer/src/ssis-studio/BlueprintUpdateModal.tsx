@@ -701,8 +701,8 @@ export default function BlueprintUpdateModal({
             <button
               type="button"
               className="ui-button icon-button"
-              aria-label="Refresh blueprint update status"
-              title="Refresh blueprint update status"
+              aria-label="Refresh Blueprint Update Status"
+              title="Refresh Blueprint Update Status"
               disabled={loadingList || busyApply}
               onClick={() => { void loadInstances(filter, selectedKey) }}
             >
@@ -780,7 +780,7 @@ export default function BlueprintUpdateModal({
                     <div className="ssis-bp-update-row-pills">
                       {inst.status === 'updateAvailable' && (
                         <span className="ssis-bp-update-pill is-outdated">
-                          <span>Update Available</span>
+                          <span>Update available</span>
                           <span className="ssis-bp-update-ver">
                             <span>{inst.installedVersion}</span>
                             <Icon name="arrow-right" />
@@ -791,20 +791,20 @@ export default function BlueprintUpdateModal({
                       {inst.status === 'upToDate' && (
                         <span className="ssis-bp-update-pill is-uptodate">
                           <Icon name="pass" />
-                          <span>Up to Date</span>
+                          <span>Up to date</span>
                           <span className="ssis-bp-update-ver">v{inst.installedVersion}</span>
                         </span>
                       )}
                       {inst.status === 'missingBlueprint' && (
                         <span className="ssis-bp-update-pill is-missing">
                           <Icon name="error" />
-                          <span>Missing Blueprint</span>
+                          <span>Missing blueprint</span>
                         </span>
                       )}
                       {inst.hasLocalEdits && (
                         <span className="ssis-bp-update-pill is-local-edits" title="Tasks or components in this instance were locally edited after insertion">
                           <Icon name="warning" />
-                          <span>Local Edits Warning</span>
+                          <span>Local edits warning</span>
                         </span>
                       )}
                       {inst.status === 'updateAvailable' && missingCount > 0 && (
@@ -819,7 +819,7 @@ export default function BlueprintUpdateModal({
             )}
           </div>
 
-          <div className="ssis-bp-update-detail" aria-label="Semantic Diff Preview">
+          <div className="ssis-bp-update-detail" aria-label="Semantic diff preview">
             {!selectedInstance ? (
               <EmptyState icon="git-compare" title="No instance selected" detail="Select a blueprint instance on the left to see its status and Semantic Diff preview." />
             ) : (
@@ -841,7 +841,7 @@ export default function BlueprintUpdateModal({
                     {selectedInstance.status === 'upToDate' && (
                       <span className="ssis-bp-update-pill is-uptodate">
                         <Icon name="pass" />
-                        <span>Up to Date · v{selectedInstance.installedVersion}</span>
+                        <span>Up to date · v{selectedInstance.installedVersion}</span>
                       </span>
                     )}
                   </div>
@@ -856,7 +856,7 @@ export default function BlueprintUpdateModal({
                   <div className="ssis-bp-update-warn-banner" role="alert">
                     <Icon name="warning" />
                     <div>
-                      <strong>Local Edits Warning:</strong> Tasks or components in this blueprint instance were customized in{' '}
+                      <strong>Local edits warning:</strong> Tasks or components in this blueprint instance were customized in{' '}
                       <strong>{selectedInstance.packageName}</strong> after insertion. Review the Semantic Diff below carefully
                       before re-applying — external constraints, Data Flow paths, and slot bindings will be preserved.
                     </div>
@@ -871,10 +871,10 @@ export default function BlueprintUpdateModal({
                 ))}
 
                 {preservedEntries.length > 0 && (
-                  <section className="ssis-bp-update-slots-card" aria-label="Preserved Slot Bindings">
+                  <section className="ssis-bp-update-slots-card" aria-label="Preserved slot bindings">
                     <div className="ssis-bp-slot-heading">
                       <Icon name="plug" />
-                      <span>Preserved Slot Bindings ({preservedEntries.length})</span>
+                      <span>Preserved slot bindings ({preservedEntries.length})</span>
                     </div>
                     <div className="ssis-bp-update-slot-chips">
                       {preservedEntries.map(entry => (
@@ -890,10 +890,10 @@ export default function BlueprintUpdateModal({
                 )}
 
                 {selectedInstance.status === 'updateAvailable' && hasNewRequiredSlots && requiredNewSlots && (
-                  <section className="ssis-bp-update-new-slots" aria-label="New Required Slots">
+                  <section className="ssis-bp-update-new-slots" aria-label="New required slots">
                     <div className="ssis-bp-slot-heading">
                       <Icon name="warning" />
-                      <span>Bind New Required Slots</span>
+                      <span>Bind new required slots</span>
                     </div>
                     {requiredNewSlots.connections.map(slot => {
                       const isStillMissing = stillMissingConnNames.has(slot.name.toLowerCase())
@@ -908,7 +908,7 @@ export default function BlueprintUpdateModal({
                           </div>
                           <select
                             className="ui-field"
-                            aria-label={`Bind new connection slot ${slot.name}`}
+                            aria-label={`Bind New Connection Slot ${slot.name}`}
                             value={connOverrides[slot.name] ?? ''}
                             disabled={busyApply}
                             onChange={ev => setConnOverrides(prev => ({ ...prev, [slot.name]: ev.target.value }))}
@@ -936,7 +936,7 @@ export default function BlueprintUpdateModal({
                           <input
                             type="text"
                             className="ui-field"
-                            aria-label={`Bind new parameter slot ${slot.name}`}
+                            aria-label={`Bind New Parameter Slot ${slot.name}`}
                             placeholder="$Project::ParameterName"
                             value={paramOverrides[slot.name] ?? ''}
                             disabled={busyApply}
@@ -958,7 +958,7 @@ export default function BlueprintUpdateModal({
                           <input
                             type="text"
                             className="ui-field"
-                            aria-label={`Bind new variable slot ${slot.name}`}
+                            aria-label={`Bind New Variable Slot ${slot.name}`}
                             placeholder="User::VariableName"
                             value={varOverrides[slot.name] ?? ''}
                             disabled={busyApply}
@@ -989,7 +989,7 @@ export default function BlueprintUpdateModal({
                           {availableUpstreamColumns.length > 0 && !useManual ? (
                             <select
                               className="ui-field"
-                              aria-label={`Bind new input column slot ${slot.name}`}
+                              aria-label={`Bind New Input Column Slot ${slot.name}`}
                               value={matchedOption?.key ?? ''}
                               disabled={busyApply}
                               onChange={ev => {
@@ -1029,7 +1029,7 @@ export default function BlueprintUpdateModal({
                               <input
                                 type="text"
                                 className="ui-field"
-                                aria-label={`Bind new input column slot ${slot.name}`}
+                                aria-label={`Bind New Input Column Slot ${slot.name}`}
                                 placeholder="Upstream output column lineageId"
                                 value={currentBinding?.lineageId ?? ''}
                                 disabled={busyApply}
@@ -1098,7 +1098,7 @@ export default function BlueprintUpdateModal({
                 ) : preview ? (
                   <section
                     className={`ssis-bp-update-diff${previewLoading || previewPending ? ' is-refreshing' : ''}`}
-                    aria-label="Semantic Diff Preview Results"
+                    aria-label="Semantic diff preview results"
                     aria-busy={previewLoading || previewPending}
                   >
                     {previewError && (
@@ -1110,7 +1110,7 @@ export default function BlueprintUpdateModal({
                     <div className="ssis-bp-update-diff-bar">
                       <span className="ssis-bp-update-diff-heading">
                         <Icon name={previewLoading ? 'loading' : 'git-compare'} spin={previewLoading} />
-                        <span>Semantic Diff Preview</span>
+                        <span>Semantic diff preview</span>
                         {(previewLoading || previewPending) && (
                           <span className="ssis-bp-meta-pill" role="status">Refreshing…</span>
                         )}

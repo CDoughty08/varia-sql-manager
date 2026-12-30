@@ -521,7 +521,7 @@ describe('MultiTargetPopover', () => {
     expect(dialog.textContent).toContain('offline-sql-03')
     expect(dialog.textContent).toContain('Disconnected')
 
-    // Shared SQL databases include SalesDB and master -> "Apply database to all" updates both enabled SQL Server targets.
+    // Shared SQL databases include SalesDB and master -> "Apply Database to All" updates both enabled SQL Server targets.
     expect(findSharedSqlDatabases(tab.multiTargets!, connections.getSnapshot(), dbMap)).toEqual(['SalesDB', 'master'])
     const applyBtn = dialog.querySelector<HTMLButtonElement>('.multi-target-apply-btn')!
     expect(applyBtn).not.toBeNull()
@@ -1058,7 +1058,7 @@ describe('Round 1 Editor Surfaces regressions', () => {
     expect(reload).toHaveBeenCalledWith('sql-pending')
 
     // Focusing sql-pending's <select> while reload is in flight must NOT fire a duplicate reload and keeps loading state.
-    const sqlSelect = document.body.querySelector<HTMLSelectElement>('select[aria-label="Pending SQL database"]')!
+    const sqlSelect = document.body.querySelector<HTMLSelectElement>('select[aria-label="Pending SQL Database"]')!
     expect(sqlSelect.title).toBe('Loading…')
     await act(async () => { sqlSelect.dispatchEvent(new FocusEvent('focus', { bubbles: true })) })
     expect(reload).toHaveBeenCalledTimes(1)
@@ -1113,7 +1113,7 @@ describe('Round 1 Editor Surfaces regressions', () => {
     expect(document.activeElement).toBe(last)
   })
 
-  it('Finding 9: Apply database to all only updates live enabled SQL Server targets using each server\'s canonical casing', async () => {
+  it('Finding 9: Apply Database to All only updates live enabled SQL Server targets using each server\'s canonical casing', async () => {
     const { connections, documents, databaseList, mount } = uiFixture()
     addSqlConnection(connections, 'sql-1', 'SQL One', { database: 'master' })
     addSqlConnection(connections, 'sql-2', 'SQL Two', { database: 'master' })
@@ -1630,7 +1630,7 @@ describe('Round 2 Editor Surfaces regressions', () => {
     expect(sharedSelect.value).toBe('master')
 
     // Change SQL Lower's database dropdown to lowercase "salesdb" -> sharedChoice must update to canonical "SalesDB", NOT snap back to "master".
-    const lowerSelect = document.body.querySelector<HTMLSelectElement>('select[aria-label="SQL Lower database"]')!
+    const lowerSelect = document.body.querySelector<HTMLSelectElement>('select[aria-label="SQL Lower Database"]')!
     await act(async () => {
       const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!
       setter.call(lowerSelect, 'salesdb')
@@ -1856,7 +1856,7 @@ describe('Round 3 Editor Surfaces regressions', () => {
     expect(dialog.querySelectorAll('.multi-target-row')).toHaveLength(9)
   })
 
-  it('Finding 5: keeps constant "Stack vertically" label on stack toggle button across aria-pressed states', async () => {
+  it('Finding 5: keeps constant "Stack Vertically" label on stack toggle button across aria-pressed states', async () => {
     const { connections, documents, mount } = uiFixture()
     addSqlConnection(connections, 'sql-1', 'SQL One', { database: 'SalesDB' })
     addBqConnection(connections, 'bq-1', 'BQ One', { database: 'sales_dw' })
@@ -1874,11 +1874,11 @@ describe('Round 3 Editor Surfaces regressions', () => {
     const primarySlot = createRef<HTMLDivElement>()
     const { host } = await mount(createElement(CrossEngineEditor, { tabId: tab.id, visible: true, primarySlotRef: primarySlot }))
     const stackBtn = host.querySelector<HTMLButtonElement>('.cross-engine-stack-btn')!
-    expect(stackBtn.textContent).toBe('Stack vertically')
+    expect(stackBtn.textContent).toBe('Stack Vertically')
     expect(stackBtn.getAttribute('aria-pressed')).toBe('false')
 
     await act(async () => { stackBtn.click() })
-    expect(stackBtn.textContent).toBe('Stack vertically')
+    expect(stackBtn.textContent).toBe('Stack Vertically')
     expect(stackBtn.getAttribute('aria-pressed')).toBe('true')
   })
 
@@ -1901,7 +1901,7 @@ describe('Round 3 Editor Surfaces regressions', () => {
     expect([...pane.querySelectorAll('.cross-engine-chip-name')].map(chip => chip.textContent)).toEqual(['SQL One'])
     const addBtn = pane.querySelector<HTMLButtonElement>('.cross-engine-add-btn:not(.cross-engine-more-btn)')!
     expect(addBtn.classList.contains('is-compact')).toBe(true)
-    expect(addBtn.getAttribute('aria-label')).toBe('Add or change targets')
+    expect(addBtn.getAttribute('aria-label')).toBe('Add or Change Targets')
     const more = pane.querySelector<HTMLButtonElement>('.cross-engine-more-btn')!
     expect(more.textContent).toBe('+3')
     for (const said of ['SQL Two · SalesDB', 'SQL Three · SalesDB', '(disconnected)']) expect([more.getAttribute('aria-label'), more.title].map(text => text!.includes(said))).toEqual([true, true])
@@ -2458,7 +2458,7 @@ describe('Round 4 Editor Surfaces regressions', () => {
 })
 
 describe('Round 6 Editor Surfaces regressions', () => {
-  it('R6 #1: MultiTargetPopover derives effectiveSharedChoice synchronously on first paint so button never renders "Apply  to all"', async () => {
+  it('R6 #1: MultiTargetPopover derives effectiveSharedChoice synchronously on first paint so button never renders "Apply  to All"', async () => {
     const { connections, documents, databaseList, mount } = uiFixture()
     addSqlConnection(connections, 'sql-1', 'SQL-01', { database: 'SalesDB' })
     addSqlConnection(connections, 'sql-2', 'SQL-02', { database: 'master' })
@@ -2492,7 +2492,7 @@ describe('Round 6 Editor Surfaces regressions', () => {
       firstPaintDisabled = btn.disabled
     })
 
-    expect(firstPaintText).toBe('Apply SalesDB to all')
+    expect(firstPaintText).toBe('Apply SalesDB to All')
     expect(firstPaintTitle).toBe('Set every enabled SQL Server target to SalesDB')
     expect(firstPaintDisabled).toBe(false)
 

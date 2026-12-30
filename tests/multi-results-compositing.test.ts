@@ -367,8 +367,8 @@ describe('MultiRunSummary, OutputPane, and ResultsToolbar', () => {
       children: createElement('div', { className: 'output-toolbar' }, createElement(ResultsToolbar, { tabId: doc.id }))
     }))
 
-    const ws = host.querySelector<HTMLButtonElement>('button[aria-label^="White space:"]')!
-    const sortBtn = host.querySelector<HTMLButtonElement>('button[aria-label^="Sort text by:"]')!
+    const ws = host.querySelector<HTMLButtonElement>('button[aria-label^="White Space:"]')!
+    const sortBtn = host.querySelector<HTMLButtonElement>('button[aria-label^="Sort Text By:"]')!
     const profileBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Column Profile"]')!
     const rowSizeBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Row Size"]')!
     const moreBtn = host.querySelector<HTMLButtonElement>('.results-more')!
@@ -380,7 +380,7 @@ describe('MultiRunSummary, OutputPane, and ResultsToolbar', () => {
 
     // Open White space menu while on grid.
     act(() => { ws.click() })
-    expect(document.querySelector('[role="menu"][aria-label="White space"]')).not.toBeNull()
+    expect(document.querySelector('[role="menu"][aria-label="White Space"]')).not.toBeNull()
 
     // Switch to Summary without resizing: menu dismisses, grid controls disable, MutationObserver moves tabIndex=0 to .results-more.
     await act(async () => {
@@ -389,7 +389,7 @@ describe('MultiRunSummary, OutputPane, and ResultsToolbar', () => {
       await Promise.resolve()
     })
 
-    expect(document.querySelector('[role="menu"][aria-label="White space"]')).toBeNull()
+    expect(document.querySelector('[role="menu"][aria-label="White Space"]')).toBeNull()
     expect(searchInput.disabled).toBe(true)
     expect(ws.disabled).toBe(true)
     expect(sortBtn.disabled).toBe(true)
@@ -1844,7 +1844,7 @@ describe('Round 3 adversarial regression fixes (R3-1 through R3-12)', () => {
 
     // Request reveal via stackReveals for a Statement 2 entry -> resets filter to All statements.
     act(() => { stackReveals.request(doc.id, e2Key) })
-    const allBtn = [...host.querySelectorAll<HTMLButtonElement>('.rs-stmt-btn')].find(btn => btn.textContent === 'All statements')!
+    const allBtn = [...host.querySelectorAll<HTMLButtonElement>('.rs-stmt-btn')].find(btn => btn.textContent === 'All Statements')!
     expect(allBtn.getAttribute('aria-pressed')).toBe('true')
     expect(host.querySelector(`[data-caption-entry="${e2Key}"]`)).not.toBeNull()
 

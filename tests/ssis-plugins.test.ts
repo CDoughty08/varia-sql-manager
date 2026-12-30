@@ -219,8 +219,9 @@ describe('SSIS Cross-Platform Plugins (Phase 8E)', () => {
     expect(trustedHtml).toContain('Acme BigQuery CLI Task')
     expect(trustedHtml).toContain('Pinned (.varia/plugins.lock.json)')
     expect(trustedHtml).toContain('Pure-IL Verified')
+    expect(trustedHtml).toContain('Pure-IL verified')
     expect(trustedHtml).toContain('Available v2.1.12')
-    expect(trustedHtml).not.toContain('Restricted Mode — Plugin Execution')
+    expect(trustedHtml).not.toContain('Restricted Mode — plugin execution')
 
     const restrictedHtml = renderToStaticMarkup(createElement(PluginManagerModal, {
       snapshot: {
@@ -239,12 +240,12 @@ describe('SSIS Cross-Platform Plugins (Phase 8E)', () => {
       onTrustWorkspace: () => {},
       onClose: () => {}
     }))
-    expect(restrictedHtml).toContain('Restricted Mode — Plugin Execution')
+    expect(restrictedHtml).toContain('Restricted Mode — plugin execution')
     expect(restrictedHtml).toContain('Blocked (Restricted Mode)')
-    expect(restrictedHtml).toContain('Trust Folder')
+    expect(restrictedHtml).toContain('Trust folder')
 
     // Self-signed plugin renders warn badge without trusting attacker-chosen publisher name;
-    // tampered plugin renders Blocked (Unverified) tool status.
+    // tampered plugin renders Blocked (unverified) tool status.
     const selfSignedTampered: SsisPluginEntry = {
       ...samplePlugin,
       id: 'untrusted-pub',
@@ -271,9 +272,9 @@ describe('SSIS Cross-Platform Plugins (Phase 8E)', () => {
       onProbeTools: async () => {},
       onClose: () => {}
     }))
-    expect(selfSignedHtml).toContain('Self-Signed (Unverified Key)')
+    expect(selfSignedHtml).toContain('Self-signed (unverified key)')
     expect(selfSignedHtml).not.toContain('Spoofed Microsoft Corp')
-    expect(selfSignedHtml).toContain('Blocked (Unverified)')
+    expect(selfSignedHtml).toContain('Blocked (unverified)')
 
     // >6 IL findings displays first 6 plus a "+N more" overflow indicator.
     const manyFindingsPlugin: SsisPluginEntry = {

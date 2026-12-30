@@ -53,8 +53,8 @@ Monaco editor, and groups split side by side or stack inside the editor area.
   can show different output views at once. Dragging a tab to another group or window takes its output with it.
   Activity Monitor, designers, saved plans, opened values and other documents use their entire group.
 - **Show and hide.** Queries start with output hidden. Executing a query opens output and resizes that editor
-  to make room. **Hide output** gives the space back. Use **Toggle Results Pane** (Ctrl+R, Cmd+R on macOS) to switch,
-  or choose **Output hidden** on the Query Bar to return to the selected output view. A dot marks new content.
+  to make room. **Hide Output** gives the space back. Use **Toggle Results Pane** (Ctrl+R, Cmd+R on macOS) to switch,
+  or choose **Output Hidden** on the Query Bar to return to the selected output view. A dot marks new content.
   F6 switches focus between the editor and its output. On an output tab, use Left, Right, Home or End to switch views.
 - **Position and size.** Output starts below the editor. Use **Window › Toggle Output Position** or the output
   toolbar to switch to the right. A narrow group temporarily uses Below until both sides have room. Cross-Engine
@@ -188,7 +188,7 @@ Last Query, or results while focus is in the results pane):
   `DocumentService` asks `EditorGroupService.successor`, so the active document changes once. An emptied group goes and
   the next document in order shows. A tab closed while focused hands focus to the tab shown next.
   A tab's X (`TabCloseButton`) never takes the keyboard: closing another tab leaves it where it was, also when that closes a split (`keepFocus`), and closing the shown
-  document while typing in it passes it to the next one. When the last document closes that way, **New query** has it, or in
+  document while typing in it passes it to the next one. When the last document closes that way, **New Query** has it, or in
   SSIS Studio **Solution Overview** (**Open Solution / Project** with no solution open).
   A middle-click on a tab closes it the same way, unsaved prompt included; **Tools › Options › Environment › Shortcuts › Mouse** can ask
   for a modifier with it (`documentTabs.close`).
@@ -214,7 +214,7 @@ Last Query, or results while focus is in the results pane):
   `Overview`, and `Git Diff`) can open in independent OS windows via **Move Editor into New Window** (tab menu **Move into New Window**) or
   tear-off drag past a window edge (docs/popout-windows.md), sharing the global 16-window editor popout cap; **Move Editor into Next/Previous Group** moves tabs across
   already-open groups and windows within the same workspace, **Move Editor Back into Main Window** (tab menu **Move Back into Main Window**)
-  returns a single tab, and the **Move window back into main window** button at the right end of the window's top tab strip docks the entire window
+  returns a single tab, and the **Move Window Back into Main Window** button at the right end of the window's top tab strip docks the entire window
   (or drag it onto another window to dock there).
   Each OS editor window hosts a full Dockview editor area with window-qualified group IDs (`main:<id>` / `<windowId>:<id>`),
   independent splits, `TabShelves`, per-window **Join All Editor Groups**, and its own status bar, which shows
@@ -260,8 +260,8 @@ Last Query, or results while focus is in the results pane):
 
 ## Window layouts
 
-In the View or Window menu, **Save Window Layout** opens the **Window layouts** dialog with focus in **Layout name**.
-**Load Window Layout** opens it in **Saved layouts**. Press Enter to save or load. Saving under a name already in use
+In the View or Window menu, **Save Window Layout** opens the **Window layouts** dialog with focus in **Layout Name**.
+**Load Window Layout** opens it in **Saved Layouts**. Press Enter to save or load. Saving under a name already in use
 replaces that layout, and the dialog says so.
 
 **Reset Window Layout** returns Object Explorer to the left of Query Editor. Loading a named layout restores

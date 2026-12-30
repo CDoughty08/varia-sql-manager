@@ -121,9 +121,9 @@ function OverviewTab({ state, model, draft, editable, errors, service }: TabProp
       <h3 className="table-inspector-heading">Ledger</h3>
       <FactGrid facts={toFactItems(versioning.ledger, monoVersioning)} />
     </>}
-    <h3 className="table-inspector-heading">Editable Options</h3>
+    <h3 className="table-inspector-heading">Editable options</h3>
     <div className="properties-fields">
-      <PropertyField id={lockId} label="Lock escalation" changed={lockChanged} labelFor={false} description={lockDescription} note={lockNote}>
+      <PropertyField id={lockId} label="Lock Escalation" changed={lockChanged} labelFor={false} description={lockDescription} note={lockNote}>
         <Segmented id={lockId} labelledBy={`${lockId}-label`} segments={lockEscalationSegments} value={draft.lockEscalation} disabled={!editable || memory} changed={lockChanged}
           {...fieldAria(lockId, { description: lockDescription, note: lockNote, changed: lockChanged })} onChange={value => service.updateDraft(state.id, { lockEscalation: value })} />
       </PropertyField>
@@ -136,7 +136,7 @@ function OverviewTab({ state, model, draft, editable, errors, service }: TabProp
           {...fieldAria(columnsId, { ...columnsText, changed: columnsChanged })} onChange={checked => service.updateDraft(state.id, { trackColumnsUpdated: checked })} />
       </PropertyField>
     </div>
-    <h3 className="table-inspector-heading">Change Tracking Prerequisites</h3>
+    <h3 className="table-inspector-heading">Change tracking prerequisites</h3>
     <FactGrid facts={trackingPrereqs} />
   </div>
 }
@@ -396,7 +396,7 @@ function TableVitals({ model, storageShown }: { readonly model: TablePropertiesM
       <FactGrid compact facts={facts} />
     </div>
     <div className="vitals-block">
-      <h4 className="vitals-block-title">Active Capabilities</h4>
+      <h4 className="vitals-block-title">Active capabilities</h4>
       {activeCapabilities.length > 0
         ? <ul className="table-inspector-vitals-caps" aria-label="Active capabilities">
           {activeCapabilities.map(item => (
@@ -466,7 +466,7 @@ export default function TableProperties({ documentId }: { documentId: string }) 
   const stopped = state.error?.code === 'CANCELLED'
   const reread = state.stale || state.phase === 'loadFailed' || state.error?.code === 'NOT_FOUND'
   const recovery = reread && tableProperties.canRefresh(state.id) ? [{ label: 'Refresh', run: () => tableProperties.refresh(state.id) }]
-    : reread && tableProperties.canDiscard(state.id) ? [{ label: 'Discard Changes', run: () => tableProperties.discard(state.id) }] : []
+    : reread && tableProperties.canDiscard(state.id) ? [{ label: 'Discard changes', run: () => tableProperties.discard(state.id) }] : []
 
   const banner = (state.error || state.notice) ? <>
     {state.error && <InlineError message={state.error.message} code={state.error.code} role={stopped ? 'status' : 'alert'} tone={stopped ? 'warning' : 'error'} context={`Table Properties - ${state.label} on ${state.server}`} actions={recovery} />}

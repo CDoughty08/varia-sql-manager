@@ -141,7 +141,7 @@ export default function SsisProjectPasswordModal({
           <span className="ssis-modal-heading-icon" aria-hidden="true"><Icon name="lock" /></span>
           <h2 id="ssis-proj-pwd-title">Set Project Encryption Password</h2>
         </div>
-        <button type="button" className="ui-button icon-button" aria-label="Close dialog" disabled={busy} onClick={handleClose}>
+        <button type="button" className="ui-button icon-button" aria-label="Close Dialog" disabled={busy} onClick={handleClose}>
           <Icon name="close" />
         </button>
       </div>
@@ -151,7 +151,7 @@ export default function SsisProjectPasswordModal({
           {' '}{packageCount} {packageCount === 1 ? 'package' : 'packages'}, and {connectionCount} {connectionCount === 1 ? 'connection manager' : 'connection managers'} atomically.
         </p>
         <div className="ssis-form-field">
-          <label htmlFor={`${fieldId}-password`}>Encryption password</label>
+          <label htmlFor={`${fieldId}-password`}>Encryption Password</label>
           <input
             id={`${fieldId}-password`}
             ref={inputRef}
@@ -167,7 +167,7 @@ export default function SsisProjectPasswordModal({
           />
         </div>
         <div className="ssis-form-field">
-          <label htmlFor={`${fieldId}-confirm`}>Confirm password</label>
+          <label htmlFor={`${fieldId}-confirm`}>Confirm Password</label>
           <input
             id={`${fieldId}-confirm`}
             type="password"
@@ -190,8 +190,8 @@ export default function SsisProjectPasswordModal({
           />
           <span>
             {vaultAvailable
-              ? 'Remember password in Varia OS-encrypted Vault'
-              : 'OS-encrypted Vault unavailable on this system (session memory only)'}
+              ? 'Remember password in Varia OS-encrypted vault'
+              : 'OS-encrypted vault unavailable on this system (session memory only)'}
           </span>
         </label>
         {displayError && <p className="connect-error" role="alert">{displayError}</p>}

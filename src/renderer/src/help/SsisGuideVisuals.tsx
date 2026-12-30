@@ -422,7 +422,7 @@ export interface SsisReuseComparison {
 export const ssisReuseModes: readonly SsisReuseComparison[] = [
   {
     id: 'linked-script',
-    label: 'Linked Shared Script',
+    label: 'Linked shared script',
     badge: 'Live-Synced on Build',
     folder: 'shared-scripts/AuditLogger/ (ScriptMain.cs + varia.script.json)',
     whenInserted: 'Inserts a live link referencing shared-scripts/ with per-package bindings ([SsisInput], [SsisOutput], [InputColumn], [OutputColumn]) stored in .varia.json. Use Shift-drag for an independent copy.',
@@ -950,7 +950,7 @@ export function SsisDeployPipelineVisual() {
         </div>
         <div className="help-ssis-step-arrow" aria-hidden="true"><Icon name="arrow-right" /></div>
         <div className="help-ssis-step-box" role="listitem">
-          <div className="help-ssis-step-head"><span className="help-ssis-stage-num">2</span><strong>Pre-Deploy Diff</strong></div>
+          <div className="help-ssis-step-head"><span className="help-ssis-stage-num">2</span><strong>Pre-deploy diff</strong></div>
           <p>Compares local packages, parameters and connections against the live <code>SSISDB</code> catalog revision with sensitive fields redacted.</p>
         </div>
         <div className="help-ssis-step-arrow" aria-hidden="true"><Icon name="arrow-right" /></div>

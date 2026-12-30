@@ -210,14 +210,14 @@ describe('ParameterPopover DOM focus, large-document on-demand open, empty array
     })
     await act(async () => { params.requestOpen('tab-arr') })
     expect(params.buildForSql('tab-arr', 'SELECT @ids').ok).toBe(false)
-    const confirmBtn = document.querySelector<HTMLButtonElement>('button[aria-label="Empty array for @ids"]')
+    const confirmBtn = document.querySelector<HTMLButtonElement>('button[aria-label="Empty Array for @ids"]')
     expect(confirmBtn).not.toBeNull()
     await act(async () => { confirmBtn!.click() })
     const built = params.buildForSql('tab-arr', 'SELECT @ids')
     expect(built.ok).toBe(true)
     if (built.ok) expect(built.parameters).toEqual([{ name: 'ids', type: 'STRING', isArray: true, arrayValues: [] }])
     // It stays, pressed, under the pointer and focus, and takes the choice back.
-    expect([confirmBtn!.isConnected, confirmBtn!.textContent, confirmBtn!.getAttribute('aria-pressed')]).toEqual([true, 'Empty array', 'true'])
+    expect([confirmBtn!.isConnected, confirmBtn!.textContent, confirmBtn!.getAttribute('aria-pressed')]).toEqual([true, 'Empty Array', 'true'])
     await act(async () => { confirmBtn!.click() })
     expect(params.buildForSql('tab-arr', 'SELECT @ids').ok).toBe(false)
     params.dispose()
@@ -246,8 +246,8 @@ describe('ParameterPopover DOM focus, large-document on-demand open, empty array
     expect(look()).toEqual(['Parameters (2) (1 issue)', 'error', 2, ['Parameter @region has no value']])
     // The chip keeps its width: its icon changes rather than one being added.
     expect(chip.querySelectorAll('.codicon, svg').length).toBe(icons)
-    const empty = document.querySelector<HTMLButtonElement>('button[aria-label="Empty string for @region"]')!
-    expect([empty.textContent, empty.getAttribute('aria-pressed')]).toEqual(['Empty string', 'false'])
+    const empty = document.querySelector<HTMLButtonElement>('button[aria-label="Empty String for @region"]')!
+    expect([empty.textContent, empty.getAttribute('aria-pressed')]).toEqual(['Empty String', 'false'])
     await act(async () => { empty.click() })
     expect([empty.isConnected, empty.getAttribute('aria-pressed')]).toEqual([true, 'true'])
     expect(look()).toEqual(['Parameters (2) (1 unset)', 'info', 1, []])
@@ -267,7 +267,7 @@ describe('ParameterPopover DOM focus, large-document on-demand open, empty array
       }))
     })
     await act(async () => { params.requestOpen('tab-arr-empty') })
-    const addInput = document.querySelector<HTMLInputElement>('input[aria-label="Add item to @keep_ids"]')
+    const addInput = document.querySelector<HTMLInputElement>('input[aria-label="Add Item to @keep_ids"]')
     const addBtn = document.querySelector<HTMLButtonElement>('button[aria-label="Add to @keep_ids"]')
     expect(addInput).not.toBeNull()
     expect(addBtn).not.toBeNull()
@@ -321,7 +321,7 @@ describe('ParameterPopover DOM focus, large-document on-demand open, empty array
     await act(async () => { params.requestOpen('tab-invalid-array', selected.parameterKey) })
     expect(document.activeElement?.getAttribute('aria-label')).toBe(`@ids item ${expected}`)
     expect(document.activeElement?.getAttribute('aria-invalid')).toBe('true')
-    expect(document.querySelector('[aria-label="Add item to @ids"]')?.hasAttribute('aria-invalid')).toBe(false)
+    expect(document.querySelector('[aria-label="Add Item to @ids"]')?.hasAttribute('aria-invalid')).toBe(false)
     params.dispose()
   })
 
@@ -426,7 +426,7 @@ describe('ParameterPopover DOM focus, large-document on-demand open, empty array
     expect(arrayCheckbox).not.toBeNull()
     await act(async () => { arrayCheckbox!.click() })
 
-    const addInput = document.querySelector<HTMLInputElement>('input[aria-label="Add item to @keep_ids"]')
+    const addInput = document.querySelector<HTMLInputElement>('input[aria-label="Add Item to @keep_ids"]')
     const addBtn = document.querySelector<HTMLButtonElement>('button[aria-label="Add to @keep_ids"]')
     expect(addInput).not.toBeNull()
     expect(addBtn).not.toBeNull()

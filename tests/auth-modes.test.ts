@@ -19,14 +19,14 @@ describe('authentication types', () => {
   it('fills the dialog per type: who signs in, what the field is called, and whether Password is editable', () => {
     expect(Object.fromEntries(authenticationModes.map(mode => { const { user, userLabel, password, interactive, windowsOnly } = authenticationCatalog[mode]; return [mode, [user, userLabel, password, interactive, windowsOnly].join(' | ')] }))).toMatchInlineSnapshot(`
       {
-        "entraDefault": "optional | User name | false | false | false",
-        "entraIntegrated": "identity | User name | false | false | true",
-        "entraManagedIdentity": "optional | User assigned identity | false | false | false",
-        "entraMfa": "optional | User name | false | true | false",
-        "entraPassword": "required | User name | true | false | false",
-        "entraServicePrincipal": "required | User name | true | false | false",
+        "entraDefault": "optional | User Name | false | false | false",
+        "entraIntegrated": "identity | User Name | false | false | true",
+        "entraManagedIdentity": "optional | User Assigned Identity | false | false | false",
+        "entraMfa": "optional | User Name | false | true | false",
+        "entraPassword": "required | User Name | true | false | false",
+        "entraServicePrincipal": "required | User Name | true | false | false",
         "sql": "required | Login | true | false | false",
-        "windows": "identity | User name | false | false | false",
+        "windows": "identity | User Name | false | false | false",
       }
     `)
     expect(authenticationModes.filter(usesPassword)).toEqual(['sql', 'entraPassword', 'entraServicePrincipal'])

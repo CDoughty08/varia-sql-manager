@@ -181,7 +181,7 @@ function DocumentPanel({ api }: { readonly api: IDockviewPanelProps['api'] }) {
 function SqlNewQueryButton({ group, windowId }: { readonly group: DockviewGroupPanel; readonly windowId?: string }) {
   const { commands } = useWorkbench()
   const enabled = useCommandEnabled('file.new'), key = useKeybindingLabel('file.new')
-  return <button type="button" className="icon-button editor-group-new-query" aria-label="New query in this group" title={withKey('New query', key)} disabled={!enabled}
+  return <button type="button" className="icon-button editor-group-new-query" aria-label="New Query in This Group" title={withKey('New Query', key)} disabled={!enabled}
     onClick={() => { group.api.setActive(); void commands.execute('file.new', { editorGroup: windowGroupId(windowId, group.id) }, 'toolbar') }}><Icon name="add" /></button>
 }
 
