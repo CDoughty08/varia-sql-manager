@@ -203,8 +203,16 @@ export function stopForKey(count: number, at: number, key: string, page: (direct
 }
 const count = (value: number, noun: string) => `${numbers.format(value)} ${noun}${value === 1 ? '' : 's'}`
 const dragEnds = ['pointerup', 'pointercancel', 'lostpointercapture'] as const
+// Enter in the search box selects a hit but leaves focus in the box. Only the list may scroll to that selection.
+const withinHits = { block: 'nearest', container: 'nearest' } as const
 /** The splitter's pane (Object Explorer's column) and the band's own box. */
 const paneBox = (band: HTMLElement) => band.parentElement?.getBoundingClientRect()
+
+/** Remember what was actually visible, even if a later resize temporarily gives the band less room. */
+function holdBandHeight(band: HTMLElement): void {
+  const height = band.getBoundingClientRect().height
+  if (height > parseFloat(band.style.getPropertyValue('--search-band-height') || '0')) band.style.setProperty('--search-band-height', `${height}px`)
+}
 
 const rightToLeft = /[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefc]/
 /** `text` with [start, length] marked, on one line that keeps the match in view: what follows the match gives way first, then
@@ -1032,7 +1040,7 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
       const stopIndex = layoutModel.stopByHit.get(current)
       const targetStop = stopIndex !== undefined ? layoutModel.stops[stopIndex] : undefined
       if (virtualized && targetStop) scrollStopIntoView(targetStop)
-      else hitElements.current.get(current)?.scrollIntoView({ block: 'nearest' })
+      else hitElements.current.get(current)?.scrollIntoView(pane && !focused ? withinHits : { block: 'nearest' })
     } else if (!queryChanged && (dataChanged || heightsChanged)) {
       if (virtualized) {
         if (hits && scrollAnchor.current && hits.scrollTop > 0) {
@@ -1105,7 +1113,7 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
     if (layout === 'tab' && state) searchDetails.show(searchId, selectedServer ?? state.connectionId, selectedHit)
   }, [layout, searchId, state?.connectionId, selectedServer, selectedHit, detailsHidden])
   // Object Explorer's band opens with the first answer, so the tree below moves once; a slow one opens it to say it is searching.
-  // Once open it stays until the box is empty, at its height while another server is asked, so the row clicked holds still.
+  // Once open, it can grow for taller answers but never gives room back to the tree until cleared or resized by hand.
   const searching = pane && !!state?.text.trim(), unanswered = searching && !state.result && !state.error
   const [open, setOpen] = useState(false)
   useEffect(() => {
@@ -1114,10 +1122,18 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
     const timer = setTimeout(() => setOpen(true), slowAnswerMs)
     return () => clearTimeout(timer)
   }, [searching, unanswered, open])
-  const answered = useRef(false), heldHeight = useRef<number>(undefined)
-  if (!unanswered) heldHeight.current = undefined
-  else if (answered.current && open) heldHeight.current ??= root.current?.offsetHeight
-  useLayoutEffect(() => { answered.current = searching && !unanswered || heldHeight.current !== undefined })
+  const showHits = !pane || (searching && (!unanswered || open))
+  const autoBand = pane && showHits && paneSize === undefined
+  useLayoutEffect(() => {
+    const band = root.current
+    if (!autoBand || !band) return
+    holdBandHeight(band)
+    const observer = observeResize(band, () => holdBandHeight(band))
+    return () => {
+      observer.dispose()
+      band.style.removeProperty('--search-band-height')
+    }
+  }, [autoBand])
   if (!state) return null
   // The engines searched (every connected server's with All servers): their type chips show.
   const providers = searchProviders(connectionList.filter(connection => isLiveConnection(connection) && (!!state.allServers || connection.id === state.connectionId)))
@@ -1142,7 +1158,11 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
     if (!stop) return
     objectSearch.markInteracted(searchId)
     if (stop.kind === 'hit') objectSearch.pick(searchId, stop.index)
-    if (virtualized) scrollStopIntoView(stop)
+    if (virtualized) {
+      scrollStopIntoView(stop)
+      // The list handles its own scrolling, but a very short pane may still be showing the controls above it.
+      if (pane) list.current?.scrollIntoView({ block: 'nearest' })
+    }
     const dom = stop.kind === 'hit' ? hitElements.current.get(stop.index) : headElements.current.get(stop.connectionId)
     if (dom) {
       pendingFocus.current = null
@@ -1260,7 +1280,6 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
   const buildIndex = unbuilt.length ? <> <button type="button" className="object-search-build" onClick={() => { for (const id of unbuilt) objectSearch.build(id) }}>{unbuilt.length > 1 ? 'Build indexes' : 'Build index'}</button></> : null
   const paneSummary = result && asked && !state.requestId && !state.error && !result.problem && !result.partial
     ? `${count(result.total, 'result')} · ${indexedCount(result.index)}` : summary
-  const showHits = !pane || (searching && (!unanswered || open))
   // Object Explorer's band searches the server of the tree's selection, which it names once there is another it could be. What is
   // wrong with the query is no server's.
   const liveServers = pane ? connectionList.filter(isLiveConnection) : []
@@ -1272,6 +1291,14 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
   const searchedTitle = searched && [...new Set([searched.displayName || searched.server, searched.server])].map(displayText).join('\n')
   // Object Explorer's band: a splitter under the hits sizes it; until it moves the band sizes by its content.
   const sized = pane && showHits && paneSize !== undefined
+  const fitBand = () => {
+    const band = root.current
+    if (autoBand && band) {
+      // Double-click also fits a shorter answer when the splitter has never been dragged.
+      band.style.removeProperty('--search-band-height')
+      holdBandHeight(band)
+    } else objectSearch.setPaneSize(undefined)
+  }
   const share = () => {
     const band = root.current, box = band && paneBox(band)
     return band && box && box.height > 0 ? band.getBoundingClientRect().height / box.height : paneBandLimits.minimum
@@ -1324,6 +1351,12 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
   }
   const splitterKey = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return
+    if (event.key === 'Enter') {
+      event.preventDefault()
+      event.stopPropagation()
+      fitBand()
+      return
+    }
     const next = paneBandKey(paneSize ?? share(), event.key)
     if (next === undefined) return
     event.preventDefault()
@@ -1393,7 +1426,7 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
   }
   const pinHitIndex = focusInList.current ? current : undefined
   const hitsView = asked && !result!.problem && !(spanning && state.servers?.some(answer => answer.result?.problem)) && result!.hits.length === 0 && !state.requestId && !state.coldScanning
-    ? <EmptyState icon="search" title="No objects match" detail={noMatchDetail(Object.values(indexes), state.types.length > 0)} />
+    ? <EmptyState icon={pane ? undefined : 'search'} title="No objects match" detail={noMatchDetail(Object.values(indexes), state.types.length > 0)} />
     : spanning
       // Each server's hits are a list of their own, named by the server, below a header that collapses it; the arrows walk
       // every shown hit, across the groups. Each server keeps its own On disk subgroup below its hot hits.
@@ -1421,8 +1454,10 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
       })
     } catch (error) { commands.reportError(error instanceof Error ? error.message : 'Search Objects could not open.') }
   }
-  return <div ref={root} className={`object-search object-search-${layout}`} data-sized={sized ? '' : undefined} data-hits={pane && showHits ? '' : undefined} style={sized ? { height: `${paneSize! * 100}%` } : heldHeight.current ? { height: heldHeight.current } : undefined}>
-    <div className="object-search-query" onMouseDown={onChromeMouseDown}>
+  return <div ref={root} className={`object-search object-search-${layout}`} data-sized={sized ? '' : undefined} data-hits={pane && showHits ? '' : undefined} style={sized ? { height: `${paneSize! * 100}%` } : undefined}>
+    <div className="object-search-query" onMouseDown={event => {
+      if (!list.current?.contains(event.target as Node)) onChromeMouseDown?.(event)
+    }}>
       <div className="object-search-bar">
         <SearchField inputRef={inputRef} className="object-search-field" landmark data-object-search-focus label={pane ? 'Search in Object Explorer' : 'Search objects'} placeholder={state.regex ? 'Regular expression' : pane ? 'Search objects' : 'Object name or text in definitions'}
           maxLength={objectSearchLimits.text} spellCheck={false} autoComplete="off" value={state.text} aria-invalid={invalid || undefined} onChange={text => set({ text })} onKeyDown={onInputKey}>
@@ -1469,9 +1504,10 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
       {pane && showHits && !state.requestId && !state.error && result?.onDisk && !result.problem && <p className="object-search-on-disk">
         Some {result.onDisk} are on disk. <button type="button" className="object-search-link" onClick={openPaneInTab}>Search Objects</button> searches them.
       </p>}
+      {pane && showHits && hitsView}
     </div>
-    {pane ? showHits && hitsView
-      : <div ref={body} className="object-search-body">
+    {!pane && (
+      <div ref={body} className="object-search-body">
         <div className="object-search-results">{hitsView}</div>
         {showDetails && <>
           <div className="object-search-details-sash" role="separator" aria-orientation="vertical" aria-label="Resize the details pane" tabIndex={0} title="Drag to resize; double-click to reset"
@@ -1479,9 +1515,10 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
             onPointerDown={dragDetails} onKeyDown={detailsSashKey} onDoubleClick={() => searchDetails.setSize(undefined)} />
           <div className="object-search-details" style={{ flexBasis: `${detailsSize * 100}%` }}><SearchDetails searchId={searchId} /></div>
         </>}
-      </div>}
+      </div>
+    )}
     {pane && showHits && <div className="object-search-splitter" role="separator" aria-orientation="horizontal" aria-label="Resize search results" tabIndex={0}
-      title="Drag to resize; double-click to fit the results" aria-valuemin={Math.round(paneBandLimits.minimum * 100)} aria-valuemax={Math.round(paneBandLimits.maximum * 100)}
-      aria-valuenow={paneSize === undefined ? undefined : Math.round(paneSize * 100)} aria-valuetext={paneSize === undefined ? 'Fits the results' : undefined} onPointerDown={drag} onKeyDown={splitterKey} onDoubleClick={() => objectSearch.setPaneSize(undefined)} />}
+      title="Drag to resize; double-click or press Enter to fit the results" aria-valuemin={Math.round(paneBandLimits.minimum * 100)} aria-valuemax={Math.round(paneBandLimits.maximum * 100)}
+      aria-valuenow={paneSize === undefined ? undefined : Math.round(paneSize * 100)} aria-valuetext={paneSize === undefined ? 'Fits the results' : undefined} onPointerDown={drag} onKeyDown={splitterKey} onDoubleClick={fitBand} />}
   </div>
 }

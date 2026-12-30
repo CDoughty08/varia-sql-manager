@@ -11,9 +11,12 @@ expressions).
 Cmd+F while the Object Explorer pane has focus; or the palette) focuses it and selects its text. It searches the server of the tree's selection, or the first connected
 server; with more than one server connected, the line above the hits starts with the name of the one it searched (not when it
 reports a regular expression that is not valid). Hits show in a
-band above the tree; a hit reveals its object in the tree below. The band opens with the first answer, so the tree moves
-once; an answer that takes longer than a second opens it early, to say that it is searching. It then stays open until the box is
-empty: selecting another server in the tree keeps its height until that server answers.
+band above the tree. Select a hit to reveal its object. The band opens with the first answer or, after a second, to show that
+the search is running. It can grow to fit more results, up to half the pane. Shorter or empty results keep the height it
+reached, even when you select another server. Clear the box to close it.
+
+Drag the divider below the results or focus it and use the arrow keys to set the height. Double-click the divider or press
+Enter while it has focus to fit the current results and let the band grow again.
 
 - In the box: Enter reveals the first hit and keeps focus; each further Enter reveals the next, wrapping (Shift+Enter goes
   back); typed before the answer, it searches at once. ↓ moves into the hits and selects the first. Escape clears the text, or in an empty box
