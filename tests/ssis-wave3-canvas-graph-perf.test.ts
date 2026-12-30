@@ -617,7 +617,7 @@ describe('Wave 3: M-01, M-05, M-14, L-04 (Panels, Minimap, Pan/Zoom Renders)', (
     expect(container.querySelector('.ssis-toolbox-cat-count')).toBeNull()
     expect(container.querySelector('.ssis-toolbox-count')).not.toBeNull()
 
-    const searchInput = container.querySelector('input[aria-label="Search pipeline columns"]') as HTMLInputElement
+    const searchInput = container.querySelector('input[aria-label="Filter pipeline columns"]') as HTMLInputElement
     expect(searchInput).not.toBeNull()
     act(() => {
       const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
@@ -640,7 +640,7 @@ describe('Wave 3: M-01, M-05, M-14, L-04 (Panels, Minimap, Pan/Zoom Renders)', (
         onFocusComponent: vi.fn()
       }))
     })
-    expect((container.querySelector('input[aria-label="Search pipeline columns"]') as HTMLInputElement).value).toBe('')
+    expect((container.querySelector('input[aria-label="Filter pipeline columns"]') as HTMLInputElement).value).toBe('')
     act(() => root.unmount())
   })
 

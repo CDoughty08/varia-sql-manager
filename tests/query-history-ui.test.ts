@@ -646,6 +646,27 @@ describe('QueryHistoryPanel and QueryHistoryService', () => {
     expect(api.get).toHaveBeenCalledTimes(2)
   })
 
+  it('checks exactly the active status chip and separately checks Pinned in place of its pin', async () => {
+    const fixture = workbenchFixture()
+    cleanups.push(fixture.dispose)
+    Object.assign(fixture.api, { queryHistory: createFakeHistoryApi().api })
+    const { container } = await mountPanel(fixture)
+    const filters = container.querySelector('[aria-label="Query History filters"]')!
+    const statuses = [...filters.querySelectorAll<HTMLButtonElement>('[aria-label="Filter by status"] button')]
+    const pinned = [...filters.querySelectorAll('button')].find(button => button.textContent === 'Pinned')!
+    const checked = () => [...filters.querySelectorAll('[data-icon="check"]')].map(icon => icon.closest('button')?.textContent)
+    expect(statuses.map(button => button.textContent)).toEqual(['Any Status', 'Succeeded', 'Failed', 'Canceled', 'Left running'])
+    expect(checked()).toEqual(['Any Status'])
+    expect(pinned.querySelector('[data-icon="pin"]')).not.toBeNull()
+    await act(async () => { pinned.click() })
+    expect(pinned.querySelector('[data-icon="pin"]')).toBeNull()
+    for (const chip of [...statuses.slice(1), statuses[0]]) {
+      await act(async () => { chip.click() })
+      expect(statuses.filter(button => button.getAttribute('aria-pressed') === 'true')).toEqual([chip])
+      expect(checked()).toEqual([chip.textContent, 'Pinned'])
+    }
+  })
+
   it('groups entries by date, filters by provider/status/pinned/search, and shows Session only indicator when memory-only', async () => {
     const fixture = workbenchFixture()
     cleanups.push(fixture.dispose)

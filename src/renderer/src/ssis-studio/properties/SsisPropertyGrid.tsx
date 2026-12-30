@@ -347,7 +347,7 @@ export default function SsisPropertyGrid({
         </button>
       </div>
 
-      <SearchField className="ssis-props-search" label="Search properties" placeholder="Search properties…" value={query} onChange={setQuery} data-ssis-non-dirty="true" />
+      <SearchField className="ssis-props-search" label="Filter properties" placeholder="Filter properties" value={query} onChange={setQuery} data-ssis-non-dirty="true" />
 
       <Segmented id={filterId} label="Filter properties" value={filterMode} onChange={next => setFilterMode(next as SsisPropertyFilterMode)} segments={[
         { value: 'all', label: `All ${badges.total}` },

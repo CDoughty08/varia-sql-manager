@@ -804,7 +804,7 @@ try {
   remoteHostsWin.setDefaultTimeout(15000)
   const remoteHostsDialog = remoteHostsWin.getByRole('dialog', { name: 'SSIS Remote Execution Hosts' })
   await expect(remoteHostsDialog).toBeVisible({ timeout: 15_000 })
-  await expect(remoteHostsDialog.getByRole('tab', { name: /Paired Hosts/ })).toBeVisible({ timeout: 15_000 })
+  await expect(remoteHostsDialog.getByRole('tab', { name: /^Paired Hosts \d+$/ })).toBeVisible({ timeout: 15_000 })
   await remoteHostsDialog.getByRole('tab', { name: 'Pair New Host', exact: true }).click()
   await expect(remoteHostsDialog.getByRole('radio', { name: /Direct mTLS/ })).toBeVisible({ timeout: 15_000 })
   await expect(remoteHostsDialog.getByRole('radio', { name: /Hardened OS-ssh Loopback Tunnel/ })).toBeVisible({ timeout: 15_000 })
@@ -1422,7 +1422,7 @@ try {
   // Verify SsisEditorModal keeps its Properties Grid toggle backed by the shared SsisPropertyGrid.
   await execSqlDialog.getByRole('button', { name: 'Properties Grid', exact: true }).click()
   const modalGridDialog = execSqlWin.getByRole('dialog', { name: /Properties/ })
-  await expect(modalGridDialog.getByRole('searchbox', { name: 'Search properties', exact: true })).toBeVisible()
+  await expect(modalGridDialog.getByRole('searchbox', { name: 'Filter properties', exact: true })).toBeVisible()
   await expect(modalGridDialog.getByRole('button', { name: 'Categorized', exact: true })).toBeVisible()
   await expect(modalGridDialog.getByRole('button', { name: 'Alphabetical', exact: true })).toBeVisible()
   if (process.env.VARIA_SSIS_PROPS_SCREENSHOT_DIR) {

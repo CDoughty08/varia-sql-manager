@@ -501,7 +501,7 @@ export default function RemoteExtensionEditorModal({
           {inspect.usesAceCodeEditor && <span className="options-badge">Ace.CodeEditor in Monaco</span>}
           {inspect.creationName && <code className="ssis-ext-creation">{inspect.creationName}</code>}
         </div>
-        <SearchField className="ssis-ext-banner-search" label="Filter extension properties" placeholder="Filter properties…" value={filterText} onChange={setFilterText} inputRef={setFilterInputEl} />
+        <SearchField className="ssis-ext-banner-search" label="Filter extension properties" placeholder="Filter properties" value={filterText} onChange={setFilterText} inputRef={setFilterInputEl} />
       </div>
 
       <div className="ssis-rhosts-tabs" role="tablist" aria-label="Extension property tabs">

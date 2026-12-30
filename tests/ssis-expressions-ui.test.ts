@@ -404,7 +404,7 @@ describe('VariablesDock', () => {
 
     // Filter to Container scope -> hides Package-scoped StagingRowCount and keeps Container-scoped ArchivePath
     const scopeSelect = host.querySelector<HTMLSelectElement>('select[aria-label="Filter variables by scope"]')!
-    expect(scopeSelect.title).toMatch(/^All Scopes \(\d+\)$/)
+    expect(scopeSelect.title).toMatch(/^All Scopes \d+$/)
     act(() => {
       scopeSelect.value = 'kind:container'
       scopeSelect.dispatchEvent(new Event('change', { bubbles: true }))

@@ -1,4 +1,5 @@
 import type * as Monaco from 'monaco-editor/editor/editor.api.js'
+import { hc_black, hc_light } from 'monaco-editor/editor/standalone/common/themes.js'
 import type { VariaApi } from '../../../shared/contracts'
 import { luminance } from '../../../shared/theme/color'
 import { connectionAccent } from '../../../shared/theme/connection-colors'
@@ -213,7 +214,18 @@ export function domThemeTarget(monaco: MonacoThemes, root: HTMLElement = documen
   let current: ResolvedTheme | undefined
   // Every editor asks for `varia` when it opens, so in forced colors that name holds the high-contrast palette: an editor
   // opened then would otherwise bring the theme's own colors back.
-  const define = (theme: ResolvedTheme) => monaco.editor.defineTheme('varia', forcedColors.matches ? { base: highContrastBase(canvas()), inherit: true, rules: [], colors: {} } : toMonacoTheme(theme))
+  const define = (theme: ResolvedTheme) => {
+    if (!forcedColors.matches) return monaco.editor.defineTheme('varia', toMonacoTheme(theme))
+    const base = highContrastBase(canvas())
+    monaco.editor.defineTheme('varia', { base, inherit: true, rules: [], colors: {} })
+    // Options previews in dialog windows inherit the same palette, including Monaco's SQL-specific string and function colors.
+    const palette = base === 'hc-light' ? hc_light : hc_black
+    const colors = new Map(palette.rules.map(rule => [rule.token, rule.foreground]))
+    for (const [part, token] of Object.entries({ kw: 'keyword', fn: 'predefined', str: 'string', num: 'number', cm: 'comment', op: 'operator', delimiter: 'delimiter' })) {
+      const color = colors.get(token + '.sql') ?? colors.get(token)
+      root.style.setProperty('--hc-sql-' + part, color ? '#' + color : 'CanvasText')
+    }
+  }
   // Monaco drops every token when the theme changes and tokenizes the lines in view again at once, except where line 1 is the
   // only one: that waits for idle time, so a one-line query would be drawn in plain text first.
   const show = () => {

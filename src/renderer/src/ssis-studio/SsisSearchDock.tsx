@@ -343,8 +343,8 @@ export default function SsisSearchDock({
     [projects]
   )
 
-  const allSolutionsLabel = `All Solutions (${workspaces?.length ?? 0})`
-  const allProjectsLabel = `All Projects (${loadedProjects.length})`
+  const allSolutionsLabel = `All Solutions ${workspaces?.length ?? 0}`
+  const allProjectsLabel = `All Projects ${loadedProjects.length}`
   const chosenSolution = solutionId ? workspaces?.find(ws => ws.solutionId === solutionId) : undefined
 
   const handleSubmit = (event: React.FormEvent) => {

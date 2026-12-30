@@ -106,22 +106,22 @@ export default function MonacoAdvancedPreview({ draft, theme, platform }: Props)
     ...stickyScroll ? [] : [headerLine],
     {
       n: 10,
-      content: <>{indent(false)}<span className="sql-kw">SELECT</span>{sp('mid')}{whl('o')}.<span className={'monaco-preview-sel' + (roundedSelection ? '' : ' is-sharp')}>CustomerId</span>,{sp('mid')}<span className="sql-fn">SUM</span>{nestedCall(<>{br('(', 2)}{whl('o')}.TotalAmount{br(')', 2)}</>)}{sp('mid')}<span className="sql-kw">AS</span>{sp('mid')}Revenue</>
+      content: <>{indent(false)}<span className="sql-kw">SELECT</span>{sp('mid')}{whl('o')}<span className="sql-delimiter">.</span><span className={'monaco-preview-sel' + (roundedSelection ? '' : ' is-sharp')}>CustomerId</span><span className="sql-delimiter">,</span>{sp('mid')}<span className="sql-fn">SUM</span>{nestedCall(<>{br('(', 2)}{whl('o')}<span className="sql-delimiter">.</span>TotalAmount{br(')', 2)}</>)}{sp('mid')}<span className="sql-kw">AS</span>{sp('mid')}Revenue</>
     },
     {
       n: 11,
       current: true,
-      content: <>{indent(true)}<span className="sql-kw">FROM</span>{sp('mid')}dbo.Orders{sp('mid')}<span className="sql-kw">AS</span>{sp('mid')}{whl('o')}<span className={`monaco-preview-caret is-${cursorStyle} is-blink-${cursorBlinking}`} style={caretStyle} aria-hidden="true" />{sp('mid')}<span className="sql-kw">WHERE</span>{sp('mid')}{whl('o')}.Status{sp('mid')}{ligatures ? '≠' : '<>'}{sp('mid')}<span className="sql-str">{'\'Void\''}</span>{sp('mid')}<span className="sql-kw">AND</span>{sp('mid')}{whl('o')}.TotalAmount{sp('mid')}{ligatures ? '≥' : '>='}{sp('mid')}<span className="sql-num">100</span>{sp('trail')}{sp('trail')}</>
+      content: <>{indent(true)}<span className="sql-kw">FROM</span>{sp('mid')}dbo<span className="sql-delimiter">.</span>Orders{sp('mid')}<span className="sql-kw">AS</span>{sp('mid')}{whl('o')}<span className={`monaco-preview-caret is-${cursorStyle} is-blink-${cursorBlinking}`} style={caretStyle} aria-hidden="true" />{sp('mid')}<span className="sql-kw">WHERE</span>{sp('mid')}{whl('o')}<span className="sql-delimiter">.</span>Status{sp('mid')}<span className="sql-op">{ligatures ? '≠' : '<>'}</span>{sp('mid')}<span className="sql-str">{'\'Void\''}</span>{sp('mid')}<span className="sql-kw sql-op">AND</span>{sp('mid')}{whl('o')}<span className="sql-delimiter">.</span>TotalAmount{sp('mid')}<span className="sql-op">{ligatures ? '≥' : '>='}</span>{sp('mid')}<span className="sql-num">100</span>{sp('trail')}{sp('trail')}</>
     },
     {
       n: 12,
       content: <>{indent(false)}{renderWhitespace === 'selection'
         ? <span className={'monaco-preview-sel' + (roundedSelection ? '' : ' is-sharp')}><span className="sql-kw">GROUP</span><span className="monaco-preview-ws">·</span><span className="sql-kw">BY</span></span>
-        : <><span className="sql-kw">GROUP</span>{sp('mid')}<span className="sql-kw">BY</span></>}{sp('mid')}{whl('o')}.{shl('customerid', false)}{sp('mid')}<span className="sql-cm">--{sp('mid')}case-insensitive{sp('mid')}match</span></>
+        : <><span className="sql-kw">GROUP</span>{sp('mid')}<span className="sql-kw">BY</span></>}{sp('mid')}{whl('o')}<span className="sql-delimiter">.</span>{shl('customerid', false)}{sp('mid')}<span className="sql-cm">--{sp('mid')}case-insensitive{sp('mid')}match</span></>
     },
     {
       n: 13,
-      content: <>{br(')', 1)}{sp('mid')}<span className="sql-kw">SELECT</span>{sp('mid')}a.{shl('CustomerId', true)},{sp('mid')}a.Revenue{sp('mid')}<span className="sql-kw">FROM</span>{sp('mid')}ActiveOrders{sp('mid')}a{sp('mid')}<span className="sql-kw">ORDER</span>{sp('mid')}<span className="sql-kw">BY</span>{sp('mid')}a.{shl('CUSTOMERID', false)};</>
+      content: <>{br(')', 1)}{sp('mid')}<span className="sql-kw">SELECT</span>{sp('mid')}a<span className="sql-delimiter">.</span>{shl('CustomerId', true)}<span className="sql-delimiter">,</span>{sp('mid')}a<span className="sql-delimiter">.</span>Revenue{sp('mid')}<span className="sql-kw">FROM</span>{sp('mid')}ActiveOrders{sp('mid')}a{sp('mid')}<span className="sql-kw">ORDER</span>{sp('mid')}<span className="sql-kw">BY</span>{sp('mid')}a<span className="sql-delimiter">.</span>{shl('CUSTOMERID', false)}<span className="sql-delimiter">;</span></>
     }
   ]
 

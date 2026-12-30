@@ -34,7 +34,7 @@ export const settingPages = [
   { id: 'textEditor.googleSql.general', providers: bigQueryOnly, title: 'General', parent: 'textEditor.googleSql', layout: 'form', description: 'BigQuery query tabs.' },
   {
     id: 'textEditor.monacoAdvanced', providers: bothProviders, title: 'Monaco Advanced', parent: 'textEditor', layout: 'form',
-    description: 'Fine-grained Monaco editor appearance, highlighting, guides, minimap, and editing behavior. Changes apply to all query editors immediately.',
+    description: 'Fine-grained Monaco editor appearance, highlighting, guides, minimap, and editing behavior. The preview changes at once. Apply or OK changes all open query editors.',
     sections: [
       { label: 'Highlights & Selection', description: 'Matching text highlights, bracket pairs, and active line styling.' },
       { label: 'Cursor & Caret', description: 'Caret shape, blink animation, scrolling margin, and multi-cursor behavior.' },
