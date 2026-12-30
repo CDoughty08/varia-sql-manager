@@ -16,7 +16,7 @@ const topModalIn = (doc: Document): HTMLElement | undefined => {
   const list = doc.querySelectorAll(modalSelector)
   for (let index = list.length - 1; index >= 0; index--) {
     const candidate = list[index]
-    if (isElement(candidate)) return candidate
+    if (isElement(candidate) && !candidate.closest('[data-workspace-hidden="true"]')) return candidate
   }
   return undefined
 }
@@ -236,7 +236,8 @@ export function guardModals(doc: Document, options?: WatchModalsOptions): ModalG
   doc.addEventListener('focusout', onFocusOut, true)
   return {
     setRoots: next => {
-      if (modalObserver.setRoots(next)) syncInert()
+      modalObserver.setRoots(next)
+      syncInert()
     },
     dispose: () => {
       if (guards.get(doc) === handle) guards.delete(doc)

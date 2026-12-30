@@ -12,10 +12,12 @@ export interface UnsavedDocument {
 /** The question a command that closes several documents asks once about the unsaved ones (UnsavedDocumentsDialog draws it). */
 export class UnsavedReviewService extends SnapshotStore<readonly UnsavedDocument[] | undefined> implements Disposable {
   private settle: ((save: ReadonlySet<string> | undefined) => void) | undefined
+  private disposed = false
   constructor() { super(undefined) }
   /** Resolves with the ids to save (the rest close without saving), or undefined for Cancel. */
   ask = (documents: readonly UnsavedDocument[]): Promise<ReadonlySet<string> | undefined> => {
     this.answer(undefined)
+    if (this.disposed) return Promise.resolve(undefined)
     return new Promise(resolve => { this.settle = resolve; this.publish(documents) })
   }
   answer(save: ReadonlySet<string> | undefined): void {
@@ -25,5 +27,5 @@ export class UnsavedReviewService extends SnapshotStore<readonly UnsavedDocument
     this.publish(undefined)
     settle(save)
   }
-  dispose(): void { this.answer(undefined); this.clearListeners() }
+  dispose(): void { this.disposed = true; this.answer(undefined); this.clearListeners() }
 }
