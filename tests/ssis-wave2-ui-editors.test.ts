@@ -1310,6 +1310,12 @@ describe('Wave 2 Modals, Drawers & Views (C-05, C-06, H-07, H-23..H-29, M-06, M-
     ask()
     await press('button', 'Choose File')
     expect(notify).toHaveBeenLastCalledWith(expect.objectContaining({ severity: 'success', message: 'Exported 1 row (JSON) to a.json.' }))
+    onExport.mockResolvedValueOnce({ rows: 0, format: 'json', fileName: 'a.json', capped: 1, transposed: false, bytes: 2 })
+    ask()
+    await press('button', 'Choose File')
+    expect(notify).toHaveBeenLastCalledWith(expect.objectContaining({
+      severity: 'warning', message: 'Exported 0 rows (JSON) to a.json. The export limit left out 1 row.'
+    }))
     onExport.mockRejectedValueOnce(new Error('Disk full'))
     ask()
     await press('button', 'Choose File')

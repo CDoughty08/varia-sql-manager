@@ -898,7 +898,7 @@ function* columnPages(pageAt: PageAt, positions: readonly number[], column: numb
  * A resolved part as a transposed grid draws it: the rows written (those at positions under MAX_TRANSPOSED_ROWS), their
  * fields' names ("Row N", or `headerColumn`'s values, made distinct), and the rows left out past them.
  */
-export function turnPlan(plan: ResolvedPart, pageAt: PageAt, headerColumn: number | undefined, named = true): TurnedPart {
+export function turnPlan(plan: ResolvedPart, pageAt: PageAt, headerColumn: number | undefined, named = true, displayPositions?: readonly number[]): TurnedPart {
   const positions: number[] = []
   let capped = 0
   for (const [first, last] of plan.rows) {
@@ -907,7 +907,7 @@ export function turnPlan(plan: ResolvedPart, pageAt: PageAt, headerColumn: numbe
   }
   const names: string[] = []
   if (named && headerColumn === undefined) {
-    for (const position of positions) names.push(`Row ${position + 1}`)
+    for (const position of positions) names.push(`Row ${(displayPositions?.[position] ?? position) + 1}`)
   } else if (named && headerColumn !== undefined) {
     for (const { page, first, last } of columnPages(pageAt, positions, headerColumn))
       for (let row = first; row <= last; row++) names.push(fieldName(page, row, headerColumn))
@@ -996,6 +996,8 @@ export async function copyText({ columns, pageAt, available, parts, headers, crl
 }
 
 export interface ExportRequest {
+  /** Original grid positions for default transposed field names when some displayed rows are unavailable. */
+  readonly displayPositions?: readonly number[]
   /** Stream output instead of retaining it in writer.out. Each chunk is cleared when the write settles. */
   readonly writeChunk?: WriteChunk
   readonly columns: readonly TextColumn[]
@@ -1011,13 +1013,13 @@ export interface ExportRequest {
 }
 /** A whole result as Save Results As writes it; `transposed`, as a transposed grid draws it (the writer's `rows` are then
  *  the source rows written and its `capped` those left out). */
-export async function exportText({ columns, kind, pageAt, rows, format, headers, nullText, transposed = false, headerColumn, writeChunk }: ExportRequest, afterPage?: (writer: TextWriter) => Promise<void>): Promise<TextWriter> {
+export async function exportText({ columns, kind, pageAt, rows, format, headers, nullText, transposed = false, headerColumn, displayPositions, writeChunk }: ExportRequest, afterPage?: (writer: TextWriter) => Promise<void>): Promise<TextWriter> {
   const writer = new TextWriter(exportOptions(format, headers, nullText), columns)
   const all = savedColumns(columns, kind)
   const after = afterPage && (() => afterPage(writer))
   writer.begin()
   if (transposed) {
-    const turned = turnPlan({ rows: rows > 0 ? [[0, rows - 1]] : [], columns: all }, pageAt, headerColumn, headers || format === 'json')
+    const turned = turnPlan({ rows: rows > 0 ? [[0, rows - 1]] : [], columns: all }, pageAt, headerColumn, headers || format === 'json', displayPositions)
     if (all.length > 0 && (headers || format === 'json' || turned.positions.length > 0)) await writeColumns(writer, pageAt, turned, after, writeChunk)
     writer.rows = turned.positions.length
     writer.capped = turned.capped

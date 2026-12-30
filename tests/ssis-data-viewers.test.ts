@@ -89,6 +89,92 @@ function viewerSample(
 describe('Data Viewer sorting and output', () => {
   const id = { name: 'ID', dataType: 'DT_I8', lineageId: '1' }
   const text = { name: 'Text', dataType: 'DT_WSTR', lineageId: '2' }
+  const selected = 'selected '.repeat(10)
+
+  function cappedViewer(prefix: string[] = []) {
+    const chunks: Buffer[] = []
+    const service = viewerSample([text], [], { writeExportFile: async (_, bytes) => { chunks.push(Buffer.from(bytes)) } })
+    const events: SsisExecutionEvent[] = []
+    function batch(target: typeof viewer, seq: number, rows: string[][], seen: number) {
+      const event: SsisExecutionEvent = {
+        ...target, type: 'viewerBatch', seq, iterationIndex: 0, bufferIndex: seq - 1, rows,
+        totalRowsSeen: seen, rowsSampled: seen, truncatedCells: 0, rowsCapped: false,
+        bytesCapped: false, paused: false, endOfRowset: false
+      }
+      service.recordExecutionEvent(event)
+      if (target === viewer) events.push(event)
+    }
+    if (prefix.length) batch(viewer, 1, prefix.map(value => [value]), prefix.length)
+
+    // A one-cell ASCII row costs its payload plus 16 row bytes and 4 cell bytes.
+    // Share the remaining budget across two other packages in batches under the wire limit.
+    const budget = ssisDataViewerLimits.maxBufferBytes - service.viewerBuffers.totalBufferedBytes - 90
+    const fullRow = ['x'.repeat(3980)]
+    for (const [i, bytes] of [Math.floor(budget / 2), Math.ceil(budget / 2)].entries()) {
+      const filler = { ...viewer, packageId: 'other-' + i, runId: 'other-' + i }
+      const rows = Array<string[]>(Math.floor(bytes / 4000)).fill(fullRow)
+      rows.push(['x'.repeat(bytes % 4000 - 20)])
+      for (let j = 0; j < rows.length; j += 32) batch(filler, j / 32 + 1, rows.slice(j, j + 32), Math.min(j + 32, rows.length))
+    }
+    expect(ssisDataViewerLimits.maxBufferBytes - service.viewerBuffers.totalBufferedBytes).toBe(90)
+    batch(viewer, events.length + 1, [[selected]], prefix.length + 1)
+    batch(viewer, events.length + 1, [['unselected']], prefix.length + 2)
+
+    const reducer = new SsisExecutionEventReducer({ isWorkspaceEverOpened: () => false, trackLocalLongRun: vi.fn(), releaseLocalLongRun: vi.fn() })
+    const snapshot = reducer.reduceExecutionEventBatch(initialSsisStudioSnapshot('win32'), events)
+    const rows = snapshot.liveViewersByPackage[viewer.packageId]![viewer.viewerId]!.rows
+    async function write(transposed: boolean, rowOrder?: readonly number[], format: 'csv' | 'json' = 'csv') {
+      chunks.length = 0
+      const result = await service.exportDataViewer({ ...viewer, format, transposed, rowOrder })
+      return { output: Buffer.concat(chunks).toString(), rows: result?.rows, capped: result?.capped }
+    }
+    return { rows, csv: write, json: (order: readonly number[]) => write(true, order, 'json'), service, batch }
+  }
+
+  it.each([false, true])('never substitutes a later row for a filtered row missing at the shared cap (transposed=%s)', async transposed => {
+    const { rows, csv } = cappedViewer()
+    const order = computeViewerDisplayOrder([text], rows, new Map([[0, { values: [selected] }]]), [])
+    expect(order).toEqual([0])
+    expect(await csv(transposed, order)).toEqual({
+      output: transposed ? '\uFEFFColumn\r\nText\r\n' : '\uFEFFText\r\n', rows: 0, capped: 1
+    })
+  })
+
+  it.each([false, true])('preserves filtered and sorted surviving rows and counts only selected omissions (transposed=%s)', async transposed => {
+    const { rows, csv } = cappedViewer(['zebra', 'apple'])
+    const filters = new Map([[0, { values: ['apple', selected, 'zebra'] }]])
+    const order = computeViewerDisplayOrder([text], rows, filters, [{ column: 0, descending: false }])
+    expect(order).toEqual([1, 2, 0])
+    expect(await csv(transposed, order)).toEqual({
+      output: transposed ? '\uFEFFColumn,Row 1,Row 3\r\nText,apple,zebra\r\n' : '\uFEFFText\r\napple\r\nzebra\r\n',
+      rows: 2, capped: 1
+    })
+    expect(await csv(transposed, [1, 0])).toMatchObject({ rows: 2, capped: 0 })
+  })
+
+  it('keeps the displayed row numbers as transposed JSON keys across a missing position', async () => {
+    const { json } = cappedViewer(['zebra', 'apple'])
+    const { output } = await json([1, 2, 0])
+    expect(JSON.parse(output.trim())).toEqual([{ Column: 'Text', 'Row 1': 'apple', 'Row 3': 'zebra' }])
+  })
+
+  it('counts every missing row on unfiltered export even when another package later frees space', async () => {
+    const { service, batch, csv } = cappedViewer(['first'])
+    service.scrubDataViewers({ packageId: 'other-0' })
+    batch(viewer, 4, [['later'], ['last']], 5)
+    expect(await csv(false)).toEqual({ output: '\uFEFFText\r\nfirst\r\n', rows: 1, capped: 4 })
+    expect(await csv(true)).toEqual({ output: '\uFEFFColumn,Row 1\r\nText,first\r\n', rows: 1, capped: 4 })
+    expect(await csv(false, [])).toMatchObject({ rows: 0, capped: 0 })
+  })
+
+  it('applies the transpose limit before removing a missing row so a hidden row never moves into view', async () => {
+    const { csv } = cappedViewer(['visible', 'hidden'])
+    const limit = textWriter.MAX_TRANSPOSED_ROWS
+    const order = [3, ...Array<number>(limit - 1).fill(0), 1]
+    const { output, rows, capped } = await csv(true, order)
+    expect(output).not.toContain('hidden')
+    expect({ rows, capped }).toEqual({ rows: limit - 1, capped: 2 })
+  })
 
   it('shows the SSIS types in the header and keeps numbers numeric, whichever runner sent them', () => {
     const sent: [Partial<SsisDataViewerColumn> & { dataType: string }, string, string][] = [

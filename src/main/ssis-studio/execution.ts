@@ -4,7 +4,7 @@ import { basename, dirname, extname, join } from 'node:path'
 import type { BrowserWindow, IpcMain, IpcMainInvokeEvent, SaveDialogOptions } from 'electron'
 import type { ApiResult } from '../../shared/contracts'
 import { localColumnPages, localPage } from '../../shared/results/local-table'
-import { exportText, type PageAt, type TextColumn, type TextFormat, type WriteChunk } from '../../shared/results/text-writer'
+import { exportText, MAX_TRANSPOSED_ROWS, type PageAt, type TextColumn, type TextFormat, type WriteChunk } from '../../shared/results/text-writer'
 import type { SsisHostTargetBand } from '../../shared/ssis-host/methods'
 import type { SsisTargetServerVersion } from '../../shared/ssis-studio/contracts.ts'
 import {
@@ -79,6 +79,7 @@ interface StoredViewerBuffer {
   pathName: string
   columns: SsisDataViewerColumn[]
   rows: (string | null)[][]
+  receivedRows: number
   byteSize: number
   bytesCapped: boolean
 }
@@ -160,6 +161,7 @@ export class SsisDataViewerBufferStore {
     readonly pathName: string
     readonly columns: readonly SsisDataViewerColumn[]
     readonly rows: readonly (readonly (string | null)[])[]
+    readonly receivedRows: number
     readonly byteSize: number
     readonly bytesCapped: boolean
   } | undefined {
@@ -195,6 +197,7 @@ export class SsisDataViewerBufferStore {
           pathName: event.pathName,
           columns: [...cols],
           rows: [],
+          receivedRows: 0,
           byteSize: 0,
           bytesCapped: false
         })
@@ -214,12 +217,17 @@ export class SsisDataViewerBufferStore {
           pathName: event.viewerId,
           columns: [],
           rows: [],
+          receivedRows: 0,
           byteSize: 0,
           bytesCapped: false
         }
         this.buffers.set(key, buf)
       }
 
+      buf.receivedRows += event.rows.length
+      // The grid uses source row indices. Once one row is missing, appending a
+      // smaller row (or resuming after another viewer closes) would reuse its index.
+      if (buf.bytesCapped) return
       for (const rawRow of event.rows) {
         if (buf.rows.length >= ssisDataViewerLimits.maxRowsPerViewer) {
           buf.bytesCapped = true
@@ -551,7 +559,8 @@ export class SsisExecutionService {
     }
 
     let effectiveRowOrder: readonly number[] | undefined
-    let droppedByBufferCap = 0
+    const displayPositions: number[] | undefined = input.rowOrder && input.transposed && input.headerColumn === undefined ? [] : undefined
+    let omittedRows = input.rowOrder ? 0 : buf.receivedRows - rowsSnapshot.length
     if (input.rowOrder) {
       const clamped: number[] = []
       for (let i = 0; i < input.rowOrder.length; i++) {
@@ -559,12 +568,14 @@ export class SsisExecutionService {
         if (!Number.isInteger(idx) || idx < 0) {
           throw new Error('Export row order contains an invalid row index.')
         }
-        if (idx >= rowsSnapshot.length) {
-          // Main enforces a 32 MiB global byte cap that may truncate earlier than the renderer's row list.
-          droppedByBufferCap++
+        // Apply the grid's transpose limit before compacting the selection. A
+        // missing row must not bring a later, hidden position into the export.
+        if (idx >= rowsSnapshot.length || (input.transposed && i >= MAX_TRANSPOSED_ROWS)) {
+          omittedRows++
           continue
         }
         clamped.push(idx)
+        displayPositions?.push(i)
       }
       effectiveRowOrder = clamped
     }
@@ -606,6 +617,7 @@ export class SsisExecutionService {
         pageAt,
         writeChunk,
         rows: totalRows,
+        displayPositions,
         format,
         headers,
         nullText,
@@ -623,7 +635,7 @@ export class SsisExecutionService {
       rows: writer.rows,
       bytes: writer.bytes,
       transposed,
-      capped: writer.capped + droppedByBufferCap
+      capped: writer.capped + omittedRows
     }
   }
 

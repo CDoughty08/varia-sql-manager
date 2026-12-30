@@ -341,8 +341,9 @@ export default function DataViewerPanel({
         ...(currentOrderRef.current ? { rowOrder: currentOrderRef.current } : {})
       })
       if (result) {
-        const capNote = result.capped > 0 ? ` (${result.capped.toLocaleString()} transposed rows beyond cap omitted)` : ''
-        notifications?.notify({ key, severity: 'success', message: `Exported ${result.rows.toLocaleString()} ${result.rows === 1 ? 'row' : 'rows'} (${result.format.toUpperCase()}) to ${result.fileName}${capNote}.` })
+        const message = `Exported ${result.rows.toLocaleString()} ${result.rows === 1 ? 'row' : 'rows'} (${result.format.toUpperCase()}) to ${result.fileName}.`
+        const capNote = result.capped > 0 ? ` The export limit left out ${result.capped.toLocaleString()} ${result.capped === 1 ? 'row' : 'rows'}.` : ''
+        notifications?.notify({ key, severity: capNote ? 'warning' : 'success', message: message + capNote })
       }
     } catch (error) {
       notifications?.notify({ key, severity: 'error', message: `Could not export the rows of ${pathName}${error instanceof Error ? `: ${error.message}` : '.'}` })
