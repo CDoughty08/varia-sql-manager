@@ -85,6 +85,7 @@ function createFakeHistoryApi(initialMode: QueryHistoryPersistenceMode = 'encryp
         server: input.server,
         ...input.target ? { target: input.target } : {},
         ...input.database ? { database: input.database } : {},
+        ...input.finalDatabase ? { finalDatabase: input.finalDatabase } : {},
         ...input.environment ? { environment: input.environment } : {},
         status: input.status,
         durationMs: input.durationMs,
@@ -677,7 +678,7 @@ describe('QueryHistoryPanel and QueryHistoryService', () => {
     // Local calendar days keep the intended groups stable near midnight and across clock changes.
     const today = new Date()
     const noon = (daysAgo: number) => new Date(today.getFullYear(), today.getMonth(), today.getDate() - daysAgo, 12).getTime()
-    await fake.api.record({ sqlText: 'SELECT * FROM dbo.Orders;', dialect: 'sqlserver', server: 'PROD-SQL-01', database: 'SalesDB', environment: 'Production', status: 'succeeded', durationMs: 120, rowCount: 40, executedAt: noon(0) })
+    await fake.api.record({ sqlText: 'SELECT * FROM dbo.Orders;', dialect: 'sqlserver', server: 'PROD-SQL-01', database: 'SalesDB', finalDatabase: 'tempdb', environment: 'Production', status: 'succeeded', durationMs: 120, rowCount: 40, executedAt: noon(0) })
     const bqRes = await fake.api.record({ sqlText: 'SELECT user_id FROM analytics.events;', dialect: 'bigquery', server: 'analytics-prod', database: 'analytics', status: 'failed', durationMs: 1850, errorSummary: 'Table not found', executedAt: noon(1) })
     await fake.api.record({ sqlText: 'SELECT old_row FROM dbo.Archive;', dialect: 'sqlserver', server: 'DEV-SQL-01', database: 'ArchiveDB', status: 'cancelled', durationMs: 500, executedAt: noon(10) })
     if (bqRes.ok && bqRes.value) await fake.api.togglePin(bqRes.value.id, true)
@@ -693,6 +694,8 @@ describe('QueryHistoryPanel and QueryHistoryService', () => {
     expect(container.textContent).toContain('Yesterday')
     expect(container.textContent).toContain('Older')
     expect(container.querySelectorAll('[role="option"]')).toHaveLength(3)
+
+    expect(container.querySelector('.qh-detail-target')?.textContent).toContain('SalesDB · Ended in tempdb')
 
     // Filter by BigQuery
     const engine = container.querySelector<HTMLSelectElement>('select[aria-label="Filter by Engine"]')!
@@ -935,6 +938,59 @@ describe('QueryHistoryPanel and QueryHistoryService', () => {
     await vi.waitFor(() => expect(fake.entries).toHaveLength(5))
     expect(fake.entries[0]!.status).toBe('failed')
     expect(fake.entries[0]!.errorSummary).toContain('Connection dropped')
+  })
+
+  it.each([
+    ['master', 'USE [tempdb];', 'tempdb'],
+    ['Sales', 'USE [tempdb];\nGO\nUSE [Archive];', 'Archive'],
+    ['Sales', 'USE [tempdb];\nGO\nUSE [Sales];', 'Sales']
+  ])('replays a script starting in %s even after later batches switch databases [%#]', async (database, switches, finalDatabase) => {
+    const f = workbenchFixture()
+    cleanups.push(f.dispose)
+    const fake = createFakeHistoryApi()
+    Object.assign(f.api, { queryHistory: fake.api })
+    f.api.push(readyBackend())
+    await f.settings.update({ 'environment.queryHistory.enabled': true })
+    const connectionId = 'reports'
+    f.connections.add({ ...connectionInfo(connectionId), authentication: { principal: { provider: 'sqlserver', authentication: 'sql', id: 'reader-id' } } }, connectionOptions)
+    const sql = `SELECT DB_NAME() AS StartedIn;\nGO\n${switches}\nGO\nSELECT DB_NAME() AS EndedIn;`
+    const tab = f.documents.create('Context.sql', sql, database, connectionId)
+    f.api.execute.mockResolvedValue({ ok: true, value: { ...queryOutput, database: finalDatabase } })
+    await f.queries.execute(tab.id)
+    expect(f.api.execute.mock.calls[0]![0]).toMatchObject({ sql, database, connectionId })
+    expect(f.documents.get(tab.id)?.database).toBe(finalDatabase)
+    await vi.waitFor(() => expect(fake.entries).toHaveLength(1))
+    const entry = fake.entries[0]!
+    expect(await f.queryHistory.openInNewTab(entry.id)).toBe(true)
+    const replay = f.documents.active!
+    expect(replay.id).not.toBe(tab.id)
+    expect(replay).toMatchObject({ database, connectionId })
+    expect(entry.database).toBe(database)
+    expect(entry.finalDatabase).toBe(database === finalDatabase ? undefined : finalDatabase)
+    expect(f.api.execute).toHaveBeenCalledTimes(1)
+    await f.queries.execute(replay.id)
+    expect(f.api.execute.mock.calls[1]![0]).toMatchObject({ sql, database, connectionId })
+    expect(f.documents.get(replay.id)?.database).toBe(finalDatabase)
+  })
+
+  it('keeps a BigQuery dataset on replay without recording a SQL Server database change', async () => {
+    const f = workbenchFixture()
+    cleanups.push(f.dispose)
+    const fake = createFakeHistoryApi()
+    Object.assign(f.api, { queryHistory: fake.api })
+    f.api.push(readyBackend())
+    await f.settings.update({ 'environment.queryHistory.enabled': true })
+    const principal = { provider: 'bigquery' as const, project: 'bq-proj-1', principal: 'account-a' }
+    f.connections.add({ ...connectionInfo('bq'), server: principal.project, providerId: 'bigquery', database: 'analytics', authentication: { principal } }, { provider: 'bigquery', project: principal.project, authentication: 'gcloud' })
+    const tab = f.documents.create('Events.sql', 'SELECT 1', 'analytics', 'bq', false, undefined, undefined, 'bigquery')
+    f.api.execute.mockResolvedValueOnce({ ok: true, value: { ...queryOutput, database: 'analytics' } })
+    await f.queries.execute(tab.id)
+    await vi.waitFor(() => expect(fake.entries).toHaveLength(1))
+    const entry = fake.entries[0]!
+    expect(entry).toMatchObject({ dialect: 'bigquery', database: 'analytics' })
+    expect(entry.finalDatabase).toBeUndefined()
+    await f.queryHistory.openInNewTab(entry.id)
+    expect(f.documents.active).toMatchObject({ provider: 'bigquery', database: 'analytics', connectionId: 'bq' })
   })
 
   it('reopens the original verified target across duplicate labels and new handles, never a different server or account', async () => {

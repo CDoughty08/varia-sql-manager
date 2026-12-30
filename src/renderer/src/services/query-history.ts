@@ -323,6 +323,7 @@ export class QueryHistoryService extends SnapshotStore<QueryHistoryState> implem
       server: (input.server.trim() || 'Unknown server').slice(0, queryHistoryLimits.serverChars),
       ...input.target ? { target: input.target } : {},
       ...input.database ? { database: input.database.slice(0, queryHistoryLimits.databaseChars) } : {},
+      ...input.finalDatabase ? { finalDatabase: input.finalDatabase.slice(0, queryHistoryLimits.databaseChars) } : {},
       ...input.environment ? { environment: input.environment.slice(0, queryHistoryLimits.environmentChars) } : {},
       status: input.status,
       durationMs: Math.max(0, Math.round(input.durationMs)),
@@ -342,7 +343,7 @@ export class QueryHistoryService extends SnapshotStore<QueryHistoryState> implem
       if (saved && stored && receipts && receipts === this.receipts &&
         this.options.settings.get('environment.queryHistory.enabled') &&
         saved.dialect === bounded.dialect && saved.status === 'succeeded' && bounded.status === saved.status &&
-        saved.server === bounded.server.trim() && saved.database === bounded.database &&
+        saved.server === bounded.server.trim() && saved.database === bounded.database && saved.finalDatabase === bounded.finalDatabase &&
         saved.environment === bounded.environment && saved.durationMs === bounded.durationMs &&
         (bounded.executedAt === undefined || bounded.executedAt === saved.executedAt) && queryHistoryEntryIdPattern.test(saved.id)) {
         stored(saved.id)

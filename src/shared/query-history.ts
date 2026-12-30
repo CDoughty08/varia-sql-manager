@@ -56,6 +56,7 @@ export const queryHistoryRecordSchema = z.object({
   server: z.string().min(1).max(queryHistoryLimits.serverChars),
   target: queryHistoryTargetSchema.optional(),
   database: z.string().max(queryHistoryLimits.databaseChars).optional(),
+  finalDatabase: z.string().max(queryHistoryLimits.databaseChars).optional(),
   environment: z.string().max(queryHistoryLimits.environmentChars).optional(),
   status: queryHistoryStatusSchema,
   durationMs: z.number().min(0).max(86_400_000 * 7),
@@ -106,7 +107,10 @@ export interface QueryHistoryEntry {
   readonly dialect: QueryHistoryDialect
   readonly server: string
   readonly target?: z.infer<typeof queryHistoryTargetSchema>
+  /** Initial database or dataset used when reopening. Older entries have only the reported database. */
   readonly database?: string
+  /** SQL Server reported a different database after execution. */
+  readonly finalDatabase?: string
   readonly environment?: string
   readonly status: QueryHistoryStatus
   readonly durationMs: number
@@ -154,6 +158,7 @@ export const queryHistoryIndexEntrySchema = z.object({
   server: z.string().min(1).max(queryHistoryLimits.serverChars),
   target: queryHistoryTargetSchema.optional(),
   database: z.string().max(queryHistoryLimits.databaseChars).optional(),
+  finalDatabase: z.string().max(queryHistoryLimits.databaseChars).optional(),
   environment: z.string().max(queryHistoryLimits.environmentChars).optional(),
   status: queryHistoryStatusSchema,
   durationMs: z.number().min(0).max(86_400_000 * 7),

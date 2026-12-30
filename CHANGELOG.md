@@ -4,6 +4,7 @@
 
 ### Changes to everyday use
 
+- SQL Server scripts reopened from **Query History** start in the original database. If SQL Server reports a different final database, the details show it too.
 - **Query History** checks the original connection and account before reopening SQL. Connections with the same display name can no longer redirect a query to a different server.
 - **Environment Matrix** removes a queued Create if a reload finds the variable already exists. Review the variable before choosing to bind the parameter.
 - **Add Variable** and **Edit Value** require a fresh sensitive value after you leave the tab. To save a blank String, select **Use an empty string**.

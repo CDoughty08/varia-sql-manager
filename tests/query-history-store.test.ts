@@ -439,6 +439,7 @@ describe('QueryHistoryStore encrypted persistence & security', () => {
       server: 'PROD-SQL-UNIQUE-01',
       target,
       database: 'SalesDBUnique',
+      finalDatabase: 'ReportsDBUnique',
       environment: 'Production',
       status: 'succeeded',
       durationMs: 142,
@@ -457,6 +458,7 @@ describe('QueryHistoryStore encrypted persistence & security', () => {
       expect(latin1).not.toContain('AcmeCorpUnique')
       expect(latin1).not.toContain('PROD-SQL-UNIQUE-01')
       expect(latin1).not.toContain('SalesDBUnique')
+      expect(latin1).not.toContain('ReportsDBUnique')
       expect(latin1).not.toContain(target.principal.id)
     }
 
@@ -468,6 +470,8 @@ describe('QueryHistoryStore encrypted persistence & security', () => {
     expect(listed.entries[0]!.id).toBe(recorded!.id)
     expect(listed.entries[0]!.server).toBe('PROD-SQL-UNIQUE-01')
     expect(listed.entries[0]!.target).toEqual(target)
+    expect(listed.entries[0]).toMatchObject({ database: 'SalesDBUnique', finalDatabase: 'ReportsDBUnique' })
+    expect((await reloaded.list({ search: 'reportsdbunique' })).entries.map(item => item.id)).toEqual([recorded!.id])
     const fetched = await reloaded.get(recorded!.id)
     expect(fetched?.target).toEqual(target)
     expect(fetched?.sqlText).toBe(markerSql)
