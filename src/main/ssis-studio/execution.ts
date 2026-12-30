@@ -53,7 +53,7 @@ export interface SsisViewerExportTarget {
 
 export interface SsisExecutionServiceDeps {
   readonly session: Pick<SsisStudioSessionService, 'resolvePackageTarget' | 'invokeBackend'>
-    & Partial<Pick<SsisStudioSessionService, 'resolveConnectionProject' | 'getUnlockedProjectPassword'>>
+    & Partial<Pick<SsisStudioSessionService, 'resolveConnectionProject' | 'getUnlockedProjectPassword' | 'isSolutionClosing'>>
   readonly trust: Pick<SsisWorkspaceTrustStore, 'isTrusted'>
   readonly client: Pick<SsisHostExecutionClient, 'supported' | 'getActiveRuns' | 'start' | 'resume' | 'stop' | 'reset'>
     & Partial<Pick<SsisHostExecutionClient, 'controlDataViewer'>>
@@ -301,6 +301,7 @@ export class SsisDataViewerBufferStore {
  */
 export class SsisExecutionService {
   readonly viewerBuffers = new SsisDataViewerBufferStore()
+  private resetEpoch = 0
 
   constructor(private readonly deps: SsisExecutionServiceDeps) {}
 
@@ -330,9 +331,29 @@ export class SsisExecutionService {
   async start(input: SsisStartExecutionInput): Promise<SsisStartExecutionResult> {
     // 1. Resolve opaque packageId strictly via SsisWorkspaceRegistry (never accepts raw paths from renderer).
     const target = this.deps.session.resolvePackageTarget(input.packageId)
+    const epoch = this.resetEpoch
+    // A scoped close does not reset the host. Keep the launch bound to its original session
+    // across asynchronous reads and the host probe, even if the same file is reopened.
+    const isCurrent = () => {
+      if (epoch !== this.resetEpoch) return false
+      if (target.solutionId && this.deps.session.isSolutionClosing?.(target.solutionId)) return false
+      try {
+        const current = this.deps.session.resolvePackageTarget(input.packageId)
+        return current.solutionId === target.solutionId && current.solutionSessionId === target.solutionSessionId
+          && current.projectId === target.projectId && current.canonicalRoot === target.canonicalRoot
+          && current.canonicalPath === target.canonicalPath
+      } catch {
+        // The resolver rejects handles removed by a close or project unload.
+        return false
+      }
+    }
+    const assertCurrent = () => {
+      if (!isCurrent()) throw new Error('SSIS execution was canceled because the package was closed or replaced.')
+    }
 
     // 2. Enforce exact-root Workspace Trust BEFORE touching Varia.SsisHost or reading package XML!
     const isTrusted = await this.deps.trust.isTrusted(target.canonicalRoot)
+    assertCurrent()
     if (!isTrusted) {
       throw new SsisExecutionUntrustedError()
     }
@@ -369,6 +390,7 @@ export class SsisExecutionService {
         ...(target.projectKey ? { projectKey: target.projectKey } : {}),
         ...(sharedFileRoots && sharedFileRoots.length > 0 ? { sharedFileRoots } : {})
       })
+      assertCurrent()
       if (!report.summary.hybridEligible) {
         const reason = report.summary.hybridBlockedReasons.length > 0
           ? report.summary.hybridBlockedReasons.join(' ')
@@ -433,10 +455,14 @@ export class SsisExecutionService {
         try {
           ispacBytes = await materializeProjectStream(
             (method, params, reqId) => this.deps.session.invokeBackend(method, params, reqId),
-            streamMeta
+            streamMeta,
+            undefined,
+            assertCurrent
           )
+          assertCurrent()
           const packageName = basename(streamMeta.packageEntryName, '.dtsx') || streamMeta.packageEntryName
           return await this.deps.client.start({
+            isCurrent,
             trusted: true,
             packageId: target.packageId,
             packageName,
@@ -470,7 +496,9 @@ export class SsisExecutionService {
       ...(isLocalWindows ? { allowUserKeyForLocalHost: true } : {})
     })
 
+    assertCurrent()
     return this.deps.client.start({
+      isCurrent,
       trusted: true,
       packageId: target.packageId,
       packageName: readRes.packageName,
@@ -600,6 +628,7 @@ export class SsisExecutionService {
   }
 
   async reset(): Promise<void> {
+    this.resetEpoch++
     this.viewerBuffers.scrub()
     await this.deps.client.reset()
   }

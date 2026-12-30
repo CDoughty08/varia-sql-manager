@@ -20,7 +20,8 @@ export interface ProjectStreamMetadata {
 export async function materializeProjectStream(
   invokeBackend: SsisStudioSessionService['invokeBackend'],
   meta: ProjectStreamMetadata,
-  requestId?: string
+  requestId?: string,
+  assertCurrent?: () => void
 ): Promise<Buffer> {
   if (meta.totalBytes <= 0 || meta.totalBytes > ssisDiagnosticsLimits.maxStreamBytes) {
     throw new Error('In-memory validation project stream exceeds the 64 MiB limit.')
@@ -28,6 +29,7 @@ export async function materializeProjectStream(
 
   let assembled: Buffer
   if (!meta.chunked) {
+    assertCurrent?.()
     if (!meta.ispacBase64) throw new Error('Validation project stream response was empty.')
     assembled = Buffer.from(meta.ispacBase64, 'base64')
   } else {
@@ -41,6 +43,8 @@ export async function materializeProjectStream(
     let collected = 0
     try {
       for (let i = 0; i < chunkCount; i++) {
+        // Keep cancellation inside the abort/zeroization path, including before the first read.
+        assertCurrent?.()
         const chunk = await invokeBackend('ssisStudio.diagnostics.readValidationProjectStreamChunk', {
           streamId,
           chunkIndex: i

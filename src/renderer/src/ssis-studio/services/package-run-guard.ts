@@ -3,9 +3,16 @@ import type { SsisStopExecutionResult } from '../../../../shared/ssis-studio/exe
 import type { SsisExecutionEventReducer } from './execution-reducer'
 import { isExecutionActive, unwrap, type SsisServiceHost } from './types'
 
+export interface PendingLaunch {
+  readonly previousRunId?: string
+  cancelled: boolean
+  handledRunId?: string
+}
+
 /** Keeps one package addressable while its tab, its Explorer row and the host may change independently. */
 export class SsisPackageRunGuard {
-  private readonly launches = new Map<string, Promise<unknown>>()
+  private readonly launches = new Map<string, { state: PendingLaunch; reply: Promise<unknown> }>()
+  private readonly closing = new Set<ReadonlySet<string>>()
   private readonly changingPackages = new Set<string>()
   private readonly stops = new Map<string, Promise<SsisStopExecutionResult>>()
   private stopError?: { readonly runId: string; readonly message: string }
@@ -16,12 +23,41 @@ export class SsisPackageRunGuard {
     private readonly packageDisplayName: (packageId: string) => string
   ) {}
 
-  async start<T>(packageId: string, begin: () => Promise<T>): Promise<T> {
+  async whileClosing(packages: ReadonlySet<string>, close: () => Promise<void>): Promise<void> {
+    this.closing.add(packages)
+    try { await close() } finally { this.closing.delete(packages) }
+  }
+
+  *pendingStarts(): Iterable<string> {
+    const entries = this.host.getSnapshot().executionsByPackage
+    for (const [id, { state }] of this.launches) {
+      // A new run already represented by events is counted by its actual status.
+      if (!state.cancelled && (!entries[id] || entries[id].runId === state.previousRunId)) yield id
+    }
+  }
+
+  cancelStarts(packages: ReadonlySet<string> | null, stoppingActive = false): void {
+    const entries = this.host.getSnapshot().executionsByPackage
+    for (const [id, { state }] of this.launches) {
+      if (packages && !packages.has(id)) continue
+      state.cancelled = true
+      const run = entries[id]
+      if (run && run.runId !== state.previousRunId && (stoppingActive || !isExecutionActive(run))) {
+        state.handledRunId = run.runId
+      }
+    }
+  }
+
+  async start<T>(packageId: string, begin: (state: PendingLaunch) => Promise<T>): Promise<T> {
+    for (const packages of this.closing) {
+      if (packages.has(packageId)) throw new Error('Wait for the solution to finish closing before starting a run.')
+    }
     if (this.changingPackages.has(packageId)) throw new Error('Wait for the package change to finish before starting a run.')
     if (this.launches.has(packageId)) throw new Error('A run is already starting for this package.')
-    const launch = begin()
-    this.launches.set(packageId, launch)
-    try { return await launch } finally { this.launches.delete(packageId) }
+    const state = { cancelled: false, previousRunId: this.host.getSnapshot().executionsByPackage[packageId]?.runId }
+    const reply = begin(state)
+    this.launches.set(packageId, { state, reply })
+    try { return await reply } finally { this.launches.delete(packageId) }
   }
 
   /** A rename or delete would remove the only Explorer row that can stop a background run. */
@@ -44,7 +80,7 @@ export class SsisPackageRunGuard {
   /** A closing tab must wait for a launch whose run id has not reached the renderer yet. */
   confirmPackageRunClose(packageId: string): Promise<boolean> | undefined {
     const launch = this.launches.get(packageId)
-    if (launch) return launch.then(() => this.askAboutRun(packageId))
+    if (launch) return launch.reply.then(() => this.askAboutRun(packageId))
     if (isExecutionActive(this.host.getSnapshot().executionsByPackage[packageId])) return this.askAboutRun(packageId)
     return undefined
   }
