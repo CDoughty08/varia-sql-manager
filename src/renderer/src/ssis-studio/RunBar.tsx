@@ -466,7 +466,7 @@ export default function RunBar({
       <Icon name="play" />
       <span>Run Package</span>
     </button>
-    {runBlockedReason && <span id={runBlockedReasonId} className="visually-hidden">{runBlockedReason}</span>}
+    <span id={runBlockedId} className="visually-hidden">{runBlockedReason ?? ''}</span>
 
     <button
       type="button"

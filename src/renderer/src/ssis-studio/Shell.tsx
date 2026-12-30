@@ -262,7 +262,11 @@ export default function SsisStudioShell({
       outerShellRef.current?.reveal(pane, options)
     },
     manageLayouts: mode => outerShellRef.current?.manage(mode),
-    resetLayout: () => outerShellRef.current?.reset(),
+    resetLayout: () => {
+      hasSavedLayoutRef.current = false
+      propertiesDeferredRef.current = workspaceRef.current.kind === 'none'
+      outerShellRef.current?.reset()
+    },
     closePane: pane => outerShellRef.current?.close(pane),
     paneLocation: pane => outerShellRef.current?.location(pane) ?? 'closed',
     dockPaneAt: (pane, side) => outerShellRef.current?.dockAt(pane, side),

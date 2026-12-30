@@ -349,22 +349,21 @@ export default function SolutionOverviewTab({
               caption="Workspace trust"
               value={workspace.trusted ? 'Trusted' : 'Restricted'}
               context={workspace.trusted ? 'Build, scripts & runs allowed' : 'Metadata-only inspection'}
-              tone={workspace.trusted ? undefined : 'warning'}
-              toneText={workspace.trusted ? undefined : 'Restricted Mode'}
             >
-              {!workspace.trusted && <div className="ssis-trust-tile-actions">
+              <div className="ssis-trust-tile-actions">
                 <button
                   type="button"
                   className="ui-button"
                   data-control-variant="secondary"
                   data-control-size="dense"
-                  disabled={busy}
+                  disabled={busy || workspace.trusted}
+                  title={workspace.trusted ? 'This folder is trusted.' : 'Trust this folder to allow builds, scripts, and package runs.'}
                   onClick={() => onTrustWorkspace(solId ? { solutionId: solId } : undefined)}
                 >
                   <Icon name="workspace-trusted" />
                   <span>Trust Folder</span>
                 </button>
-              </div>}
+              </div>
             </Tile>
             <Tile caption="Runtime host" value={platform === 'win32' ? hostStatusText(workspace.hostState.status) : 'Core'} context={platform === 'win32' ? 'Varia.SsisHost (net48 x64)' : 'Varia.Ssis.Core (net11)'} />
           </section>

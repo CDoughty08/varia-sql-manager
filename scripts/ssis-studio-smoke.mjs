@@ -673,10 +673,11 @@ try {
   await expect(overview).toBeVisible({ timeout: 20_000 })
   await expect(overview.getByRole('heading', { level: 1 })).toHaveText('ContosoEtl')
   // Restricted Mode by default + non-blocking locked encrypted project beside loaded Clean-Git project.
-  // Solution Explorer has the notice with the button; the Overview says it in one tile.
+  // UI-559 (#1787 Option A): Trust Folder lives in Overview's Workspace trust tile and status bar, with no in-flow TrustBanner above Solution Explorer.
   const trustTile = overview.getByRole('region', { name: 'Solution summary' })
   await expect(trustTile.getByText('Restricted', { exact: true })).toBeVisible()
-  await expect(overview.getByRole('button', { name: /Trust Folder/ })).toHaveCount(0)
+  await expect(trustTile.getByRole('button', { name: 'Trust Folder', exact: true })).toBeEnabled()
+  await expect(page.getByRole('region', { name: 'Workspace trust notice' })).toHaveCount(0)
   const salesCard = overview.locator('article').filter({ hasText: 'SalesEtl' }).first()
   const favorite = overview.getByRole('button', { name: 'Favorite', exact: true })
   const appearanceButton = overview.getByRole('button', { name: 'Color & Alias…', exact: true })
@@ -785,10 +786,11 @@ try {
   await clickToClose(restrictedPluginsDialog.getByRole('button', { name: 'Close', exact: true }))
   await dialogClosed(restrictedPluginsWin, 'SSIS Cross-Platform Plugins')
 
-  // Workspace Trust toggle: Restricted Mode -> Trusted, after main has asked.
+  // Workspace Trust toggle: Restricted Mode -> Trusted via Overview's Workspace trust tile, after main has asked.
   await answerNext('Trust Folder')
-  await page.getByRole('region', { name: 'Workspace trust notice' }).getByRole('button', { name: 'Trust Folder', exact: true }).click()
+  await trustTile.getByRole('button', { name: 'Trust Folder', exact: true }).click()
   await expect(trustTile.getByText('Trusted', { exact: true })).toBeVisible()
+  await expect(trustTile.getByRole('button', { name: 'Trust Folder', exact: true })).toBeDisabled()
   expect((await questionsAsked()).join()).toMatch(/Do you trust the files/)
 
   // Verify SSIS Cross-Platform Plugins modal in Trusted Mode (Install enabled, no Restricted Mode banner).
@@ -1152,9 +1154,15 @@ try {
   await ssisPaneTab(page, 'variables').click()
   await varsPane.evaluate(node => { node.style.removeProperty('width') })
 
-  // Switch to Data Flow sub-tab and verify PixiJS Data Flow canvas + interactive Column Lineage trace.
+  // Switch to Data Flow sub-tab and verify PixiJS Data Flow canvas, combined sub-tab toolbar, and on-demand Column Lineage trace (#1788 Option A).
   const designTabs = page.getByRole('tablist', { name: 'Package design surfaces' })
   await designTabs.getByRole('tab', { name: /Data Flow/ }).click()
+  const designerBar = page.getByRole('toolbar', { name: 'LoadSales designer toolbar' }), designerBars = [designerBar, page.getByRole('toolbar', { name: 'Local SSIS execution controls' })]
+  // Entering Data Flow leaves Properties in front and merges Data Flow actions into the shared sub-tab bar (no duplicate .ssis-df-bar / Save Data Flow).
+  await expect(propsPane).toBeVisible()
+  await expect(page.getByRole('toolbar', { name: 'Data Flow designer toolbar' })).toHaveCount(0)
+  await expect(designerBar.locator('button').filter({ hasText: 'Refresh Metadata' })).toBeEnabled()
+  await clickToolbarAction(designerBar, 'Toggle Column Lineage Panel')
   const lineageInspector = page.getByRole('complementary', { name: 'Column Lineage Inspector' })
   await expect(lineageInspector).toBeVisible()
   const grossAmount = lineageInspector.getByRole('region', { name: 'All pipeline columns' }).getByRole('button', { name: /GrossAmount/ }).first()
@@ -1166,21 +1174,17 @@ try {
   await expect(activeTrace).toContainText('Src Sales')
   await expect(activeTrace).toContainText('Calc NetAmount')
   await expect(activeTrace).toContainText('Dst FactSales')
-  // Verify Schema Propagation / Refresh Metadata surface & Diagnostics inspector tab on Data Flow.
-  const dfToolbar = page.getByRole('toolbar', { name: 'Data Flow designer toolbar' })
-  await expect(dfToolbar.locator('button').filter({ hasText: 'Refresh Metadata' })).toBeEnabled()
   // The same in the narrowest half of a split editor, for the bar of the traced column over the canvas too.
-  const dfPane = dfToolbar.locator('..'), lineageBar = dfPane.getByRole('status').filter({ hasText: 'GrossAmount' })
+  const pkgPane = designerBar.locator('../..'), dfPane = page.locator('.ssis-df-view').first(), lineageBar = dfPane.getByRole('status').filter({ hasText: 'GrossAmount' })
   await expect(lineageBar).toContainText('3 components')
   for (const width of [440, 340, 243, 208]) {
-    await barsFitAt(dfPane, [dfToolbar], width)
+    await barsFitAt(pkgPane, [designerBar], width)
     await expect.poll(() => toolbarReach(lineageBar), { message: `Lineage bar at ${width} px` }).toEqual({ overflow: 0, covered: [] })
   }
-  await expect(dfToolbar.getByRole('button', { name: 'More actions', exact: true })).toBeInViewport({ ratio: 1 })
-  await freePane(dfPane)
+  await expect(designerBar.getByRole('button', { name: 'More actions', exact: true })).toBeInViewport({ ratio: 1 })
+  await freePane(pkgPane)
   // The first edit moves nothing on the bar and folds nothing away, whether or not everything fits.
-  const dfToolbox = page.getByRole('complementary', { name: 'SSIS Data Flow Toolbox', exact: true }), saveDataFlow = dfToolbar.getByRole('button', { name: 'Save Data Flow', exact: true })
-  const designerBar = page.getByRole('toolbar', { name: 'LoadSales designer toolbar' }), designerBars = [designerBar, page.getByRole('toolbar', { name: 'Local SSIS execution controls' })]
+  const dfToolbox = page.getByRole('complementary', { name: 'SSIS Data Flow Toolbox', exact: true })
   const savePackage = designerBar.getByRole('button', { name: 'Save', exact: true })
   const dirtyDot = ssisDocumentTab(page, /LoadSales\.dtsx/).getByRole('img', { name: 'Unsaved changes', exact: true })
   const checkLiveFooter = async () => {
@@ -1194,33 +1198,28 @@ try {
   const edgesAt = async () => {
     const edges = []
     for (const width of [560, 640, 720]) {
-      await barsFitAt(dfPane, [dfToolbar], width)
-      edges.push(await toolbarEdges(dfToolbar))
+      await barsFitAt(designerBar.locator('..'), [designerBar], width)
+      edges.push(await toolbarEdges(designerBar))
     }
     return edges
   }
-  await expect(saveDataFlow).toBeDisabled()
   await expect(savePackage).toBeDisabled()
   await expect(savePackage).toHaveAttribute('data-control-variant', 'secondary')
   const cleanEdges = await edgesAt()
   await dfToolbox.locator('[data-ssis-df-toolbox-kind="Sort"]').dblclick()
-  await expect(saveDataFlow).toBeEnabled()
-  await expect(saveDataFlow).toHaveAttribute('data-control-variant', 'secondary')
   await expect(savePackage).toBeEnabled()
   await expect(savePackage).not.toHaveAttribute('data-control-variant', 'secondary')
   await expect(designerBar).toContainText('Unsaved .dtsx')
-  await expect(dfToolbar).toContainText('Unsaved Data Flow')
-  await expect.poll(edgesAt, { message: 'Data Flow toolbar with unsaved changes' }).toEqual(cleanEdges)
+  await expect.poll(edgesAt, { message: 'Combined Data Flow toolbar with unsaved changes' }).toEqual(cleanEdges)
   await ssisPaneTab(page, 'properties').click()
   await checkLiveFooter()
   await page.emulateMedia({ forcedColors: 'active' })
   await expect(dirtyDot).toHaveCSS('forced-color-adjust', 'none')
   await expect(dirtyDot).toBeVisible()
-  await expect(saveDataFlow).toBeVisible()
+  await expect(savePackage).toBeVisible()
   await page.emulateMedia({ forcedColors: null })
   await ssisPaneTab(page, 'columnLineage').click()
-  await clickToolbarAction(dfToolbar, 'Undo Data Flow')
-  await expect(saveDataFlow).toBeDisabled()
+  await clickToolbarAction(designerBar, 'Undo Data Flow')
   await expect(savePackage).toBeDisabled()
   await expect(dirtyDot).toHaveCount(0)
 
@@ -1248,8 +1247,8 @@ try {
   const componentDialog = await openScriptEditor(/Script Component Editor/, 'Script Source')
   await clickToClose(componentDialog.getByRole('button', { name: 'Cancel', exact: true }))
   await dialogClosed(componentDialog.page(), /Script Component Editor/)
-  await clickToolbarAction(dfToolbar, 'Undo Data Flow')
-  await expect(saveDataFlow).toBeDisabled()
+  await clickToolbarAction(designerBar, 'Undo Data Flow')
+  await expect(savePackage).toBeDisabled()
 
   const rowsFitAt = async (toolbox, width) => {
     await toolbox.evaluate((node, limit) => { node.style.width = limit + 'px' }, width)
@@ -1260,7 +1259,7 @@ try {
   const dfToolboxWidth = await dfToolbox.evaluate(node => node.style.width)
   for (const width of [220, 199, 160]) await rowsFitAt(dfToolbox, width)
   await dfToolbox.evaluate((node, width) => { node.style.width = width }, dfToolboxWidth)
-  await freePane(dfPane)
+  await freePane(designerBar.locator('..'))
   await checkSaveGap(savePackage)
   const trayBar = connTray.getByRole('button', { name: /^(?:Collapse|Expand) Connection Managers Tray$/ }).locator('../..')
   for (const width of [340, 243, 208]) await barsFitAt(designerBar.locator('..'), designerBars, width)
@@ -1295,15 +1294,15 @@ try {
     await page.evaluate(() => window.varia.setThemePreference({ mode: 'dark' }))
     await expect.poll(() => page.evaluate(() => document.documentElement.dataset.themeType)).toBe('dark', { timeout: 10_000 })
   }
-  // The Data Flow designer ends where its canvas pane does, with Save still on its toolbar.
+  // The Data Flow designer ends where its canvas pane does, with unified Save still on its toolbar.
   await expect.poll(async () => {
-    const [bar, save, pane] = await Promise.all([dfToolbar.boundingBox(), dfToolbar.getByRole('button', { name: 'Save Data Flow', exact: true }).boundingBox(), propsRightTab.boundingBox()])
+    const [bar, save, pane] = await Promise.all([designerBar.boundingBox(), savePackage.boundingBox(), propsRightTab.boundingBox()])
     return !!bar && !!save && !!pane && bar.x + bar.width <= pane.x + 1 && save.x + save.width <= bar.x + bar.width
   }).toBe(true)
   await propsRightTab.click()
   await expect(propsPane).toBeVisible()
   await expect(propsPane.getByRole('combobox', { name: 'Inspected SSIS object', exact: true }).locator('option:checked')).toContainText('Load Sales Data (Data Flow Task)')
-  // Properties comes back when the Data Flow is left, having been in front when it was entered.
+  // Leaving Data Flow keeps Properties in front; returning to Data Flow keeps the user's open Column Lineage pane available.
   await designTabs.getByRole('tab', { name: 'Control Flow', exact: true }).click()
   await expect(propsPane).toBeVisible()
   await designTabs.getByRole('tab', { name: /Data Flow/ }).click()
@@ -1350,8 +1349,8 @@ try {
   await expect(lineageInspector).toBeVisible()
   await lineageRightTab.click()
   await expect(lineageInspector).toBeVisible()
-  // Toggle Column Lineage off via the Data Flow toolbar button so only Properties remains in the right dock.
-  await clickToolbarAction(dfToolbar, 'Toggle Column Lineage Panel')
+  // Toggle Column Lineage off via the combined Data Flow toolbar button so only Properties remains in the right dock.
+  await clickToolbarAction(designerBar, 'Toggle Column Lineage Panel')
   await expect(lineageRightTab).toBeHidden()
   await expect(propsPane).toBeVisible()
   console.log('SSIS Studio smoke [5/12]: PixiJS Control Flow, Data Flow, shared Properties | Column Lineage right dock & Schema Propagation verified.')

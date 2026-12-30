@@ -109,7 +109,7 @@ export function DocumentHeader({ id, title, crumbs = [], subtitle, state, tools,
   const actions = useRef<HTMLDivElement>(null), left = useRef<string>(undefined)
   const [waiting, setWaiting] = useState<string>()
   // After the document's own controls.
-  const verbButtons = () => [...actions.current?.querySelectorAll<HTMLElement>(':scope > button.document-verb') ?? []]
+  const verbButtons = () => [...actions.current?.children ?? []].filter((el): el is HTMLElement => el.matches('button.document-verb')).slice(-verbs.length)
   const held = useHeldFocus(actions, () => {
     const next = verbs.find(verb => verb.command !== undefined && verb.command === left.current) ?? verbs[primary] ?? (verbs.length === 1 ? verbs[0] : undefined)
     if (!next) return undefined

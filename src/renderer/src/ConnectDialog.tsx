@@ -2535,12 +2535,12 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
             </InlineError>
           </div>}
         </div>}
+        {!locked && !activeAdvancedError && connectUnavailableReason && <p id={unavailableReasonId} className="field-note connect-unavailable-note">{connectUnavailableReason}</p>}
         <DialogFooter wrap>
           <div>
             <ConnectFooterReset disabled={locked} onReset={reset} />
             <button className="ui-button" data-control-variant="secondary" type="button" data-reserve-label={testConnectionLabel} title={testing ? undefined : connectUnavailableReason || 'Sign in with these settings without saving them or opening a session'} aria-describedby={activeAdvancedError ? advancedErrorId : !locked && !testing && connectUnavailableReason ? unavailableReasonId : undefined} disabled={testing ? false : locked || !!changePasswordPrompt || !loaded || !ready} onClick={() => { if (testing) stopTest(); else if (isBigQuery) void testBigQuery(); else void testConnection() }}><span>{testing ? 'Stop' : testConnectionLabel}</span></button>
           </div>
-          {!locked && !activeAdvancedError && connectUnavailableReason && <span id={unavailableReasonId} className="connect-unavailable-note">{connectUnavailableReason}</span>}
           <div className="connect-footer-end">
             <button ref={saveButton} className="ui-button" data-control-variant="secondary" type="button" title={connectUnavailableReason || saveTitle} aria-describedby={activeAdvancedError ? advancedErrorId : !locked && connectUnavailableReason ? unavailableReasonId : undefined} disabled={locked || !!changePasswordPrompt || !loaded || !ready} onClick={() => void save()}>Save</button>
             <button ref={connectButton} className="ui-button primary" type={changePasswordPrompt ? 'button' : 'submit'} data-reserve-label={pendingConnectLabel ?? connectLabel} data-reserve-busy-label={connectingLabel} title={connectUnavailableReason || undefined} aria-describedby={activeAdvancedError ? advancedErrorId : !locked && connectUnavailableReason ? unavailableReasonId : undefined} disabled={locked || !!changePasswordPrompt || !loaded || !ready} onKeyDown={() => { redirectStopToConnect.current = false }}><span>{busy ? connectingLabel : connectLabel}</span></button>

@@ -249,8 +249,9 @@ describe('SolutionExplorerPane chrome parity & decomposition', () => {
     expect([deploy?.disabled, deploy?.title]).toEqual([true, 'Load a project first.'])
     const pill = host.querySelector('button[aria-label^="Unlock RetailSecure"]')!
     expect([pill.classList.contains('ssis-inline-pill'), pill.classList.contains('is-accent')]).toEqual([true, false])
-    expect(count('Restricted Mode')).toBe(1)
-    expect([...host.querySelectorAll('button')].filter(b => /trust/i.test(b.textContent + (b.getAttribute('aria-label') ?? '')))).toHaveLength(1)
+    // UI-559 (#1787 Option A): Single-root Solution Explorer omits the in-flow TrustBanner (trust lives in status bar & Overview tile).
+    expect(host.querySelector('.ssis-trust-banner')).toBeNull()
+    expect(count('Restricted Mode')).toBe(0)
     expect(rootButtons()).toEqual([])
     expect(host.querySelector('.explorer-footer')?.textContent).toBe('0 of 1 project loaded')
 

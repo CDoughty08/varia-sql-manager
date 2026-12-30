@@ -181,18 +181,19 @@ describe('UI-559 (#1787): Zero-shift trust controls in Overview card and no in-f
 
     const trustTile = host.querySelector('[role="group"][aria-label*="Workspace trust"]')
     expect(trustTile).not.toBeNull()
-    expect(trustTile?.getAttribute('data-tone')).toBe('warning')
     const trustBtn = [...trustTile!.querySelectorAll('button')].find(b => b.textContent?.includes('Trust Folder'))!
     expect(trustBtn).not.toBeNull()
+    expect(trustBtn.disabled).toBe(false)
     act(() => { trustBtn.click() })
     expect(onTrustWorkspace).toHaveBeenCalledWith({ solutionId: 'sol-1' })
 
-    // Transition to trusted: card tone clears and Trust Folder action disappears.
+    // Transition to trusted: button stays mounted (zero layout shift) and becomes disabled.
     studioSnap = makeStudioSnap({ ...untrustedWorkspace, trusted: true })
     act(() => { for (const fn of listeners) fn() })
     const trustedTile = host.querySelector('[role="group"][aria-label*="Workspace trust"]')
-    expect(trustedTile?.getAttribute('data-tone')).toBeNull()
-    expect(trustedTile?.querySelector('button')).toBeNull()
+    const trustedBtn = [...trustedTile!.querySelectorAll('button')].find(b => b.textContent?.includes('Trust Folder'))!
+    expect(trustedBtn).not.toBeNull()
+    expect(trustedBtn.disabled).toBe(true)
   })
 
   it('removes both in-flow TrustBanners from EnvMatrixTab while keeping trust guard on Apply Ready', () => {
@@ -240,7 +241,7 @@ describe('UI-568 (#1796): Neutral disabled primary buttons with forced-colors an
     )
     expect(disabledPrimary).toBeDefined()
     expect(disabledPrimary?.declarations).toEqual(expect.arrayContaining([
-      { property: 'background', value: 'var(--varia-button-secondaryBackground)' },
+      { property: 'background', value: 'var(--varia-button-secondaryHoverBackground)' },
       { property: 'color', value: 'var(--varia-disabledForeground)' },
       { property: 'border-color', value: 'var(--varia-button-border)' },
       { property: 'opacity', value: '1' }
