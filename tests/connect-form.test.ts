@@ -275,20 +275,22 @@ describe('Connect dialog v2 form', () => {
   })
   it('preserves pending reconnect/execute state on plain raise and routes mid-session requests through ConnectDialog', () => {
     const serverA = { server: 'srv-a', database: '', authentication: 'windows' as const, trustServerCertificate: false }
+    const first = { tabId: 'tab-a', kind: 'batch' as const, cancel: () => {}, resume: async () => {} }
+    const second = { ...first, tabId: 'tab-b' }
     // Closed: opens immediately with the trigger's pending state.
     const blank = { server: '', database: '', authentication: 'windows' as const, trustServerCertificate: false }
-    expect(planConnectRequest(false, false, 1, { kind: 'execute', pendingExecute: 'tab-a', reconnecting: 'target-a', options: serverA }, blank)).toEqual({
-      action: 'open', reconnecting: 'target-a', options: serverA, pendingExecute: 'tab-a', pendingMonitor: false
+    expect(planConnectRequest(false, false, 1, { kind: 'execute', pendingExecute: first, reconnecting: 'target-a', options: serverA }, blank)).toEqual({
+      action: 'open', reconnecting: 'target-a', options: serverA, pendingExecute: first, pendingMonitor: false
     })
     // Closed + plain Connect (or a request with no server details): a blank form, not the last connection's settings.
     expect(planConnectRequest(false, false, 1, { kind: 'open' }, blank)).toEqual({ action: 'open', options: blank, pendingMonitor: false })
     // Execute with no remembered connection opens a new connection for the tab's engine; a remembered one wins.
-    expect(planConnectRequest(false, false, 1, { kind: 'execute', pendingExecute: 'tab-b', engine: 'bigquery' }, blank))
+    expect(planConnectRequest(false, false, 1, { kind: 'execute', pendingExecute: second, engine: 'bigquery' }, blank))
       .toMatchObject({ action: 'open', options: { provider: 'bigquery', project: '', authentication: 'gcloud' }, engine: 'bigquery' })
-    expect(planConnectRequest(false, false, 1, { kind: 'execute', pendingExecute: 'tab-b', engine: 'sqlserver' }, blank)).toMatchObject({ action: 'open', options: blank, engine: 'sqlserver' })
-    expect(planConnectRequest(false, false, 1, { kind: 'execute', pendingExecute: 'tab-a', options: serverA, engine: 'bigquery' }, blank)).not.toHaveProperty('engine')
+    expect(planConnectRequest(false, false, 1, { kind: 'execute', pendingExecute: second, engine: 'sqlserver' }, blank)).toMatchObject({ action: 'open', options: blank, engine: 'sqlserver' })
+    expect(planConnectRequest(false, false, 1, { kind: 'execute', pendingExecute: first, options: serverA, engine: 'bigquery' }, blank)).not.toHaveProperty('engine')
     // An open dialog keeps its form and its Reconnect target: the engine is not server details.
-    const incoming = planConnectRequest(true, false, 2, { kind: 'execute', pendingExecute: 'tab-b', engine: 'bigquery' }, blank)
+    const incoming = planConnectRequest(true, false, 2, { kind: 'execute', pendingExecute: second, engine: 'bigquery' }, blank)
     expect(incoming).toMatchObject({ action: 'incoming', request: { kind: 'execute' } })
     expect(incoming.action === 'incoming' && incoming.request.options).toBeFalsy()
     expect(nextConnectReconnecting('lost-1', (incoming as { request: ConnectIncomingRequest }).request)).toBe('lost-1')
@@ -299,9 +301,9 @@ describe('Connect dialog v2 form', () => {
     expect(planConnectRequest(false, false, 1, { kind: 'reconnect', options: serverA, keepFocus: true, stayInDocument: true }, blank)).toMatchObject({ action: 'open', keepFocus: true, stayInDocument: true })
     expect(planConnectRequest(true, false, 2, { kind: 'reconnect', options: serverA, keepFocus: true, stayInDocument: true }, blank)).toMatchObject({ action: 'incoming', request: { keepFocus: true, stayInDocument: true } })
     // Already open + F5 on another tab: emits an incoming request so App waits for ConnectDialog to accept it.
-    expect(planConnectRequest(true, false, 2, { kind: 'execute', pendingExecute: 'tab-b', reconnecting: 'target-b', targetId: 'target-b', options: serverA, autoReconnect: 'off' }, blank)).toEqual({
+    expect(planConnectRequest(true, false, 2, { kind: 'execute', pendingExecute: second, reconnecting: 'target-b', targetId: 'target-b', options: serverA, autoReconnect: 'off' }, blank)).toEqual({
       action: 'incoming',
-      request: { seq: 2, kind: 'execute', reconnecting: 'target-b', targetId: 'target-b', options: serverA, autoReconnect: 'off', pendingExecute: 'tab-b', pendingMonitor: false }
+      request: { seq: 2, kind: 'execute', reconnecting: 'target-b', targetId: 'target-b', options: serverA, autoReconnect: 'off', pendingExecute: second, pendingMonitor: false }
     })
     // Details review open: raises only with an ignoredKind for non-open triggers, never disrupting the handoff.
     expect(planConnectRequest(true, true, 3, { kind: 'reconnect', reconnecting: 'target-b', options: serverA }, blank)).toEqual({ action: 'raise', ignoredKind: 'reconnect' })

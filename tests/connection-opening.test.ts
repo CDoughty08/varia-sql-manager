@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ConnectionOptions } from '../src/shared/contracts'
 import type { ConnectionAuthentication, ConnectionDetails } from '../src/shared/connection-targets'
-import { adoptConnection, executePendingQuery, finishConnectionDetails, needsDetailsConfirmation, pendingQueryCallbacks } from '../src/renderer/src/services/connection-opening'
+import { adoptConnection, capturePendingQuery, executePendingQuery, finishConnectionDetails, needsDetailsConfirmation, pendingQueryCallbacks } from '../src/renderer/src/services/connection-opening'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { ConnectionService, type ConnectionAttempt, type TargetConnectionInfo } from '../src/renderer/src/services/connections'
 import { ConnectionTargetService, type ConnectionCompletion } from '../src/renderer/src/services/connection-targets'
@@ -321,6 +321,86 @@ describe('selected connection details confirmation', () => {
 })
 
 describe('explicit Execute after reconnect', () => {
+  function pendingSelection() {
+    const workbench = workbenchFixture({ settings: { 'textEditor.sqlFormatting.formatOnExecute': true } })
+    cleanups.push(workbench.dispose)
+    const { documents } = workbench
+    const query = documents.create('disconnected.sql', '-- before\n  SELECT 11;\nSELECT 22;', '')
+    const model = documents.getModel(query.id)!
+    const range = { startLineNumber: 2, startColumn: 3, endLineNumber: 2, endColumn: 13, isEmpty: () => false }
+    const editor = { getModel: () => model, getSelection: () => range }
+    const shown = vi.spyOn(documents, 'editorOf').mockImplementation(id => id === query.id ? editor as never : undefined)
+    return { workbench, query, model, range, shown }
+  }
+
+  it('runs only the original selection once when Connect finishes after a tab switch', async () => {
+    const { workbench, query, shown } = pendingSelection()
+    const { api, documents, connections } = workbench
+    const pending = capturePendingQuery(workbench, query.id)!
+    shown.mockReturnValue(undefined)
+    documents.activate(documents.create('other.sql', 'SELECT 33;', '').id)
+    const opened = open(connections)!
+    await pending.resume(opened)
+    await pending.resume(opened)
+    await vi.waitFor(() => expect(api.execute).toHaveBeenCalledTimes(1))
+    expect(api.execute.mock.calls[0][0]).toMatchObject({ sessionId: query.id, connectionId: opened.id, sql: 'SELECT 11;', startLine: 2 })
+    expect(api.formatSql).not.toHaveBeenCalled()
+  })
+
+  it.each(['edit', 'close', 'change database', 'change target', 'switch workspace', 'choose another server', 'edit during attachment'])('cancels the pending selection on %s', async change => {
+    const { workbench, query, model } = pendingSelection()
+    const { api, documents, connections, targets, queries, notifications } = workbench
+    if (change === 'choose another server') documents.update(query.id, { targetId: uuid(2), attachWanted: true })
+    const pending = capturePendingQuery(workbench, query.id)!
+    const execute = vi.spyOn(queries, 'execute')
+    const notify = vi.spyOn(notifications, 'notify')
+    const opened = open(connections)!
+    if (change === 'switch workspace') workbench.workspace.switchTo('ssis')
+    if (change === 'edit') model.setValue('SELECT 44;')
+    if (change === 'close') await documents.close(query.id)
+    if (change === 'change database') documents.update(query.id, { database: 'other' })
+    if (change === 'change target') documents.update(query.id, { targetId: uuid(2) })
+    if (change === 'edit during attachment') {
+      const attach = targets.changeConnection.bind(targets)
+      vi.spyOn(targets, 'changeConnection').mockImplementation(async (...args) => {
+        await attach(...args)
+        model.setValue('SELECT 44;')
+      })
+    }
+    await pending.resume(opened)
+    expect(execute).not.toHaveBeenCalled()
+    expect(api.execute).not.toHaveBeenCalled()
+    expect(notify).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining('canceled') }))
+  })
+
+  it('respects an explicit disconnect from the remembered server while Connect is open', async () => {
+    const { workbench, query } = pendingSelection()
+    const { documents, targets, queries, connections } = workbench
+    documents.update(query.id, { targetId: uuid(1), attachWanted: true })
+    const pending = capturePendingQuery(workbench, query.id)!
+    await targets.changeConnection(query.id, undefined)
+    const opened = open(connections)!
+    targets.attachTarget(opened.targetId!, opened.id)
+    const execute = vi.spyOn(queries, 'execute')
+    await pending.resume(opened)
+    expect(documents.get(query.id)).toMatchObject({ targetId: uuid(1), attachWanted: false })
+    expect(documents.get(query.id)?.connectionId).toBeUndefined()
+    expect(execute).not.toHaveBeenCalled()
+  })
+
+  it('never runs a canceled selection on retry or widens a whitespace selection into a batch', async () => {
+    const { workbench, query, range } = pendingSelection()
+    const pending = capturePendingQuery(workbench, query.id)!
+    pending.cancel()
+    const opened = open(workbench.connections)!
+    await pending.resume(opened)
+    range.startColumn = 1
+    range.endColumn = 3
+    await capturePendingQuery(workbench, query.id)!.resume(opened)
+    expect(workbench.documents.get(query.id)?.connectionId).toBe(opened.id)
+    expect(workbench.api.execute).not.toHaveBeenCalled()
+  })
+
   it.each([true, false])('runs the requested query once after accepted reconnect when attachWanted was %s, preserving its database', async attachWanted => {
     const workbench = workbenchFixture(), { connections, documents, targets, queries, api } = workbench
     cleanups.push(workbench.dispose)

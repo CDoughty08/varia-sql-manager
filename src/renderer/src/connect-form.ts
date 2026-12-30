@@ -6,6 +6,7 @@ import { environmentTag } from '../../shared/environments'
 import { connectionPresets } from '../../shared/theme/connection-colors'
 import type { ProviderId } from '../../shared/providers'
 import { bigQueryDefaults } from './bigquery-connect-form'
+import type { PendingQuery } from './services/connection-opening'
 import { optionsWith } from './services/connections'
 
 /** Initial SQL and target database handed over by an SSIS Studio -> SQL Workbench bridge request. */
@@ -26,8 +27,7 @@ export interface ConnectIncomingRequest {
   readonly targetId?: string
   readonly options?: ProviderConnectionOptions
   readonly autoReconnect?: ConnectionDetails['autoReconnect']
-  readonly pendingExecute?: string
-  readonly pendingExecuteKind?: 'batch' | 'statement'
+  readonly pendingExecute?: PendingQuery
   readonly pendingMonitor?: boolean
   readonly pendingBridgeSql?: PendingBridgeSql
   readonly keepFocus?: boolean
@@ -39,8 +39,7 @@ export interface ConnectRequestTrigger {
   readonly targetId?: string
   readonly options?: ProviderConnectionOptions
   readonly autoReconnect?: ConnectionDetails['autoReconnect']
-  readonly pendingExecute?: string
-  readonly pendingExecuteKind?: 'batch' | 'statement'
+  readonly pendingExecute?: PendingQuery
   readonly pendingBridgeSql?: PendingBridgeSql
   /** Once connected, the active document takes the focus rather than Object Explorer. */
   readonly keepFocus?: boolean
@@ -51,7 +50,7 @@ export interface ConnectRequestTrigger {
   readonly engine?: ProviderId
 }
 export type ConnectRequestPlan =
-  | { readonly action: 'open'; readonly reconnecting?: string; readonly options: ProviderConnectionOptions; readonly engine?: ProviderId; readonly pendingExecute?: string; readonly pendingExecuteKind?: 'batch' | 'statement'; readonly pendingMonitor: boolean; readonly pendingBridgeSql?: PendingBridgeSql; readonly keepFocus?: boolean; readonly stayInDocument?: boolean }
+  | { readonly action: 'open'; readonly reconnecting?: string; readonly options: ProviderConnectionOptions; readonly engine?: ProviderId; readonly pendingExecute?: PendingQuery; readonly pendingMonitor: boolean; readonly pendingBridgeSql?: PendingBridgeSql; readonly keepFocus?: boolean; readonly stayInDocument?: boolean }
   | { readonly action: 'raise'; readonly ignoredKind?: ConnectIncomingRequest['kind'] }
   | { readonly action: 'incoming'; readonly request: ConnectIncomingRequest }
 
@@ -120,7 +119,6 @@ export function planConnectRequest(open: boolean, reviewOpen: boolean, seq: numb
       options: trigger.options ?? (trigger.engine === 'bigquery' ? bigQueryDefaults() : blank),
       ...!trigger.options && trigger.engine ? { engine: trigger.engine } : {},
       pendingExecute: trigger.pendingExecute,
-      ...(trigger.pendingExecuteKind ? { pendingExecuteKind: trigger.pendingExecuteKind } : {}),
       pendingMonitor: trigger.kind === 'monitor',
       ...(trigger.pendingBridgeSql ? { pendingBridgeSql: trigger.pendingBridgeSql } : {}),
       ...(trigger.keepFocus ? { keepFocus: true } : {}),
@@ -139,7 +137,6 @@ export function planConnectRequest(open: boolean, reviewOpen: boolean, seq: numb
       options: trigger.options,
       autoReconnect: trigger.autoReconnect,
       pendingExecute: trigger.pendingExecute,
-      ...(trigger.pendingExecuteKind ? { pendingExecuteKind: trigger.pendingExecuteKind } : {}),
       pendingMonitor: trigger.kind === 'monitor',
       ...(trigger.pendingBridgeSql ? { pendingBridgeSql: trigger.pendingBridgeSql } : {}),
       ...(trigger.keepFocus ? { keepFocus: true } : {}),

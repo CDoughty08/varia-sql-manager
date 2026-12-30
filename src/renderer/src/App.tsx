@@ -59,7 +59,7 @@ import ConnectionDetailsDialog from './ConnectionDetailsDialog'
 import DisconnectDialog from './disconnect/DisconnectDialog'
 import { QueryRunReview } from './editor/QueryRunReview'
 import { detailsOf, type ConnectionAttempt, type TargetConnectionInfo } from './services/connections'
-import { executePendingQuery, finishConnectionDetails, needsDetailsConfirmation, pendingQueryCallbacks, withChangedDetails, yieldReviewToClose, type OpenedConnection } from './services/connection-opening'
+import { capturePendingQuery, finishConnectionDetails, needsDetailsConfirmation, type PendingQuery, withChangedDetails, yieldReviewToClose, type OpenedConnection } from './services/connection-opening'
 import { acceptInteractiveConnection, interactiveConnectChangedMessage } from './services/connection-receipts'
 import type { ReconnectFailure } from './services/startup-reconnect'
 import { focusWhenDrawn } from './core/modal'
@@ -419,8 +419,7 @@ export default function App() {
   // The connected server whose Environment dialog is open.
   const [environmentFor, setEnvironmentFor] = useState<string>()
   // The query that Execute (or Execute Current Statement) opened the Connect dialog for: it runs once connected.
-  const [pendingExecute, setPendingExecute] = useState<string>()
-  const [pendingExecuteKind, setPendingExecuteKind] = useState<'batch' | 'statement'>()
+  const [pendingExecute, setPendingExecute] = useState<PendingQuery>()
   // Activity Monitor ran with no server connected: it opens on the connection the Connect dialog makes.
   const [pendingMonitor, setPendingMonitor] = useState(false)
   const [connectEngine, setConnectEngine] = useState<ProviderId | undefined>()
@@ -509,7 +508,6 @@ export default function App() {
       setOptions(plan.options)
       setConnectEngine(plan.engine)
       setPendingExecute(plan.pendingExecute)
-      setPendingExecuteKind(plan.pendingExecuteKind)
       setPendingMonitor(plan.pendingMonitor)
       pendingBridgeSqlRef.current = plan.pendingBridgeSql
       connectKeepsFocusRef.current = !!plan.keepFocus
@@ -619,8 +617,10 @@ export default function App() {
       // Execute on a query with no connection: connect first, as SSMS does, then run it.
       if (event.type === 'query.connectRequested') {
         const tab = documents.get(event.tabId), remembered = tab?.targetId ? workbench.connections.get(tab.targetId) : undefined
+        const pendingExecute = capturePendingQuery(workbench, event.tabId, event.mode)
+        if (!pendingExecute) return
         triggerConnect({
-          kind: 'execute', pendingExecute: event.tabId, ...(event.mode ? { pendingExecuteKind: event.mode } : {}), reconnecting: remembered?.targetId,
+          kind: 'execute', pendingExecute, reconnecting: remembered?.targetId,
           targetId: remembered && workbench.connectionTargets.get(remembered.targetId ?? '') ? remembered.targetId : undefined,
           options: remembered?.options, engine: documentProvider(tab) || undefined, autoReconnect: remembered ? workbench.connections.details(remembered.id)?.autoReconnect : undefined
         })
@@ -713,7 +713,6 @@ export default function App() {
     setReconnecting(current => nextConnectReconnecting(current, request))
     if (request.options) setOptions(request.options)
     setPendingExecute(request.pendingExecute)
-    setPendingExecuteKind(request.pendingExecuteKind)
     setPendingMonitor(!!request.pendingMonitor)
     pendingBridgeSqlRef.current = request.pendingBridgeSql
     connectKeepsFocusRef.current = !!request.keepFocus
@@ -734,7 +733,6 @@ export default function App() {
       setIncomingConnect(undefined)
       setReconnecting(undefined)
       setPendingExecute(undefined)
-      setPendingExecuteKind(undefined)
       setPendingMonitor(false)
       // Main has proved exact equivalence. Migrate only those remembered associations, preserving each query's database.
       if (info.targetId) {
@@ -753,16 +751,7 @@ export default function App() {
         return true
       }
       if (pendingExecute) {
-        await executePendingQuery({
-          tabId: pendingExecute,
-          kind: pendingExecuteKind,
-          opened,
-          connections: workbench.connections,
-          documents,
-          targets,
-          queries,
-          ...pendingQueryCallbacks(workbench)
-        })
+        await pendingExecute.resume(opened)
         opened.association?.complete()
         return true
       }
@@ -846,7 +835,7 @@ export default function App() {
     {/* First of the dialogs: the ones it can lead to (Connect after its Reconnect, a file picker) cover it when they draw in this window. */}
     <ObjectDialog />
     {environmentFor && <EnvironmentDialog key={environmentFor} connectionId={environmentFor} onClose={() => setEnvironmentFor(undefined)} />}
-    {showConnect > 0 && <ConnectDialog initial={options} initialFailure={initialConnectFailure} raise={showConnect} incomingRequest={incomingConnect} onAcceptRequest={acceptConnectRequest} reviewOpen={!!detailsReview} review={detailsReview ? <ConnectionDetailsDialog current={detailsReview.current} selected={detailsReview.selected} server={workbench.connections.get(detailsReview.id)?.server ?? ''} database={workbench.connections.get(detailsReview.id)?.database ?? ''} account={workbench.connections.get(detailsReview.id)?.login} notice={detailsReviewNotice || undefined} onChoose={choice => { void finishConnected(detailsReview, choice).catch(error => setExplorerError(errorText(error))) }} /> : undefined} initialTargetId={reconnectTarget?.id} initialAutoReconnect={reconnecting ? workbench.connections.details(reconnecting)?.autoReconnect ?? reconnectTarget?.details.autoReconnect : undefined} initialEngine={connectEngine} onConnected={connected} onClose={() => { pendingBridgeSqlRef.current = undefined; connectKeepsFocusRef.current = false; stayInDocumentRef.current = false; detailsReview?.association?.abandon(true); detailsReviewRef.current = undefined; setDetailsReviewNotice(''); setDetailsReview(undefined); showConnectRef.current = 0; setShowConnect(0); setIncomingConnect(undefined); setReconnecting(undefined); setConnectEngine(undefined); setPendingExecute(undefined); setPendingExecuteKind(undefined); setPendingMonitor(false) }} />}
+    {showConnect > 0 && <ConnectDialog initial={options} initialFailure={initialConnectFailure} raise={showConnect} incomingRequest={incomingConnect} onAcceptRequest={acceptConnectRequest} reviewOpen={!!detailsReview} review={detailsReview ? <ConnectionDetailsDialog current={detailsReview.current} selected={detailsReview.selected} server={workbench.connections.get(detailsReview.id)?.server ?? ''} database={workbench.connections.get(detailsReview.id)?.database ?? ''} account={workbench.connections.get(detailsReview.id)?.login} notice={detailsReviewNotice || undefined} onChoose={choice => { void finishConnected(detailsReview, choice).catch(error => setExplorerError(errorText(error))) }} /> : undefined} initialTargetId={reconnectTarget?.id} initialAutoReconnect={reconnecting ? workbench.connections.details(reconnecting)?.autoReconnect ?? reconnectTarget?.details.autoReconnect : undefined} initialEngine={connectEngine} onConnected={connected} onStop={() => { pendingExecute?.cancel(); setPendingExecute(undefined) }} onClose={() => { pendingExecute?.cancel(); pendingBridgeSqlRef.current = undefined; connectKeepsFocusRef.current = false; stayInDocumentRef.current = false; detailsReview?.association?.abandon(true); detailsReviewRef.current = undefined; setDetailsReviewNotice(''); setDetailsReview(undefined); showConnectRef.current = 0; setShowConnect(0); setIncomingConnect(undefined); setReconnecting(undefined); setConnectEngine(undefined); setPendingExecute(undefined); setPendingMonitor(false) }} />}
     {showConnect === 0 && detailsReview && <ConnectionDetailsDialog current={detailsReview.current} selected={detailsReview.selected} server={workbench.connections.get(detailsReview.id)?.server ?? ''} database={workbench.connections.get(detailsReview.id)?.database ?? ''} account={workbench.connections.get(detailsReview.id)?.login} notice={detailsReviewNotice || undefined} onChoose={choice => { void finishConnected(detailsReview, choice).catch(error => setExplorerError(errorText(error))) }} />}
     <DisconnectDialog service={workbench.disconnectPrompts} />
     <QueryRunReview service={workbench.queryHints.runReview} />
