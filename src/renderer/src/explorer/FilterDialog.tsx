@@ -60,7 +60,7 @@ export default function FilterDialog({ folderId }: { readonly folderId: number }
   const title = pageTitle('Filter Settings', displayText(node?.label ?? 'Folder'))
   return <div className="modal-backdrop"><form ref={form} className="connection-modal filter-dialog" role="dialog" aria-modal="true" aria-labelledby="filter-title" noValidate tabIndex={-1}
     onSubmit={event => { event.preventDefault(); apply() }} onKeyDown={keyDown}>
-    <div className="connection-heading"><h2 id="filter-title">{title}</h2><button type="button" className="icon-button" aria-label="Close filter settings" onClick={() => close()}><Icon name="close" /></button></div>
+    <div className="connection-heading"><h2 id="filter-title">{title}</h2><button type="button" className="icon-button" aria-label="Close Filter Settings" onClick={() => close()}><Icon name="close" /></button></div>
     <div className="connection-scroll">
       <table className="filter-grid">
         <thead><tr><th scope="col">Property</th><th scope="col">Operator</th><th scope="col">Value</th></tr></thead>
@@ -69,16 +69,16 @@ export default function FilterDialog({ folderId }: { readonly folderId: number }
           const invalid = (field: FilterProblem['field']) => problem?.field === field ? { 'aria-invalid': true, 'aria-describedby': problemId } : {}
           return <tr key={property}>
             <th scope="row">{name}</th>
-            <td><select className="ui-field" aria-label={`${name} operator`} value={row.op} onChange={event => change(property, { op: event.target.value })}>
+            <td><select className="ui-field" aria-label={`${name} Operator`} value={row.op} onChange={event => change(property, { op: event.target.value })}>
               {(property === 'created' ? dateFilterOps : textFilterOps).map(op => <option key={op} value={op}>{property === 'created' ? dateOpLabels[op as keyof typeof dateOpLabels] : textOpLabels[op as keyof typeof textOpLabels]}</option>)}
             </select></td>
             <td>
               {property === 'created'
                 ? <div className="filter-dates">
                   <input className="ui-field" type="date" aria-label={name} min="1753-01-01" max="9999-12-31" autoFocus={index === 0} value={row.value} onChange={event => change(property, { value: event.target.value })} {...invalid('value')} />
-                  {isRange(row.op) && <input className="ui-field" type="date" aria-label={`${name}, second date`} min="1753-01-01" max="9999-12-31" value={row.value2} onChange={event => change(property, { value2: event.target.value })} {...invalid('value2')} />}
+                  {isRange(row.op) && <input className="ui-field" type="date" aria-label={`${name}, Second Date`} min="1753-01-01" max="9999-12-31" value={row.value2} onChange={event => change(property, { value2: event.target.value })} {...invalid('value2')} />}
                 </div>
-                : <input className="ui-field" type="text" aria-label={`${name} value`} maxLength={maxIdentifierLength} spellCheck={false} autoComplete="off" autoFocus={index === 0} value={row.value} onChange={event => change(property, { value: event.target.value })} {...invalid('value')} />}
+                : <input className="ui-field" type="text" aria-label={`${name} Value`} maxLength={maxIdentifierLength} spellCheck={false} autoComplete="off" autoFocus={index === 0} value={row.value} onChange={event => change(property, { value: event.target.value })} {...invalid('value')} />}
               {(problem || property === 'created') && <div className="filter-problem" id={problemId} role="status">{problem?.message}</div>}
             </td>
           </tr>

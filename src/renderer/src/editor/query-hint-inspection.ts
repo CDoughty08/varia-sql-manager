@@ -124,7 +124,7 @@ export function inspectionLabels(graph: QueryHintGraph, context: ProjectionConte
           add(family, span.start, prefix + count(columns.length, 'column'), detail ? `${evidence} · ${preview}` : evidence)
         } else if (family === 'cteSchema' || family === 'tempSchema') {
           if (!definition.columnsComplete || !columns.length) continue
-          add(family, span.start, prefix + 'View schema', evidence, {
+          add(family, span.start, prefix + 'View Schema', evidence, {
             kind: 'schema', name, columns, types: !!settings[`${hintPrefix}.${family}.typeDetail`],
             inferred: !!settings['textEditor.queryHints.localInference']
           })

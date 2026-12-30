@@ -88,14 +88,14 @@ describe('property sheet controls', () => {
     expect(field).toContain('id="f-error"')
     // The Changed mark sits beside the label, outside it, so it is never part of the control's name; it is part of its description.
     expect(field).toContain('<span class="property-field-changed" id="f-changed" aria-hidden="true">Changed</span>')
-    const radios = html(createElement(PropertyField, { id: 'r', label: 'Recovery model', labelFor: false, children: createElement('div') }))
+    const radios = html(createElement(PropertyField, { id: 'r', label: 'Recovery Model', labelFor: false, children: createElement('div') }))
     expect(radios).not.toContain('for="r"')
   })
 })
 
 describe('property sheet hints and sections', () => {
   const autoClose = { id: 'a', label: 'Auto Close', description: 'Shuts down cleanly.' }, autoShrink = { id: 'b', label: 'Auto Shrink', description: 'Shrinks.' }
-  const recovery = { id: 'c', label: 'Recovery model', description: 'Recovers.' }
+  const recovery = { id: 'c', label: 'Recovery Model', description: 'Recovers.' }
   it('shows the description of the row the pointer entered or the control that took focus, whichever came last', () => {
     let hints = nextHints({}, 'focused', 'a', autoClose)
     expect(shownHint(hints)).toBe(autoClose)

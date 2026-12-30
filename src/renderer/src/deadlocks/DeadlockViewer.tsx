@@ -360,7 +360,7 @@ function ProcessInspector({
     {process.inputBuffer && (
       <div className="deadlock-block">
         <div className="deadlock-block-head">
-          <h4>SQL Input Buffer</h4>
+          <h4>SQL input buffer</h4>
           <button type="button" className="deadlock-mini-btn" onClick={() => onCopySql(process.inputBuffer!)}>
             <Icon name="copy" /><span>Copy SQL</span>
           </button>
@@ -372,7 +372,7 @@ function ProcessInspector({
     {process.frames.length > 0 && (
       <div className="deadlock-block">
         <div className="deadlock-block-head">
-          <h4>Execution Stack ({process.frames.length})</h4>
+          <h4>Execution stack ({process.frames.length})</h4>
         </div>
         <ol className="deadlock-stack">
           {process.frames.map((frame, i) => (

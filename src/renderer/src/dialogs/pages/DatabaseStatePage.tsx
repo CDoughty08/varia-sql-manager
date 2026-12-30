@@ -140,7 +140,7 @@ export default function DatabaseStatePage({ open, editable }: PageProps) {
       </tr></thead>
       <tbody><tr>
         <td><bdi>{name}</bdi></td>
-        {offline && <td className="object-dialog-cell-check">{draft && <input type="checkbox" aria-label="Drop All Active Connections" checked={draft.dropConnections}
+        {offline && <td className="object-dialog-cell-check">{draft && <input type="checkbox" aria-label="Drop all active connections" checked={draft.dropConnections}
           title="Rolls back active transactions and disconnects all sessions immediately (WITH ROLLBACK IMMEDIATE). Without this, SET OFFLINE waits indefinitely for connected sessions to leave."
           disabled={!editable || !model || open.phase === 'succeeded' || model.sessions === 0} onChange={event => dialogs.updateDraft({ dropConnections: event.target.checked })} />}</td>}
         <td><StatusPill tone={status.tone} icon={status.icon} label={status.label} size="small" /></td>

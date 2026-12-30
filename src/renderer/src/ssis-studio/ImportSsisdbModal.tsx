@@ -351,7 +351,7 @@ export default function ImportSsisdbModal({
         id="ssis-import-title"
         title={headingTitle}
         icon="ssis-import"
-        badges={<span className="ssis-pill info">Reverse-Engineer to Clean Git</span>}
+        badges={<span className="ssis-pill info">Reverse-engineer to Clean Git</span>}
         closeLabel="Close Import SSIS Project"
         disabled={importing}
         onClose={close}
@@ -362,13 +362,13 @@ export default function ImportSsisdbModal({
           Stream a deployed project via <code>SSISDB.catalog.get_project</code> or unpack a local <code>.ispac</code> archive into a Clean-Git <code>.sln</code> / <code>.dtproj</code> / <code>.varia/</code> workspace (256 MiB streaming cap, Zip-Slip hardened).
         </p>
 
-        <Segmented id="ssis-import-source" label="Import source" manual value={source} disabled={importing} onChange={next => { setSource(next as typeof source); setError('') }}
+        <Segmented id="ssis-import-source" label="Import Source" manual value={source} disabled={importing} onChange={next => { setSource(next as typeof source); setError('') }}
           segments={[{ value: 'ssisdb', label: 'SSISDB Catalog' }, { value: 'localIspac', label: 'Local .ispac File' }]} />
 
         {source === 'ssisdb' ? <>
           <div className="ssis-form-grid">
             <div className="ssis-form-field ssis-form-span">
-              <label htmlFor="ssis-import-conn">SQL Server connection</label>
+              <label htmlFor="ssis-import-conn">SQL Server Connection</label>
               <div className="ssis-folder-row">
                 <select
                   id="ssis-import-conn"
@@ -398,13 +398,13 @@ export default function ImportSsisdbModal({
           {selectedConnection && windowsAuthBlocked && <div className="ssis-deploy-banner tone-err" role="alert">
             <Icon name="shield" />
             <div className="ssis-deploy-banner-copy">
-              <strong>Error 27123 — Windows Authentication Required (WINDOWS_AUTH_REQUIRED)</strong>
+              <strong>Error 27123 — Windows authentication required (WINDOWS_AUTH_REQUIRED)</strong>
               <span>{windowsAuthMessage}</span>
             </div>
           </div>}
 
           {catalogEntries.length > 0 && <div className="ssis-deploy-catalog-head">
-            <SearchField className="ssis-deploy-catalog-search" label="Filter SSISDB folders and projects" placeholder="Filter SSISDB folders and projects" value={catalogSearch} onChange={setCatalogSearch} disabled={importing} autoComplete="off" spellCheck={false} />
+            <SearchField className="ssis-deploy-catalog-search" label="Filter SSISDB Folders and Projects" placeholder="Filter SSISDB folders and projects" value={catalogSearch} onChange={setCatalogSearch} disabled={importing} autoComplete="off" spellCheck={false} />
             <span className="ssis-deploy-catalog-meta">
               {catalogSearch.trim()
                 ? `${filteredCatalogEntries.length} of ${catalogEntries.length} ${catalogEntries.length === 1 ? 'project' : 'projects'}`
@@ -440,7 +440,7 @@ export default function ImportSsisdbModal({
             })}
           </div>
         </> : <div className="ssis-form-field">
-          <label htmlFor="ssis-import-file">Local .ispac archive</label>
+          <label htmlFor="ssis-import-file">Local .ispac Archive</label>
           <div className="ssis-folder-row">
             <input
               id="ssis-import-file"
@@ -464,7 +464,7 @@ export default function ImportSsisdbModal({
 
         <div className="ssis-form-grid">
           <div className="ssis-form-field ssis-form-span">
-            <label htmlFor="ssis-import-dest">Destination folder</label>
+            <label htmlFor="ssis-import-dest">Destination Folder</label>
             <div className="ssis-folder-row">
               <input
                 id="ssis-import-dest"
@@ -487,7 +487,7 @@ export default function ImportSsisdbModal({
           </div>
 
           <div className="ssis-form-field ssis-form-span">
-            <label htmlFor="ssis-import-password">Archive password (optional — only if password-encrypted)</label>
+            <label htmlFor="ssis-import-password">Archive Password (optional — only if password-encrypted)</label>
             <div className="ssis-password-row">
               <input
                 id="ssis-import-password"
@@ -560,7 +560,7 @@ export default function ImportSsisdbModal({
         {error && <div className="ssis-deploy-banner tone-err" role="alert">
           <Icon name="error" />
           <div className="ssis-deploy-banner-copy">
-            <strong>Import Notice</strong>
+            <strong>Import notice</strong>
             <span>{error}</span>
           </div>
         </div>}

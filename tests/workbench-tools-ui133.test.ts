@@ -502,8 +502,8 @@ describe('#1758 (UI-530): SsisEnvironmentEditor draft persistence and Script Dra
 
     const mounted = await mountInWorkbench(createElement(SsisProperties, { documentId: docId }), fixture as unknown as Workbench)
 
-    // Open Add variable and type a non-secret draft.
-    const addBtn = [...mounted.host.querySelectorAll('button')].find(btn => btn.textContent?.includes('Add variable'))!
+    // Open Add Variable and type a non-secret draft.
+    const addBtn = [...mounted.host.querySelectorAll('button')].find(btn => btn.textContent?.includes('Add Variable'))!
     await act(async () => { addBtn.click() })
     const nameInput = mounted.host.querySelector<HTMLInputElement>(`input[id="${docId}-var-name"]`)!
     const valueInput = mounted.host.querySelector<HTMLInputElement>(`input[id="${docId}-var-value"]`)!
@@ -550,11 +550,11 @@ describe('#1758 (UI-530): SsisEnvironmentEditor draft persistence and Script Dra
     expect(remountedSecret.host.querySelector<HTMLInputElement>(`input[id="${docId}-var-value"]`)?.value).toBe('')
 
     // Clone Environment non-secret draft persists across tab switch; sensitive clone value stays local.
-    const cloneBtn = [...remountedSecret.host.querySelectorAll('button')].find(btn => btn.textContent?.includes('Clone environment'))!
+    const cloneBtn = [...remountedSecret.host.querySelectorAll('button')].find(btn => btn.textContent?.includes('Clone Environment'))!
     await act(async () => { cloneBtn.click() })
     await act(async () => {
       setInputValue(remountedSecret.host.querySelector<HTMLInputElement>(`input[id="${docId}-clone-name"]`)!, 'Prod_Staging')
-      setInputValue(remountedSecret.host.querySelector<HTMLInputElement>('input[aria-label="Sensitive value for ApiSecret"]')!, 'CloneSecret!')
+      setInputValue(remountedSecret.host.querySelector<HTMLInputElement>('input[aria-label="Sensitive Value for ApiSecret"]')!, 'CloneSecret!')
     })
     expect(JSON.stringify(fixture.ssisProperties.getSnapshot())).not.toContain('CloneSecret!')
     await remountedSecret.unmount()
@@ -562,7 +562,7 @@ describe('#1758 (UI-530): SsisEnvironmentEditor draft persistence and Script Dra
 
     const remountedClone = await mountInWorkbench(createElement(SsisProperties, { documentId: docId }), fixture as unknown as Workbench)
     expect(remountedClone.host.querySelector<HTMLInputElement>(`input[id="${docId}-clone-name"]`)?.value).toBe('Prod_Staging')
-    expect(remountedClone.host.querySelector<HTMLInputElement>('input[aria-label="Sensitive value for ApiSecret"]')?.value).toBe('')
+    expect(remountedClone.host.querySelector<HTMLInputElement>('input[aria-label="Sensitive Value for ApiSecret"]')?.value).toBe('')
   })
 })
 

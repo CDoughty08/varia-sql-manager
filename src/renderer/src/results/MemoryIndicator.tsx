@@ -60,7 +60,7 @@ function MemoryRow({ item }: { item: Reading }) {
       : level === 'critical' ? 'Objects or databases may be skipped.' : level === 'warning' ? 'Module definitions may be omitted.' : 'Shared across connections.'
     : level === 'warning' || level === 'critical' ? 'New results may be truncated.' : ''
   const action = feature === 'index'
-    ? storeSaves ? 'Less-used parts move to disk automatically; lowering Index memory limit frees memory at once.'
+    ? storeSaves ? 'Less-used parts move to disk automatically; lowering Index Memory Limit frees memory at once.'
       : 'Disconnect a server to release its index.'
     : 'Close result sets or query tabs to free memory.'
   return <section className="memory-row" data-feature={feature} data-level={level}>
@@ -321,7 +321,7 @@ export default function MemoryIndicator() {
       if (!group.current?.matches(':hover') && !panel.current?.matches(':hover')) endPreview()
     }}>
     <button ref={trigger} type="button" className="memory-indicator" data-level={alert}
-      aria-label={`Memory usage${totalLabel ? `, ${totalLabel}` : ''}. ${summary}.${alert ? ` ${levelLabels[alert]}.` : ''}`} aria-expanded={open} aria-controls={id}
+      aria-label={`Memory Usage${totalLabel ? `, ${totalLabel}` : ''}. ${summary}.${alert ? ` ${levelLabels[alert]}.` : ''}`} aria-expanded={open} aria-controls={id}
       onFocus={event => { if (event.currentTarget.matches(':focus-visible')) peek() }}
       onPointerDown={event => { if (mode !== 'pinned') returnToQuery.current = focusInQuery(event.currentTarget.ownerDocument) }}
       onClick={event => {

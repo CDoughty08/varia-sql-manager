@@ -797,12 +797,12 @@ describe('Wave 2 Modals, Drawers & Views (C-05, C-06, H-07, H-23..H-29, M-06, M-
     expect(updateScriptDocument).not.toHaveBeenCalled()
 
     // Bindings toggle keeps draft alive without unmounting
-    const bindInput = host.querySelector<HTMLInputElement>('input[aria-label="Bind input variable Region"]')!
+    const bindInput = host.querySelector<HTMLInputElement>('input[aria-label="Bind Input Variable Region"]')!
     act(() => { setFieldValue(bindInput, 'User::DraftRegion') })
     const bindingsBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.trim() === 'Bindings')!
     act(() => { bindingsBtn.click() })
     act(() => { bindingsBtn.click() })
-    expect(host.querySelector<HTMLInputElement>('input[aria-label="Bind input variable Region"]')?.value).toBe('User::DraftRegion')
+    expect(host.querySelector<HTMLInputElement>('input[aria-label="Bind Input Variable Region"]')?.value).toBe('User::DraftRegion')
   })
 
   it('H-28 & M-30: PortabilityDrawer resets migrationApplying on close, renders openPlugins on cards, and disables verdict CTA when !onOpenPlugins', async () => {
@@ -970,7 +970,7 @@ describe('Wave 2 Modals, Drawers & Views (C-05, C-06, H-07, H-23..H-29, M-06, M-
     expect(host.querySelector('.ssis-diff-detail-hdr .ssis-pill.error')).not.toBeNull()
 
     // Filter with non-matching text shows distinct empty copy, then clears on mode switch
-    const filterInput = host.querySelector<HTMLInputElement>('input[aria-label="Filter changed SSIS files"]')!
+    const filterInput = host.querySelector<HTMLInputElement>('input[aria-label="Filter Changed SSIS Files"]')!
     act(() => { setFieldValue(filterInput, 'zzz-no-match') })
     expect(host.textContent).toContain('No changed files match "zzz-no-match".')
     const branchTab = [...host.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find(b => b.textContent?.includes('Branch vs Branch'))!
@@ -980,7 +980,7 @@ describe('Wave 2 Modals, Drawers & Views (C-05, C-06, H-07, H-23..H-29, M-06, M-
     // Back to workingTree and change baseRef to dev (empty changedFiles) -> clears stale diffResult
     const wtTab = [...host.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find(b => b.textContent?.includes('Working Tree'))!
     act(() => { wtTab.click() })
-    const baseSelect = host.querySelector<HTMLSelectElement>('select[aria-label="Working tree base revision"]')!
+    const baseSelect = host.querySelector<HTMLSelectElement>('select[aria-label="Compare Against (Working Tree Base Revision)"]')!
     await act(async () => { setFieldValue(baseSelect, 'dev'); await Promise.resolve() })
     expect(host.textContent).toContain('No SSIS file selected')
   })
@@ -1083,7 +1083,7 @@ describe('Wave 2 Modals, Drawers & Views (C-05, C-06, H-07, H-23..H-29, M-06, M-
     expect(modeSelect.value).toBe('LegacyCustom')
 
     // Filtering deselects the category tabs; clicking a tab clears filter & activates that tab
-    const filterInput = host.querySelector<HTMLInputElement>('input[aria-label="Filter extension properties"]')!
+    const filterInput = host.querySelector<HTMLInputElement>('input[aria-label="Filter Extension Properties"]')!
     act(() => { setFieldValue(filterInput, 'Batch') })
     expect(host.querySelector('[data-testid="ssis-ext-cross-tab-badge"]')).not.toBeNull()
     expect(host.querySelectorAll('[role="tab"][aria-selected="true"]').length).toBe(0)
@@ -1200,7 +1200,7 @@ describe('Wave 2 Modals, Drawers & Views (C-05, C-06, H-07, H-23..H-29, M-06, M-
     expect(onPreviewReapply).toHaveBeenCalledTimes(1)
 
     // L-05: Upstream column picker select rendered
-    const colSelect = updMount.host.querySelector<HTMLSelectElement>('select[aria-label="Bind new input column slot CustomerKey"]')!
+    const colSelect = updMount.host.querySelector<HTMLSelectElement>('select[aria-label="Bind New Input Column Slot CustomerKey"]')!
     expect(colSelect).not.toBeNull()
     expect(colSelect.textContent).toContain('OleDbSource.CustomerKey (i4)')
 
@@ -1271,7 +1271,7 @@ describe('Wave 2 Modals, Drawers & Views (C-05, C-06, H-07, H-23..H-29, M-06, M-
     const notice = () => document.querySelector<HTMLElement>('[role="alertdialog"]')
     const ask = () => act(() => { exportBtn.click() })
     ask()
-    expect(notice()!.textContent).toContain('Sensitive Data Notice')
+    expect(notice()!.textContent).toContain('Sensitive data notice')
     expect(document.activeElement?.textContent).toBe('Cancel')
     // It floats: the panel has the same parts, so the rows stay where they are.
     expect(host.contains(notice())).toBe(false)
@@ -1279,7 +1279,7 @@ describe('Wave 2 Modals, Drawers & Views (C-05, C-06, H-07, H-23..H-29, M-06, M-
     act(() => { (document.activeElement as HTMLElement).click() })
     expect(notice()).toBeNull()
     expect(document.activeElement).toBe(exportBtn)
-    // Folded, it asks from the More actions button, which the answer returns to.
+    // Folded, it asks from the More Actions button, which the answer returns to.
     const bar = host.querySelector<HTMLElement>('.ssis-dv-bar')!
     let room = 900
     Object.defineProperties(bar, { clientWidth: { get: () => room }, scrollWidth: { get: () => exportBtn.hasAttribute('data-overflowed') ? 900 : 1000 } })
@@ -1287,13 +1287,13 @@ describe('Wave 2 Modals, Drawers & Views (C-05, C-06, H-07, H-23..H-29, M-06, M-
     expect(exportBtn.hasAttribute('data-overflowed')).toBe(true)
     const more = host.querySelector<HTMLButtonElement>('.ssis-dv-bar [data-overflow-trigger] > button')!
     ask()
-    expect(notice()!.textContent).toContain('Sensitive Data Notice')
+    expect(notice()!.textContent).toContain('Sensitive data notice')
     act(() => { (document.activeElement as HTMLElement).click() })
     expect(document.activeElement).toBe(more)
     room = 1000
     act(() => { bar.dispatchEvent(new Event('change')) })
 
-    // The format is chosen in the notice, which a folded Export button (More actions) opens too.
+    // The format is chosen in the notice, which a folded Export button (More Actions) opens too.
     const press = (role: string, name: string) => act(async () => { [...notice()!.querySelectorAll<HTMLButtonElement>(role)].find(b => b.textContent?.includes(name))!.click() })
     const { notify } = fakeWorkbench.notifications
     ask()
@@ -1327,7 +1327,7 @@ describe('Wave 2 Modals, Drawers & Views (C-05, C-06, H-07, H-23..H-29, M-06, M-
 
     // Escape in the find box empties it first; only the next one closes the bar.
     act(() => { host.querySelector<HTMLButtonElement>('button[aria-label="Find in Data Viewer"]')!.click() })
-    const box = () => host.querySelector<HTMLInputElement>('input[aria-label="Find in Data Viewer rows"]')
+    const box = () => host.querySelector<HTMLInputElement>('input[aria-label="Find in Data Viewer Rows"]')
     expect(parts()).toEqual(atRest)
     expect(box()!.closest('.ssis-dv-find-bar')!.parentElement!.className).toBe('ssis-dv-body')
     act(() => { box()!.focus() })
@@ -1670,7 +1670,7 @@ describe('Wave 2 Modals, Drawers & Views (C-05, C-06, H-07, H-23..H-29, M-06, M-
     await act(async () => { confirmApply.click(); await Promise.resolve() })
     expect(document.querySelector('.ssis-env-apply-modal [role="alert"]')?.textContent).toContain('Sync denied by server')
 
-    // H-07: Remove column button is NOT blocked at length === 1
+    // H-07: Remove Column button is NOT blocked at length === 1
     const removeColBtn = host.querySelector<HTMLButtonElement>('button[aria-label*="Remove"]')!
     expect(removeColBtn.disabled).toBe(false)
   })
@@ -2701,7 +2701,7 @@ describe('Script Task & Script Component Wave 2 UX Editors, Graphs & Modals', ()
     const useCb = lockedMount.host.querySelector<HTMLInputElement>('input[aria-label="Include upstream column RawJson"]')!
     act(() => { useCb.click() })
     expect(lockedMount.host.textContent).toContain('Row.RawJson')
-    const usageSel = lockedMount.host.querySelector<HTMLSelectElement>('select[aria-label="Usage type for RawJson"]')!
+    const usageSel = lockedMount.host.querySelector<HTMLSelectElement>('select[aria-label="Usage Type for RawJson"]')!
     act(() => { setFieldValue(usageSel, 'readWrite') })
 
     // Inputs & Outputs tab: add output column
@@ -2861,10 +2861,10 @@ describe('Script Task & Script Component Wave 2 UX Editors, Graphs & Modals', ()
     const addOutBtn = [...tierBMount.host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('Add Output Column'))!
     act(() => { addOutBtn.click() })
     act(() => { addOutBtn.click() })
-    const removeFirstBtn = tierBMount.host.querySelector<HTMLButtonElement>('button[aria-label="Remove output column OutputColumn1"]')!
+    const removeFirstBtn = tierBMount.host.querySelector<HTMLButtonElement>('button[aria-label="Remove Output Column OutputColumn1"]')!
     act(() => { removeFirstBtn.click() })
     act(() => { addOutBtn.click() })
-    const outColNames = [...tierBMount.host.querySelectorAll<HTMLInputElement>('input[aria-label="Output column name"]')].map(i => i.value)
+    const outColNames = [...tierBMount.host.querySelectorAll<HTMLInputElement>('input[aria-label="Output Column Name"]')].map(i => i.value)
     expect(outColNames).toEqual(['OutputColumn2', 'OutputColumn3'])
 
     // 2. Externalized & linked ScriptTask disables tier switch and Package-Local Script card

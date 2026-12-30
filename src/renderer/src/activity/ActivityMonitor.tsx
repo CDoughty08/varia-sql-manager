@@ -188,10 +188,10 @@ function HeaderTools({ state, snapshot, shown }: { readonly state: MonitorState;
     : costs.map(([id, probe]) => `${titled(id)}: ${Math.round(probe.costMs!)} ms`).join('\n')
   // Two compact pickers (Calm Pro's "Last 15 min"), so the title and its state keep their room in the one header row.
   return <>
-    <select className="activity-select" aria-label="Refresh interval" value={String(state.intervalSeconds)} onChange={event => activity.setInterval(state.id, Number(event.target.value))}>
+    <select className="activity-select" aria-label="Refresh Interval" value={String(state.intervalSeconds)} onChange={event => activity.setInterval(state.id, Number(event.target.value))}>
       {activityIntervalsSeconds.map(seconds => <option key={seconds} value={String(seconds)}>Every {formatInterval(seconds * 1_000)}</option>)}
     </select>
-    <select className="activity-select" aria-label="Chart window" value={String(state.windowMinutes)} onChange={event => activity.setWindow(state.id, Number(event.target.value))}>
+    <select className="activity-select" aria-label="Chart Window" value={String(state.windowMinutes)} onChange={event => activity.setWindow(state.id, Number(event.target.value))}>
       {chartWindowsMinutes.map(minutes => <option key={minutes} value={String(minutes)}>Last {formatInterval(minutes * 60_000)}</option>)}
     </select>
     <span className="activity-cost" title={`What a sample costs on the server\n${!costs.length ? 'No sample yet' : sampled.length ? detail : `When it last sampled:\n${detail}`}`}>

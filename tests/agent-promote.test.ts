@@ -474,9 +474,9 @@ describe('QOL-20 JobDiffDocument & Copy Job to Server UI workflows', () => {
     modified.resize(20)
     expect(hosts[0]!.hasAttribute('data-fits')).toBe(false)
 
-    const layout = [...host.querySelectorAll<HTMLElement>('[role="radiogroup"]')].find(group => group.getAttribute('aria-label') === 'Command diff layout')!
+    const layout = [...host.querySelectorAll<HTMLElement>('[role="radiogroup"]')].find(group => group.getAttribute('aria-label') === 'Command Diff Layout')!
     const options = [...layout.querySelectorAll<HTMLElement>('[role="radio"]')]
-    expect(options.map(option => [option.textContent, option.getAttribute('aria-checked')])).toEqual([['Side by side', 'true'], ['Inline', 'false']])
+    expect(options.map(option => [option.textContent, option.getAttribute('aria-checked')])).toEqual([['Side by Side', 'true'], ['Inline', 'false']])
     await act(async () => { options[1]!.click(); await settled() })
     expect(options.map(option => option.getAttribute('aria-checked'))).toEqual(['false', 'true'])
     expect(updates.at(-1)).toMatchObject({ renderSideBySide: false })
@@ -871,11 +871,11 @@ describe('QOL-20 JobDiffDocument & Copy Job to Server UI workflows', () => {
 
     // M2: Proxy id=1 on source ("Source_ETL_Proxy") remapped to id=99 on destination ("Source_ETL_Proxy") -> compareRows shows NO bogus proxy diff!
     const compare = fixture.jobDocuments.compareRows(docId)
-    expect(compare.some(row => row.field === 'Run as')).toBe(false)
+    expect(compare.some(row => row.field === 'Run As')).toBe(false)
     // And when user switches destination step to id=1 ("Dest_Unrelated_Proxy"), compareRows shows Source_ETL_Proxy -> Dest_Unrelated_Proxy!
     fixture.jobDocuments.updateStep(docId, 's1', { proxyId: 1 })
     const compareAfter = fixture.jobDocuments.compareRows(docId)
-    expect(compareAfter.find(row => row.field === 'Run as')).toMatchObject({ source: 'Source_ETL_Proxy', copy: 'Dest_Unrelated_Proxy' })
+    expect(compareAfter.find(row => row.field === 'Run As')).toMatchObject({ source: 'Source_ETL_Proxy', copy: 'Dest_Unrelated_Proxy' })
 
     // M1: Attaching a destination shared schedule with the SAME numeric id=1 as source schedule id=1
     // must NOT be treated as sharing the source schedule, must NOT be deleted when toggling source schedule,
@@ -980,7 +980,7 @@ describe('QOL-20 JobDiffDocument & Copy Job to Server UI workflows', () => {
     expect(await fixture.jobDocuments.save(proxyDocId)).toBe(false)
     expect(fixture.api.executeObjectAction).not.toHaveBeenCalled()
 
-    // Confirming "Use Agent Service Account" clears the blocking error and allows Save
+    // Confirming "Use Agent service account" clears the blocking error and allows Save
     fixture.jobDocuments.acceptPromoteServiceAccount(proxyDocId, 's1')
     expect(fixture.jobDocuments.promotePreflight(proxyDocId)!.ready).toBe(true)
     expect(fixture.jobDocuments.canSave(proxyDocId)).toBe(true)
@@ -1384,7 +1384,7 @@ describe('QOL-20 JobDiffDocument & Copy Job to Server UI workflows', () => {
     expect(cutSummary).not.toContain('Identical (0 differences)')
     expect(cutSummary).toContain('Command was cut')
 
-    // Should fix 3: On Managed Instance, SSIS step under ETL_Proxy blocks Save (error) until confirmed via "Use Agent Service Account"
+    // Should fix 3: On Managed Instance, SSIS step under ETL_Proxy blocks Save (error) until confirmed via "Use Agent service account"
     const ssisProxiedSrc = makeJobModel({
       alerts: [],
       schedules: [],
@@ -1418,7 +1418,7 @@ describe('QOL-20 JobDiffDocument & Copy Job to Server UI workflows', () => {
     expect(miReport.ready).toBe(false)
     expect(miReport.findings.find(f => f.id === 'proxy:unsupported:s1')?.severity).toBe('error')
 
-    // Verify MI UI offers "Use Agent Service Account" and clears blocking error on click
+    // Verify MI UI offers "Use Agent service account" and clears blocking error on click
     const fixture = workbenchFixture()
     cleanups.push(() => fixture.dispose())
     fixture.api.push(readyBackend())
@@ -1435,7 +1435,7 @@ describe('QOL-20 JobDiffDocument & Copy Job to Server UI workflows', () => {
     await settled()
     expect(fixture.jobDocuments.canSave(miDocId)).toBe(false)
     const miHost = await mount(fixture as unknown as Workbench, createElement(JobDocument, { documentId: miDocId }))
-    const acceptMiBtn = [...miHost.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent === 'Use Agent Service Account')!
+    const acceptMiBtn = [...miHost.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent === 'Use Agent service account')!
     expect(acceptMiBtn).not.toBeNull()
     await act(async () => {
       acceptMiBtn.click()

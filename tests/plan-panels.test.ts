@@ -30,19 +30,19 @@ it('asks at the button before clearing pinned plan snapshots, and keeps the focu
   await view.render()
 
   // A button that reads Unpin while the snapshot is pinned is not a pressed toggle as well.
-  const pin = () => view.host.querySelector('[aria-label="Pin snapshot"], [aria-label="Unpin snapshot"]')!, before = pin().getAttribute('aria-label')
-  for (const name of [before === 'Pin snapshot' ? 'Unpin snapshot' : 'Pin snapshot', before]) {
+  const pin = () => view.host.querySelector('[aria-label="Pin Snapshot"], [aria-label="Unpin Snapshot"]')!, before = pin().getAttribute('aria-label')
+  for (const name of [before === 'Pin Snapshot' ? 'Unpin Snapshot' : 'Pin Snapshot', before]) {
     await act(async () => { (pin() as HTMLButtonElement).click() })
     expect([pin().getAttribute('aria-label'), pin().hasAttribute('aria-pressed')]).toEqual([name, false])
   }
 
-  const clearAllBtn = [...view.host.querySelectorAll('button')].find(b => b.textContent === 'Clear all snapshots')!
+  const clearAllBtn = [...view.host.querySelectorAll('button')].find(b => b.textContent === 'Clear All Snapshots')!
   expect(clearAllBtn.getAttribute('aria-haspopup')).toBe('dialog')
   await act(async () => { clearAllBtn.click() })
 
   // Snapshot list stays intact until confirmed; alertdialog focuses Cancel as safe answer.
   expect(fixture.retainedPlans.getSnapshot().entries).toHaveLength(2)
-  const dialog = document.querySelector('[role="alertdialog"][aria-label="Clear all snapshots"]')!
+  const dialog = document.querySelector('[role="alertdialog"][aria-label="Clear All Snapshots"]')!
   expect(dialog).not.toBeNull()
   expect(dialog.textContent).toContain('1 pinned plan')
   const cancelBtn = [...dialog.querySelectorAll('button')].find(b => b.textContent === 'Cancel')!
@@ -50,21 +50,21 @@ it('asks at the button before clearing pinned plan snapshots, and keeps the focu
 
   // Cancelling leaves entries intact.
   await act(async () => { cancelBtn.click() })
-  expect(document.querySelector('[role="alertdialog"][aria-label="Clear all snapshots"]')).toBeNull()
+  expect(document.querySelector('[role="alertdialog"][aria-label="Clear All Snapshots"]')).toBeNull()
   expect(fixture.retainedPlans.getSnapshot().entries).toHaveLength(2)
 
   // Confirming clears all snapshots and focuses Compare plans instead of dropping focus to body.
   await act(async () => { clearAllBtn.click() })
-  const confirmBtn = [...document.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button')].find(b => b.textContent === 'Clear all snapshots')!
+  const confirmBtn = [...document.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button')].find(b => b.textContent === 'Clear All Snapshots')!
   await act(async () => { confirmBtn.click() })
   expect(fixture.retainedPlans.getSnapshot().entries).toHaveLength(0)
-  const compareBtn = [...view.host.querySelectorAll('button')].find(b => b.textContent === 'Compare plans')!
+  const compareBtn = [...view.host.querySelectorAll('button')].find(b => b.textContent === 'Compare Plans')!
   expect(document.activeElement).toBe(compareBtn)
 
   // Without pinned snapshots, Clear all snapshots clears immediately without a dialog and moves focus to Compare plans.
   await act(async () => { await fixture.retainedPlans.capture(sampleContext, sampleOutcome, [planSource('s3')]) })
   await view.render()
-  const clearAllUnpinned = [...view.host.querySelectorAll('button')].find(b => b.textContent === 'Clear all snapshots')!
+  const clearAllUnpinned = [...view.host.querySelectorAll('button')].find(b => b.textContent === 'Clear All Snapshots')!
   expect(clearAllUnpinned.getAttribute('aria-haspopup')).toBeNull()
   await act(async () => { clearAllUnpinned.click() })
   expect(document.querySelector('[role="alertdialog"]')).toBeNull()
@@ -80,9 +80,9 @@ it('draws the plan comparison toggles pressed and Compare selected plans as the 
   await view.render()
 
   const buttons = [...view.host.querySelectorAll<HTMLButtonElement>('.comparison-controls button')]
-  const compare = buttons.find(b => b.textContent === 'Compare selected plans')!
+  const compare = buttons.find(b => b.textContent === 'Compare Selected Plans')!
   const differences = buttons.find(b => b.textContent === 'Differences')!
-  const pairing = buttons.find(b => b.textContent === 'Pairing list')!
+  const pairing = buttons.find(b => b.textContent === 'Pairing List')!
 
   expect(compare.classList.contains('ui-button')).toBe(true)
   expect(compare.classList.contains('primary')).toBe(true)

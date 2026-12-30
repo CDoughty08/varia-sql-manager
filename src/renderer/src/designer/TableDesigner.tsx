@@ -208,7 +208,7 @@ export default function TableDesigner({ documentId }: { documentId: string }) {
     {prompt?.kind === 'script' && <SubDialog title={designerStrings.changeScriptTitle} okLabel="Yes" cancelLabel="No" onOk={() => void service.answerScript(state.id, true)} onCancel={() => void service.answerScript(state.id, false)}>
       <p>{designerStrings.changeScriptPrompt}</p>
       {prompt.warnings.map(warning => <p key={warning} className="table-designer-warning">{warning}</p>)}
-      <textarea className="table-designer-script" readOnly value={prompt.text} aria-label="Change script" spellCheck={false} rows={14} />
+      <textarea className="table-designer-script" readOnly value={prompt.text} aria-label="Change Script" spellCheck={false} rows={14} />
     </SubDialog>}
   </div>
 }

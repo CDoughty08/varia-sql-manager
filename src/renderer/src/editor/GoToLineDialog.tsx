@@ -68,7 +68,7 @@ export default function GoToLineDialog({ request }: { readonly request: GoToLine
     onSubmit={event => { event.preventDefault(); ok() }} onKeyDown={keyDown}>
     <DialogHeading id="go-to-line-title" title="Go To Line" closeLabel="Close Go To Line" onClose={close} />
     <div className="connection-scroll">
-      <label htmlFor="go-to-line-input">{`Line number (1 - ${request.lineCount}):`}</label>
+      <label htmlFor="go-to-line-input">{`Line Number (1 - ${request.lineCount}):`}</label>
       <input className="ui-field" id="go-to-line-input" type="text" inputMode="numeric" autoComplete="off" spellCheck={false} maxLength={maxLineDigits} value={text} autoFocus
         onFocus={event => event.currentTarget.select()} aria-invalid={line === undefined || undefined} aria-describedby={line === undefined ? 'go-to-line-hint' : undefined}
         onChange={event => setText(event.target.value)} />

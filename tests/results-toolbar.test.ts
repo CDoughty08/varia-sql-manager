@@ -48,26 +48,26 @@ async function setupToolbar() {
 describe('ResultsToolbar progressive disclosure chips', () => {
   it('routes a portalled menu to its query and dismisses it when leaving the view', async () => {
     const { tab, container, trigger, menu } = await setupToolbar()
-    await act(async () => trigger('White space').click())
-    expect(menu('White space')?.dataset.outputOwner).toBe(tab.id)
+    await act(async () => trigger('White Space').click())
+    expect(menu('White Space')?.dataset.outputOwner).toBe(tab.id)
     act(() => dismissOutput(container))
-    expect(menu('White space')).toBeNull()
-    expect(document.activeElement).not.toBe(trigger('White space'))
+    expect(menu('White Space')).toBeNull()
+    expect(document.activeElement).not.toBe(trigger('White Space'))
   })
 
   it('closes its menu when the other workspace covers it', async () => {
     const { container, trigger, menu } = await setupToolbar()
     container.className = 'workspace-layer'
-    await act(async () => trigger('White space').click())
-    expect(menu('White space')).not.toBeNull()
+    await act(async () => trigger('White Space').click())
+    expect(menu('White Space')).not.toBeNull()
     await act(async () => { container.dataset.workspaceHidden = 'true'; await new Promise(resolve => { setTimeout(resolve) }) })
-    expect(menu('White space')).toBeNull()
+    expect(menu('White Space')).toBeNull()
   })
 
   it('names each tool as the ⋯ menu and the grid menu do, and offers BigQuery items only for a query that can return its results', async () => {
     const f = await setupToolbar()
     const names = [...f.container.querySelectorAll('button')].map(button => button.getAttribute('aria-label')?.replace(/ \(.*\)$/, ''))
-    const more = f.container.querySelector<HTMLButtonElement>('button[aria-label="More results tools"]')!
+    const more = f.container.querySelector<HTMLButtonElement>('button[aria-label="More Results Tools"]')!
     const items = () => f.menus.resolve('output.tools', f.menuTargets.targetFor(more)!.target).flatMap(item => item.kind === 'command' ? [item] : [])
     const tools = ['output.toggleCellPreview', 'output.toggleColumnProfile', 'output.toggleRowSize', 'output.pivot', 'output.columnPicker', 'output.compare', 'output.toggleResultsTabs', 'output.exportAllExcel', 'output.closeResults'] as const
     for (const id of tools) {
@@ -107,7 +107,7 @@ describe('ResultsToolbar progressive disclosure chips', () => {
 
   it('keeps the More results tools menu tied to its run and focused grid across a rerun', async () => {
     const f = await setupToolbar()
-    const more = f.container.querySelector<HTMLButtonElement>('button[aria-label="More results tools"]')!
+    const more = f.container.querySelector<HTMLButtonElement>('button[aria-label="More Results Tools"]')!
     const args = () => argsFor(f.menuTargets.targetFor(more)!.target)
     const before = args()
     expect(before).toMatchObject({ tabId: f.tab.id, outputQueryId: 'q1',
@@ -129,7 +129,7 @@ describe('ResultsToolbar progressive disclosure chips', () => {
       f.results.setOrientation(tabId, key, { transposed: true })
       f.documents.create('Other.sql', 'SELECT 2', 'master')
     })
-    const more = f.container.querySelector<HTMLButtonElement>('button[aria-label="More results tools"]')!
+    const more = f.container.querySelector<HTMLButtonElement>('button[aria-label="More Results Tools"]')!
     const args = argsFor(f.menuTargets.targetFor(more)!.target)
     expect(f.commands.isToggled('output.transpose', args)).toBe(true)
     expect(f.commands.isToggled('output.transpose')).toBe(false)
@@ -155,79 +155,79 @@ describe('ResultsToolbar progressive disclosure chips', () => {
     const execute = vi.spyOn(commands, 'execute')
 
     // At default: compact icon-only triggers (no label text, no data-active), White space holds the toolbar Tab stop.
-    expect(trigger('White space').getAttribute('aria-label')).toBe('White space: Off')
-    expect(trigger('White space').textContent).toBe('')
-    expect(trigger('White space').hasAttribute('data-active')).toBe(false)
-    expect(trigger('White space').getAttribute('aria-haspopup')).toBe('menu')
-    expect(trigger('White space').getAttribute('aria-expanded')).toBe('false')
-    expect(trigger('White space').tabIndex).toBe(0)
-    expect(trigger('Sort text by').getAttribute('aria-label')).toBe('Sort text by: Value')
-    expect(trigger('Sort text by').textContent).toBe('')
-    expect(trigger('Sort text by').hasAttribute('data-active')).toBe(false)
-    expect(trigger('Sort text by').tabIndex).toBe(-1)
+    expect(trigger('White Space').getAttribute('aria-label')).toBe('White Space: Off')
+    expect(trigger('White Space').textContent).toBe('')
+    expect(trigger('White Space').hasAttribute('data-active')).toBe(false)
+    expect(trigger('White Space').getAttribute('aria-haspopup')).toBe('menu')
+    expect(trigger('White Space').getAttribute('aria-expanded')).toBe('false')
+    expect(trigger('White Space').tabIndex).toBe(0)
+    expect(trigger('Sort Text By').getAttribute('aria-label')).toBe('Sort Text By: Value')
+    expect(trigger('Sort Text By').textContent).toBe('')
+    expect(trigger('Sort Text By').hasAttribute('data-active')).toBe(false)
+    expect(trigger('Sort Text By').tabIndex).toBe(-1)
 
     // Choose Spaces via the popover: executes output.showSpaces and expands into a tinted chip showing "Spaces".
-    await act(async () => { trigger('White space').click() })
-    expect(trigger('White space').getAttribute('aria-expanded')).toBe('true')
-    expect(items('White space').map(item => item.getAttribute('aria-checked'))).toEqual(['true', 'false', 'false'])
-    await act(async () => { items('White space')[1].click() })
+    await act(async () => { trigger('White Space').click() })
+    expect(trigger('White Space').getAttribute('aria-expanded')).toBe('true')
+    expect(items('White Space').map(item => item.getAttribute('aria-checked'))).toEqual(['true', 'false', 'false'])
+    await act(async () => { items('White Space')[1].click() })
     expect(execute).toHaveBeenCalledWith('output.showSpaces', expect.objectContaining({ tabId: expect.any(String) }), 'toolbar')
     expect(output.get(tab.id).grid?.whitespace).toBe('spaces')
     expect(settings.getSnapshot().values['queryResults.grid.whitespace']).toBe('none')
-    expect(menu('White space')).toBeNull()
-    expect(trigger('White space').getAttribute('aria-label')).toBe('White space: Spaces')
-    expect(trigger('White space').textContent).toBe('Spaces')
-    expect(trigger('White space').hasAttribute('data-active')).toBe(true)
-    expect(document.activeElement).toBe(trigger('White space'))
+    expect(menu('White Space')).toBeNull()
+    expect(trigger('White Space').getAttribute('aria-label')).toBe('White Space: Spaces')
+    expect(trigger('White Space').textContent).toBe('Spaces')
+    expect(trigger('White Space').hasAttribute('data-active')).toBe(true)
+    expect(document.activeElement).toBe(trigger('White Space'))
 
     // Choose All -> executes output.showAllWhitespace; choose Off -> turns off via output.showAllWhitespace and collapses back.
-    await act(async () => { trigger('White space').click() })
-    await act(async () => { items('White space')[2].click() })
+    await act(async () => { trigger('White Space').click() })
+    await act(async () => { items('White Space')[2].click() })
     expect(execute).toHaveBeenLastCalledWith('output.showAllWhitespace', expect.objectContaining({ tabId: expect.any(String) }), 'toolbar')
-    expect(trigger('White space').textContent).toBe('All')
-    await act(async () => { trigger('White space').click() })
-    await act(async () => { items('White space')[0].click() })
+    expect(trigger('White Space').textContent).toBe('All')
+    await act(async () => { trigger('White Space').click() })
+    await act(async () => { items('White Space')[0].click() })
     expect(settings.getSnapshot().values['queryResults.grid.whitespace']).toBe('none')
-    expect(trigger('White space').textContent).toBe('')
-    expect(trigger('White space').hasAttribute('data-active')).toBe(false)
+    expect(trigger('White Space').textContent).toBe('')
+    expect(trigger('White Space').hasAttribute('data-active')).toBe(false)
 
     // Sort text by: Chars -> output.sortTextByChars, Bytes -> output.sortTextByBytes, Value -> collapses back.
-    await act(async () => { trigger('Sort text by').click() })
-    await act(async () => { items('Sort text by')[1].click() })
+    await act(async () => { trigger('Sort Text By').click() })
+    await act(async () => { items('Sort Text By')[1].click() })
     expect(execute).toHaveBeenLastCalledWith('output.sortTextByChars', expect.objectContaining({ tabId: expect.any(String) }), 'toolbar')
-    expect(trigger('Sort text by').textContent).toBe('Chars')
-    expect(trigger('Sort text by').hasAttribute('data-active')).toBe(true)
+    expect(trigger('Sort Text By').textContent).toBe('Chars')
+    expect(trigger('Sort Text By').hasAttribute('data-active')).toBe(true)
 
-    await act(async () => { trigger('Sort text by').click() })
-    await act(async () => { items('Sort text by')[2].click() })
+    await act(async () => { trigger('Sort Text By').click() })
+    await act(async () => { items('Sort Text By')[2].click() })
     expect(execute).toHaveBeenLastCalledWith('output.sortTextByBytes', expect.objectContaining({ tabId: expect.any(String) }), 'toolbar')
-    expect(trigger('Sort text by').textContent).toBe('Bytes')
+    expect(trigger('Sort Text By').textContent).toBe('Bytes')
 
-    await act(async () => { trigger('Sort text by').click() })
-    await act(async () => { items('Sort text by')[0].click() })
+    await act(async () => { trigger('Sort Text By').click() })
+    await act(async () => { items('Sort Text By')[0].click() })
     expect(settings.getSnapshot().values['queryResults.grid.sortText']).toBe('value')
-    expect(trigger('Sort text by').textContent).toBe('')
-    expect(trigger('Sort text by').hasAttribute('data-active')).toBe(false)
+    expect(trigger('Sort Text By').textContent).toBe('')
+    expect(trigger('Sort Text By').hasAttribute('data-active')).toBe(false)
   })
 
   it('supports keyboard navigation inside popovers and returns focus to the trigger on Escape', async () => {
     const { trigger, menu, items } = await setupToolbar()
-    const ws = trigger('White space')
+    const ws = trigger('White Space')
     ws.focus()
     // ArrowDown on trigger opens the menu on the first item.
     await act(async () => { ws.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true })) })
-    expect(menu('White space')).not.toBeNull()
-    expect(document.activeElement).toBe(items('White space')[0])
+    expect(menu('White Space')).not.toBeNull()
+    expect(document.activeElement).toBe(items('White Space')[0])
     // ArrowDown moves to Spaces, End moves to All, Home moves back to Off.
     await act(async () => { document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true })) })
-    expect(document.activeElement).toBe(items('White space')[1])
+    expect(document.activeElement).toBe(items('White Space')[1])
     await act(async () => { document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true })) })
-    expect(document.activeElement).toBe(items('White space')[2])
+    expect(document.activeElement).toBe(items('White Space')[2])
     await act(async () => { document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true })) })
-    expect(document.activeElement).toBe(items('White space')[0])
+    expect(document.activeElement).toBe(items('White Space')[0])
     // Escape closes the popover and returns focus to the trigger.
     await act(async () => { document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
-    expect(menu('White space')).toBeNull()
+    expect(menu('White Space')).toBeNull()
     expect(ws.getAttribute('aria-expanded')).toBe('false')
     expect(document.activeElement).toBe(ws)
   })
@@ -288,31 +288,31 @@ describe('ResultsToolbar progressive disclosure chips', () => {
   it('offers Cells, Columns and Both search modes and a clear search button that clears text and restores input focus', async () => {
     const { resultsSearch, tab, container } = await setupToolbar()
     const input = () => container.querySelector<HTMLInputElement>('.results-search input')!
-    const mode = (name: string) => container.querySelector<HTMLButtonElement>(`[role="group"][aria-label="Search in"] button[aria-label="${name}"]`)!
-    const clearButton = () => container.querySelector<HTMLButtonElement>('button[aria-label="Clear search"]')
+    const mode = (name: string) => container.querySelector<HTMLButtonElement>(`[role="group"][aria-label="Search In"] button[aria-label="${name}"]`)!
+    const clearButton = () => container.querySelector<HTMLButtonElement>('button[aria-label="Clear Search"]')
 
     // Default mode is Cells; clear button is hidden while empty.
     expect([mode('Cells'), mode('Columns'), mode('Both')].map(btn => btn.getAttribute('aria-pressed'))).toEqual(['true', 'false', 'false'])
     expect(input().placeholder).toBe('Search cells')
-    expect(input().getAttribute('aria-label')).toBe('Search results')
+    expect(input().getAttribute('aria-label')).toBe('Search Results')
     expect(clearButton()).toBeNull()
 
     // Switch through Columns and Both: placeholder, aria-label and pressed state follow each mode.
     await act(async () => { mode('Columns').click() })
     expect([mode('Cells'), mode('Columns'), mode('Both')].map(btn => btn.getAttribute('aria-pressed'))).toEqual(['false', 'true', 'false'])
-    expect(input().placeholder).toBe('Search column names')
-    expect(input().getAttribute('aria-label')).toBe('Search column names')
+    expect(input().placeholder).toBe('Search Column Names')
+    expect(input().getAttribute('aria-label')).toBe('Search Column Names')
 
     await act(async () => { mode('Both').click() })
     expect([mode('Cells'), mode('Columns'), mode('Both')].map(btn => btn.getAttribute('aria-pressed'))).toEqual(['false', 'false', 'true'])
     expect(input().placeholder).toBe('Search cells & columns')
-    expect(input().getAttribute('aria-label')).toBe('Search cells and columns')
+    expect(input().getAttribute('aria-label')).toBe('Search Cells and Columns')
 
     // Entering text reveals the clear button; clicking it clears the search and returns focus to the input.
     await act(async () => { resultsSearch.setText(tab.id, 'id', true) })
     expect(input().value).toBe('id')
     expect(clearButton()).not.toBeNull()
-    expect(clearButton()!.title).toBe('Clear search (Escape)')
+    expect(clearButton()!.title).toBe('Clear Search (Escape)')
     await act(async () => { clearButton()!.click() })
     expect(input().value).toBe('')
     expect(resultsSearch.of(tab.id).text).toBe('')
@@ -322,7 +322,7 @@ describe('ResultsToolbar progressive disclosure chips', () => {
 
   it('closes a menu on Tab with the focus back on its button, from where the browser moves it on', async () => {
     const { trigger, menu } = await setupToolbar()
-    for (const name of ['White space', 'Sort text by'] as const) for (const shiftKey of [false, true]) {
+    for (const name of ['White Space', 'Sort Text By'] as const) for (const shiftKey of [false, true]) {
       await act(async () => { trigger(name).click() })
       const tab = new KeyboardEvent('keydown', { key: 'Tab', shiftKey, bubbles: true, cancelable: true })
       await act(async () => { document.activeElement!.dispatchEvent(tab) })
@@ -341,7 +341,7 @@ describe('ResultsToolbar progressive disclosure chips', () => {
       if (menu) hidden.push(menu.style.visibility === 'hidden')
       focus.call(this, options)
     })
-    for (const [name, prefix] of [['White space', 'White space'], ['Sort text by', 'Sort text by']] as const) {
+    for (const [name, prefix] of [['White Space', 'White Space'], ['Sort Text By', 'Sort Text By']] as const) {
       hidden.length = 0
       await act(async () => { trigger(prefix).click() })
       expect(hidden).toContain(false)

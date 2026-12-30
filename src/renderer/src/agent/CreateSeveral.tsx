@@ -144,7 +144,7 @@ function ColumnsPanel({ state, service, several, context }: TableProps) {
     <div className="agent-several-columns">
       {groups.map(group => <fieldset key={group}><legend>{group}</legend>
         {context.columns.filter(column => column.group === group).map(column => <label key={column.id} className="agent-copy-check">
-          <input type="checkbox" checked={several.table.columns.includes(column.id)} disabled={column.id === 'name'} onChange={event => service.setSeveralColumn(state.id, column.id, event.target.checked)} />{column.label}
+          <input type="checkbox" checked={several.table.columns.includes(column.id)} disabled={column.id === 'name'} onChange={event => service.setSeveralColumn(state.id, column.id, event.target.checked)} />{column.checkboxLabel ?? column.label}
         </label>)}
       </fieldset>)}
     </div>
@@ -269,11 +269,11 @@ function Results({ state, service, several, context, checks }: TableProps) {
     <p className="agent-copy-inline">
       {several.phase === 'review' && <>
         <button type="button" className="primary" disabled={!sending || !service.live(state.id)} onClick={() => void service.createSeveralJobs(state.id)}>{createSeveralText.create(sending)}</button>
-        <button type="button" data-agent-job-focus onClick={() => service.severalToTable(state.id)}>{createSeveralText.backToTable}</button>
+        <button type="button" data-agent-job-focus onClick={() => service.severalToTable(state.id)}>{createSeveralText.backToTableButton}</button>
       </>}
       {several.phase === 'done' && <>
         <button type="button" className="primary" data-agent-job-focus={!pending.length || undefined} disabled={several.enabling} onClick={() => service.closeSeveral(state.id)}>{createSeveralText.close}</button>
-        {pending.length > 0 && <button type="button" data-agent-job-focus disabled={several.enabling} onClick={() => service.severalToTable(state.id)}>{createSeveralText.backToTable}</button>}
+        {pending.length > 0 && <button type="button" data-agent-job-focus disabled={several.enabling} onClick={() => service.severalToTable(state.id)}>{createSeveralText.backToTableButton}</button>}
         {disabled > 0 && <button type="button" disabled={several.enabling || !service.live(state.id)} onClick={() => void service.enableSeveralCreated(state.id)}>{createSeveralText.enable(disabled)}</button>}
         {pending.length > 0 && <span className="field-note">{createSeveralText.backHint}</span>}
       </>}

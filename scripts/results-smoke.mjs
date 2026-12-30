@@ -48,7 +48,7 @@ const clipboard = () => application.evaluate(({ clipboard }) => clipboard.readTe
 const setClipboard = text => application.evaluate(({ clipboard }, value) => clipboard.writeText(value), text)
 const status = () => outputStatus(page)
 const queryTabs = () => documentTabs(page).getByRole('tab')
-const server = () => page.getByLabel('Query server', { exact: true })
+const server = () => page.getByLabel('Query Server', { exact: true })
 /** A result's grid by the result's name, as its accessible name starts ("Result 2 of 3, …"). */
 const grid = (name = 'Result 1') => resultGrid(page, name)
 const scroller = (name = 'Result 1') => grid(name).locator(gridPart.scroller)
@@ -379,7 +379,7 @@ try {
   await valueList.evaluate(list => { list.scrollTop = list.scrollHeight })
   await expect(names.getByRole('option', { name: 'Société 0000999995 SARL (1)', exact: true })).toBeChecked()
   expect(await valueList.getByRole('option').count()).toBeLessThan(100)
-  await names.getByRole('searchbox', { name: 'Search values', exact: true }).fill('0000999995')
+  await names.getByRole('searchbox', { name: 'Search Values', exact: true }).fill('0000999995')
   await expect(names).toContainText('1 of 1,000,000 values match.')
   await expect(names.getByRole('option', { name: 'Société 0000999995 SARL (1)', exact: true })).toBeChecked()
   await names.getByRole('button', { name: 'Cancel', exact: true }).click()
@@ -742,11 +742,11 @@ try {
   await expect(outputTab(/^Execution plan/)).toHaveAccessibleName('Execution plan, 1 plan')
   expect(await planParseCalls()).toBe(parsesBeforePlan)
   await outputTab(/^Execution plan/).click()
-  await expect(planViewer(page).getByRole('combobox', { name: 'Plan statement' }).getByRole('option')).toHaveCount(2)
+  await expect(planViewer(page).getByRole('combobox', { name: 'Plan Statement' }).getByRole('option')).toHaveCount(2)
   await expect(planViewer(page).getByRole('treeitem')).toHaveCount(2)
   await expect(planCanvas(page).locator('canvas')).toHaveCount(1)
   expect(await planParseCalls()).toBe(parsesBeforePlan + 1)
-  await planViewer(page).getByRole('button', { name: 'Fit statement', exact: true }).click()
+  await planViewer(page).getByRole('button', { name: 'Fit Statement', exact: true }).click()
   const operatorStats = page.getByRole('tooltip').filter({ hasText: 'Index Scan' })
   await planCanvas(page).focus()
   // A late canvas resize dismisses a pending tooltip. Re-enter the right-hand operator if that happens.
@@ -765,10 +765,10 @@ try {
   await expect(operatorStats).toHaveCount(0)
   await planViewer(page).getByRole('treeitem').filter({ hasText: 'Index Scan' }).click()
   await expect(planViewer(page).getByRole('complementary', { name: 'Plan properties' })).toContainText('PlanAffectingConvert')
-  await planViewer(page).getByRole('searchbox', { name: 'Find plan operators' }).fill('Customers')
+  await planViewer(page).getByRole('searchbox', { name: 'Find Plan Operators' }).fill('Customers')
   await expect(planViewer(page).getByRole('treeitem')).toHaveCount(1)
-  await planViewer(page).getByRole('searchbox', { name: 'Find plan operators' }).fill('')
-  const planZoom = planViewer(page).getByRole('button', { name: 'Reset zoom to 100%', exact: true })
+  await planViewer(page).getByRole('searchbox', { name: 'Find Plan Operators' }).fill('')
+  const planZoom = planViewer(page).getByRole('button', { name: 'Reset Zoom to 100%', exact: true })
   await planZoom.click()
   await expect(planZoom).toHaveText('100%')
   const touch = await page.context().newCDPSession(page)
@@ -796,7 +796,7 @@ try {
   expect(await planParseCalls()).toBe(parsesBeforePlan + 1)
   await expect(planZoom).toHaveText('100%')
   await expect(planViewer(page).getByRole('treeitem').filter({ hasText: 'Index Scan' })).toHaveAttribute('aria-selected', 'true')
-  await planViewer(page).getByRole('button', { name: 'Open plan document', exact: true }).click()
+  await planViewer(page).getByRole('button', { name: 'Open Plan Document', exact: true }).click()
   await expect(activeDocument(page)).toContainText('ExecutionPlan1.sqlplan')
   // A saved plan document fills the editor even on a 1024×768 display with enlarged output in the query.
   await expect(outputPane(page)).toHaveCount(0)
@@ -804,15 +804,15 @@ try {
   await expect(planCanvas(page).locator('canvas')).toHaveCount(1)
   expect(await planParseCalls()).toBe(parsesBeforePlan + 2)
   await planViewer(page).getByRole('treeitem').filter({ hasText: 'Index Scan' }).click()
-  await planViewer(page).getByRole('button', { name: 'Reset zoom to 100%', exact: true }).click()
-  await planViewer(page).getByRole('button', { name: 'Zoom in', exact: true }).click()
-  const documentZoom = await planViewer(page).getByRole('button', { name: 'Reset zoom to 100%', exact: true }).innerText()
+  await planViewer(page).getByRole('button', { name: 'Reset Zoom to 100%', exact: true }).click()
+  await planViewer(page).getByRole('button', { name: 'Zoom In', exact: true }).click()
+  const documentZoom = await planViewer(page).getByRole('button', { name: 'Reset Zoom to 100%', exact: true }).innerText()
   await page.getByRole('radio', { name: 'XML source', exact: true }).click()
   await page.getByRole('radio', { name: 'Graph', exact: true }).click()
   await expect(planCanvas(page).locator('canvas')).toHaveCount(1)
   expect(await planParseCalls()).toBe(parsesBeforePlan + 2)
   await expect(planViewer(page).getByRole('treeitem').filter({ hasText: 'Index Scan' })).toHaveAttribute('aria-selected', 'true')
-  await expect(planViewer(page).getByRole('button', { name: 'Reset zoom to 100%', exact: true })).toHaveText(documentZoom)
+  await expect(planViewer(page).getByRole('button', { name: 'Reset Zoom to 100%', exact: true })).toHaveText(documentZoom)
   await page.emulateMedia({ forcedColors: 'active' })
   await page.getByRole('radio', { name: 'XML source', exact: true }).click()
   await page.getByRole('radio', { name: 'Graph', exact: true }).click()
@@ -822,7 +822,7 @@ try {
   expect(await planParseCalls()).toBe(parsesBeforePlan + 2)
   await page.emulateMedia({ forcedColors: 'none' })
   await expect(planCanvas(page).locator('canvas')).toHaveCount(1)
-  await expect(planViewer(page).getByRole('button', { name: 'Reset zoom to 100%', exact: true })).toHaveText(documentZoom)
+  await expect(planViewer(page).getByRole('button', { name: 'Reset Zoom to 100%', exact: true })).toHaveText(documentZoom)
   await queryTabs().first().click()
   await queryTabs().filter({ hasText: 'ExecutionPlan1.sqlplan' }).click()
   await expect(planCanvas(page).locator('canvas')).toHaveCount(1)
@@ -1109,7 +1109,7 @@ try {
   await expect(jobNotice(page)).toHaveText('Copied 20 rows. 10 values were truncated.')
   await expect(outputAnnouncer(page)).toHaveText('Copied 20 rows. 10 values were truncated.')
   // A notice alone opens a popover only where the inline feedback is folded away.
-  const feedbackTrigger = outputPane(page).getByRole('button', { name: 'Output progress', exact: true })
+  const feedbackTrigger = outputPane(page).getByRole('button', { name: 'Output Progress', exact: true })
   await resize(1024, 700)
   await expect(jobNotice(page)).toBeHidden()
   await openOutputProgress(page)
@@ -1780,8 +1780,8 @@ try {
   await expect(outputTab(/^Execution plan/)).toHaveAccessibleName('Execution plan, 2 plans')
   await outputTab(/^Execution plan/).click()
   await expect(planCanvas(page).locator('canvas')).toHaveCount(1)
-  await expect(planViewer(page).getByRole('combobox', { name: 'Plan statement' }).getByRole('option')).toHaveCount(4)
-  await planViewer(page).getByRole('button', { name: 'Open plan document', exact: true }).click()
+  await expect(planViewer(page).getByRole('combobox', { name: 'Plan Statement' }).getByRole('option')).toHaveCount(4)
+  await planViewer(page).getByRole('button', { name: 'Open Plan Document', exact: true }).click()
   await expect(valueTab('ExecutionPlan3.sqlplan')).toHaveAttribute('aria-selected', 'true')
   await page.keyboard.press('Control+W')
   await expect(queryTabs()).toHaveCount(1)
@@ -1789,9 +1789,9 @@ try {
   await run('SELECT 42 -- ACTUAL_PLAN_FIXTURE UNREADABLE_PLAN')
   await outputTab(/^Execution plan/).click()
   await expect(planViewer(page).getByRole('status').filter({ hasText: 'Plan 2 · Batch 2' })).toBeVisible()
-  await expect(planViewer(page).getByRole('combobox', { name: 'Plan statement' }).getByRole('option')).toHaveCount(2)
-  await planViewer(page).getByRole('combobox', { name: 'Plan XML source' }).selectOption({ label: 'Plan 2 · Batch 2' })
-  await planViewer(page).getByRole('button', { name: 'Open plan document', exact: true }).click()
+  await expect(planViewer(page).getByRole('combobox', { name: 'Plan Statement' }).getByRole('option')).toHaveCount(2)
+  await planViewer(page).getByRole('combobox', { name: 'Plan XML Source' }).selectOption({ label: 'Plan 2 · Batch 2' })
+  await planViewer(page).getByRole('button', { name: 'Open Plan Document', exact: true }).click()
   await expect(valueTab('ExecutionPlan4.sqlplan')).toHaveAttribute('aria-selected', 'true')
   await page.getByRole('radio', { name: 'XML source', exact: true }).click()
   expect(await editorText()).toContain('<unavailable-plan')
@@ -1818,8 +1818,8 @@ try {
   await run('SELECT 42 -- MIXED_PLAN_FIXTURE', { running: true })
   await expect(outputTab(/^Execution plan/)).toHaveAccessibleName('Execution plan, 2 plans')
   await outputTab(/^Execution plan/).click()
-  const xmlSource = planViewer(page).getByRole('combobox', { name: 'Plan XML source' })
-  const planStatement = planViewer(page).getByRole('combobox', { name: 'Plan statement' })
+  const xmlSource = planViewer(page).getByRole('combobox', { name: 'Plan XML Source' })
+  const planStatement = planViewer(page).getByRole('combobox', { name: 'Plan Statement' })
   await expect(planStatement.getByRole('option')).toHaveCount(4)
   await planStatement.selectOption({ index: 2 })
   await xmlSource.selectOption({ label: 'Result 2, plan 1' })
@@ -1829,7 +1829,7 @@ try {
   await expect(xmlSource.locator('option:checked')).toHaveText('Result 2, plan 1')
   await expect(planStatement.locator('option:checked')).toHaveText(/^5\. Est\. 31% of batch · SELECT SUM/)
   await expect(planStatement.getByRole('option').first()).toHaveText('1. Est. 31% of batch · SELECT · Batch 1, repetition 2')
-  await planViewer(page).getByRole('button', { name: 'Open plan document', exact: true }).click()
+  await planViewer(page).getByRole('button', { name: 'Open Plan Document', exact: true }).click()
   await page.getByRole('radio', { name: 'XML source', exact: true }).click()
   expect(await editorText()).toContain('dbo.PickedPlan')
   await page.keyboard.press('Control+W')
@@ -1969,7 +1969,7 @@ try {
   await expect(status()).toContainText(/^Completed with errors · /)
   // Seeing the errors clears the unread dot, while their indicator stays until a new run replaces them.
   await page.keyboard.press('Control+R')
-  await expect(showOutput(page)).toHaveAccessibleName(`Show output for ${await activeDocumentName(page)}, contains errors`)
+  await expect(showOutput(page)).toHaveAccessibleName(`Output Hidden. Show Output for ${await activeDocumentName(page)}, contains errors`)
   await showOutput(page).press('Enter')
   await expect(outputTab(/^Messages/)).toBeFocused()
   const readEntries = () => messageLines(page).evaluateAll((items, error) => items
@@ -2336,7 +2336,7 @@ try {
   await selectedOnly.click()
   await expect(selectedOnly).toHaveAttribute('aria-pressed', 'true')
   await expect(columnProfile(page).getByRole('region')).toHaveCount(1)
-  await columnProfile(page).getByRole('button', { name: 'Show all', exact: true }).click()
+  await columnProfile(page).getByRole('button', { name: 'Show All', exact: true }).click()
   await expect(selectedOnly).toHaveAttribute('aria-pressed', 'false')
   await expect(columnProfile(page).getByRole('region')).toHaveCount(liveColumns.length)
   await profileCard(page, 'id').click()
@@ -2489,9 +2489,9 @@ try {
   // The rows its source holds, not the none it had when it opened.
   await expect(pivotFacts(page)).toHaveText('100 rows')
   await expect(pivoting.getByRole('combobox', { name: 'Pivot source', exact: true })).toHaveCount(0)
-  await pivoting.getByRole('combobox', { name: 'Add row group', exact: true }).selectOption({ label: 'active' })
-  await expect(pivoting.getByRole('button', { name: 'Remove row group active', exact: true })).toBeVisible()
-  await pivoting.getByRole('button', { name: 'Add value', exact: true }).click()
+  await pivoting.getByRole('combobox', { name: 'Add Row Group', exact: true }).selectOption({ label: 'active' })
+  await expect(pivoting.getByRole('button', { name: 'Remove Row Group active', exact: true })).toBeVisible()
+  await pivoting.getByRole('button', { name: 'Add Value', exact: true }).click()
   await pivoting.getByRole('combobox', { name: 'Value 2 aggregate', exact: true }).selectOption({ label: 'Max' })
   await expect(pivoting.getByRole('combobox', { name: 'Value 2 column', exact: true })).toHaveValue('0')
   // Sum and Average take only numbers: the text name column is not offered for them.
@@ -2517,7 +2517,7 @@ try {
   // A second build, without Max of id, replaces the group's Pivot in place: still one Pivot, in the same slot (its entry
   // key), now of two columns.
   const pivotEntry = await resultEntryKey(pivoted)
-  await pivoting.getByRole('button', { name: 'Remove value 2', exact: true }).click()
+  await pivoting.getByRole('button', { name: 'Remove Value 2', exact: true }).click()
   await pivoting.getByRole('button', { name: 'Build Pivot', exact: true }).click()
   await expect(pivoted.getByRole('columnheader', { name: /^Count of rows/ })).toHaveCount(1)
   await expect(pivoted.getByRole('columnheader', { name: /^Max of id/ })).toHaveCount(0)
@@ -2546,7 +2546,7 @@ try {
   await pivotToggle.click()
   await expect(pivotToggle).toHaveAttribute('aria-expanded', 'false')
   const pivotFilters = outputPane(page).getByRole('group', { name: 'Filters of Result 1', exact: true })
-  await pivotFilters.getByRole('button', { name: 'Remove filter 10 selected rows', exact: true }).click()
+  await pivotFilters.getByRole('button', { name: 'Remove Filter 10 selected rows', exact: true }).click()
   await expect(updatePivot).toBeEnabled()
   await updatePivot.click()
   await expect(updatePivot).toHaveCount(0)
@@ -2579,7 +2579,7 @@ try {
   await outputMenu.getByRole('menuitem', { name: 'Pivot', exact: true }).click()
   await page.getByRole('menu', { name: 'Pivot', exact: true }).getByRole('menuitem', { name: 'Update Pivot', exact: true }).click()
   await expect(updatePivot).toHaveCount(0)
-  await pivotFilters.getByRole('button', { name: "Remove filter active = '1'", exact: true }).click()
+  await pivotFilters.getByRole('button', { name: "Remove Filter active = '1'", exact: true }).click()
   await expect(updatePivot).toBeVisible()
   await filterActive(3, 'Filter for Selected Values')
   await expect(pivotFilters).toContainText("active = '1'")
@@ -2614,16 +2614,16 @@ try {
     await cell(0, column, pivoted).click({ button: 'right' })
     await outputMenu.getByRole('menuitem', { name: 'Filter', exact: true }).click()
     await page.getByRole('menu', { name: 'Filter', exact: true }).getByRole('menuitem', { name: 'Filter for Selected Values', exact: true }).click()
-    await expect(ownFilters.getByRole('button', { name: /^Remove filter / })).toHaveCount(count)
+    await expect(ownFilters.getByRole('button', { name: /^Remove Filter / })).toHaveCount(count)
   }
   await pivotToggle.click()
   await expect(pivotToggle).toHaveAttribute('aria-expanded', 'false')
   // The filter removed while it is collapsed: marked, and expanding it shows it, so it rebuilds by itself.
-  await pivotFilters.getByRole('button', { name: "Remove filter active = '0'", exact: true }).click()
+  await pivotFilters.getByRole('button', { name: "Remove Filter active = '0'", exact: true }).click()
   await expect(updatePivot).toBeVisible()
   // In a narrow pane its filters are cut off, never Update, Save and Close after them.
   expect(await captionButtonsCut(pivotToggle, 460)).toEqual([])
-  await ownFilters.getByRole('button', { name: 'Clear filters', exact: true }).click()
+  await ownFilters.getByRole('button', { name: 'Clear Filters', exact: true }).click()
   await expect(ownFilters).toHaveCount(0)
   await pivotToggle.click()
   await expect(strip('Pivot of Result 1')).toContainText('Pivot of Result 1: 100 rows in 2 row groups.')
@@ -2646,8 +2646,8 @@ try {
   await settled()
   await expect(anyResultGrid(page)).toHaveCount(1)
   await show('Pivot Results').click()
-  await expect(pivoting.getByRole('button', { name: 'Remove row group active', exact: true })).toBeVisible()
-  await pivoting.getByRole('combobox', { name: 'Column group', exact: true }).selectOption({ label: 'id' })
+  await expect(pivoting.getByRole('button', { name: 'Remove Row Group active', exact: true })).toBeVisible()
+  await pivoting.getByRole('combobox', { name: 'Column Group', exact: true }).selectOption({ label: 'id' })
   await pivoting.getByRole('button', { name: 'Build Pivot', exact: true }).click()
   // The builder has two live regions (its error, and its waiting notes): the refusal is in one of them.
   await expect(pivoting.getByRole('status').filter({ hasText: 'The column group has 300 distinct values, and a pivot can have at most 256 column groups.' })).toBeVisible()
@@ -2760,7 +2760,7 @@ try {
   await expect(turned()).toHaveCount(1)
   await expect(strip()).toContainText('Showing the first 4,095 of 5,000 rows as columns. Filter the Table to see other rows.')
   await expect(grid()).toHaveAttribute('aria-colcount', '4096')
-  const findBox = resultsToolbar(page).getByRole('textbox', { name: 'Search results', exact: true })
+  const findBox = resultsToolbar(page).getByRole('textbox', { name: 'Search Results', exact: true })
   await findBox.fill('Note 4999:')
   await expect(resultsSearchCount(page)).toContainText('of 1')
   await findBox.press('Enter')
@@ -2806,7 +2806,7 @@ try {
   await expect(filterList).toContainText("id between '3' and '12'")
   await expect(caption).toContainText('3 of 100 rows')
   // Without the first filter, ids 3 to 12 with a score: 3, 5, 6, 7, 8, 10, 11, 12.
-  await filterList.getByRole('button', { name: "Remove filter active = '1'", exact: true }).click()
+  await filterList.getByRole('button', { name: "Remove Filter active = '1'", exact: true }).click()
   await expect(caption).toContainText('8 of 100 rows')
   // Duplicates in active: every row repeats a value, each group together in the order of its first row (1s, then 0s).
   await cell(0, 6).click()
@@ -2825,7 +2825,7 @@ try {
   expect(drawnAt.at(-1).drawn).toBe('')
   // Tab scrolls each button of the filters that are cut off into view, and the first filter is back once focus leaves them.
   expect(await tabThroughFilters(resultToggle(page, 'Result 1'), 250)).toEqual({ hidden: [], scrolled: true, after: 0 })
-  await filterList.getByRole('button', { name: 'Clear filters', exact: true }).click()
+  await filterList.getByRole('button', { name: 'Clear Filters', exact: true }).click()
   await expect(filterList).toHaveCount(0)
   // The focused button went with the filters: focus is on the result's caption, not lost to the page.
   await expect(outputPane(page).getByRole('button', { name: 'Result 1', exact: true })).toBeFocused()
@@ -2890,7 +2890,7 @@ try {
   await expect(caption).toContainText('1 of 100 rows')
   await expect(cell(0, 0)).toHaveText('2')
   await page.screenshot({ path: resolve('artifacts', 'results-keep-rows.png') })
-  await filterList.getByRole('button', { name: 'Remove filter 1 selected row', exact: true }).click()
+  await filterList.getByRole('button', { name: 'Remove Filter 1 selected row', exact: true }).click()
   await expect(filterList).toHaveCount(0)
   await expect(caption).toContainText('100 rows')
   await expect(caption).not.toContainText(' of ')
@@ -2907,7 +2907,7 @@ try {
   await header('name').hover()
   await header('name').locator(gridPart.funnelButton).click()
   await expect(funnel('name').getByRole('option', { name: 'Customer 0000000001 GmbH (1)', exact: true })).toBeChecked()
-  await expect(funnel('name').getByRole('searchbox', { name: 'Search values', exact: true })).toBeFocused()
+  await expect(funnel('name').getByRole('searchbox', { name: 'Search Values', exact: true })).toBeFocused()
   await expect(funnel('name')).toContainText('100 values in 100 rows.')
   // It opens beside its column, covering none of it, and its corner grip resizes it; the size is remembered (a setting).
   const across = async box => { const column = await header('name').boundingBox(); return box.x >= column.x + column.width || box.x + box.width <= column.x }
@@ -2966,12 +2966,12 @@ try {
   const activeAction = () => actionList.evaluate(list => list.ownerDocument.getElementById(list.getAttribute('aria-activedescendant') ?? '')?.getAttribute('aria-label'))
   await page.keyboard.press('ArrowLeft')
   await expect(actionList).toBeFocused()
-  await expect.poll(activeAction).toBe('Tick the selected (2)')
+  await expect.poll(activeAction).toBe('Tick the Selected (2)')
   await page.keyboard.press('ArrowDown')
   await page.keyboard.press('ArrowDown')
   await page.keyboard.press('ArrowDown')
   await page.keyboard.press('ArrowDown')
-  await expect.poll(activeAction).toBe('Untick all (2)')
+  await expect.poll(activeAction).toBe('Untick All (2)')
   await page.keyboard.press('Enter')
   await expect(funnel('active').getByRole('option', { name: '0 (66)', exact: true })).not.toBeChecked()
   await expect(funnel('active').getByRole('option', { name: '1 (34)', exact: true })).not.toBeChecked()
@@ -2999,10 +2999,10 @@ try {
   await page.keyboard.press('Alt+ArrowDown')
   const score = funnel('score')
   await expect(score.getByRole('option', { name: 'NULL (13)', exact: true })).toBeChecked()
-  await score.getByRole('searchbox', { name: 'Search values', exact: true }).fill('zzz')
+  await score.getByRole('searchbox', { name: 'Search Values', exact: true }).fill('zzz')
   await expect(score).toContainText('No values match.')
-  await score.getByRole('searchbox', { name: 'Search values', exact: true }).fill('')
-  await score.getByRole('option', { name: /^Untick all \(/ }).click()
+  await score.getByRole('searchbox', { name: 'Search Values', exact: true }).fill('')
+  await score.getByRole('option', { name: /^Untick All \(/ }).click()
   await expect(score.getByRole('option', { name: 'NULL (13)', exact: true })).not.toBeChecked()
   await score.getByRole('button', { name: 'OK', exact: true }).click()
   await expect(score.getByRole('alert')).toHaveText('Select at least one value.')
@@ -3012,7 +3012,7 @@ try {
   await expect(filterList).toContainText('score is NULL')
   // The grid has the focus back: Alt+Down opens score again, whose Clear filter takes its filter off.
   await page.keyboard.press('Alt+ArrowDown')
-  await score.getByRole('button', { name: 'Clear filter', exact: true }).click()
+  await score.getByRole('button', { name: 'Clear Filter', exact: true }).click()
   await expect(caption).toContainText('66 of 100 rows')
   await expect(header('score').locator(gridPart.funnelOn)).toHaveCount(0)
   // A custom condition, from the ids the 66 rows hold: id between 2 and 13 keeps 2, 4, 5, 7, 8, 10, 11 and 13.
@@ -3023,7 +3023,7 @@ try {
   await expect(funnel('id').getByRole('listbox', { name: 'Values', exact: true }).getByRole('option').first()).toBeDisabled()
   await funnel('id').getByRole('combobox', { name: 'Lowest value', exact: true }).selectOption({ label: '2' })
   await funnel('id').getByRole('combobox', { name: 'Highest value', exact: true }).selectOption({ label: '13' })
-  const [orderBox, conditionBox, lowBox, highBox] = await Promise.all(['Order values by', 'Condition', 'Lowest value', 'Highest value'].map(name =>
+  const [orderBox, conditionBox, lowBox, highBox] = await Promise.all(['Order Values By', 'Condition', 'Lowest value', 'Highest value'].map(name =>
     funnel('id').getByRole('combobox', { name, exact: true }).boundingBox()))
   expect(new Set([orderBox.height, conditionBox.height, lowBox.height, highBox.height]).size).toBe(1)
   expect(lowBox.y).toBeGreaterThanOrEqual(conditionBox.y + conditionBox.height)
@@ -3104,8 +3104,8 @@ try {
   // invisible characters too. The marks are drawn only: the active cell's name and Copy keep the value, and the grid's
   // menu checks the choice that is on. A window as narrow as CI's 1024 px displays may fold White space into ⋯; its
   // trigger still reports the choice, and the grid's menu then makes it.
-  const whitespaceButton = resultsToolbar(page).getByRole('button', { name: /^White space:/, includeHidden: true })
-  const whitespaceMenu = page.getByRole('menu', { name: 'White space', exact: true })
+  const whitespaceButton = resultsToolbar(page).getByRole('button', { name: /^White Space:/, includeHidden: true })
+  const whitespaceMenu = page.getByRole('menu', { name: 'White Space', exact: true })
   const choice = name => whitespaceMenu.getByRole('menuitemradio', { name: new RegExp(`^${name}\\b`) })
   const whitespaceFolded = !(await whitespaceButton.isVisible())
   const fromGridMenu = async name => {
@@ -3114,7 +3114,7 @@ try {
     await page.getByRole('menuitemcheckbox', { name }).click()
   }
   const cellText = (row, column) => cell(row, column).evaluate(element => element.textContent)
-  await expect(whitespaceButton).toHaveAttribute('aria-label', 'White space: Off')
+  await expect(whitespaceButton).toHaveAttribute('aria-label', 'White Space: Off')
   expect(await cellText(3, 2)).toBe('😀 astral')
   if (whitespaceFolded) await fromGridMenu(/^Show Spaces and Tabs/)
   else {
@@ -3122,7 +3122,7 @@ try {
     await expect(whitespaceMenu).toBeVisible()
     await choice('Spaces').click()
   }
-  await expect(whitespaceButton).toHaveAttribute('aria-label', 'White space: Spaces')
+  await expect(whitespaceButton).toHaveAttribute('aria-label', 'White Space: Spaces')
   await expect.poll(() => cellText(3, 2)).toBe('😀·astral')
   // A line break Spaces does not mark stays one line, as it shows when off.
   expect(await cellText(5, 2)).toBe('tab→line quote"\\')
@@ -3135,7 +3135,7 @@ try {
     await expect(choice('All')).toBeFocused()
     await page.keyboard.press('Enter')
   }
-  await expect(whitespaceButton).toHaveAttribute('aria-label', 'White space: All')
+  await expect(whitespaceButton).toHaveAttribute('aria-label', 'White Space: All')
   await expect.poll(() => cellText(5, 2)).toBe('tab→lineLFquote"\\')
   await expect(cell(5, 2).locator(gridPart.whitespaceBadge)).toHaveText('LF')
   expect(await cellText(4, 2)).toBe('BOMbom')
@@ -3150,7 +3150,7 @@ try {
   const shownAll = page.getByRole('menuitemcheckbox', { name: /^Show All White Space/ })
   await expect(shownAll).toHaveAttribute('aria-checked', 'true')
   await shownAll.click()
-  await expect(whitespaceButton).toHaveAttribute('aria-label', 'White space: Off')
+  await expect(whitespaceButton).toHaveAttribute('aria-label', 'White Space: Off')
   await expect(grid().locator(gridPart.whitespaceMark)).toHaveCount(0)
   expect(await cellText(5, 2)).toBe('tab line quote"\\')
   console.log('Results checks: White space marks spaces, tabs, line breaks and a BOM, from the toolbar and the grid\'s menu, while Copy and the cell\'s name keep the value.')
@@ -3168,7 +3168,7 @@ try {
   expect(await widthOf(numericHeader)).toBeGreaterThanOrEqual(64)
   await numericHeader.hover()
   await numericHeader.locator(gridPart.funnelButton).click()
-  await expect(funnel('id').getByRole('searchbox', { name: 'Search values', exact: true })).toBeFocused()
+  await expect(funnel('id').getByRole('searchbox', { name: 'Search Values', exact: true })).toBeFocused()
   await page.keyboard.press('Escape')
   await expect(funnel('id')).toHaveCount(0)
   await numericHeader.hover()
@@ -3281,7 +3281,7 @@ try {
   await expect(numericHeader.locator(gridPart.busySortButton)).toHaveCount(1)
   await expect(header('maybe')).not.toHaveAttribute('aria-sort', /./)
   // A pane too narrow for the strip and every tool folds Sort text by into ⋯; held, its trigger says so either way.
-  await expect(resultsToolbar(page).getByRole('button', { name: /^Sort text by:/, includeHidden: true })).toHaveAttribute('aria-disabled', 'true')
+  await expect(resultsToolbar(page).getByRole('button', { name: /^Sort Text By:/, includeHidden: true })).toHaveAttribute('aria-disabled', 'true')
   // A mounted Results grid must never expose its busy controls through Messages.
   await coveredByMessages()
   await expect(grid().locator(gridPart.busySortButton)).toHaveCount(1)
@@ -3348,9 +3348,9 @@ try {
   // 14e. Search in results: Ctrl+F in a grid puts the focus in the toolbar's search box; the backend finds the cells
   // (results.search) and the grid marks them, the active one outlined. Enter, Shift+Enter and F3 step through them, a
   // sort searches again through its order, Columns matches column names, and Escape clears it all.
-  const searchBox = resultsToolbar(page).getByRole('textbox', { name: 'Search results', exact: true })
+  const searchBox = resultsToolbar(page).getByRole('textbox', { name: 'Search Results', exact: true })
   const searchCount = resultsSearchCount(page), searchAnnouncer = resultsSearchAnnouncer(page)
-  const searchMode = name => resultsToolbar(page).getByRole('group', { name: 'Search in', exact: true }).getByRole('button', { name, exact: true })
+  const searchMode = name => resultsToolbar(page).getByRole('group', { name: 'Search In', exact: true }).getByRole('button', { name, exact: true })
   // Pooled slots out of view keep their last classes while hidden, so only shown marks count.
   const marked = selector => grid().locator(selector).filter({ visible: true })
   const currentMatch = marked(gridPart.searchCurrent)
@@ -3363,7 +3363,7 @@ try {
   // A 1024-wide window, as on a CI display: the box keeps its buttons clear of the groups after it.
   await resize(1024, 700)
   const clear = () => resultsToolbar(page).evaluate(toolbar => {
-    const search = toolbar.querySelector('[role="group"][aria-label="Search in"]').parentElement
+    const search = toolbar.querySelector('[role="group"][aria-label="Search In"]').parentElement
     let next = search.nextElementSibling
     while (next && next.getBoundingClientRect().width === 0) next = next.nextElementSibling
     return !!next && search.getBoundingClientRect().right <= next.getBoundingClientRect().left + 0.5
@@ -3446,7 +3446,7 @@ try {
   // Columns: id, unicode, clipped and failed hold an "i"; the others fade.
   await searchMode('Columns').click()
   await expect(searchMode('Columns')).toHaveAttribute('aria-pressed', 'true')
-  const columnBox = resultsToolbar(page).getByRole('textbox', { name: 'Search column names', exact: true })
+  const columnBox = resultsToolbar(page).getByRole('textbox', { name: 'Search Column Names', exact: true })
   // UI-175: clicking a search mode button keeps keyboard focus in the search input.
   await expect(columnBox).toBeFocused()
   await columnBox.fill('I')
@@ -3471,7 +3471,7 @@ try {
   // Both: matches column headers ("unicode", "clipped") AND cells in "clipped" and hex "bytes" (0x...0C...), keeping "bytes" undimmed while dimming the other 4 columns; steps header -> header -> cell, and Clear search clears & refocuses.
   await searchMode('Both').click()
   await expect(searchMode('Both')).toHaveAttribute('aria-pressed', 'true')
-  const bothBox = resultsToolbar(page).getByRole('textbox', { name: 'Search cells and columns', exact: true })
+  const bothBox = resultsToolbar(page).getByRole('textbox', { name: 'Search Cells and Columns', exact: true })
   await bothBox.fill('c')
   // The active cell is in "clipped", the second matching header: the search starts there.
   await expect(searchCount).toHaveText(/^2 of \d+$/)
@@ -3488,7 +3488,7 @@ try {
   await bothBox.press('Enter')
   await expect(searchCount).toHaveText(/^3 of \d+$/)
   await expect(currentMatch).toHaveText('complete 0')
-  const clearSearch = resultsToolbar(page).getByRole('button', { name: 'Clear search', exact: true })
+  const clearSearch = resultsToolbar(page).getByRole('button', { name: 'Clear Search', exact: true })
   await expect(clearSearch).toBeVisible()
   await clearSearch.click()
   await expect(bothBox).toHaveValue('')
@@ -3527,7 +3527,7 @@ try {
   // (a real browser refuses the focus to a menu not placed yet, which the vitest checks cannot show).
   // The toolbar folds tools into ⋯ when it is narrow (a CI runner's window can be), so the window is made wide enough.
   await resize(1440, 900)
-  const toolPlaces = () => resultsToolbar(page).getByRole('button').filter({ visible: true }).evaluateAll(buttons => buttons.filter(button => button.getAttribute('aria-label') !== 'Clear search')
+  const toolPlaces = () => resultsToolbar(page).getByRole('button').filter({ visible: true }).evaluateAll(buttons => buttons.filter(button => button.getAttribute('aria-label') !== 'Clear Search')
     .map(button => { const box = button.getBoundingClientRect(); return `${button.getAttribute('aria-label')} ${Math.round(box.left)} ${Math.round(box.width)}` }))
   const pivotTool = resultsToolbar(page).getByRole('button', { name: 'Pivot Results', exact: true })
   await run('-- varia-fake: sets=W1*2000')
@@ -3550,7 +3550,7 @@ try {
   await expect(searchCount).toHaveText(/^1 of \d+$/)
   expect(await toolPlaces()).toEqual(idle)
   await searchBox.press('Escape')
-  for (const [name, first, second] of [['White space', 'Off', 'Spaces'], ['Sort text by', 'Value', 'Chars']]) {
+  for (const [name, first, second] of [['White Space', 'Off', 'Spaces'], ['Sort Text By', 'Value', 'Chars']]) {
     const trigger = resultsToolbar(page).getByRole('button', { name: new RegExp(`^${name}: `) })
     const choice = label => page.getByRole('menu', { name, exact: true }).getByRole('menuitemradio', { name: new RegExp(`^${label}`) })
     for (const key of ['Enter', 'ArrowDown']) {
@@ -3619,7 +3619,7 @@ try {
   const placesAt = async (at = Array.from({ length: 13 }, (_, step) => 1440 - step * 20)) => { const all = []; for (const width of at) all.push([width, ...await places(width)]); return all }
   // Of the widths that fold alike, the narrowest has the least room to spare, so a change that folds a tool shows there.
   const tightest = all => all.filter(([, fold], at) => all[at + 1]?.[1] !== fold)
-  const progressButton = outputPane(page).getByRole('button', { name: 'Output progress', exact: true })
+  const progressButton = outputPane(page).getByRole('button', { name: 'Output Progress', exact: true })
   await run('-- varia-fake: sets=W1*6000 messages=3')
   await expect(progressButton).toHaveCount(0)
   const still = tightest(await placesAt()), widths = still.map(([width]) => width)
@@ -3636,8 +3636,8 @@ try {
   // tool up to its own button, at any of those widths.
   const chosen = async change => { await change(); return placesAt(widths) }
   const upTo = (all, name) => all.map(([width, fold, ...tools]) => { const at = tools.findIndex(tool => tool.startsWith(name)); return [width, fold, tools.length, ...tools.slice(0, Math.max(0, at))] })
-  const spaceTool = resultsToolbar(page).getByRole('button', { name: /^White space: / }), columnsTool = resultsToolbar(page).getByRole('button', { name: /^Choose Columns/ })
-  const chooseSpace = async mode => { await resize(1440, 900); await spaceTool.click(); await page.getByRole('menu', { name: 'White space', exact: true }).getByRole('menuitemradio', { name: new RegExp(`^${mode}`) }).click(); await expect(spaceTool).toHaveAccessibleName(`White space: ${mode}`) }
+  const spaceTool = resultsToolbar(page).getByRole('button', { name: /^White Space: / }), columnsTool = resultsToolbar(page).getByRole('button', { name: /^Choose Columns/ })
+  const chooseSpace = async mode => { await resize(1440, 900); await spaceTool.click(); await page.getByRole('menu', { name: 'White Space', exact: true }).getByRole('menuitemradio', { name: new RegExp(`^${mode}`) }).click(); await expect(spaceTool).toHaveAccessibleName(`White Space: ${mode}`) }
   const pinName = async verb => {
     await resize(1440, 900)
     await columnsTool.click()
@@ -3647,7 +3647,7 @@ try {
     await expect(picker).toHaveCount(0)
     await expect(columnsTool).toHaveAccessibleName(verb === 'Pin' ? /1 pinned/ : 'Choose Columns')
   }
-  expect(upTo(await chosen(() => chooseSpace('Spaces')), 'White space')).toEqual(upTo(still, 'White space'))
+  expect(upTo(await chosen(() => chooseSpace('Spaces')), 'White Space')).toEqual(upTo(still, 'White Space'))
   await chooseSpace('Off')
   expect(upTo(await chosen(() => pinName('Pin')), 'Choose Columns')).toEqual(upTo(still, 'Choose Columns'))
   // Transposed comes and goes at one place: Headers beside it moves no tool up to it, a pinned column's label among them,
@@ -3781,7 +3781,7 @@ try {
       await expect(diff.getByRole('rowheader')).toHaveCount(rows)
       await expect.poll(() => comparisonControls(diffTools)).toEqual(places)
     }
-    await pressTool('Next difference')
+    await pressTool('Next Difference')
     await expect(diffPosition).toContainText(/Change \d of 3/)
     await expect.poll(() => comparisonControls(diffTools)).toEqual(places)
     for (const [rows, count] of [['Changes only', 4], ['All rows', 5]]) {
@@ -3947,7 +3947,7 @@ try {
   await page.keyboard.press('Alt+Shift+F5')
   await expect(spoken).toContainText('Change 3 of 3')
   await activeAt(5, 0)
-  await nav.getByRole('button', { name: 'Previous difference', exact: true }).click()
+  await nav.getByRole('button', { name: 'Previous Difference', exact: true }).click()
   await expect(spoken).toContainText('Change 2 of 3')
   await activeAt(3, 0)
   await cell(2, 0, diff).click()
@@ -4026,7 +4026,7 @@ try {
   await resize(...fullSize)
   await cell(0, 0, grid('Result 1')).click({ button: 'right' })
   await outputMenu.getByRole('menuitem', { name: 'Compare Results…', exact: true }).click()
-  await picker.getByRole('button', { name: 'Swap old and new' }).click()
+  await picker.getByRole('button', { name: 'Swap Old and New' }).click()
   await expect(picker.getByRole('group', { name: 'Old side' })).toContainText('Result 1')
   await picker.getByRole('button', { name: 'Show It', exact: true }).click()
   await expect(diff).toBeFocused()
@@ -4036,7 +4036,7 @@ try {
   await outputMenu.getByRole('menuitem', { name: 'Compare Results…', exact: true }).click()
   await expect(picker.getByRole('group', { name: 'Old side' })).toContainText('Result 1')
   await expect(picker.getByRole('button', { name: 'Show It', exact: true })).toBeVisible()
-  await picker.getByRole('button', { name: 'Swap old and new' }).click()
+  await picker.getByRole('button', { name: 'Swap Old and New' }).click()
   await expect(picker.getByRole('group', { name: 'Old side' })).toContainText('Result 2')
   // Enter on Exact text compares, as in a form with one button.
   await picker.getByRole('checkbox', { name: 'Exact text' }).press('Enter')
@@ -4045,7 +4045,7 @@ try {
   await expect(picker).toHaveCount(0)
   await expect(page.getByText('Differences: Result 2 → Result 1', { exact: true })).toBeVisible()
   // Result 3's ⇄ goes to the comparison the run has the other way round (Result 4) rather than making another one.
-  await diffTools.getByRole('button', { name: 'Swap sides', exact: true }).click()
+  await diffTools.getByRole('button', { name: 'Swap Sides', exact: true }).click()
   await expect(second).toBeFocused()
   await expect(page.getByText('Differences: Result 1 → Result 2', { exact: true })).toBeVisible()
   // The comparison toolbar folds Exact text, Layout, Rows and Match into ⋯ when narrow (a CI runner's window can be), so
@@ -4068,7 +4068,7 @@ try {
   // side still links to its input.
   const secondTools = comparisonTools(page, 'Result 4')
   await expect(secondTools.getByRole('group', { name: 'Sides' })).toContainText('Result 2 (closed)')
-  for (const name of ['Swap sides', 'One row', 'Two rows', 'Exact text']) {
+  for (const name of ['Swap Sides', 'One row', 'Two rows', 'Exact text']) {
     await expect(secondTools.getByRole('button', { name, exact: true })).toHaveAttribute('aria-disabled', 'true')
     await expect(secondTools.getByRole('button', { name, exact: true })).toHaveAttribute('title', /unavailable because Result 2 is closed$/)
   }
@@ -4338,7 +4338,7 @@ try {
   // More rows arrive while hidden. Their indicator names this query, and Enter returns to its selected view.
   const queryName = await activeDocumentName(page)
   await page.keyboard.press('Control+R')
-  await expect(showOutput(page)).toHaveAccessibleName(`Show output for ${queryName}, new output`)
+  await expect(showOutput(page)).toHaveAccessibleName(`Output Hidden. Show Output for ${queryName}, new output`)
   await expect(outputPane(page)).toHaveCount(0)
   await showOutput(page).press('Enter')
   await expect(outputTab(/^Results/)).toBeFocused()
@@ -4438,7 +4438,7 @@ try {
   }
   const statusLayout = () => page.evaluate(part => {
     const bar = document.querySelector(part.statusBar), box = bar.getBoundingClientRect()
-    const parts = { backend: bar.firstElementChild, cancel: bar.querySelector('button[aria-label="Cancel scripting"]'), place: bar.querySelector(part.editorStatus), memory: bar.querySelector(part.memory) }
+    const parts = { backend: bar.firstElementChild, cancel: bar.querySelector('button[aria-label="Cancel Scripting"]'), place: bar.querySelector(part.editorStatus), memory: bar.querySelector(part.memory) }
     const boxes = Object.entries(parts).map(([name, element]) => [name, element.getBoundingClientRect()])
     const overlaps = boxes.flatMap(([name, a], i) => boxes.slice(i + 1).filter(([, b]) => a.left < b.right - 0.5 && b.left < a.right - 0.5).map(([other]) => name + '/' + other))
     const text = bar.querySelector(part.statusSegmentText).getBoundingClientRect(), gap = text.left - parts.backend.getBoundingClientRect().right
@@ -4448,7 +4448,7 @@ try {
     }
   }, part)
   await scriptOrders('CREATE To', 'Clipboard')
-  const cancelScripting = page.getByRole('button', { name: 'Cancel scripting', exact: true })
+  const cancelScripting = page.getByRole('button', { name: 'Cancel Scripting', exact: true })
   await expect(cancelScripting).toBeVisible()
   expect(await statusLayout()).toEqual({ overlaps: [], inside: true, text: true, gap: true, placeShown: true })
   await statusBar(page).screenshot({ path: resolve('artifacts', 'results-small-scripting.png') })

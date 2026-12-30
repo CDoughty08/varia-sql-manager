@@ -127,7 +127,7 @@ try {
   await expect(documentCrumbs(frame('Finance'))).toHaveText(['server-a', 'Integration Services Catalogs', 'SSISDB'])
   await expect(documentStaleBadge(frame('Finance'))).toHaveText(/^Updated /)
   await expect(fact('Finance', 'Description')).toHaveText('Nightly finance loads')
-  await expect(fact('Finance', 'Created by')).toHaveText('CONTOSO\\etl')
+  await expect(fact('Finance', 'Created By')).toHaveText('CONTOSO\\etl')
   // The catalog's own offset, never the local clock.
   await expect(fact('Finance', 'Created')).toHaveText('2026-10-21 14:05:06 +02:00')
   // One section, so no section list.
@@ -158,21 +158,21 @@ try {
   await expect(gridCell(parameters, 2, 3)).toHaveText('Environment variable')
   const referenceList = localGrid(loads, 'References')
   expect(await rowText(referenceList, 0, 5)).toEqual(['Test', '.', '2', '1 (Port)', 'Not validated'])
-  // References change in place: Add reference picks from the Browse Environments tree (a folder of SSISDB gives an absolute
+  // References change in place: Add Reference picks from the Browse Environments tree (a folder of SSISDB gives an absolute
   // reference) and runs ssis.execute, then the project reads again; Remove asks in place first.
   const referencesBar = loads.getByRole('toolbar', { name: 'References', exact: true })
-  await referencesBar.getByRole('button', { name: 'Add reference', exact: true }).click()
+  await referencesBar.getByRole('button', { name: 'Add Reference', exact: true }).click()
   const addPanel = loads.getByRole('group', { name: 'Add reference', exact: true })
   await expect(addPanel.getByRole('combobox')).toBeFocused()
   await expect(addPanel.getByRole('group', { name: 'Local folder (Finance)', exact: true }).getByRole('option')).toHaveAttribute('aria-disabled', 'true')
-  // Escape closes the panel and focus goes back to Add reference, not the page's body.
+  // Escape closes the panel and focus goes back to Add Reference, not the page's body.
   await page.keyboard.press('Escape')
   await expect(addPanel).toHaveCount(0)
-  await expect(referencesBar.getByRole('button', { name: 'Add reference', exact: true })).toBeFocused()
+  await expect(referencesBar.getByRole('button', { name: 'Add Reference', exact: true })).toBeFocused()
   await page.keyboard.press('Enter')
   await expect(addPanel.getByRole('combobox')).toBeFocused()
   await addPanel.getByRole('group', { name: 'Shared', exact: true }).getByRole('option').filter({ hasText: 'Prod' }).click()
-  await addPanel.getByRole('button', { name: 'Add reference', exact: true }).click()
+  await addPanel.getByRole('button', { name: 'Add Reference', exact: true }).click()
   await expect(referenceList).toHaveAttribute('aria-label', 'References, 2 rows, 5 columns')
   expect(await rowText(referenceList, 1, 2)).toEqual(['Prod', 'Shared'])
   await seeToast(page, 'Add the reference to Shared\\Prod: done.')
@@ -180,7 +180,7 @@ try {
     { verb: 'addReference', folder: 'Finance', project: 'Loads', type: 'A', environmentFolder: 'Shared', environment: 'Prod' }])
   await gridCell(referenceList, 1, 0).click()
   await referencesBar.getByRole('button', { name: 'Remove', exact: true }).click()
-  const removeQuestion = loads.getByRole('alertdialog', { name: 'Remove reference', exact: true })
+  const removeQuestion = loads.getByRole('alertdialog', { name: 'Remove Reference', exact: true })
   await expect(removeQuestion.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused()
   // The question is whole in view, wherever the list ends, and Escape goes back to Remove.
   await expect(removeQuestion).toBeInViewport({ ratio: 0.99 })
@@ -188,10 +188,10 @@ try {
   await expect(referencesBar.getByRole('button', { name: 'Remove', exact: true })).toBeFocused()
   await page.keyboard.press('Enter')
   await expect(removeQuestion.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused()
-  await removeQuestion.getByRole('button', { name: 'Remove reference', exact: true }).click()
+  await removeQuestion.getByRole('button', { name: 'Remove Reference', exact: true }).click()
   await expect(referenceList).toHaveAttribute('aria-label', 'References, 1 row, 5 columns')
-  // After the write and the read that follows it, focus is back on Add reference.
-  await expect(referencesBar.getByRole('button', { name: 'Add reference', exact: true })).toBeFocused()
+  // After the write and the read that follows it, focus is back on Add Reference.
+  await expect(referencesBar.getByRole('button', { name: 'Add Reference', exact: true })).toBeFocused()
   expect((await lines('calls.jsonl')).filter(call => call.method === 'ssis.execute').map(call => call.params.action.verb)).toEqual(['addReference', 'removeReference'])
   // A short list is as tall as its rows: its last row is inside its frame, with no band of empty rows under it.
   await expect.poll(() => rowShown(parameters, 'Parameters', 2)).toBe(true)
@@ -239,8 +239,8 @@ try {
   await (await explorerRow(page, ...finance, 'Projects', 'Loads', 'Packages', 'Daily.dtsx')).click()
   await page.keyboard.press('Enter')
   await expect(tab('Package Properties - Daily.dtsx')).toHaveAttribute('aria-selected', 'true')
-  await expect(fact('Daily.dtsx', 'Entry point')).toHaveText('Yes')
-  await expect(fact('Daily.dtsx', 'Version comments')).toHaveText('Adds the ledger step')
+  await expect(fact('Daily.dtsx', 'Entry Point')).toHaveText('Yes')
+  await expect(fact('Daily.dtsx', 'Version Comments')).toHaveText('Adds the ledger step')
   await expect(documentCrumbs(frame('Daily.dtsx'))).toHaveText(['server-a', 'Integration Services Catalogs', 'SSISDB', 'Finance', 'Loads'])
   await (await explorerRow(page, ...finance, 'Environments', 'Test')).dblclick()
   await expect(tab('Environment Properties - Test')).toHaveAttribute('aria-selected', 'true')
@@ -266,8 +266,8 @@ try {
   await gridCell(variables, 1, 4).click({ modifiers: ['Shift'] })
   await page.keyboard.press('Control+C')
   await expect.poll(clipboard).toBe(['Secret', 'String', '********', 'Yes', 'Never read'].join('\t'))
-  // Clone environment opens with focus in its form and its variables in view, each row whole; Escape goes back to its button.
-  const cloneButton = environmentActions.getByRole('button', { name: 'Clone environment…', exact: true })
+  // Clone Environment opens with focus in its form and its variables in view, each row whole; Escape goes back to its button.
+  const cloneButton = environmentActions.getByRole('button', { name: 'Clone Environment…', exact: true })
   await cloneButton.click()
   const clonePanel = environment.getByRole('group', { name: 'Clone environment', exact: true })
   await expect(clonePanel.getByRole('textbox').first()).toBeFocused()
@@ -284,7 +284,7 @@ try {
   await expect(clonePanel).toHaveCount(0)
   await expect(cloneButton).toBeFocused()
   // A write says what it does beside the facts without moving the form it came from.
-  const addButton = variableBar.getByRole('button', { name: 'Add variable', exact: true })
+  const addButton = variableBar.getByRole('button', { name: 'Add Variable', exact: true })
   await addButton.click()
   const newName = frame('Test').getByRole('group', { name: 'Add environment variable', exact: true }).getByRole('textbox', { name: 'Name', exact: true })
   await newName.fill('BatchSizeForTheNightlyReload')
@@ -308,14 +308,14 @@ try {
   await page.keyboard.up('Enter')
   await expect(newName).toHaveCount(0)
   await gridCell(localGrid(frame('Test'), 'Variables'), 0, 0).click()
-  await variableBar.getByRole('button', { name: 'Edit value', exact: true }).focus()
+  await variableBar.getByRole('button', { name: 'Edit Value', exact: true }).focus()
   await page.keyboard.down('Enter')
-  const newValue = frame('Test').getByRole('group', { name: 'Edit variable value', exact: true }).getByRole('textbox', { name: 'New value', exact: true })
+  const newValue = frame('Test').getByRole('group', { name: 'Edit variable value', exact: true }).getByRole('textbox', { name: 'New Value', exact: true })
   await expect(newValue).toBeFocused()
   await page.keyboard.down('Enter')
   await page.keyboard.up('Enter')
   await expect(newValue).toBeFocused()
-  await expect(frame('Test').getByRole('button', { name: 'Save value', exact: true })).toBeEnabled()
+  await expect(frame('Test').getByRole('button', { name: 'Save Value', exact: true })).toBeEnabled()
   expect(await writes()).toBe(written)
   await page.keyboard.press('Escape')
   // From Object Explorer's menu with the document already open, the form has focus too, not the document's own first control.
@@ -330,7 +330,7 @@ try {
   }
   await opensFocused([...finance, 'Environments', 'Test'], 'Clone Environment…', 'Test', 'Clone environment')
 
-  // Keep the page's one vertical scroll bar. Both rows of controls fit at the widths where Delete environment used to wrap.
+  // Keep the page's one vertical scroll bar. Both rows of controls fit at the widths where Delete Environment used to wrap.
   await writeFile(join(control, 'ssis', 'variables'), '')
   await environmentActions.getByRole('button', { name: 'Refresh', exact: true }).click()
   await expect(variables).toHaveAttribute('aria-label', 'Variables, 42 rows, 5 columns')
@@ -358,8 +358,8 @@ try {
     await expect.poll(() => clearOfControls(variable38)).toBe(true)
     expect(await environmentColumn.evaluate(column => column.scrollTop > 0 && Math.abs(column.scrollHeight - column.clientHeight - column.scrollTop) < 2)).toBe(true)
     expect(await variables.locator(gridPart.scroller).evaluate(grid => grid.scrollHeight <= grid.clientHeight + 1 && grid.scrollTop === 0)).toBe(true)
-    await expect(variableBar.getByRole('button')).toHaveText(['Add variable', 'Edit value', 'Edit property', 'Delete variable'])
-    await expect(environmentActions.getByRole('button')).toHaveText(['Clone environment…', 'Delete environment', 'Refresh'])
+    await expect(variableBar.getByRole('button')).toHaveText(['Add Variable', 'Edit Value', 'Edit Property', 'Delete Variable'])
+    await expect(environmentActions.getByRole('button')).toHaveText(['Clone Environment…', 'Delete Environment', 'Refresh'])
     await expect.poll(() => fitsOneLine(variableBar), 'all four variable buttons on one line').toBe(true)
     await expect.poll(() => fitsOneLine(environmentActions), 'both environment buttons beside Refresh').toBe(true)
     // An empty status slot must not take a second line either.
@@ -432,7 +432,7 @@ try {
   await backAtVariable('Variable_37')
   await variable38.click({ button: 'right' })
   await variableMenu.getByRole('menuitem', { name: 'Delete Variable…', exact: true }).click()
-  const deleteVariable = environment.getByRole('alertdialog', { name: 'Delete environment variable', exact: true })
+  const deleteVariable = environment.getByRole('alertdialog', { name: 'Delete Environment Variable', exact: true })
   await expect(deleteVariable).toContainText('Delete variable Variable_38?')
   await expect(deleteVariable.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused()
   await page.keyboard.press('Enter')
@@ -440,9 +440,9 @@ try {
   await page.keyboard.press('Control+Home')
   await backAtVariable('Port')
   // Deleting the environment asks a separate question above the sections. Cancel returns to its header button.
-  const deleteEnvironment = environmentActions.getByRole('button', { name: 'Delete environment', exact: true })
+  const deleteEnvironment = environmentActions.getByRole('button', { name: 'Delete Environment', exact: true })
   await deleteEnvironment.click()
-  const deleteQuestion = environment.getByRole('alertdialog', { name: 'Delete environment', exact: true })
+  const deleteQuestion = environment.getByRole('alertdialog', { name: 'Delete Environment', exact: true })
   await expect(deleteQuestion).toContainText('Delete environment Finance\\Test?')
   await expect(deleteQuestion.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused()
   await expect(deleteQuestion).toBeInViewport({ ratio: 0.99 })
@@ -476,7 +476,7 @@ try {
   expect(await focusIn('SSISDB')).toBe(false)
   await rm(join(control, 'hold', 'ssis.describe'))
   await expect.poll(() => focusIn('SSISDB')).toBe(true)
-  await expect(frame('SSISDB').getByRole('button', { name: 'New folder…', exact: true })).toBeEnabled()
+  await expect(frame('SSISDB').getByRole('button', { name: 'New Folder…', exact: true })).toBeEnabled()
   await opensFocused(catalog, 'New Folder…', 'SSISDB', 'New folder')
   await closeDocumentButton(page, 'Catalog Properties - server-a').click()
   console.log('SSIS checks: Enter on a package and a double-click on an environment open their Properties.')

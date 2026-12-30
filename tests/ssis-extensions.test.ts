@@ -303,7 +303,7 @@ describe('PR 3C-5 — Installed 3rd-Party SSIS Extension Discovery & Toolbox', (
     expect(edits[0]?.properties?.[0]?.name).toBe('UserComponentTypeName')
   })
 
-  it('renders Installed Extensions in Control Flow Toolbox and inserts on double-click', () => {
+  it('renders Installed extensions in Control Flow Toolbox and inserts on double-click', () => {
     const onInsert = vi.fn()
     const onInsertExtension = vi.fn()
     const onScanExtensions = vi.fn()
@@ -315,7 +315,7 @@ describe('PR 3C-5 — Installed 3rd-Party SSIS Extension Discovery & Toolbox', (
       onScanExtensions
     }))
 
-    expect(host.textContent).toContain('Installed Extensions')
+    expect(host.textContent).toContain('Installed extensions')
     expect(host.textContent).toContain('Flexible File Task')
     expect(host.textContent).toContain('Azure')
 
@@ -333,7 +333,7 @@ describe('PR 3C-5 — Installed 3rd-Party SSIS Extension Discovery & Toolbox', (
     expect(onScanExtensions).toHaveBeenCalledWith(true)
   })
 
-  it('renders Installed Extensions with Source/Dest badges in Data Flow Toolbox and inserts on double-click', () => {
+  it('renders Installed extensions with Source/Dest badges in Data Flow Toolbox and inserts on double-click', () => {
     const onInsert = vi.fn()
     const onInsertExtension = vi.fn()
     const onScanExtensions = vi.fn()
@@ -345,7 +345,7 @@ describe('PR 3C-5 — Installed 3rd-Party SSIS Extension Discovery & Toolbox', (
       onScanExtensions
     }))
 
-    expect(host.textContent).toContain('Installed Extensions')
+    expect(host.textContent).toContain('Installed extensions')
     expect(host.textContent).toContain('Flexible File Source')
     expect(host.textContent).toContain('Azure Blob Destination')
     expect(host.textContent).toContain('Source')
@@ -366,7 +366,7 @@ describe('PR 3C-5 — Installed 3rd-Party SSIS Extension Discovery & Toolbox', (
     const props = { onInsert: vi.fn(), onInsertExtension: vi.fn(), extensions, onScanExtensions: vi.fn() }
     for (const [toolbox, row, label] of [
       [createElement(Toolbox, props), '[data-ssis-toolbox-ext-task]', 'Filter SSIS Toolbox'],
-      [createElement(DataFlowToolbox, props), '[data-ssis-df-toolbox-ext]', 'Filter Data Flow components']
+      [createElement(DataFlowToolbox, props), '[data-ssis-df-toolbox-ext]', 'Filter Data Flow Components']
     ] as const) {
       const host = mount(toolbox)
       const input = host.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!

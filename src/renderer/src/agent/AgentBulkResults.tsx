@@ -43,7 +43,7 @@ export function AgentBulkResults({ bulk, visible, onStop, onClose }: {
     <div className="agent-bulk-head">
       <strong>{title}</strong>
       <span>{bulkSummary(bulk)}</span>
-      {bulk.running && <button type="button" disabled={bulk.stopping} onClick={onStop}>{bulk.stopping ? 'Stopping…' : bulk.verb === 'startJob' ? 'Cancel remaining' : 'Stop'}</button>}
+      {bulk.running && <button type="button" disabled={bulk.stopping} onClick={onStop}>{bulk.stopping ? 'Stopping…' : bulk.verb === 'startJob' ? 'Cancel Remaining' : 'Stop'}</button>}
       <button type="button" onClick={onClose} disabled={bulk.running && bulk.stopping}>Close</button>
     </div>
     <ol className="agent-bulk-lines" role="log" aria-label={`${title} results`}>

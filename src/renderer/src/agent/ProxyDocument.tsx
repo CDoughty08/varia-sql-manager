@@ -77,7 +77,7 @@ function NewCredential({ state, model, draft, editable, problems, service, onUse
       <PropertyField id={ids.secret} label="Password" {...secret} onLeave={leave('secret')} reserve={credentialText.secretRequired}>
         <PasswordField key={`secret-${state.secretEpoch}`} id={ids.secret} maxLength={agentLimits.credentialSecretChars + 1} disabled={!editable} {...fieldAria(ids.secret, secret)} onValue={value => service.setSecret(state.id, 'secret', value)} />
       </PropertyField>
-      <PropertyField id={ids.confirm} label="Confirm password" {...confirm} onLeave={leave('confirm')} reserve={credentialText.secretMismatch}>
+      <PropertyField id={ids.confirm} label="Confirm Password" {...confirm} onLeave={leave('confirm')} reserve={credentialText.secretMismatch}>
         <PasswordField key={`confirm-${state.secretEpoch}`} id={ids.confirm} maxLength={agentLimits.credentialSecretChars + 1} disabled={!editable} {...fieldAria(ids.confirm, confirm)}
           onValue={value => service.setSecret(state.id, 'confirm', value)} />
       </PropertyField>
@@ -118,7 +118,7 @@ function ProxySection(props: SectionProps) {
             <option value="">Choose a credential</option>
             {choices.map(item => <option key={item.name} value={item.name}>{item.identity ? `${item.name} (${item.identity})` : item.name}</option>)}
           </select>
-          {model.canCreateCredential && <button type="button" disabled={!editable} onClick={event => swapCredential('new', event.currentTarget)}><Icon name="add" />New credential</button>}
+          {model.canCreateCredential && <button type="button" disabled={!editable} onClick={event => swapCredential('new', event.currentTarget)}><Icon name="add" />New Credential</button>}
         </span>
         : <input id={ids.credential} className="property-input" type="text" readOnly data-fixed="" value={draft.newCredentialName ? `New credential: ${draft.newCredentialName}` : 'New credential'} {...fieldAria(ids.credential, { ...credential, changed: credentialChanged })} />}
     </PropertyField>
@@ -177,8 +177,8 @@ function PrincipalsSection(props: SectionProps) {
         </li>
       })}</ul>}
     <span className="agent-proxy-add">
-      <label htmlFor={inputId} className="visually-hidden">Add login or role</label>
-      <input id={inputId} className="property-input" type="text" list={listId} placeholder="Add login or role" maxLength={agentLimits.nameChars} spellCheck={false} value={typed} disabled={!editable}
+      <label htmlFor={inputId} className="visually-hidden">Add Login or Role</label>
+      <input id={inputId} className="property-input" type="text" list={listId} placeholder="Add Login or Role" maxLength={agentLimits.nameChars} spellCheck={false} value={typed} disabled={!editable}
         aria-invalid={twice || undefined} onChange={event => setTyped(event.target.value)} onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); add() } }} />
       <datalist id={listId}>{model.principalChoices.map(item => <option key={`${item.kind}:${item.name}`} value={item.name} label={proxyPrincipalKindLabel[item.kind]} />)}</datalist>
       <button type="button" disabled={!editable || !typed.trim() || twice} onClick={add}><Icon name="add" />Add</button>
@@ -230,9 +230,9 @@ export default function ProxyDocument({ documentId }: { documentId: string }) {
       modified: changed.has('name') || changed.has('credential') || changed.has('description') || changed.has('enabled') || changed.has('subsystems'),
       problem: worstProblem(problemSections.get('proxy'), problemSections.get('subsystems')),
       content: !props ? loadingOrError : <div className="agent-object-flow agent-proxy-flow">
-        <h2 className="agent-eyebrow">Proxy Identity</h2>
+        <h2 className="agent-eyebrow">Proxy identity</h2>
         <ProxySection {...props} />
-        <h2 className="agent-eyebrow">Active Subsystems · {props.draft.subsystems.length} of {props.model.subsystems.length}</h2>
+        <h2 className="agent-eyebrow">Active subsystems · {props.draft.subsystems.length} of {props.model.subsystems.length}</h2>
         <SubsystemsSection {...props} />
       </div>
     },
@@ -245,7 +245,7 @@ export default function ProxyDocument({ documentId }: { documentId: string }) {
       modified: changed.has('principals'),
       problem: problemSections.get('principals'),
       content: !props ? loadingOrError : <div className="agent-object-flow agent-proxy-flow">
-        <h2 className="agent-eyebrow">Allowed Principals</h2>
+        <h2 className="agent-eyebrow">Allowed principals</h2>
         <PrincipalsSection {...props} />
       </div>
     },
@@ -256,7 +256,7 @@ export default function ProxyDocument({ documentId }: { documentId: string }) {
       count: model?.proxy ? (model.references?.length ?? 0) : undefined,
       countRoom: state.target.kind === 'agentProxy',
       content: !props ? loadingOrError : <div className="agent-object-flow agent-proxy-flow">
-        <h2 className="agent-eyebrow">Job Steps Using This Proxy</h2>
+        <h2 className="agent-eyebrow">Job steps using this proxy</h2>
         <ReferencesSection model={props.model} />
       </div>
     }

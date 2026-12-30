@@ -34,7 +34,7 @@ export interface RemoteHostsModalProps {
 function statusMeta(status: SsisRemoteHostStatus): { readonly label: string; readonly tone: 'ok' | 'warn' | 'err' | 'neutral' } {
   switch (status) {
     case 'connected': return { label: 'Connected', tone: 'ok' }
-    case 'cert-expiring': return { label: 'Cert Expiring', tone: 'warn' }
+    case 'cert-expiring': return { label: 'Cert expiring', tone: 'warn' }
     case 'revoked': return { label: 'Revoked', tone: 'err' }
     case 'offline': return { label: 'Offline', tone: 'err' }
     default: return { label: 'Paired', tone: 'neutral' }
@@ -308,7 +308,7 @@ export default function RemoteHostsModal({
             icon="remote"
             title="No paired remote Windows hosts"
             detail="Pair a Windows workstation or server running Varia.SsisRemoteHost to execute, validate, refresh metadata, and inspect custom SSIS extensions from any OS."
-            actions={[{ label: 'Pair New Host', primary: true, run: () => setView('pair') }]}
+            actions={[{ label: 'Pair new host', primary: true, run: () => setView('pair') }]}
           /> : <div className="ssis-rhosts-list" role="list" aria-label="Paired remote execution hosts">
             {snapshot.hosts.map(item => {
               const st = statusMeta(item.status)
@@ -443,7 +443,7 @@ export default function RemoteHostsModal({
             })}
           </div>}
         </> : <div className="ssis-rhosts-pair-form" data-testid="ssis-remote-hosts-pair-form">
-          <div className="ssis-rhost-mode-group" role="radiogroup" aria-label="Connection transport">
+          <div className="ssis-rhost-mode-group" role="radiogroup" aria-label="Connection Transport">
             <button
               type="button"
               role="radio"
@@ -489,7 +489,7 @@ export default function RemoteHostsModal({
           </div>
 
           <div className="ssis-rhosts-pair-mode-toggle">
-            <Segmented id="ssis-pair-mode" label="Pairing details" value={manualMode ? 'manual' : 'uri'} onChange={value => setManualMode(value === 'manual')}
+            <Segmented id="ssis-pair-mode" label="Pairing Details" value={manualMode ? 'manual' : 'uri'} onChange={value => setManualMode(value === 'manual')}
               segments={[{ value: 'uri', label: 'Paste Pairing URI' }, { value: 'manual', label: 'Enter Fields Manually' }]} />
           </div>
 
@@ -547,7 +547,7 @@ export default function RemoteHostsModal({
           </div>}
 
           {transport === 'ssh-tunnel' && <div className="ssis-rhosts-ssh-box">
-            <h5>Hardened OS-ssh Tunnel Settings</h5>
+            <h5>Hardened OS-ssh tunnel settings</h5>
             <div className="ssis-rhost-policy-grid">
               <div className="ssis-form-field">
                 <label htmlFor="ssis-pair-ssh-host">SSH Host / Bastion</label>

@@ -104,7 +104,7 @@ function FilterBox({ id, value, clearSeq, onCommit, onDraft }: {
   const keyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.key === 'Enter') { event.preventDefault(); onCommit(draft) }
   }
-  return <SearchField id={`agent-jobs-${id}-filter`} className="activity-filter-box" label="Filter jobs" spellCheck={false} placeholder="Filter jobs" value={draft} maxLength={128}
+  return <SearchField id={`agent-jobs-${id}-filter`} className="activity-filter-box" label="Filter Jobs" spellCheck={false} placeholder="Filter Jobs" value={draft} maxLength={128}
     onChange={change} onKeyDown={keyDown} onBlur={() => { if (draft !== value) onCommit(draft) }} />
 }
 
@@ -242,7 +242,7 @@ function LastRunDrawer({ connectionId, connectionGeneration, expanded, lastRun, 
 
   const stepTitle = !activeRow ? 'Step message' : activeRow.stepId === 0 ? (activeRow.name || '(Job outcome)') : `Step ${activeRow.stepId} · ${activeRow.name}`
   const moved = !current && !!pinned && !!latest && !sameRun(pinned, latest.run)
-  const label = current ? shown?.running === false ? 'Finished run' : 'Current run' : moved ? 'Inspected run' : 'Last run'
+  const label = current ? shown?.running === false ? 'Finished run' : 'Current Run' : moved ? 'Inspected run' : 'Last Run'
   const error = shown?.error ?? (current ? undefined : problem ?? latest?.error ?? (waiting?.failed ? waiting.text : undefined))
   const finished = current && shown?.running === false
   const notice = [
@@ -261,7 +261,7 @@ function LastRunDrawer({ connectionId, connectionGeneration, expanded, lastRun, 
   }, [documentId, service, expanded.name, finished, newer, run, pinned, notifications])
   const missingStep = !!run && !!shown && selectedStep !== undefined && !activeRow
   const note = !connectionId ? 'Reconnect to read job activity.'
-    : missingStep ? 'The selected step is no longer available. Choose Current run or Last run to inspect another step.'
+    : missingStep ? 'The selected step is no longer available. Choose Current Run or Last Run to inspect another step.'
     : current ? shown?.note ?? (!shown ? 'Reading current activity…' : undefined)
     : waiting?.text ?? (moved && !shown ? 'Reading the inspected run…' : undefined)
   const refresh = () => {
@@ -291,16 +291,16 @@ function LastRunDrawer({ connectionId, connectionGeneration, expanded, lastRun, 
   return <section className="agent-last-run" aria-label={`${label} of ${expanded.name}`}>
     <div className="agent-last-run-head">
       <div className="agent-run-switch" role="group" aria-label="Job run">
-        <button type="button" className="activity-tool" aria-pressed={current && shown?.running !== false} onClick={() => service.showRun(documentId, true)}><TabLabel text="Current run" /></button>
-        <button type="button" className="activity-tool" aria-pressed={!current && !moved} onClick={() => service.showRun(documentId, false)}><TabLabel text="Last run" /></button>
+        <button type="button" className="activity-tool" aria-pressed={current && shown?.running !== false} onClick={() => service.showRun(documentId, true)}><TabLabel text="Current Run" /></button>
+        <button type="button" className="activity-tool" aria-pressed={!current && !moved} onClick={() => service.showRun(documentId, false)}><TabLabel text="Last Run" /></button>
       </div>
       <strong title={`${expanded.name} · ${label}${run ? ' #' + run.instance : ''}`}>{expanded.name}{run && <span className="agent-mono"> · #{run.instance}</span>}</strong>
       <div className="agent-last-run-actions">
         <button type="button" className="activity-tool" disabled={cannotOpen} onClick={() => void open(false)}>
-          <Icon name="go-to-file" />{owner ? 'Focus run' : 'Open in tab'}
+          <Icon name="go-to-file" />{owner ? 'Focus Run' : 'Open in Tab'}
         </button>
         {!owner && <button type="button" className="activity-tool" disabled={cannotOpen} onClick={() => void open(true)}>
-          <Icon name="split-horizontal" />Open beside
+          <Icon name="split-horizontal" />Open Beside
         </button>}
         <button type="button" className="activity-tool" disabled={!connectionId} title={`Open ${expanded.name}`} onClick={onOpenJob}>
           <Icon name="agent-job" />Open Job
@@ -309,7 +309,7 @@ function LastRunDrawer({ connectionId, connectionGeneration, expanded, lastRun, 
           <Icon name="history" />Log File Viewer
         </button>
       </div>
-      <button type="button" aria-label={current ? 'Hide run details' : 'Hide the last run'} title="Hide run details" onClick={onHide}><Icon name="close" /></button>
+      <button type="button" aria-label={current ? 'Hide Run Details' : 'Hide the Last Run'} title="Hide Run Details" onClick={onHide}><Icon name="close" /></button>
     </div>
     <div className="agent-last-run-status">
       <span role="status" title={notice || undefined}>{notice}</span>
@@ -534,17 +534,17 @@ export default function JobActivityMonitor({ documentId }: { readonly documentId
           <button type="button" className="activity-tool icon-only" disabled={filtersOn === 0 && !drafting}
             onMouseDown={event => event.preventDefault()}
             onClick={() => { setClearSeq(seq => seq + 1); service.clearFilters(documentId) }}
-            aria-label="Clear filters" title="Clear filters: the view, the filter box and the column filters"><Icon name="clear-all" /></button>
+            aria-label="Clear Filters" title="Clear Filters: the view, the filter box and the column filters"><Icon name="clear-all" /></button>
           <CategoryButton filter={state.columnFilters.find(filter => filter.column === 'category')} disabled={!!unavailable || !funnelReady} onOpen={() => openFunnel.current?.('category')} />
           <span className="agent-jobs-toolbar-sep" aria-hidden="true" />
           <JobToolbarVerbs verbs={runVerbs} fold={fold} />
           {fold < 2 && <JobToolbarMenu label="Enable / Disable" disabled={!!bulkWhy} title={bulkWhy ?? 'Enable or disable selected jobs'} items={enableMenuItems} />}
           <JobToolbarVerbs verbs={suspendVerbs} fold={fold} />
-          <JobToolbarMenu label="More actions" disabled={!count} title={count ? 'More actions for the selected jobs' : 'Select one or more jobs'} items={moreMenuItems} />
+          <JobToolbarMenu label="More Actions" disabled={!count} title={count ? 'More actions for the selected jobs' : 'Select one or more jobs'} items={moreMenuItems} />
           <JobToolbarEnd selection={selection}>
             <SuspendSnapshotChip documentId={documentId} service={service} />
             <button type="button" className="activity-tool agent-chevron" aria-expanded={expandedHere} disabled={count !== 1} title={count === 1 ? 'Show the last run of the selected job below the list' : 'Select one job to see its last run'}
-              onClick={() => { if (one) service.toggleExpanded(documentId, one); else void service.toggleLastRun(documentId) }}><Icon name={expandedHere ? 'chevron-down' : 'chevron-right'} />Last run</button>
+              onClick={() => { if (one) service.toggleExpanded(documentId, one); else void service.toggleLastRun(documentId) }}><Icon name={expandedHere ? 'chevron-down' : 'chevron-right'} />Last Run</button>
           </JobToolbarEnd>
         </div>
         <div className="agent-jobs-grid" ref={menuTarget} onDoubleClick={event => {

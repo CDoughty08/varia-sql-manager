@@ -2059,7 +2059,7 @@ export class GridView {
       // A live table's link opens what it names (an Agent job, AG-16), which may be a tab already open.
       else if (bits & LINK && descCol >= 0) {
         const linkRole = this.descriptor.columns[descCol]?.role
-        title = linkRole === 'link' ? 'Open (Enter)' : (linkRole === 'plan' || !this.o.onPreviewCell) ? 'Open in a new tab (Enter)' : 'Preview cell (Enter)'
+        title = linkRole === 'link' ? 'Open (Enter)' : (linkRole === 'plan' || !this.o.onPreviewCell) ? 'Open in a New Tab (Enter)' : 'Preview cell (Enter)'
       }
     } else if (this.rotated && slot?.row && slot.row.row >= 0) title = this.headerTitle(slot.row.row)
     if (title) element.title = title
@@ -2149,7 +2149,7 @@ export class GridView {
     busyEl.className = 'rg-cb'
     busyEl.append(busy)
     button.append(glyph, orderEl, busyEl)
-    button.title = 'Sort ascending'
+    button.title = 'Sort Ascending'
     parent.append(button)
     return { el: button, glyph, order, busy, state: '' }
   }
@@ -2159,7 +2159,7 @@ export class GridView {
     const doc = parent.ownerDocument, button = doc.createElement('span'), glyph = doc.createElement('span')
     button.className = 'rg-cf'
     button.setAttribute('aria-hidden', 'true')
-    button.title = 'Filter column values'
+    button.title = 'Filter Column Values'
     glyph.className = codiconClass('filter')
     button.append(glyph)
     parent.append(button)
@@ -3374,7 +3374,7 @@ export class GridView {
     funnel.on = on
     funnel.el.classList.toggle('on', on)
     funnel.glyph.className = codiconClass(on ? 'filter-filled' : 'filter')
-    funnel.el.title = this.held ?? `Filter column values${note}${on ? ' (filtered)' : ''}`
+    funnel.el.title = this.held ?? `Filter Column Values${note}${on ? ' (filtered)' : ''}`
   }
 
   /** Whether a column's header has a funnel. */
@@ -3418,7 +3418,7 @@ export class GridView {
     sort.glyph.className = codiconClass(key?.descending ? 'arrow-down' : 'arrow-up')
     sort.order.nodeValue = key && this.sortKeys.size > 1 ? String(key.at + 1) : ''
     const refused = this.notes?.refused.get(column)
-    sort.el.title = this.held ?? refused ?? (!key ? 'Sort ascending' : key.descending ? 'Clear sort' : 'Sort descending') + (this.notes?.where ?? '')
+    sort.el.title = this.held ?? refused ?? (!key ? 'Sort Ascending' : key.descending ? 'Clear Sort' : 'Sort Descending') + (this.notes?.where ?? '')
     if (key && key.at === 0) target.setAttribute('aria-sort', key.descending ? 'descending' : 'ascending')
     else target.removeAttribute('aria-sort')
   }

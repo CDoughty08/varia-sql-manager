@@ -475,7 +475,7 @@ describe('QueryRunModePrompt focus when a dry run disables the focused control',
     const view = mountRunModeQuery(workbench, 't1', estimator)
     await act(async () => { void multiExecutePrompts.ask(bigQueryRunModeRequest('t1')) })
     await settle()
-    const preflight = checkbox(view.form(), 'Pre-flight Dry Run')
+    const preflight = checkbox(view.form(), 'Pre-flight dry run')
     preflight.focus()
     // The emulator's dry run disables the focused checkbox; Chromium then drops focus to the page.
     preflight.blur()

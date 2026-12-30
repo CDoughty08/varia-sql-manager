@@ -230,7 +230,7 @@ export default function ScriptBindingInspector({
       {!loading && contract.inputs.length > 0 && <section className="ssis-binding-section" aria-label="Input variable bindings">
         <div className="ssis-binding-section-head">
           <Icon name="symbol-variable" />
-          <span>Input Variables ({contract.inputs.length})</span>
+          <span>Input variables ({contract.inputs.length})</span>
         </div>
         {contract.inputs.map(slot => {
           const val = varDraft[slot.name] ?? ''
@@ -245,7 +245,7 @@ export default function ScriptBindingInspector({
               type="text"
               className="ui-field ssis-binding-input"
               list={varListId}
-              aria-label={`Bind input variable ${slot.name}`}
+              aria-label={`Bind Input Variable ${slot.name}`}
               placeholder="User::Variable or $Project::Param"
               disabled={!canEditBindings || saving}
               value={val}
@@ -259,7 +259,7 @@ export default function ScriptBindingInspector({
       {!loading && contract.outputs.length > 0 && <section className="ssis-binding-section" aria-label="Output variable bindings">
         <div className="ssis-binding-section-head">
           <Icon name="symbol-variable" />
-          <span>Output Variables ({contract.outputs.length})</span>
+          <span>Output variables ({contract.outputs.length})</span>
         </div>
         {contract.outputs.map(slot => {
           const val = varDraft[slot.name] ?? ''
@@ -274,7 +274,7 @@ export default function ScriptBindingInspector({
               type="text"
               className="ui-field ssis-binding-input"
               list={varListId}
-              aria-label={`Bind output variable ${slot.name}`}
+              aria-label={`Bind Output Variable ${slot.name}`}
               placeholder="User::OutputVariable"
               disabled={!canEditBindings || saving}
               value={val}
@@ -288,7 +288,7 @@ export default function ScriptBindingInspector({
       {!loading && (kind === 'scriptComponent' || contract.inputColumns.length > 0) && contract.inputColumns.length > 0 && <section className="ssis-binding-section" aria-label="Input column bindings">
         <div className="ssis-binding-section-head">
           <Icon name="symbol-field" />
-          <span>Input Columns ({contract.inputColumns.length})</span>
+          <span>Input columns ({contract.inputColumns.length})</span>
         </div>
         {contract.inputColumns.map(col => {
           const val = inColDraft[col.name] ?? ''
@@ -303,7 +303,7 @@ export default function ScriptBindingInspector({
               type="text"
               className="ui-field ssis-binding-input"
               list={inColListId}
-              aria-label={`Bind input column ${col.name}`}
+              aria-label={`Bind Input Column ${col.name}`}
               placeholder="Column name or lineageId"
               disabled={!canEditBindings || saving}
               value={val}
@@ -317,7 +317,7 @@ export default function ScriptBindingInspector({
       {!loading && (kind === 'scriptComponent' || contract.outputColumns.length > 0) && contract.outputColumns.length > 0 && <section className="ssis-binding-section" aria-label="Output column bindings">
         <div className="ssis-binding-section-head">
           <Icon name="symbol-field" />
-          <span>Output Columns ({contract.outputColumns.length})</span>
+          <span>Output columns ({contract.outputColumns.length})</span>
         </div>
         {contract.outputColumns.map(col => {
           const val = outColDraft[col.name] ?? ''
@@ -332,7 +332,7 @@ export default function ScriptBindingInspector({
               type="text"
               className="ui-field ssis-binding-input"
               list={outColListId}
-              aria-label={`Bind output column ${col.name}`}
+              aria-label={`Bind Output Column ${col.name}`}
               placeholder="Output column name or lineageId"
               disabled={!canEditBindings || saving}
               value={val}

@@ -136,6 +136,16 @@ describe('wildcard hint lifetimes', () => {
     f.quickInput.dispose()
   })
 
+  it.each([[1, 'Preview 1 Column'], [2, 'Preview 2 Columns']] as const)('keeps the %i-column preview action distinct from its count', async (size, action) => {
+    const f = fixture()
+    f.site.columns.length = size
+    f.owner.refresh()
+    await Promise.resolve()
+    const labels = f.labels({ 'textEditor.queryHints.starPreview.detail': 'detailed', 'textEditor.queryHints.starCount.duplicates': false })
+    expect(labels.slice(0, 2).map(label => label.label)).toEqual([size === 1 ? '1 column' : '2 columns', action])
+    f.owner.dispose()
+  })
+
   it('preserves case-distinct SQL Server output names', async () => {
     const f = fixture()
     f.site.columns[1].name = 'A'
@@ -157,9 +167,9 @@ describe('wildcard hint lifetimes', () => {
     expect(f.labels({ 'textEditor.queryHints.starPreview.bare': false, 'textEditor.queryHints.starAction.mode': 'off' })
       .map(label => label.label)).toEqual(['2 columns · duplicate names'])
     expect(f.labels({ 'textEditor.queryHints.starCount.mode': 'off', 'textEditor.queryHints.starAction.detail': 'brief' })
-      .map(label => label.label)).toEqual(['Preview columns', 'Expand *'])
+      .map(label => label.label)).toEqual(['Preview Columns', 'Expand *'])
     const labels = f.labels({ 'textEditor.queryHints.starCount.mode': 'off' })
-    expect(labels.map(label => label.label)).toEqual(['Preview columns', 'Expand * · 2 columns'])
+    expect(labels.map(label => label.label)).toEqual(['Preview Columns', 'Expand * · 2 columns'])
     await f.actions[labels[0].action!]()
     expect(f.quickInput.getSnapshot().rows).toHaveLength(1)
     expect(f.quickInput.getSnapshot().visible).toBe(true)
@@ -195,7 +205,7 @@ describe('wildcard hint lifetimes', () => {
     }))
     f.owner.refresh()
     await Promise.resolve()
-    expect(f.labels().map(item => item.label)).toEqual(['2 columns · duplicate names', 'Preview columns', 'Expand * · 2 columns'])
+    expect(f.labels().map(item => item.label)).toEqual(['2 columns · duplicate names', 'Preview Columns', 'Expand * · 2 columns'])
     const mapped = fixture(new HintCacheBudget(512))
     mapped.owner.refresh(100)
     await Promise.resolve()

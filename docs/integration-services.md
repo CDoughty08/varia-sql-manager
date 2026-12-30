@@ -18,13 +18,13 @@ references, below), which adds and removes a project's environment references; a
 In **All Executions**, select a row to inspect its run alongside the list. The preview's side of the document is
 there from the start, so nothing moves when a run appears in it or you close it, and a double-click on its row opens the run. The preview keeps the execution ID
 when the list changes. Its header is the full page's, with the same buttons for this run (**Stop Operation** and **Pause**
-only while it runs) and **Close preview** at the top right. With no preview open, its side says how to open one: click a
+only while it runs) and **Close Preview** at the top right. With no preview open, its side says how to open one: click a
 run, or press Space on the selected one. In a narrow group the preview takes the list's place, and **Choose another
 execution** returns to the list; the filters fold behind a **Filters** button, which counts those that
 are on, so the rows keep most of the height. Press Enter or choose **Open** for the full page. Opening the preview keeps the loaded messages, your place in the
-grid and any pause you set. **Open in tab** and **Open beside** keep an execution available while you
-continue working. When a run already has its own tab, a wide group shows **Focus run** in the preview's place, which goes to
-that tab. A narrow group keeps the list, and **Open** on the run goes to its tab. The list also stays when **Open beside**, chosen in
+grid and any pause you set. **Open in Tab** and **Open Beside** keep an execution available while you
+continue working. When a run already has its own tab, a wide group shows **Focus Run** in the preview's place, which goes to
+that tab. A narrow group keeps the list, and **Open** on the run goes to its tab. The list also stays when **Open Beside**, chosen in
 the list, makes the group narrow while another run is previewed, and when you close the run's own
 tab, also while another tab covers Operations; once you work in the preview of a wide group, a group made narrow again shows
 the preview. **Return to execution #N**, beside **Filters**, a click on the run's row, or
@@ -52,9 +52,9 @@ starts still being followed take priority over displaced links. A confirmed SSIS
 If **Check execution** verifies a failed run, its receipt keeps a slot until you choose **Edit values**.
 When the window runs out of slots, use **Review starts** to check either workload.
 
-When an Agent step mentions an execution, choose the connected server that hosts the catalog. **Inspect beside**
+When an Agent step mentions an execution, choose the connected server that hosts the catalog. **Inspect Beside**
 shows a read-only snapshot alongside the step. Compare the package and time before relying on the messages.
-The execution number alone cannot identify the server. Use **Look up in Operations** for an ambiguous reference.
+The execution number alone cannot identify the server. Use **Look Up in Operations** for an ambiguous reference.
 Each tab keeps one message snapshot and its grid settings while you switch tabs. **Refresh** reads the catalog again.
 
 ## Execute Package
@@ -64,9 +64,9 @@ Right-click a package in Object Explorer and choose **Execute…** (or click **E
 T-SQL **Script** drawer):
 
 - **Execution options**: pick a project **Environment** reference (previewing environment variable values from the catalog),
-  save/load/delete **Presets ▾** (persisted atomically to `<userData>/ssis-execute-presets.json` with zero plaintext secrets — sensitive parameters and secret-bearing tokens across both parameter overrides including `CM.*` and property overrides are never written to disk, and missing secrets are highlighted inline before execution), toggle **32-bit runtime** (`@use32bitruntime`), and choose whether to **Open live run monitor after starting**.
+  save/load/delete **Presets ▾** (persisted atomically to `<userData>/ssis-execute-presets.json` with zero plaintext secrets — sensitive parameters and secret-bearing tokens across both parameter overrides including `CM.*` and property overrides are never written to disk, and missing secrets are highlighted inline before execution), toggle **32-bit Runtime** (`@use32bitruntime`), and choose whether to **Open live run monitor after starting**.
 - **Parameters** & **Connection Managers**: `CM.<Manager>.<Property>` parameters are grouped into a master-detail Connection
-  Managers tab while regular project and package parameters stay searchable with an **Overridden only** filter, sensitive value
+  Managers tab while regular project and package parameters stay searchable with an **Overridden Only** filter, sensitive value
   masking, and per-row **Reset**.
 - **Missing values**: while a required parameter or a preset's secret has no value, the header shows how many are missing.
   Choose it for the list, and choose a name to go to its field, whichever tab, filter or connection manager hides it. In a
@@ -74,19 +74,19 @@ T-SQL **Script** drawer):
 - **Values of the wrong type**: a value that its parameter's type cannot take, such as `abc` for an Int32, is marked at once. The
   Source column says in a few words what is wrong, with the whole rule in its tooltip, the header counts the value with the
   missing ones, and **Execute** stays off until it is corrected or reset. A date in an unusual form is only checked when you choose **Execute**, before the run is created.
-- **Advanced**: set **Logging level** (including **Custom** levels read from `catalog.customized_logging_levels`), **Memory
+- **Advanced**: set **Logging Level** (including **Custom** levels read from `catalog.customized_logging_levels`), **Memory
   dumps** (`DUMP_ON_ERROR`, `DUMP_ON_EVENT` + `DUMP_EVENT_CODE`), **Scale Out** (`@runinscaleout`, retry count; runs on any
   available enabled worker), and arbitrary **Property overrides** (`catalog.set_execution_property_override_value`).
-  Removing an override moves keyboard focus to the next row’s **Remove** button, or to **Add override** after the last row.
+  Removing an override moves keyboard focus to the next row’s **Remove** button, or to **Add Override** after the last row.
 - **T-SQL Script drawer**: generates an SSMS-style T-SQL script (`catalog.create_execution`, parameter/property overrides,
   `catalog.start_execution`) with unquoted `<sensitive value>` placeholders (and a header comment so an unedited script fails
   to parse rather than passing placeholder text as a secret) and SSMS's commented `SYNCHRONIZED` option for copy, save, or
   open-in-new-query. The **Execute** button starts packages asynchronously (`SYNCHRONIZED` omitted).
 
 After SQL Server confirms a start, Varia closes that form and tracks the execution in the status bar. With **Open live run
-monitor after starting** selected, Operations opens if you are still on the form. Otherwise choose **View run** in the
+monitor after starting** selected, Operations opens if you are still on the form. Otherwise choose **View Run** in the
 notification. Open **Execute…** again for a deliberate second run. If a watched execution of that package is running,
-use its number to inspect it or choose **Start another execution**. Re-run preserves any existing edits and tells you
+use its number to inspect it or choose **Start Another Execution**. Re-run preserves any existing edits and tells you
 when it cannot apply the requested settings.
 
 While a start is pending, wait for the reply or choose **Cancel start request**. Cancellation can race with a start.
@@ -98,7 +98,7 @@ package activity. These checks never resubmit. If you accept the risk of a dupli
 discards the submitted settings and opens a fresh review. Closing and reopening a package in the same window retains
 the warning. After restarting Varia, check Operations before retrying. If the original command has finished and
 **Check execution** confirms that the same catalog record remains Created with no start or end time, the form
-becomes editable again. If the check shows that the execution ended **Failed**, choose **View run** to inspect
+becomes editable again. If the check shows that the execution ended **Failed**, choose **View Run** to inspect
 any work it did. **Edit values** returns to the settings in the open form without running the package.
 A late confirmation after **Prepare another execution…** reports the original execution without replacing the new form.
 
@@ -134,13 +134,13 @@ under Configure Catalog in the reference below.
 
 ## The Integration Services document
 
-Each connection has one **Operations** document. Select an execution and choose **Open in tab** to keep that run open
-while investigating others. **Open beside** puts it next to the source. If that would hide an investigation in another
+Each connection has one **Operations** document. Select an execution and choose **Open in Tab** to keep that run open
+while investigating others. **Open Beside** puts it next to the source. If that would hide an investigation in another
 group, Varia asks before moving the tab. Either way the keyboard focus goes to the execution's messages. Each execution has its own filters, task selection and live updates. A second
 open of the same execution on the same connection focuses its tab. Closing the tab leaves the package running.
 
 **Open** drills down in Operations. If you return to a history entry whose execution is already open separately,
-choose **Focus run** to see its tab. After closing the separate tab, Operations can follow the run again.
+choose **Focus Run** to see its tab. After closing the separate tab, Operations can follow the run again.
 The history bar has Back and Forward
 (Alt+Left and Alt+Right, or Cmd+[ and Cmd+] on macOS, and the mouse's back and forward buttons), where the document is
 (server › SSISDB › folder › project › package › Execution 48213; each step before the shown one goes there) and the step's
@@ -149,7 +149,7 @@ F5 or Refresh reads the shown step again. A new step after Back drops the steps 
 
 - **Operations** (SSISDB's Active Operations, All Executions, All Validations and All Operations): the live list described
   under Operations below. Open (Enter, a double-click, or Open on a row's menu) goes to that execution's run. **Stop Operation** asks
-  beside its button, over the page: **Keep running**, Escape, a click elsewhere or another tab leaves the operation alone. While a
+  beside its button, over the page: **Keep Running**, Escape, a click elsewhere or another tab leaves the operation alone. While a
   request is in flight (for example, waiting on SSISDB locks), the header shows **Stopping operation**; choose it to
   **Cancel** the request. When the list can no longer be read, its last rows stay and the header says since when they are
   stale; choose that for the reason and **Refresh**. Stop results appear in a toast. When the operation's row or page goes from under
@@ -255,7 +255,7 @@ are bound to an environment variable and names any that no reference supplies (a
 fails). The list shows each reference's environment, its folder (`.` for the project's own, as SSMS shows it), its variable
 count, the bound parameters it supplies and its validation status.
 
-- **Add reference** (the toolbar button, or Add Reference… on the list's menu) opens a panel below the toolbar with SSMS's
+- **Add Reference** (the toolbar button, or Add Reference… on the list's menu) opens a panel below the toolbar with SSMS's
   Browse Environments tree: "Local folder (Finance)" with the project's folder's environments, then SSISDB with every folder
   and its environments, and a filter box (Up and Down move, Enter adds; Escape clears the text, then closes the panel).
   Picking under Local folder adds a reference that follows the project if it moves to another folder (relative); picking
@@ -276,21 +276,21 @@ SSISDB properties tabs also edit folders, environments, environment variables, a
 through the single `ssis.execute` write path (`SsisActionService`), with a live docked **Script** drawer that emits
 unquoted `<sensitive value>` placeholders and never echoes sensitive values:
 
-- **Folder Properties**: **New folder…** (`createFolder`) and **New environment…** (`createEnvironment`).
+- **Folder Properties**: **New Folder…** (`createFolder`) and **New Environment…** (`createEnvironment`).
 - In **Environment Properties › Variables**, double-click a row or press Enter to edit its value. Sensitive values use a
   write-only password field. Right-click the row or press Shift+F10 to edit its value, change its description or sensitivity,
   or delete it after confirmation. Closing a row action returns focus to the variable. The four variable buttons and column
-  headings stay visible as you scroll. Use **Add variable** to create a variable. During a write, open the progress indicator
+  headings stay visible as you scroll. Use **Add Variable** to create a variable. During a write, open the progress indicator
   beside the page facts to see the full action and variable name. **Stop** stays available as you scroll.
-- Use **Clone environment…** or **Delete environment** beside **Refresh** in the page header. The form or confirmation
+- Use **Clone Environment…** or **Delete Environment** beside **Refresh** in the page header. The form or confirmation
   opens above General. Both delete buttons use the error color and ask for confirmation.
-  Because SSISDB never returns `sensitive = 1` variable values, Clone environment prompts for replacement sensitive values or lets
+  Because SSISDB never returns `sensitive = 1` variable values, Clone Environment prompts for replacement sensitive values or lets
   you mark individual sensitive variables **Skip** (with a clear warning) and reports per-step outcomes cleanly since SSISDB
   executes catalog steps without an outer transaction.
-- **Project & Package Properties › Parameters**: **Edit binding…** and **Reset to default** bind any project (`object_type = 20`)
+- **Project & Package Properties › Parameters**: **Edit Binding…** and **Reset to Default** bind any project (`object_type = 20`)
   or package (`object_type = 30`) parameter to its design default (`clearObjectParameterValue`), a typed literal (`'V'`), or a
   referenced environment variable (`'R'`) via `setObjectParameterValue`, converting typed values to the exact CLR / `sql_variant`
-  types SSISDB expects. **Reset to default**, and applying **Design default** in **Edit binding…**, ask first when they would
+  types SSISDB expects. **Reset to Default**, and applying **Design default** in **Edit Binding…**, ask first when they would
   erase a stored sensitive value, which SSISDB never returns.
 - Box-server SQL Server logins remain blocked before connecting (`WINDOWS_AUTH_REQUIRED`, error 27123), while Azure SQL
   Database (`EngineEdition = 5`) and Azure SQL Managed Instance (`EngineEdition = 8`) hosting an Azure-SSIS integration
@@ -302,8 +302,8 @@ you typed, also while another section of the page has a form open; choosing it f
 Enter submits the form (one still held from opening it does not) and Escape closes it and returns focus to the row or button that opened it. Questions (delete,
 remove, reset) open with **Cancel** focused.
 
-Under the value, **Add variable**, **Edit value** and **Edit binding…** say what its type takes (a whole number from 0 to 255, for
-example). Text that does not fit turns that line into an error, and the form cannot be submitted. **Clone environment** marks a
+Under the value, **Add Variable**, **Edit Value** and **Edit Binding…** say what its type takes (a whole number from 0 to 255, for
+example). Text that does not fit turns that line into an error, and the form cannot be submitted. **Clone Environment** marks a
 sensitive value that does not fit, and the line above its button names the variable.
 
 ## Execution comparison and SSIS Studio deep link
@@ -320,7 +320,7 @@ navigation), and any run, failing callout, task timeline row, or comparison row 
     `+00:00:14 / +38%`; durations under ten seconds show tenths, and the delta is of the exact times). **Swap Sides**, **Copy Comparison Summary** (Markdown)
     and **Open in SSIS Studio** are here; the page's header has **Refresh**, which reads both runs again. The delta is
     colored as slower or faster only between two runs that finished: a failed run's short time is no improvement.
-  - **Parameters & Overrides Diff:** Compares parameter values and sources (`Default`, `Configured`, `Set for this run`,
+  - **Parameters & overrides diff:** Compares parameter values and sources (`Default`, `Configured`, `Set for this run`,
     matching `catalog.execution_parameter_values`) in a filterable, copyable `LocalGrid`. For `sensitive = 1` parameters,
     Varia never reads or renders plaintext values — sensitive rows show strictly `Sensitive · source changed` or
     `Sensitive · source unchanged` across both the UI and copied summaries.
@@ -329,9 +329,9 @@ navigation), and any run, failing callout, task timeline row, or comparison row 
     order, renders Calm Pro side-by-side duration bars highlighting regressions vs. improvements (requiring both ≥ 5% and
     ≥ 100 ms to avoid millisecond jitter, and that the task succeeded on both sides, in runs that finished or that another
     task failed), respects `tasksTruncated` without fabricating added/removed rows, caps the
-    rendered list at 25 rows with a **Show all** toggle, and surfaces status-change badges. In a narrow page the task name
+    rendered list at 25 rows with a **Show All** toggle, and surfaces status-change badges. In a narrow page the task name
     is cut short first, so the delta, the status and the Studio button stay in view.
-  - **Data Flow Row-Count Deltas:** Compares `catalog.execution_data_statistics` per Data Flow path (`source → destination`)
+  - **Data flow row-count deltas:** Compares `catalog.execution_data_statistics` per Data Flow path (`source → destination`)
     in a filterable, copyable `LocalGrid` showing baseline rows, target rows, signed delta, percentage change, and buffer
     counts, with double-click / Enter or toolbar deep-link into SSIS Studio.
   - **Lean reads & reuse:** Comparison reads use `ssis.execution` with `summaryOnly: true` (cutting transfer size by
@@ -763,7 +763,7 @@ Windows authentication answers `WINDOWS_AUTH_REQUIRED` before it connects. Nothi
 | Verb | Title | Runs in | Steps | Calls | Takes a revision | On a box server |
 | --- | --- | --- | --- | --- | --- | --- |
 | `stopOperation` | Stop Operation | The catalog's database | Stop the operation | `catalog.stop_operation` | No | Windows authentication only |
-| `configureCatalog` | Configure Catalog | The catalog's database | Set Clean logs periodically; Set Retention period (days); Set Server-wide default logging level; Set Customized logging level; Set Periodically remove old versions; Set Maximum number of versions per project; Set Server-wide default execution mode | `catalog.configure_catalog` | Yes | Windows authentication only |
+| `configureCatalog` | Configure Catalog | The catalog's database | Set Clean logs periodically; Set Retention Period (days); Set Server-Wide Default Logging Level; Set Customized Logging Level; Set Periodically remove old versions; Set Maximum Number of Versions per Project; Set Server-Wide Default Execution Mode | `catalog.configure_catalog` | Yes | Windows authentication only |
 | `createCatalog` | Create Catalog | `master` | Enable CLR integration; Restore the catalog database; Create the master key; Register the Integration Services assembly and startup procedure; Create the maintenance job | — | No | Any authentication |
 | `addReference` | Add Reference | The catalog's database | Add the environment reference | `catalog.create_environment_reference` | No | Windows authentication only |
 | `removeReference` | Remove Reference | The catalog's database | Remove the environment reference | `catalog.delete_environment_reference` | No | Windows authentication only |
@@ -805,17 +805,17 @@ values. Only ssis_admin and sysadmin may run it (27140, `PERMISSION_DENIED`). A 
 
 | Property | Shown as | Section | Edited as |
 | --- | --- | --- | --- |
-| `ENCRYPTION_ALGORITHM` | Encryption algorithm name | General | Read-only (single-user mode only) |
-| `SERVER_OPERATION_ENCRYPTION_LEVEL` | Operation encryption level | General | Read-only (single-user mode only) |
-| `SCHEMA_VERSION` | Schema version | General | Read-only |
-| `SCHEMA_BUILD` | Schema build | General | Read-only |
+| `ENCRYPTION_ALGORITHM` | Encryption Algorithm Name | General | Read-only (single-user mode only) |
+| `SERVER_OPERATION_ENCRYPTION_LEVEL` | Operation Encryption Level | General | Read-only (single-user mode only) |
+| `SCHEMA_VERSION` | Schema Version | General | Read-only |
+| `SCHEMA_BUILD` | Schema Build | General | Read-only |
 | `OPERATION_CLEANUP_ENABLED` | Clean logs periodically | Operation Log | `TRUE` or `FALSE` |
-| `RETENTION_WINDOW` | Retention period (days) | Operation Log | Whole number, 1 to 3,650 |
-| `SERVER_LOGGING_LEVEL` | Server-wide default logging level | Operation Log | 0, 1, 2, 3, 4, 100 |
+| `RETENTION_WINDOW` | Retention Period (days) | Operation Log | Whole number, 1 to 3,650 |
+| `SERVER_LOGGING_LEVEL` | Server-Wide Default Logging Level | Operation Log | 0, 1, 2, 3, 4, 100 |
 | `SERVER_CUSTOMIZED_LOGGING_LEVEL` | In the logging level's list | Operation Log | A customized logging level's name |
 | `VERSION_CLEANUP_ENABLED` | Periodically remove old versions | Project Versions | `TRUE` or `FALSE` |
-| `MAX_PROJECT_VERSIONS` | Maximum number of versions per project | Project Versions | Whole number, 1 to 9,999 |
-| `DEFAULT_EXECUTION_MODE` | Server-wide default execution mode | Execution | 0 (Server), 1 (Scale Out) |
+| `MAX_PROJECT_VERSIONS` | Maximum Number of Versions per Project | Project Versions | Whole number, 1 to 9,999 |
+| `DEFAULT_EXECUTION_MODE` | Server-Wide Default Execution Mode | Execution | 0 (Server), 1 (Scale Out) |
 
 A property a catalog has that this list does not name shows read-only under General; one it lacks (`DEFAULT_EXECUTION_MODE`
 before SQL Server 2017) shows no row.

@@ -71,20 +71,20 @@ export default function Inspector({ row, draft, platform, onChange, capture }: P
                 : <button type="button" className="ui-button" data-control-size="dense" data-control-variant="secondary" aria-label={`Remove ${bindingName(row, binding)}`} onClick={event => remove(event.currentTarget, index)}>Remove</button>}
           </li>) : <li className="shortcuts-muted">No shortcuts</li>}
         </ul>
-        <div><button type="button" className="ui-button" data-control-variant="secondary" disabled={!row.changed} onClick={() => { scopeList.current?.focus(); onChange(resetCommand(draft, row.id, platform)) }}><Icon name="discard" />Reset command</button></div>
+        <div><button type="button" className="ui-button" data-control-variant="secondary" disabled={!row.changed} onClick={() => { scopeList.current?.focus(); onChange(resetCommand(draft, row.id, platform)) }}><Icon name="discard" />Reset Command</button></div>
       </div>
       <fieldset className="shortcuts-new" disabled={locked}>
         <legend className="visually-hidden">New shortcut</legend>
         <div className="shortcuts-field">
-          <label htmlFor="shortcuts-scope">Use new shortcut in:</label>
+          <label htmlFor="shortcuts-scope">Use New Shortcut In:</label>
           <select ref={scopeList} id="shortcuts-scope" className="ui-field" value={scope} onChange={event => setScope(event.target.value as ScopeId)}>
             {shortcutScopes.map(preset => <option key={preset.id} value={preset.id}>{preset.title}</option>)}
           </select>
         </div>
         <div className="shortcuts-field">
-          <label htmlFor={captureFieldId}>Press shortcut keys:</label>
+          <label htmlFor={captureFieldId}>Press Shortcut Keys:</label>
           <div ref={captureRow} className="shortcuts-capture-row">
-            <CaptureField id={captureFieldId} platform={platform} value={chords} onChange={setChords} capture={capture} label="Press shortcut keys" describedBy={describedBy} />
+            <CaptureField id={captureFieldId} platform={platform} value={chords} onChange={setChords} capture={capture} label="Press Shortcut Keys" describedBy={describedBy} />
             <button type="button" className={verdict && verdict.verdict !== 'refused' ? 'ui-button primary' : 'ui-button'} disabled={!verdict || verdict.verdict === 'refused'} onClick={assign}>Assign</button>
           </div>
           <span id={describedBy} className="visually-hidden">{hint}</span>

@@ -159,7 +159,7 @@ it('does no hidden preparation, reuses parsed plans and layout on remount, and p
   expect(selectedEvents.filter(id => id === 'document:n')).toHaveLength(1)
   const button = (text: string) => Array.from(host.querySelectorAll('button')).find(button => (button.getAttribute('aria-label') ?? button.textContent) === text)!
   const canvasesBeforeCollapse = mocks.canvas.mock.calls.length
-  await act(async () => button('Collapse inputs').click())
+  await act(async () => button('Collapse Inputs').click())
   expect(mocks.canvas).toHaveBeenCalledTimes(canvasesBeforeCollapse)
   expect(mocks.setLayout.mock.lastCall?.[0].nodes).toHaveLength(1)
   expect(host.querySelector('[role="treeitem"]')?.getAttribute('aria-expanded')).toBe('false')
@@ -182,9 +182,9 @@ it('does no hidden preparation, reuses parsed plans and layout on remount, and p
   await act(async () => outlineTree.dispatchEvent(new Event('scroll', { bubbles: true })))
   await act(async () => button('Outline').click())
   expect(outlineTree.scrollTop).toBe(32)
-  await act(async () => button('Collapse inputs').click()) // leaf selection cannot collapse
+  await act(async () => button('Collapse Inputs').click()) // leaf selection cannot collapse
   await act(async () => host.querySelector<HTMLElement>('[role="treeitem"]')!.click())
-  await act(async () => button('Collapse inputs').click())
+  await act(async () => button('Collapse Inputs').click())
   await render(null)
   await render([input])
   await act(async () => mocks.observe?.(true))
@@ -371,7 +371,7 @@ it.each(['visible', 'hidden', 'Statement SQL', 'finished', 'same topology', 'no 
     expect(localHost.querySelector('.plan-tools > .scroll-strip-end .notices-chip')?.getAttribute('aria-label')).toBe('1 Plan Notice')
     // Without its word in a narrow toolbar, the icon tells it from the missing index chip's warning.
     expect(localHost.querySelector('.notices-chip [data-icon]')?.getAttribute('data-icon')).toBe('info')
-    expect(localHost.querySelector<HTMLButtonElement>('button[aria-label="Fit batch"]')!.disabled).toBe(!prepared)
+    expect(localHost.querySelector<HTMLButtonElement>('button[aria-label="Fit Batch"]')!.disabled).toBe(!prepared)
     expect(button('Live').disabled).toBe(true)
     expect(localHost.textContent).not.toContain('select live_only')
     expect(mocks.dispose).toHaveBeenCalledTimes(1)
@@ -442,7 +442,7 @@ it.each(['captured SQL', 'captured SQL with operator', 'captured paused SQL', 'c
     }
     if (graphOnly) {
       await release()
-      expect(localHost.querySelector<HTMLSelectElement>('[aria-label="Plan statement"]')!.selectedOptions[0].textContent).toContain('select second')
+      expect(localHost.querySelector<HTMLSelectElement>('[aria-label="Plan Statement"]')!.selectedOptions[0].textContent).toContain('select second')
       expect(selectedOperator()).toBeTruthy()
       expect(selection.current?.getSelectedOperator()).toBe(selectedOperator())
       return
@@ -568,11 +568,11 @@ it('exposes estimated cost ranking, outline cost percentages, statement batch sh
     await act(async () => localRoot.render(createElement(WorkbenchProvider, { workbench: localWorkbench, children: createElement(PlanViewer, { sources: [], identity: 'cost-doc', scope: 'cost-doc', visible: true, prepared }) })))
     await act(async () => mocks.observe?.(true))
 
-    const statementOptions = Array.from(localHost.querySelectorAll<HTMLOptionElement>('[aria-label="Plan statement"] option')).map(option => option.textContent)
+    const statementOptions = Array.from(localHost.querySelectorAll<HTMLOptionElement>('[aria-label="Plan Statement"] option')).map(option => option.textContent)
     expect(statementOptions[0]).toContain('Est. 25% of batch')
     expect(statementOptions[1]).toContain('Est. 75% of batch')
 
-    const rankingSelect = localHost.querySelector<HTMLSelectElement>('[aria-label="Operator ranking"]')!
+    const rankingSelect = localHost.querySelector<HTMLSelectElement>('[aria-label="Operator Ranking"]')!
     expect(Array.from(rankingSelect.options).map(option => [option.value, option.textContent])).toContainEqual(['cost', 'Estimated cost · optimizer'])
 
     // Default plan order shows Nested Loops first, then Index Scan; both show Est. cost in outline.
@@ -655,7 +655,7 @@ it('H25/H26/M1: reuses layout worker across collapse/expand, isolates zoom label
       id: 's1', sourceKey: 'doc', text: 'SELECT * FROM dbo.Orders', type: 'SELECT', estimatedCost: 1.0, warnings: [],
       nodes: [
         { id: 's1:0', parentId: null, nodeId: '0', physicalOp: 'Nested Loops', logicalOp: 'Inner Join', object: '', estimatedRows: 100, estimatedCost: 1.0, actualRows: null, elapsedMs: null, cpuMs: null, executions: null, warnings: [], properties: [] },
-        { id: 's1:1', parentId: 's1:0', nodeId: '1', physicalOp: 'Index Seek', logicalOp: 'Index Seek', object: 'dbo.Orders', estimatedRows: 50, estimatedCost: 0.5, actualRows: null, elapsedMs: null, cpuMs: null, executions: null, warnings: ['Implicit conversion'], properties: [] },
+        { id: 's1:1', parentId: 's1:0', nodeId: '1', physicalOp: 'Index Seek', logicalOp: 'Index Seek', object: 'dbo.Orders', estimatedRows: 50, estimatedCost: 0.5, actualRows: null, elapsedMs: null, cpuMs: null, executions: null, warnings: ['Implicit Conversion'], properties: [] },
         { id: 's1:2', parentId: 's1:0', nodeId: '2', physicalOp: 'Table Scan', logicalOp: 'Table Scan', object: 'dbo.Items', estimatedRows: 50, estimatedCost: 0.5, actualRows: null, elapsedMs: null, cpuMs: null, executions: null, warnings: [], properties: [] }
       ]
     }]
@@ -680,7 +680,7 @@ it('H25/H26/M1: reuses layout worker across collapse/expand, isolates zoom label
     // H26: rapid camera zoom ticks update the zoom button without re-rendering PlanViewer.
     const rendersBeforeZoom = viewerRenders
     const cameraChanged = mocks.canvas.mock.lastCall?.[0].cameraChanged as (camera: { x: number; y: number; scale: number }) => void
-    const zoomButton = () => localHost.querySelector<HTMLButtonElement>('button[aria-label="Reset zoom to 100%"]')!
+    const zoomButton = () => localHost.querySelector<HTMLButtonElement>('button[aria-label="Reset Zoom to 100%"]')!
     await act(async () => {
       cameraChanged({ x: 10, y: 20, scale: 1.25 })
       cameraChanged({ x: 12, y: 24, scale: 1.5 })
@@ -694,7 +694,7 @@ it('H25/H26/M1: reuses layout worker across collapse/expand, isolates zoom label
     expect(viewerRenders).toBe(rendersBeforeZoom)
 
     // M1 + P6: typing a search query debounces before passing matchedIds to PlanCanvas.setFilter.
-    const searchInput = localHost.querySelector<HTMLInputElement>('input[aria-label="Find plan operators"]')!
+    const searchInput = localHost.querySelector<HTMLInputElement>('input[aria-label="Find Plan Operators"]')!
     vi.useFakeTimers()
     try {
       await act(async () => {
@@ -724,12 +724,12 @@ it('H25/H26/M1: reuses layout worker across collapse/expand, isolates zoom label
     // Clicking the filter pill label reopens Outline and moves focus to the Outline filter input instead of document.body.
     const pillOpenBtn = localHost.querySelector<HTMLButtonElement>('.plan-filter-pill-open')!
     await act(async () => { pillOpenBtn.focus(); pillOpenBtn.click() })
-    expect(document.activeElement).toBe(localHost.querySelector('input[aria-label="Find plan operators"]'))
+    expect(document.activeElement).toBe(localHost.querySelector('input[aria-label="Find Plan Operators"]'))
 
     // Collapsing Outline again and clicking Clear plan filter clears the query, hides the pill,
     // restores focus to the plan canvas (not document.body), and passes undefined to setFilter.
     await act(async () => outlineBtn.click())
-    const clearBtn = localHost.querySelector<HTMLButtonElement>('button[aria-label="Clear plan filter"]')!
+    const clearBtn = localHost.querySelector<HTMLButtonElement>('button[aria-label="Clear Plan Filter"]')!
     await act(async () => { clearBtn.focus(); clearBtn.click() })
     expect(localHost.querySelector('.plan-filter-pill')).toBeNull()
     expect(document.activeElement).toBe(localHost.querySelector('.plan-canvas'))
@@ -737,13 +737,13 @@ it('H25/H26/M1: reuses layout worker across collapse/expand, isolates zoom label
 
     // Collapse reuses the idle worker from the initial layout.
     await act(async () => localController.current?.selectOperator('s1:0'))
-    const collapseBtn = Array.from(localHost.querySelectorAll('button')).find(btn => (btn.getAttribute('aria-label') ?? btn.textContent) === 'Collapse inputs')!
+    const collapseBtn = Array.from(localHost.querySelectorAll('button')).find(btn => (btn.getAttribute('aria-label') ?? btn.textContent) === 'Collapse Inputs')!
     await act(async () => collapseBtn.click())
     expect(createdWorkers).toBe(1)
     expect(terminatedWorkers).toBe(0)
     expect(posted).toHaveLength(2)
     // Expand while collapse is still running. The cache hit cancels the busy worker immediately.
-    const expandAllBtn = Array.from(localHost.querySelectorAll('button')).find(btn => (btn.getAttribute('aria-label') ?? btn.textContent) === 'Expand all')!
+    const expandAllBtn = Array.from(localHost.querySelectorAll('button')).find(btn => (btn.getAttribute('aria-label') ?? btn.textContent) === 'Expand All')!
     await act(async () => expandAllBtn.click())
     expect(lastWorker?.onmessage).toBeNull()
     expect(terminatedWorkers).toBe(1)
@@ -811,7 +811,7 @@ it('keeps a comparison\'s new fit when its inputs collapse, and follows the came
     mocks.restore.mockClear(); mocks.setLayout.mockClear()
     // The canvas fits the smaller graph, which the host hears without rendering.
     mocks.setLayout.mockImplementation(() => mocks.canvas.mock.lastCall?.[0].cameraChanged(refit, true))
-    await act(async () => Array.from(localHost.querySelectorAll('button')).find(entry => entry.getAttribute('aria-label') === 'Collapse inputs')!.click())
+    await act(async () => Array.from(localHost.querySelectorAll('button')).find(entry => entry.getAttribute('aria-label') === 'Collapse Inputs')!.click())
     await vi.waitFor(() => expect(mocks.setLayout).toHaveBeenCalledOnce())
     expect(cameraChanged).toHaveBeenCalledExactlyOnceWith(refit, true)
     expect(mocks.restore).not.toHaveBeenCalled()
@@ -929,7 +929,7 @@ it('restores the user selection, camera and filters after yielding an active vie
     await act(async () => {
       local.current!.selectOperator('second')
       local.current!.restoreCamera(camera)
-      const ranking = localHost.querySelector<HTMLSelectElement>('[aria-label="Operator ranking"]')!
+      const ranking = localHost.querySelector<HTMLSelectElement>('[aria-label="Operator Ranking"]')!
       ranking.value = 'cpu'
       ranking.dispatchEvent(new Event('change', { bubbles: true }))
     })
@@ -949,7 +949,7 @@ it('restores the user selection, camera and filters after yielding an active vie
     await act(async () => replies[1]())
     expect(local.current!.getSelectedOperator()).toBe('second')
     expect(local.current!.getCamera()).toEqual(camera)
-    expect(localHost.querySelector<HTMLSelectElement>('[aria-label="Operator ranking"]')!.value).toBe('cpu')
+    expect(localHost.querySelector<HTMLSelectElement>('[aria-label="Operator Ranking"]')!.value).toBe('cpu')
     expect(preparation.mounted.stats.nodes).toBe(2)
   } finally {
     await act(async () => localRoot.unmount())
@@ -1070,7 +1070,7 @@ it('names every icon button of its one-row toolbar, and offers only what the sho
       children: createElement(PlanViewer, { sources: [input], identity: 'tools', controllerRef: viewer, prepared: { statements: [statement], notices: [] } }) })))
     await act(async () => mocks.observe?.(true))
     expect(localHost.querySelector('.plan-tools')?.getAttribute('aria-label')).toBe('Plan navigation')
-    const graphTools = ['Minimap', 'Row flow', 'Collapse inputs', 'Expand all', 'Fit statement', 'Fit batch', 'Zoom in', 'Zoom out']
+    const graphTools = ['Minimap', 'Row Flow', 'Collapse Inputs', 'Expand All', 'Fit Statement', 'Fit Batch', 'Zoom In', 'Zoom Out']
     for (const name of [...graphTools, 'Outline', 'Properties', 'Statement SQL']) {
       expect(button(name), name).not.toBeNull()
       expect(button(name)!.title, name).toContain(name)
@@ -1078,35 +1078,35 @@ it('names every icon button of its one-row toolbar, and offers only what the sho
     // Not "1 statements".
     expect(localHost.querySelector('.plan-tools-count')?.textContent).toMatch(/^1 statement\b(?!s)/)
     // The collapse button is named for what it does next.
-    const usable = () => [...graphTools, 'Expand inputs'].filter(name => button(name)?.disabled === false)
-    const withLayout = ['Minimap', 'Row flow', 'Collapse inputs', 'Fit statement', 'Fit batch', 'Zoom in', 'Zoom out']
+    const usable = () => [...graphTools, 'Expand Inputs'].filter(name => button(name)?.disabled === false)
+    const withLayout = ['Minimap', 'Row Flow', 'Collapse Inputs', 'Fit Statement', 'Fit Batch', 'Zoom In', 'Zoom Out']
     await act(async () => localHost.querySelector<HTMLElement>('[role="treeitem"]')!.click())
     await vi.waitFor(() => expect(usable()).toEqual(withLayout))
     // A comparison asks whether there is a graph to fit.
     await vi.waitFor(() => expect(viewer.current!.drawsGraph()).toBe(true))
-    await act(async () => button('Collapse inputs')!.click())
-    const collapsed = ['Minimap', 'Row flow', 'Expand all', 'Fit statement', 'Fit batch', 'Zoom in', 'Zoom out', 'Expand inputs']
+    await act(async () => button('Collapse Inputs')!.click())
+    const collapsed = ['Minimap', 'Row Flow', 'Expand All', 'Fit Statement', 'Fit Batch', 'Zoom In', 'Zoom Out', 'Expand Inputs']
     expect(usable()).toEqual(collapsed)
     // It turns itself off, which would drop the focus on the page and leave F5 to nobody.
-    button('Expand all')!.focus()
-    await act(async () => button('Expand all')!.click())
-    expect(button('Expand all')!.disabled).toBe(true)
+    button('Expand All')!.focus()
+    await act(async () => button('Expand All')!.click())
+    expect(button('Expand All')!.disabled).toBe(true)
     expect(document.activeElement?.getAttribute('aria-label')).toBe('Query plan canvas')
-    button('Collapse inputs')!.focus()
-    await act(async () => button('Collapse inputs')!.click())
-    expect(document.activeElement).toBe(button('Expand inputs'))
+    button('Collapse Inputs')!.focus()
+    await act(async () => button('Collapse Inputs')!.click())
+    expect(document.activeElement).toBe(button('Expand Inputs'))
     // High contrast hides the graph, which then takes no focus: the outline has it, or its button while the outline is closed.
     const hidden = vi.spyOn(localHost.querySelector<HTMLElement>('.plan-canvas')!, 'focus').mockImplementation(() => {})
-    const expandAll = async () => { button('Expand all')!.focus(); await act(async () => button('Expand all')!.click()) }
+    const expandAll = async () => { button('Expand All')!.focus(); await act(async () => button('Expand All')!.click()) }
     await expandAll()
     expect(document.activeElement?.getAttribute('aria-label')).toBe('Plan operators')
     await act(async () => button('Outline')!.click())
-    await act(async () => button('Collapse inputs')!.click())
+    await act(async () => button('Collapse Inputs')!.click())
     await expandAll()
     expect(document.activeElement).toBe(button('Outline'))
     hidden.mockRestore()
     await act(async () => button('Outline')!.click())
-    await act(async () => button('Collapse inputs')!.click())
+    await act(async () => button('Collapse Inputs')!.click())
     await act(async () => button('Statement SQL')!.click())
     expect(usable()).toEqual([])
     expect(button('Outline')!.disabled).toBe(false)
@@ -1134,7 +1134,7 @@ it('says at the Minimap button why the minimap is hidden, and keeps the focus wh
   const localCache = new PlanPreparationCache(), localHost = document.createElement('div')
   document.body.append(localHost)
   const localRoot = createRoot(localHost), tool = () => localHost.querySelector<HTMLButtonElement>('.plan-tools button[aria-label="Minimap"]')!
-  const control = () => localHost.querySelector<HTMLButtonElement>('[aria-label="Plan minimap"]')
+  const control = () => localHost.querySelector<HTMLButtonElement>('[aria-label="Plan Minimap"]')
   mocks.canvas.mockClear()
   try {
     await act(async () => localRoot.render(createElement(WorkbenchProvider, { workbench: { ...workbench, planPreparation: localCache } as unknown as Workbench,
@@ -1247,9 +1247,9 @@ it('keeps its toolbar controls in place as a live query ends and a second plan a
     expect(fact().textContent).toBe('Query ended')
     expect(reserved()).toEqual(['Query running', 'Query ended'])
     // A query's plan opens Plan History beside Open plan document.
-    expect(localHost.querySelector('.plan-tools [aria-label="Open plan document"]')!.nextElementSibling?.getAttribute('aria-label')).toBe('Plan history (0)')
+    expect(localHost.querySelector('.plan-tools [aria-label="Open Plan Document"]')!.nextElementSibling?.getAttribute('aria-label')).toBe('Plan history (0)')
     // The list of plans only shows with several, so it comes after every button.
-    const list = localHost.querySelector('.plan-tools [aria-label="Plan XML source"]')!, last = localHost.querySelector('.plan-tools [aria-label="Statement SQL"]')!
+    const list = localHost.querySelector('.plan-tools [aria-label="Plan XML Source"]')!, last = localHost.querySelector('.plan-tools [aria-label="Statement SQL"]')!
     expect(last.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   } finally { await act(async () => localRoot.unmount()); localCache.dispose(); localHost.remove() }
 })
@@ -1260,7 +1260,7 @@ it('keeps the zoom in view beside another plan, where half the room is enough fo
   const localHost = document.body.appendChild(document.createElement('div')), localRoot = createRoot(localHost)
   const width = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(480)
   const show = (props: Partial<PlanViewerProps>) => act(async () => localRoot.render(createElement(WorkbenchProvider, { workbench: wb, children: createElement(PlanViewer, { identity: 'q', scope: 'q', sources: [], prepared, ...props }) })))
-  const pinned = () => ['Fit batch', 'Zoom out', 'Zoom in'].map(name => localHost.querySelector(`.plan-tools button[aria-label="${name}"]`)!.closest('.scroll-strip-end') !== null)
+  const pinned = () => ['Fit Batch', 'Zoom Out', 'Zoom In'].map(name => localHost.querySelector(`.plan-tools button[aria-label="${name}"]`)!.closest('.scroll-strip-end') !== null)
   const lists = () => [...localHost.querySelectorAll<HTMLElement>('.plan-outline, .plan-inspector')].map(list => list.style.flexBasis)
   try {
     await show({})
@@ -1268,7 +1268,7 @@ it('keeps the zoom in view beside another plan, where half the room is enough fo
     const alone = lists()
     await show({ navigation: { selected: '' } })
     expect(pinned()).toEqual([true, true, true])
-    expect(localHost.querySelectorAll('.plan-tools button[aria-label="Zoom in"]')).toHaveLength(1)
+    expect(localHost.querySelectorAll('.plan-tools button[aria-label="Zoom In"]')).toHaveLength(1)
     expect(alone).toEqual(['220px', '260px'])
     expect(lists()).toEqual(['144px', '144px'])
   } finally { width.mockRestore(); await act(async () => localRoot.unmount()); preparation.dispose(); localHost.remove() }
@@ -1362,15 +1362,15 @@ it('disables graph-only toolbar controls and skips GPU preparation in forced col
     expect(mocks.canvas).not.toHaveBeenCalled()
     expect(handle.current!.drawsGraph()).toBe(false)
     expect(ready).toHaveBeenCalled()
-    for (const label of ['Minimap', 'Row flow', 'Collapse inputs', 'Expand all', 'Fit statement', 'Fit batch', 'Zoom out', 'Reset zoom to 100%', 'Zoom in']) {
+    for (const label of ['Minimap', 'Row Flow', 'Collapse Inputs', 'Expand All', 'Fit Statement', 'Fit Batch', 'Zoom Out', 'Reset Zoom to 100%', 'Zoom In']) {
       expect(btn(label).disabled, label).toBe(true)
     }
     // Each says why, to a screen reader too; Row flow then goes on with what its widths mean.
     const why = 'the graph is not drawn in high contrast'
-    for (const label of ['Minimap', 'Row flow', 'Collapse inputs', 'Expand all', 'Fit statement', 'Fit batch', 'Zoom out', 'Reset zoom to 100%', 'Zoom in']) {
+    for (const label of ['Minimap', 'Row Flow', 'Collapse Inputs', 'Expand All', 'Fit Statement', 'Fit Batch', 'Zoom Out', 'Reset Zoom to 100%', 'Zoom In']) {
       expect([btn(label).title, btn(label).getAttribute('aria-description')?.startsWith(why)], label).toEqual([`${label}: ${why}`, true])
     }
-    expect(btn('Row flow').getAttribute('aria-description')).toContain('Edge width')
+    expect(btn('Row Flow').getAttribute('aria-description')).toContain('Edge width')
     // Non-graph controls remain usable in high contrast.
     for (const label of ['Outline', 'Properties', 'Statement SQL']) {
       expect(btn(label).disabled, label).toBe(false)
@@ -1380,7 +1380,7 @@ it('disables graph-only toolbar controls and skips GPU preparation in forced col
     await act(async () => { for (const listener of [...listeners]) listener() })
     await vi.waitFor(() => expect(mocks.canvas).toHaveBeenCalled())
     expect(handle.current!.drawsGraph()).toBe(true)
-    for (const label of ['Minimap', 'Row flow', 'Collapse inputs', 'Fit statement', 'Fit batch', 'Zoom out', 'Reset zoom to 100%', 'Zoom in']) {
+    for (const label of ['Minimap', 'Row Flow', 'Collapse Inputs', 'Fit Statement', 'Fit Batch', 'Zoom Out', 'Reset Zoom to 100%', 'Zoom In']) {
       expect(btn(label).disabled, `${label} after forced-colors off`).toBe(false)
       expect(`${btn(label).title} ${btn(label).getAttribute('aria-description')}`, label).not.toContain('high contrast')
     }

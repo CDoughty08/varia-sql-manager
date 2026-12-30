@@ -357,7 +357,7 @@ describe('QOL-20 JobHistory UI rendering & interactions', () => {
       handle.deliver({ type: 'live.tick', seq, sampledAt: seq, samples: [{ probe: 'agent.history.list', costMs: 1, effectiveIntervalMs: 15_000, tables: [] as never }] })
       await settled()
     })
-    for (const label of ['Open in tab', 'Open beside']) {
+    for (const label of ['Open in Tab', 'Open Beside']) {
       const button = Array.from(host.querySelectorAll('button')).find(item => item.textContent === label)!
       expect(button.disabled).toBe(!finished)
       expect(button.title).toBe(finished ? '' : 'A recorded outcome or a run in progress is required.')
@@ -436,7 +436,7 @@ describe('QOL-20 JobHistory UI rendering & interactions', () => {
     })
 
     // Verify all 6 KPI tiles rendered
-    expect(host.textContent).toContain('Success rate')
+    expect(host.textContent).toContain('Success Rate')
     expect(host.textContent).toContain('96%')
     expect(host.textContent).toContain('Failures')
     expect(host.textContent).toContain('Median')
@@ -469,14 +469,14 @@ describe('QOL-20 JobHistory UI rendering & interactions', () => {
     // Verify step breakdown rendered
     expect(host.textContent).toContain('Per-step duration breakdown')
     expect(host.querySelectorAll('.agent-step-track')).toHaveLength(3)
-    const details = host.querySelector<HTMLButtonElement>('[aria-label="SSIS execution 42001 details for step 3"]')!
+    const details = host.querySelector<HTMLButtonElement>('[aria-label="SSIS Execution 42001 Details for Step 3"]')!
     expect(details.textContent).toContain('SSIS #42001')
     await act(async () => {
       details.click()
       await settled()
     })
     expect(fixture.jobDocuments.history.get(docId)?.step).toBe(103)
-    expect(host.querySelector('.agent-ssis-link')?.textContent).toContain('SSIS execution 42001')
+    expect(host.querySelector('.agent-ssis-link')?.textContent).toContain('SSIS Execution 42001')
 
     // Failed lists fewer runs; the tab still counts what was read, and the sample's time comes after the key, which stays where it was.
     const list = (label: string) => act(async () => { [...host.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find(b => b.textContent === label)!.click(); await settled() })
@@ -605,7 +605,7 @@ describe('QOL-20 JobHistory UI rendering & interactions', () => {
     })
     // The run and the viewer opened from here take the focus.
     const focused: (string | undefined)[] = [], focus = vi.spyOn(fixture.documents, 'focusActive').mockImplementation(() => { focused.push(fixture.documents.active?.kind) })
-    for (const label of ['Open in tab', jobHistoryCopy.logViewer]) await act(async () => { [...host.querySelectorAll('button')].find(button => button.textContent === label)!.click(); fixture.documents.activate(docId); await settled() })
+    for (const label of ['Open in Tab', jobHistoryCopy.logViewer]) await act(async () => { [...host.querySelectorAll('button')].find(button => button.textContent === label)!.click(); fixture.documents.activate(docId); await settled() })
     focus.mockRestore()
     expect(focused).toEqual(['agentRun', 'agentLogViewer'])
     const cells = [...host.querySelectorAll<HTMLElement>('.agent-step-delta')]
@@ -689,7 +689,7 @@ describe('QOL-20 JobHistory UI rendering & interactions', () => {
     expect(fixture.jobDocuments.history.get(docId)?.sparkMore).toBe(false)
 
     // Switch 100 -> All: spark already holds all 75 runs (!sparkMore), so skips re-reading and says "All 75 runs".
-    const btnAll = [...host.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find(b => b.textContent === 'All runs')!
+    const btnAll = [...host.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find(b => b.textContent === 'All Runs')!
     await act(async () => {
       btnAll.click()
       await settled()

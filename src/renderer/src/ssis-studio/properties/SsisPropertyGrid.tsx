@@ -12,6 +12,7 @@ import {
   parseStrictInt,
   type SsisPropertyDescriptor,
   type SsisPropertyFilterMode,
+  type SsisPropertyGroup,
   type SsisPropertySortMode
 } from '../../../../shared/ssis-studio/properties'
 import Icon from '../../Icon'
@@ -22,6 +23,16 @@ import './ssis-properties.css'
 
 /** A longer name does not fit the usual name column. */
 const longNameChars = 26
+
+// Keep the category keys used for sorting, filtering and collapse state separate from their headings.
+const categoryHeadings: Partial<Record<SsisPropertyGroup['category'], string>> = {
+  'Build & Target': 'Build & target',
+  'Task Properties': 'Task properties',
+  'Component Properties': 'Component properties',
+  'Input & Output Properties': 'Input & output properties',
+  'Custom Attributes': 'Custom attributes',
+  'Custom Project Properties': 'Custom project properties'
+}
 
 export default function SsisPropertyGrid({
   descriptors,
@@ -175,7 +186,7 @@ export default function SsisPropertyGrid({
         <input
           type="text"
           className="ssis-props-add-input"
-          aria-label={isProjectCustom ? 'New property name' : 'New attribute name'}
+          aria-label={isProjectCustom ? 'New Property Name' : 'New Attribute Name'}
           data-ssis-non-dirty="true"
           placeholder={isProjectCustom ? 'PropertyName' : 'DTS:CustomAttr'}
           disabled={readOnly}
@@ -200,7 +211,7 @@ export default function SsisPropertyGrid({
         <input
           type="text"
           className="ssis-props-add-input"
-          aria-label={isProjectCustom ? 'New property value' : 'New attribute value'}
+          aria-label={isProjectCustom ? 'New Property Value' : 'New Attribute Value'}
           data-ssis-non-dirty="true"
           placeholder="Value"
           disabled={readOnly}
@@ -267,8 +278,8 @@ export default function SsisPropertyGrid({
           {(descriptor.supportsExpression || descriptor.expressionEditor) && onEditExpression && <button
             type="button"
             className={`ssis-props-fx-btn${exprActive || descriptor.expressionMixed || (descriptor.expressionEditor && descriptor.value.trim().length > 0) ? ' has-expr' : ''}`}
-            aria-label={`Edit expression for ${descriptor.label}`}
-            title={exprActive ? `Edit expression: ${descriptor.expression}` : `Edit expression for ${descriptor.label}`}
+            aria-label={`Edit Expression for ${descriptor.label}`}
+            title={exprActive ? `Edit Expression: ${descriptor.expression}` : `Edit Expression for ${descriptor.label}`}
             disabled={readOnly}
             onClick={() => { void editExpression(descriptor) }}
           >
@@ -314,7 +325,7 @@ export default function SsisPropertyGrid({
         type="button"
         className="ssis-props-fx-strip"
         disabled={readOnly || !onEditExpression}
-        title={`Edit expression for ${descriptor.label}`}
+        title={`Edit Expression for ${descriptor.label}`}
         onClick={() => { void editExpression(descriptor) }}
       >
         <code className="ssis-props-fx-strip-code">{`fx = ${descriptor.expression}`}</code>
@@ -347,9 +358,9 @@ export default function SsisPropertyGrid({
         </button>
       </div>
 
-      <SearchField className="ssis-props-search" label="Filter properties" placeholder="Filter properties" value={query} onChange={setQuery} data-ssis-non-dirty="true" />
+      <SearchField className="ssis-props-search" label="Filter Properties" placeholder="Filter properties" value={query} onChange={setQuery} data-ssis-non-dirty="true" />
 
-      <Segmented id={filterId} label="Filter properties" value={filterMode} onChange={next => setFilterMode(next as SsisPropertyFilterMode)} segments={[
+      <Segmented id={filterId} label="Filter Properties" value={filterMode} onChange={next => setFilterMode(next as SsisPropertyFilterMode)} segments={[
         { value: 'all', label: `All ${badges.total}` },
         { value: 'modified', label: `Modified ${badges.modified}` },
         { value: 'fx', label: `fx ${badges.fx}`, name: `Expressions (${badges.fx})`, title: 'Show properties with expressions' }
@@ -383,7 +394,7 @@ export default function SsisPropertyGrid({
                 <span className="ssis-props-cat-chevron">
                   <Icon name={collapsed ? 'chevron-right' : 'chevron-down'} />
                 </span>
-                <span className="ssis-props-cat-title">{group.category}</span>
+                <span className="ssis-props-cat-title">{categoryHeadings[group.category] ?? group.category}</span>
                 <span className="ssis-props-cat-count">{group.items.length}</span>
               </button>
               {!collapsed && <>
@@ -405,7 +416,7 @@ export default function SsisPropertyGrid({
                 <span className="ssis-props-cat-chevron">
                   <Icon name={collapsed ? 'chevron-right' : 'chevron-down'} />
                 </span>
-                <span className="ssis-props-cat-title">{customCategoryName}</span>
+                <span className="ssis-props-cat-title">{categoryHeadings[customCategoryName] ?? customCategoryName}</span>
                 <span className="ssis-props-cat-count">0</span>
               </button>
               {!collapsed && renderAddCustomForm()}
@@ -425,7 +436,7 @@ export default function SsisPropertyGrid({
         >
           <Icon name={descShown ? 'chevron-down' : 'chevron-right'} />
           <span className="ssis-props-desc-toggle-label">
-            {focusedDescriptor ? focusedDescriptor.label : 'Property Description'}
+            {focusedDescriptor ? focusedDescriptor.label : 'Property description'}
           </span>
         </button>
         {focusedDescriptor && <code className="ssis-props-desc-xml" title={focusedDescriptor.xmlKey}>

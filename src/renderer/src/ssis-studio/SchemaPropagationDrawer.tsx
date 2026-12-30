@@ -44,18 +44,18 @@ function severityTone(sev: SsisSchemaPropagationSeverity): string {
 
 function changeKindLabel(kind: SsisSchemaPropagationChangeKind): string {
   switch (kind) {
-    case 'syncInputColumn': return 'Input Sync'
-    case 'syncOutputColumn': return 'Output Sync'
-    case 'typeNarrowing': return 'Type Narrowing'
-    case 'unionAllMismatch': return 'Union All Parity'
-    case 'mergeJoinSortWarning': return 'Merge Join Sort'
+    case 'syncInputColumn': return 'Input sync'
+    case 'syncOutputColumn': return 'Output sync'
+    case 'typeNarrowing': return 'Type narrowing'
+    case 'unionAllMismatch': return 'Union All parity'
+    case 'mergeJoinSortWarning': return 'Merge Join sort'
     case 'aggregateTypeUpdate': return 'Aggregate / Pivot'
     case 'dataConversionCastWarning': return 'Data Conversion'
-    case 'lookupMismatch': return 'Lookup Parity'
-    case 'scriptRebuildWarning': return 'Script Rebuild'
-    case 'derivedExpressionReview': return 'Expression Review'
-    case 'destinationMetadataDrift': return 'Destination Drift'
-    case 'breakingRemovedColumn': return 'Removed Column'
+    case 'lookupMismatch': return 'Lookup parity'
+    case 'scriptRebuildWarning': return 'Script rebuild'
+    case 'derivedExpressionReview': return 'Expression review'
+    case 'destinationMetadataDrift': return 'Destination drift'
+    case 'breakingRemovedColumn': return 'Removed column'
   }
 }
 
@@ -303,7 +303,7 @@ export default function SchemaPropagationDrawer({
     </div>}
 
     <div className="ssis-prop-toolbar">
-      <Segmented id={filterId} label="Filter propagation changes by severity" scroll value={severityFilter} segments={[
+      <Segmented id={filterId} label="Filter Propagation Changes by Severity" scroll value={severityFilter} segments={[
         { value: 'all', label: `All ${plan.totalCount}` },
         { value: 'safe', label: `Safe ${plan.safeCount}` },
         { value: 'warning', label: `Warnings ${plan.warningCount}` },
@@ -312,13 +312,13 @@ export default function SchemaPropagationDrawer({
 
       <div className="ssis-prop-bulk-actions">
         <button type="button" className="ssis-lineage-clear-link" onClick={selectSafeOnly}>
-          Safe only
+          Safe Only
         </button>
         <button type="button" className="ssis-lineage-clear-link" onClick={selectAllApplicable}>
-          {severityFilter === 'all' ? `All applicable (${applicableChanges.length})` : `All visible (${visibleApplicableChanges.length})`}
+          {severityFilter === 'all' ? `All Applicable (${applicableChanges.length})` : `All Visible (${visibleApplicableChanges.length})`}
         </button>
         <button type="button" className="ssis-lineage-clear-link" onClick={clearSelection}>
-          {severityFilter === 'all' ? 'None' : 'Clear visible'}
+          {severityFilter === 'all' ? 'None' : 'Clear Visible'}
         </button>
       </div>
     </div>
@@ -365,7 +365,7 @@ export default function SchemaPropagationDrawer({
               className="ssis-lineage-clear-link"
               onClick={() => toggleHopGroup(group)}
             >
-              {hopSelectedCount === hopApplicable.length ? 'Uncheck hop' : 'Check hop'}
+              {hopSelectedCount === hopApplicable.length ? 'Uncheck Hop' : 'Check Hop'}
             </button>}
           </div>
 

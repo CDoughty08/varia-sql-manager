@@ -449,7 +449,7 @@ try {
     if (level === 2.5) expect(await titleBarOverlaps(page, 410)).toEqual([])
     // The first buttons stay; the others are in the menus.
     if (level === 3) {
-      await expect(toolbarButton(page, 'New query')).toBeVisible()
+      await expect(toolbarButton(page, 'New Query')).toBeVisible()
       await expect(toolbarButton(page, 'Save All')).toBeHidden()
     }
   }
@@ -463,7 +463,7 @@ try {
   await expect(page.getByRole('tablist', { name: 'Workspace Switcher' })).toHaveCount(0)
   await expect.poll(covered).toEqual([])
   expect(await titleBarOverlaps(page, 410)).toEqual([])
-  await expect(toolbarButton(page, 'New query')).toBeVisible()
+  await expect(toolbarButton(page, 'New Query')).toBeVisible()
   await expect(toolbarButton(page, 'Save All')).toBeHidden()
   await switcher(true)
   await expect(page.getByRole('tablist', { name: 'Workspace Switcher' })).toBeVisible()
@@ -1169,7 +1169,7 @@ try {
   await expect(offlineServer).toHaveAccessibleName('server-a (Disconnected)')
   await expect(offlineServer).not.toHaveAttribute('aria-expanded', 'true')
   await expect(tabs()).toHaveCount(tabsBeforeDisconnect)
-  await expect(page.getByLabel('Query server', { exact: true }).getByRole('option', { selected: true })).toHaveText('server-a Disconnected')
+  await expect(page.getByLabel('Query Server', { exact: true }).getByRole('option', { selected: true })).toHaveText('server-a Disconnected')
   await expect(quickInput(page)).toHaveCount(0)
   expect(await calls('connections.disconnect')).toHaveLength(1)
   console.log('Menus checks: Object Explorer menus for the empty area, a server, a database, a table, Tables, and a login, by mouse and keyboard.')

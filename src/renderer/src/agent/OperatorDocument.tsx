@@ -65,7 +65,7 @@ function GeneralSection({ state, model, draft, editable, problems, changed, serv
   const netSend = { description: agentOperatorText.netSendRetired, ...fieldText('netSend', problems) }
   const blocked = testBlocked(model, draft, state.changes)
   return <div className="agent-object-flow agent-operator-flow">
-    <h2 className="agent-eyebrow">Identity &amp; Addresses</h2>
+    <h2 className="agent-eyebrow">Identity &amp; addresses</h2>
     <div className="properties-fields agent-operator-general">
       <PropertyField id={ids.name} label="Name" changed={isChanged('name')} {...name} onLeave={() => service.leaveField(state.id, 'name')} {...!model.operator || state.created ? { reserve: agentOperatorText.nameRequired } : {}}>
         <input id={ids.name} className="property-input" type="text" maxLength={agentLimits.nameChars} spellCheck={false} value={draft.name} disabled={!editable} data-agent-object-focus={!model.operator || undefined}
@@ -78,23 +78,23 @@ function GeneralSection({ state, model, draft, editable, problems, changed, serv
         <div className="agent-field-stack">
           <span className="agent-operator-email">
             <input id={ids.email} className="property-input" type="text" maxLength={agentLimits.addressChars + 1} spellCheck={false} value={draft.email} disabled={!editable} data-changed={isChanged('email') || undefined} {...fieldAria(ids.email, { ...email, changed: isChanged('email') })} onChange={event => update({ email: event.target.value })} />
-            <button type="button" title={blocked} disabled={!!blocked || !service.canReload(state.id)} onClick={() => void service.sendTest(state.id, model.operator!)}><Icon name="mail" />Send test e-mail</button>
+            <button type="button" title={blocked} disabled={!!blocked || !service.canReload(state.id)} onClick={() => void service.sendTest(state.id, model.operator!)}><Icon name="mail" />Send Test E-mail</button>
           </span>
           {blocked && model.operator && <p className="field-note">{blocked}</p>}
         </div>
       </PropertyField>
-      <PropertyField id={ids.pager} label="Pager e-mail" changed={isChanged('pager')} {...pager}>
+      <PropertyField id={ids.pager} label="Pager E-mail" changed={isChanged('pager')} {...pager}>
         <input id={ids.pager} className="property-input" type="text" maxLength={agentLimits.addressChars + 1} spellCheck={false} value={draft.pager} disabled={!editable} data-changed={isChanged('pager') || undefined} {...fieldAria(ids.pager, { ...pager, changed: isChanged('pager') })} onChange={event => update({ pager: event.target.value })} />
       </PropertyField>
-      {(draft.netSend || model.operator?.netSend) && <PropertyField id={ids.netSend} label="Net send" changed={isChanged('netSend')} {...netSend}>
+      {(draft.netSend || model.operator?.netSend) && <PropertyField id={ids.netSend} label="Net Send" changed={isChanged('netSend')} {...netSend}>
         <input id={ids.netSend} className="property-input" type="text" maxLength={agentLimits.addressChars + 1} spellCheck={false} value={draft.netSend} disabled={!editable} data-changed={isChanged('netSend') || undefined} {...fieldAria(ids.netSend, { ...netSend, changed: isChanged('netSend') })} onChange={event => update({ netSend: event.target.value })} />
       </PropertyField>}
     </div>
     {model.operator && <>
       <h2 className="agent-eyebrow">Activity</h2>
       <FactGrid facts={[
-        { id: 'lastEmail', label: 'Last e-mail', value: model.operator.lastEmail?.replace('T', ' ') ?? 'Never', mono: !!model.operator.lastEmail },
-        { id: 'lastPager', label: 'Last page', value: model.operator.lastPager?.replace('T', ' ') ?? 'Never', mono: !!model.operator.lastPager }
+        { id: 'lastEmail', label: 'Last E-mail', value: model.operator.lastEmail?.replace('T', ' ') ?? 'Never', mono: !!model.operator.lastEmail },
+        { id: 'lastPager', label: 'Last Page', value: model.operator.lastPager?.replace('T', ' ') ?? 'Never', mono: !!model.operator.lastPager }
       ]} />
     </>}
   </div>
@@ -105,16 +105,16 @@ function DutySection({ state, draft, editable, problems, changed, service }: Pro
   const hoursRow = (label: string, key: 'weekday' | 'saturday' | 'sunday') => {
     const value: AgentDutyHours = draft[key]
     return <tr key={key}><th scope="row">{label}</th>
-      <td><TimeField label={`${label} start`} seconds={false} value={secondsOf(value.start)} disabled={!editable} onChange={seconds => update({ [key]: { ...value, start: timeOf(seconds) } })} /></td>
-      <td><TimeField label={`${label} end`} seconds={false} value={secondsOf(value.end)} disabled={!editable} onChange={seconds => update({ [key]: { ...value, end: timeOf(seconds) } })} /></td>
+      <td><TimeField label={`${label} Start`} seconds={false} value={secondsOf(value.start)} disabled={!editable} onChange={seconds => update({ [key]: { ...value, start: timeOf(seconds) } })} /></td>
+      <td><TimeField label={`${label} End`} seconds={false} value={secondsOf(value.end)} disabled={!editable} onChange={seconds => update({ [key]: { ...value, end: timeOf(seconds) } })} /></td>
     </tr>
   }
   const duty = { description: 'When a page may be sent: the days, and the hours on weekdays, Saturday and Sunday.', ...fieldText('duty', problems) }
   const id = fieldId(state.id, 'duty')
   return <div className="agent-object-flow agent-operator-flow">
-    <h2 className="agent-eyebrow">Pager Duty Schedule</h2>
+    <h2 className="agent-eyebrow">Pager duty schedule</h2>
     <div className="properties-fields agent-operator-duty">
-      <PropertyField id={id} label="On duty" labelFor={false} changed={changed.has('duty')} {...duty}>
+      <PropertyField id={id} label="On Duty" labelFor={false} changed={changed.has('duty')} {...duty}>
         <span className="agent-operator-days" id={id} role="group" aria-label="Pager duty days">
           {days.map(day => <label key={day.bit}><input type="checkbox" checked={(draft.pagerDays & day.bit) !== 0} disabled={!editable} onChange={() => update({ pagerDays: draft.pagerDays ^ day.bit })} /> {day.label}</label>)}
         </span>
@@ -136,7 +136,7 @@ function NotificationsSection({ state, model, draft, editable, problems, service
   }))
   const jobs = (model.jobs ?? []).filter(job => model.operator && (job.email === model.operator.name || job.page === model.operator.name || job.netSend === model.operator.name))
   return <div className="agent-object-flow agent-operator-flow agent-operator-notifications">
-    <h2 className="agent-eyebrow">Alerts Notifying This Operator</h2>
+    <h2 className="agent-eyebrow">Alerts notifying this operator</h2>
     {!alerts ? <p className="field-note">{model.platform === 'windows' ? agentAlertText.readAlertsDenied : agentAlertText.platformAlerts}</p> : alerts.length === 0 ? <p className="field-note">The server has no alerts.</p>
       : <table className="agent-table" aria-label="Alerts that notify this operator">
         <thead><tr><th scope="col">Alert</th>{methodChoices.slice(0, 2).map(choice => <th key={choice.bit} scope="col">{choice.label}</th>)}</tr></thead>
@@ -150,7 +150,7 @@ function NotificationsSection({ state, model, draft, editable, problems, service
     {own.error && <p className="property-field-error" role="alert"><Icon name="error" />{own.error}</p>}
     {own.note && <p className="field-note">{own.note}</p>}
     {jobs.length > 0 && <>
-      <h2 className="agent-eyebrow">Jobs Notifying This Operator</h2>
+      <h2 className="agent-eyebrow">Jobs notifying this operator</h2>
       <ul className="agent-operator-jobs">{jobs.map(job => <li key={job.id}>{job.name}</li>)}</ul>
     </>}
   </div>

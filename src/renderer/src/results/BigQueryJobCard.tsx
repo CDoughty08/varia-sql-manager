@@ -392,7 +392,7 @@ const BigQueryJobCard = memo(function BigQueryJobCard({ state, job, tabId, conne
           onClick={() => insertInEditor(destination)}>
           <Icon name="insert" /><span>Insert</span>
         </button>
-        <button type="button" className="bq-job-icon-btn" disabled={destExpired} aria-label="Copy BigQuery Console table link" title="Copy BigQuery Console table link to clipboard"
+        <button type="button" className="bq-job-icon-btn" disabled={destExpired} aria-label="Copy BigQuery Console Table Link" title="Copy BigQuery Console table link to clipboard"
           onClick={() => copy('dest-console', 'Console table link', consoleTableLink(job.project, destination.project, destination.dataset, destination.table))}>
           <Icon name={copiedId === 'dest-console' ? 'check' : 'link-external'} />
         </button>
@@ -449,7 +449,7 @@ const BigQueryJobCard = memo(function BigQueryJobCard({ state, job, tabId, conne
                 <Icon name="table" /><span>Properties</span>
               </button>
               <button type="button" className="bq-job-btn bq-job-btn-outline" disabled={childExpired}
-                aria-label={`Copy SQL reference for ${childLabel}`} title={`Copy ${refText}`}
+                aria-label={`Copy SQL Reference for ${childLabel}`} title={`Copy ${refText}`}
                 onClick={() => copy(copyKey, `${childLabel} SQL reference`, refText)}>
                 <Icon name={copiedId === copyKey ? 'check' : 'copy'} /><span>{copiedId === copyKey ? 'Copied' : 'Copy'}</span>
               </button>
@@ -463,7 +463,7 @@ const BigQueryJobCard = memo(function BigQueryJobCard({ state, job, tabId, conne
                 disabled={childExpired} onClick={() => insertInEditor(child.destination)}>
                 <Icon name="insert" />
               </button>
-              <button type="button" className="bq-job-icon-btn" aria-label={`Copy BigQuery Console link for ${childLabel}`} title="Copy BigQuery Console table link to clipboard"
+              <button type="button" className="bq-job-icon-btn" aria-label={`Copy BigQuery Console Link for ${childLabel}`} title="Copy BigQuery Console table link to clipboard"
                 disabled={childExpired} onClick={() => copy(consoleKey, `${childLabel} Console table link`, consoleTableLink(job.project, child.destination.project, child.destination.dataset, child.destination.table))}>
                 <Icon name={copiedId === consoleKey ? 'check' : 'link-external'} />
               </button>

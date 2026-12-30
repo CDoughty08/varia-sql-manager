@@ -3,7 +3,7 @@ import type { SettingDef } from './types'
 /** Query Execution pages: what each `query.execute` request carries. */
 export const queryExecutionSettings = [
   {
-    key: 'queryExecution.executionTimeout', page: 'queryExecution.sqlServer.general', label: 'Execution time-out', type: 'integer', min: 0, max: 86_400, default: 0, unit: 'seconds',
+    key: 'queryExecution.executionTimeout', page: 'queryExecution.sqlServer.general', label: 'Execution Time-Out', type: 'integer', min: 0, max: 86_400, default: 0, unit: 'seconds',
     applies: 'nextExecution', keywords: ['timeout', 'command timeout'],
     description: 'The number of seconds to wait before canceling a query. 0 waits indefinitely. A connection whose Advanced properties set a command timeout uses that instead.'
   },
@@ -15,7 +15,7 @@ export const queryExecutionSettings = [
   {
     key: 'queryExecution.sqlServer.openTransactionWarningMinutes',
     page: 'queryExecution.sqlServer.general',
-    label: 'Warn when an open transaction stays idle for',
+    label: 'Warn When an Open Transaction Stays Idle For',
     type: 'integer',
     min: 0,
     max: 240,
@@ -39,7 +39,7 @@ export const queryExecutionSettings = [
   {
     key: 'queryExecution.statementAtCaret.withSelection',
     page: 'queryExecution.general',
-    label: 'Execute Current Statement when text is selected',
+    label: 'Execute Current Statement When Text Is Selected',
     type: 'enum',
     default: 'runSelection',
     values: [

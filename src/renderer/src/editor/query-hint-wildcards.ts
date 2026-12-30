@@ -166,7 +166,9 @@ export class WildcardHints {
         const note = duplicates && settings['textEditor.queryHints.starPreview.duplicates'] ? ' · duplicate names' : ''
         const extra = columns.length - preview.length
         const title = 'Preview columns' + (extra ? ` · first ${preview.length} of ${columns.length}` : '') + note
-        const label = settings['textEditor.queryHints.starPreview.detail'] === 'detailed' ? 'Preview ' + count : 'Preview columns'
+        const label = settings['textEditor.queryHints.starPreview.detail'] === 'detailed'
+          ? columns.length === 1 ? 'Preview 1 Column' : `Preview ${columns.length} Columns`
+          : 'Preview Columns'
         const detail = (col: typeof columns[number]) => col.type && settings['textEditor.queryHints.starPreview.typeDetail'] ? ' · ' + col.type : ''
         const evidence = settings['textEditor.queryHints.starPreview.hover']
           ? readable(preview.map(col => col.name + detail(col)).join(', ') + (extra ? ', …' : '') + note, 200) : title

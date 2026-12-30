@@ -308,7 +308,7 @@ export default function VariablesDock({
           <span>Scope</span>
           <select
             className="ui-field ssis-compact-select"
-            aria-label="Filter variables by scope"
+            aria-label="Filter Variables by Scope"
             title={scopeFilters.find(option => option.value === scopeFilter)?.label}
             value={scopeFilter}
             onChange={event => activeStore.setScopeFilter(packageId, event.target.value)}
@@ -317,7 +317,7 @@ export default function VariablesDock({
           </select>
         </label>
 
-        <SearchField data-pane-focus className="ssis-dock-search" label="Filter package variables" placeholder="Filter variables" value={filter} onChange={text => activeStore.setFilter(packageId, text)} />
+        <SearchField data-pane-focus className="ssis-dock-search" label="Filter Package Variables" placeholder="Filter variables" value={filter} onChange={text => activeStore.setFilter(packageId, text)} />
 
         <label {...overflowItem} className="ssis-sys-toggle">
           <input
@@ -341,13 +341,13 @@ export default function VariablesDock({
         className={`ui-button${dirty ? ' primary' : ''}`}
         data-control-variant={dirty ? undefined : 'secondary'}
         disabled={loading || saving || !dirty}
-        title={dirty ? 'Save variables' : 'The variables are saved'}
+        title={dirty ? 'Save Variables' : 'The variables are saved'}
         onClick={() => { void handleSave() }}
       >
         <Icon name="save" />
         <ReservedLabel text={saving ? 'Saving…' : dirty ? 'Save' : 'Saved'} options={['Saving…', 'Save', 'Saved']} />
       </button>
-      <button type="button" {...overflowItem} className="ui-button icon-button" title="Reload variables" aria-label="Reload package variables" disabled={loading || saving} onClick={() => { void handleReloadClick() }}>
+      <button type="button" {...overflowItem} className="ui-button icon-button" title="Reload Variables" aria-label="Reload Package Variables" disabled={loading || saving} onClick={() => { void handleReloadClick() }}>
         <Icon name="refresh" />
       </button>
       <div className="ssis-dock-window-buttons">
@@ -394,7 +394,8 @@ export default function VariablesDock({
               const nameError = rowValidation?.nameError ?? null
               const typeError = rowValidation?.typeError ?? null
               const valueError = rowValidation?.valueError ?? null
-              const isExpr = row.evaluateAsExpression && row.expression.trim().length > 0
+              const expression = row.expression.trim()
+              const isExpr = row.evaluateAsExpression && expression.length > 0
               const previewError = isExpr ? row.evaluationError : (typeError ?? valueError ?? row.evaluationError)
               const hasTypeOption = ssisVariableTypes.some(t => t.code === row.dataType)
               const fallbackTypeInfo = hasTypeOption ? null : ssisVariableType(row.dataType)
@@ -403,7 +404,7 @@ export default function VariablesDock({
                 <td className="ssis-cell-mono">
                   <div className="ssis-param-name-cell">
                     <span className="ssis-ns-prefix">{row.namespace}::</span>
-                    <GridNameField label={`Variable name ${row.name}`} value={row.name} problem={nameError} onChange={name => updateRow(row.localKey, { name })} />
+                    <GridNameField label={`Variable Name ${row.name}`} value={row.name} problem={nameError} onChange={name => updateRow(row.localKey, { name })} />
                   </div>
                 </td>
                 <td>
@@ -432,7 +433,7 @@ export default function VariablesDock({
                   <select
                     className="ui-field ssis-grid-select"
                     data-row-field="type"
-                    aria-label={`Data type for ${row.name}`}
+                    aria-label={`Data Type for ${row.name}`}
                     aria-invalid={typeError ? true : undefined}
                     title={typeError ?? undefined}
                     value={row.dataType}
@@ -486,13 +487,13 @@ export default function VariablesDock({
                 <td>
                   <button
                     type="button"
-                    className={`ssis-fx-btn${row.expression.trim() ? ' has-expr' : ' is-empty'}`}
-                    title={row.expression.trim() ? `Edit expression: ${row.expression}` : `Add SSIS expression for ${row.namespace}::${row.name}`}
-                    aria-label={`Edit expression for ${row.namespace}::${row.name}`}
+                    className={`ssis-fx-btn${expression ? ' has-expr' : ' is-empty'}`}
+                    title={expression ? `Edit Expression: ${row.expression}` : `Add Expression for ${row.namespace}::${row.name}`}
+                    aria-label={`${expression ? 'Edit' : 'Add'} Expression for ${row.namespace}::${row.name}`}
                     onClick={() => { void openFxForRow(row) }}
                   >
                     <Icon name="ssis-expression" />
-                    <span className="ssis-fx-btn-text">{row.expression.trim() || 'Add Expression'}</span>
+                    <span className="ssis-fx-btn-text">{expression || 'Add Expression'}</span>
                   </button>
                 </td>
                 <td className="ssis-cell-mono">
@@ -510,7 +511,7 @@ export default function VariablesDock({
                     type="button"
                     className="ui-button icon-button"
                     title={`Delete ${row.namespace}::${row.name}`}
-                    aria-label={`Delete variable ${row.namespace}::${row.name}`}
+                    aria-label={`Delete Variable ${row.namespace}::${row.name}`}
                     onClick={() => removeVariable(row.localKey)}
                   >
                     <Icon name="trash" />

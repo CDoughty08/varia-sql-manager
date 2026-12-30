@@ -505,21 +505,21 @@ export default function SsisEnvironmentEditor({ documentId, model, label, table,
   }
 
   const tools = <div className="ssis-environment-actions" ref={header.barRef} tabIndex={-1} {...freshEnterOnly}>
-    <button type="button" className="document-verb" data-opens="cloneEnv" disabled={!canWrite} onClick={event => openClone(event.currentTarget)}><Icon name="copy" />Clone environment…</button>
+    <button type="button" className="document-verb" data-opens="cloneEnv" disabled={!canWrite} onClick={event => openClone(event.currentTarget)}><Icon name="copy" />Clone Environment…</button>
     <button type="button" className="document-verb danger" disabled={!canWrite} onClick={event => {
       header.triggerRef.current = event.currentTarget
       patchDraft(prev => ({ ...prev, panel: { kind: 'deleteEnv' }, opened: prev.opened + 1 }))
-    }}><Icon name="trash" />Delete environment</button>
+    }}><Icon name="trash" />Delete Environment</button>
   </div>
   const lead = environmentOpen ? <>
-    {panel.kind === 'deleteEnv' && <CatalogQuestion documentId={documentId} label="Delete environment" opened={opened}
-      onClose={closePanel} onSubmit={() => void submitAction(preview.action, `Delete environment ${model.name}`)} submitLabel="Delete environment" submitDisabled={!canWrite}>
+    {panel.kind === 'deleteEnv' && <CatalogQuestion documentId={documentId} label="Delete Environment" opened={opened}
+      onClose={closePanel} onSubmit={() => void submitAction(preview.action, `Delete environment ${model.name}`)} submitLabel="Delete Environment" submitDisabled={!canWrite}>
       <p><strong>Delete environment {displayText(model.folder)}\{displayText(model.name)}?</strong></p>
       <p>This permanently deletes the environment and all {model.variables.length} of its variables from SSISDB.</p>
     </CatalogQuestion>}
 
     {panel.kind === 'cloneEnv' && <CatalogPanel documentId={documentId} label="Clone environment" title="Clone environment" opened={opened}
-      onClose={closePanel} onSubmit={() => void submitAction(preview.action, `Clone environment to ${cloneFolder.trim()}\\${cloneName.trim()}`)} submitLabel="Clone environment" submitDisabled={!canWrite || cloneFolder.trim().length === 0 || cloneName.trim().length === 0 || missingSensitiveClone.length > 0 || !!wrongSensitiveClone || overCloneCap || overClonePayloadLimit}>
+      onClose={closePanel} onSubmit={() => void submitAction(preview.action, `Clone environment to ${cloneFolder.trim()}\\${cloneName.trim()}`)} submitLabel="Clone Environment" submitDisabled={!canWrite || cloneFolder.trim().length === 0 || cloneName.trim().length === 0 || missingSensitiveClone.length > 0 || !!wrongSensitiveClone || overCloneCap || overClonePayloadLimit}>
       <p className="ssis-properties-note">Creates a new environment and copies variables step by step without an outer transaction; per-step outcomes are reported after execution.</p>
       {model.truncated && <p className="ssis-properties-note">
         This environment has more than {ssisLimits.rows.toLocaleString('en-US')} variables and was truncated on read; only the loaded variables can be cloned from this tab.
@@ -531,12 +531,12 @@ export default function SsisEnvironmentEditor({ documentId, model, label, table,
         At most {ssisLimits.cloneVariables} variables can be copied in one clone ({includedCloneCount} / {ssisLimits.cloneVariables} selected).
       </p>}
       <div className="ssis-references-field">
-        <label htmlFor={`${documentId}-clone-folder`}>Target folder</label>
+        <label htmlFor={`${documentId}-clone-folder`}>Target Folder</label>
         <input id={`${documentId}-clone-folder`} className="property-input" type="text" maxLength={ssisLimits.name} spellCheck={false}
           value={cloneFolder} onChange={event => patchDraft({ cloneFolder: event.target.value })} />
       </div>
       <div className="ssis-references-field">
-        <label htmlFor={`${documentId}-clone-name`}>Target environment</label>
+        <label htmlFor={`${documentId}-clone-name`}>Target Environment</label>
         <input id={`${documentId}-clone-name`} className="property-input" type="text" maxLength={ssisLimits.name} spellCheck={false}
           value={cloneName} onChange={event => patchDraft({ cloneName: event.target.value })} />
       </div>
@@ -553,7 +553,7 @@ export default function SsisEnvironmentEditor({ documentId, model, label, table,
               <th scope="col">Variable</th>
               <th scope="col" data-wrap="never" data-column="word">Type</th>
               <th scope="col">Value</th>
-              <th scope="col" data-wrap="never" data-column="handling">Sensitive handling</th>
+              <th scope="col" data-wrap="never" data-column="handling">Sensitive Handling</th>
             </tr>
           </thead>
           <tbody>
@@ -583,7 +583,7 @@ export default function SsisEnvironmentEditor({ documentId, model, label, table,
                   ? (item.skipSensitive || !item.include
                       ? <span className="ssis-properties-note">Skipped (not created in clone)</span>
                       : <input type="password" className="property-input ssis-exec-input" autoComplete="off" spellCheck={false}
-                          maxLength={ssisLimits.value} aria-label={`Sensitive value for ${item.name}`} aria-invalid={!!typedProblem(item.dataType, item.value) || undefined} title={typedProblem(item.dataType, item.value)}
+                          maxLength={ssisLimits.value} aria-label={`Sensitive Value for ${item.name}`} aria-invalid={!!typedProblem(item.dataType, item.value) || undefined} title={typedProblem(item.dataType, item.value)}
                           placeholder="Enter sensitive value" value={item.value}
                           onChange={event => {
                             const val = event.target.value
@@ -625,21 +625,21 @@ export default function SsisEnvironmentEditor({ documentId, model, label, table,
 
   const variablesView = <div className="ssis-references ssis-env-editor">
     <div className="ssis-references-bar" role="toolbar" aria-label="Variable actions" data-sticky-toolbar tabIndex={-1} ref={barRef} {...freshEnterOnly}>
-      <button type="button" disabled={!canWrite} onClick={event => openAddVar(event.currentTarget)}><Icon name="add" />Add variable</button>
-      <button type="button" disabled={!canWrite || !selectedVar} onClick={event => openVariable('editValue', selectedName, event.currentTarget)}><Icon name="edit" />Edit value</button>
-      <button type="button" disabled={!canWrite || !selectedVar} onClick={event => openVariable('editProperty', selectedName, event.currentTarget)}><Icon name="settings-gear" />Edit property</button>
-      <button type="button" className="danger" disabled={!canWrite || !selectedVar} onClick={event => openVariable('deleteVar', selectedName, event.currentTarget)}><Icon name="trash" />Delete variable</button>
+      <button type="button" disabled={!canWrite} onClick={event => openAddVar(event.currentTarget)}><Icon name="add" />Add Variable</button>
+      <button type="button" disabled={!canWrite || !selectedVar} onClick={event => openVariable('editValue', selectedName, event.currentTarget)}><Icon name="edit" />Edit Value</button>
+      <button type="button" disabled={!canWrite || !selectedVar} onClick={event => openVariable('editProperty', selectedName, event.currentTarget)}><Icon name="settings-gear" />Edit Property</button>
+      <button type="button" className="danger" disabled={!canWrite || !selectedVar} onClick={event => openVariable('deleteVar', selectedName, event.currentTarget)}><Icon name="trash" />Delete Variable</button>
     </div>
 
     {panel.kind === 'addVar' && <CatalogPanel documentId={documentId} label="Add environment variable" title="Add environment variable" opened={opened}
-      onClose={closePanel} onSubmit={() => void submitAction(preview.action, `Create variable ${newName.trim()}`)} submitLabel="Create variable" submitDisabled={!canWrite || newName.trim().length === 0 || !!newProblem}>
+      onClose={closePanel} onSubmit={() => void submitAction(preview.action, `Create variable ${newName.trim()}`)} submitLabel="Create Variable" submitDisabled={!canWrite || newName.trim().length === 0 || !!newProblem}>
       <div className="ssis-references-field">
         <label htmlFor={`${documentId}-var-name`}>Name</label>
         <input id={`${documentId}-var-name`} className="property-input" type="text" maxLength={ssisLimits.name} spellCheck={false}
           value={newName} onChange={event => patchDraft({ newName: event.target.value })} />
       </div>
       <div className="ssis-references-field">
-        <label htmlFor={`${documentId}-var-type`}>Data type</label>
+        <label htmlFor={`${documentId}-var-type`}>Data Type</label>
         <select id={`${documentId}-var-type`} className="property-input" value={newType}
           onChange={event => {
             const next = event.target.value as SsisEnvironmentVariableDataType
@@ -693,10 +693,10 @@ export default function SsisEnvironmentEditor({ documentId, model, label, table,
     </CatalogPanel>}
 
     {panel.kind === 'editValue' && panelVar && <CatalogPanel documentId={documentId} label="Edit variable value" title={<>Edit value: {displayText(panelVar.name)} ({panelVar.type})</>} opened={opened}
-      onClose={closePanel} onSubmit={() => void submitAction(preview.action, `Set value of ${panelVar.name}`)} submitLabel="Save value" submitDisabled={!canWrite || (panelVar.sensitive && editValue.length === 0) || !!editProblem}>
+      onClose={closePanel} onSubmit={() => void submitAction(preview.action, `Set value of ${panelVar.name}`)} submitLabel="Save Value" submitDisabled={!canWrite || (panelVar.sensitive && editValue.length === 0) || !!editProblem}>
       {panelVar.sensitive && <p className="ssis-properties-note">This variable is sensitive. SSISDB never returns its current value; entering a new value replaces it without echoing it into scripts or logs.</p>}
       <div className="ssis-references-field">
-        <label htmlFor={`${documentId}-edit-val`}>New value</label>
+        <label htmlFor={`${documentId}-edit-val`}>New Value</label>
         {panelVar.type === 'Boolean' && !panelVar.sensitive
           ? <select id={`${documentId}-edit-val`} className="property-input" value={normalizeBool(editValue)} onChange={event => setEditValue(event.target.value)}>
               <option value="True">True</option>
@@ -711,7 +711,7 @@ export default function SsisEnvironmentEditor({ documentId, model, label, table,
     </CatalogPanel>}
 
     {panel.kind === 'editProperty' && panelVar && <CatalogPanel documentId={documentId} label="Edit variable property" title={<>Edit property: {displayText(panelVar.name)}</>} opened={opened}
-      onClose={closePanel} onSubmit={() => void submitAction(preview.action, `Update ${editPropName} on ${panelVar.name}`)} submitLabel="Save property" submitDisabled={!canWrite}>
+      onClose={closePanel} onSubmit={() => void submitAction(preview.action, `Update ${editPropName} on ${panelVar.name}`)} submitLabel="Save Property" submitDisabled={!canWrite}>
       <div className="ssis-references-field">
         <label htmlFor={`${documentId}-prop-name`}>Property</label>
         <select id={`${documentId}-prop-name`} className="property-input" value={editPropName}
@@ -739,8 +739,8 @@ export default function SsisEnvironmentEditor({ documentId, model, label, table,
       </div>
     </CatalogPanel>}
 
-    {panel.kind === 'deleteVar' && panelVar && <CatalogQuestion documentId={documentId} label="Delete environment variable" opened={opened}
-      onClose={closePanel} onSubmit={() => void submitAction(preview.action, `Delete variable ${panelVar.name}`)} submitLabel="Delete variable" submitDisabled={!canWrite}>
+    {panel.kind === 'deleteVar' && panelVar && <CatalogQuestion documentId={documentId} label="Delete Environment Variable" opened={opened}
+      onClose={closePanel} onSubmit={() => void submitAction(preview.action, `Delete variable ${panelVar.name}`)} submitLabel="Delete Variable" submitDisabled={!canWrite}>
       <p><strong>Delete variable {displayText(panelVar.name)}?</strong></p>
       <p>Project or package parameters bound to this variable will fail at execution time unless another referenced environment defines it.</p>
     </CatalogQuestion>}
@@ -832,12 +832,12 @@ function SsisFolderActionsInner({ documentId, model }: { readonly documentId: st
 
   return <div className="ssis-references ssis-folder-actions">
     <div className="ssis-references-bar" role="toolbar" aria-label="Folder actions" tabIndex={-1} ref={barRef} {...freshEnterOnly}>
-      <button type="button" data-opens="newEnvironment" disabled={!canWrite} onClick={event => openPanel('environment', event.currentTarget)}><Icon name="add" />New environment…</button>
-      <button type="button" data-opens="newFolder" disabled={!canWrite} onClick={event => openPanel('folder', event.currentTarget)}><Icon name="folder-library" />New folder…</button>
+      <button type="button" data-opens="newEnvironment" disabled={!canWrite} onClick={event => openPanel('environment', event.currentTarget)}><Icon name="add" />New Environment…</button>
+      <button type="button" data-opens="newFolder" disabled={!canWrite} onClick={event => openPanel('folder', event.currentTarget)}><Icon name="folder-library" />New Folder…</button>
       <CatalogWriteStatus documentId={documentId} notice={editor.notice} writing={editor.writing} canWrite={canWrite} readOnly={readOnly} />
     </div>
     {mode === 'environment' && <CatalogPanel documentId={documentId} label="New environment" title={<>New environment in {displayText(model.name)}</>} opened={opened}
-      onClose={close} onSubmit={() => void submit(`Create environment ${envName.trim()}`)} submitLabel="Create environment" submitDisabled={!canWrite || envName.trim().length === 0}>
+      onClose={close} onSubmit={() => void submit(`Create environment ${envName.trim()}`)} submitLabel="Create Environment" submitDisabled={!canWrite || envName.trim().length === 0}>
       <div className="ssis-references-field">
         <label htmlFor={`${documentId}-new-env-name`}>Name</label>
         <input id={`${documentId}-new-env-name`} className="property-input" type="text" maxLength={ssisLimits.name} spellCheck={false}
@@ -850,9 +850,9 @@ function SsisFolderActionsInner({ documentId, model }: { readonly documentId: st
       </div>
     </CatalogPanel>}
     {mode === 'folder' && <CatalogPanel documentId={documentId} label="New folder" title="New SSISDB folder" opened={opened}
-      onClose={close} onSubmit={() => void submit(`Create folder ${folderName.trim()}`)} submitLabel="Create folder" submitDisabled={!canWrite || folderName.trim().length === 0}>
+      onClose={close} onSubmit={() => void submit(`Create folder ${folderName.trim()}`)} submitLabel="Create Folder" submitDisabled={!canWrite || folderName.trim().length === 0}>
       <div className="ssis-references-field">
-        <label htmlFor={`${documentId}-new-folder-name`}>Folder name</label>
+        <label htmlFor={`${documentId}-new-folder-name`}>Folder Name</label>
         <input id={`${documentId}-new-folder-name`} className="property-input" type="text" maxLength={ssisLimits.name} spellCheck={false}
           value={folderName} onChange={event => setFolderName(event.target.value)} />
       </div>
@@ -1074,19 +1074,19 @@ export function SsisParameterBindings({ documentId, model, label, table, empty, 
 
   return <div className="ssis-references ssis-param-bindings">
     <div className="ssis-references-bar" role="toolbar" aria-label="Parameter bindings" tabIndex={-1} ref={barRef} {...freshEnterOnly}>
-      <button type="button" data-opens="editBinding" disabled={!canWrite || !selectedParam} onClick={event => openEditor(event.currentTarget)}><Icon name="edit" />Edit binding…</button>
-      <button type="button" disabled={!canWrite || !selectedParam?.valueSet} onClick={event => void resetToDefault(event.currentTarget)}><Icon name="discard" />Reset to default</button>
+      <button type="button" data-opens="editBinding" disabled={!canWrite || !selectedParam} onClick={event => openEditor(event.currentTarget)}><Icon name="edit" />Edit Binding…</button>
+      <button type="button" disabled={!canWrite || !selectedParam?.valueSet} onClick={event => void resetToDefault(event.currentTarget)}><Icon name="discard" />Reset to Default</button>
       <CatalogWriteStatus documentId={documentId} notice={editor.notice} writing={editor.writing} canWrite={canWrite} readOnly={readOnly} />
     </div>
 
-    {resettingParam && <CatalogQuestion documentId={documentId} label="Reset to default" opened={opened}
-      onClose={closeEditor} onSubmit={() => void confirmReset()} submitLabel="Erase value and reset" submitDisabled={!canWrite}>
+    {resettingParam && <CatalogQuestion documentId={documentId} label="Reset to Default" opened={opened}
+      onClose={closeEditor} onSubmit={() => void confirmReset()} submitLabel="Erase Value and Reset" submitDisabled={!canWrite}>
       <p><strong>Reset {displayText(resettingParam.name)} to its default?</strong></p>
       <p>This erases the sensitive value stored in SSISDB. It cannot be read back, so you would have to enter it again.</p>
     </CatalogQuestion>}
 
     {editingParam && <CatalogPanel documentId={documentId} label="Edit parameter binding" title={<>Bind parameter: {displayText(editingParam.name)} ({editingParam.dataType})</>} opened={opened}
-      onClose={closeEditor} onSubmit={() => void submitBinding()} submitLabel="Apply binding" submitDisabled={!canSave}>
+      onClose={closeEditor} onSubmit={() => void submitBinding()} submitLabel="Apply Binding" submitDisabled={!canSave}>
       <div className="ssis-references-field">
         <span className="ssis-references-label">Source</span>
         <div className="ssis-env-radios" role="radiogroup" aria-label="Parameter binding source">
@@ -1109,7 +1109,7 @@ export function SsisParameterBindings({ documentId, model, label, table, empty, 
       </div>
 
       {bindingMode === 'literal' && <div className="ssis-references-field">
-        <label htmlFor={`${documentId}-bind-literal`}>Literal value</label>
+        <label htmlFor={`${documentId}-bind-literal`}>Literal Value</label>
         {editingParam.dataType === 'Boolean' && !editingParam.sensitive
           ? <select id={`${documentId}-bind-literal`} className="property-input" value={normalizeBool(literalValue)} onChange={event => setLiteralValue(event.target.value)}>
               <option value="True">True</option>
@@ -1123,7 +1123,7 @@ export function SsisParameterBindings({ documentId, model, label, table, empty, 
       </div>}
 
       {bindingMode === 'variable' && <div className="ssis-references-field">
-        <label htmlFor={`${documentId}-bind-var`}>Variable name</label>
+        <label htmlFor={`${documentId}-bind-var`}>Variable Name</label>
         <input id={`${documentId}-bind-var`} className="property-input" type="text" list={variableSuggestions.length > 0 ? datalistId : undefined}
           maxLength={ssisLimits.name} spellCheck={false} placeholder="Environment variable name"
           value={variableName} onChange={event => setVariableName(event.target.value)} />

@@ -77,7 +77,7 @@ function CredentialSection(props: SectionProps) {
         <PropertyField id={ids.secret} label="Password" {...secret} onLeave={leave('secret')} reserve={credentialText.secretRequired}>
           <PasswordField key={`secret-${state.secretEpoch}`} id={ids.secret} maxLength={agentLimits.credentialSecretChars + 1} disabled={!editable} {...fieldAria(ids.secret, secret)} onValue={value => service.setSecret(state.id, 'secret', value)} />
         </PropertyField>
-        <PropertyField id={ids.confirm} label="Confirm password" {...confirm} onLeave={leave('confirm')} reserve={credentialText.secretMismatch}>
+        <PropertyField id={ids.confirm} label="Confirm Password" {...confirm} onLeave={leave('confirm')} reserve={credentialText.secretMismatch}>
           <PasswordField key={`confirm-${state.secretEpoch}`} id={ids.confirm} maxLength={agentLimits.credentialSecretChars + 1} disabled={!editable} {...fieldAria(ids.confirm, confirm)}
             onValue={value => service.setSecret(state.id, 'confirm', value)} />
         </PropertyField>
@@ -96,7 +96,7 @@ function CredentialSection(props: SectionProps) {
       <h2 className="agent-eyebrow">Lifecycle</h2>
       <FactGrid facts={[
         { id: 'created', label: 'Created', value: dateText(credential.created), mono: true },
-        { id: 'modified', label: 'Last modified', value: dateText(credential.modified), mono: true }
+        { id: 'modified', label: 'Last Modified', value: dateText(credential.modified), mono: true }
       ]} />
     </>}
   </div>
@@ -107,7 +107,7 @@ function UsedBySection({ state, model, draft }: Pick<SectionProps, 'state' | 'mo
   if (!model.usedBy) return <p className="field-note">{credentialText.usedByUnread}</p>
   const windows = /^[^\\\s]+\\[^\\]+$/.test(draft.identity.trim())
   return <div className="agent-object-flow credential-flow credential-used-by">
-    <h2 className="agent-eyebrow">Used By</h2>
+    <h2 className="agent-eyebrow">Used by</h2>
     {model.usedBy.length === 0 ? <p className="field-note">{credentialText.usedByNone}</p> : <>
       <ul className="credential-uses" aria-label="Proxies and job steps that use this credential">{model.usedBy.map(use => <li key={use.proxy}>
         <span><Icon name="agent-proxy" />{`Proxy ${use.proxy}`}{use.subsystems.length > 0 && <span className="field-note">{` · ${use.subsystems.map(subsystemLabel).join(', ')}`}</span>}</span>

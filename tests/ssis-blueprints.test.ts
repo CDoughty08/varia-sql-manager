@@ -386,7 +386,7 @@ describe('PR 6B UI — Solution Library Toolboxes, SolutionExplorer Blueprints &
     expect(parseSharedScriptDragPayload(dragData.get(SSIS_TOOLBOX_SHARED_SCRIPT_MIME) ?? '')?.mode).toBe('copy')
 
     // Quick mode popover offers Insert Linked and Insert as Copy (Template)
-    const modeBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Insert mode for AuditLogger"]')!
+    const modeBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Insert Mode for AuditLogger"]')!
     act(() => { modeBtn.click() })
     const copyOpt = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Insert as Copy (Template)'))!
     expect(copyOpt).toBeTruthy()
@@ -509,7 +509,7 @@ describe('PR 6B UI — Solution Library Toolboxes, SolutionExplorer Blueprints &
     }))
 
     expect(cfHost.textContent).toContain('AuditLogSequence')
-    expect(cfHost.textContent).toContain('Connection Managers (1)')
+    expect(cfHost.textContent).toContain('Connection managers (1)')
     expect(cfHost.textContent).toContain('Parameters (1)')
 
     const form = cfHost.querySelector('form')!
@@ -542,7 +542,7 @@ describe('PR 6B UI — Solution Library Toolboxes, SolutionExplorer Blueprints &
       onClose: vi.fn()
     }))
 
-    expect(dfHost.textContent).toContain('Input Columns (1)')
+    expect(dfHost.textContent).toContain('Input columns (1)')
     expect(dfHost.textContent).toContain('CustomerSource.Email')
     const dfForm = dfHost.querySelector('form')!
     await act(async () => {
@@ -810,10 +810,10 @@ describe('PR 8D Opt-in Blueprint Update Check, Semantic Diff Preview & Re-apply'
     expect(onReapply).not.toHaveBeenCalled()
 
     // Status pills, local-edits warning, preserved slot bindings, and Semantic Diff preview visible
-    expect(host.textContent).toContain('Update Available')
-    expect(host.textContent).toContain('Up to Date')
-    expect(host.textContent).toContain('Local Edits Warning')
-    expect(host.textContent).toContain('Preserved Slot Bindings')
+    expect(host.textContent).toContain('Update available')
+    expect(host.textContent).toContain('Up to date')
+    expect(host.textContent).toContain('Local edits warning')
+    expect(host.textContent).toContain('Preserved slot bindings')
     expect(host.textContent).toContain('Project.ConnectionManagers[ProdAuditDb]')
     expect(host.textContent).toContain('Sales_Log Start')
     expect(host.textContent).toContain('Sales_Log Metrics')
@@ -881,8 +881,8 @@ describe('PR 8D Opt-in Blueprint Update Check, Semantic Diff Preview & Re-apply'
       await Promise.resolve()
     })
 
-    expect(host.textContent).toContain('Bind New Required Slots')
-    const slotInput = host.querySelector<HTMLInputElement>('input[aria-label="Bind new parameter slot EnvironmentTag"]')
+    expect(host.textContent).toContain('Bind new required slots')
+    const slotInput = host.querySelector<HTMLInputElement>('input[aria-label="Bind New Parameter Slot EnvironmentTag"]')
     expect(slotInput).not.toBeNull()
     const applyBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Re-apply Selected Blueprint'))!
     expect(applyBtn.disabled).toBe(true)
@@ -929,7 +929,7 @@ describe('PR 8D Opt-in Blueprint Update Check, Semantic Diff Preview & Re-apply'
       })
     }))
 
-    const checkBpBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Check updates for AuditLogSequence"]')!
+    const checkBpBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Check Updates for AuditLogSequence"]')!
     expect(checkBpBtn).not.toBeNull()
     act(() => { checkBpBtn.click() })
     expect(onCheckBlueprintUpdates).toHaveBeenCalledWith({ blueprintName: 'AuditLogSequence', solutionId: 'sol-1' })
@@ -988,7 +988,7 @@ describe('PR 8D Opt-in Blueprint Update Check, Semantic Diff Preview & Re-apply'
         await Promise.resolve()
       })
 
-      const slotInput = host.querySelector<HTMLInputElement>('input[aria-label="Bind new parameter slot EnvironmentTag"]')!
+      const slotInput = host.querySelector<HTMLInputElement>('input[aria-label="Bind New Parameter Slot EnvironmentTag"]')!
       expect(slotInput).not.toBeNull()
       const setNativeValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
 
@@ -1001,7 +1001,7 @@ describe('PR 8D Opt-in Blueprint Update Check, Semantic Diff Preview & Re-apply'
         await Promise.resolve()
         await Promise.resolve()
       })
-      const sameInputAfterFirstKeystroke = host.querySelector<HTMLInputElement>('input[aria-label="Bind new parameter slot EnvironmentTag"]')
+      const sameInputAfterFirstKeystroke = host.querySelector<HTMLInputElement>('input[aria-label="Bind New Parameter Slot EnvironmentTag"]')
       expect(sameInputAfterFirstKeystroke).toBe(slotInput)
       expect(host.textContent).toContain('Bound')
 
@@ -1163,7 +1163,7 @@ describe('PR 8D Opt-in Blueprint Update Check, Semantic Diff Preview & Re-apply'
       expect(host.textContent).toContain('Sales_Log Start')
 
       // Rapidly type 5 characters into parameter override -> zero extra IPC calls before debounce, prior diff stays visible!
-      const slotInput = host.querySelector<HTMLInputElement>('input[aria-label="Bind new parameter slot EnvironmentTag"]')!
+      const slotInput = host.querySelector<HTMLInputElement>('input[aria-label="Bind New Parameter Slot EnvironmentTag"]')!
       const setVal = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
       for (const partial of ['$', '$P', '$Pr', '$Pro', '$Project::Tag']) {
         await act(async () => {
@@ -1176,7 +1176,7 @@ describe('PR 8D Opt-in Blueprint Update Check, Semantic Diff Preview & Re-apply'
       expect(onPreviewReapply).toHaveBeenCalledTimes(1)
 
       // Bind Data Flow project connection too, then advance past 250ms debounce -> single debounced IPC with :external!
-      const connSelect = host.querySelector<HTMLSelectElement>('select[aria-label="Bind new connection slot DestDb"]')!
+      const connSelect = host.querySelector<HTMLSelectElement>('select[aria-label="Bind New Connection Slot DestDb"]')!
       await act(async () => {
         connSelect.value = 'conn-1'
         connSelect.dispatchEvent(new Event('change', { bubbles: true }))
@@ -1249,7 +1249,7 @@ describe('PR 8D Opt-in Blueprint Update Check, Semantic Diff Preview & Re-apply'
       })
 
       // Type a parameter override on Instance A and let its debounced preview run
-      const slotInput = host.querySelector<HTMLInputElement>('input[aria-label="Bind new parameter slot EnvTag"]')!
+      const slotInput = host.querySelector<HTMLInputElement>('input[aria-label="Bind New Parameter Slot EnvTag"]')!
       const setVal = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
       await act(async () => {
         setVal.call(slotInput, '$Project::OnlyForA')
@@ -1325,7 +1325,7 @@ describe('PR 8D Opt-in Blueprint Update Check, Semantic Diff Preview & Re-apply'
     expect(document.activeElement).toBe(form)
 
     // User changes connection to secondConn; parent re-renders with new array/object references -> selection MUST be preserved!
-    const connSelect = host.querySelector<HTMLSelectElement>('select[aria-label="Bind connection DestDb"]')!
+    const connSelect = host.querySelector<HTMLSelectElement>('select[aria-label="Bind Connection DestDb"]')!
     act(() => {
       connSelect.value = 'conn-2'
       connSelect.dispatchEvent(new Event('change', { bubbles: true }))
@@ -1338,7 +1338,7 @@ describe('PR 8D Opt-in Blueprint Update Check, Semantic Diff Preview & Re-apply'
         onClose
       }))
     })
-    expect((host.querySelector<HTMLSelectElement>('select[aria-label="Bind connection DestDb"]')!).value).toBe('conn-2')
+    expect((host.querySelector<HTMLSelectElement>('select[aria-label="Bind Connection DestDb"]')!).value).toBe('conn-2')
 
     // Submitting Data Flow blueprint emits :external for project-scoped connectionManagerId
     await act(async () => {

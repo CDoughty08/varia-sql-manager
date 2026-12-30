@@ -82,7 +82,7 @@ try {
   // The query editor is hidden, and so is the query bar: its Execute and its server and database lists belong to queries.
   await expect(page.locator(part.editorPane)).toBeHidden()
   await expect(queryBar(page)).toHaveCount(0)
-  await expect(page.getByLabel('Query database', { exact: true })).toHaveCount(0)
+  await expect(page.getByLabel('Query Database', { exact: true })).toHaveCount(0)
   console.log('Table designer checks: Tables › New › Table… opens the designer tab at once with the grid focused.')
 
   // 2. Keyboard only: Id int without nulls, then Name nvarchar(50) from the empty last row.
@@ -171,7 +171,7 @@ try {
   await menuNamed('Table Designer').getByRole('menuitem', { name: 'Generate Change Script…', exact: true }).click()
   const scriptDialog = page.getByRole('dialog', { name: 'Save Change Script', exact: true })
   // A text area's value has LF line breaks.
-  await expect(scriptDialog.getByRole('textbox', { name: 'Change script' })).toHaveValue(designerScript('Table_1').replaceAll(String.fromCharCode(13), ''))
+  await expect(scriptDialog.getByRole('textbox', { name: 'Change Script' })).toHaveValue(designerScript('Table_1').replaceAll(String.fromCharCode(13), ''))
   await scriptDialog.getByRole('button', { name: 'No', exact: true }).click()
   await expect(scriptDialog).toHaveCount(0)
   console.log('Table designer checks: Generate Change Script… shows the script, and No closes it.')

@@ -113,5 +113,5 @@ export const bigQueryAuthenticationLabels: Readonly<Record<BigQueryAuthenticatio
   gcloud: 'gcloud credentials (ADC)', serviceAccountKey: 'Service account key file', externalAccount: 'Workload identity federation'
 }
 export const bigQueryKeyFileLabels: Readonly<Record<Exclude<BigQueryAuthenticationMode, 'gcloud'>, string>> = {
-  serviceAccountKey: 'Key file', externalAccount: 'Configuration file'
+  serviceAccountKey: 'Key File', externalAccount: 'Configuration File'
 }

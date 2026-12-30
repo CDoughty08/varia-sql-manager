@@ -205,7 +205,7 @@ export function BlueprintsSection({
               className="ui-button icon-button"
               title={unavailable ?? `Check for updates to ${bp.name}…`}
               disabled={unavailable !== undefined}
-              aria-label={`Check updates for ${bp.name}`}
+              aria-label={`Check Updates for ${bp.name}`}
               onClick={ev => { ev.stopPropagation(); onCheckBlueprintUpdates({ blueprintName: bp.name }) }}
             >
               <Icon name="sync" />
@@ -223,8 +223,8 @@ export function BlueprintsSection({
             <button
               type="button"
               className="ui-button icon-button"
-              aria-label={`Delete blueprint ${bp.name}`}
-              title={unavailable ?? `Delete blueprint ${bp.name}`}
+              aria-label={`Delete Blueprint ${bp.name}`}
+              title={unavailable ?? `Delete Blueprint ${bp.name}`}
               disabled={unavailable !== undefined}
               onClick={ev => { ev.stopPropagation(); onDeleteBlueprint(bp.name) }}
             >

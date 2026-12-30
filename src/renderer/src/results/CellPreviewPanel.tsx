@@ -733,11 +733,11 @@ function PreviewDrawer({ preview, profileOpen, pivotOpen }: {
         {pinned && <PreviewChip tone="info" icon="pinned" label="Pinned" text={`Pinned to ${columnName} · Row ${formatCount(pinned.cell.row + 1)}`} action={{ label: 'Follow selection', run: followSelection }} />}
       </div>
       <div className="cell-preview-actions">
-        <Segmented id={formatId} label="Display format" value={showingPretty || isFormattingCell ? 'pretty' : 'raw'} onChange={mode => change({ formatMode: mode as 'pretty' | 'raw' })} segments={[
+        <Segmented id={formatId} label="Display Format" value={showingPretty || isFormattingCell ? 'pretty' : 'raw'} onChange={mode => change({ formatMode: mode as 'pretty' | 'raw' })} segments={[
           { value: 'pretty', label: 'Pretty', disabled: !canFormat, title: canFormat ? 'Pretty-print JSON or XML' : formatPending ? 'Formatting…' : currentLoaded ? unformattedReason(currentLoaded.raw, resolvedLang, pretty) : undefined },
           { value: 'raw', label: 'Raw', title: 'Show exact stored characters' }
         ]} />
-        <select className="cell-preview-lang" aria-label="Syntax language" title={languageChoice === 'auto' ? `Auto (${languageLabels[autoLang]})` : languageLabels[languageChoice]} value={languageChoice} onChange={event => target && change({ language: { row: target.row, column: target.column, source: pinned ? 'pinned' : drawnSource, choice: event.target.value as PreviewLanguage } })}>
+        <select className="cell-preview-lang" aria-label="Syntax Language" title={languageChoice === 'auto' ? `Auto (${languageLabels[autoLang]})` : languageLabels[languageChoice]} value={languageChoice} onChange={event => target && change({ language: { row: target.row, column: target.column, source: pinned ? 'pinned' : drawnSource, choice: event.target.value as PreviewLanguage } })}>
           <option value="auto">Auto ({languageLabels[autoLang]})</option>
           <option value="json">JSON</option>
           <option value="xml">XML</option>

@@ -77,18 +77,18 @@ export const agentPropertiesText = {
   linux: "On Linux, SQL Server Agent's settings are set with mssql-conf, so they cannot change here.",
   historyHidden: "Only sysadmin can read every job's history, so what these settings keep is not shown.",
   limit: 'Limit size of job history log',
-  maxRows: 'Maximum job history log size (rows)',
-  maxRowsPerJob: 'Maximum job history rows per job',
-  perJobTooMany: (max: number) => `Maximum job history rows per job must be from 1 to ${max.toLocaleString('en-US')}, the log's size.`,
-  maxRowsRange: `Maximum job history log size must be from 2 to ${agentLimits.historyMaxRows.toLocaleString('en-US')} rows.`,
-  purgeRange: `Older than must be from 1 to ${agentLimits.purgeCount.toLocaleString('en-US')}.`,
+  maxRows: 'Maximum Job History Log Size (rows)',
+  maxRowsPerJob: 'Maximum Job History Rows per Job',
+  perJobTooMany: (max: number) => `Maximum Job History Rows per Job must be from 1 to ${max.toLocaleString('en-US')}, the log's size.`,
+  maxRowsRange: `Maximum Job History Log Size must be from 2 to ${agentLimits.historyMaxRows.toLocaleString('en-US')} rows.`,
+  purgeRange: `Older Than must be from 1 to ${agentLimits.purgeCount.toLocaleString('en-US')}.`,
   purgeNote: 'Not a setting: it runs once, now, separately from OK, and cannot be undone.',
   purgeConfirm: (server: string, cutoff: string, serverTime: boolean) =>
     `Delete the history of every job on ${server} from before ${cutoff}${serverTime ? ' (server time)' : ''}? This runs once, now, separately from OK, and cannot be undone.`,
   purged: 'Deleted the history.',
   noRuns: `no runs in the last ${agentLimits.retentionDays} days`,
   otherSettingsNote: 'The error log is read-only here. Change it and the Advanced, Alert System, Job System and Connection settings in a query window with msdb.dbo.sp_set_sqlagent_properties.',
-  serverTighter: (max: number) => `The server limit of ${max.toLocaleString('en-US')} rows is the tighter one for some jobs: raise Maximum job history log size too, or their old rows go first, oldest across all jobs.`
+  serverTighter: (max: number) => `The server limit of ${max.toLocaleString('en-US')} rows is the tighter one for some jobs: raise Maximum Job History Log Size too, or their old rows go first, oldest across all jobs.`
 } as const
 
 const maxRowsSchema = z.union([z.literal(-1), z.number().int().min(2).max(agentLimits.historyMaxRows)])

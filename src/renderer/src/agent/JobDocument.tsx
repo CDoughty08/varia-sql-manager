@@ -113,7 +113,7 @@ function GeneralSection(props: SectionProps) {
   const enabled = { description: 'A disabled job does not run on its schedules; Start still runs it.', ...fieldText('enabled', props) }
   const categories = model.categories.includes(draft.category) ? model.categories : [draft.category, ...model.categories]
   return <div className="agent-job-pane-section">
-    <div className="agent-eyebrow">Identity &amp; Configuration</div>
+    <div className="agent-eyebrow">Identity &amp; configuration</div>
     <div className="properties-fields agent-job-general">
       <PropertyField id={ids.name} label="Name" changed={changed('name')} {...name} onLeave={() => service.leaveField(state.id, 'name')} {...!job || state.created ? { reserve: agentJobText.nameRequired } : {}}>
         <input id={ids.name} className="property-input" type="text" maxLength={agentLimits.nameChars} spellCheck={false} value={draft.name} disabled={!editable} data-agent-job-focus={!job || undefined}
@@ -141,7 +141,7 @@ function GeneralSection(props: SectionProps) {
       </PropertyField>
     </div>
     {job && model.steps.length === 0 && <p className="field-note agent-job-no-steps"><Icon name="warning" />{agentJobText.noSteps}</p>}
-    <div className="agent-eyebrow agent-job-targets-eyebrow">Target Server</div>
+    <div className="agent-eyebrow agent-job-targets-eyebrow">Target server</div>
     <TargetsSection state={state} />
   </div>
 }
@@ -163,11 +163,11 @@ function NotificationRow(props: SectionProps & { readonly field: 'email' | 'page
         {notifyLevels.map(entry => <option key={entry.code} value={entry.code}>{entry.label}</option>)}
       </select>
       {level !== 0 && (model.operators
-        ? <select className="property-input" aria-label={`${title} operator`} value={operator} disabled={!editable} onChange={event => service.updateDraft(state.id, { [operatorKey]: event.target.value } as Partial<AgentJobDraft>)}>
+        ? <select className="property-input" aria-label={`${title} Operator`} value={operator} disabled={!editable} onChange={event => service.updateDraft(state.id, { [operatorKey]: event.target.value } as Partial<AgentJobDraft>)}>
           <option value="">Choose an operator</option>
           {names.map(name => <option key={name} value={name}>{name}</option>)}
         </select>
-        : <input className="property-input" type="text" aria-label={`${title} operator`} maxLength={agentLimits.nameChars} spellCheck={false} value={operator} disabled={!editable}
+        : <input className="property-input" type="text" aria-label={`${title} Operator`} maxLength={agentLimits.nameChars} spellCheck={false} value={operator} disabled={!editable}
           onChange={event => service.updateDraft(state.id, { [operatorKey]: event.target.value } as Partial<AgentJobDraft>)} />)}
     </span>
   </PropertyField>
@@ -192,20 +192,20 @@ function NotificationsSection(props: SectionProps) {
   const { state, model } = props
   const showAlerts = !model.job || model.alerts !== undefined
   return <div className="agent-job-pane-section">
-    <div className="agent-eyebrow">Operator Notifications</div>
+    <div className="agent-eyebrow">Operator notifications</div>
     <div className="properties-fields agent-job-notifications">
       <NotificationRow {...props} field="email" title="E-mail" open={gates.email} description="E-mail the operator through Database Mail when the job ends this way." />
       <NotificationRow {...props} field="page" title="Page" open={gates.page} description="Page the operator, during its pager duty hours only." />
-      <NotificationRow {...props} field="netSend" title="Net send" open={gates.netSend} description={agentJobText.netSendDeprecated} />
+      <NotificationRow {...props} field="netSend" title="Net Send" open={gates.netSend} description={agentJobText.netSendDeprecated} />
     </div>
-    <div className="agent-eyebrow agent-job-system-eyebrow">System &amp; Cleanup Actions</div>
+    <div className="agent-eyebrow agent-job-system-eyebrow">System &amp; cleanup actions</div>
     <div className="properties-fields agent-job-notifications">
-      <LevelRow {...props} field="eventLog" title="Write to the Windows Application event log" open={gates.eventLog} description="Write an entry to the server's Windows Application event log." />
-      <LevelRow {...props} field="delete" title="Automatically delete the job" open description="Delete the job after it runs this way." note={agentJobText.deleteJob} />
+      <LevelRow {...props} field="eventLog" title="Write to the Windows Application Event Log" open={gates.eventLog} description="Write an entry to the server's Windows Application event log." />
+      <LevelRow {...props} field="delete" title="Automatically Delete the Job" open description="Delete the job after it runs this way." note={agentJobText.deleteJob} />
     </div>
     {showAlerts && <>
       <div className="agent-eyebrow agent-job-alerts-head">
-        <span>Alerts That Trigger This Job</span>
+        <span>Alerts that trigger this job</span>
         {model.job && <NewAlertForJob state={state} jobId={model.job.jobId} jobName={model.job.name} />}
       </div>
       <AlertsSection {...props} />
@@ -214,7 +214,7 @@ function NotificationsSection(props: SectionProps) {
 }
 
 function TargetsSection({ state }: Pick<SectionProps, 'state'>) {
-  return <FactGrid className="agent-job-targets" ariaLabel="Target Server" facts={[
+  return <FactGrid className="agent-job-targets" ariaLabel="Target server" facts={[
     {
       id: 'target',
       label: 'Target',
@@ -277,7 +277,7 @@ function StartPanel({ state, service }: { readonly state: JobDocumentState; read
   }, [state.id])
   const jobs = state.model?.jobs ?? []
   const pick = () => quickInput.show({
-    ariaLabel: 'Copy an existing job', placeholder: 'Select the job to copy', noun: 'jobs', items: jobs.map(name => ({ id: name, label: name, icon: 'agent-job' as const })),
+    ariaLabel: 'Copy an Existing Job', placeholder: 'Select the job to copy', noun: 'jobs', items: jobs.map(name => ({ id: name, label: name, icon: 'agent-job' as const })),
     ...copy.current ? { anchor: copy.current } : {}, onDidAccept: item => void service.startCopy(state.id, item.id)
   })
   return <div className="agent-job-start" role="group" aria-label="New Job">
@@ -420,23 +420,23 @@ function JobVitals({ state, live, model, draft, problems, missing, nextRun, usua
     },
     {
       id: 'nextRun',
-      label: 'Next run',
+      label: 'Next Run',
       value: nextRun.value,
       mono: true,
       ...nextRun.title ? { title: nextRun.title } : {}
     },
     // Always listed: a row that came with History's read would move everything under it.
-    { id: 'usual', label: 'Usual time', value: usualSeconds !== undefined ? durationText(usualSeconds) : '—', mono: usualSeconds !== undefined, copyable: usualSeconds !== undefined, title: usualSeconds !== undefined ? usualTimeHint : 'Known once the job has succeeded in the runs msdb keeps.' }
+    { id: 'usual', label: 'Usual Time', value: usualSeconds !== undefined ? durationText(usualSeconds) : '—', mono: usualSeconds !== undefined, copyable: usualSeconds !== undefined, title: usualSeconds !== undefined ? usualTimeHint : 'Known once the job has succeeded in the runs msdb keeps.' }
   ]
   const identityFacts: FactItem[] = [
     { id: 'jobId', label: 'Job ID', value: job?.jobId ?? (createdUnread(state) ? '—' : 'Not saved yet'), mono: !!job, copyable: !!job },
     { id: 'startStep', label: agentJobText.startStep, value: startLabel },
     { id: 'created', label: 'Created', value: job ? dateText(job.created) : '—', mono: !!job, copyable: !!job },
-    { id: 'modified', label: 'Last modified', value: job ? dateText(job.modified) : '—', mono: !!job, copyable: !!job }
+    { id: 'modified', label: 'Last Modified', value: job ? dateText(job.modified) : '—', mono: !!job, copyable: !!job }
   ]
   return <>
     <div className="vitals-block">
-      <h4 className="vitals-block-title">Live Status</h4>
+      <h4 className="vitals-block-title">Live status</h4>
       <FactGrid compact facts={liveFacts} />
     </div>
     <div className="vitals-block">

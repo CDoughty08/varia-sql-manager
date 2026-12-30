@@ -36,7 +36,7 @@ describe('Catalog Properties', () => {
     expect(changes).toEqual([{ name: 'RETENTION_WINDOW', value: '90' }, { name: 'VERSION_CLEANUP_ENABLED', value: 'FALSE' }, { name: 'MAX_PROJECT_VERSIONS', value: '25' }])
     expect(catalogPropertyChanges(model, initialCatalogDraft(model))).toEqual([])
     expect(catalogPropertyChanges(model, { ...initialCatalogDraft(model), RETENTION_WINDOW: '0365' })).toEqual([])
-    expect(catalogChangeSummary(changes[0])).toBe('Set Retention period (days) to 90')
+    expect(catalogChangeSummary(changes[0])).toBe('Set Retention Period (days) to 90')
     expect(catalogPropertiesScript(changes).split('\n')).toEqual([
       '-- Each call is its own Configure catalog operation in SSISDB.',
       "EXEC [SSISDB].[catalog].[configure_catalog] @property_name = N'RETENTION_WINDOW', @property_value = N'90';",
@@ -57,7 +57,7 @@ describe('Catalog Properties', () => {
     const custom = chooseLoggingLevel(initialCatalogDraft(model), customizedLevelChoice('Errors only'))
     expect(loggingLevelChoice(custom)).toBe('custom:Errors only')
     expect(catalogPropertyChanges(model, custom)).toEqual([{ name: 'SERVER_CUSTOMIZED_LOGGING_LEVEL', value: 'Errors only' }])
-    expect(catalogChangeSummary({ name: 'SERVER_CUSTOMIZED_LOGGING_LEVEL', value: 'Errors only' })).toBe('Set Server-wide default logging level to Errors only')
+    expect(catalogChangeSummary({ name: 'SERVER_CUSTOMIZED_LOGGING_LEVEL', value: 'Errors only' })).toBe('Set Server-Wide Default Logging Level to Errors only')
     expect(catalogPropertyChanges(model, chooseLoggingLevel(initialCatalogDraft(model), '3'))).toEqual([{ name: 'SERVER_LOGGING_LEVEL', value: '3' }])
     // Already Custom over a level: going back to Basic sends the level; choosing the same level again sends nothing.
     const customized = { ...model, properties: properties.map(item => item.name === 'SERVER_LOGGING_LEVEL' ? { ...item, value: '100' } : item.name === 'SERVER_CUSTOMIZED_LOGGING_LEVEL' ? { ...item, value: 'Errors only' } : item) }

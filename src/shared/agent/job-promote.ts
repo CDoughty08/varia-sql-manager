@@ -249,17 +249,17 @@ function buildStepDiffItem(
 
   const metadataRows: JobDiffFieldRow[] = [
     makeRow('id', 'Step #', left ? String(left.id) : '', right ? String(right.id) : ''),
-    makeRow('name', 'Step name', left?.name ?? '', right?.name ?? ''),
+    makeRow('name', 'Step Name', left?.name ?? '', right?.name ?? ''),
     makeRow('subsystem', 'Subsystem', left ? stepTypeShort(leftSub) : '', right ? stepTypeShort(rightSub) : ''),
     makeRow('database', 'Database', left?.databaseName ?? '', right?.databaseName ?? ''),
-    makeRow('proxy', 'Run as', left ? proxyNameOf(leftModel, left.proxyId) : '', right ? proxyNameOf(rightModel, right.proxyId) : ''),
-    makeRow('dbUser', 'Database user', left?.databaseUserName ?? '', right?.databaseUserName ?? ''),
-    makeRow('onSuccess', 'On success', left ? stepFlowSummary(leftModel.steps, left.onSuccessAction, left.onSuccessStepId, 1) : '', right ? stepFlowSummary(rightModel.steps, right.onSuccessAction, right.onSuccessStepId, 1) : ''),
-    makeRow('onFail', 'On failure', left ? stepFlowSummary(leftModel.steps, left.onFailAction, left.onFailStepId, 2) : '', right ? stepFlowSummary(rightModel.steps, right.onFailAction, right.onFailStepId, 2) : ''),
+    makeRow('proxy', 'Run As', left ? proxyNameOf(leftModel, left.proxyId) : '', right ? proxyNameOf(rightModel, right.proxyId) : ''),
+    makeRow('dbUser', 'Database User', left?.databaseUserName ?? '', right?.databaseUserName ?? ''),
+    makeRow('onSuccess', 'On Success', left ? stepFlowSummary(leftModel.steps, left.onSuccessAction, left.onSuccessStepId, 1) : '', right ? stepFlowSummary(rightModel.steps, right.onSuccessAction, right.onSuccessStepId, 1) : ''),
+    makeRow('onFail', 'On Failure', left ? stepFlowSummary(leftModel.steps, left.onFailAction, left.onFailStepId, 2) : '', right ? stepFlowSummary(rightModel.steps, right.onFailAction, right.onFailStepId, 2) : ''),
     makeRow('retries', 'Retries', left ? `${left.retryAttempts ?? 0} attempts, ${left.retryInterval ?? 0} min` : '', right ? `${right.retryAttempts ?? 0} attempts, ${right.retryInterval ?? 0} min` : ''),
-    makeRow('output', 'Output file', left?.outputFileName ?? '', right?.outputFileName ?? ''),
-    makeRow('flags', 'Logging flags', left ? stepFlagsSummary(left.flags) : '', right ? stepFlagsSummary(right.flags) : ''),
-    makeRow('exitCode', 'CmdExec exit code', left ? String(left.cmdexecSuccessCode ?? 0) : '', right ? String(right.cmdexecSuccessCode ?? 0) : ''),
+    makeRow('output', 'Output File', left?.outputFileName ?? '', right?.outputFileName ?? ''),
+    makeRow('flags', 'Logging Flags', left ? stepFlagsSummary(left.flags) : '', right ? stepFlagsSummary(right.flags) : ''),
+    makeRow('exitCode', 'CmdExec Exit Code', left ? String(left.cmdexecSuccessCode ?? 0) : '', right ? String(right.cmdexecSuccessCode ?? 0) : ''),
     ...(left?.server || right?.server ? [makeRow('server', 'Server', left?.server ?? '', right?.server ?? '')] : [])
   ]
 
@@ -304,7 +304,7 @@ function diffSchedules(
       makeRow('name', 'Name', left?.name ?? '', right?.name ?? ''),
       makeRow('enabled', 'Enabled', left ? (left.enabled ? 'Enabled' : 'Disabled') : '', right ? (right.enabled ? 'Enabled' : 'Disabled') : ''),
       makeRow('frequency', 'Frequency', left ? scheduleSentence(left) : '', right ? scheduleSentence(right) : ''),
-      makeRow('active', 'Active window', left ? scheduleActiveWindow(left) : '', right ? scheduleActiveWindow(right) : ''),
+      makeRow('active', 'Active Window', left ? scheduleActiveWindow(left) : '', right ? scheduleActiveWindow(right) : ''),
       ...(left?.owner || right?.owner ? [makeRow('owner', 'Owner', left?.owner ?? '', right?.owner ?? '')] : [])
     ]
     const changes = rows.filter(row => row.changed).length
@@ -368,7 +368,7 @@ export function diffAgentJobs(left: AgentJobDocumentModel, right: AgentJobDocume
     makeRow('owner', agentJobFieldLabels.owner, leftDraft.owner, rightDraft.owner),
     makeRow('category', agentJobFieldLabels.category, leftDraft.category, rightDraft.category),
     makeRow('description', agentJobFieldLabels.description, leftDraft.description, rightDraft.description),
-    makeRow('startStep', 'Start step', startStepLabel(left), startStepLabel(right))
+    makeRow('startStep', 'Start Step', startStepLabel(left), startStepLabel(right))
   ]
 
   const notifications: JobDiffFieldRow[] = [

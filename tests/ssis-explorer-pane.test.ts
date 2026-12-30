@@ -264,7 +264,7 @@ describe('SolutionExplorerPane chrome parity & decomposition', () => {
     expect(ssisHostStatusText('linux', { supported: false, status: 'unsupported' }).label).toBe('Varia.Ssis.Core · Cross-Platform')
   })
 
-  it('calls the trust action Trust Folder on every SSIS surface', () => {
+  it('names the folder in trust actions on every SSIS surface', () => {
     const files = readdirSync('src/renderer/src/ssis-studio', { recursive: true, encoding: 'utf8' }).filter(file => file.endsWith('.tsx'))
     expect(files.length).toBeGreaterThan(50)
     expect(files.filter(file => /\btrust (?:the |this )?workspace\b(?! folder)/i.test(readFileSync(`src/renderer/src/ssis-studio/${file}`, 'utf8')))).toEqual([])
@@ -509,7 +509,7 @@ describe('SolutionExplorerPane chrome parity & decomposition', () => {
     // A result row of Find in Solution sizes itself to its two lines, and only the row paints its hover.
     expect([...css.matchAll(/^\.ssis-search-row \{([^}]*)\}/gm)].map(match => match[1]).join()).not.toContain('height')
     expect(css).toMatch(/\.ssis-search-row-main:hover:not\(:disabled\) \{\s*background: transparent/)
-    // The bar, its scrollbar, its time beside a state that is only an icon, and its fold once every button that can is in More actions.
+    // The bar, its scrollbar, its time beside a state that is only an icon, and its fold once every button that can is in More Actions.
     expect(css.match(/^\.ssis-studio-run-bar\b[^{]*\{/gm)).toEqual(['.ssis-studio-run-bar {', '.ssis-studio-run-bar::-webkit-scrollbar {', '.ssis-studio-run-bar > .ssis-bar-sep[data-overflowed] ~ .ssis-run-timer > [data-icon] {', '.ssis-studio-run-bar:not(:has([data-overflow-item]:not([data-overflowed]))) {'])
     expect(css).not.toMatch(/\.ssis-run-bar\b/)
     expect(css).toMatch(/\.ssis-trust-banner\.is-compact \{[^}]*border-bottom-color: var\(--varia-editorGroup-border\);/)
@@ -670,7 +670,7 @@ describe('SolutionExplorerPane chrome parity & decomposition', () => {
         children: createElement(SolutionExplorerPane, makeProps({ blueprintsBySolution: { 'sln-1': [blueprint] } }))
       }))
     })
-    await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Delete blueprint AuditStage"]')!.click() })
+    await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Delete Blueprint AuditStage"]')!.click() })
     expect(studio.getSnapshot().deleteConfirmModal).toMatchObject({ kind: 'blueprint', name: 'AuditStage' })
     expect(deleteBlueprint).not.toHaveBeenCalled()
   })

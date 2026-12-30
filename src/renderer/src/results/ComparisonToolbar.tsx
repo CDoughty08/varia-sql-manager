@@ -142,7 +142,7 @@ export default function ComparisonToolbar({ tabId, entry, info, sources, goTo }:
       <span className="rg-compare-title" title={entryName(entry)}><Icon name="git-compare" /><span>Differences</span></span>
       <span className="rg-compare-sides" role="group" aria-label="Sides" data-fold-group="sides">
         {side(sources?.[0], '−', 'old')}
-        <button type="button" className="rg-compare-swap" data-control="swap" aria-label="Swap sides" tabIndex={swapStop ? 0 : -1}
+        <button type="button" className="rg-compare-swap" data-control="swap" aria-label="Swap Sides" tabIndex={swapStop ? 0 : -1}
           {...unavailable('Swap sides: compare the new side against the old one')} onClick={() => change({ swap: true })}><Icon name="arrow-swap" /></button>
         {side(sources?.[1], '+', 'new')}
       </span>
@@ -169,8 +169,8 @@ export default function ComparisonToolbar({ tabId, entry, info, sources, goTo }:
         {chipKinds.map(chip)}
       </span>
       <span className="rg-compare-nav" role="group" aria-label="Differences">
-        {step('previous', 'Previous difference', previousKey)}
-        {step('next', 'Next difference', nextKey)}
+        {step('previous', 'Previous Difference', previousKey)}
+        {step('next', 'Next Difference', nextKey)}
         <span className="rg-compare-position" data-room={positionRoom}>{positionLabel}</span>
       </span>
       {info.repeated > 0 && <span className="rg-compare-count is-repeated" title="Rows whose key repeats were paired in order (≈ in their row headers)"><span aria-hidden="true">≈ </span>{formatCount(info.repeated)} repeated</span>}

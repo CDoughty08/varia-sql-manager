@@ -544,13 +544,13 @@ export default function ColumnProfilePanel({ tabId, tab, shown: shownEntry, pivo
     </div>
     {subject && <div className="profile-subject" title={subject}>{subject}</div>}
     {grid && held && <div className="profile-statistics">
-      <button type="button" className="profile-strip-action" aria-pressed={statistics} onClick={toggleStatistics}>Show value statistics</button>
+      <button type="button" className="profile-strip-action" aria-pressed={statistics} onClick={toggleStatistics}>Show Value Statistics</button>
       {statistics && <span>Values shown: new side, old side for removed rows</span>}
     </div>}
     {held && <div className="profile-line">
       {strip && <div className={'profile-strip' + (peeking ? ' peek' : '')}>
         {peeking && <Icon name="eye" />}<span title={strip}>{strip}</span>
-        {!peeking && <button type="button" className="profile-strip-action" onClick={() => void commands.execute('output.toggleProfileSelectedColumns', { tabId, outputQueryId: tab.queryId }, 'toolbar')}>Show all</button>}
+        {!peeking && <button type="button" className="profile-strip-action" onClick={() => void commands.execute('output.toggleProfileSelectedColumns', { tabId, outputQueryId: tab.queryId }, 'toolbar')}>Show All</button>}
       </div>}
       {lineText && <span className="profile-line-text" title={lineText}>{lineText}</span>}
     </div>}

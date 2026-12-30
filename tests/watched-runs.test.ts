@@ -57,8 +57,8 @@ describe('The shared Watching chooser', () => {
     await render()
     await click(/^Watching 1 · SSIS: Load · Status unknown #21$/)
     const description = (link: HTMLButtonElement) => document.getElementById(link.getAttribute('aria-describedby')!)?.textContent
-    expect(description(button(/^Open execution .*#21 on east/))).toBe('Status unknown')
-    expect(description(button(/^View job activity for Job 7 on east/))).toBe('running step 1 of 2')
+    expect(description(button(/^Open Execution .*#21 on east/))).toBe('Status unknown')
+    expect(description(button(/^View Job Activity for Job 7 on east/))).toBe('running step 1 of 2')
     expect(dialog().textContent).not.toContain('Watching 0')
     expect(dialog().textContent).toContain('SQL Server Agent · Watching 1')
     await click(/^Dismiss Job 7 on east/)
@@ -89,7 +89,7 @@ describe('The shared Watching chooser', () => {
     expect(button(/^Stop .*#1 on east/)).toBeUndefined()
     expect(button(/^Stop .*#4 on east/)).toBeDefined()
     expect(button(/^Stop Job /)).toBeUndefined()
-    await click(/^Open execution .*#1 on east/)
+    await click(/^Open Execution .*#1 on east/)
     expect(open).toHaveBeenCalledWith('east', 1)
     expect(dialog()).toBeNull()
     expect(f.api.executeSsis).not.toHaveBeenCalled()
@@ -120,7 +120,7 @@ describe('The shared Watching chooser', () => {
     expect(document.activeElement).toBe(button(/^Stop .*#21 on east/))
     expect(f.api.executeSsis).not.toHaveBeenCalled()
     await click(/^Stop .*#21 on east/)
-    await click(/^Confirm stop .*#21 on east/)
+    await click(/^Confirm Stop Operation .*#21 on east/)
     expect(f.api.executeSsis).toHaveBeenCalledWith(expect.objectContaining({
       connectionId: 'east', action: { verb: 'stopOperation', operationId: 21,
         expectedExecution: { folder: 'EDW', project: 'Nightly', package: 'Load.dtsx' } }
@@ -201,7 +201,7 @@ describe('The shared Watching chooser', () => {
     if (first === 'watch') {
       expect(pendingQuestion).toBeDefined()
       await click(/^Stop .*#21 on east/)
-      await click(/^Confirm stop .*#21 on east/)
+      await click(/^Confirm Stop Operation .*#21 on east/)
       expect(f.operations.get(tab)?.confirm).toBeUndefined()
     }
     expect(f.api.executeSsis).toHaveBeenCalledOnce()
@@ -282,7 +282,7 @@ describe('The shared Watching chooser', () => {
     const report = vi.spyOn(f.commands, 'reportError')
     await render()
     await click(/^Watching 1/)
-    await click(/^View job activity for Job 1/)
+    await click(/^View Job Activity for Job 1/)
     expect(open).not.toHaveBeenCalled()
     expect(report).toHaveBeenCalledWith(expect.stringContaining('SQL Workbench'))
   })
@@ -384,7 +384,7 @@ describe('The shared Watching chooser', () => {
     expect(f.operations.get(id)?.filters).toEqual(before.filters)
     expect(f.operations.get(id)?.trail).toBe(before.trail)
     await click(/^Watching 3/)
-    await click(/^View job activity for Job 1 on east/)
+    await click(/^View Job Activity for Job 1 on east/)
     expect(f.jobActivity.get(f.documents.active?.id)?.expanded).toMatchObject({ id: target.id, name: target.name, current: true })
     expect(f.jobActivity.get(activity)?.expanded?.run).toBeUndefined()
     await click(/^Watching 3/)
@@ -421,7 +421,7 @@ describe('The shared Watching chooser', () => {
     expect(f.ssisWatched.getSnapshot().runs.map(item => item.executionId)).toEqual([14, 13, 12, 10])
     await act(async () => { f.connections.remove('east') })
     expect(host.textContent).toContain('Watching 0')
-    expect(button(/^Open execution .*#14 on east/).disabled).toBe(true)
+    expect(button(/^Open Execution .*#14 on east/).disabled).toBe(true)
     expect(dialog().textContent).toContain('Connection unavailable')
   })
 

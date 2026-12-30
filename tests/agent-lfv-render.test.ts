@@ -292,9 +292,9 @@ describe('LogFileViewer Option A', () => {
     const toolbar = host.querySelector('[role="toolbar"][aria-label="History filters"]')!
     expect(toolbar.querySelector('[role="radiogroup"]')).not.toBeNull()
     expect(toolbar.querySelector<HTMLSelectElement>('select[aria-label="Outcome"]')?.options[0].textContent).toBe('Outcome: All')
-    expect(toolbar.querySelector<HTMLInputElement>('input[aria-label="Job, step or message contains"]')?.placeholder).toBe('Filter runs')
+    expect(toolbar.querySelector<HTMLInputElement>('input[aria-label="Job, Step or Message Contains"]')?.placeholder).toBe('Filter Runs')
     expect(toolbar.querySelector<HTMLInputElement>('input[aria-label="Step"]')?.className).toContain('agent-mono')
-    expect(toolbar.querySelector('button[aria-label="Clear filters"]')).not.toBeNull()
+    expect(toolbar.querySelector('button[aria-label="Clear Filters"]')).not.toBeNull()
 
     // Truncation note preserved
     expect(host.querySelector('.lfv-main > .lfv-note')?.textContent).toContain('10,000 history rows')
@@ -398,7 +398,7 @@ describe('LogFileViewer Option A', () => {
 
     const details = host.querySelector('[role="region"][aria-label="Message details"]')!
     expect(details.querySelector('.lfv-details-meta .agent-mono')?.textContent).toContain('2026-11-22 14:01:12 · 00:03:06')
-    const copyBtn = details.querySelector<HTMLButtonElement>('button[aria-label="Copy the message"]')!
+    const copyBtn = details.querySelector<HTMLButtonElement>('button[aria-label="Copy the Message"]')!
     expect(copyBtn.textContent).toBe('Copy')
 
     const prevVaria = (window as unknown as { varia?: unknown }).varia
@@ -418,14 +418,14 @@ describe('LogFileViewer Option A', () => {
     const before = buttons()
     await act(async () => { fixture.logViewer.toggleLog(id, 0); fixture.logViewer.toggleServerLog(id, 0); await settled() })
     expect(fixture.logViewer.get(id)).toMatchObject({ logs: [0], serverLogs: [0] })
-    expect(host.querySelector<HTMLInputElement>('input[aria-label="Job, step or message contains"]')?.placeholder).toBe('Filter text')
+    expect(host.querySelector<HTMLInputElement>('input[aria-label="Job, Step or Message Contains"]')?.placeholder).toBe('Filter Text')
     expect(buttons()).toEqual(before)
     const trigger = host.querySelector<HTMLButtonElement>('button[aria-label="Recycle"]')!
     expect(trigger.disabled).toBe(false)
     expect(trigger.querySelector('.codicon-refresh')).toBeNull()
     await act(async () => trigger.click())
     const items = [...document.querySelectorAll<HTMLButtonElement>('[role="menu"][aria-label="Recycle"] [role="menuitem"]')]
-    expect(items.map(item => [item.textContent, item.disabled])).toEqual([['Agent log…', false], ['SQL Server log…', false]])
+    expect(items.map(item => [item.textContent, item.disabled])).toEqual([['Agent Log…', false], ['SQL Server Log…', false]])
     await act(async () => items[0]!.click())
     expect(fixture.logViewer.get(id)?.recycle).toEqual({ running: false })
   })
@@ -519,7 +519,7 @@ describe('LogFileViewer Option A', () => {
     })
     const sources = host.querySelector('[role="region"][aria-label="Select logs"]')!
     const headers = [...sources.querySelectorAll('.lfv-group-hdr')]
-    const errorLogHeader = headers.find(hdr => hdr.textContent?.includes('Agent Error Logs'))!
+    const errorLogHeader = headers.find(hdr => hdr.textContent?.includes('Agent error logs'))!
     expect(errorLogHeader.querySelector('.lfv-sources-count')?.textContent).toBe('0 / 0')
     expect(errorLogHeader.textContent).not.toContain('1 / 0')
   })
@@ -556,7 +556,7 @@ describe('LogFileViewer Option A', () => {
   it('ignores stale async Copy completion after switching to a different message', async () => {
     const { fixture, host, id } = await mountViewer()
     const details = host.querySelector('[role="region"][aria-label="Message details"]')!
-    const copyBtn = details.querySelector<HTMLButtonElement>('button[aria-label="Copy the message"]')!
+    const copyBtn = details.querySelector<HTMLButtonElement>('button[aria-label="Copy the Message"]')!
 
     let resolveCopy!: (value: { ok: boolean }) => void
     const prevVaria = (window as unknown as { varia?: unknown }).varia
@@ -604,7 +604,7 @@ describe('LogFileViewer Option A', () => {
     })
 
     const logDetails = host.querySelector('[role="region"][aria-label="Log row details"]')!
-    const copyBtn = logDetails.querySelector<HTMLButtonElement>('button[aria-label="Copy the log message"]')!
+    const copyBtn = logDetails.querySelector<HTMLButtonElement>('button[aria-label="Copy the Log Message"]')!
     let resolveCopy!: (value: { ok: boolean }) => void
     const prevVaria = (window as unknown as { varia?: unknown }).varia
     ;(window as unknown as { varia: { writeClipboardText: ReturnType<typeof vi.fn> } }).varia = {
@@ -671,12 +671,12 @@ describe('LogFileViewer Option A', () => {
     const stepInput = errorOnly.host.querySelector<HTMLInputElement>('input[aria-label="Step"]')!
     expect(outcomeSelect.disabled).toBe(true)
     expect(stepInput.disabled).toBe(true)
-    expect(errorOnly.host.querySelector<HTMLInputElement>('input[aria-label="Job, step or message contains"]')?.placeholder).toBe('Filter logs')
+    expect(errorOnly.host.querySelector<HTMLInputElement>('input[aria-label="Job, Step or Message Contains"]')?.placeholder).toBe('Filter Logs')
 
     const jobsView = await mountViewer()
     const jobsOutcome = jobsView.host.querySelector<HTMLSelectElement>('select[aria-label="Outcome"]')!
     const jobsStep = jobsView.host.querySelector<HTMLInputElement>('input[aria-label="Step"]')!
-    const clearBtn = jobsView.host.querySelector<HTMLButtonElement>('button[aria-label="Clear filters"]')!
+    const clearBtn = jobsView.host.querySelector<HTMLButtonElement>('button[aria-label="Clear Filters"]')!
     expect(jobsOutcome.disabled).toBe(false)
     expect(jobsStep.disabled).toBe(false)
 
@@ -705,7 +705,7 @@ describe('LogFileViewer Option A', () => {
     expect(jobsStep.value).toBe('')
 
     // M1: clearing TextBox or StepBox to empty commits immediately without waiting 300 ms.
-    const textInput = jobsView.host.querySelector<HTMLInputElement>('input[aria-label="Job, step or message contains"]')!
+    const textInput = jobsView.host.querySelector<HTMLInputElement>('input[aria-label="Job, Step or Message Contains"]')!
     await act(async () => {
       jobsView.fixture.logViewer.setText(jobsView.id, 'timeout')
       jobsView.fixture.logViewer.setStep(jobsView.id, 3)

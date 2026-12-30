@@ -627,7 +627,7 @@ function ExplorerRow({ rowId, kind, top, level, posinset, setsize, lines, node: 
     <button type="button" tabIndex={-1} className={`oe-star-button${starRole === 'starred' ? ' starred' : ''}`}
       aria-label={`Star ${node.label}`}
       aria-pressed={starRole === 'starred'}
-      title={starRole === 'starred' ? 'Unstar project' : 'Star project to keep in Object Explorer'}
+      title={starRole === 'starred' ? 'Unstar Project' : 'Star project to keep in Object Explorer'}
       onMouseDown={event => event.preventDefault()} onDoubleClick={stop}
       onClick={event => { event.stopPropagation(); actions.toggleProjectStar?.(rowId) }}>
       <Icon name={starRole === 'starred' ? 'star-full' : 'star-empty'} />

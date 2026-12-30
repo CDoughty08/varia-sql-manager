@@ -58,8 +58,8 @@ export function ssisCrumbs(state: SsisPropertiesState): Crumb[] {
 export function ssisFacts(model: SsisPropertiesModel | undefined): Fact[] {
   switch (model?.view) {
     case 'folder': return [{ label: 'Projects', value: formatCount(model.projects) }, { label: 'Environments', value: formatCount(model.environments) }, { label: 'Created', value: ssisTime(model.created) }]
-    case 'project': return [{ label: 'Folder', value: displayText(model.folder), title: model.folder }, { label: 'Last deployed', value: ssisTime(model.deployed) }, { label: 'Validation', value: validationLabel(model.validationStatus) }]
-    case 'package': return [{ label: 'Project', value: displayText(model.project), title: model.project }, { label: 'Entry point', value: yesNo(model.entryPoint) }, { label: 'Version', value: model.version }]
+    case 'project': return [{ label: 'Folder', value: displayText(model.folder), title: model.folder }, { label: 'Last Deployed', value: ssisTime(model.deployed) }, { label: 'Validation', value: validationLabel(model.validationStatus) }]
+    case 'package': return [{ label: 'Project', value: displayText(model.project), title: model.project }, { label: 'Entry Point', value: yesNo(model.entryPoint) }, { label: 'Version', value: model.version }]
     case 'environment': return [{ label: 'Folder', value: displayText(model.folder), title: model.folder }, { label: 'Variables', value: formatCount(model.variables.length) }]
     default: return []
   }
@@ -90,9 +90,9 @@ export function truncatedNote(state: SsisPropertiesState): string | undefined {
 }
 
 /** The facts that are names, in the code font; numbers and words keep the page's own. */
-const monoGeneral = new Set(['Name', 'Folder', 'Project', 'Created by', 'Deployed by',
+const monoGeneral = new Set(['Name', 'Folder', 'Project', 'Created By', 'Deployed By',
   // An execution's Details.
-  'Package', 'Environment', 'Executed as', 'Caller', 'Stopped by', 'Server', 'Machine'])
+  'Package', 'Environment', 'Executed As', 'Caller', 'Stopped By', 'Server', 'Machine'])
 
 type Row = readonly [label: string, value: string]
 /** Label and value pairs as click-to-copy FactGrid rows (facts as text, not input boxes); an empty value says None. */
@@ -197,7 +197,7 @@ function buildContent(model: SsisPropertiesModel, lists: Map<string, GridViewSta
     case 'folder': return {
       general: {
         content: <>
-          <General rows={[['Name', model.name], ['Identifier', String(model.id)], ['Description', model.description ?? ''], ['Created by', model.createdBy], ['Created', ssisTime(model.created)],
+          <General rows={[['Name', model.name], ['Identifier', String(model.id)], ['Description', model.description ?? ''], ['Created By', model.createdBy], ['Created', ssisTime(model.created)],
             ['Projects', formatCount(model.projects)], ['Environments', formatCount(model.environments)]]} />
           <SsisFolderActions documentId={documentId} model={model} />
         </>
@@ -205,8 +205,8 @@ function buildContent(model: SsisPropertiesModel, lists: Map<string, GridViewSta
     }
     case 'project': return {
       general: { content: <General rows={[['Name', model.name], ['Identifier', String(model.id)], ['Description', model.description ?? ''], ['Folder', model.folder],
-        ['Project format version', model.formatVersion === undefined ? '' : String(model.formatVersion)], ['Version LSN', String(model.versionLsn)], ['Deployed by', model.deployedBy],
-        ['Last deployed', ssisTime(model.deployed)], ['Created', ssisTime(model.created)], ['Validation status', validationLabel(model.validationStatus)], ['Last validated', ssisTime(model.validated)]]} /> },
+        ['Project Format Version', model.formatVersion === undefined ? '' : String(model.formatVersion)], ['Version LSN', String(model.versionLsn)], ['Deployed By', model.deployedBy],
+        ['Last Deployed', ssisTime(model.deployed)], ['Created', ssisTime(model.created)], ['Validation Status', validationLabel(model.validationStatus)], ['Last Validated', ssisTime(model.validated)]]} /> },
       packages: list('Packages', model.packages, [
         { title: 'Name', value: item => item.name }, { title: 'Entry point', value: item => yesNo(item.entryPoint) },
         { title: 'Version', value: item => item.version }, { title: 'Description', value: item => item.description ?? '' }
@@ -221,8 +221,8 @@ function buildContent(model: SsisPropertiesModel, lists: Map<string, GridViewSta
     }
     case 'package': return {
       general: { content: <General rows={[['Name', model.name], ['Identifier', String(model.id)], ['Description', model.description ?? ''], ['Folder', model.folder], ['Project', model.project],
-        ['Entry point', yesNo(model.entryPoint)], ['Package format version', String(model.formatVersion)], ['Version', model.version], ['Version comments', model.versionComments ?? ''],
-        ['Validation status', validationLabel(model.validationStatus)], ['Last validated', ssisTime(model.validated)]]} /> },
+        ['Entry Point', yesNo(model.entryPoint)], ['Package Format Version', String(model.formatVersion)], ['Version', model.version], ['Version Comments', model.versionComments ?? ''],
+        ['Validation Status', validationLabel(model.validationStatus)], ['Last Validated', ssisTime(model.validated)]]} /> },
       parameters: {
         count: model.parameters.length,
         content: <SsisParameterBindings documentId={documentId} model={model} label="Parameters" table={listTable(model.parameters, parameterColumns)}
@@ -240,7 +240,7 @@ function buildContent(model: SsisPropertiesModel, lists: Map<string, GridViewSta
         suggestedName: `${displayText(model.name)}-Variables`, state: listState(lists, 'Variables')
       }
       return {
-        general: { content: <General rows={[['Name', model.name], ['Identifier', String(model.id)], ['Description', model.description ?? ''], ['Folder', model.folder], ['Created by', model.createdBy],
+        general: { content: <General rows={[['Name', model.name], ['Identifier', String(model.id)], ['Description', model.description ?? ''], ['Folder', model.folder], ['Created By', model.createdBy],
           ['Created', ssisTime(model.created)]]} /> },
         variables: { count: model.variables.length, variableList, content: <SsisList {...variableList} /> }
       }

@@ -26,12 +26,12 @@ export function stepActionChoices(draft: AgentStepsDraft, key: string, which: 's
   const action = which === 'success' ? step.onSuccess : step.onFail, target = which === 'success' ? step.onSuccessTarget : step.onFailTarget
   const below = steps[at + 1]
   return [
-    { id: 'next', label: below ? `Go to the next step (${at + 2} · ${below.name || 'Unnamed step'})` : 'Go to the next step (none: the job fails)', action: 3, checked: action === 3, group: 'next' },
+    { id: 'next', label: below ? `Go to the Next Step (${at + 2} · ${below.name || 'Unnamed step'})` : 'Go to the Next Step (none: the job fails)', action: 3, checked: action === 3, group: 'next' },
     ...steps.flatMap((item, position): StepActionChoice[] => item.key === key ? [] : [{
-      id: `goto:${item.key}`, label: `Go to step ${position + 1}: ${item.name || 'Unnamed step'}`, action: 4, target: item.key, checked: action === 4 && target === item.key, group: 'steps'
+      id: `goto:${item.key}`, label: `Go to Step ${position + 1}: ${item.name || 'Unnamed step'}`, action: 4, target: item.key, checked: action === 4 && target === item.key, group: 'steps'
     }]),
-    { id: 'quit-success', label: 'Quit the job reporting success', action: 1, checked: action === 1, group: 'quit' },
-    { id: 'quit-failure', label: 'Quit the job reporting failure', action: 2, checked: action === 2, group: 'quit' }
+    { id: 'quit-success', label: 'Quit the Job Reporting Success', action: 1, checked: action === 1, group: 'quit' },
+    { id: 'quit-failure', label: 'Quit the Job Reporting Failure', action: 2, checked: action === 2, group: 'quit' }
   ]
 }
 

@@ -161,7 +161,7 @@ function sliceLabels(run: QueryRunEvidence | RunPart, context: RunPresentation, 
       }
     }
   }
-  const resultsLabel = detailed('viewResults') ? 'View retained results' : 'View results'
+  const resultsLabel = detailed('viewResults') ? 'View Retained Results' : 'View Results'
   if (run.kind === 'select' && run.grid && visible('viewResults') && (!run.truncated || settings['textEditor.queryHints.viewResults.truncated'])) {
     add('viewResults', resultsLabel + truncation,
       'Open the retained result grid' + truncation + limits)
@@ -173,7 +173,7 @@ function sliceLabels(run: QueryRunEvidence | RunPart, context: RunPresentation, 
   if ('historyId' in run && run.historyId && run.kind !== 'estimate' && visible('viewHistory') && settings['environment.queryHistory.enabled']
     && (run.kind !== 'run' || settings['textEditor.queryHints.viewHistory.includeBatch'])) {
     const prefix = run.kind === 'run' ? 'Run · ' : ''
-    add('viewHistory', prefix + (detailed('viewHistory') ? 'View in Query History' : 'View in history'),
+    add('viewHistory', prefix + (detailed('viewHistory') ? 'View in Query History' : 'View in History'),
       prefix + 'Open the saved Query History entry for this execution')
   }
   if (run.provider === 'sqlserver' && 'plans' in run && run.plans && visible('viewPlan')) {
@@ -183,17 +183,18 @@ function sliceLabels(run: QueryRunEvidence | RunPart, context: RunPresentation, 
       const prefix = !plan.wholeRun || batch ? '' : plan.kind === 'estimated' ? 'Estimate · ' : 'Run · '
       const number = plan.wholeRun ? ' ' + (plan.index + 1) : ''
       const where = plan.wholeRun || detailed('viewPlan') ? ' · Batch ' + plan.batch + ', iteration ' + plan.iteration : ''
-      add('viewPlan', prefix + 'View ' + plan.kind + ' plan' + number + (detailed('viewPlan') ? where : ''),
+      const action = plan.kind === 'estimated' ? 'View Estimated Plan' : 'View Actual Plan'
+      add('viewPlan', prefix + action + number + (detailed('viewPlan') ? where : ''),
         prefix + 'Open this retained ' + plan.kind + ' plan in Plan History' + where, plan.id)
     }
   }
   if (run.provider === 'bigquery' && run.job) {
     const id = run.job.jobId
     const suffix = ' · ' + (id.length <= 96 ? id : id.slice(0, 72) + '…' + id.slice(-16))
-    if (visible('viewJob')) add('viewJob', (detailed('viewJob') ? 'View BigQuery job' : 'View job')
+    if (visible('viewJob')) add('viewJob', (detailed('viewJob') ? 'View BigQuery Job' : 'View Job')
       + (settings['textEditor.queryHints.viewJob.showJobId'] ? suffix : ''), 'Open this execution in Job History')
     if (!batch && index === undefined && 'planStatement' in run && run.planStatement && visible('viewPlan'))
-      add('viewPlan', (detailed('viewPlan') ? 'Check BigQuery plan' : 'Check plan')
+      add('viewPlan', (detailed('viewPlan') ? 'Check BigQuery Plan' : 'Check Plan')
         + (settings['textEditor.queryHints.viewPlan.showJobId'] ? suffix : ''), 'Fetch stages for this job if BigQuery recorded a plan')
   }
   return labels

@@ -227,12 +227,12 @@ export default function NewProjectModal({
           Scaffold a Clean-Git Integration Services project with canonical XML formatting, externalized scripts, and <code>.varia/</code> sidecar layouts.
         </p>
 
-        {canAddToSolution && <Segmented id="ssis-new-project-mode" label="Project destination" value={mode} disabled={busy} onChange={next => { setMode(next as typeof mode); setErrors({}); setError('') }}
+        {canAddToSolution && <Segmented id="ssis-new-project-mode" label="Project Destination" value={mode} disabled={busy} onChange={next => { setMode(next as typeof mode); setErrors({}); setError('') }}
           segments={[{ value: 'newSolution', label: 'New Solution' }, { value: 'addToSolution', label: `Add to ${openSolutionName || 'Open Solution'}` }]} />}
 
         <div className="ssis-form-grid">
           <div className="ssis-form-field ssis-form-span">
-            <label htmlFor="ssis-new-project-name">Project name</label>
+            <label htmlFor="ssis-new-project-name">Project Name</label>
             <input
               ref={setNameInput}
               id="ssis-new-project-name"
@@ -249,7 +249,7 @@ export default function NewProjectModal({
           </div>
 
           <div className="ssis-form-field">
-            <label htmlFor="ssis-new-model">Deployment model</label>
+            <label htmlFor="ssis-new-model">Deployment Model</label>
             <select
               id="ssis-new-model"
               value={deploymentModel}
@@ -275,7 +275,7 @@ export default function NewProjectModal({
           </div>
 
           <div className="ssis-form-field ssis-form-span">
-            <label htmlFor="ssis-new-protection">Protection level</label>
+            <label htmlFor="ssis-new-protection">Protection Level</label>
             <select
               id="ssis-new-protection"
               value={protectionLevel}
@@ -287,7 +287,7 @@ export default function NewProjectModal({
           </div>
 
           {needsPassword && <div className="ssis-form-field ssis-form-span">
-            <label htmlFor="ssis-new-password">Encryption password</label>
+            <label htmlFor="ssis-new-password">Encryption Password</label>
             <div className="ssis-password-row">
               <input
                 id="ssis-new-password"
@@ -342,7 +342,7 @@ export default function NewProjectModal({
 
           {mode === 'newSolution' && <>
             <div className="ssis-form-field ssis-form-span">
-              <label htmlFor="ssis-new-solution-name">Solution name</label>
+              <label htmlFor="ssis-new-solution-name">Solution Name</label>
               <input
                 id="ssis-new-solution-name"
                 type="text"
