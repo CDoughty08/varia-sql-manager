@@ -13,9 +13,8 @@ import { useOptionalWorkbench } from '../../core/WorkbenchContext'
 import Icon from '../../Icon'
 import SearchField from '../../kit/SearchField'
 import PaneMenuButton from '../../PaneMenuButton'
-import { allProjectsOf, solutionDisplayName } from '../services/workspace-collection'
+import { allProjectsOf } from '../services/workspace-collection'
 import type { SsisSolutionAppearanceTarget } from '../services/types'
-import TrustBanner from '../TrustBanner'
 import SolutionFavoritesBand from './SolutionFavoritesBand'
 import SolutionTree from './SolutionTree'
 import { solutionIcon } from '../solution-icon'
@@ -124,11 +123,6 @@ export default function SolutionExplorerPane({
   const hasWorkspace = openWorkspaces.length > 0
   const allProjects = useMemo(() => allProjectsOf(openWorkspaces), [openWorkspaces])
   const lockedProjects = useMemo(() => allProjects.filter(project => project.state === 'locked'), [allProjects])
-  const untrustedWorkspace = useMemo(
-    () => (activeSolutionId ? openWorkspaces.find(w => w.solutionId === activeSolutionId && !w.trusted) : undefined)
-      ?? openWorkspaces.find(w => !w.trusted),
-    [openWorkspaces, activeSolutionId]
-  )
 
   const anyLoaded = allProjects.some(p => p.state === 'loaded')
   const secondaryTools = <div className="explorer-toolbar explorer-inline-toolbar ssis-pane-actions" role="toolbar" aria-label="Solution Explorer actions">
@@ -202,13 +196,6 @@ export default function SolutionExplorerPane({
         {secondaryTools}
       </div>
 
-      {untrustedWorkspace && <TrustBanner
-        compact
-        folderLabel={solutionDisplayName(untrustedWorkspace)}
-        busy={busy}
-        onTrust={() => onTrustWorkspace(untrustedWorkspace.solutionId ? { solutionId: untrustedWorkspace.solutionId } : undefined)}
-      />}
-
       {lockedProjects.length > 0 && <div className="ssis-locked-banner" role="region" aria-label="Encrypted projects notice">
         <span className="ssis-locked-banner-icon" aria-hidden="true"><Icon name="lock" /></span>
         <span className="ssis-locked-banner-text">
@@ -271,25 +258,12 @@ export default function SolutionExplorerPane({
         </div> : <div className="ssis-empty-card">
           <strong className="ssis-empty-card-title">No solution or project open</strong>
           <p className="ssis-empty-card-desc">
-            Open an existing <code>.sln</code> / <code>.dtproj</code>, create a new SSIS project, or pull a deployed project directly from <code>SSISDB</code>.
+            Use the Start Page or toolbar above to open a <code>.sln</code> / <code>.dtproj</code>, create a new project, or import from <code>SSISDB</code>.
           </p>
-          <button type="button" className="ui-button primary ssis-empty-action" disabled={busy} onClick={onOpenSolution}>
-            <Icon name="folder-opened" />
-            <span>Open Solution / Project…</span>
-          </button>
-          <button type="button" className="ui-button ssis-empty-action" data-control-variant="secondary" disabled={busy} onClick={() => onNewProject()}>
-            <Icon name="add" />
-            <span>New SSIS Project…</span>
-          </button>
-          <button type="button" className="ui-button ssis-empty-action" data-control-variant="secondary" disabled={busy} onClick={onImportSsisdb}>
-            <Icon name="ssis-import" />
-            <span>Import from SSISDB…</span>
-          </button>
         </div>}
-        <div className="ssis-explorer-section">Recent</div>
-        {recent.length === 0
-          ? <div className="ssis-explorer-recent-empty">No recent solutions or projects.</div>
-          : <div className="ssis-explorer-recent-list">
+        {recent.length > 0 && <>
+          <div className="ssis-explorer-section">Recent</div>
+          <div className="ssis-explorer-recent-list">
             {recent.map(entry => {
               const label = entry.alias?.trim() || entry.name
               return <button
@@ -305,7 +279,8 @@ export default function SolutionExplorerPane({
                 {(entry.favorite || entry.pinned) && <Icon name="star-full" />}
               </button>
             })}
-          </div>}
+          </div>
+        </>}
       </div>
     </>}
 

@@ -186,9 +186,9 @@ describe('States that must neither move a row nor go unseen', () => {
     expect(at(narrow, '.agent-schedule-editor .property-field').get('grid-template-columns')).toBe('minmax(0, 1fr)')
     expect(at(narrow, '.agent-schedule-editor .property-field-note, .agent-schedule-editor .property-field-error').get('grid-column')).toBe('1')
   })
-  it('centers a verb\'s own words over the room for its longest, and draws an unavailable primary verb as one', () => {
+  it('centers a verb\'s own words over the room for its longest, and draws an unavailable primary verb with neutral disabled tokens', () => {
     expect([at('', '.document-verb[data-reserve] > .codicon').get('grid-column'), at('', '.document-verb[data-reserve] > .document-verb-label').get('grid-column')]).toEqual(['2', '3'])
-    expect(at('', '.document-verb.primary[aria-disabled="true"], .document-verb.primary[aria-disabled="true"]:hover:not(:disabled)').get('background')).toBe('var(--varia-button-background)')
+    expect(at('', '.document-verb.primary[aria-disabled="true"], .document-verb.primary[aria-disabled="true"]:hover:not(:disabled)').get('background')).toBe('var(--varia-button-secondaryHoverBackground)')
   })
   it('outlines a field with an error until the focus ring takes its place, and never boxes a value that is only text', () => {
     expect(at('', ':is(.property-input, .password-field)[aria-invalid="true"]:not(:focus-visible)').get('border-color')).toBe('var(--varia-errorForeground)')

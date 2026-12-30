@@ -214,6 +214,14 @@ button.ui-button[aria-pressed="true"], button.ui-button[aria-pressed="true"]:hov
 /* A ring inside a primary button would be drawn in the button's own fill. */
 .ui-button.primary:focus-visible { outline-offset: var(--varia-space-0); }
 .ui-field:disabled, .ui-button:disabled { opacity: .5; cursor: default; }
+button.primary:disabled, button.primary[aria-disabled="true"], button.primary[aria-disabled="true"]:hover:not(:disabled),
+.ui-button.primary:disabled, .ui-button.primary[aria-disabled="true"], .ui-button.primary[aria-disabled="true"]:hover:not(:disabled),
+.dialog-footer > button.primary:disabled, .dialog-footer > button.primary[aria-disabled="true"], .dialog-footer > button.primary[aria-disabled="true"]:hover:not(:disabled) { background: var(--varia-button-secondaryHoverBackground); color: var(--varia-disabledForeground); border-color: var(--varia-button-border); opacity: 1; cursor: default; }
+@media (forced-colors: active) {
+  button.primary:disabled, button.primary[aria-disabled="true"], button.primary[aria-disabled="true"]:hover:not(:disabled),
+  .ui-button.primary:disabled, .ui-button.primary[aria-disabled="true"], .ui-button.primary[aria-disabled="true"]:hover:not(:disabled),
+  .dialog-footer > button.primary:disabled, .dialog-footer > button.primary[aria-disabled="true"], .dialog-footer > button.primary[aria-disabled="true"]:hover:not(:disabled) { background: ButtonFace; color: GrayText; border-color: GrayText; opacity: 1; forced-color-adjust: none; }
+}
 /* SearchField (kit/SearchField.tsx): the one search and filter box. The box draws the border and the focus ring, so the magnifier,
    the text, the clear button and a surface's options read as one field; a surface's own class sets only its place and width. */
 .search-field { display: flex; align-items: center; gap: var(--varia-space-1); min-width: 0; height: var(--varia-control); min-height: var(--varia-control); padding: 0 var(--varia-space-0) 0 var(--varia-space-2); background: var(--varia-input-background); color: var(--varia-descriptionForeground); border: 1px solid var(--varia-input-border); border-radius: var(--varia-radius-sm); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); cursor: text; }
@@ -4768,7 +4776,10 @@ body:has(.modal-backdrop:not(.sub-dialog-backdrop)) .sub-dialog-backdrop::before
 .document-verb[data-reserve]::after { content: attr(data-reserve) / ''; grid-column: 1 / -1; height: 0; padding-inline-start: calc(var(--varia-space-4) + 6px); overflow: hidden; visibility: hidden; white-space: nowrap; }
 /* A verb that cannot run now but has the focus keeps it (aria-disabled), drawn as a disabled one is. */
 .document-verb[aria-disabled="true"], .document-verb[aria-disabled="true"]:hover:not(:disabled) { opacity: .4; cursor: default; background: transparent; color: var(--varia-button-secondaryForeground); transition: none; }
-.document-verb.primary[aria-disabled="true"], .document-verb.primary[aria-disabled="true"]:hover:not(:disabled) { background: var(--varia-button-background); color: var(--varia-button-foreground); }
+.document-verb.primary[aria-disabled="true"], .document-verb.primary[aria-disabled="true"]:hover:not(:disabled) { background: var(--varia-button-secondaryHoverBackground); color: var(--varia-disabledForeground); border-color: var(--varia-button-border); opacity: 1; }
+@media (forced-colors: active) {
+  .document-verb.primary[aria-disabled="true"], .document-verb.primary[aria-disabled="true"]:hover:not(:disabled) { background: ButtonFace; color: GrayText; border-color: GrayText; opacity: 1; forced-color-adjust: none; }
+}
 /* Secondary verbs are borderless, as Calm Pro's are; an outline verb (and a danger one) has the neutral button border. */
 .document-verb.outline, .document-verb.danger { border-color: var(--varia-button-border); }
 /* Stop execution, Kill session…: words in the error colour, hovered or not, so a verb that ends something never looks like the primary one. */
@@ -8970,7 +8981,7 @@ button.agent-alert-method[aria-pressed="true"] { background: var(--varia-chip-ac
 .ssis-designer-state-meta { color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); font-family: var(--varia-font-mono); }
 .ssis-designer-state-actions { display: inline-flex; align-items: center; gap: var(--varia-space-2); margin-top: var(--varia-space-1); }
 .ssis-designer-bar { height: 36px; flex: none; display: flex; align-items: center; gap: var(--varia-space-1); padding: 0 var(--varia-space-3); border-bottom: 1px solid var(--varia-editorGroup-border); background: var(--varia-editor-background); }
-.ssis-designer-bar > .ui-button { flex: none; }
+.ssis-designer-bar > .ui-button, .ssis-designer-bar .ssis-df-toolbar-slot > .ui-button { flex: none; }
 .ssis-sub-tabs { display: inline-flex; align-items: center; gap: 2px; padding: 2px; background: var(--varia-input-background); border: 1px solid var(--varia-editorWidget-border); border-radius: var(--varia-radius-sm); flex: none; }
 .ssis-sub-tab { display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 var(--varia-space-2); border: 0; border-radius: var(--varia-radius-sm); background: transparent; color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); white-space: nowrap; }
 .ssis-sub-tab:hover { color: var(--varia-foreground); background: var(--varia-list-hoverBackground); }
@@ -8996,6 +9007,13 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
    colours keep) and Save an icon. The names stay for screen readers and in the tooltips. */
 @container ssis-designer (max-width: 759px) {
   .ssis-sub-tab > .tab-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .ssis-designer-bar .ssis-df-task-picker { min-width: 0; flex: 0 1 150px; overflow: hidden; }
+  .ssis-designer-bar .ssis-df-task-picker > span { display: none; }
+  .ssis-designer-bar .ssis-df-task-picker select { min-width: 0; width: 100%; }
+}
+@container ssis-designer (max-width: 539px) {
+  .ssis-designer-bar:has(.ssis-df-task-picker) .ssis-clean-git-status > .ssis-pill { width: 8px; height: 8px; padding: 0; border: 4px solid currentColor; overflow: hidden; }
+  .ssis-designer-bar:has(.ssis-df-task-picker) .ssis-clean-git-status .reserved-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 }
 @container ssis-designer (max-width: 439px) {
   .ssis-designer-bar .ssis-clean-git-status > .ssis-pill { width: 8px; height: 8px; padding: 0; border: 4px solid currentColor; overflow: hidden; }
@@ -9003,7 +9021,11 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 }
 @container ssis-designer (max-width: 299px) {
   .ssis-designer-bar { padding: 0 var(--varia-space-1); }
-  .ssis-designer-bar > .ssis-bar-sep, .ssis-designer-bar .ssis-sub-tab-count { display: none; }
+  .ssis-designer-bar > .ssis-bar-sep, .ssis-designer-bar .ssis-df-toolbar-slot > .ssis-bar-sep, .ssis-designer-bar .ssis-sub-tab-count { display: none; }
+  .ssis-designer-bar .ssis-df-task-picker > [data-icon] { display: none; }
+  .ssis-designer-bar .ssis-df-task-picker select { padding: 0 var(--varia-space-1); }
+  .ssis-designer-bar:has(.ssis-df-task-picker) .ssis-bar-spacer { min-width: 0; }
+  .ssis-designer-bar:has(.ssis-df-task-picker) .ssis-clean-git-status { margin-right: 0; }
 }
 .ssis-designer-error { flex: none; display: flex; align-items: center; gap: var(--varia-space-2); padding: var(--varia-space-1) var(--varia-space-3); border-bottom: 1px solid var(--varia-editorGroup-border); background: var(--varia-banner-warningBackground); color: var(--varia-errorForeground); font-size: var(--varia-size-xs); }
 .ssis-designer-error > span { flex: 1; min-width: 0; }
@@ -9705,6 +9727,10 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 /* PR 3B: SSIS Studio PixiJS Data Flow Canvas, Metadata Refresh Drawer & Interactive Column Lineage Panel */
 .ssis-df-view { container: ssis-df-view / inline-size; flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--varia-editor-background); color: var(--varia-foreground); }
 .ssis-df-bar { flex: none; height: 34px; padding: 0 var(--varia-space-2); display: flex; align-items: center; gap: var(--varia-space-1); background: var(--varia-sideBar-background); border-bottom: 1px solid var(--varia-panel-border); }
+.ssis-df-toolbar-slot { display: contents; }
+.ssis-trust-tile-actions { margin-top: var(--varia-space-1); display: flex; align-items: center; }
+.connect-unavailable-note { flex: 1 1 auto; min-width: 0; font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); color: var(--varia-descriptionForeground); }
+.connect-actions > .connect-unavailable-note { flex: none; margin: 0; padding: var(--varia-space-1) var(--varia-space-4) 0; }
 /* The picker gives up width first; then buttons fold into More actions, and Save always stays. */
 .ssis-df-bar > .ui-button { flex: none; }
 .ssis-df-task-picker { display: inline-flex; flex: 0 1 auto; min-width: 160px; align-items: center; white-space: nowrap; gap: 6px; font-size: var(--varia-size-xs); font-weight: 600; color: var(--varia-settings-headerForeground); }
@@ -10124,6 +10150,7 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
   .ssis-designer-bar > [aria-label="Toggle SSIS Toolbox"] { display: none; }
   .ssis-bar-spacer { min-width: 0; }
   .ssis-studio-run-bar > .ssis-run-status-chip:not(.ssis-attach-chip) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .ssis-designer-bar [aria-label="Toggle Data Flow Toolbox"], .ssis-designer-bar .ssis-df-task-picker { display: none; }
 }
 @container ssis-designer (max-width: 439px) { .ssis-run-package > span:not(.codicon) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; } }
 .ssis-run-btn.is-pressed { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); border-color: var(--varia-focusBorder); font-weight: 600; }

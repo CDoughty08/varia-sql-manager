@@ -452,7 +452,7 @@ export function DialogButtons({ phase, busy, blocked, okLabel = 'OK', destructiv
     <button key="cancel" type="button" onClick={onClose}>Close</button>
   </>
   return <>
-    <button key="ok" className={destructive ? 'danger' : 'primary'} type="submit" aria-describedby={blocked && !busy ? 'object-dialog-blocked' : undefined}
+    <button key="ok" className={destructive ? 'danger' : 'primary'} type="submit" title={blocked && !busy ? blocked : undefined} aria-describedby={blocked && !busy ? 'object-dialog-blocked' : undefined}
       disabled={busy || !!blocked || phase === 'loadFailed' || phase === 'disconnected'}>{okLabel}</button>
     {phase === 'executing'
       ? <button key="stop" ref={stopRef} type="button" onClick={onStop}>Stop</button>

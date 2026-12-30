@@ -735,7 +735,8 @@ describe('Wave 3: M-01, M-05, M-14, L-04 (Panels, Minimap, Pan/Zoom Renders)', (
     const scriptRow = dfContainer.querySelector<HTMLElement>('[data-ssis-df-toolbox-shared-script]')!
     const componentRow = dfContainer.querySelector<HTMLElement>('[data-ssis-df-toolbox-kind="OleDbSource"]')!
     const blueprintRow = dfContainer.querySelector<HTMLElement>('[data-ssis-df-toolbox-blueprint]')!
-    expect(dfContainer.querySelector('.ssis-toolbox-hint')!.textContent).toBe('Drag or double-click')
+    expect(dfContainer.querySelector('.ssis-toolbox-hint')).toBeNull()
+    expect(dfContainer.querySelector('.ssis-toolbox-header')?.getAttribute('title')).toContain('Drag or double-click')
     act(() => { scriptRow.click(); componentRow.click(); blueprintRow.click() })
     twice(moreBtn)
     expect(onInsertSharedScript).not.toHaveBeenCalled()

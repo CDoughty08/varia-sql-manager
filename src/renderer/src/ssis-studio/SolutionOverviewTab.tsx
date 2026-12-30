@@ -345,7 +345,26 @@ export default function SolutionOverviewTab({
           <section className="ssis-overview-metrics" aria-label="Solution summary">
             <Tile caption="Projects" value={String(workspace.projects.length)} context={workspace.projects.length === 0 ? 'No projects' : `${loadedCount} of ${workspace.projects.length} loaded${lockedCount > 0 ? ` · ${lockedCount} locked` : ''}`} />
             <Tile caption="Vault auto-unlock" value={String(vaultedCount)} context={workspace.vaultAvailable ? 'OS credential store active' : 'Session memory only'} />
-            <Tile caption="Workspace trust" value={workspace.trusted ? 'Trusted' : 'Restricted'} context={workspace.trusted ? 'Build, scripts & runs allowed' : 'Metadata-only inspection'} />
+            <Tile
+              caption="Workspace trust"
+              value={workspace.trusted ? 'Trusted' : 'Restricted'}
+              context={workspace.trusted ? 'Build, scripts & runs allowed' : 'Metadata-only inspection'}
+            >
+              <div className="ssis-trust-tile-actions">
+                <button
+                  type="button"
+                  className="ui-button"
+                  data-control-variant="secondary"
+                  data-control-size="dense"
+                  disabled={busy || workspace.trusted}
+                  title={workspace.trusted ? 'This folder is trusted.' : 'Trust this folder to allow builds, scripts, and package runs.'}
+                  onClick={() => onTrustWorkspace(solId ? { solutionId: solId } : undefined)}
+                >
+                  <Icon name="workspace-trusted" />
+                  <span>Trust folder</span>
+                </button>
+              </div>
+            </Tile>
             <Tile caption="Runtime host" value={platform === 'win32' ? hostStatusText(workspace.hostState.status) : 'Core'} context={platform === 'win32' ? 'Varia.SsisHost (net48 x64)' : 'Varia.Ssis.Core (net11)'} />
           </section>
 

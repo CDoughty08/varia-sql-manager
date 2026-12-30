@@ -46,11 +46,22 @@ function makeSsisStore(path: string, extra?: { smokeProfile?: string | null; pat
 }
 
 describe('SSIS Studio layout schema and file isolation', () => {
-  it('builds a valid default layout with Solution Explorer left (278 px), SSIS Editor centre and Properties right (332 px) when wide enough', () => {
-    const standard = defaultSsisLayout(1440, 900)
+  it('defers Properties in default empty layout and docks Properties right (332 px) when includeProperties is enabled and wide enough', () => {
+    // UI-569 (#1797): Default empty Start Page layout defers Properties to avoid an empty 22% right rail.
+    const emptyDefault = defaultSsisLayout(1440, 900)
+    expect(Object.keys(emptyDefault.panels).sort()).toEqual(['editor', 'solutionExplorer'])
+    expect(emptyDefault.panels.solutionExplorer?.title).toBe(ssisPaneTitles.solutionExplorer)
+    expect(emptyDefault.panels.editor?.title).toBe(ssisPaneTitles.editor)
+    const emptyChildren = (emptyDefault.grid.root as { data: { size?: number; data: { views: string[] } }[] }).data
+    expect(emptyChildren[0].data.views).toEqual(['solutionExplorer'])
+    expect(emptyChildren[0].size).toBe(278)
+    expect(emptyChildren[1].data.views).toEqual(['editor'])
+    expect(emptyChildren[1].size).toBe(1440 - 278)
+    expect(emptyDefault.activeGroup).toBe('1')
+
+    // With a solution or package open (`includeProperties: true`), Properties docks right at 332 px when >= 860 px.
+    const standard = defaultSsisLayout(1440, 900, { includeProperties: true })
     expect(Object.keys(standard.panels).sort()).toEqual(['editor', 'properties', 'solutionExplorer'])
-    expect(standard.panels.solutionExplorer?.title).toBe(ssisPaneTitles.solutionExplorer)
-    expect(standard.panels.editor?.title).toBe(ssisPaneTitles.editor)
     expect(standard.panels.properties?.title).toBe('Properties')
     expect(standard.panels.properties?.minimumWidth).toBe(260)
     const rootChildren = (standard.grid.root as { data: { size?: number; data: { views: string[] } }[] }).data
@@ -63,11 +74,11 @@ describe('SSIS Studio layout schema and file isolation', () => {
     expect(standard.activeGroup).toBe('1')
 
     for (const [w, h] of [[0, 0], [500, 320], [859, 600]] as const) {
-      const built = defaultSsisLayout(w, h)
+      const built = defaultSsisLayout(w, h, { includeProperties: true })
       expect(Object.keys(built.panels).sort()).toEqual(['editor', 'solutionExplorer'])
     }
     for (const [w, h] of [[860, 600], [1920, 1080]] as const) {
-      const built = defaultSsisLayout(w, h)
+      const built = defaultSsisLayout(w, h, { includeProperties: true })
       expect(Object.keys(built.panels).sort()).toEqual(['editor', 'properties', 'solutionExplorer'])
       const children = (built.grid.root as { data: { size?: number }[] }).data
       expect(children[1].size).toBeGreaterThanOrEqual(320)

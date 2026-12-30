@@ -430,6 +430,7 @@ export default function PackageDesignerTab({
   const [revisionTick, setRevisionTick] = useState(0)
 
   const [subTab, setSubTab] = useState<PackageSubTab>(() => durableSession?.subTab ?? initialSubTab)
+  const [dfToolbarHost, setDfToolbarHost] = useState<HTMLDivElement | null>(null)
   const [dataFlowEverOpened, setDataFlowEverOpened] = useState(() => durableSession?.dataFlowEverOpened ?? (initialSubTab === 'dataFlow'))
   const [eventHandlersEverOpened, setEventHandlersEverOpened] = useState(() => durableSession?.eventHandlersEverOpened ?? (initialSubTab === 'eventHandlers'))
   const [dataFlowDirty, setDataFlowDirty] = useState(() => (durableStore ? durableStore.isAnyDataFlowDirty(packageId) : false))
@@ -3810,6 +3811,7 @@ export default function PackageDesignerTab({
           <Icon name="window" />
         </button>
       </>}
+      {subTab === 'dataFlow' && <div ref={setDfToolbarHost} className="ssis-df-toolbar-slot" />}
 
       <div className="ssis-bar-spacer" />
 
@@ -4101,6 +4103,7 @@ export default function PackageDesignerTab({
             onRunPackage: () => { void handleStartExecution('package') },
             onStopExecution: () => { void handleStopExecution() },
             ...(durableStore ? { sessionStore: durableStore } : {}),
+            toolbarHost: subTab === 'dataFlow' ? dfToolbarHost : null,
             overlayChip: subTab === 'dataFlow' && perfSnapshot?.source === 'ssisdb' && perfSnapshot.executionId !== undefined && heatMapEnabled
               ? <SsisDbOverlayChip
                   executionId={perfSnapshot.executionId}
