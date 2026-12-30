@@ -56,6 +56,7 @@ function FavoriteRow({
     <button
       type="button"
       className="ssis-favorite-main"
+      aria-label={isOpen ? `${displayName} (open)` : undefined}
       disabled={busy}
       title={effectiveAlias?.trim() && effectiveAlias.trim() !== entry.name
         ? `${effectiveAlias.trim()} (${entry.name})\n${entry.displayPath}`
@@ -71,7 +72,7 @@ function FavoriteRow({
         ? <span className="ssis-sol-color-dot" style={{ background: accent }} aria-hidden="true" />
         : <span className="ssis-favorite-ico" aria-hidden="true"><Icon name={recentIcon(entry.kind)} /></span>}
       <span className="ssis-favorite-name">{displayName}</span>
-      {isOpen && <span className="ssis-favorite-open-dot" title="Currently open" aria-label="Open" />}
+      {isOpen && <span className="ssis-favorite-open-dot" title="Currently open" aria-hidden="true" />}
     </button>
     <div className="ssis-favorite-actions">
       {onEditAppearance && <button
