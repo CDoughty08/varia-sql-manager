@@ -43,6 +43,7 @@
 - **Keyboard focus lost in the results search:** Choosing Cells, Columns or Both took the focus out of the search box.
 - **No position when searching column names:** The count now says which match you are at, such as "2 of 5".
 - **Columns fading when a search finds nothing:** They now stay as they are.
+- Short columns such as **id** start wide enough for the sort and filter buttons. You can still narrow them and use the header menu.
 - **NULL left out of the counts in a column's filter:** The line under the values now counts NULL as Tick all and Untick all do.
 - Empty results say **No rows**. When filters hide every row, **Clear Filters** brings the rows back. The grid disables both highlight removal commands when there are no highlights to clear.
 - In a column filter, **Between** places the lowest and highest values side by side. The lists match the search box height and the resize grip sits inside the corner. Hovering highlights the whole result tab, and the overflow button disappears as soon as the tabs fit.
