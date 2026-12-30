@@ -36,7 +36,7 @@ export interface WorkspaceHandle {
 }
 
 export type DockWorkspaceProps = Record<PaneId, ReactNode> & {
-  /** True while this Dockview root is hidden behind another workspace (SSIS Studio): suppresses layout persistence and marks docked panes hidden while keeping popout windows active. */
+  /** True while this Dockview root is hidden behind another workspace (SSIS Studio): keeps the saved grid on resize, but still remembers panels moving between windows. */
   readonly hidden?: boolean
 }
 

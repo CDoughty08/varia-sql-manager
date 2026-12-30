@@ -140,6 +140,10 @@ panels dock back. A moved or resized window is saved within a second. The close 
 popouts the close itself takes (a quit closes every window, in any order) change nothing, unless the close is cancelled,
 when their panels dock back.
 
+A panel you move back returns to its own workspace, even while the main window shows the other one. Closing
+the separate window returns all its panels. Closing a panel's tab closes just that panel. Varia remembers these
+changes across a restart. Moving or resizing a separate window leaves its hidden workspace's grid alone.
+
 ## Main window place
 
 The main window reopens where it was closed: its normal bounds and whether it was maximized, kept in

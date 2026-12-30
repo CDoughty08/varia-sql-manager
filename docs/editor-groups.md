@@ -268,6 +268,9 @@ those panels and any Explorer window. Both actions leave query groups, OS query 
 alone. A layout with both panels closed stays empty. Choose **Open Query Editor** or **Open Object Explorer**
 in the empty workspace, or reopen either panel from the Window menu.
 
+If you move Object Explorer back while SSIS Studio is in front, it docks in the SQL workspace. You can quit
+without switching back. Object Explorer will be there the next time you open the SQL workspace.
+
 When a panel closes or moves into a window of its own, the keyboard goes to a panel that still shows, the query first, or
 to the empty workspace's first button. A panel you open or move has it. Resetting or loading a layout leaves it in the panel
 that had it, or in one that shows. SSIS Studio's panels do the same.
