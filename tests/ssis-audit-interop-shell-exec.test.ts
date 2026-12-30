@@ -291,6 +291,7 @@ describe('PR 4 audit regressions — interop, shell, execution, performance & UI
     const api = {
       platform: 'win32',
       confirmClose,
+      confirmAction: vi.fn(async () => ({ ok: true, value: 'keepRunning' })),
       ssisStudio: {
         getWorkspace: vi.fn(async () => ({ ok: true as const, value: makeWorkspace() })),
         listRecent: vi.fn(async () => ({ ok: true as const, value: [] })),
@@ -428,6 +429,7 @@ describe('PR 4 audit regressions — interop, shell, execution, performance & UI
     expect(svc.getSnapshot().liveViewersByPackage['pkg-1']?.['dv-1']?.rows.length).toBe(1)
 
     expect(await svc.closePackageGuarded('pkg-1')).toBe(true)
+    expect(api.confirmAction).toHaveBeenCalledWith({ prompt: 'ssisCloseRunningTab', facts: { name: 'LoadSales.dtsx' } })
     expect(scrubDataViewers).toHaveBeenCalledWith({ packageId: 'pkg-1' })
     expect(svc.getSnapshot().liveViewersByPackage['pkg-1']).toBeUndefined()
 

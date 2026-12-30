@@ -1,12 +1,18 @@
 import type { SsisWorkspaceSnapshot } from '../../../../shared/ssis-studio/contracts'
 import type { SsisSharedScriptIndexEntry } from '../../../../shared/ssis-studio/scripts'
 import type { SsisBlueprintSummaryView } from '../../../../shared/ssis-studio/blueprints'
+import { isExecutionActive, type SsisPackageExecutionState } from '../services/types'
 import { solutionDisplayName } from '../services/workspace-collection'
 import { sortSsisByName } from '../sort'
 import type { FilteredProjectEntry } from './SolutionTreeRows'
 
 const emptySharedScripts: readonly SsisSharedScriptIndexEntry[] = []
 const emptyBlueprints: readonly SsisBlueprintSummaryView[] = []
+
+/** A run belongs to its package even when the designer tab is closed. */
+export function activePackageRun(exec: SsisPackageExecutionState | undefined) {
+  return exec?.runId && isExecutionActive(exec) ? exec : undefined
+}
 
 export interface FilteredSolutionEntry {
   readonly workspace: SsisWorkspaceSnapshot
