@@ -774,7 +774,7 @@ export default function RunBar({
     {onToggleProblems && <button
       type="button"
       {...overflowItem}
-      className={`ui-button ssis-run-btn${problemsOpen ? ' is-pressed' : ''}`}
+      className={`ui-button ssis-run-btn ssis-run-counted${problemsOpen ? ' is-pressed' : ''}`}
       data-control-variant="secondary"
       aria-pressed={problemsOpen}
       aria-label="Problems"
@@ -789,7 +789,7 @@ export default function RunBar({
     <button
       type="button"
       {...overflowItem}
-      className={`ui-button ssis-run-btn${execOutputOpen ? ' is-pressed' : ''}`}
+      className={`ui-button ssis-run-btn ssis-run-counted${execOutputOpen ? ' is-pressed' : ''}`}
       data-control-variant="secondary"
       aria-pressed={execOutputOpen}
       aria-label="Build & Execution Output"

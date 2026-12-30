@@ -187,7 +187,7 @@ export async function dialogLifecycle(launchOptions) {
     expect({ prompts: await shown(application), spawned: await spawns() - before }).toEqual({ prompts: ['Restart SQL backend'], spawned: 1 })
     await mockDialogs(application, scriptFile)
     const offline = lostServerRows(page)
-    await expect(offline).toHaveAccessibleName('server-a (Disconnected · Backend restarted)')
+    await expect(offline).toHaveAccessibleName('server-a (Disconnected · Backend stopped)')
     await expect(offline).not.toHaveAttribute('aria-expanded')
     const retainedRoot = await offline.getAttribute('id')
     await offline.getByRole('button', { name: 'Reconnect server-a', exact: true }).click()

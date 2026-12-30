@@ -373,13 +373,27 @@ export default function ColumnProfilePanel({ tabId, tab, shown: shownEntry, pivo
   const lastScrollTop = useRef(0)
   // Whether a card had the focus before the change: one that leaves the list hands it to the cards' Tab stop, not the page.
   const hadFocus = useRef(false)
+  const scrollOwnerRef = useRef<{ readonly entry: EntryKey | undefined; readonly active: number | undefined; readonly visible: boolean }>({ entry: entry?.key, active, visible: paneVisible })
+  scrollOwnerRef.current = { entry: entry?.key, active, visible: paneVisible }
+  const saveProfileScroll = useCallback((top: number) => {
+    const current = scrollOwnerRef.current
+    const viewState = results.viewState?.(tabId)
+    if (viewState && current.visible && current.entry !== undefined) {
+      viewState.profileScroll = { entry: current.entry, top, active: current.active }
+    }
+  }, [results, tabId])
   useEffect(() => {
     const element = scroller.current
     if (!element) return
-    const onScroll = () => { lastScrollTop.current = element.scrollTop }
+    const onScroll = () => {
+      lastScrollTop.current = element.scrollTop
+      if (pendingScrollTop.current === undefined) saveProfileScroll(element.scrollTop)
+    }
     element.addEventListener('scroll', onScroll, { passive: true })
-    return () => element.removeEventListener('scroll', onScroll)
-  }, [])
+    return () => {
+      element.removeEventListener('scroll', onScroll)
+    }
+  }, [saveProfileScroll])
   useLayoutEffect(() => {
     const element = scroller.current
     if (!paneVisible) {
@@ -398,34 +412,79 @@ export default function ColumnProfilePanel({ tabId, tab, shown: shownEntry, pivo
     if (hadFocus.current && element && !element.contains(element.ownerDocument.activeElement)) cardEls.current.get(tabStop ?? -1)?.focus({ preventScroll: true })
     hadFocus.current = !!element?.contains(element.ownerDocument.activeElement)
     const scrollTop = element?.scrollTop ?? 0
-    lastScrollTop.current = scrollTop
+    if (prev?.entry === entry?.key) lastScrollTop.current = scrollTop
     committed.current = { key: motionKey, entry: entry?.key, places: element ? measureCards(cardEls.current) : new Map(), scrollTop }
   }, [motionKey, entry?.key, paneVisible])
-  // Refresh cached card coordinates after layout or card-height changes without triggering a FLIP animation.
-  useLayoutEffect(() => {
-    const element = scroller.current
-    if (!paneVisible || !element || !committed.current) return
-    const scrollTop = element.scrollTop
-    lastScrollTop.current = scrollTop
-    committed.current = { ...committed.current, places: measureCards(cardEls.current), scrollTop }
-  }, [width, docksLeft, room, profiles, statistics, held, paneVisible])
-  // The active cell's column's card scrolls into view as the selection moves (as little as it takes).
-  useLayoutEffect(() => {
-    const card = active === undefined ? undefined : cardEls.current.get(active)
-    if (paneVisible && card && scroller.current) revealCard(card, scroller.current)
-  }, [active, entry?.key, motionKey, paneVisible])
   // The cards are short until the entry's first figures arrive, and then push the active one out of view: it is brought back
   // until those have all arrived, unless the user has moved the list. Later figures leave the list where it is read.
   const arriving = useRef<EntryKey | undefined>(undefined)
-  useLayoutEffect(() => { arriving.current = entry?.key }, [entry?.key])
+  const pendingScrollTop = useRef<number | undefined>(undefined)
+  useLayoutEffect(() => { arriving.current = entry?.key; pendingScrollTop.current = undefined }, [entry?.key])
+  // Refresh cached card coordinates after layout or card-height changes without triggering a FLIP animation.
+  useLayoutEffect(() => {
+    const element = scroller.current
+    if (!paneVisible || !element) return
+    if (pendingScrollTop.current !== undefined && element.scrollHeight > element.clientHeight) {
+      element.scrollTop = pendingScrollTop.current
+      if (shown && !shown.loading) pendingScrollTop.current = undefined
+    }
+    const scrollTop = element.scrollTop
+    lastScrollTop.current = scrollTop
+    if (committed.current) committed.current = { ...committed.current, places: measureCards(cardEls.current), scrollTop }
+  }, [width, docksLeft, room, profiles, statistics, held, paneVisible, shown])
+  // The active cell's column's card scrolls into view as the selection moves (as little as it takes), while returning to
+  // Results after visiting Messages or another query tab restores the user's scroll position for the same result.
+  const shownRef = useRef<{ tabId: string; entry: EntryKey | undefined; active: number | undefined; visible: boolean }>({ tabId, entry: entry?.key, active, visible: false })
+  useLayoutEffect(() => {
+    const prev = shownRef.current
+    const element = scroller.current
+    if (prev.visible && prev.entry !== undefined && (!paneVisible || prev.tabId !== tabId) && element) {
+      const prevState = results.viewState?.(prev.tabId)
+      if (prevState) prevState.profileScroll = { entry: prev.entry, top: pendingScrollTop.current ?? (element.scrollTop || lastScrollTop.current), active: prev.active }
+    }
+    shownRef.current = { tabId, entry: entry?.key, active, visible: paneVisible }
+    if (!paneVisible || !element) return
+    const entering = !prev.visible || prev.tabId !== tabId
+    const viewState = results.viewState?.(tabId)
+    const saved = viewState?.profileScroll
+    if (entering && saved && saved.entry === entry?.key && saved.active === active) {
+      pendingScrollTop.current = saved.top
+      element.scrollTop = saved.top
+      if (shown && !shown.loading && (element.scrollTop >= saved.top - 1 || element.scrollHeight > element.clientHeight)) pendingScrollTop.current = undefined
+      lastScrollTop.current = element.scrollTop
+      arriving.current = undefined
+      return
+    }
+    pendingScrollTop.current = undefined
+    const card = active === undefined ? undefined : cardEls.current.get(active)
+    if (card) revealCard(card, element)
+    lastScrollTop.current = element.scrollTop
+    if (viewState && entry?.key !== undefined) viewState.profileScroll = { entry: entry.key, top: element.scrollTop, active }
+  }, [active, entry?.key, motionKey, paneVisible, results, tabId])
+  useLayoutEffect(() => {
+    const element = scroller.current
+    if (!element) return
+    return () => {
+      const current = shownRef.current
+      const viewState = results.viewState?.(current.tabId)
+      if (viewState && current.visible && current.entry !== undefined) {
+        viewState.profileScroll = { entry: current.entry, top: pendingScrollTop.current ?? (element.scrollTop || lastScrollTop.current), active: current.active }
+      }
+    }
+  }, [results, isRemoteBigQuery])
   const figures = shown?.columns, loading = !!shown?.loading
   useLayoutEffect(() => {
     if (!paneVisible || !figures?.size || arriving.current === undefined || arriving.current !== entry?.key) return
     const card = active === undefined ? undefined : cardEls.current.get(active)
-    if (card && scroller.current) revealCard(card, scroller.current)
+    if (card && scroller.current) {
+      revealCard(card, scroller.current)
+      lastScrollTop.current = scroller.current.scrollTop
+      const viewState = results.viewState?.(tabId)
+      if (viewState) viewState.profileScroll = { entry: entry.key, top: scroller.current.scrollTop, active }
+    }
     if (!loading) arriving.current = undefined
   }, [figures, loading, paneVisible])
-  const moved = () => { arriving.current = undefined }
+  const moved = () => { arriving.current = undefined; pendingScrollTop.current = undefined }
   // Said once when the list narrows or widens, not at every selection move (the grid reads out the selection itself).
   const [said, setSaid] = useState('')
   const count = useRef(list.columns.length)

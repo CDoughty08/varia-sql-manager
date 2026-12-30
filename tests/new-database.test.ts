@@ -184,6 +184,19 @@ function mount(fixture: ReturnType<typeof opened>): HTMLElement {
 }
 
 describe('New Database as a document', () => {
+  it('offers Script exactly while the database can be scripted, and says why not', async () => {
+    const { newDatabase, id, state, connections } = opened()
+    expect(newDatabase.scriptBlocked(id)).toBe(newDatabaseMessages.noScript)
+    await settled()
+    expect(state().name).toBe('')
+    expect(newDatabase.scriptBlocked(id)).toBe(newDatabaseMessages.noScript)
+    newDatabase.setName(id, 'x'.repeat(129))
+    expect(newDatabase.scriptBlocked(id)).toMatch(/128/)
+    newDatabase.setName(id, 'Sales')
+    expect(newDatabase.scriptBlocked(id)).toBeUndefined()
+    connections.markLostBefore(2)
+    expect(newDatabase.scriptBlocked(id)).toBe(newDatabaseMessages.disconnected)
+  })
   it('says what is wrong with an added row once its name is left or OK is pressed, at its own table', async () => {
     const fixture = opened(), { newDatabase, id, state } = fixture
     await settled()

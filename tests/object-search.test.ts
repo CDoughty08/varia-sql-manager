@@ -2181,6 +2181,8 @@ describe('Search Objects type filters', () => {
     expect(searchFilterSummary('all', [])).toBe('All')
     expect(searchFilterSummary('names', [])).toBe('Names')
     expect(searchFilterSummary('definitions', ['schemas', 'procedures'])).toBe('Definitions, Procedures, Schemas')
+    expect(searchFilterSummary('all', ['bqMaterializedViews', 'bqExternalTables', 'bqTableFunctions', 'indexes']))
+      .toBe('Materialized Views, External Tables, Table Functions, Keys and Indexes')
   })
 
   it('fits every chip, then as many as fit before "+n more", then collapses to the Filters button', () => {

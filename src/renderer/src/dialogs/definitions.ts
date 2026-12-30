@@ -104,7 +104,7 @@ export interface ObjectDialogDefinition<Model, Draft> {
   /** The model after OK failed, when the failure shows part of it is stale (the same model otherwise). */
   readonly afterFailure?: (model: Model, failure: ActionError) => Model
   /** Why OK cannot run the draft as it is (OK is disabled and says so), or undefined. */
-  readonly blocked?: (model: Model, draft: Draft) => string | undefined
+  readonly blocked?: (model: Model, draft: Draft, sessionsStale?: boolean) => string | undefined
   /** After a success: `request` is what OK sent (never with a secret), `subject` the dialog's target and its label, `model` what the
    *  dialog read. */
   readonly afterSuccess: (effects: DialogEffects, request: BuiltRequest, subject: DialogSubject, model: Model, context: DialogContext) => void
@@ -300,8 +300,9 @@ export const attachDatabaseDefinition: ObjectDialogDefinition<AttachServerFacts,
 export interface TakeOfflineDraft { readonly dropConnections: boolean }
 /** SET OFFLINE without a termination clause waits for every other session to leave, so OK waits for nothing: with sessions
  *  in the database and Drop All Active Connections cleared, it is disabled (unknown sessions do not disable it). */
-export function takeOfflineBlocked(model: DatabaseStateModel, draft: TakeOfflineDraft): string | undefined {
+export function takeOfflineBlocked(model: DatabaseStateModel, draft: TakeOfflineDraft, sessionsStale = false): string | undefined {
   if (draft.dropConnections || !model.sessions) return undefined
+  if (sessionsStale) return 'Check Again to see who is connected now.'
   return `${count(model.sessions, 'session is', 'sessions are')} connected: check Drop All Active Connections, or Check Again once ${model.sessions === 1 ? 'it leaves' : 'they leave'}.`
 }
 export const takeOfflineDefinition: ObjectDialogDefinition<DatabaseStateModel, TakeOfflineDraft> = {
@@ -354,11 +355,12 @@ export function detachStatisticsBlocked(model: Pick<DatabaseStateModel, 'state' 
  * cleared block it, as SSMS's Message counts them; so do what SQL Server refuses anyway (replication, a snapshot, an availability
  * group, mirroring), and a database that is not online on Windows until its box is checked. Unknown sessions do not block.
  */
-export function detachBlocked(model: DatabaseStateModel, draft: DetachDraft): string | undefined {
+export function detachBlocked(model: DatabaseStateModel, draft: DetachDraft, sessionsStale = false): string | undefined {
   const blocking = model.warnings.find(warning => warning.blocking)
   if (blocking) return blocking.text
   if (model.confirmOffline && !draft.detachOffline) return `The database is ${detachStateWords(model.state)}: check ${detachConfirmLabel(model.state)}, or bring it online first.`
   if (draft.dropConnections || !model.sessions) return undefined
+  if (sessionsStale) return 'Check Again to see who is connected now.'
   return `${count(model.sessions, 'session is', 'sessions are')} connected: check Drop Connections, or Check Again once ${model.sessions === 1 ? 'it leaves' : 'they leave'}.`
 }
 export const detachDatabaseDefinition: ObjectDialogDefinition<DatabaseStateModel, DetachDraft> = {

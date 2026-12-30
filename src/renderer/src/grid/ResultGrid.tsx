@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react'
 import { commandDescriptor } from '../../../shared/commands/catalog'
 import type { QueryResult } from '../../../shared/contracts'
 import { bigQueryPreviewRows } from '../../../shared/bigquery/objects'
@@ -21,6 +21,7 @@ import { pivotStrip, type PivotInfo } from '../results/pivot'
 import { cancelingLabel, cancelingTitle, formatBytes, formatCount, incompleteText } from '../results/status'
 import { useCanceling } from '../results/use-canceling'
 import { gridLimits as g } from './constants'
+import { scrollbarSize } from './scrollbar'
 import GridShell, { GridErrorBoundary, instanceKey, type GridFunnels, type GridShellApi, type GridShellBusy, type GridSpec, type StripLead } from './GridShell'
 import SelectionSummaryBar, { type SelectionSummaryState } from './SelectionSummaryBar'
 import { gridOperation, operationNoun } from '../results/operations'
@@ -68,8 +69,8 @@ export function diffSidesOf(info: Pick<CompareInfo, 'left' | 'right' | 'leftNumb
   return { old: info.leftName ?? entryNumber({ number: info.leftNumber }), new: info.rightName ?? entryNumber({ number: info.rightNumber }), rows: Math.max(info.inputRows ?? 0, rows(info.left), rows(info.right)) }
 }
 
-const lostText = 'These results are no longer available because the SQL backend restarted.'
-export const windowedText = 'This result is windowed in BigQuery: rows are read as you scroll. Load it into memory to sort, filter, search or pivot it.'
+const lostText = 'These results are no longer available because the SQL backend stopped.'
+export const windowedText = 'This result is windowed in BigQuery: rows are read as you scroll, and sorting and filtering run in BigQuery. Load it into memory to search or pivot it.'
 /** A windowed result too large for the result memory free now: Load into memory is not offered until there is room, and
  *  a sample is offered instead. */
 export const windowedFullText = 'This result is windowed in BigQuery: rows are read as you scroll. It is too large to load into the result memory free now; load a sample, or close other results to make room.'
@@ -85,8 +86,8 @@ export const plainHighlightNote = (o: { readonly pivoted?: Pick<PivotInfo, 'part
 /** What runs over a windowed result, as its strip shows it: a load into memory (`loading`), a sample (`sample`) or a re-run
  *  (`rerun`), each with its stopping state, or nothing (''). */
 export type LoadingState = '' | 'loading' | 'stopping' | 'sample' | 'sampleStopping' | 'rerun' | 'rerunStopping'
-export function loadingState(load: { readonly stopping: boolean; readonly kind?: 'sample' | 'rerun' } | undefined): LoadingState {
-  if (!load) return ''
+export function loadingState(load: { readonly stopping: boolean; readonly kind?: 'sample' | 'rerun'; readonly pending?: boolean } | undefined): LoadingState {
+  if (!load || load.pending) return ''
   if (!load.kind) return load.stopping ? 'stopping' : 'loading'
   return load.stopping ? `${load.kind}Stopping` : load.kind
 }
@@ -99,6 +100,8 @@ export function loadOffer(o: { loading: string; loadable: boolean; other: string
   if (o.loadable && o.other === windowedText) return 'load'
   return o.sampleable && o.other === windowedFullText ? 'sample' : undefined
 }
+/** An expired result's strip from Re-run… until its query runs: neither its estimate nor its cost prompt costs anything. */
+export const estimatingText = 'Estimating the query before it runs again in BigQuery…'
 /** A load into memory's strip: how many rows it has read of how many, or that it is stopping; a sample's or re-run's, that
  *  it runs in BigQuery or is stopping. */
 export function loadingText(loading: string, snapshot: { rowsAvailable: number; rowsExpected?: number; rowsTotal?: number; residence?: string }): string | undefined {
@@ -354,7 +357,10 @@ function ResultGridBody({ visible = true, tabId, entry, count, focused, budget, 
         if (target) void commands.execute('output.copy', argsFor({ ...target, drawn: shownRef.current.handle }), 'keybinding')
       },
       onEscape: () => results.cancelTabJob(tabId),
-      onWide: (wide, sized) => latest.current.onWide?.(key, wide, sized),
+      onWide: (wide, sized) => {
+        rootEl.current?.toggleAttribute('data-rg-wide', wide)
+        latest.current.onWide?.(key, wide, sized)
+      },
       onOpenValue: (row, column) => {
         const role = entry.descriptor.columns[column]?.role
         // Bare grids (Peek, Properties Preview) have no Cell Preview drawer and keep opening values in a new tab.
@@ -573,7 +579,7 @@ function ResultGridBody({ visible = true, tabId, entry, count, focused, budget, 
   const stopTitle = loading === 'sample' ? 'Stop the sample: no new result is made' : loading === 'rerun' ? 'Stop running the query again: the result stays as it was' : 'Stop loading: the result stays windowed in BigQuery'
   const stopLoad = () => { if (loadStatus && current()) results.stopLoad(tabId, key, loadStatus) }
   const load = offer === 'stop' ? { label: 'Stop', icon: commandDescriptor('query.cancel').icon, title: stopTitle, run: stopLoad }
-    : offer === 'load' ? { label: 'Load into memory', icon: commandDescriptor('output.loadIntoMemory').icon, title: 'Read every row of this result into result memory, so it can be sorted, filtered, searched and pivoted',
+    : offer === 'load' ? { label: 'Load into memory', icon: commandDescriptor('output.loadIntoMemory').icon, title: 'Read every row of this result into result memory, so it can be searched and pivoted (sorting and filtering already run in BigQuery)',
       run: () => void commands.execute('output.loadIntoMemory', gridArgs, 'toolbar') }
     : offer === 'sample' ? { label: 'Load sample…', icon: commandDescriptor('output.loadSample').icon, title: 'Read some of this result\'s rows into a new result in memory, where Pivot, Compare and Column Profile work',
       run: () => void commands.execute('output.loadSample', gridArgs, 'toolbar') }
@@ -585,10 +591,25 @@ function ResultGridBody({ visible = true, tabId, entry, count, focused, budget, 
   const rerun = snapshot.residence !== 'remote' || bare ? undefined
     // Stop pressed again while stopping does nothing (stopLoad keeps the first).
     : rerunning ? { text: loadingText(loading, snapshot), label: 'Stop', icon: commandDescriptor('query.cancel').icon, title: stopTitle, run: stopLoad }
+      // Asked for and not begun: BigQuery estimates it, or its cost prompt waits for an answer.
+      : loadStatus?.pending ? { text: loadStatus.stopping ? loadingText('rerunStopping', snapshot) : estimatingText, label: 'Stop', icon: commandDescriptor('query.cancel').icon, title: 'Stop before the query runs again: the result stays as it was', run: stopLoad }
       : { label: 'Re-run…', icon: commandDescriptor('query.execute').icon, title: 'Run this result\'s query again in BigQuery and show the new result here: it is estimated first',
         run: () => { if (current()) void results.rerun(tabId, key).then(refused => { if (refused && current()) results.announce(tabId, refused) }) } }
   const quiet = loadNote !== undefined && other === loadNote
   const plain = plainNote(note, loadNote) || note !== undefined && note === highlightNote && plainHighlightNote({ pivoted, outOfDate, marked }) || note !== undefined && note === truncation && previewCapped(truncated)
+  // A filter being built can still be showing the previous rows. Only the finished view's applied filters explain
+  // an empty grid. A transposed grid still draws the field names, and Changes only can draw a run of hidden rows.
+  const noMatch = !!live?.applied.length
+  const empty = shownRows === 0 && !turnedView && !loading && !expiredMark && !live?.sorting && !live?.stale
+    && snapshot.state === 'complete' && !snapshot.incomplete && target?.getSnapshot().state === 'complete'
+    && (noMatch || !snapshot.truncated && !compared?.trailingHidden)
+  const clearFilters = () => {
+    const sort = results.sortOf(tabId, key)
+    if (!current() || !sort || sort.sorting || sort.view !== target) return
+    // The button disappears on clear. Give the keys back to this grid before the service restores its order.
+    rootEl.current?.focus({ preventScroll: true })
+    results.clearFilters(tabId, key)
+  }
   // The entry's key names the grid for commands and menus; the generation and result id say which stored result it showed
   // when a target was read from it, so a target read before a re-run is told from the new one.
   return <GridShell whitespace={whitespace} mountKey={`${tabId}|${key}|${instanceKey(entry)}${turnedView ? '|transposed' : ''}`} mount={mount} onApi={onApi}
@@ -606,9 +627,16 @@ function ResultGridBody({ visible = true, tabId, entry, count, focused, budget, 
     sort={sort?.keys} onSort={(column, add) => results.cycleSort(tabId, key, column, add)} funnels={funnels} busy={busy} onHeld={() => results.operations.refused(tabId, key)}
     update={{ resultCount: count, showTypes, rowSize, ...turnedView ? { headerColumn: headerColumn ?? null } : {} }} gone={lost ? lostText : undefined}
     strip={note ? { text: note, ...action ? { action } : {}, ...lead ? { lead } : {}, ...quiet ? { quiet } : {}, ...plain ? { plain } : {} } : undefined} {...rerun ? { expired: { ...rerun, ...expiredMark ? { shown: true } : {}, seen: onExpired } } : {}} rootRef={setRootEl}
-    summary={snapshot.state === 'open' || shownRows > 0 || turnedView || !!sort?.filters.length ? <SelectionSummaryBar state={summaryState} label={derivedGridName(entry) ?? entryNumber(entry)} /> : undefined}
+    summary={snapshot.state === 'open' || shownRows > 0 || turnedView || !empty && !!sort?.filters.length ? <SelectionSummaryBar state={summaryState} label={derivedGridName(entry) ?? entryNumber(entry)} /> : undefined}
     head={compared && !bare && !lost ? <ComparisonToolbar tabId={tabId} entry={entry} info={compared} sources={sources} goTo={goTo} /> : undefined}
-    headHeight={g.comparisonBarHeight + notices * g.comparisonNoticeHeight} />
+    headHeight={g.comparisonBarHeight + notices * g.comparisonNoticeHeight}>
+    {empty && <div className="rg-empty-result" style={{ '--rg-scrollbar': `${scrollbarSize()}px` } as CSSProperties}>
+      <span role="status">{noMatch ? 'No rows match the filters' : 'No rows'}</span>
+      {noMatch && <button type="button" className="ui-button" data-control-size="dense" data-control-variant="secondary"
+        title={windowed && live.keys.length ? 'Keeping the sort runs a billed query in BigQuery after an estimate.' : undefined}
+        onClick={clearFilters}>{commandDescriptor('output.clearFilters').title}</button>}
+    </div>}
+  </GridShell>
 }
 
 /**

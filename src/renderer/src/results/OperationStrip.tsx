@@ -45,12 +45,13 @@ export default function OperationStrip({ tabId }: { tabId: string }) {
 }
 
 function Strip({ item, pulsed, now, cancel, onFocus, onBlur }: { item: ResultOperation; pulsed: number; now: number; cancel: () => void; onFocus: (button: HTMLButtonElement) => void; onBlur: (button: HTMLButtonElement) => void }) {
-  const name = `${operationNoun(item.kind)} ${item.target}`, phase = item.ending ? 'Done' : phaseText(item.phase)
+  const noun = operationNoun(item.kind), name = `${noun} ${item.target}`, phase = item.ending ? 'Done' : phaseText(item.phase)
+  const showPhase = phase.toLowerCase() !== noun.toLowerCase()
   const elapsed = Math.max(now, item.updatedAt) - item.startedAt
   const percent = item.percent, pulse = usePulse(item.pulse, pulsed)
   return <div className="op-strip" data-operation={item.kind} {...pulse}>
     <span className="op-what">{name}</span>
-    <span className="op-phase">{phase}</span>
+    {showPhase && <span className="op-phase">{phase}</span>}
     <span className={'op-meter' + (percent === undefined ? ' indeterminate' : '')} role="progressbar" aria-label={name} aria-valuemin={0} aria-valuemax={100}
       {...percent === undefined ? { 'aria-valuetext': phase } : { 'aria-valuenow': percent, 'aria-valuetext': `${phase}, ${percent}%` }}>
       <span style={percent === undefined ? undefined : { width: `${percent}%` }} />

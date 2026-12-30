@@ -452,6 +452,27 @@ try {
   await list.getByRole('option', { name: /Rebuild indexes/ }).click()
   const editor = job('Nightly').getByRole('group', { name: 'Step 2: Rebuild indexes', exact: true })
   await expect(editor.getByLabel('Step name', { exact: true })).toHaveValue('Rebuild indexes')
+  const typeChoices = editor.getByRole('radiogroup', { name: 'Type', exact: true }).getByRole('radio')
+  // A small Windows desktop can start with the editor already narrower than the two-column breakpoint.
+  const editorWidths = await editor.evaluate(({ style }) => ({ minWidth: style.minWidth, maxWidth: style.maxWidth }))
+  for (const [width, columns] of [[420, 2], [300, 1]]) {
+    const measured = await editor.evaluate((node, px) => {
+      node.style.minWidth = node.style.maxWidth = px + 'px'
+      return node.getBoundingClientRect().width
+    }, width)
+    expect(measured).toBe(width)
+    const buttons = await typeChoices.evaluateAll(items => items.map(item => {
+      const { top, bottom, height } = item.getBoundingClientRect()
+      return { top, bottom, height }
+    }))
+    expect(buttons.length).toBeGreaterThan(2)
+    expect(new Set(buttons.map(box => box.top)).size).toBe(Math.ceil(buttons.length / columns))
+    for (const [index, box] of buttons.entries()) {
+      expect(box.height).toBeGreaterThanOrEqual(22)
+      if (index >= columns) expect(box.top - buttons[index - columns].bottom).toBeGreaterThanOrEqual(2)
+    }
+  }
+  await editor.evaluate((node, widths) => { Object.assign(node.style, widths) }, editorWidths)
   await editor.getByLabel('On failure', { exact: true }).selectOption({ label: 'Go to step 3: Update statistics' })
   await list.getByRole('option', { name: /Update statistics/ }).click()
   const moved = job('Nightly').getByRole('group', { name: 'Step 3: Update statistics', exact: true })
@@ -706,6 +727,12 @@ try {
     await resizeContent(app, page, width, 900)
     await expect.poll(async () => (await documentHeadingProblems(operators)).filter(problem => /chevron|is cut beside/.test(problem)), { message: `the operators header at ${width} px` }).toEqual([])
   }
+  await operators.getByRole('button', { name: 'Add Recommended Alerts…', exact: true }).click()
+  const recommended = page.getByRole('dialog', { name: 'Add Recommended Alerts', exact: true })
+  const alertList = recommended.getByRole('list', { name: 'Recommended alerts', exact: true })
+  await expect(alertList.getByRole('listitem')).toHaveCount(11)
+  expect(await alertList.evaluate(list => list.scrollHeight <= list.clientHeight)).toBe(true)
+  await recommended.getByRole('button', { name: 'Cancel', exact: true }).click()
   await resizeContent(app, page, ...operatorsSize)
   await operators.getByRole('button', { name: 'Severity 017, On Call: not notified', exact: true }).click()
   await expect(operators.getByRole('button', { name: 'Severity 017, On Call: E-mail', exact: true })).toBeVisible()
@@ -888,6 +915,10 @@ try {
   await expect(page.getByText(/^Nightly: 02:30 to 02:48, schedule Nightly 02:30, usual run 18 min, overlaps another job$/)).toHaveCount(1)
   await page.screenshot({ path: 'artifacts/agent-schedules-timeline-dark.png' })
   await page.evaluate(() => window.varia.setThemePreference({ mode: 'light' }))
+  await nightlyLane.locator(part.agentTimelineBar).first().hover()
+  const timelineTip = page.locator(part.agentTimelineTooltip)
+  await expect(timelineTip).toBeVisible()
+  await expect(timelineTip).not.toHaveCSS('box-shadow', 'none')
   await page.screenshot({ path: 'artifacts/agent-schedules-timeline-light.png' })
   await page.evaluate(() => window.varia.setThemePreference({ mode: 'dark' }))
   await page.keyboard.press('Enter')

@@ -11,9 +11,10 @@ import { connectLive, liveColumns, liveRow, liveRowsSql } from './fixtures/live-
 import { checkClientStatistics } from './fixtures/client-statistics.mjs'
 import { dragStrip, enlargeOutput, pinStackedResults, sizeResultStack, stripSize, stripValues, sizeOutput } from './fixtures/results-pane.mjs'
 import { expandExplorerPath, explorerRow } from './fixtures/explorer-tree.mjs'
+import { focusRingSides } from './fixtures/focus-ring.mjs'
 import {
-  activeDocument, activeDocumentName, closeDocumentButton, dockQueryPopoutBack, documentTab, documentTabId, editorGroupForDocument, focusQueryWindow, withHiddenWindow, moveQueryToWindow, newQueryInGroupButton, anyResultGrid, captionAt, captionButtonsCut, captionFits, tabThroughFilters, cellPreview, cellPreviewFindClear, cellPreviewFindCount, cellPreviewMatchShown, inactiveGridState, comparisonControls, comparisonSidesCut, comparisonTools, comparisonToolsFold, comparisonToolsNeed, setComparisonToolsWidth, nameCut, namedResultGrid, resultFacts, backendReady, columnProfile, documentTabs, emptyState, emptyStateDetail, emptyStateIcon, emptyStateTitle, errorBanner, errorMessages, errorMessagesText, explorerTree, gridCell, gridCellSelector, gridPart, jobNotice,
-  jobProgress, kindIcon, runSummaryShown, searchTextFit, localGrid, localGridFrame, moreResultsTools, openOutputProgress, outputProgress, operationCancel, operationNotice, operationProgress, lostServerRows, matching, memoryBreakdown, memoryIndicator, memorySaved, memoryUsage, menuItemNames, messageLines, messages, messagesSash, messagesStrip, outputAnnouncer, outputEmpty, outputPane, outputStatus,
+  activeDocument, activeDocumentName, closeDocumentButton, dockQueryPopoutBack, documentTab, documentTabId, editorGroupForDocument, editorGroups, focusQueryWindow, withHiddenWindow, moveQueryToWindow, newQueryInGroupButton, anyResultGrid, captionAt, captionButtonsCut, captionFits, tabThroughFilters, cellPreview, cellPreviewFindClear, cellPreviewFindCount, cellPreviewMatchShown, inactiveGridState, comparisonControls, comparisonSidesCut, comparisonTools, comparisonToolsFold, comparisonToolsNeed, setComparisonToolsWidth, nameCut, namedResultGrid, resultFacts, backendReady, columnProfile, documentTabs, emptyState, emptyStateDetail, emptyStateIcon, emptyStateTitle, errorBanner, errorMessages, errorMessagesText, explorerTree, gridCell, gridCellSelector, gridPart, jobNotice,
+  jobProgress, kindIcon, runSummaryShown, searchTextFit, localGrid, localGridFrame, moreResultsTools, openOutputProgress, outputPosition, outputProgress, operationCancel, operationNotice, operationProgress, lostServerRows, matching, memoryBreakdown, memoryIndicator, memorySaved, memoryUsage, menuItemNames, messageLines, messages, messagesSash, messagesStrip, outputAnnouncer, outputEmpty, outputPane, outputStatus,
   outputSash, outputToolbar, outputView, outputViews, showOutput, part, planViewer, planCanvas, queryBar, queryBarButton, queryFacts, queryPlanButton, clickQueryPlanOption, queryStatus, quickInput, quickInputActive, quickInputRows, resultClose, resultGrid, resultSplitters, resultsToolbar, resultsToolbarFit, resultsToolsMenu, resultToggle, statusBar,
   pivotFacts, pivotPanel, pivotSource, profileCard, resultEntryKey, profileFigures, resultsSearchAnnouncer, resultsSearchCount, statusSegment, toastAnnouncer, toastMessage, toasts, toolbarButton, transposedCell, transposedGridSelector, transposedName, unsavedMark, connectDialogWindow, dialogClosed, dialogWindow, pressToClose, submitConnect, editorTextbox } from './fixtures/ui.mjs'
 
@@ -863,6 +864,14 @@ try {
   await messagesStrip(page).click()
   await expect(messagesStrip(page)).toHaveAttribute('aria-expanded', 'true')
   await expect.poll(() => inView(errorMessages(page).first())).toBe(true)
+  // The last few lines can leave less than a line of scroll room. No message should straddle the strip's top.
+  await expect.poll(() => messageLines(page).evaluateAll(lines => {
+    const top = lines[0]?.closest('[role="log"]').getBoundingClientRect().top
+    return lines.length > 0 && lines.every(line => {
+      const box = line.getBoundingClientRect()
+      return box.bottom <= top + 1 || box.top >= top - 1
+    })
+  })).toBe(true)
   await messagesStrip(page).click()
   // Size the stack itself for a caption, a header and three rows. A short single result yields its caption.
   await resize(1024, 700)
@@ -1962,6 +1971,10 @@ try {
   ])
   expect((await computed(errorMessages(page).first())).color).toBe(await tokenColor('errorForeground'))
   await expect(outputTab(/^Messages/).locator(part.errorCount)).toHaveText('!')
+  // UI-140: With output on the right (narrow pane < 800 px), the error mark on Messages stays visible.
+  await outputPosition(page).click()
+  await expect(outputTab(/^Messages/).locator(part.errorCount)).toBeVisible()
+  await outputPosition(page).click()
   // The badges are drawn; the tabs' names say what they mean.
   await expect(outputTab(/^Messages/)).toHaveAccessibleName('Messages, contains errors')
   await expect(outputTab(/^Results/)).toHaveAccessibleName('Results, 1 result set')
@@ -1981,7 +1994,20 @@ try {
   await expect(anyResultGrid(panel)).toHaveCount(1)
   await page.keyboard.press('ArrowLeft')
   await expect(outputTab(/^Messages/)).toBeFocused()
+  // UI-138: First visit to the full Messages tab on a finished run with many messages + errors jumps to the first error,
+  // and later visits keep the reader's scroll place.
+  await run('-- varia-fake: sets=W1*50 messages=30 errors=2')
+  await outputTab(/^Messages/).click()
+  await expect(errorMessages(page).first()).toBeInViewport()
+  await messages(page).click()
+  await page.keyboard.press('Control+Home')
+  await expect(messageLines(page).filter({ hasText: 'Message 1' }).first()).toBeInViewport()
+  await outputTab(/^Results/).click()
+  await outputTab(/^Messages/).click()
+  await expect(messageLines(page).filter({ hasText: 'Message 1' }).first()).toBeInViewport()
   await run('-- varia-fake: sets=W1*0')
+  await outputTab(/^Results/).click()
+  await expect(outputPane(page).getByRole('status').filter({ hasText: /^No rows$/ })).toBeVisible()
   await outputTab(/^Messages/).click()
   await expect(messages(page)).toContainText('Commands completed successfully.')
   // Ctrl+A in Messages is the catalogue's output.selectAll (messagesFocus): it selects only the Monaco Messages model text,
@@ -2732,8 +2758,8 @@ try {
   // highest selected value and to duplicates; the caption counts the rows kept and lists each filter, named by its values,
   // with a Remove button, and Clear filters takes them all off. W1's active is 1 for every third id; its score is NULL for
   // ids ending in 4 or 9.
-  const filterMenu = async (row, column, name) => {
-    await cell(row, column).click({ button: 'right' })
+  const filterMenu = async (row, column, name, of = grid()) => {
+    await cell(row, column, of).click({ button: 'right' })
     await outputMenu.getByRole('menuitem', { name: 'Filter', exact: true }).click()
     await page.getByRole('menu', { name: 'Filter', exact: true }).getByRole('menuitem', { name, exact: true }).click()
   }
@@ -2789,6 +2815,26 @@ try {
   await idInView()
   await expect(cell(1, 0)).toHaveText('1')
   console.log('Results checks: the Filter submenu filters by selected values, NULL, a range and duplicates; the caption counts the rows and removes and clears filters.')
+  // Stacked sets shrink to fit their rows. A visible text box can still be clipped between the header and scrollbar.
+  const insideGridBody = locator => locator.evaluate((element, parts) => {
+    const scroll = element.closest(parts.frame).querySelector(parts.scroller), head = scroll.querySelector(parts.head)
+    const box = element.getBoundingClientRect()
+    return !!head && box.height > 0 && box.top >= head.getBoundingClientRect().bottom && box.bottom <= scroll.getBoundingClientRect().top + scroll.clientHeight
+  }, gridPart)
+  await run('-- varia-fake: sets=W1*0,W1*1')
+  const noRows = outputPane(page).getByRole('status').filter({ hasText: /^No rows$/ })
+  await expect.poll(() => insideGridBody(noRows)).toBe(true)
+  const secondGrid = grid('Result 2')
+  await cell(0, 0, secondGrid).click()
+  await filterMenu(0, 0, 'Exclude Selected Values', secondGrid)
+  const noMatches = outputPane(page).getByRole('status').filter({ hasText: /^No rows match the filters$/ })
+  const clearEmpty = outputPane(page).getByRole('button', { name: 'Clear Filters', exact: true })
+  await expect.poll(() => insideGridBody(noMatches)).toBe(true)
+  await expect.poll(() => insideGridBody(clearEmpty)).toBe(true)
+  await clearEmpty.click()
+  await expect(noMatches).toHaveCount(0)
+  await expect(secondGrid).toBeFocused()
+  await expect(cell(0, 0, secondGrid)).toHaveText('0')
   // A named result's caption: its filter's words give way before its name, and its number before its row count.
   await run('-- varia-fake: sets=W1*100 names=Orders%20by%20region')
   const named = namedResultGrid(page, 'Orders by region', 1), namedToggle = resultToggle(page, 'Orders by region, Result 1')
@@ -2849,6 +2895,9 @@ try {
   const funnelBox = await funnel('name').boundingBox()
   if (!await across(funnelBox)) throw new Error(`The funnel popover covers its column: ${JSON.stringify(funnelBox)}`)
   const grip = await funnel('name').locator(gridPart.funnelGrip).boundingBox()
+  // Inset the strokes from the rounded corner without shrinking the pointer target.
+  expect([grip.width, grip.height]).toEqual([12, 12])
+  await expect(funnel('name').locator(gridPart.funnelGrip)).toHaveCSS('background-size', '9px 9px')
   const towards = grip.x > funnelBox.x + funnelBox.width / 2 ? 1 : -1
   await page.mouse.move(grip.x + grip.width / 2, grip.y + grip.height / 2)
   await page.mouse.down()
@@ -2955,6 +3004,13 @@ try {
   await expect(funnel('id').getByRole('listbox', { name: 'Values', exact: true }).getByRole('option').first()).toBeDisabled()
   await funnel('id').getByRole('combobox', { name: 'Lowest value', exact: true }).selectOption({ label: '2' })
   await funnel('id').getByRole('combobox', { name: 'Highest value', exact: true }).selectOption({ label: '13' })
+  const [orderBox, conditionBox, lowBox, highBox] = await Promise.all(['Order values by', 'Condition', 'Lowest value', 'Highest value'].map(name =>
+    funnel('id').getByRole('combobox', { name, exact: true }).boundingBox()))
+  expect(new Set([orderBox.height, conditionBox.height, lowBox.height, highBox.height]).size).toBe(1)
+  expect(lowBox.y).toBeGreaterThanOrEqual(conditionBox.y + conditionBox.height)
+  expect(highBox.y).toBe(lowBox.y)
+  expect(highBox.x).toBeGreaterThan(lowBox.x + lowBox.width)
+  expect(Math.abs(lowBox.width - highBox.width)).toBeLessThanOrEqual(1)
   await funnel('id').getByRole('button', { name: 'OK', exact: true }).click()
   await expect(caption).toContainText('8 of 100 rows')
   await expect(filterList).toContainText("id between '2' and '13'")
@@ -3351,12 +3407,22 @@ try {
   await searchMode('Columns').click()
   await expect(searchMode('Columns')).toHaveAttribute('aria-pressed', 'true')
   const columnBox = resultsToolbar(page).getByRole('textbox', { name: 'Search column names', exact: true })
+  // UI-175: clicking a search mode button keeps keyboard focus in the search input.
+  await expect(columnBox).toBeFocused()
   await columnBox.fill('I')
-  await expect(searchCount).toHaveText('4 of 7')
+  // UI-251: Columns mode shows match position ("3 of 4" starting at clipped) and keeps total columns in the tooltip.
+  await expect(searchCount).toHaveText('3 of 4')
+  await expect(searchCount).toHaveAttribute('title', '4 of 7 columns')
+  await columnBox.press('Enter')
+  await expect(searchCount).toHaveText('4 of 4')
   expect(await clear()).toBe(true)
   await expect(marked(gridPart.searchColumn)).toHaveCount(4)
   await expect(marked(gridPart.searchDimmedHeader)).toHaveCount(3)
   await expect(marked(gridPart.searchMatch)).toHaveCount(0)
+  // UI-251 & UI-279: with no matching column name, says "No matches" and leaves every header unfaded.
+  await columnBox.fill('zzz')
+  await expect(searchCount).toHaveText('No matches')
+  await expect(marked(gridPart.searchDimmedHeader)).toHaveCount(0)
   await columnBox.press('Escape')
   await expect(columnBox).toHaveValue('')
   await expect(searchCount).toHaveText('')
@@ -3981,7 +4047,7 @@ try {
   await expect(outputAnnouncer(page)).toContainText('Comparison updated: matched by whole rows, 0 changed, 1 added, 1 removed.')
   await expect(whole.getByRole('rowheader')).toHaveCount(2)
   await expect(whole.getByRole('rowheader', { name: /unchanged rows? hidden/ }).first()).toBeAttached()
-  await expect(wholeTools).toContainText('3 unchanged (hidden)')
+  await expect(wholeTools).toContainText('3 unchanged (3 hidden)')
   // A chip shows only its kind's rows, and says so by being pressed; a chip with no rows is unavailable.
   await expect(wholeTools.getByRole('button', { name: '0 changed', exact: true })).toHaveAttribute('aria-disabled', 'true')
   await wholeTools.getByRole('button', { name: '1 added', exact: true }).click()
@@ -4147,6 +4213,35 @@ try {
     await expect.poll(async () => (await active()).resolved).toBe(true)
     await expect(grid()).toBeFocused()
   }
+  // The focus ring closes on every side: beside Object Explorer, and in a group with a divider at its right or bottom edge.
+  const wholeRing = { left: 2, right: 2, top: 2, bottom: 2 }
+  const command = async title => {
+    await page.keyboard.press('F1')
+    await page.keyboard.type(title)
+    await expect(quickInputActive(page)).toContainText(title)
+    await page.keyboard.press('Enter')
+    await expect(quickInput(page)).toHaveCount(0)
+  }
+  const ringShown = async () => {
+    // Focus from the keyboard, with two editors on screen while the groups are split.
+    await page.keyboard.press('Shift')
+    await grid().focus()
+    await page.keyboard.press('ArrowDown')
+    await expect(grid()).toBeFocused()
+    await expect.poll(() => focusRingSides(page, grid())).toEqual(wholeRing)
+  }
+  await ringShown()
+  for (const split of ['Split Editor Right', 'Split Editor Down']) {
+    await queryTabs().nth(1).click()
+    await command(split)
+    await expect(editorGroups(page)).toHaveCount(2)
+    await queryTabs().first().click()
+    await ringShown()
+    await command('Join All Editor Groups')
+    await expect(editorGroups(page)).toHaveCount(1)
+  }
+  await queryTabs().first().click()
+  console.log('Results checks: the grid\'s focus ring closes on all four sides beside Object Explorer and at the dividers between editor groups.')
   console.log('Results checks: F6 goes to the results and back; Ctrl+R and tab switches keep scroll, selection and column widths.')
 
   // 11 (continued). A backend crash makes the shown results unavailable, without a page error.
@@ -4157,7 +4252,7 @@ try {
   await page.keyboard.press('F5')
   await expect.poll(() => errorMessagesText(page), { timeout: 30000 }).toContain('The SQL backend stopped')
   await queryTabs().first().click()
-  await expect(page.locator(gridPart.overlay)).toHaveText('These results are no longer available because the SQL backend restarted.', { timeout: 30000 })
+  await expect(page.locator(gridPart.overlay)).toHaveText('These results are no longer available because the SQL backend stopped.', { timeout: 30000 })
   // Nothing is left to save.
   await textbox().focus()
   await page.keyboard.press('F1')

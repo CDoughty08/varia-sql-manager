@@ -597,7 +597,7 @@ output.context, for a results grid with selected cells
     &Purple  ++++
     &Red  ++++
     ---
-    &Clear Highlight  ++++
+    &Clear Highlight  ----
     Clear &All Highlights  ----
   Co&mpare with Previous Result  ++++
   Com&pare Results…  ++++
@@ -684,7 +684,7 @@ output.context, for a results grid without
     &Purple  ++++
     &Red  ++++
     ---
-    &Clear Highlight  ++++
+    &Clear Highlight  ----
     Clear &All Highlights  ----
   Co&mpare with Previous Result  ----
   Com&pare Results…  ++++
@@ -769,7 +769,7 @@ output.context, for a results grid's column header
     &Purple  ++++
     &Red  ++++
     ---
-    &Clear Highlight  ++++
+    &Clear Highlight  ----
     Clear &All Highlights  ----
   Co&mpare with Previous Result  ++++
   Tra&nspose >

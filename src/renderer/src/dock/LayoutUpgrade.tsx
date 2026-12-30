@@ -14,8 +14,8 @@ import { trapFocus } from '../trap-focus'
 
 const summary = ({ reset, dropped, outputMoved }: SqlLayoutUpgradeReport) => [
   'Varia upgraded workspace-layouts.json.',
-  reset === 'all' ? 'The file could not be read as a supported layout. Varia restored the default workspace.' :
-    reset === 'current' ? 'Varia reset the current workspace.' : '',
+  reset === 'all' ? 'The file could not be read as a supported layout. Varia restored the default window layout.' :
+    reset === 'current' ? 'Varia reset the current window layout.' : '',
   dropped.length ? `Varia skipped ${dropped.length} saved layout${dropped.length === 1 ? '' : 's'}.` : '',
   outputMoved ? 'Query output now moves with each editor. Its previous panel positions have changed.' : '',
   'The original file is unchanged.'
@@ -79,7 +79,7 @@ export function LayoutUpgradeDetails({ report, previousFocus, close }: { report:
       trapFocus(event)
       if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close() }
     }}>
-      <DialogHeading id="layout-upgrade-title" title="Workspace layout upgrade" closeLabel="Close layout upgrade" onClose={close} />
+      <DialogHeading id="layout-upgrade-title" title="Window layout upgrade" closeLabel="Close layout upgrade" onClose={close} />
       <div className="connection-scroll">
         <p>{summary(report)}</p>
         {report.dropped.length > 0 && <>

@@ -30,6 +30,7 @@ import ScrollStrip from '../kit/ScrollStrip'
 import SearchField from '../kit/SearchField'
 import Segmented from '../kit/Segmented'
 import { ZoomControls, ZoomStore } from '../kit/GraphZoom'
+import { useForcedColors } from '../live/LiveChart'
 import PlanHistoryButton, { PlanHistoryEmptyState } from './PlanHistoryButton'
 import { collectPlanMissingIndexes, formatMissingIndexImpact, resolveMissingIndexBatchDatabase, resolvePlanSqlConnectionId } from './missing-index-script'
 
@@ -77,7 +78,7 @@ function PlanTool({ icon, label, note, description, pressed, disabled, buttonRef
   readonly icon: IconId; readonly label: string; readonly note?: string; readonly description?: string; readonly pressed?: boolean; readonly disabled?: boolean
   readonly buttonRef?: Ref<HTMLButtonElement>; readonly run: () => void
 }) {
-  return <button ref={buttonRef} type="button" className="icon-button" aria-label={label} aria-description={description ?? note} title={note ? `${label}: ${note}` : label} aria-pressed={pressed} disabled={disabled} onClick={run}><Icon name={icon} /></button>
+  return <button ref={buttonRef} type="button" className="icon-button" aria-label={label} aria-description={[note, description].filter(Boolean).join('. ') || undefined} title={note ? `${label}: ${note}` : label} aria-pressed={pressed} disabled={disabled} onClick={run}><Icon name={icon} /></button>
 }
 const filterDebounceMs = 120
 
@@ -256,8 +257,11 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
   const [showSql, setShowSql] = useState(saved?.showSql ?? false)
   const [onScreen, setOnScreen] = useState(false)
   const [canvasOnScreen, setCanvasOnScreen] = useState(false)
+  const forced = useForcedColors()
+  const forcedRef = useRef(forced)
+  forcedRef.current = forced
   const active = visible && onScreen
-  const graphActive = active && canvasOnScreen && !showSql
+  const graphActive = active && canvasOnScreen && !showSql && !forced
   const sameLayoutContext = layoutState.scope === scope && layoutState.identity === identity
   const exactLayout = sameLayoutContext && layoutState.topology === topology
   const activeLayout = exactLayout ? layoutState : graphActive && sameLayoutContext && statements.length > 0 && !layoutState.error && layoutState.layout ? layoutState : undefined
@@ -418,7 +422,7 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
   const events = useRef({ onCameraChanged, onSelectionChanged })
   events.current = { onCameraChanged, onSelectionChanged }
   useImperativeHandle(controllerRef, () => ({ getCamera: () => camera.current ? { ...camera.current } : undefined,
-    drawsGraph: () => !!canvas.current && !gpuFailedRef.current,
+    drawsGraph: () => !!canvas.current && !gpuFailedRef.current && !forcedRef.current,
     statementArea: id => layoutRef.current.layout?.statements[layoutRef.current.statements.findIndex(entry => entry.id === id)],
     openAgain: () => canvas.current?.openAgain(),
     getSelectedOperator: () => latest.current.selected,
@@ -504,8 +508,8 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
       } else setLayoutState({ scope, identity, topology, error: reply.error })
     })
   }, [identity, scope, topology, retry, graphActive, planPreparation, released, layoutOwner, seat])
-  // With its operators read, a viewer whose graph is not in view (SQL shown, scrolled away) has nothing more to draw.
-  const ready = drawn || gpuFailed || !!content.error || !!content.empty || statements.length > 0 && (showSql || active && !canvasOnScreen)
+  // With its operators read, a viewer whose graph is not in view (SQL shown, forced colors, scrolled away) has nothing more to draw.
+  const ready = drawn || gpuFailed || !!content.error || !!content.empty || statements.length > 0 && (showSql || forced || active && !canvasOnScreen)
   const readyRef = useRef(onReady)
   readyRef.current = onReady
   useEffect(() => { if (ready) readyRef.current?.() }, [ready])
@@ -819,7 +823,8 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
     })
   }, [notifications])
   const noCapture = released && !sources.length
-  const noGraph = !content.layout || showSql || gpuFailed
+  const noGraph = !content.layout || showSql || gpuFailed || forced
+  const forcedNote = forced ? 'the graph is not drawn in high contrast' : undefined
   const placeholder = waiting ? waiting : noCapture ? live?.running ? 'An actual plan will appear here if SQL Server returns one.' : 'No actual plan is available for this query.'
     : statements.length || sources.length ? 'Preparing execution plans…' : 'Plans appear here when the query returns them.'
   // Always in view, however narrow the toolbar. The notices, which can come while a query runs, are first and so move none of the others.
@@ -890,7 +895,7 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
     </StateChipPopover>}
   </>
   // Half as wide beside another plan, the toolbar scrolls: the zoom then stays in view with the chips.
-  const zoom = <ZoomControls store={zoomStore} disabled={noGraph} fitLabel="Fit batch" onZoom={zoomPlan} onReset={resetPlanZoom} onFit={fitBatch} />
+  const zoom = <ZoomControls store={zoomStore} disabled={noGraph} note={forcedNote} fitLabel="Fit batch" onZoom={zoomPlan} onReset={resetPlanZoom} onFit={fitBatch} />
   return <section ref={viewer} className="plan-viewer" aria-label="Execution plan viewer" onKeyDownCapture={event => {
     if (event.key !== 'Escape' || !hovered) return
     canvas.current?.dismissHover()
@@ -909,14 +914,14 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
       <div className="plan-tools-group">
         <PlanTool buttonRef={outlineButton} icon="list-tree" label="Outline" pressed={outline} run={() => void settings.toggle('queryResults.plan.outline')} />
         <PlanTool icon="list-flat" label="Properties" pressed={inspector} run={() => { if (compact) setCompactInspector(value => !value); else void settings.toggle('queryResults.plan.properties') }} />
-        <PlanTool icon="map" label="Minimap" pressed={minimap} disabled={showSql || minimapState === 'small'}
-          note={showSql ? undefined : minimapState === 'small' ? 'the graph is too small to show it' : minimapState === 'whole' ? 'shows when part of the plan is out of view' : undefined} run={() => void settings.toggle('queryResults.plan.minimap')} />
-        <PlanTool icon="row-flow" label="Row flow" pressed={flow} disabled={showSql} description="Edge width uses logarithmic row counts. Actual is measured, Est. is estimated, Live partial is incomplete, and unavailable is unknown. Estimates without execution counts are per execution." run={() => void settings.toggle('queryResults.plan.rowFlow')} />
+        <PlanTool icon="map" label="Minimap" pressed={minimap} disabled={showSql || forced || minimapState === 'small'}
+          note={forcedNote ?? (showSql ? undefined : minimapState === 'small' ? 'the graph is too small to show it' : minimapState === 'whole' ? 'shows when part of the plan is out of view' : undefined)} run={() => void settings.toggle('queryResults.plan.minimap')} />
+        <PlanTool icon="row-flow" label="Row flow" pressed={flow} disabled={showSql || forced} note={forcedNote} description="Edge width uses logarithmic row counts. Actual is measured, Est. is estimated, Live partial is incomplete, and unavailable is unknown. Estimates without execution counts are per execution." run={() => void settings.toggle('queryResults.plan.rowFlow')} />
       </div>
       <span className="toolbar-divider" aria-hidden="true" />
       <div className="plan-tools-group">
-        <PlanTool icon={collapsed.has(selected) ? 'unfold' : 'fold'} label={collapsed.has(selected) ? 'Expand inputs' : 'Collapse inputs'} disabled={showSql || !selectedNode || !branches.has(selected)} run={() => toggleBranch(selected)} />
-        <PlanTool icon="expand-all" label="Expand all" disabled={showSql || !collapsed.size} run={() => setCollapsed(new Set())} />
+        <PlanTool icon={collapsed.has(selected) ? 'unfold' : 'fold'} label={collapsed.has(selected) ? 'Expand inputs' : 'Collapse inputs'} disabled={showSql || forced || !selectedNode || !branches.has(selected)} note={forcedNote} run={() => toggleBranch(selected)} />
+        <PlanTool icon="expand-all" label="Expand all" disabled={showSql || forced || !collapsed.size} note={forcedNote} run={() => setCollapsed(new Set())} />
       </div>
       <span className="toolbar-divider" aria-hidden="true" />
       <select className="ui-field" aria-label="Plan statement" title="Statement" value={current?.id ?? ''} onChange={event => selectStatement(event.target.value)} disabled={!content.statements.length}>
@@ -927,7 +932,7 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
         })}
       </select>
       <div className="plan-tools-group">
-        <PlanTool icon="fit-statement" label="Fit statement" disabled={noGraph} run={() => canvas.current?.fit(activeStatement)} />
+        <PlanTool icon="fit-statement" label="Fit statement" disabled={noGraph} note={forcedNote} run={() => canvas.current?.fit(activeStatement)} />
         {!paired && zoom}
       </div>
       <span className="toolbar-divider" aria-hidden="true" />
@@ -950,16 +955,22 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
         <SearchField inputRef={filterInput} className="plan-outline-search" label="Find plan operators" placeholder="Find operators or objects" maxLength={256} value={query} onChange={text => { setQuery(text); outlineScrollApi.current?.syncScroll(0) }} />
         <div className="plan-outline-meta">
           <label className="plan-warning-filter"><input type="checkbox" checked={warningsOnly} onChange={event => { setWarningsOnly(event.target.checked); outlineScrollApi.current?.syncScroll(0) }} />Warnings only ({warnings})</label>
-          <span className="plan-outline-summary" role="status">{counted(shown.length, appliedQuery.trim() || warningsOnly ? 'matching operator' : 'operator')}{ranking !== 'plan' ? ' available' : ''}</span>
+          <span className="plan-outline-summary" role="status">{appliedQuery.trim() || warningsOnly ? counted(shown.length, 'match', 'matches') : ranking === 'plan' ? counted(shown.length, 'operator') : `${shown.length} ranked`}</span>
         </div>
         <div className="plan-outline-actions">
-          <select className="plan-ranking" aria-label="Operator ranking" aria-description="Descending available values, including measured zero. Estimated cost is an optimizer estimate derived from each operator's subtree cost minus its direct inputs. CPU sums threads; elapsed is the maximum thread in milliseconds. Operator times may overlap. Row discrepancy compares total rows to all estimated executions. Live totals are partial." value={ranking} onChange={event => { setRanking(event.target.value as OperatorRanking); outlineScrollApi.current?.syncScroll(0) }}>
+          <select className="ui-field plan-ranking" aria-label="Operator ranking" aria-description="Descending available values, including measured zero. Estimated cost is an optimizer estimate derived from each operator's subtree cost minus its direct inputs. CPU sums threads; elapsed is the maximum thread in milliseconds. Operator times may overlap. Row discrepancy compares total rows to all estimated executions. Live totals are partial." value={ranking} onChange={event => { setRanking(event.target.value as OperatorRanking); outlineScrollApi.current?.syncScroll(0) }}>
             <option value="plan">Plan order</option><option value="cost">Estimated cost · optimizer</option><option value="cpu">CPU · summed threads</option><option value="elapsed">Elapsed · max thread</option><option value="rows">Row-estimate discrepancy</option>
           </select></div>
-        <PlanOperatorTree shown={shown} selected={selected} branches={branches} collapsed={collapsed} ranking={ranking}
-          operatorCosts={operatorCosts} allNodes={allNodes} statements={content.statements} marks={marks} labelId={labelId}
-          outline={outline} topology={topology} treeRef={tree} outlineScrollRef={outlineScroll} revealRef={reveal}
-          scrollApiRef={outlineScrollApi} outlineMenu={outlineMenu} rowMenu={rowMenu} onChoose={stableChoose} onNavigate={stableNavigate} onCopy={copyOperator} />
+        <div className="plan-outline-list">
+          <PlanOperatorTree shown={shown} selected={selected} branches={branches} collapsed={collapsed} ranking={ranking}
+            operatorCosts={operatorCosts} allNodes={allNodes} statements={content.statements} marks={marks} labelId={labelId}
+            outline={outline} topology={topology} treeRef={tree} outlineScrollRef={outlineScroll} revealRef={reveal}
+            scrollApiRef={outlineScrollApi} outlineMenu={outlineMenu} rowMenu={rowMenu} onChoose={stableChoose} onNavigate={stableNavigate} onCopy={copyOperator} />
+          {shown.length === 0 && filterActive && allNodes.size > 0 && <div className="plan-outline-empty">
+            <p>No operators match.</p>
+            <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => { clearFilter(); filterInput.current?.focus({ preventScroll: true }) }}>Clear filters</button>
+          </div>}
+        </div>
       </aside>
       {outline && <PlanPaneSizer name="outline" value={outlineShown} minimum={120} room={bodyWidth} defaultWidth={220} resize={setOutlineWidth} commit={value => void settings.choose('queryResults.plan.outlineWidth', value)} />}
       <div className="plan-canvas-shell">

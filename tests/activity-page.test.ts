@@ -145,14 +145,18 @@ describe('Activity Monitor page', () => {
     const answers: ((value: Awaited<ReturnType<typeof fx.api.activityBufferPoolSnapshot>>) => void)[] = []
     fx.api.activityBufferPoolSnapshot.mockImplementation(() => new Promise(resolve => { answers.push(resolve) }))
     const start = () => act(async () => { void fx.activity.captureBufferPoolSnapshot(fx.documentId) })
-    press('Capture Buffer Pool Snapshot…')
+    act(() => own().focus())
+    expect(document.activeElement).toBe(own())
     await start()
     expect([document.activeElement, own().textContent]).toEqual([own(), 'Cancel Snapshot'])
-    const cancel = press('Cancel')
-    await act(async () => { cancel.click() })
+    // Cancelled from the toolbar, and started again from the page of a failed one, whose button goes with it.
+    await act(async () => { own().click() })
     expect([document.activeElement, own().textContent]).toEqual([own(), 'Capture Buffer Pool Snapshot…'])
     await start()
-    press('Cancel')
+    await act(async () => { answers.at(-1)!({ ok: false, error: 'Snapshot timed out.', code: 'TIMEOUT' }) })
+    const again = press('Try Again')
+    await act(async () => { again.click() })
+    expect([document.activeElement, own().textContent]).toEqual([own(), 'Cancel Snapshot'])
     await act(async () => { answers.at(-1)!({ ok: true, value: { databases: [], totalCachedMb: 0, totalDirtyMb: 0, totalFreeSpaceMb: 0, totalPages: 0, truncated: false, elapsedMs: 1 } }) })
     expect(fx.activity.get(fx.documentId)!.bufferPool.status).toBe('ready')
     expect(document.activeElement).toBe(own())
@@ -215,6 +219,22 @@ describe('Activity Monitor page', () => {
   it('keeps the filter box and Clear filters out of the part of the Sessions toolbar that scrolls', async () => {
     const { host } = await monitor()
     for (const control of ['input[type="search"]', '[aria-label="Clear filters"]']) expect(host.querySelector(`.activity-pane-strip ${control}`)!.closest('.scroll-strip-end'), control).not.toBeNull()
+  })
+
+  it('offers the same minute interval in the header and Set Refresh Interval', async () => {
+    const fx = await monitor()
+    const minute = fx.host.querySelector('[aria-label="Refresh interval"] option[value="60"]')!
+    expect(minute.textContent).toBe('Every 1 min')
+    await act(async () => { await fx.commands.execute('activity.setInterval', { tabId: fx.documentId }, 'palette') })
+    expect(fx.quickInput.getSnapshot().rows.find(row => row.item.id === '60')?.item.label).toBe(minute.textContent)
+  })
+
+  it('keeps both plan actions at the end of the toolbar in either session table', async () => {
+    const fx = await monitor()
+    for (const pane of ['processes', 'activeQueries'] as const) {
+      await act(async () => { fx.activity.setPane(fx.documentId, 'primary', pane) })
+      for (const name of ['Live Plan', 'Cached Plan']) expect(tool(fx.host, name).closest('.scroll-strip-end'), pane).not.toBeNull()
+    }
   })
 
   it('says the filter in the filter box\'s tooltip, the only words an icon-sized box has', async () => {
@@ -356,10 +376,10 @@ describe('Activity Monitor page', () => {
     expect(details.querySelector('.activity-details-foot')!.textContent).toBe('Read at 14:05:00 in 12 ms')
     const needing = () => [...['View live plan', 'View cached plan', 'Refresh details'].map(name => details.querySelector<HTMLButtonElement>(`[aria-label="${name}"]`)!), ...details.querySelectorAll<HTMLButtonElement>('.activity-details-load button'),
       ...[...fx.host.querySelectorAll<HTMLButtonElement>('[data-activity-grid="tempdbMemory"] button')].filter(button => button.textContent === 'Capture Buffer Pool Snapshot…')]
-    expect(needing().map(button => button.disabled)).toEqual([false, false, false, false, false, false])
+    expect(needing().map(button => button.disabled)).toEqual([false, false, false, false, false])
     await act(async () => { fx.connections.remove('c1') })
     await fx.show({ ...fx.liveViews.last.handle.getSnapshot(), status: 'ended', ended: { ended: 'disconnected', ticks: 1, elapsedMs: 1 } })
-    expect(needing()).toHaveLength(6)
+    expect(needing()).toHaveLength(5)
     for (const button of needing()) expect([button.disabled, button.title.includes('Reconnect to the server first.')], button.ariaLabel ?? button.textContent!).toEqual([true, true])
   })
 

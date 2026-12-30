@@ -233,7 +233,7 @@ login in none of the roles gets PERMISSION_DENIED naming them; with Agent stoppe
 says why (AGENT_DISABLED). The node's chips say the Agent service's state when it is not running and the jobs running, and its
 sublabel says Agent XPs disabled while that option is 0 (Live status). Where xp_enumerrorlogs returns no list (SQL Server on
 Linux), Error Logs lists Current alone. The Jobs folder filters by Name, Owner, Creation Date and Category, and its Filter by
-category › (Filter by Category… on macOS) sets the Category filter from a list of the categories (docs/sql-server-agent.md, Job
+Category › (Filter by Category… on macOS) sets the Category filter from a list of the categories (docs/sql-server-agent.md, Job
 categories). Search Objects finds the jobs the login may read, operators and, where the Alerts folder
 is served, alerts; Ctrl+Q reveals them below the node. Copy Name copies
 a job, alert, operator or proxy name unquoted, as the msdb procedures take it. The platform gates come from the Agent catalogue:
@@ -301,8 +301,8 @@ Inserts is what dragging the node into a query or Copy Name produces; names are 
 | `rule` | Rule | `schemaObject` | `law` | Rule | Yes | `[schema].[name]` |
 | `default` | Default | `schemaObject` | `symbol-constant` | Default | Yes | `[schema].[name]` |
 | `securityPolicy` | Security Policy | `schemaObject` | `shield` | SecurityPolicy | Yes | `[schema].[name]` |
-| `column` | Column | `child` | `symbol-field`; `primaryKey` → `key`; `foreignKey` → `references`; `computed` → `symbol-operator` | Column | No | `[name]` |
-| `key` | Key | `child` | `key`; `unique` → `symbol-key`; `foreign` → `references` | Index; `foreign` → ForeignKey | Yes | `[name]` |
+| `column` | Column | `child` | `symbol-field`; `primaryKey` → `key`; `foreignKey` → `key-arrow`; `computed` → `symbol-operator` | Column | No | `[name]` |
+| `key` | Key | `child` | `key`; `unique` → `symbol-key`; `foreign` → `key-arrow` | Index; `foreign` → ForeignKey | Yes | `[name]` |
 | `constraint` | Constraint | `child` | `pass`; `default` → `symbol-constant`; `edge` → `link` | Check; `default` → DefaultConstraint; `edge` → EdgeConstraint | Yes | `[name]` |
 | `trigger` | Trigger | `child` | `zap` | Trigger | Yes | `[name]` |
 | `index` | Index | `child` | `list-ordered`; `clusteredColumnstore` → `layers`; `nonclusteredColumnstore` → `layers` | Index | Yes | `[name]` |
@@ -435,7 +435,8 @@ out, the address of a named connection or the domain, then the version and login
 the full name. Connect's list of connections cuts names the same way. While a server is disconnected, its state takes the
 place of the version and login ("corp.contoso.com · Disconnected").
 
-Servers scrolled out of view stay as bands at the top and bottom edge. A band is filled only when its server is selected.
+Servers scrolled out of view stay as bands at the top and bottom edges. Each band keeps its server's indentation
+within a connection folder. A band is filled only when its server is selected.
 One line, in the connection's color if it has one, lies between two servers and above each of them. While several servers
 are picked for a multi-server query, a check box takes the place of each server's icon and the selection bar lies over
 the footer, so no row moves ([Multi-server queries](multi-server-query.md)).
@@ -457,7 +458,8 @@ taken or the backend refuses one at its 32 a server ([docs/ipc.md](ipc.md#live-s
 its slot first. A server's live views read in turn, 8 at once, so with many open they update less often than asked.
 Neither is silent: the pane's footer says **Live status slowed to 6 s** (Slowed to 6 s when the pane is narrow) while
 Object Explorer's views read slower than asked, and **Live status waiting** while one waits for a free slot, each with a
-tooltip saying why and what helps. While waiting, job chips stay as last read, faded, and their tooltips and the row's
+tooltip saying why and what helps. The slower refresh rate while you work in SSIS Studio does not trigger this warning
+when you return. While waiting, job chips stay as last read, faded, and their tooltips and the row's
 accessible name say as of when; they come back by themselves once a slot frees. Only the chips, **(filtered)** and a
 folder's item count give way at a row's end: a preset environment's tag (PROD, STAGING) and the connection dot keep
 their size, a custom environment's tag is capped, and the label gives up the row's empty space first. The dot is filled

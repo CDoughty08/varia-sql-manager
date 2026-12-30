@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type FocusEvent, type KeyboardEvent, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type FocusEvent, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react'
 import { commandDescriptor } from '../../../shared/commands/catalog'
 import type { Platform } from '../../../shared/commands/keybindings'
 import { menuTitle } from '../../../shared/commands/menus'
@@ -10,7 +10,7 @@ import { useCommandsEnabled, useCommandsToggled, useKeybindingsRevision } from '
 import { observeResize } from '../core/windows'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
-import { pendingReveal, restoredSection, revealBy, scrolledTo, sectionKey, sectionLabel, selectSection, setScriptOpen, spySection, toggleSection, resizeScript, verbTooltip, type FrameState, type SectionInfo } from './document-frame'
+import { frameLimits, pendingReveal, restoredSection, revealBy, scrolledTo, sectionKey, sectionLabel, selectSection, setScriptOpen, spySection, toggleSection, resizeScript, verbTooltip, type FrameState, type SectionInfo } from './document-frame'
 import { useHeldFocus } from './held-focus'
 import ScriptDrawer, { type ScriptDrawerProps } from './ScriptDrawer'
 import { PillTooltips } from './StatusPill'
@@ -39,6 +39,8 @@ export interface Verb {
   readonly short?: string
   /** The longest words the button may show: it keeps room for them, so a label that changes (Save's count) moves nothing beside it. */
   readonly reserve?: string
+  /** `label` names what the next press does (Resume while paused), so the button is not a pressed toggle as well: "Resume, pressed" reads as resumed. */
+  readonly labelSaysState?: boolean
   /** Why the verb cannot run now (what a Create still needs): added to its tooltip while it is unavailable. */
   readonly reason?: string
   /** For the header of a part of a document (Operations' preview), which the command does not see until the part has focus:
@@ -49,7 +51,7 @@ export interface Verb {
 }
 /**
  * A verb as the header draws it, with its state and its key worked out. `pressed` is set for a command with a `toggled`
- * condition (Split View), whose button then says whether it is on (`aria-pressed`).
+ * condition (Split View), whose button then says whether it is on (`aria-pressed`), unless its label says so.
  */
 export interface HeaderVerb { readonly key: string; readonly command?: CommandId; readonly label: string; readonly title: string; readonly icon?: IconId; readonly emphasis?: Verb['emphasis']; readonly short?: string; readonly reserve?: string; readonly disabled: boolean; readonly pressed?: boolean; readonly run: () => void }
 export interface FrameSection extends SectionInfo {
@@ -273,6 +275,8 @@ export function FrameSectionView({ id, section, collapsed, onToggle }: { readonl
 export interface DocumentFrameViewProps extends Omit<HeaderProps, 'verbs'> {
   readonly verbs?: readonly HeaderVerb[]
   readonly facts?: readonly Fact[]
+  /** At the far end of the fact line, which stays one line and as high as it was: why what is shown has stopped, and what to do. */
+  readonly factsEnd?: ReactNode
   /** What the document says about its last action, between the header and the content: an InlineError, a notice. */
   readonly banner?: ReactNode
   /** Sections with a list beside them; without them the frame shows `children` under the header. */
@@ -303,13 +307,13 @@ export interface DocumentFrameViewProps extends Omit<HeaderProps, 'verbs'> {
  * service, and every change goes back through `onFrame`.
  */
 export function DocumentFrameView(props: DocumentFrameViewProps) {
-  const { id, title, crumbs, subtitle, state, tools, verbs, facts = [], banner, sections, brief, body, children, outcome, hint, frame, onFrame, script, attributes, onKeyDown } = props
+  const { id, title, crumbs, subtitle, state, tools, verbs, facts = [], factsEnd, banner, sections, brief, body, children, outcome, hint, frame, onFrame, script, attributes, onKeyDown } = props
   const change = onFrame ?? (() => {})
   // A run begun from a field (Enter in New Database, Ctrl+S) turns the fields off: Stop has the focus until the field can take it back.
   const root = useRef<HTMLDivElement>(null), heldFocus = useHeldFocus(root, () => undefined, () => runStop(root.current))
   return <div ref={root} className="document-frame" role="region" aria-labelledby={`${id}-title`} data-document-frame={id} {...attributes} onKeyDown={onKeyDown} {...heldFocus}>
     <DocumentHeader id={id} title={title} crumbs={crumbs} subtitle={subtitle} state={state} tools={tools} verbs={verbs} />
-    {facts.length > 0 && <FactLine facts={facts} />}
+    {factsEnd ? <div className="document-facts-row"><FactLine facts={facts} />{factsEnd}</div> : facts.length > 0 && <FactLine facts={facts} />}
     {banner && <div className="document-banner">{banner}</div>}
     {body ?? (sections && frame ? <DocumentSections id={id} title={title} sections={sections} brief={brief} frame={frame} onFrame={change} /> : <div className="document-content">{children}</div>)}
     {outcome && <div className="document-outcome">{outcome}</div>}
@@ -334,7 +338,7 @@ export function DocumentSections({ id, title, lead, sections, brief = false, fra
   // (the effect below), which counts as chosen so the end of the scroll keeps it marked.
   // A section the owner showed before it was listed (a job's History while the job loads) is scrolled to once it is.
   const restored = useRef(restoredSection(frame, sections) ?? pendingReveal(frame, sections)).current
-  const restoring = useRef(restored !== undefined)
+  const holding = useRef(restored !== undefined)
   const chosen = useRef<string | undefined>(restored)
   const reveal = useRef<string | undefined>(restored)
   const pending = useRef<(() => void) | undefined>(undefined)
@@ -343,7 +347,7 @@ export function DocumentSections({ id, title, lead, sections, brief = false, fra
   const revealed = useRef(frame.reveal)
   if (frame.reveal !== revealed.current) {
     revealed.current = frame.reveal
-    restoring.current = false
+    holding.current = true
     chosen.current = frame.section
     reveal.current = frame.section
   }
@@ -353,7 +357,7 @@ export function DocumentSections({ id, title, lead, sections, brief = false, fra
     wasBrief.current = brief
     const marked = brief ? undefined : restoredSection(frame, sections)
     if (marked) {
-      restoring.current = false
+      holding.current = true
       chosen.current = marked
       reveal.current = marked
     }
@@ -368,7 +372,7 @@ export function DocumentSections({ id, title, lead, sections, brief = false, fra
     if (element) column.scrollTop = topOf(target, element)
   })
   const choose = (section: string) => {
-    restoring.current = false
+    holding.current = true
     chosen.current = section
     const element = content.current?.querySelector<HTMLElement>(`#${CSS.escape(sectionDomId(id, section))}`)
     // An open section scrolls now; a collapsed one once it has opened (the render that opens it runs the effect above).
@@ -377,10 +381,22 @@ export function DocumentSections({ id, title, lead, sections, brief = false, fra
     onFrame(selectSection(frame, sections, section))
   }
   const scrollInput = () => {
-    if (!restoring.current) return
-    restoring.current = false
+    if (!holding.current && chosen.current === undefined && reveal.current === undefined) return
+    holding.current = false
     chosen.current = undefined
     reveal.current = undefined
+  }
+  const interactiveControl = 'button, input, select, textarea, a[href], label, [role="button"], [role="option"], [role="combobox"], [role="listbox"], [role="grid"], [role="row"], [role="gridcell"], [role="tab"], [role="checkbox"], [role="switch"]'
+  const insideChosenControl = (event: PointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0 || chosen.current === undefined) return false
+    const target = event.target as HTMLElement | null
+    if (!target || target === content.current) return false
+    const section = target.closest<HTMLElement>('section[data-section]')?.dataset.section
+    return section === chosen.current && !!target.closest(interactiveControl)
+  }
+  const onSectionFocus = (event: FocusEvent<HTMLDivElement>) => {
+    const section = (event.target as HTMLElement).closest<HTMLElement>('section[data-section]')?.dataset.section
+    if (section && chosen.current !== undefined && section !== chosen.current) scrollInput()
   }
   const scrollKey = (event: KeyboardEvent<HTMLDivElement>) => {
     const target = event.target as HTMLElement
@@ -401,19 +417,35 @@ export function DocumentSections({ id, title, lead, sections, brief = false, fra
       if (brief) return
       const tops = sections.map(section => column.querySelector<HTMLElement>(`#${CSS.escape(sectionDomId(id, section.id))}`)?.offsetTop ?? 0)
       const chosenIndex = chosen.current === undefined ? undefined : sections.findIndex(section => section.id === chosen.current)
-      const index = spySection(tops, column, chosenIndex)
-      // Only remount restoration survives layout changes until scroll input; ordinary choices keep the original rule.
-      if (!restoring.current && column.scrollTop + column.clientHeight < column.scrollHeight - 1) chosen.current = undefined
+      const index = spySection(tops, column, chosenIndex, holding.current)
+      if (holding.current && index !== chosenIndex) {
+        holding.current = false
+        chosen.current = undefined
+      } else if (!holding.current && column.scrollTop + column.clientHeight < column.scrollHeight - 1) {
+        chosen.current = undefined
+      }
       if (index >= 0) onFrame(scrolledTo(frame, sections[index].id))
     })
   }
-  // SectionNav handles Tab into the content and stops propagation, so release restoration before that transfer.
-  return <div className="document-body" onKeyDownCapture={event => { if (!event.defaultPrevented && event.key === 'Tab') scrollInput() }}>
+  return <div className="document-body" onKeyDownCapture={event => {
+    if (event.defaultPrevented || event.key !== 'Tab') return
+    const target = event.target as HTMLElement | null
+    if (chosen.current !== undefined) {
+      if (target?.closest<HTMLElement>('section[data-section]')?.dataset.section === chosen.current) return
+      if (target?.closest('.document-nav')) {
+        const column = content.current
+        const sectionEl = column?.querySelector<HTMLElement>(`#${CSS.escape(sectionDomId(id, chosen.current))}`)
+        if (column && sectionEl && sectionEl.offsetTop > column.scrollTop + frameLimits.spyOffset) return
+      }
+    }
+    scrollInput()
+  }}>
     {sections.length > 1 && <SectionNav id={id} sections={sections} current={frame.section} onChoose={choose} />}
     {/* A tab stop of its own, so PageDown, PageUp and Space page through a section taller than the view; the list's keys
         only go from heading to heading. */}
     <div className="document-content document-sections" ref={content} onScroll={scrolled} onWheel={scrollInput} onTouchMove={scrollInput}
-      onPointerDownCapture={scrollInput}
+      onPointerDownCapture={event => { if (!insideChosenControl(event)) scrollInput() }}
+      onFocusCapture={onSectionFocus}
       onKeyDown={scrollKey}
       role="region" aria-label={`${title} sections`} tabIndex={0}>
       {lead}
@@ -443,7 +475,7 @@ export function headerVerbs(verbs: readonly Verb[], { platform, settings, enable
     const disabled = verb.disabled ?? !enabled[index]
     return {
       key: `${verb.command}-${index}`, command: verb.command, label, title: verbTooltip(label, keyOf(verb.command), disabled ? verb.reason : undefined), icon: verb.icon ?? descriptor.icon, emphasis: verb.emphasis, ...(verb.short === undefined ? {} : { short: verb.short }), ...(verb.reserve === undefined ? {} : { reserve: verb.reserve }),
-      disabled, ...(verb.pressed !== undefined ? { pressed: verb.pressed } : descriptor.toggled === undefined ? {} : { pressed: !!toggled[index] }), run: verb.run ?? (() => execute(verb.command, verb.args))
+      disabled, ...(verb.labelSaysState ? {} : verb.pressed !== undefined ? { pressed: verb.pressed } : descriptor.toggled === undefined ? {} : { pressed: !!toggled[index] }), run: verb.run ?? (() => execute(verb.command, verb.args))
     }
   })
 }

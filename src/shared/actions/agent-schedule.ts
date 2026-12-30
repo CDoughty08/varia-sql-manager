@@ -155,7 +155,9 @@ export function jobScheduleChangeCount(base: readonly JobScheduleEntry[], entrie
 
 export const jobScheduleText = {
   readOnly: (owner: string) => `Owned by ${owner}: only its owner and sysadmin can change it. Copy it for this job to change when this job runs.`,
+  readOnlyView: (owner: string) => `Owned by ${owner}: only its owner and sysadmin can change it.`,
   unknownOwner: 'Owned by another login: only its owner and sysadmin can change it. Copy it for this job to change when this job runs.',
+  unknownOwnerView: 'Owned by another login: only its owner and sysadmin can change it.',
   copy: 'Copy for this job only',
   sharedEdited: (count: number) => `Also used by ${count === 1 ? 'one other job' : `${count} other jobs`}.`,
   sharedQuiet: (count: number) => `A change here applies to ${count === 1 ? 'it' : 'them'} too:`,
@@ -180,6 +182,7 @@ export const jobScheduleText = {
   unguarded: 'This schedule\'s version could not be read, so it cannot be attached. Search again, or reload the job.',
   needsFix: 'needs a fix before Save',
   unread: `Varia could not read this schedule's version, so it cannot change it here. Copy it for this job to change when this job runs.`,
+  unreadView: `Varia could not read this schedule's version, so it cannot change it here.`,
   unseen: 'SQL Server Agent does not show you this schedule, so only its owner or a sysadmin can detach it from this job.',
   pickedGone: (count: number) => count === 1 ? 'A shared schedule you attached was deleted since, so it is no longer attached.' : `${count} shared schedules you attached were deleted since, so they are no longer attached.`,
   onlyYourJobs: 'Only your own jobs are listed.',

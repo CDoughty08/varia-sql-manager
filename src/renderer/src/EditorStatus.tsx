@@ -76,6 +76,7 @@ export default function EditorStatus({ tab, status }: { readonly tab?: QueryTab;
   const values = useServiceSnapshot(settings).values
   const [popoverOpen, setPopoverOpen] = useState(false)
   const [popoverAutoFocus, setPopoverAutoFocus] = useState(false)
+  const openedByKeyboard = useRef(false)
   const sqlTriggerRef = useRef<HTMLButtonElement>(null)
   const popoverId = useId()
   const active = tab ?? list.find(document => document.id === activeId)
@@ -84,8 +85,13 @@ export default function EditorStatus({ tab, status }: { readonly tab?: QueryTab;
   const closePopover = useCallback((restoreFocus = false) => {
     setPopoverOpen(false)
     setPopoverAutoFocus(false)
-    if (restoreFocus) sqlTriggerRef.current?.focus({ preventScroll: true })
-  }, [])
+    if (!restoreFocus) return
+    if (openedByKeyboard.current) sqlTriggerRef.current?.focus({ preventScroll: true })
+    else {
+      if (tab && tab.id !== activeId) documents.activate(tab.id)
+      documents.focusActive()
+    }
+  }, [activeId, documents, tab])
 
   useEffect(() => {
     if (!active || !isQueryDocument(active)) setPopoverOpen(false)
@@ -98,6 +104,9 @@ export default function EditorStatus({ tab, status }: { readonly tab?: QueryTab;
     </span>
   }
   const file = active.file
+  const position = `Line ${caret.line}, column ${caret.column}, character ${caret.character}`
+  const count = caret.cursors ? `${caret.cursors} cursors` : undefined
+  const goToLine = withKey('Go to line', goToLineKey)
   const encoding = documentEncodingLabel(file, values['environment.documents.saveWithSpecificEncoding'] ? values['environment.documents.saveEncoding'] : undefined)
   // A BigQuery tab's IntelliSense is Varia's IndexCompletionService; SQL Server's uses ScriptDom + IndexLookup.
   const bigQueryLanguage = isQueryDocument(active) ? indexCompletion.availability(active.id) : undefined
@@ -118,9 +127,13 @@ export default function EditorStatus({ tab, status }: { readonly tab?: QueryTab;
         onClick={event => {
           if (!modalOpen() && !menus?.ownsKeyboard()) {
             const keyboard = event.detail === 0
-            const next = !popoverOpen
-            setPopoverOpen(next)
-            setPopoverAutoFocus(next && keyboard)
+            if (popoverOpen) {
+              closePopover(true)
+            } else {
+              openedByKeyboard.current = keyboard
+              setPopoverOpen(true)
+              setPopoverAutoFocus(keyboard)
+            }
           }
         }}>
         <Icon name={sqlChip.icon} /><span>{sqlChip.label}</span>
@@ -131,10 +144,19 @@ export default function EditorStatus({ tab, status }: { readonly tab?: QueryTab;
       {issues && <span className="visually-hidden" role="status" aria-live="polite" aria-label="SQL query issues" title={issues.detail}>{issues.label}</span>}
     </span>}
     <span className="editor-status-group editor-status-caret">
-      <button type="button" className="editor-status-position editor-status-action" disabled={!canGoToLine} title={withKey('Go to line', goToLineKey)} aria-label={`Line ${caret.line}, column ${caret.column}, character ${caret.character}`}
-        onClick={() => { if (tab && tab.id !== activeId) documents.activate(tab.id); void commands.execute('edit.goToLine', undefined, 'toolbar') }}><span><ReservedLabel text={`Ln ${caret.line}`} options={['Ln 999']} /></span><span><ReservedLabel text={`Col ${caret.column}`} options={['Col 999']} /></span><span className="editor-status-character"><ReservedLabel text={`Ch ${caret.character}`} options={['Ch 999']} /></span></button>
+      <button type="button" className="editor-status-position editor-status-action" disabled={!canGoToLine} title={count ? `${goToLine} · ${position}` : goToLine} aria-label={count ? `${count}. ${position}. ${goToLine}` : position}
+        onClick={() => { if (tab && tab.id !== activeId) documents.activate(tab.id); void commands.execute('edit.goToLine', undefined, 'toolbar') }}>
+        <span className="editor-status-coordinates" aria-hidden={!!count || undefined}>
+          <span><ReservedLabel text={`Ln ${caret.line}`} options={['Ln 999']} /></span>
+          <span><ReservedLabel text={`Col ${caret.column}`} options={['Col 999']} /></span>
+          <span className="editor-status-character"><ReservedLabel text={`Ch ${caret.character}`} options={['Ch 999']} /></span>
+        </span>
+        {count && <span>{count}</span>}
+      </button>
       <button type="button" className="editor-status-mode editor-status-action" disabled={!canToggleMode} aria-pressed={mode === 'overtype'} aria-label={mode === 'insert' ? 'Switch to overtype mode' : 'Switch to insert mode'} title={mode === 'insert' ? 'Insert mode (Insert switches to overtype). Click to switch to overtype.' : 'Overtype mode (Insert switches to insert). Click to switch to insert.'}
-        onClick={() => { if (tab && tab.id !== activeId) documents.activate(tab.id); void commands.execute('editor.toggleOvertype', undefined, 'toolbar'); documents.focusActive() }}>{mode === 'insert' ? 'INS' : 'OVR'}</button>
+        onClick={() => { if (tab && tab.id !== activeId) documents.activate(tab.id); void commands.execute('editor.toggleOvertype', undefined, 'toolbar'); documents.focusActive() }}>
+        <ReservedLabel text={mode === 'insert' ? 'INS' : 'OVR'} options={['INS', 'OVR']} />
+      </button>
     </span>
     <span className="editor-status-group editor-status-file">
       <span className="editor-status-eol" title="Line endings">{lineEndingLabel(caret.eol)}</span>

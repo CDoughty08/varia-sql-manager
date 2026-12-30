@@ -113,7 +113,13 @@ function createFakeMonaco() {
       this.scrollTop = 0
       for (const listener of this.modelListeners) listener()
     }
-    updateOptions(options: Record<string, unknown>) { Object.assign(this.lastOptions, options) }
+    getRawOptions() { return this.lastOptions }
+    updateOptions(options: Record<string, unknown>) {
+      const before = this.lastOptions.padding as { bottom: number } | undefined
+      const after = options.padding as { bottom: number } | undefined
+      if (before?.bottom !== undefined && after?.bottom !== undefined && before.bottom !== after.bottom) this.scrollHeight += after.bottom - before.bottom
+      Object.assign(this.lastOptions, options)
+    }
     layoutCalls = 0
     layoutWidgetCalls = 0
     viewportColumn = 96
@@ -125,6 +131,7 @@ function createFakeMonaco() {
     getScrolledVisiblePosition() { return this.scrolledPos }
     getScrollTop() { return this.scrollTop }
     getTopForLineNumber(line: number) { return this.lineTops[line] ?? (line - 1) * 19 }
+    getLineHeightForPosition() { return 19 }
     getScrollHeight() { return this.scrollHeight }
     setScrollTop(value: number) {
       if (value === this.scrollTop) return
@@ -567,6 +574,115 @@ describe('Monaco MessagesView lifecycle, decorations, Go to line, selection, and
     return { f, tabId, render, lines, host }
   }
 
+  it('leaves a log read while its run ends at the end, and shows the first error to a reader who comes after', () => {
+    for (const watched of [true, false]) {
+      const { f, tabId, render, lines } = messageViews()
+      f.results.begin(tabId, 'live')
+      const messages: MessageEntry[] = [{ text: 'Line 0', kind: 'print' }, { text: 'Msg 1, Level 16', kind: 'error' }, ...lines]
+      f.resultClient.emit('live', { type: 'messages', messages })
+      const end = (editor: ReturnType<typeof render>) => editor.getScrollHeight() - editor.getLayoutInfo().height
+      const reading = render()
+      expect(reading.getScrollTop()).toBe(end(reading))
+      if (!watched) render('hidden')
+      f.results.finish(tabId, 'live', { summary: summaryOf([], { status: 'completedWithErrors', messages }) })
+      const ended = render()
+      expect(ended.getScrollTop(), String(watched)).toBe(watched ? end(ended) : 19)
+      // Neither jumps when the log is shown again.
+      ended.emitScroll(11, 23, 195)
+      render('hidden')
+      expect(render().getScrollTop()).toBe(195)
+    }
+  })
+
+  it.each([[6, 0], [47, 42]])('reveals a strip error at a whole visual line with only %i pixels to scroll', (limit, expected) => {
+    const { f, tabId, render, lines } = messageViews()
+    f.results.begin(tabId, 'short')
+    const strip = render('strip')
+    strip.scrollHeight = strip.getLayoutInfo().height + limit
+    // The strip starts with 4px padding, then 19px lines. The first message can wrap.
+    strip.lineTops = { 1: 4, 2: 61 }
+    f.resultClient.emit('short', { type: 'messages', messages: [lines[0]!, { text: 'Failure', kind: 'error' }] })
+    expect(render('strip').getScrollTop()).toBe(expected)
+  })
+
+  it('reopens a following strip on a whole line after the user cancels', () => {
+    const { f, tabId, render, lines } = messageViews()
+    f.results.begin(tabId, 'cancel')
+    f.resultClient.emit('cancel', { type: 'messages', messages: lines })
+    const running = render('strip')
+    expect(running.getScrollTop()).toBe(running.getScrollHeight() - running.getLayoutInfo().height)
+    render('hidden')
+    void f.results.finish(tabId, 'cancel', { summary: summaryOf([descriptor(1)], { status: 'cancelled', messages: [...lines, { text: 'The query was canceled.', kind: 'error' }] }) })
+    const reopened = render('strip')
+    const limit = reopened.getScrollHeight() - reopened.getLayoutInfo().height
+    expect(reopened.getScrollTop()).toBe(Math.floor(limit / 19) * 19)
+  })
+
+  it('keeps a cancellation in view when the strip is shorter than one line', () => {
+    const { f, tabId, render, lines } = messageViews()
+    f.results.begin(tabId, 'cancel')
+    const strip = render('strip')
+    const layout = strip.getLayoutInfo()
+    strip.getLayoutInfo = () => ({ ...layout, height: 44 })
+    strip.getLineHeightForPosition = () => 48
+    strip.lineTops = { 1: 4, 4: 148 }
+    strip.scrollHeight = 4 + 4 * 48 + 6
+    const messages = [...lines.slice(0, 3), { text: 'The query was canceled.', kind: 'error' as const }]
+    void f.results.finish(tabId, 'cancel', { summary: summaryOf([descriptor(1)], { status: 'cancelled', messages }) })
+    expect(render('strip').getScrollTop()).toBe(148)
+  })
+
+  it('keeps the last error visible as a running strip grows and shrinks until the reader scrolls', () => {
+    const { f, tabId, render, lines } = messageViews()
+    f.results.begin(tabId, 'short')
+    let strip = render('strip')
+    const layout = strip.getLayoutInfo()
+    strip.getLayoutInfo = () => ({ ...layout, height: 72 })
+    strip.lineTops = { 1: 4, 4: 61 }
+    strip.scrollHeight = 4 + 4 * 19 + 6
+    f.resultClient.emit('short', { type: 'messages', messages: [...lines.slice(0, 3), { text: 'Failure', kind: 'error' }] })
+    const top = render('strip').getScrollTop()
+    expect(top).toBe(23)
+    expect(top + 72).toBeGreaterThanOrEqual(61 + 19)
+    expect(top + 72).toBeLessThanOrEqual(strip.getScrollHeight())
+    const resize = (height: number) => act(() => {
+      strip.getLayoutInfo = () => ({ ...layout, height })
+      // Monaco clamps the old position to the new end as the viewport grows.
+      strip.setScrollTop(Math.min(strip.getScrollTop(), Math.max(0, strip.getScrollHeight() - height)))
+      strip.emitLayout()
+    })
+    resize(88)
+    expect(strip.getScrollTop()).toBe(0)
+    resize(72)
+    expect(strip.getScrollTop()).toBe(23)
+    render('hidden')
+    strip = render('strip')
+    strip.lineTops = { 1: 4, 4: 61 }
+    strip.scrollHeight = 4 + 4 * 19 + (strip.lastOptions.padding as { bottom: number }).bottom
+    resize(88)
+    expect(strip.getScrollTop()).toBe(0)
+    resize(72)
+    expect(strip.getScrollTop()).toBe(23)
+    strip.emitScroll(1, 4, 5)
+    resize(88)
+    expect(strip.getScrollTop()).toBe(5)
+  })
+
+  it('keeps enough room for a manual scroll back to the last whole line after reopening', () => {
+    const { f, tabId, render, lines } = messageViews()
+    f.results.begin(tabId, 'read')
+    f.resultClient.emit('read', { type: 'messages', messages: [...lines, { text: 'Failure', kind: 'error' }] })
+    const strip = render('strip')
+    const top = strip.getScrollTop()
+    strip.emitScroll(1, 13, 0)
+    strip.emitScroll(51, 61, top)
+    render('hidden')
+    const reopened = render('strip')
+    // A real editor would clamp the restored offset if the extra padding were missing.
+    expect(reopened.getScrollTop()).toBe(top)
+    expect(top + reopened.getLayoutInfo().height).toBeLessThanOrEqual(reopened.getScrollHeight())
+  })
+
   it('keeps a paused reader and selection through hidden appends, then follows new output after scrolling back to the end', () => {
     const { f, tabId, render, lines } = messageViews()
     f.results.begin(tabId, 'live')
@@ -706,7 +822,8 @@ describe('Monaco MessagesView lifecycle, decorations, Go to line, selection, and
     }
     finish('first')
     const full = render()
-    expect(full.getScrollTop()).toBe(0)
+    // UI-138: the first visit to a finished run with errors jumps to the first error once, then preserves scroll on return.
+    expect(full.getScrollTop()).toBe(29 * 19)
     full.emitScroll(6, 18, 100)
     full.setSelection({ startLineNumber: 10, startColumn: 1, endLineNumber: 10, endColumn: 8 })
     const strip = render('strip')
@@ -730,7 +847,7 @@ describe('Monaco MessagesView lifecycle, decorations, Go to line, selection, and
     expect(outputTarget(closed.domNode)?.selectedText).toBe('Line 10')
     finish('replacement')
     const fresh = render()
-    expect(fresh.getScrollTop()).toBe(0)
+    expect(fresh.getScrollTop()).toBe(29 * 19)
     expect(outputTarget(fresh.domNode)?.selectedText).toBe('')
     expect(render('strip').getScrollTop()).toBe(29 * 19)
   })

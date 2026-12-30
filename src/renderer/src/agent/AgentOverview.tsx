@@ -10,9 +10,10 @@ import Icon from '../Icon'
 import DocumentFrame, { type Fact } from '../kit/DocumentFrame'
 import EmptyState from '../kit/EmptyState'
 import InlineError from '../kit/InlineError'
+import { LivePill } from '../kit/LivePill'
 import StatusPill from '../kit/StatusPill'
 import Tile, { failureTone, tileName } from '../kit/Tile'
-import { formatClock, liveLabel } from '../kit/format'
+import { formatClock } from '../kit/format'
 import { useFocusWhenRead } from '../kit/held-focus'
 import type { LiveSnapshot } from '../live/LiveService'
 import { probePillStatus } from '../live/status'
@@ -98,12 +99,11 @@ export default function AgentOverview({ documentId }: { readonly documentId: str
   const statusLabel = words ? (startupWord ? `${words.state} · ${startupWord}` : words.state) : 'Reading…'
   // Without the server nothing says what the service does now, so its last state gives way.
   const statusBadge = !connected ? <DisconnectedChip text={disconnectedViewText} /> : <span className="agent-overview-status" role="status" aria-label={`SQL Server Agent: ${words?.state ?? 'Reading…'}`}><StatusPill tone={serviceTone} label={statusLabel} /></span>
-  const liveText = liveLabel(probePillStatus(live, agentOverviewProbe, spec.intervalMs.default))
-  const checkedText = probe?.lastSampleAt !== undefined ? `${formatClock(probe.lastSampleAt)} · ${liveText}` : liveText
+  const liveBadge = connected && !unavailable && <LivePill {...probePillStatus(live, agentOverviewProbe, spec.intervalMs.default)} />
   const factItems: Fact[] = [
     ...facts?.serviceAccount ? [{ label: 'Service Account', value: facts.serviceAccount }] : [],
     { label: 'Version', value: facts?.productVersion ? `${state.label} (${facts.productVersion})` : state.label },
-    { label: 'Checked', value: checkedText }
+    { label: 'Checked', value: probe?.lastSampleAt !== undefined ? formatClock(probe.lastSampleAt) : '—' }
   ]
   const tools = <button type="button" className="document-verb outline" onClick={() => service.properties(documentId)}>
     <Icon name="settings-gear" /><span className="document-verb-label">Properties</span>
@@ -115,7 +115,7 @@ export default function AgentOverview({ documentId }: { readonly documentId: str
   const unreadChecks = checks.filter(check => check.severity === 'unread')
   return <DocumentFrame id={`agent-overview-${documentId}`} title="SQL Server Agent" subtitle="Overview"
     crumbs={[{ label: state.label }]}
-    state={<>{statusBadge}<span className="visually-hidden" role="status">{connected ? '' : disconnectedViewText}</span></>} tools={tools} verbs={verbs} facts={factItems} attributes={{ 'data-agent-overview': documentId }}>
+    state={<>{statusBadge}{liveBadge}<span className="visually-hidden" role="status">{connected ? '' : disconnectedViewText}</span></>} tools={tools} verbs={verbs} facts={factItems} attributes={{ 'data-agent-overview': documentId }}>
     <div className="agent-overview">
       {unavailable ? <EmptyState icon="agent" title="The Agent overview is not available" detail={unavailable} />
         : end ? <InlineError role="status" message={end.message} code={end.code} actions={[{ label: 'Retry', run: () => service.refresh(documentId) }]} />

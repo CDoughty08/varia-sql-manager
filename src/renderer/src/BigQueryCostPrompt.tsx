@@ -35,7 +35,10 @@ function OptOut({ label, scopes, checked, scope, onChecked, onScope }: {
         <option value="connection">{scopes.connection}</option>
       </select>
     </div>
-    <p id={noteId} className="field-note bigquery-cost-opt-out-note">{scopes.notes[scope]}</p>
+    <p id={noteId} className="field-note bigquery-cost-opt-out-note">
+      <span>{scopes.notes[scope]}</span>
+      <span aria-hidden="true">{scopes.notes[scope === 'tab' ? 'connection' : 'tab']}</span>
+    </p>
   </>
 }
 
@@ -275,22 +278,22 @@ function ActivePrompt({ active, onBeforeInitialFocus, inline, takeFocus = true, 
     onOk={() => costPrompts.answer(active.id, runAnswer(text.scopes))} onCancel={() => costPrompts.answer(active.id, { run: false })}
     status={<button type="button" className="link-button" onClick={settings}>Cost settings…</button>}>
     <div id={describedBy} ref={bodyRef} className="bigquery-cost-copy">
-      <p className="bigquery-cost-sentence">{text.sentence}</p>
-      <ul className="bigquery-cost-project-list" aria-label="BigQuery project cost breakdown">
+      {text.sentence && <p className="bigquery-cost-sentence">{text.sentence}</p>}
+      <ul className="bigquery-cost-project-list">
         {text.rows.map(row => <li key={row.connectionId} className="bigquery-cost-project-row">
           <div className="bigquery-cost-project-head">
-            <span className="bigquery-cost-project-name">
+            <span className="bigquery-cost-project-name" title={row.dataset ? `${row.label} (${row.dataset})` : row.label}>
               <strong>{row.label}</strong>
               {row.dataset && <span className="bigquery-cost-project-dataset"> ({row.dataset})</span>}
-              {row.environment && <EnvironmentTag environment={row.environment} place="list" about={row.label} />}
             </span>
+            {row.environment && <EnvironmentTag environment={row.environment} place="list" about={row.label} />}
             <span className="bigquery-cost-project-figure">{row.figure}</span>
           </div>
           <div className="bigquery-cost-project-detail field-note">{row.detail}</div>
           {row.capText && <div className={row.exceedsCap ? 'bigquery-cost-project-cap is-exceeded' : 'bigquery-cost-project-cap field-note'}>{row.capText}</div>}
         </li>)}
       </ul>
-      <p className="bigquery-cost-total">{text.totalText}</p>
+      {text.totalText && <p className="bigquery-cost-total">{text.totalText}</p>}
       <p className="field-note">{text.note}</p>
     </div>
     <OptOut {...optOutProps(text.optOut, text.scopes)} />

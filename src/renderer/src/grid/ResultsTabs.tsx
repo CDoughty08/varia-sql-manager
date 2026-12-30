@@ -20,13 +20,19 @@ export { groupView, selectedEntry, topItems, type TopItem } from './result-picke
 const stripFade = 16
 /** Measures strip geometry in one read pass before writing the selected comparison's room (`--rt-selected-room`), scrollLeft
  *  and the `data-clip-*` edge attributes. */
-function measureStripLayout(strip: HTMLElement | null, count: number, reveal: boolean, overflowButton?: HTMLElement | null): number {
+export function measureStripLayout(strip: HTMLElement | null, count: number, reveal: boolean, overflowButton?: HTMLElement | null): number {
   const row = strip?.parentElement
   if (!strip || !row) return 0
   // Read phase: all geometry reads before any DOM/scroll writes.
   const viewWidth = strip.clientWidth, totalWidth = strip.scrollWidth, scrollLeft = strip.scrollLeft
   const overflow = overflowButton ?? row.querySelector<HTMLElement>('.rt-overflow')
-  const overflowWidth = overflow ? overflow.offsetWidth : 0
+  // Measure to the end of the button, including its leading gap and margin. Inline facts keep one .rt-results
+  // gap after the button leaves, but give up the extra space that separates them from it.
+  const rowGap = 2
+  const facts = overflow?.nextElementSibling
+  const availableWidth = !overflow ? viewWidth : isElement(facts) && facts.classList.contains('rt-inline-right')
+    ? facts.offsetLeft - rowGap - strip.offsetLeft
+    : overflow.offsetLeft + overflow.offsetWidth - strip.offsetLeft
   const tabs = [...strip.querySelectorAll<HTMLElement>('.rt-tab')]
   const boxes = tabs.map(tab => ({ el: tab, left: tab.offsetLeft, width: tab.offsetWidth }))
   const selected = boxes.find(item => item.el.hasAttribute('data-selected'))
@@ -42,7 +48,7 @@ function measureStripLayout(strip: HTMLElement | null, count: number, reveal: bo
   if (row.style.getPropertyValue('--rt-selected-room') !== room) row.style.setProperty('--rt-selected-room', room)
   // Break the +1 overflow hysteresis trap: when `.rt-overflow` is visible and the pane widens enough that every tab
   // fits within the strip plus the space `.rt-overflow` itself occupies, dismiss the overflow button cleanly.
-  if (overflowWidth > 0 && count > 0 && boxes.length === count && effectiveTotal <= viewWidth + overflowWidth) {
+  if (availableWidth > viewWidth && count > 0 && boxes.length === count && effectiveTotal <= availableWidth) {
     if (scrollLeft !== 0) strip.scrollLeft = 0
     row.toggleAttribute('data-clip-start', false)
     row.toggleAttribute('data-clip-end', false)
@@ -51,8 +57,15 @@ function measureStripLayout(strip: HTMLElement | null, count: number, reveal: bo
   let targetScroll = scrollLeft
   if (reveal) {
     if (selected) {
-      const start = Math.max(0, selected.left - stripFade), end = Math.min(totalWidth, selected.left + selected.width + stripFade)
-      targetScroll = Math.max(0, Math.min(revealLeft(scrollLeft, viewWidth, start, end - start), totalWidth - viewWidth))
+      const startFade = selected.left > 0 ? stripFade : 0
+      const endFade = selected.left + selected.width < totalWidth ? stripFade : 0
+      if (selected.width + startFade + endFade <= viewWidth) {
+        const start = Math.max(0, selected.left - startFade), end = Math.min(totalWidth, selected.left + selected.width + endFade)
+        targetScroll = Math.max(0, Math.min(revealLeft(scrollLeft, viewWidth, start, end - start), totalWidth - viewWidth))
+      } else {
+        // When the selected tab plus its fades does not fit, align directly to its own edge so it stays whole.
+        targetScroll = Math.max(0, Math.min(selected.left, Math.max(0, totalWidth - viewWidth)))
+      }
     }
   }
   let whole = 0
@@ -60,8 +73,12 @@ function measureStripLayout(strip: HTMLElement | null, count: number, reveal: bo
     const left = box.left - targetScroll
     if (left >= -1 && left + box.width <= viewWidth + 1) whole++
   }
-  const clipStart = targetScroll > 0
-  const clipEnd = targetScroll + viewWidth < totalWidth - 1
+  const selectedLeft = selected ? selected.left - targetScroll : Number.NaN
+  const selectedRight = selected ? selectedLeft + selected.width : Number.NaN
+  // A selected tab whole in the strip gets no fade over it (its close button, in a narrow strip); one the edge cuts does.
+  const selectedWhole = selectedLeft >= -1 && selectedRight <= viewWidth + 1
+  const clipStart = targetScroll > 0 && !(selectedWhole && selectedLeft < stripFade)
+  const clipEnd = targetScroll + viewWidth < totalWidth - 1 && !(selectedWhole && selectedRight > viewWidth - stripFade)
   if (reveal && targetScroll !== scrollLeft) strip.scrollLeft = targetScroll
   row.toggleAttribute('data-clip-start', clipStart)
   row.toggleAttribute('data-clip-end', clipEnd)
@@ -553,7 +570,7 @@ export default function ResultsTabs({ tabId, tab, visible = true }: { tabId: str
               {item.targetKey && <span className="rt-server-dot" data-target-color={(item.targetIndex ?? 0) % 6} aria-hidden="true" />}
               {item.group?.planSet && <Icon name="execution-plan" />}
               {item.comparison && <Icon name="git-compare" />}
-              <span className="rt-name">{item.short ?? item.name}</span>
+              <span className="rt-name tab-label" data-label={item.short ?? item.name}>{item.short ?? item.name}</span>
               {phase && <span className="rt-server-status" data-tone={phase.tone} aria-hidden="true"><Icon name={phase.icon} spin={phase.spin} /></span>}
               {item.statementCount && item.statementCount > 1 && <span className="rt-stmt-count" aria-hidden="true">{item.statementCount}</span>}
             </button>

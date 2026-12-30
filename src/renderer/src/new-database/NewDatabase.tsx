@@ -391,10 +391,11 @@ export default function NewDatabase({ documentId }: { documentId: string }) {
     event.preventDefault()
     void commands.execute(verb === 'ok' ? 'newDatabase.ok' : 'newDatabase.cancel', args, 'toolbar')
   }
+  const scriptBlocked = newDatabase.scriptBlocked(state.id)
   return <FieldHints><DocumentFrame id={`new-database-${state.id}`} title={state.title} onKeyDown={onKeyDown}
     crumbs={[{ label: state.server, title: state.login ? `${state.server} (${state.login})` : state.server }, { label: 'Databases' }]}
     state={<DocumentState progress={progress}><ServerState documentId={state.id} disconnected={disconnected} server={state.server} text={newDatabaseMessages.disconnected}>
       {forbidden && <NoticeChip label="No permission" about="No permission to create a database" text={newDatabaseMessages.cannotCreate} icon="lock" />}
     </ServerState></DocumentState>} verbs={verbs} outcome={outcome} sections={sections} frame={state.frame} onFrame={frame => newDatabase.setFrame(state.id, frame)} attributes={{ 'data-new-database': state.id }}
-    script={{ content: state.script, notice: state.scriptNotice, onDeliver: destination => void newDatabase.deliver(state.id, destination) }} hint={<FieldHintStrip />} /></FieldHints>
+    script={{ content: state.script, notice: state.scriptNotice, canDeliver: !scriptBlocked, disabledReason: scriptBlocked, onDeliver: destination => void newDatabase.deliver(state.id, destination) }} hint={<FieldHintStrip />} /></FieldHints>
 }

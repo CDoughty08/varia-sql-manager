@@ -226,7 +226,7 @@ describe('property sheet styles', () => {
     const field = ':where(.document-sections) .property-field', label = field + '-label'
     // The fact grid's columns, with the field's own cap on its width.
     expect(valueOf(field, 'grid-template-columns')?.split(' minmax(0')[0]).toBe(valueOf('.fact-grid', 'grid-template-columns')?.split(' minmax(0')[0])
-    expect([valueOf(field, 'grid-template-columns'), valueOf(field, 'column-gap')]).toEqual(['minmax(156px, 28%) minmax(0, 360px)', '0'])
+    expect([valueOf(field, 'grid-template-columns'), valueOf(field, 'column-gap')]).toEqual(['minmax(156px, min(28%, 220px)) minmax(0, 360px)', '0'])
     for (const property of ['color', 'padding-right']) expect(valueOf(label, property), property).toBe(valueOf('.fact-grid-row > dt', property))
     expect(valueOf(label, 'font-size')).toBe(valueOf('.fact-grid', 'font-size'))
     expect(declared('.document-sections .properties-group-title', 'color')).toBe('var(--varia-foreground)')
@@ -262,7 +262,7 @@ describe('property sheet styles', () => {
   it('greys every disabled property control the same way, under forced colors in GrayText', () => {
     for (const selector of ['.property-input:disabled', '.property-browse:disabled', '.segmented-option:disabled', '.segmented-option[aria-disabled="true"]', '.switch:disabled', '.switch:disabled + .switch-state']) expect(declared(selector, 'opacity'), selector).toBe('.5')
     const chosen = computed(['button', '.segmented-option', '[aria-checked="true"]', ':disabled'], true)
-    expect([chosen.get('background-color'), chosen.get('color'), chosen.get('outline-color')]).toEqual(['Canvas', 'GrayText', '1px solid GrayText'])
+    expect([chosen.get('background-color'), chosen.get('color'), chosen.get('outline-color')]).toEqual(['Canvas !important', 'GrayText !important', '3px solid GrayText !important'])
     expect(computed(['.switch', ':disabled'], true).get('border-color')).toBe('GrayText')
   })
   it('stacks each label over its control when the sections column is narrow, measured on that column', () => {

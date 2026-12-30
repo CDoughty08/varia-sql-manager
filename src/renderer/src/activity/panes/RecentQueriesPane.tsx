@@ -1,12 +1,14 @@
 // Recent Expensive Queries (docs/activity-monitor.md, Panes): the query statistics probe's one table in a live grid
-// (LiveGridPane, no React per row), with rank chips, a switch for Varia's own queries, the pane's own states and a status line. The probe reads the plan
-// cache only while this pane shows (ActivityMonitorService pauses it otherwise), at its own interval. A rank chip is the
+// (LiveGridPane, no React per row), with a choice of ranking, a switch for Varia's own queries, the pane's own states and a status line. The probe reads the plan
+// cache only while this pane shows (ActivityMonitorService pauses it otherwise), at its own interval. A ranking is the
 // table's sort key, sent as the probe's sort, which the header shows too: the backend re-sorts the last sample in memory at
 // once (no SQL) and sorts every later one the same way.
+import { useId } from 'react'
 import { queryToggles, rankChips, tableSpecs, type RankChip } from '../../../../shared/activity/catalog'
 import type { LiveSort } from '../../../../shared/live/schema'
 import { useWorkbench } from '../../core/WorkbenchContext'
 import { Chip, ChipGroup } from '../../kit/Chip'
+import Segmented from '../../kit/Segmented'
 import { LiveGridPane } from '../../live/LiveGridPane'
 import type { LiveHandle, LiveSnapshot } from '../../live/LiveService'
 import { formatCount } from '../../results/status'
@@ -21,14 +23,14 @@ const spec = tableSpecs.recentQueries
 const ranks = Object.keys(rankChips) as RankChip[]
 const caption = (column: string): string => spec.columns.find(item => item.id === column)?.caption ?? column
 
-/** The chip a sort sets: the table's sole key, descending, on a chip's column. No key is the catalogue's default sort. */
+/** The ranking a sort sets: the table's sole key, descending, on a ranking's column. No key is the catalogue's default sort. */
 export function pressedRank(sort: readonly LiveSort[] | undefined): RankChip | undefined {
   const own = (sort ?? []).filter(key => key.table === undefined || key.table === table)
   const keys = own.length > 0 ? own : spec.defaultSort
   if (keys.length !== 1 || !keys[0]!.descending) return undefined
   return ranks.find(rank => rankChips[rank].column === keys[0]!.column)
 }
-/** The probe's sort for a chip: its column, most first, as this table's only key. */
+/** The probe's sort for a ranking: its column, most first, as this table's only key. */
 export const rankSort = (rank: RankChip): LiveSort[] => [{ column: rankChips[rank].column, descending: true, table }]
 
 const rankedColumns: ReadonlySet<string> = new Set([
@@ -36,7 +38,7 @@ const rankedColumns: ReadonlySet<string> = new Set([
   'logicalWritesRate', 'executionsPerMinute', 'rowsPerExecution', 'avgGrantKb', 'spills', 'maxDurationMs', 'lastExecution'
 ])
 
-/** Which ranking the backend applies before slicing to the row cap: a rank chip, another ranked metric, or CPU for non-ranked columns. */
+/** Which ranking the backend applies before slicing to the row cap: a ranking, another ranked metric, or CPU for non-ranked columns. */
 export function recentQueriesRanking(sort: readonly LiveSort[] | undefined): RankChip | 'ranked' {
   const chip = pressedRank(sort)
   if (chip) return chip
@@ -82,7 +84,7 @@ export default function RecentQueriesPane({ state, handle, snapshot }: {
   readonly snapshot: LiveSnapshot
 }) {
   const { activity } = useWorkbench()
-  // The sort lives in the probe's settings (the header's buttons set it too); a chip click draws its press at once.
+  // The sort lives in the probe's settings (the header's buttons set it too); a click on a ranking draws its press at once.
   const pressed = pressedRank(handle.probeOptions(probe)?.sort)
   const current = paneTable(handle, snapshot, probe, table)
   const problem = paneProblem(snapshot.probes[probe], table)
@@ -92,15 +94,15 @@ export default function RecentQueriesPane({ state, handle, snapshot }: {
   }
   const showVaria = state.queries.showVaria
   const own: OwnQueries = { shown: showVaria, pending: usePendingFilter(String(showVaria), current?.descriptor.resultId, handle.argsState?.(probe)) }
+  const rankId = useId()
   const rank = (chip: RankChip) => {
     if (pressed === chip) return
     handle.setProbe(probe, { sort: rankSort(chip) })
   }
   return <div className="activity-pane-content" data-activity-grid="recentQueries">
-    <PaneTools label="Recent Expensive Queries ranking and filter" chosen='[aria-label="Rank by"] [aria-pressed="true"]'>
-      <ChipGroup label="Rank by" dense>
-        {ranks.map(chip => <Chip key={chip} label={rankChips[chip].title} title={`Rank by ${caption(rankChips[chip].column)}, highest first`} pressed={pressed === chip} onToggle={() => rank(chip)} />)}
-      </ChipGroup>
+    <PaneTools label="Recent Expensive Queries ranking and filter">
+      <Segmented id={rankId} label="Rank by" value={pressed ?? ''} onChange={chip => rank(chip as RankChip)}
+        segments={ranks.map(chip => ({ value: chip, label: rankChips[chip].title, title: `Rank by ${caption(rankChips[chip].column)}, highest first` }))} />
       <span className="activity-tools-separator" aria-hidden="true" />
       <ChipGroup label="Show" dense>
         <Chip label={queryToggles.showVaria.label} title={queryToggles.showVaria.note} pressed={showVaria} onToggle={() => activity.setQueriesFilter(state.id, { showVaria: !showVaria })} />

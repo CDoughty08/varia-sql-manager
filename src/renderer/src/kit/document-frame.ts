@@ -133,14 +133,16 @@ export interface ScrollView { readonly scrollTop: number; readonly clientHeight:
 
 /**
  * Which section the view shows, from the sections' tops (px from the content's top, in order): the last one whose
- * heading has reached the top of the view. At the end of the scroll the sections below the last such heading can never
- * reach the top, so there the one the person chose stays current while it is in view, and otherwise the last one is.
- * -1 when there are no sections.
+ * heading has reached the top of the view. While a choice is held without user scrolling (`keepChosen`), it stays
+ * current while its heading is in view (a form growing the last section leaves it marked). At the end of the scroll the
+ * sections below the last reached heading can never reach the top, so there the one the person chose stays current while
+ * it is in view, and otherwise the last one is. -1 when there are no sections.
  */
-export function spySection(tops: readonly number[], view: ScrollView, chosen?: number): number {
+export function spySection(tops: readonly number[], view: ScrollView, chosen?: number, keepChosen = false): number {
   if (!tops.length) return -1
   let reached = 0
   for (let index = 0; index < tops.length; index++) if (tops[index] <= view.scrollTop + frameLimits.spyOffset) reached = index
+  if (keepChosen && chosen !== undefined && chosen >= reached && chosen < tops.length && tops[chosen] >= view.scrollTop - 1 && tops[chosen] < view.scrollTop + view.clientHeight) return chosen
   const atEnd = view.scrollTop + view.clientHeight >= view.scrollHeight - 1
   if (!atEnd || reached === tops.length - 1) return reached
   const visible = (index: number) => tops[index] < view.scrollTop + view.clientHeight

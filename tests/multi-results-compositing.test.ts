@@ -4273,7 +4273,7 @@ describe('Round 7 adversarial regression checks (Domain 4: Results & CSS)', () =
     expect(rebuildBtn().disabled).toBe(false)
     act(() => { client.lose() })
     expect(rebuildBtn().disabled).toBe(true)
-    expect(rebuildBtn().title).toContain('SQL backend restarted')
+    expect(rebuildBtn().title).toContain('SQL backend stopped')
 
     // #5: ResultsToolbar swaps Column Profile/Row Size/Pivot Results/Transposed titles when gridDisabled on Summary.
     const doc = f.documents.create('r16-toolbar.sql', 'SELECT 1;', 'SalesDB')

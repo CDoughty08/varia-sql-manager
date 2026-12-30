@@ -64,7 +64,7 @@ function WhenSection({ state, model, draft, editable, problems, changed, service
         data-changed={isChanged('name') || undefined} {...fieldAria(ids.name, { ...name, changed: isChanged('name') })} onChange={event => update({ name: event.target.value })} />
     </PropertyField>
     <PropertyField id={ids.enabled} label="Enabled" changed={isChanged('enabled')} description="A disabled alert does not respond to its event.">
-      <Switch id={ids.enabled} checked={draft.enabled} disabled={!editable} changed={isChanged('enabled')} onChange={checked => update({ enabled: checked })} />
+      <Switch id={ids.enabled} checked={draft.enabled} states={{ on: 'Enabled', off: 'Disabled' }} disabled={!editable} changed={isChanged('enabled')} onChange={checked => update({ enabled: checked })} />
     </PropertyField>
     <PropertyField id={ids.kind} label="Type" description={model.alert ? agentAlertText.kindFixed : 'What the alert watches.'}>
       <select id={ids.kind} className="property-input" value={draft.kind} disabled={!editable || !!model.alert} onChange={event => update({ kind: event.target.value as AgentAlertKind })}>
@@ -287,11 +287,12 @@ export default function AlertDocument({ documentId }: { documentId: string }) {
   const banner = <>
     {failure && <InlineError message={failure.message} code={failure.code} context={`Alert ${name} on ${state.server}`} actions={recovery} />}
   </>
+  const scriptBlocked = alertDocuments.scriptBlocked(state.id)
   return <FieldHints resetKey="alert"><ObjectInspectorFrame id={`agent-alert-${state.id}`} surface="full" title={name} subtitle={model?.alert || saved ? 'Alert Properties' : 'New Alert'}
     crumbs={[{ label: state.server, title: state.login ? `${state.server} (${state.login})` : state.server }, { label: 'SQL Server Agent' }, { label: 'Alerts' }]}
     state={<DocumentState progress={phaseLabel} readOnly={model?.readOnly} unread={unreadNotice(state)} live={live} kept={keptNotice(state, 'alert', live)} keptTarget={{ documentId, server: state.server, noun: 'alert', isLive: () => alertDocuments.live(documentId) }} {...saved ? { room: stateRoom } : {}}>{model && <History model={model} />}</DocumentState>} verbs={verbs} banner={banner} tabs={tabs} activeTab="alert" onSelectTab={() => {}}
     attributes={{ 'data-agent-alert': state.id }}
-    script={{ content: state.script, notice: state.scriptNotice, onDeliver: destination => void alertDocuments.deliver(state.id, destination) }}
+    script={{ content: state.script, notice: state.scriptNotice, canDeliver: !scriptBlocked, disabledReason: scriptBlocked, onDeliver: destination => void alertDocuments.deliver(state.id, destination) }}
     scriptOpen={state.frame.scriptOpen} scriptSize={state.frame.scriptSize}
     onScriptToggle={() => alertDocuments.setFrame(state.id, setScriptOpen(state.frame, !state.frame.scriptOpen))}
     onScriptResize={size => alertDocuments.setFrame(state.id, resizeScript(state.frame, size))}

@@ -1,4 +1,4 @@
-import { composite, ensureContrast, hexColor, opaqueHex, parseHex, type Rgba } from './color'
+import { composite, contrast, ensureContrast, hexColor, opaqueHex, parseHex, type Rgba } from './color'
 import { cssVariable, type ColorKey } from './registry'
 import type { ResolvedTheme } from './types'
 
@@ -36,6 +36,13 @@ export function connectionAccent(stored: string | undefined, active: ResolvedThe
   const editor = hexColor(active.colors['editor.background'])
   const surfaces = connectionAccentSurfaces.map(key => opaqueHex(composite(hexColor(active.colors[key]), editor)))
   return ensureContrast(opaqueHex(color), surfaces, 3, opaqueHex(composite(hexColor(active.colors.foreground), editor)))
+}
+
+/** Only a custom selection needs a check here. The picker shows its raw opaque color, even if the accent was adjusted. */
+export function connectionPickerCheck(stored: string | undefined): string | undefined {
+  const color = stored ? parseHex(stored) : undefined
+  if (!color || presetOf(color)) return undefined
+  return contrast(hexColor('#000'), { ...color, a: 255 }) >= 4.5 ? '#000' : '#fff'
 }
 
 /**

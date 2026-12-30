@@ -129,8 +129,13 @@ export class AppearanceService {
       // Only files counted in scan.files: the folder's own problems and the files past the cap are listed, not counted.
       const fileProblems = [...[...this.catalogue.values()].flatMap(entry => entry.problems), ...scan.problems.filter(problem => problem.code === 'E_FILE_NAME' || problem.code === 'E_RESERVED')]
       const troubled = new Set(fileProblems.map(problem => problem.file)).size
-      this.say(scan.problems.some(problem => problem.file === themesFolderName) ? 'Reloaded 0 themes; the themes folder could not be read.'
-        : `Reloaded ${plural(scan.files, 'theme', 'themes')}; ${troubled} ${troubled === 1 ? 'has' : 'have'} problems.`)
+      if (scan.problems.some(problem => problem.file === themesFolderName)) this.say('Reloaded 0 themes; the themes folder could not be read.')
+      else if (troubled > 0) this.say(`Reloaded ${plural(scan.files, 'theme', 'themes')}; ${troubled} ${troubled === 1 ? 'has' : 'have'} problems.`)
+      else if (scan.problems.length > 0) this.say(`Reloaded ${plural(scan.files, 'theme', 'themes')}.`)
+      else {
+        this.say(undefined)
+        if (!this.selection().resolution) this.noticeId++
+      }
       this.update()
       return this.current
     })

@@ -126,7 +126,7 @@ function ProxySection(props: SectionProps) {
         onChange={event => service.updateDraft(state.id, { description: event.target.value })} />
     </PropertyField>
     <PropertyField id={ids.enabled} label="Enabled" changed={changed('enabled')} {...enabled}>
-      <Switch id={ids.enabled} checked={draft.enabled} disabled={!editable} changed={changed('enabled')} {...fieldAria(ids.enabled, { ...enabled, changed: changed('enabled') })}
+      <Switch id={ids.enabled} checked={draft.enabled} states={{ on: 'Enabled', off: 'Disabled' }} disabled={!editable} changed={changed('enabled')} {...fieldAria(ids.enabled, { ...enabled, changed: changed('enabled') })}
         onChange={checked => service.updateDraft(state.id, { enabled: checked })} />
     </PropertyField>
   </div>
@@ -145,7 +145,7 @@ function SubsystemsSection(props: SectionProps) {
         </label>
       })}
     </div>
-    <p className="field-note" aria-live="polite">{`${draft.subsystems.length} of ${model.subsystems.length} subsystems`}</p>
+    <p className="visually-hidden" aria-live="polite">{`${draft.subsystems.length} of ${model.subsystems.length} subsystems`}</p>
     {own.error && <p className="property-field-error" role="alert"><Icon name="error" />{own.error}</p>}
     {own.note && <p className="field-note"><Icon name="warning" />{own.note}</p>}
   </div>
@@ -263,10 +263,11 @@ export default function ProxyDocument({ documentId }: { documentId: string }) {
   </>
   const pill = model ? model.proxy ? <StatusPill tone={model.proxy.enabled ? 'success' : 'neutral'} label={model.proxy.enabled ? 'Enabled' : 'Disabled'} /> : <StatusPill tone="neutral" label="Not saved yet" /> : null
   const header = { title: name, subtitle: model?.proxy || saved ? 'Proxy Account Properties' : 'New Proxy', crumbs: [{ label: state.server, title: state.login ? `${state.server} (${state.login})` : state.server }, { label: 'SQL Server Agent' }, { label: 'Proxies' }] }
+  const scriptBlocked = proxyDocuments.scriptBlocked(state.id)
   return <FieldHints resetKey={activeTab}><ObjectInspectorFrame id={`agent-proxy-${state.id}`} surface="full" {...header} state={<DocumentState progress={phaseLabel} unread={unreadNotice(state)} live={live} kept={keptNotice(state, 'proxy', live)} keptTarget={{ documentId, server: state.server, noun: 'proxy', isLive: () => proxyDocuments.live(documentId) }} room="Enabled">{pill}</DocumentState>} verbs={verbs} banner={banner}
     tabs={tabs} activeTab={activeTab} onSelectTab={id => proxyDocuments.setFrame(state.id, selectSection(state.frame, proxySections, id))}
     attributes={{ 'data-agent-proxy': state.id }}
-    script={{ content: state.script, notice: state.scriptNotice, onDeliver: destination => void proxyDocuments.deliver(state.id, destination) }}
+    script={{ content: state.script, notice: state.scriptNotice, canDeliver: !scriptBlocked, disabledReason: scriptBlocked, onDeliver: destination => void proxyDocuments.deliver(state.id, destination) }}
     scriptOpen={state.frame.scriptOpen} scriptSize={state.frame.scriptSize}
     onScriptToggle={() => proxyDocuments.setFrame(state.id, setScriptOpen(state.frame, !state.frame.scriptOpen))}
     onScriptResize={size => proxyDocuments.setFrame(state.id, resizeScript(state.frame, size))}

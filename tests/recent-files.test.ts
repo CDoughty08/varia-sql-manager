@@ -219,7 +219,7 @@ describe('File › Recent Files items', () => {
   })
   it('becomes native items whose paths keep their ampersands and whose number is the access key', () => {
     const actions: ApplicationMenuActions = {
-      command: vi.fn(), isChecked: () => false, pageHasKeyFocus: () => true, sendActionToFirstResponder: vi.fn(), setTheme: vi.fn(), createTheme: vi.fn(), openThemesFolder: vi.fn(), reloadThemes: vi.fn(),
+      command: vi.fn(), zoom: vi.fn(), isChecked: () => false, pageHasKeyFocus: () => true, sendActionToFirstResponder: vi.fn(), setTheme: vi.fn(), createTheme: vi.fn(), openThemesFolder: vi.fn(), reloadThemes: vi.fn(),
       openRecent: vi.fn(), clearRecent: vi.fn()
     }
     const list = [...recent(9), { id: 'id-10', name: 'r&d.sql', path: 'C:\\R&D\\r&d.sql' }]
@@ -276,7 +276,7 @@ describe('Recent Files in the workbench', () => {
       api.pushRecent(recent(2))
       const running = commands.run('file.openRecent')
       await vi.waitFor(() => expect(quickInput.getSnapshot().visible).toBe(true))
-      expect(quickInput.getSnapshot().rows.map(row => [row.item.label, row.item.description])).toEqual([['q1.sql', 'C:\\Queries\\q1.sql'], ['q2.sql', 'C:\\Queries\\q2.sql']])
+      expect(quickInput.getSnapshot().rows.map(row => [row.item.label, row.item.description])).toEqual([['q1.sql', 'C:\\Queries'], ['q2.sql', 'C:\\Queries']])
       quickInput.accept(1)
       await running
       await vi.waitFor(() => expect(api.openRecentFile).toHaveBeenCalledWith('id-2'))

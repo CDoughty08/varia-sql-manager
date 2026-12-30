@@ -827,12 +827,14 @@ try {
   await expect.poll(() => activeDocumentName(page)).not.toBe(secondTab)
   const thirdTab = await activeDocumentName(page)
   await pinDocumentButton(page, firstTab).click()
-  // A pinned tab takes the focus once it is drawn, which would end the split's key chord half way.
-  await expect(documentTab(page, firstTab)).toBeFocused()
+  // Pinning a tab while the editor has focus keeps focus in the editor instead of moving it to the pinned tab.
+  await expect(documentTab(page, firstTab)).toHaveAttribute('data-tab-shelf', 'pinned')
+  await expect(textbox()).toBeFocused()
   // The buttons are beside the pinned row, the blank end of the strip beside the other.
   await besidePinned(thirdTab, group => middleOf(newQueryInGroupButton(group)), secondTab, [firstTab, secondTab, thirdTab])
   await pinDocumentButton(page, thirdTab).click()
-  await expect(documentTab(page, thirdTab)).toBeFocused()
+  await expect(documentTab(page, thirdTab)).toHaveAttribute('data-tab-shelf', 'pinned')
+  await expect(textbox()).toBeFocused()
   await besidePinned(thirdTab, async group => { const row = await documentTab(group, secondTab).boundingBox(); return { x: row.x + row.width + 40, y: row.y + row.height / 2 } }, firstTab, [firstTab, thirdTab, secondTab])
   await closeDocumentButton(page, thirdTab).click()
   await pinDocumentButton(page, firstTab, true).click()

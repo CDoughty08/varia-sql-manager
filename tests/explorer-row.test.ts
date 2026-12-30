@@ -165,6 +165,13 @@ describe('Object Explorer row visuals', () => {
   }))
   const tables = (fields: Partial<TreeNode> = {}) => node({ kind: 'folder', folder: 'tables', label: 'Tables', lower: 'tables', ref: { type: 'folder', owner: { kind: 'database', name: 'AppData' }, folder: 'tables' }, ...fields })
   const server = (fields: Partial<TreeNode> = {}) => node({ parent: 0, level: 1, kind: 'server', label: 'localhost', sublabel: '(SQL Server 17.0.1000.7 - sa)', brief: '17.0 · sa', ...fields })
+  it('uses the folder colour and open glyph for Agent proxy subsystem folders', () => {
+    const proxy = (expanded: boolean) => render(node({ kind: 'agentProxySubsystem', label: 'PowerShell', icon: 'folder', expanded }))
+    expect(proxy(false)).toContain('class="oe-icon folder"')
+    expect(proxy(false)).toContain('data-icon="folder"')
+    expect(proxy(true)).toContain('class="oe-icon folder"')
+    expect(proxy(true)).toContain('data-icon="folder-opened"')
+  })
   it('count the objects a listing folder holds, without its static subfolders, once it has loaded', () => {
     expect(itemCount(tables({ total: 72, staticCount: 1 }))).toBe(71)
     expect(itemCount(tables())).toBeUndefined()
@@ -514,6 +521,9 @@ describe('Object Explorer row styles', () => {
     expect(declared('.explorer-pinned-server.explorer-row[data-selected]', 'background')).toEqual(['var(--varia-list-inactiveSelectionBackground)'])
     expect(declared('.explorer-tree-frame:focus-within .explorer-pinned-server.explorer-row[data-selected]', 'background')).toEqual(['var(--varia-list-activeSelectionBackground)'])
   })
+  it('keeps the unplugged mark within the server icon and clear of the name', () => {
+    expect(declared('.oe-icon .oe-badge[data-badge="lost"]', 'right')).toEqual(['0'])
+  })
   it('colour each status badge by its state, a denied login and a database the login cannot open in amber', () => {
     const colours = Object.fromEntries(['disabled', 'error', 'unavailable', 'lost', 'noAccess', 'loading'].map(badge => [badge, declared(`.oe-badge[data-badge="${badge}"]`, 'color')]))
     expect(colours).toEqual({
@@ -594,19 +604,21 @@ describe('Object Explorer row styles', () => {
   })
   it('draw jump arrows (arrow-up / arrow-down) instead of expand chevrons on pinned server bands (UI-292)', () => {
     const server = node({ id: 1, kind: 'server', ref: { type: 'object', object: { kind: 'server' } }, label: 'prod-sql-02', level: 1, expanded: false })
-    const pinned = (edge: 'top' | 'bottom') => renderToStaticMarkup(createElement(WorkbenchProvider, {
+    const pinned = (edge: 'top' | 'bottom', level = 1) => renderToStaticMarkup(createElement(WorkbenchProvider, {
       workbench: {
         explorer: { menuNode: () => undefined, settle: () => ({ multiSelected: [] }) },
         gestures: { matches: () => false },
         menus: { registerTarget: () => ({ dispose: () => {} }) },
         theme: { getSnapshot: () => ({ resolved: { type: 'dark', colors: {} } }), subscribe: () => () => {} }
       } as unknown as Workbench,
-      children: createElement(PinnedServerRow, { node: server, edge, current: false, selected: false, active: false, color: undefined, menu: false, jump: () => {} })
+      children: createElement(PinnedServerRow, { node: { ...server, level }, edge, current: false, selected: false, active: false, color: undefined, menu: false, jump: () => {} })
     }))
     const topHtml = pinned('top'), bottomHtml = pinned('bottom')
     expect(topHtml).toContain('data-icon="arrow-up"')
     expect(topHtml).not.toContain('data-icon="chevron-up"')
     expect(bottomHtml).toContain('data-icon="arrow-down"')
     expect(bottomHtml).not.toContain('data-icon="chevron-down"')
+    expect(topHtml + bottomHtml).not.toContain('oe-grouped-server')
+    for (const edge of ['top', 'bottom'] as const) expect(pinned(edge, 2)).toContain('oe-grouped-server')
   })
 })
