@@ -417,10 +417,10 @@ describe('Monaco MessagesView lifecycle, decorations, Go to line, selection, and
     expect(activeWidget.getPosition()?.preference).toEqual([0])
     expect(activeWidget.getDomNode().dataset.wrapped).toBeUndefined()
 
-    // Go to line 2 button renders as an accessible portal widget and dispatches output.revealError cleanly.
+    // Go to Line 2 button renders as an accessible portal widget and dispatches output.revealError cleanly.
     const linkBtn = host.querySelector<HTMLButtonElement>('button.monaco-message-source-link')!
     expect(linkBtn).not.toBeNull()
-    expect(linkBtn.textContent).toContain('Go to line 2')
+    expect(linkBtn.textContent).toContain('Go to Line 2')
     expect(linkBtn.disabled).toBe(false)
     act(() => { linkBtn.click() })
     expect(execute).toHaveBeenCalledWith('output.revealError', { tabId: doc.id, message: { queryId: 'q-stream', index: 1, line: 2 } }, 'toolbar')

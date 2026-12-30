@@ -37,8 +37,8 @@ function hopBadgeLabel(hopKind: SsisLineageHopDto['hopKind']): string {
     case 'origin': return 'Origin'
     case 'transform': return 'Transform'
     case 'rename': return 'Renamed'
-    case 'typeChange': return 'Type Cast'
-    case 'errorBranch': return 'Error Branch'
+    case 'typeChange': return 'Type cast'
+    case 'errorBranch': return 'Error branch'
     case 'destination': return 'Destination'
     default: return 'Pass-through'
   }
@@ -220,14 +220,14 @@ const ColumnLineagePanel = memo(function ColumnLineagePanel({
         onClick={onOpenPropagationDrawer}
       >
         <Icon name="sync" />
-        <span>Review &amp; Propagate</span>
+        <span>Review &amp; propagate</span>
       </button>}
     </div>}
 
     {panelTab === 'lineage' ? <div className="ssis-lineage-body">
       {/* M-14: Keep column search visible at the top of the Lineage tab so wide selected components never push it off-screen */}
       <div className="ssis-toolbox-search-row">
-        <SearchField label="Filter pipeline columns" placeholder="Filter columns or origin" value={filter} onChange={setFilter} />
+        <SearchField label="Filter Pipeline Columns" placeholder="Filter columns or origin" value={filter} onChange={setFilter} />
       </div>
 
       {/* Active Trace Summary & Ordered Hop-by-Hop Chain */}
@@ -349,7 +349,7 @@ const ColumnLineagePanel = memo(function ColumnLineagePanel({
       {/* All Pipeline Columns Explorer */}
       <section className="ssis-lineage-section" aria-label="All pipeline columns">
         <div className="ssis-lineage-sec-head">
-          <span>Pipeline Columns</span>
+          <span>Pipeline columns</span>
           {activeLineageId && <button
             type="button"
             className="ssis-lineage-clear-link"

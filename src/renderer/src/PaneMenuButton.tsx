@@ -24,7 +24,7 @@ export default function PaneMenuButton({ pane, workspace = 'sql' }: { pane: Pane
   }))
   const ref = useCallback((element: HTMLButtonElement | null) => { button.current = element; register(element) }, [register])
   const menuFor = useServiceSnapshot(menus.menuFor)
-  return <button type="button" ref={ref} className="icon-button pane-menu" data-pane-workspace={workspace} aria-label={`${title} panel menu`}
+  return <button type="button" ref={ref} className="icon-button pane-menu" data-pane-workspace={workspace} aria-label={`${title} Panel Menu`}
     aria-haspopup="menu" aria-expanded={!!menuFor && menuFor === button.current} title="Move or close this panel"
     // Enter and Space click with no detail: the menu then opens as the keyboard opens menus, its first item active.
     onClick={event => { menus.openForElement(event.currentTarget, { keyboard: event.detail === 0 }) }}><Icon name="ellipsis" /></button>

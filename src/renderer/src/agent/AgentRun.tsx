@@ -96,7 +96,7 @@ export default function AgentRun({ documentId: id }: { readonly documentId: stri
     { label: 'Started (server)', value: detail.run.started || '—' },
     { label: 'Duration', value: detail.run.duration || '—' },
     { label: 'Usual', value: detail.usual?.job === undefined ? '—' : durationText(detail.usual.job), title: usualTimeHint },
-    ...(who ? [{ label: 'Invoked by', value: displayText(who) }] : [])
+    ...(who ? [{ label: 'Invoked By', value: displayText(who) }] : [])
   ] : []
   const disabled = phase === 'disconnected' || phase === 'duplicate'
   const paused = phase === 'paused'
@@ -126,6 +126,6 @@ export default function AgentRun({ documentId: id }: { readonly documentId: stri
     tools={<div className="agent-run-tools">
       {(phase === 'running' || paused) && <button type="button" onClick={() => agentRuns.togglePause(id)}>{paused ? 'Resume' : 'Pause'}</button>}
       <button type="button" disabled={disabled || paused || phase === 'loading'} onClick={() => agentRuns.refresh(id)}><Icon name="refresh" />Refresh</button>
-      <button type="button" disabled={phase === 'disconnected'} onClick={() => agentRuns.viewActivity(id)}>View activity</button>
+      <button type="button" disabled={phase === 'disconnected'} onClick={() => agentRuns.viewActivity(id)}>View Activity</button>
     </div>} />
 }

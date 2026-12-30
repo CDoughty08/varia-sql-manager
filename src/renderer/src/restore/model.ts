@@ -259,9 +259,9 @@ export function draftProblems(draft: RestoreDraft, facts: RestoreFacts, plan = d
     const problem = folder ? serverPathProblem(folder) : 'Choose a folder.'
     if (problem) files.push(`${label}: ${problem}`)
   }
-  if (draft.recovery === 'standby') { const problem = draft.standbyFile ? writtenFileProblem(draft.standbyFile, facts) : 'Choose a standby file.'; if (problem) options.push(`Standby file: ${problem}`) }
+  if (draft.recovery === 'standby') { const problem = draft.standbyFile ? writtenFileProblem(draft.standbyFile, facts) : 'Choose a standby file.'; if (problem) options.push(`Standby File: ${problem}`) }
   if (draft.keepReplication && draft.recovery === 'norecovery') options.push('Preserve the replication settings cannot be used with RESTORE WITH NORECOVERY.')
-  if (draft.tailLog && tailLogPossible(draft, facts, plan)) { const problem = draft.tailLogFile ? writtenFileProblem(draft.tailLogFile, facts) : 'Choose the tail-log backup file.'; if (problem) options.push(`Backup file: ${problem}`) }
+  if (draft.tailLog && tailLogPossible(draft, facts, plan)) { const problem = draft.tailLogFile ? writtenFileProblem(draft.tailLogFile, facts) : 'Choose the tail-log backup file.'; if (problem) options.push(`Backup File: ${problem}`) }
   return { general, files, options }
 }
 

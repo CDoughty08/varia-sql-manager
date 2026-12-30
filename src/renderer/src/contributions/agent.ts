@@ -156,7 +156,7 @@ export function agentContribution({ commands, jobActivity, fleetJobActivity, sus
     const draft = jobDocuments.get(id)?.draft?.steps
     if (!draft) return
     const choices = stepActionChoices(draft, key, which), at = draft.steps.findIndex(step => step.key === key) + 1
-    const title = `Step ${at}: ${which === 'success' ? 'On success' : 'On failure'}`
+    const title = `Step ${at}: ${which === 'success' ? 'On Success' : 'On Failure'}`
     quickInput.show({
       ariaLabel: title, title, placeholder: 'Select what the step does next', noun: 'actions', sort: 'none', ...args?.anchor ? { anchor: args.anchor } : {},
       items: choices.map(choice => ({ id: choice.id, label: choice.label, ...choice.checked ? { description: 'Current' } : {} })),
@@ -562,7 +562,7 @@ export function agentContribution({ commands, jobActivity, fleetJobActivity, sus
         })
         if (eligible.length === 1) { pickSourceJob(eligible[0]!.id); return }
         quickInput.show({
-          ariaLabel: 'Select source server for job comparison',
+          ariaLabel: 'Select Source Server for Job Comparison',
           title: 'Select Source Server',
           placeholder: 'Select an Agent-capable server',
           noun: 'servers',
@@ -598,7 +598,7 @@ export function agentContribution({ commands, jobActivity, fleetJobActivity, sus
             return
           }
           quickInput.show({
-            ariaLabel: `Copy ${sourceJobName} to destination server`,
+            ariaLabel: `Copy ${sourceJobName} to Destination Server`,
             title: `Copy "${sourceJobName}" to Server…`,
             placeholder: otherServers.length > 0 ? 'Select the destination SQL Server' : 'No other Agent server connected — select destination server',
             noun: 'servers',
@@ -642,7 +642,7 @@ export function agentContribution({ commands, jobActivity, fleetJobActivity, sus
         })
         if (eligible.length === 1) { pickSourceJob(eligible[0]!.id); return }
         quickInput.show({
-          ariaLabel: 'Select source server for Copy Job to Server',
+          ariaLabel: 'Select Source Server for Copy Job to Server',
           title: 'Select Source Server',
           placeholder: 'Select an Agent-capable server',
           noun: 'servers',
@@ -656,7 +656,7 @@ export function agentContribution({ commands, jobActivity, fleetJobActivity, sus
     commands.register('agentJob.startAtStep', onJob(id => jobDocuments.canStart(id) && jobDocuments.steps(id).length > 0, (id, args) => {
       const steps = jobDocuments.steps(id)
       quickInput.show({
-        ariaLabel: 'Start once at step', title: 'Start once at step', placeholder: 'Select the step to start at (the Start step is not changed)', noun: 'steps', sort: 'none',
+        ariaLabel: 'Start Once at Step', title: 'Start Once at Step', placeholder: 'Select the step to start at (the Start step is not changed)', noun: 'steps', sort: 'none',
         items: steps.map(step => ({ id: String(step.id), label: `${step.id}. ${step.name}`, description: step.subsystem })), ...args?.anchor ? { anchor: args.anchor } : {},
         onDidAccept: item => { const step = steps.find(entry => String(entry.id) === item.id); if (step) void jobDocuments.start(id, step.name) }
       })
@@ -678,7 +678,7 @@ export function agentContribution({ commands, jobActivity, fleetJobActivity, sus
     commands.register('agentJob.pickStepToAdd', onStep(id => jobDocuments.canAddStep(id), (id, key, args) => {
       const at = (jobDocuments.get(id)?.draft?.steps.steps.findIndex(step => step.key === key) ?? 0) + 1
       quickInput.show({
-        ariaLabel: `Add a step after step ${at}`, title: `Add a step after step ${at}`, placeholder: 'Select the type of the new step', noun: 'step types', sort: 'none', ...args?.anchor ? { anchor: args.anchor } : {},
+        ariaLabel: `Add a Step After Step ${at}`, title: `Add a Step After Step ${at}`, placeholder: 'Select the type of the new step', noun: 'step types', sort: 'none', ...args?.anchor ? { anchor: args.anchor } : {},
         items: jobDocuments.stepTypes(id).map(subsystem => ({ id: subsystem, label: stepTypeShort(subsystem) })),
         onDidAccept: item => jobDocuments.addStepAfter(id, key, item.id)
       })

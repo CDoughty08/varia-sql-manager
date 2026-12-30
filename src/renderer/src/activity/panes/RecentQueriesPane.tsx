@@ -101,7 +101,7 @@ export default function RecentQueriesPane({ state, handle, snapshot }: {
   }
   return <div className="activity-pane-content" data-activity-grid="recentQueries">
     <PaneTools label="Recent Expensive Queries ranking and filter">
-      <Segmented id={rankId} label="Rank by" value={pressed ?? ''} onChange={chip => rank(chip as RankChip)}
+      <Segmented id={rankId} label="Rank By" value={pressed ?? ''} onChange={chip => rank(chip as RankChip)}
         segments={ranks.map(chip => ({ value: chip, label: rankChips[chip].title, title: `Rank by ${caption(rankChips[chip].column)}, highest first` }))} />
       <span className="activity-tools-separator" aria-hidden="true" />
       <ChipGroup label="Show" dense>

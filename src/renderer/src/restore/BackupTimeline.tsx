@@ -121,7 +121,7 @@ export default function BackupTimeline({ state, draft, facts, service }: Pick<Se
       </select>
     </div>
     <div className="restore-timeline-box" ref={box}>
-      <svg className="restore-timeline-track" width={width} height={track.height} viewBox={`0 0 ${width} ${track.height}`} role="slider" tabIndex={0} aria-label="Point in time"
+      <svg className="restore-timeline-track" width={width} height={track.height} viewBox={`0 0 ${width} ${track.height}`} role="slider" tabIndex={0} aria-label="Point in Time"
         aria-valuemin={Math.floor(span.from / 60_000)} aria-valuemax={Math.ceil(span.to / 60_000)} aria-valuenow={Math.floor(point / 60_000)} aria-valuetext={text.replace('T', ' ')}
         aria-invalid={specific && !allowed ? true : undefined} onKeyDown={keyDown} onPointerDown={pointer}>
         <rect className="restore-timeline-base" x={track.inset} y={track.bandTop + 2} width={scale} height={track.bandHeight - 4} />

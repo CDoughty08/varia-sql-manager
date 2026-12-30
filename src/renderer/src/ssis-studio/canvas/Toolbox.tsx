@@ -204,7 +204,7 @@ const Toolbox = memo(function Toolbox({
 
           {filteredSharedScripts.length > 0 && <div className="ssis-toolbox-subhead">
             <Icon name="references" />
-            <span>Shared Scripts</span>
+            <span>Shared scripts</span>
             <span className="ssis-toolbox-subhint" title="Hold Shift while dragging to Insert as Copy (Template)">Shift = Copy</span>
           </div>}
 
@@ -258,7 +258,7 @@ const Toolbox = memo(function Toolbox({
                 {canInsert && <button
                   type="button"
                   className="ui-button icon-button ssis-toolbox-lib-mode-btn"
-                  aria-label={`Insert mode for ${script.name}`}
+                  aria-label={`Insert Mode for ${script.name}`}
                   aria-expanded={popoverOpen}
                   title="Choose Insert Linked or Insert as Copy (Template)"
                   onKeyDown={ev => {
@@ -355,7 +355,7 @@ const Toolbox = memo(function Toolbox({
             onClick={() => toggleSection(group.category)}
           >
             <Icon name={isCollapsed ? 'chevron-right' : 'chevron-down'} />
-            <span>{group.category}</span>
+            <span>{group.category === 'Other Tasks' ? 'Other tasks' : group.category}</span>
             <span className="ssis-toolbox-count">{group.items.length}</span>
           </button>
           {!isCollapsed && group.items.map(item => <div
@@ -391,7 +391,7 @@ const Toolbox = memo(function Toolbox({
         </section>
       })}
 
-      {showExtensionsSection && (!trimmedQuery || filteredExtensions.length > 0) && <section className="ssis-toolbox-section" aria-label="Installed Extensions">
+      {showExtensionsSection && (!trimmedQuery || filteredExtensions.length > 0) && <section className="ssis-toolbox-section" aria-label="Installed extensions">
         <div className="ssis-toolbox-cat-row">
           <button
             type="button"
@@ -400,7 +400,7 @@ const Toolbox = memo(function Toolbox({
             onClick={() => toggleSection(EXTENSIONS_SECTION_KEY)}
           >
             <Icon name={extCollapsed ? 'chevron-right' : 'chevron-down'} />
-            <span>Installed Extensions</span>
+            <span>Installed extensions</span>
             {extensions?.installed && <span className="ssis-toolbox-count">{filteredExtensions.length}</span>}
           </button>
           {onScanExtensions && <button
@@ -434,7 +434,7 @@ const Toolbox = memo(function Toolbox({
               onClick={() => onScanExtensions(false)}
             >
               <Icon name="refresh" />
-              <span>Scan Extensions</span>
+              <span>Scan extensions</span>
             </button>
           </div>}
 

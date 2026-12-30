@@ -457,7 +457,7 @@ export default function IntelliSensePopover({ open, autoFocus = false, popoverId
             <h2 id={headingId}>{isBigQuery ? 'BigQuery IntelliSense' : 'SQL Server IntelliSense'}</h2>
             <StatusBadge tone={headerTone}>{headerStatusText}</StatusBadge>
           </div>
-          <button type="button" className="intellisense-popover-close" aria-label="Close IntelliSense status" onClick={() => onClose(true)}>
+          <button type="button" className="intellisense-popover-close" aria-label="Close IntelliSense Status" onClick={() => onClose(true)}>
             <Icon name="close" />
           </button>
         </header>
@@ -466,7 +466,7 @@ export default function IntelliSensePopover({ open, autoFocus = false, popoverId
           <>
             <div className="intellisense-popover-section">
               <div className="intellisense-popover-section-head">
-                <span>Search Objects Index (3 Waves)</span>
+                <span>Search Objects index (3 waves)</span>
                 {waves?.phase && waves.state === 'building' && <span className="intellisense-popover-meta">{phaseLabels[waves.phase]}</span>}
                 {waves && waves.state === 'ready' && <span className="intellisense-popover-meta">{waves.objects.toLocaleString('en-US')} objects</span>}
               </div>
@@ -505,7 +505,7 @@ export default function IntelliSensePopover({ open, autoFocus = false, popoverId
 
             <div className="intellisense-popover-section">
               <div className="intellisense-popover-section-head">
-                <span>Active Query Sources ({querySources.length})</span>
+                <span>Active query sources ({querySources.length})</span>
                 <span className="intellisense-popover-meta">Local RAM index</span>
               </div>
               {querySources.length ? (
@@ -533,7 +533,7 @@ export default function IntelliSensePopover({ open, autoFocus = false, popoverId
         ) : (
           <div className="intellisense-popover-section">
             <div className="intellisense-popover-section-head">
-              <span>Providers &amp; Index</span>
+              <span>Providers &amp; index</span>
               {sqlStatus && sqlStatus.objects > 0 && <span className="intellisense-popover-meta">{sqlStatus.objects.toLocaleString('en-US')} objects</span>}
             </div>
             <div className="intellisense-popover-rows" role="list" aria-label="SQL Server IntelliSense providers">
@@ -550,7 +550,7 @@ export default function IntelliSensePopover({ open, autoFocus = false, popoverId
                 <span className="intellisense-popover-source-actions">
                   {connected && !sqlIndexBuilding && objectSearch && (!sqlIndexReady || hasChildrenLeftOut) && (
                     <button type="button" className="intellisense-popover-inline-action" onClick={handleBuildIndex}>
-                      {sqlIndexReady ? 'Refresh index' : 'Build index'}
+                      {sqlIndexReady ? 'Refresh Index' : 'Build Index'}
                     </button>
                   )}
                   <span className="intellisense-popover-meta">
@@ -565,10 +565,10 @@ export default function IntelliSensePopover({ open, autoFocus = false, popoverId
               </div>
             </div>
             {connected && !sqlIndexReady && !sqlIndexBuilding && (
-              <p className="intellisense-popover-note">Search Objects index is not built yet. Keywords, built-ins, #temp tables, @variables and CTEs stay active; click Build index for table and column completion.</p>
+              <p className="intellisense-popover-note">Search Objects index is not built yet. Keywords, built-ins, #temp tables, @variables and CTEs stay active; click Build Index for table and column completion.</p>
             )}
             {connected && hasChildrenLeftOut && (
-              <p className="intellisense-popover-note">Some databases omitted columns to stay within the shared index memory budget. Raise the index memory limit in Options or click Refresh index.</p>
+              <p className="intellisense-popover-note">Some databases omitted columns to stay within the shared index memory budget. Raise the index memory limit in Options or click Refresh Index.</p>
             )}
             {language?.detail && (language.label === 'IntelliSense unavailable' || language.label === 'IntelliSense off' || language.label === 'IntelliSense paused') && (
               <p className="intellisense-popover-note">{language.detail}</p>
@@ -583,7 +583,7 @@ export default function IntelliSensePopover({ open, autoFocus = false, popoverId
               <span className="intellisense-popover-issue" data-tone={issueTone ?? 'warning'}>{issues.label}</span>
               {canNextIssue && !isBigQuery && (
                 <button type="button" className="intellisense-popover-inline-action" onClick={() => { onClose(false); if (documents.getSnapshot().activeId !== active.id) documents.activate(active.id); void commands.execute('edit.nextSqlIssue', undefined, 'toolbar') }}>
-                  Next issue{nextIssueKey ? ` (${nextIssueKey.text})` : ''}
+                  Next Issue{nextIssueKey ? ` (${nextIssueKey.text})` : ''}
                 </button>
               )}
             </div>

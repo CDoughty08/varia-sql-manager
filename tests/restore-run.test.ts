@@ -187,7 +187,7 @@ describe('what a restore still needs', () => {
     const fixture = await opened(), { restore, id } = fixture, page = mount(fixture)
     act(() => restore.updateDraft(id, { source: 'device', devices: ['B:\\Backup\\Sales_full1.bak'] }))
     act(() => restore.openDialog(id, 'devices'))
-    expect(document.querySelector('.server-files-label')?.textContent).toBe('Backup media:')
+    expect(document.querySelector('.server-files-label')?.textContent).toBe('Backup Media:')
     const row = [...document.querySelectorAll('[role="option"]')].find(item => item.textContent!.includes('Sales_full1.bak'))!
     expect([row.querySelector('.path-text-folder')?.textContent, row.querySelector('.path-text-name')?.textContent]).toEqual(['B:\\Backup\\', 'Sales_full1.bak'])
     act(() => restore.openDialog(id, undefined))
@@ -328,9 +328,9 @@ describe('Restore Database\'s question (owner decision 4, critic A7 and A11b)', 
     expect(confirmLines({ ...draft, replace: true, closeConnections: true }, restoring, { tabs: ['Query1.sql'] }).join(' ')).not.toContain('Closing existing connections')
     // A standby file or tail-log backup written over a file of a database, under another spelling, or with a database file's extension.
     const problems = (patch: Partial<typeof draft>) => draftProblems({ ...draft, ...patch }, facts).options
-    expect(problems({ recovery: 'standby', standbyFile: 'd:\\data\\.\\SALES.mdf' })).toEqual(['Standby file: The file is a file of the database Sales.'])
-    expect(problems({ recovery: 'standby', standbyFile: 'D:\\DATA\\Sales_undo.ldf' })).toEqual(['Standby file: Choose a file without a database file\'s extension (.mdf, .ndf or .ldf).'])
-    expect(problems({ tailLog: true, tailLogFile: 'L:\\LOG\\\\Sales_log.ldf ' })).toEqual(['Backup file: The file is a file of the database Sales.'])
+    expect(problems({ recovery: 'standby', standbyFile: 'd:\\data\\.\\SALES.mdf' })).toEqual(['Standby File: The file is a file of the database Sales.'])
+    expect(problems({ recovery: 'standby', standbyFile: 'D:\\DATA\\Sales_undo.ldf' })).toEqual(['Standby File: Choose a file without a database file\'s extension (.mdf, .ndf or .ldf).'])
+    expect(problems({ tailLog: true, tailLogFile: 'L:\\LOG\\\\Sales_log.ldf ' })).toEqual(['Backup File: The file is a file of the database Sales.'])
     expect(problems({ tailLog: true, tailLogFile: 'B:\\Backup\\Sales_tail.bak' })).toEqual([])
   })
   it('reads the server again, waits on the question, runs on Restore, and withdraws it on Cancel or a change', async () => {

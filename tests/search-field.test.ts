@@ -19,7 +19,7 @@ function mount(initial: string, props: { disabled?: boolean; onBlur?: () => void
   function Holder() {
     const [text, setText] = useState(initial)
     return createElement('div', { onKeyDown: (event: KeyboardEvent) => outer(event.key) },
-      createElement(SearchField, { label: 'Filter jobs', value: text, onChange: next => { changed(next); setText(next) }, ...props }))
+      createElement(SearchField, { label: 'Filter Jobs', value: text, onChange: next => { changed(next); setText(next) }, ...props }))
   }
   const host = document.createElement('div')
   document.body.append(host)
@@ -27,14 +27,14 @@ function mount(initial: string, props: { disabled?: boolean; onBlur?: () => void
   act(() => root.render(createElement(Holder)))
   cleanups.push(() => { act(() => root.unmount()); host.remove() })
   const input = host.querySelector('input')!
-  return { host, input, outer, changed, clear: () => host.querySelector<HTMLButtonElement>('button[aria-label="Clear search"]'),
+  return { host, input, outer, changed, clear: () => host.querySelector<HTMLButtonElement>('button[aria-label="Clear Search"]'),
     press: (init: KeyboardEventInit) => { const event = new window.KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init }); act(() => { input.dispatchEvent(event) }); return event } }
 }
 
 describe('SearchField', () => {
   it('is a named search box with the magnifier inside and one clear button while it holds text', () => {
     const view = mount('or')
-    expect([view.input.type, view.input.getAttribute('aria-label')]).toEqual(['search', 'Filter jobs'])
+    expect([view.input.type, view.input.getAttribute('aria-label')]).toEqual(['search', 'Filter Jobs'])
     expect(view.host.querySelector('.search-field > [data-icon="search"]')).not.toBeNull()
     expect(view.host.querySelectorAll('button')).toHaveLength(1)
     act(() => view.clear()!.click())

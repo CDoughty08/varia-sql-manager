@@ -97,8 +97,8 @@ describe('zoom controls', () => {
     await vi.waitFor(async () => { await act(async () => { await Promise.resolve() }); expect(diffEngine.camera).toBeDefined() }, { timeout: 10_000, interval: 25 })
     const button = (name: string) => host.querySelector<HTMLButtonElement>(`.ssis-diff-canvas-actions button[aria-label="${name}"]`)!
     act(() => diffEngine.camera!({ x: 0, y: 0, scale: 0.5 }))
-    expect(button('Reset zoom to 100%').textContent).toBe('50%')
-    act(() => ['Zoom out', 'Zoom in', 'Reset zoom to 100%', 'Fit to view'].forEach(name => button(name).click()))
+    expect(button('Reset Zoom to 100%').textContent).toBe('50%')
+    act(() => ['Zoom Out', 'Zoom In', 'Reset Zoom to 100%', 'Fit to View'].forEach(name => button(name).click()))
     expect(diffEngine.zoom.mock.calls.map(([factor]) => factor > 1)).toEqual([false, true])
     expect(diffEngine.resetZoom).toHaveBeenCalledOnce()
     expect(diffEngine.zoomToFit).toHaveBeenLastCalledWith()
@@ -109,10 +109,10 @@ describe('zoom controls', () => {
   })
   it('reads out, percentage, in and fit, and the percentage resets the zoom', () => {
     const store = new ZoomStore(0.66), zoom = vi.fn(), reset = vi.fn(), fit = vi.fn()
-    const host = mount(createElement(ZoomControls, { store, disabled: false, fitLabel: 'Fit batch', onZoom: zoom, onReset: reset, onFit: fit }))
+    const host = mount(createElement(ZoomControls, { store, disabled: false, fitLabel: 'Fit Batch', onZoom: zoom, onReset: reset, onFit: fit }))
     const buttons = [...host.querySelectorAll('button')]
-    expect(buttons.map(button => button.getAttribute('aria-label'))).toEqual(['Zoom out', 'Reset zoom to 100%', 'Zoom in', 'Fit batch'])
-    expect(buttons.map(button => button.title)).toEqual(['Zoom out', 'Reset zoom to 100%', 'Zoom in', 'Fit batch'])
+    expect(buttons.map(button => button.getAttribute('aria-label'))).toEqual(['Zoom Out', 'Reset Zoom to 100%', 'Zoom In', 'Fit Batch'])
+    expect(buttons.map(button => button.title)).toEqual(['Zoom Out', 'Reset Zoom to 100%', 'Zoom In', 'Fit Batch'])
     expect(buttons[1]!.textContent).toBe('66%')
     act(() => store.set(1.5))
     expect(buttons[1]!.textContent).toBe('150%')
@@ -121,7 +121,7 @@ describe('zoom controls', () => {
     expect([reset.mock.calls.length, fit.mock.calls.length]).toEqual([1, 1])
   })
   it('is called what its button says in the Getting Started guides', () => {
-    expect(without(['help/guides/activity-monitor.tsx'], '<strong>Fit to view</strong>')).toEqual([])
+    expect(without(['help/guides/activity-monitor.tsx'], '<strong>Fit to View</strong>')).toEqual([])
     expect(sources.filter(({ file, text }) => file.startsWith('help/') && /<strong>Fit<\/strong>/.test(text)).map(({ file }) => file)).toEqual([])
   })
   it('is what every diagram in a page uses; only the SSIS canvases float theirs, and the timeline zooms a time axis', () => {
@@ -472,10 +472,10 @@ describe('a choice of one', () => {
     // Each control by its label or, where the page has others that filter what is held, by what its choice calls.
     const costly: readonly (readonly [file: string, control: string])[] = [
       ['ConnectDialog.tsx', 'connect-server-type'],
-      ['ssis-studio/ScriptEditorTab.tsx', 'Script execution tier'], ['ssis-studio/ScriptEditorTab.tsx', 'Tier B runtime deployment'], ['ssis-studio/RemoteWinFormsModal.tsx', 'transport mode'],
-      ['ssis-studio/ImportSsisdbModal.tsx', 'Import source'], ['ssis-studio/SemanticDiffView.tsx', 'Diff comparison mode'], ['BigQuerySessionChip.tsx', 'setMode('], ['bigquery/JobHistory.tsx', 'service.setScope('], ['agent/JobHistory.tsx', 'history.setWindow('], ['agent/JobHistory.tsx', 'history.setFailedOnly('],
+      ['ssis-studio/ScriptEditorTab.tsx', 'Script Execution Tier'], ['ssis-studio/ScriptEditorTab.tsx', 'Tier B Runtime Deployment'], ['ssis-studio/RemoteWinFormsModal.tsx', 'Transport Mode'],
+      ['ssis-studio/ImportSsisdbModal.tsx', 'Import Source'], ['ssis-studio/SemanticDiffView.tsx', 'Diff Comparison Mode'], ['BigQuerySessionChip.tsx', 'setMode('], ['bigquery/JobHistory.tsx', 'service.setScope('], ['agent/JobHistory.tsx', 'history.setWindow('], ['agent/JobHistory.tsx', 'history.setFailedOnly('],
       ['agent/LogFileViewer.tsx', 'service.setDays('], ['restore/RestoreDatabase.tsx', 'update({ source:'], ['restore/RestoreFiles.tsx', 'update({ source:'],
-      ['plans/PlanDocument.tsx', 'label="View"'], ['plans/PlanViewer.tsx', 'Plan shown'], ['deadlocks/DeadlockDocument.tsx', 'label="View"']
+      ['plans/PlanDocument.tsx', 'label="View"'], ['plans/PlanViewer.tsx', 'Plan Shown'], ['deadlocks/DeadlockDocument.tsx', 'label="View"']
     ]
     const tags = (file: string) => sources.find(source => source.file === file)!.text.split(/(?=<Segmented\s)/).slice(1).map(text => text.slice(0, text.indexOf('/>')))
     expect(costly.map(([file, control]) => [file, control, tags(file).filter(tag => tag.includes(control)).map(tag => /\smanual\s/.test(tag))]))

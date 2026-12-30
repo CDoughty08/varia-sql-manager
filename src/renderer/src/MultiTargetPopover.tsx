@@ -787,7 +787,7 @@ export default function MultiTargetPopover({ tabId, onActivate, onReconnectTarge
                 </div>
                 : <select
                   className="ui-field multi-target-db"
-                  aria-label={`${row.name} ${isBigQuery ? 'default dataset' : 'database'}`}
+                  aria-label={`${row.name} ${isBigQuery ? 'Default Dataset' : 'Database'}`}
                   title={isLoading ? 'Loading…' : isBigQuery ? `Default dataset: ${row.database || 'none'}` : `Database: ${row.database}`}
                   value={row.database}
                   disabled={locked || !row.enabled}
@@ -804,7 +804,7 @@ export default function MultiTargetPopover({ tabId, onActivate, onReconnectTarge
       {provider === 'sqlserver' && sharedSqlDatabases.length > 0 && <div className="multi-target-apply-all">
         {sharedSqlDatabases.length > 1 && <select
           className="ui-field multi-target-shared-select"
-          aria-label="Shared database for all SQL Servers"
+          aria-label="Shared Database for All SQL Servers"
           value={effectiveSharedChoice}
           disabled={locked}
           onChange={event => setSharedChoice(event.target.value)}>
@@ -816,7 +816,7 @@ export default function MultiTargetPopover({ tabId, onActivate, onReconnectTarge
           disabled={locked || !effectiveSharedChoice}
           title={`Set every enabled SQL Server target to ${effectiveSharedChoice}`}
           onClick={applyDatabaseToAll}>
-          {sharedSqlDatabases.length === 1 ? `Apply ${effectiveSharedChoice} to all` : 'Apply database to all'}
+          {sharedSqlDatabases.length === 1 ? `Apply ${effectiveSharedChoice} to all` : 'Apply Database to All'}
         </button>
       </div>}
     </div>
@@ -871,12 +871,12 @@ export default function MultiTargetPopover({ tabId, onActivate, onReconnectTarge
           <strong className="multi-target-popover-title">
             {`${isCross ? 'Cross-Engine Targets' : 'Query Targets'} (${summary.enabledCount} active${detachedTotal > 0 ? `, ${detachedTotal} detached` : ''})`}
           </strong>
-          <button type="button" className="icon-button multi-target-popover-close" aria-label="Close target picker" onClick={() => close(true)}>
+          <button type="button" className="icon-button multi-target-popover-close" aria-label="Close Target Picker" onClick={() => close(true)}>
             <Icon name="close" />
           </button>
         </div>
         {showFilter && <div className="multi-target-filter">
-          <SearchField inputRef={filterInput} label="Filter target servers" placeholder="Filter servers" value={filter} onChange={setFilter} />
+          <SearchField inputRef={filterInput} label="Filter Target Servers" placeholder="Filter servers" value={filter} onChange={setFilter} />
         </div>}
         <div className="multi-target-popover-body">
           {locked && <div className="multi-target-notice" role="status">{waiting === checkingRun ? 'Targets are locked while this query is being checked.' : waiting ? 'Targets are locked until you answer the prompt.' : 'Targets are locked while this query is executing.'}</div>}

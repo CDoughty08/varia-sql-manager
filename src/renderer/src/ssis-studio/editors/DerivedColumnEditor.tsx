@@ -236,7 +236,7 @@ export default function DerivedColumnEditor({
         </div>
 
         {upstreamColumns.length > 0 && <div className="ssis-ed-chips-bar" aria-label="Available upstream columns">
-          <span className="ssis-ed-chips-label">Upstream Columns ({upstreamColumns.length}):</span>
+          <span className="ssis-ed-chips-label">Upstream columns ({upstreamColumns.length}):</span>
           <div className="ssis-ed-chips">
             {upstreamColumns.slice(0, 14).map(col => <span key={col.lineageId} className="ssis-pill neutral ssis-ed-mono">
               [{col.name}] · {col.formattedType}
@@ -247,7 +247,7 @@ export default function DerivedColumnEditor({
 
         <div className="ssis-ed-section-head">
           <div>
-            <strong>Derived Columns</strong>
+            <strong>Derived columns</strong>
             <span className="ssis-ed-hint">Add new computed output columns or replace upstream columns in place using SSIS expressions.</span>
           </div>
           <button type="button" className="ui-button" data-control-variant="secondary" onClick={addEntry}>
@@ -282,7 +282,7 @@ export default function DerivedColumnEditor({
                     <input
                       type="text"
                       className="ui-field ssis-ed-mono ssis-ed-col-name"
-                      aria-label="Derived column name"
+                      aria-label="Derived Column Name"
                       disabled={row.action === 'replace'}
                       value={row.name}
                       onChange={event => updateEntry(row.id, { name: event.target.value })}
@@ -291,7 +291,7 @@ export default function DerivedColumnEditor({
                   <td>
                     <select
                       className="ui-field ssis-ed-action-select"
-                      aria-label="Derived column action"
+                      aria-label="Derived Column Action"
                       title={row.action === 'add' ? 'Add as new column' : `Replace '${row.replaceColumnName || row.name}'`}
                       value={actionVal}
                       onChange={event => handleActionChange(row, event.target.value)}
@@ -310,7 +310,7 @@ export default function DerivedColumnEditor({
                       <input
                         type="text"
                         className="ui-field ssis-ed-mono"
-                        aria-label="Derived column expression"
+                        aria-label="Derived Column Expression"
                         placeholder="[GrossAmt] - [CostAmt]"
                         title={row.expression || undefined}
                         value={row.expression}
@@ -319,7 +319,7 @@ export default function DerivedColumnEditor({
                       <button
                         type="button"
                         className={`ssis-ed-fx-btn${row.expression ? ' has-expr' : ''}`}
-                        aria-label={`Edit expression for ${row.name || 'derived column'}`}
+                        aria-label={`Edit Expression for ${row.name || 'derived column'}`}
                         title="Open SSIS Expression Editor"
                         onClick={() => { void handleOpenFx(row) }}
                       >
@@ -330,7 +330,7 @@ export default function DerivedColumnEditor({
                   <td>
                     <select
                       className="ui-field ssis-ed-type-select"
-                      aria-label="Derived column data type"
+                      aria-label="Derived Column Data Type"
                       title={ssisDataTypes.find(d => d.code === row.dataType)?.label ?? formatSsisDataTypeOptionLabel(row.dataType)}
                       value={row.dataType}
                       onChange={event => {
@@ -360,7 +360,7 @@ export default function DerivedColumnEditor({
                         type="text"
                         inputMode="numeric"
                         className="ui-field ssis-ed-num-sm"
-                        aria-label="Column length"
+                        aria-label="Column Length"
                         title={`Length (0-${maxLen})`}
                         placeholder="Len"
                         value={getFacetText(row, 'length')}
@@ -371,7 +371,7 @@ export default function DerivedColumnEditor({
                         type="text"
                         inputMode="numeric"
                         className="ui-field ssis-ed-num-sm"
-                        aria-label="Column precision"
+                        aria-label="Column Precision"
                         title="Precision"
                         placeholder="Prec"
                         value={getFacetText(row, 'precision')}
@@ -382,7 +382,7 @@ export default function DerivedColumnEditor({
                         type="text"
                         inputMode="numeric"
                         className="ui-field ssis-ed-num-sm"
-                        aria-label="Column scale"
+                        aria-label="Column Scale"
                         title="Scale"
                         placeholder="Scale"
                         value={getFacetText(row, 'scale')}
@@ -393,7 +393,7 @@ export default function DerivedColumnEditor({
                         type="text"
                         inputMode="numeric"
                         className="ui-field ssis-ed-num-sm"
-                        aria-label="Column code page"
+                        aria-label="Column Code Page"
                         title="Code Page"
                         placeholder="1252"
                         value={getFacetText(row, 'codePage')}
@@ -409,7 +409,7 @@ export default function DerivedColumnEditor({
                     <div className="ssis-ed-disp-pair">
                       <select
                         className="ui-field"
-                        aria-label="Error row disposition"
+                        aria-label="Error Row Disposition"
                         title="Error Row Disposition"
                         value={row.errorRowDisposition}
                         onChange={e => updateEntry(row.id, { errorRowDisposition: e.target.value as SsisErrorDisposition })}
@@ -418,7 +418,7 @@ export default function DerivedColumnEditor({
                       </select>
                       <select
                         className="ui-field"
-                        aria-label="Truncation row disposition"
+                        aria-label="Truncation Row Disposition"
                         title="Truncation Row Disposition"
                         value={row.truncationRowDisposition}
                         onChange={e => updateEntry(row.id, { truncationRowDisposition: e.target.value as SsisErrorDisposition })}
@@ -431,7 +431,7 @@ export default function DerivedColumnEditor({
                     <button
                       type="button"
                       className="ui-button icon-button"
-                      aria-label="Remove derived column"
+                      aria-label="Remove Derived Column"
                       onClick={() => removeEntry(row.id)}
                     >
                       <Icon name="trash" />

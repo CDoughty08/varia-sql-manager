@@ -204,11 +204,11 @@ export default function SsisPackagePicker({ id, index, loading, error, current, 
     {open && <div className="agent-ssis-pop" onMouseDown={event => event.preventDefault()}>
       {(count || searching || index || error) && <div className="agent-ssis-pophead">
         <span className="agent-ssis-count">{count}</span>
-        {searching && <span className="segmented" role="radiogroup" aria-label="Show results as">
+        {searching && <span className="segmented" role="radiogroup" aria-label="Show Results As">
           {(['list', 'tree'] as const).map(value => <button key={value} type="button" role="radio" className="segmented-option" aria-checked={mode === value}
             onClick={() => { setMode(value); setActive(undefined); setKeyed(false) }}><Icon name={value === 'list' ? 'list-flat' : 'list-tree'} /><TabLabel text={value === 'list' ? 'List' : 'Tree'} /></button>)}
         </span>}
-        <button type="button" className="agent-ssis-refresh" title="Read SSISDB's packages again" aria-label="Read SSISDB again" disabled={loading} onClick={onRefresh}><Icon name={loading ? 'loading' : 'refresh'} spin={loading} /></button>
+        <button type="button" className="agent-ssis-refresh" title="Read SSISDB's packages again" aria-label="Read SSISDB Again" disabled={loading} onClick={onRefresh}><Icon name={loading ? 'loading' : 'refresh'} spin={loading} /></button>
       </div>}
       {index?.truncated && <p className="agent-ssis-note" role="note"><Icon name="warning" />{`SSISDB lists more packages than the first ${packages.length.toLocaleString()} (by folder, project and name) searched here. Paste a package's full path to use one that is not listed.`}</p>}
       {error && <p className="property-field-error agent-ssis-note" role="alert"><Icon name="error" />{index

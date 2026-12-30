@@ -40,7 +40,7 @@ export default function ScriptingStatus() {
     {shown.length ? <>
       <span className="status-scripting-text">Scripting {shown[0].label}…</span>
       {shown.length > 1 && <span className="status-scripting-more">(+{shown.length - 1} more)</span>}
-      <button type="button" ref={leaves} aria-label="Cancel scripting" onClick={() => scripting.cancel(shown.map(job => job.id))}>Cancel</button>
+      <button type="button" ref={leaves} aria-label="Cancel Scripting" onClick={() => scripting.cancel(shown.map(job => job.id))}>Cancel</button>
     </> : notice ? <span key={notice.id} className="status-scripting-text">{notice.text}</span> : null}
   </span>
 }

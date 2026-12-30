@@ -142,7 +142,7 @@ describe('MultiExecuteDialog', () => {
 
     await act(async () => { more.click() })
     expect(form().querySelectorAll('.multi-exec-target-chip')).toHaveLength(10)
-    const fewer = button('Show fewer')!
+    const fewer = button('Show Fewer')!
     expect(fewer.getAttribute('aria-expanded')).toBe('true')
 
     await act(async () => { fewer.click() })
@@ -1072,7 +1072,7 @@ describe('BigQueryCostPrompt (single + multi-project Cross-Engine)', () => {
     expect(costPrompts.getSnapshot().pending?.request.connection).toBe('solo-analytics')
     expect(costPrompts.getSnapshot().pendingMulti).toBeUndefined()
     const singleDialog = document.body.querySelector<HTMLFormElement>('form.bigquery-cost-prompt')!
-    const settingsBtn = [...singleDialog.querySelectorAll('button')].find(btn => btn.textContent?.trim() === 'Cost settings…')!
+    const settingsBtn = [...singleDialog.querySelectorAll('button')].find(btn => btn.textContent?.trim() === 'Cost Settings…')!
     await act(async () => { settingsBtn.click() })
     await expect(queuedSingle).resolves.toEqual({ run: false })
     expect(execute).toHaveBeenCalledWith('preferences.options', { setting: 'queryExecution.bigQuery.costPrompt' }, 'toolbar')
@@ -1135,7 +1135,7 @@ describe('BigQueryCostPrompt (single + multi-project Cross-Engine)', () => {
     expect(triggerFocusCount).toBeGreaterThanOrEqual(1)
   })
 
-  it('R4 D3 #1: Cost settings… synchronously unmounts the modal via flushSync before CommandService.execute checks modalOpen()', async () => {
+  it('R4 D3 #1: Cost Settings… synchronously unmounts the modal via flushSync before CommandService.execute checks modalOpen()', async () => {
     const costPrompts = new CostPromptService()
     const commands = new CommandService({ modalOpen })
     let modalOpenDuringHandler: boolean | undefined
@@ -1160,7 +1160,7 @@ describe('BigQueryCostPrompt (single + multi-project Cross-Engine)', () => {
       })
     })
     expect(modalOpen()).toBe(true)
-    const singleSettingsBtn = [...document.body.querySelectorAll('button')].find(btn => btn.textContent?.trim() === 'Cost settings…')!
+    const singleSettingsBtn = [...document.body.querySelectorAll('button')].find(btn => btn.textContent?.trim() === 'Cost Settings…')!
     await act(async () => { singleSettingsBtn.click() })
     await expect(single).resolves.toEqual({ run: false })
     expect(optionsRun).toHaveBeenCalledTimes(1)
@@ -1180,7 +1180,7 @@ describe('BigQueryCostPrompt (single + multi-project Cross-Engine)', () => {
       })
     })
     expect(modalOpen()).toBe(true)
-    const multiSettingsBtn = [...document.body.querySelectorAll('button')].find(btn => btn.textContent?.trim() === 'Cost settings…')!
+    const multiSettingsBtn = [...document.body.querySelectorAll('button')].find(btn => btn.textContent?.trim() === 'Cost Settings…')!
     await act(async () => { multiSettingsBtn.click() })
     await expect(multi).resolves.toEqual({ run: false })
     expect(optionsRun).toHaveBeenCalledTimes(1)
@@ -1440,7 +1440,7 @@ describe('BigQueryCostPrompt (single + multi-project Cross-Engine)', () => {
     await expect(prompt).resolves.toBeUndefined()
   })
 
-  it('R9b D3 #4: Cost settings… still opens Options when a second BigQueryCostPrompt is queued behind the active one', async () => {
+  it('R9b D3 #4: Cost Settings… still opens Options when a second BigQueryCostPrompt is queued behind the active one', async () => {
     const costPrompts = new CostPromptService()
     const optionsRun = vi.fn()
     const commands = new CommandService({
@@ -1460,7 +1460,7 @@ describe('BigQueryCostPrompt (single + multi-project Cross-Engine)', () => {
       p2 = costPrompts.ask({ prompt: { kind: 'threshold', bytes: 30 * GiB }, connection: 'bq-2', thresholdBytes: 10 * GiB, prices: true })
     })
 
-    const settingsBtn = [...document.body.querySelectorAll<HTMLButtonElement>('button')].find(btn => btn.textContent?.trim() === 'Cost settings…')!
+    const settingsBtn = [...document.body.querySelectorAll<HTMLButtonElement>('button')].find(btn => btn.textContent?.trim() === 'Cost Settings…')!
     await act(async () => { settingsBtn.click() })
     await expect(p1).resolves.toEqual({ run: false })
     expect(optionsRun).toHaveBeenCalledWith({ setting: 'queryExecution.bigQuery.costPrompt' })
@@ -1790,7 +1790,7 @@ describe('BigQueryCostPrompt (single + multi-project Cross-Engine)', () => {
       prices: true,
       executionTimeoutSeconds: 0
     })
-    expect(zero.form().textContent).toContain('Default 5-minute (300 s) timeout applies when Execution time-out is 0')
+    expect(zero.form().textContent).toContain('Default 5-minute (300 s) timeout applies when Execution Time-Out is 0')
     zero.unmount()
 
     const explicit = await mountDialog({
@@ -1832,7 +1832,7 @@ describe('BigQueryCostPrompt (single + multi-project Cross-Engine)', () => {
     expect(sqlText).toContain('Partial failure')
     expect(sqlText).toContain('Commit in doubt')
     expect(sqlText).toContain('measured per target')
-    expect(sqlText).toContain('Execution time-out applies per target once it starts')
+    expect(sqlText).toContain('Execution Time-Out applies per target once it starts')
     sqlDialog.unmount()
 
     const bqEstimator = vi.fn<BigQueryDryRunEstimator>(async () => ({ ok: true, value: { bytesProcessed: 1024 } }))

@@ -117,7 +117,7 @@ function ExplorerMenuButton() {
   })
   const ref = useCallback((element: HTMLButtonElement | null) => { button.current = element; register(element) }, [register])
   const menuFor = useServiceSnapshot(menus.menuFor)
-  return <button type="button" ref={ref} className="icon-button pane-menu" data-pane-workspace="sql" aria-label="Object Explorer panel menu"
+  return <button type="button" ref={ref} className="icon-button pane-menu" data-pane-workspace="sql" aria-label="Object Explorer Panel Menu"
     aria-haspopup="menu" aria-expanded={!!menuFor && menuFor === button.current} title="More Object Explorer actions and panel menu"
     onClick={event => { menus.openForElement(event.currentTarget, { keyboard: event.detail === 0 }) }}><Icon name="ellipsis" /></button>
 }
@@ -279,7 +279,7 @@ export default function ExplorerPane({ error, activeConnectionId, activeQueryId,
           onClick={() => { if (onNewMultiServerQuery) onNewMultiServerQuery(); else void commands.execute('explorer.newMultiServerQuery', undefined, 'toolbar') }}>
           New Query
         </button>
-        <button type="button" className="icon-button oe-multi-bar-clear" aria-label="Clear selection" title="Clear selection (Escape)"
+        <button type="button" className="icon-button oe-multi-bar-clear" aria-label="Clear Selection" title="Clear Selection (Escape)"
           onClick={() => { explorer.clearMultiSelect(); focusTree(header.current) }}>
           <Icon name="close" />
         </button>

@@ -2278,7 +2278,7 @@ live.update    { subscriptionId, source, paused?, probes?: (the same, intervalMs
     logRows?: 0..10,000, logLevel?: 0..3, lateEvery?: 1..1,000, start? }` (a period below the 1 s minimum for fast tests).
   - `activity`: `{ filters?: activity filter[1..7], focusSession?: 0..32,767 }` (`activityLiveArgsSchema`, at least one
     member). One filter per table (`activityFilterSchema`: view chip, System and Varia chips, filter box ≤ 400 characters,
-    ≤ 8 column value filters of ≤ 50 values ≤ 256 characters on facet columns, Hide benign waits). An update replaces the
+    ≤ 8 column value filters of ≤ 50 values ≤ 256 characters on facet columns, Hide Benign Waits). An update replaces the
     filters of the tables it names and keeps the others (an absent member keeps its value); a table without one uses the
     catalogue defaults. `focusSession` is the session the
     sessions probe's two series follow (0 for none); the first sample after it changes is marked `gap: 'reset'`. Column ids
@@ -2939,7 +2939,7 @@ handle, generation and principal; the channel cannot establish another account o
 Failures reach the renderer as `{ ok: false, error, code, details? }`; messages are complete sentences shown as they are.
 
 **Connect details.** `details` comes with a failed `connections.connect` or `connections.databases` open, and with
-`BACKEND_ERROR`; the Connect dialog shows them in **Error details** under a failed Connect or **Load databases**, as SSMS
+`BACKEND_ERROR`; the Connect dialog shows them in **Error details** under a failed Connect or **Load Databases**, as SSMS
 does. Shape: `{ number?: int32, state?: 0–255, class?: 0–255, server?: str ≤ 256, reason?: 'certificate', exception?: str
 ≤ 512, row?, field? }`: SqlClient's first error and the server that answered (the typed server when SqlClient names none). `reason`
 'certificate' means the server certificate is untrusted by chain or name (`SEC_E_UNTRUSTED_ROOT`,

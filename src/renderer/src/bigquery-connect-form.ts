@@ -104,13 +104,13 @@ export function shownCostThreshold(options: BigQueryConnectionOptions, saved: nu
 export function advancedCostThreshold(value: number | undefined): number {
   return value ?? 0
 }
-/** "Prompt above" as typed: whole GiB from 1 to the limit, undefined for an empty field, or an error. */
+/** "Prompt Above" as typed: whole GiB from 1 to the limit, undefined for an empty field, or an error. */
 export function parseCostThreshold(text: string): { ok: true; value?: number } | { ok: false; error: string } {
   // Digit grouping as the limit is written ("1,048,576") is fine.
   const value = text.trim().replace(/[,_\s]/g, '')
   if (!value) return { ok: true }
   const number = /^\d{1,7}$/.test(value) ? Number(value) : NaN
-  if (!(number >= 1 && number <= bigQueryLimits.costThresholdGiB)) return { ok: false, error: `Enter Prompt above as a whole number of GiB from 1 to ${bigQueryLimits.costThresholdGiB.toLocaleString('en-US')}, or leave it empty to use the Options threshold.` }
+  if (!(number >= 1 && number <= bigQueryLimits.costThresholdGiB)) return { ok: false, error: `Enter Prompt Above as a whole number of GiB from 1 to ${bigQueryLimits.costThresholdGiB.toLocaleString('en-US')}, or leave it empty to use the Options threshold.` }
   return { ok: true, value: number }
 }
 /** What Advanced Properties' OK names: the form's choice when the box is as it was, else the box (true clears a saved
@@ -151,9 +151,9 @@ export function splitBytes(bytes: number | undefined): { amount: string; unit: B
 export function joinBytes(amount: string, unit: ByteUnit): { ok: true; bytes?: number } | { ok: false; error: string } {
   const text = amount.trim()
   if (!text) return { ok: true }
-  if (!/^\d+(?:\.\d+)?$/.test(text)) return { ok: false, error: 'Enter Maximum bytes billed as a number, or leave it empty for no limit.' }
+  if (!/^\d+(?:\.\d+)?$/.test(text)) return { ok: false, error: 'Enter Maximum Bytes Billed as a number, or leave it empty for no limit.' }
   const bytes = Math.round(Number(text) * byteUnits.find(([name]) => name === unit)![1])
-  if (bytes < 1 || !Number.isSafeInteger(bytes)) return { ok: false, error: 'Maximum bytes billed is out of range.' }
+  if (bytes < 1 || !Number.isSafeInteger(bytes)) return { ok: false, error: 'Maximum Bytes Billed is out of range.' }
   return { ok: true, bytes }
 }
 

@@ -137,7 +137,7 @@ function Filters({ state, disabled, drafts, root, onDraft, onChange, onChangeWit
       </span>
       {/* Focusable with nothing left to clear, so the focus that cleared them stays here. */}
       <button type="button" className="ssis-filter-clear" disabled={disabled} aria-disabled={nothing || undefined} onMouseDown={preventBlur}
-        onClick={() => { if (!nothing) onClear() }}><Icon name="clear-all" />Clear filters</button>
+        onClick={() => { if (!nothing) onClear() }}><Icon name="clear-all" />Clear Filters</button>
     </div>
   </div>
 }
@@ -192,7 +192,7 @@ function StopPopover({ state, confirm, root }: { readonly state: SsisOperationsS
       {/* The safe answer has focus, so a stray Enter never stops a package. */}
       <div className="ssis-stop-actions">
         <button type="button" className="danger" onClick={() => answer(true)}>Stop Operation</button>
-        <button type="button" data-autofocus="" onClick={() => answer(false)}>Keep running</button>
+        <button type="button" data-autofocus="" onClick={() => answer(false)}>Keep Running</button>
       </div>
     </div>
   </StateChipPopover>
@@ -234,7 +234,7 @@ function StoppingChip({ state }: { readonly state: SsisOperationsState }) {
     {count === 0 ? <span className="ssis-stopping-room" aria-hidden="true" /> : <HeaderChip documentId={id} tone="info" icon="loading" spin fill label={label} name="Operations being stopped">
       <ul className="ssis-stopping">{stopping.map(operationId => <li key={operationId}>
         <span>{operationsText.stoppingOperation(operationId)}</span>
-        {operations.canCancelStop(id, operationId) && <button type="button" aria-label={`Cancel stopping operation ${operationId}`} title={`Cancel stopping operation ${operationId}`} onClick={() => operations.cancelStop(id, operationId)}>Cancel</button>}
+        {operations.canCancelStop(id, operationId) && <button type="button" aria-label={`Cancel Stopping Operation ${operationId}`} title={`Cancel Stopping Operation ${operationId}`} onClick={() => operations.cancelStop(id, operationId)}>Cancel</button>}
       </li>)}</ul>
     </HeaderChip>}
   </>
@@ -321,8 +321,8 @@ function ListPage({ documentId, state, compact, back }: { readonly documentId: s
   const verbs = [
     { command: 'ssis.stopOperation' as const, args: { tabId: documentId }, emphasis: 'danger' as const },
     { command: 'ssis.openExecution' as const, args: { tabId: documentId }, label: 'Open' },
-    { command: 'ssis.openRunTab' as const, args: { tabId: documentId }, label: 'Open in tab' },
-    { command: 'ssis.openRunBeside' as const, args: { tabId: documentId }, label: 'Open beside' },
+    { command: 'ssis.openRunTab' as const, args: { tabId: documentId }, label: 'Open in Tab' },
+    { command: 'ssis.openRunBeside' as const, args: { tabId: documentId }, label: 'Open Beside' },
     { command: 'ssis.refreshOperations' as const, args: { tabId: documentId }, label: 'Refresh', reason: live.pausedBy === 'user' ? operationsText.resumeFirst : undefined },
     { command: 'ssis.pauseOperations' as const, args: { tabId: documentId }, label: 'Pause' }
   ]
@@ -542,7 +542,7 @@ function Timeline({ all, source, onTask, onOpenInStudio }: {
     </div>)}
   </div>
   {(hidden > 0 || expanded) && all.length > timelineRows && <button type="button" className="link-button ssis-timeline-more" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
-    {expanded ? 'Show fewer tasks' : `Show all ${all.length.toLocaleString('en-US')} tasks`}
+    {expanded ? 'Show Fewer Tasks' : `Show All ${all.length.toLocaleString('en-US')} Tasks`}
   </button>}
   </div>
 }
@@ -576,11 +576,11 @@ function MessagePane({ message, onShowErrors }: { readonly message?: DisplayMess
       {icon && <Icon name={icon} />}
       <strong>{messageEventName(message.type)}</strong>
       <span className="ssis-message-time">{ssisTime(message.time)}</span>
-      <button type="button" className="ssis-tool" onClick={copy} aria-label="Copy the message" title="Copy the message"><Icon name={copied ? 'check' : 'copy'} />{copied ? 'Copied' : 'Copy'}</button>
+      <button type="button" className="ssis-tool" onClick={copy} aria-label="Copy the Message" title="Copy the Message"><Icon name={copied ? 'check' : 'copy'} />{copied ? 'Copied' : 'Copy'}</button>
     </div>
     {meta && <p className="ssis-message-meta">{meta}</p>}
     <pre className="ssis-message-text" tabIndex={0} aria-label="Message text">{message.message || '(No message)'}</pre>
-    {onShowErrors && <button type="button" className="link-button ssis-message-more" onClick={onShowErrors}>Show only errors</button>}
+    {onShowErrors && <button type="button" className="link-button ssis-message-more" onClick={onShowErrors}>Show Only Errors</button>}
   </section>
 }
 
@@ -618,8 +618,8 @@ function PackagePage({ documentId, state, place }: { readonly documentId: string
   const activeRun = activeRow !== undefined ? model?.runs[activeRow] : undefined
   const facts: Fact[] = model ? [
     { label: 'Runs', value: model.runs.length.toLocaleString('en-US') + (model.truncated ? '+' : '') }, { label: 'Failed', value: failed.toLocaleString('en-US') },
-    { label: 'Usual duration', value: usual === undefined ? '—' : durationText(usual), title: `The median of the succeeded runs of all ${model.runs.length.toLocaleString('en-US')} read; the run history's Median covers the runs it shows` },
-    ...last ? [{ label: 'Last execution', value: `${ssisTime(last.started ?? last.created)} ${statusLabel(last.status)}` }] : []
+    { label: 'Usual Duration', value: usual === undefined ? '—' : durationText(usual), title: `The median of the succeeded runs of all ${model.runs.length.toLocaleString('en-US')} read; the run history's Median covers the runs it shows` },
+    ...last ? [{ label: 'Last Execution', value: `${ssisTime(last.started ?? last.created)} ${statusLabel(last.status)}` }] : []
   ] : []
   const verbs: Verb[] = [{ command: 'ssis.refreshOperations', args: { tabId: documentId }, label: 'Refresh' }]
   const execute = () => {
@@ -634,7 +634,7 @@ function PackagePage({ documentId, state, place }: { readonly documentId: string
       onClick={() => { void commands.execute('ssis.compareExecutions', { tabId: documentId, ...(activeRun ? { ssisExecutionId: activeRun.id } : {}) }, 'toolbar') }}>
       <Icon name="git-compare" />Compare With…
     </button>}
-    {last && <button type="button" className="ssis-tool" disabled={!connected} onClick={() => open(last.id)} title={`Open execution ${last.id}`}>Last execution<Icon name="arrow-right" /></button>}
+    {last && <button type="button" className="ssis-tool" disabled={!connected} onClick={() => open(last.id)} title={`Open execution ${last.id}`}>Last Execution<Icon name="arrow-right" /></button>}
   </>
   const problemProps = { error: read?.error, gone: !!read?.gone, connected, server: state.label, context: `Reading ${place.package}'s runs on ${state.label}`,
     onRetry: () => operations.refreshPlace(documentId), onBack: canGoBack(state.trail) ? () => operations.step(documentId, -1) : undefined, onClose: () => void commands.execute('file.close', { tabId: documentId }, 'toolbar') }
@@ -854,7 +854,7 @@ function StepButtons({ id: here, reading, packageName, neighbours, unavailable, 
     const ahead = unread === from && reading, off = !!unavailable || (id === undefined && !ahead)
     const words = !neighbours ? reading ? `Reading execution ${here}` : `Execution ${here} was not read, so the runs beside it are not known` : unread !== from ? title : reading ? `Reading execution ${here}` : `Execution ${here} was not read, so the run ${from === 'older' ? 'before' : 'after'} it is not known`
     return <button key={from} ref={from === 'older' ? olderRef : newerRef} type="button" className="ssis-tool ssis-step"
-      aria-label={from === 'older' ? 'Older run' : 'Newer run'} title={id === undefined && unread !== from ? words : unavailable ?? words} aria-disabled={off || undefined}
+      aria-label={from === 'older' ? 'Older Run' : 'Newer Run'} title={id === undefined && unread !== from ? words : unavailable ?? words} aria-disabled={off || undefined}
       onClick={() => { if (off) return; if (id === undefined) onAhead(from); else onStep(id, from) }}><Icon name={from === 'older' ? 'arrow-left' : 'arrow-right'} /></button>
   }
   return <span className="ssis-steps" role="group" aria-label="Step through runs" {...freshEnterOnly}>
@@ -881,7 +881,7 @@ interface Previewed {
 function PreviewEnd({ previewed, locked }: { readonly previewed: Previewed; readonly locked: boolean }) {
   return <>
     {previewed.note && <span className="field-note ssis-preview-note" title={previewed.note}>{previewed.note}</span>}
-    <button type="button" className="icon-button ssis-preview-close" aria-label="Close preview" title="Close preview" disabled={locked} onClick={previewed.close}><Icon name="close" /></button>
+    <button type="button" className="icon-button ssis-preview-close" aria-label="Close Preview" title="Close Preview" disabled={locked} onClick={previewed.close}><Icon name="close" /></button>
   </>
 }
 
@@ -1082,8 +1082,8 @@ function RunPage({ documentId, state, place: here, steps, previewed }: {
   const verbs: Verb[] = [
     ...previewed ? [{ command: 'ssis.openExecution' as const, args: { tabId: documentId }, label: 'Open', disabled: still, run: previewed.open }] : [],
     ...state.fixedExecutionId ? [] : [
-      { command: 'ssis.openRunTab' as const, args: { tabId: documentId }, label: 'Open in tab', ...own('ssis.openRunTab', still) },
-      { command: 'ssis.openRunBeside' as const, args: { tabId: documentId }, label: 'Open beside', ...own('ssis.openRunBeside', still) }
+      { command: 'ssis.openRunTab' as const, args: { tabId: documentId }, label: 'Open in Tab', ...own('ssis.openRunTab', still) },
+      { command: 'ssis.openRunBeside' as const, args: { tabId: documentId }, label: 'Open Beside', ...own('ssis.openRunBeside', still) }
     ],
     ...wasLive ? [{ command: 'ssis.stopOperation' as const, args: { tabId: documentId }, label: 'Stop Operation', emphasis: 'danger' as const, ...own('ssis.stopOperation', !operations.stoppable(documentId, true)) }] : [],
     ...wasLive ? [{ command: 'ssis.pauseOperations' as const, args: { tabId: documentId }, label: paused ? 'Resume' : 'Pause', labelSaysState: true, ...own('ssis.pauseOperations', locked || !operations.pausable(documentId, true)) }] : [],
@@ -1097,7 +1097,7 @@ function RunPage({ documentId, state, place: here, steps, previewed }: {
   const stepButtons = (packageName: string, neighbours?: RunNeighbours) =>
     <StepButtons key="steps" id={here.executionId} reading={!ownModel && !!next?.loading} packageName={packageName} neighbours={neighbours} unavailable={runsOffline} onStep={open} onAhead={stepAhead} olderRef={older} newerRef={newer} />
   const runTools = (packageName: string, steps: ReactNode, actions?: { readonly rerun: () => void; readonly openInStudio: () => void }) => <>
-    {wasLive && <select key="interval" className="ssis-interval-select" aria-label="Live update interval" disabled={!isLive} value={state.executionIntervalMs}
+    {wasLive && <select key="interval" className="ssis-interval-select" aria-label="Live Update Interval" disabled={!isLive} value={state.executionIntervalMs}
       onChange={event => operations.setExecutionInterval(documentId, Number(event.target.value))}>
       {executionIntervals.map(ms => <option key={ms} value={ms}>{`${ms / 1000} s`}</option>)}
     </select>}
@@ -1299,7 +1299,7 @@ function RunPage({ documentId, state, place: here, steps, previewed }: {
             onClick={() => { void commands.execute('ssis.compareExecutions', { tabId: documentId, ssisExecutionId: overview.id }, 'toolbar') }}>
             <Icon name="git-compare" />Compare With…
           </button>
-          <button type="button" className="ssis-tool" disabled={!canNavigate} title={`Every run of ${overview.package}`} onClick={() => operations.go(documentId, { kind: 'package', folder: overview.folder, project: overview.project, package: overview.package })}>All runs<Icon name="arrow-right" /></button>
+          <button type="button" className="ssis-tool" disabled={!canNavigate} title={`Every run of ${overview.package}`} onClick={() => operations.go(documentId, { kind: 'package', folder: overview.folder, project: overview.project, package: overview.package })}>All Runs<Icon name="arrow-right" /></button>
         </span>}>
         <div className="ssis-history-verdict-row"><p className="ssis-history-verdict">{verdict}</p><Legend history={history} /></div>
         <RunHistoryChart history={history} height={96} label={historyTitle(overview.package)} onOpen={connected ? id => open(id, 'history') : undefined} unavailable={runsOffline} />
@@ -1378,7 +1378,7 @@ function PreviewPicker({ executionId, picking, disabled, onToggle, onLoseFocus, 
     const own = button.current
     return () => { if (own && windows.activeElement() === own) onLoseFocus() }
   }, [onLoseFocus, button])
-  const label = picking ? `Return to execution #${executionId}` : 'Choose another execution'
+  const label = picking ? `Return to Execution #${executionId}` : 'Choose Another Execution'
   // The filter row may cut it, so the tooltip has all of it.
   return <button ref={button} type="button" className="ssis-tool ssis-preview-picker" title={picking ? label : undefined} disabled={disabled} aria-expanded={picking} onClick={onToggle}>
     {label}
@@ -1397,7 +1397,7 @@ function OwnedPreview({ documentId, executionId, previewed, locked, connected, o
 }) {
   return <DocumentFrame id={`ssis-preview-${documentId}`} title={`Execution ${executionId}`} attributes={{ 'data-ssis-operations': documentId, 'data-ssis-run': 'done' }}
     state={<PreviewEnd previewed={previewed} locked={locked} />}
-    verbs={[{ command: 'ssis.openRunTab', args: { tabId: documentId }, label: 'Focus run', disabled: !connected || locked, run: onFocus }]}
+    verbs={[{ command: 'ssis.openRunTab', args: { tabId: documentId }, label: 'Focus Run', disabled: !connected || locked, run: onFocus }]}
     body={<div className="ssis-page"><p className="ssis-properties-note">This execution is open in its own tab.</p></div>} />
 }
 
@@ -1615,7 +1615,7 @@ export default function SsisOperations({ documentId }: { readonly documentId: st
       : shadowed ? <DocumentFrame id={`ssis-operations-${documentId}`} title={`Execution ${place.executionId}`}
         attributes={{ 'data-ssis-operations': documentId }}>
         <p>This execution is open in its own tab.</p>
-        <button type="button" className="ssis-tool" disabled={!service.connected(documentId)} onClick={() => service.go(documentId, place)}>Focus run</button>
+        <button type="button" className="ssis-tool" disabled={!service.connected(documentId)} onClick={() => service.go(documentId, place)}>Focus Run</button>
       </DocumentFrame>
       : <RunPage key="run" documentId={documentId} state={state} place={place} steps={steps} />}
     {root && <StepFocus root={root} documentId={documentId} place={place} shadowed={shadowed} arrival={state.arrival} />}

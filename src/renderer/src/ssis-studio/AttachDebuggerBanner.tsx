@@ -88,12 +88,12 @@ export default function AttachDebuggerBanner({
     visible={visible}
     triggerClassName="ui-button ssis-run-btn ssis-run-status-chip ssis-attach-chip"
     triggerTitle={message ?? 'Waiting for debugger — attach and click Resume'}
-    triggerAriaLabel={`Paused at Start, Host PID ${ssisHostPid}. Toggle debugger attach details.`}
+    triggerAriaLabel={`Paused at start, host PID ${ssisHostPid}. Toggle debugger attach details.`}
     triggerContent={<><Icon name="debug-pause" /><span {...overflowLastLabel}><ReservedLabel text={ssisRunStatusLabels.paused} options={allRunStatusLabels} /></span></>}
     popoverClassName="ssis-attach-banner"
     popoverRole="status"
     popoverAriaLive="polite"
-    popoverAriaLabel="Paused at Start — Waiting for Debugger"
+    popoverAriaLabel="Paused at start — waiting for debugger"
     popoverDataAttributes={{ 'data-run-id': runId }}
   >
     <div className="ssis-attach-head">
@@ -101,7 +101,7 @@ export default function AttachDebuggerBanner({
         <Icon name="debug-pause" />
       </span>
       <strong className="ssis-attach-title" title={message ?? 'Waiting for debugger — attach and click Resume'}>
-        Paused at Start
+        Paused at start
       </strong>
     </div>
 
@@ -117,7 +117,7 @@ export default function AttachDebuggerBanner({
           onClick={() => { void copyPid(ssisHostPid, 'host') }}
         >
           <Icon name={copiedKind === 'host' ? 'check' : 'copy'} />
-          <span>{copiedKind === 'host' ? 'Copied Host PID' : 'Copy Host PID'}</span>
+          <span>{copiedKind === 'host' ? 'Copied host PID' : 'Copy host PID'}</span>
         </button>
       </span>
 
@@ -132,7 +132,7 @@ export default function AttachDebuggerBanner({
           onClick={() => { void copyPid(scriptProxyPid, 'proxy') }}
         >
           <Icon name={copiedKind === 'proxy' ? 'check' : 'copy'} />
-          <span>{copiedKind === 'proxy' ? 'Copied Proxy PID' : 'Copy Proxy PID'}</span>
+          <span>{copiedKind === 'proxy' ? 'Copied proxy PID' : 'Copy proxy PID'}</span>
         </button>
       </span>}
     </div>

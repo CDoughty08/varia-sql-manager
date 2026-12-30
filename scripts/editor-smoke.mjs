@@ -130,7 +130,7 @@ try {
   const goTo = page.getByRole('dialog', { name: 'Go To Line', exact: true })
   await expect(goTo).toBeVisible()
   await expectDialogSpacing(goTo)
-  await expect(goTo.getByLabel('Line number (1 - 3):', { exact: true })).toHaveValue('3')
+  await expect(goTo.getByLabel('Line Number (1 - 3):', { exact: true })).toHaveValue('3')
   await page.keyboard.type('4')
   await expect(goTo.getByRole('button', { name: 'OK', exact: true })).toBeDisabled()
   await expect(goTo.getByText('Enter a number from 1 to 3.', { exact: true })).toBeVisible()

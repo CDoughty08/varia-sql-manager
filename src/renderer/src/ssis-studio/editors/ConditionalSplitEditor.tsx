@@ -130,7 +130,7 @@ export default function ConditionalSplitEditor({
 
         <div className="ssis-ed-section-head">
           <div>
-            <strong>Conditional Split Branches (evaluated top to bottom)</strong>
+            <strong>Conditional Split branches (evaluated top to bottom)</strong>
             <span className="ssis-ed-hint">The first branch whose Boolean SSIS expression evaluates to True receives the row.</span>
           </div>
           <button type="button" className="ui-button" data-control-variant="secondary" onClick={addBranch}>
@@ -178,7 +178,7 @@ export default function ConditionalSplitEditor({
                     <button
                       type="button"
                       className={`ssis-ed-fx-btn${branch.condition ? ' has-expr' : ''}`}
-                      aria-label={`Edit condition expression for ${branch.outputName || 'branch'}`}
+                      aria-label={`Edit Condition Expression for ${branch.outputName || 'branch'}`}
                       title="Open SSIS Expression Editor"
                       onClick={() => { void openBranchFx(branch) }}
                     >
@@ -191,7 +191,7 @@ export default function ConditionalSplitEditor({
                     <button
                       type="button"
                       className="ui-button icon-button"
-                      aria-label={`Move ${branch.outputName} up`}
+                      aria-label={`Move ${branch.outputName} Up`}
                       disabled={idx === 0}
                       onClick={() => moveBranch(idx, -1)}
                     >
@@ -200,7 +200,7 @@ export default function ConditionalSplitEditor({
                     <button
                       type="button"
                       className="ui-button icon-button"
-                      aria-label={`Move ${branch.outputName} down`}
+                      aria-label={`Move ${branch.outputName} Down`}
                       disabled={idx === config.branches.length - 1}
                       onClick={() => moveBranch(idx, 1)}
                     >

@@ -19,8 +19,8 @@ settings themselves.
   takes more than 4 seconds counts as no usable answer. The backend takes only the first proxy of a list, Chromium's or
   the system's: a PAC answer such as `PROXY a:8080; DIRECT` does not fall back to the next entry when `a` is down.
 - **None (connect directly)**: no proxy.
-- **Proxy server below**: the **Proxy server** (`http://`, `https://`, `socks4://` or `socks5://`, plus host and port;
-  `http` when no scheme is given), except for hosts on **Bypass proxy for**. That list is separated by semicolons and
+- **Proxy server below**: the **Proxy Server** (`http://`, `https://`, `socks4://` or `socks5://`, plus host and port;
+  `http` when no scheme is given), except for hosts on **Bypass Proxy For**. That list is separated by semicolons and
   takes host names, `*.domain` or `.domain` (the domain and its subdomains), addresses, and `<local>` for names
   without a dot; a port on an entry is ignored. Update checks read the list the same way. A SOCKS server without a port
   uses 1080. If the server field is empty, this choice behaves as Automatic.

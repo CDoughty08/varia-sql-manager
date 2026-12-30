@@ -299,7 +299,7 @@ describe('Connect dialog: BigQuery', () => {
 
   it('lists projects across pages for the Project combo and Browse, reports how many loaded, and lists datasets with their locations', async () => {
     const view = await mount({ initial: { provider: 'bigquery', project: '', authentication: 'gcloud' } })
-    await view.click('Load projects')
+    await view.click('Load Projects')
     await vi.waitFor(() => expect([...view.host.querySelectorAll('#bq-projects option')].map(option => (option as HTMLOptionElement).value)).toEqual(['varia-alpha', 'varia-beta', 'varia-gamma']))
     expect(view.api.bigQueryProjects).toHaveBeenLastCalledWith({ authentication: 'gcloud', pageToken: 'page-2' })
     expect(view.$('#connect-bq-project-note')?.textContent).toBe('3 projects loaded.')
@@ -307,7 +307,7 @@ describe('Connect dialog: BigQuery', () => {
     const beta = [...view.host.querySelectorAll<HTMLButtonElement>('.discovered-server')].find(row => row.textContent?.includes('varia-beta'))!
     await act(async () => beta.click())
     expect(view.$<HTMLInputElement>('#connect-bq-project')!.value).toBe('varia-beta')
-    await view.click('Load datasets')
+    await view.click('Load Datasets')
     expect(view.api.discoverDatabases).toHaveBeenLastCalledWith({ provider: 'bigquery', project: 'varia-beta', authentication: 'gcloud' }, expect.objectContaining({ requestId: expect.any(String) }))
     await vi.waitFor(() => expect([...view.host.querySelectorAll('#bq-datasets option')].map(option => (option as HTMLOptionElement).value)).toEqual(['sales', 'staging']))
     await view.set('#connect-bq-dataset', 'sales')
@@ -323,7 +323,7 @@ describe('Connect dialog: BigQuery', () => {
     const datasets = await view.api.discoverDatabases({} as never)
     view.api.discoverDatabases.mockClear()
     view.api.discoverDatabases.mockImplementationOnce(() => new Promise(resolve => { answer = () => resolve(datasets) }))
-    await view.click('Load datasets')
+    await view.click('Load Datasets')
     await view.set('#connect-bq-dataset', 'sales')
     expect(listed()).toEqual([0, 'EU', false])
     await act(async () => answer())
@@ -378,7 +378,7 @@ describe('Connect dialog: BigQuery', () => {
     await view.click('Save')
     expect(view.api.saveConnectionProfile).toHaveBeenLastCalledWith(expect.objectContaining({ id: profile.id, saved: true, options: { ...profile.options, dataset: 'staging' } }))
     expect(view.host.textContent).toContain('Saved to History.')
-    await view.click('Remove saved varia-alpha')
+    await view.click('Remove Saved varia-alpha')
     expect(view.api.removeConnectionProfile).toHaveBeenCalledWith(profile.id)
     expect(view.library()).toEqual([])
   })
@@ -640,26 +640,26 @@ describe('Connect dialog: BigQuery', () => {
     expect(room('#connect-bq-project')).toContain('Enter a Google Cloud project id.')
     await view.set('#connect-bq-project', 'varia-alpha')
     view.api.bigQueryProjects.mockResolvedValueOnce({ ok: true, value: { projects: [] } })
-    await view.click('Load projects')
+    await view.click('Load Projects')
     expect(note('#connect-bq-project').slice(1)).toEqual([null, false])
     expect(room('#connect-bq-project')).toContain(note('#connect-bq-project')[0])
     view.api.bigQueryProjects.mockResolvedValueOnce({ ok: false, error: 'Access denied.' })
-    await view.click('Load projects')
+    await view.click('Load Projects')
     expect(note('#connect-bq-project')).toEqual(['Could not load projects: Access denied. You can type a project id.', 'warning', true])
     view.api.discoverDatabases.mockResolvedValueOnce({ ok: true, value: [] })
-    await view.click('Load datasets')
+    await view.click('Load Datasets')
     expect(note('#connect-bq-dataset').slice(1)).toEqual([null, false])
     expect(room('#connect-bq-dataset')).toContain(note('#connect-bq-dataset')[0])
     view.api.discoverDatabases.mockResolvedValueOnce({ ok: false, error: 'Access denied.' })
-    await view.click('Load datasets')
+    await view.click('Load Datasets')
     expect(note('#connect-bq-dataset')).toEqual(['Could not load datasets: Access denied. You can type a dataset name.', 'warning', true])
     view.api.discoverDatabases.mockRejectedValueOnce(new Error('The backend stopped.'))
-    await view.click('Load datasets')
+    await view.click('Load Datasets')
     expect(note('#connect-bq-dataset')).toEqual(['Could not load datasets: The backend stopped. You can type a dataset name.', 'warning', true])
     // So are settings that cannot be asked with.
     const asked = view.api.discoverDatabases.mock.calls.length
     await view.set('#connect-bq-dataset', 'not a dataset!')
-    await view.click('Load datasets')
+    await view.click('Load Datasets')
     expect(view.api.discoverDatabases).toHaveBeenCalledTimes(asked)
     expect([note('#connect-bq-dataset')[0] !== '', ...note('#connect-bq-dataset').slice(1)]).toEqual([true, 'warning', true])
     // The same failure where Browse lists the projects.
@@ -762,7 +762,7 @@ describe('Connect dialog: BigQuery', () => {
     expect(view.button('Save').disabled).toBe(true)
     // Each button it turns off says why.
     const reason = view.$('#connect-advanced-error')!.textContent
-    for (const label of ['Connect', 'Save', 'Test Connection', 'Add favorite']) expect([view.button(label).disabled, view.button(label).title, view.button(label).getAttribute('aria-describedby')]).toEqual([true, reason, 'connect-advanced-error'])
+    for (const label of ['Connect', 'Save', 'Test Connection', 'Add Favorite']) expect([view.button(label).disabled, view.button(label).title, view.button(label).getAttribute('aria-describedby')]).toEqual([true, reason, 'connect-advanced-error'])
     await view.set('#bq-max-bytes', '100')
     expect(view.button('Connect').disabled).toBe(false)
   })
@@ -810,7 +810,7 @@ describe('Connect dialog: BigQuery', () => {
     expect(view.$<HTMLSelectElement>('.bq-unit')!.value).toBe('GiB')
   })
 
-  it("shows the saved entry's own Prompt above threshold for a live connection's settings, and names one only when changed", async () => {
+  it("shows the saved entry's own Prompt Above threshold for a live connection's settings, and names one only when changed", async () => {
     const options = { provider: 'bigquery', project: 'varia-alpha', authentication: 'gcloud' } as const
     const profile: BigQueryConnectionProfile = { id: id(3), options: { ...options, costThreshold: 50 }, favorite: false, lastConnected: '2026-11-10T10:00:00.000Z' }
     // Opened on a live connection's settings, which never carry the threshold: the field shows the saved entry's.
@@ -824,10 +824,10 @@ describe('Connect dialog: BigQuery', () => {
     expect(view.connect.mock.calls.at(-1)![0]).not.toHaveProperty('costThreshold')
     // Out of range: an alert, and nothing named.
     await view.set('#bq-cost-threshold', '0')
-    expect(view.text()).toContain('Enter Prompt above as a whole number of GiB')
+    expect(view.text()).toContain('Enter Prompt Above as a whole number of GiB')
     expect([field().getAttribute('aria-invalid'), field().getAttribute('aria-describedby')]).toEqual(['true', 'connect-advanced-error'])
     await view.set('#bq-cost-threshold', '20')
-    expect(view.text()).not.toContain('Enter Prompt above')
+    expect(view.text()).not.toContain('Enter Prompt Above')
     await view.click('Connect')
     expect(view.connect.mock.calls.at(-1)![0]).toMatchObject({ costThreshold: 20 })
     // Emptied: back to the Options threshold (0 clears the saved one).
@@ -837,7 +837,7 @@ describe('Connect dialog: BigQuery', () => {
     expect(view.connect.mock.calls.at(-1)![0]).toMatchObject({ costThreshold: 0 })
   })
 
-  it('does not ask on Cancel when Prompt above is typed back to the saved threshold', async () => {
+  it('does not ask on Cancel when Prompt Above is typed back to the saved threshold', async () => {
     const alpha = { provider: 'bigquery', project: 'varia-alpha', authentication: 'gcloud' } as const
     const profiles: BigQueryConnectionProfile[] = [
       { id: id(4), options: { ...alpha, costThreshold: 50 }, favorite: false, lastConnected: '2026-11-10T10:00:00.000Z' },
@@ -851,7 +851,7 @@ describe('Connect dialog: BigQuery', () => {
     await view.click('Cancel')
     expect(view.onClose).toHaveBeenCalled()
   })
-  it('sends what Prompt above shows after the settings change to another entry with its own saved threshold', async () => {
+  it('sends what Prompt Above shows after the settings change to another entry with its own saved threshold', async () => {
     const alpha = { provider: 'bigquery', project: 'varia-alpha', authentication: 'gcloud' } as const
     const profiles: BigQueryConnectionProfile[] = [
       { id: id(4), options: { ...alpha, costThreshold: 50 }, favorite: false, lastConnected: '2026-11-10T10:00:00.000Z' },
@@ -967,7 +967,7 @@ describe('Connect dialog: BigQuery', () => {
   it('omits misleading live-apply copy on BigQuery Advanced and reports singular project count (UI-154, UI-255)', async () => {
     const view = await mount({ initial: { provider: 'bigquery', project: '', authentication: 'gcloud' } })
     view.api.bigQueryProjects.mockResolvedValueOnce({ ok: true, value: { projects: [{ id: 'varia-one', friendlyName: 'One' }] } })
-    await view.click('Load projects')
+    await view.click('Load Projects')
     await vi.waitFor(() => expect(view.$('#connect-bq-project-note')?.textContent).toBe('1 project loaded.'))
     await view.click('Advanced')
     expect(view.text()).not.toContain('Changes apply live')

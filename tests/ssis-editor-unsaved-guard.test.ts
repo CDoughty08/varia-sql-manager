@@ -1491,7 +1491,7 @@ describe('UI-002: SsisEditorModal unsaved close guard across package close, solu
       ['a loop without a condition', makeExec({ kind: 'ForLoop', creationName: 'STOCK:FORLOOP', isContainer: true }), 'EvalExpression', 'Enter the condition that keeps the loop running.', (root: HTMLElement) => {
         act(() => { setInputValue(field(root, 'For Loop Container Name'), 'Loop') })
       }],
-      ['a parameter without a variable, on another tab', makeExec(), 'Parameter variable name', 'Choose a variable, or remove this row.', (root: HTMLElement) => {
+      ['a parameter without a variable, on another tab', makeExec(), 'Parameter Variable Name', 'Choose a variable, or remove this row.', (root: HTMLElement) => {
         tab(root, 'Parameter Mapping')
         act(() => { [...root.querySelectorAll('button')].find(button => button.textContent?.includes('Add Parameter'))!.click() })
         tab(root, 'General')

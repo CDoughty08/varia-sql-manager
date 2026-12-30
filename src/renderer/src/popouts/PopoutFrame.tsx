@@ -111,7 +111,7 @@ export default function PopoutFrame<TPopoutPaneId extends string>({
       <div className="popout-tabs" role="tablist" aria-label={'Panels in this window: ' + label}>
         {view.panes.map(pane => <PopoutTab key={pane} view={view} pane={pane} commands={commands} workspace={workspace} titles={paneTitles} />)}
       </div>
-      <button type="button" className="icon-button popout-dock" aria-label="Move back into main window" title="Move back into main window"
+      <button type="button" className="icon-button popout-dock" aria-label="Move Back into Main Window" title="Move Back into Main Window"
         onClick={() => view.panes.forEach(pane => commands.moveToMain(pane))}><Icon name="window-return" /></button>
     </div>
     <div className="popout-content">

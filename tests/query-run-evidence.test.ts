@@ -702,7 +702,7 @@ describe.each(['sqlserver', 'bigquery'] as const)('owned %s CTE preview', provid
       f.documents.update(f.id, { includeActualPlan: true })
     }
     await f.run()
-    expect(f.ask).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ action: 'Run preview', sql,
+    expect(f.ask).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ action: 'Run Preview', sql,
       target: big ? 'BigQuery · varia-alpha / ds' : 'SQL Server · test / master' }))
     expect(f.proof).toHaveBeenCalledExactlyOnceWith({ sql, dialect: provider, connectionId: f.connection.id, startLine: 1,
       allowDeclareInReadOnly: false, ctePreviewRows: 7 })

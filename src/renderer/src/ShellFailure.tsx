@@ -72,7 +72,7 @@ export function FailureScreen({ title, details, hotExit = false, reloadPins }: {
     </div>
     <div className="shell-failure-actions">
       <button className="primary" onClick={() => reload(reloadPins)}>Reload</button>
-      <button onClick={() => { void copy(details).then(ok => { setCopied(ok ? 'copied' : 'failed'); if (!ok) selectDetails() }) }}>Copy details</button>
+      <button onClick={() => { void copy(details).then(ok => { setCopied(ok ? 'copied' : 'failed'); if (!ok) selectDetails() }) }}>Copy Details</button>
       <span role="status">{copied === 'copied' ? 'Details copied.' : copied === 'failed' ? 'The details could not be copied. They are selected below for you to copy.' : ''}</span>
     </div>
     <pre className="shell-failure-details" aria-label="Details" tabIndex={0}>{details}</pre>

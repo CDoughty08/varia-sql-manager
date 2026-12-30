@@ -30,7 +30,7 @@ function ReviewList({ starts, close }: { readonly starts: AgentJobStarts; readon
   return <>
     <strong>Review Agent starts</strong>
     <p>Check job activity first. Acknowledging allows another start without sending one.</p>
-    <label>Connection target
+    <label>Connection Target
       <select value={group?.target ?? ''} onChange={event => setTarget(event.target.value)}>
         {!group && <option disabled value="">Choose another connection target</option>}
         {groups.map(item => <option key={item.target} value={item.target}>{item.server} ({item.items.length})</option>)}

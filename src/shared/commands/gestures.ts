@@ -216,7 +216,7 @@ export const gestureCatalog = {
   'messages.revealError': {
     title: 'Go to Error Line', description: 'Reveals an SQL error\'s line in the query that produced it, while its text is unchanged.',
     kind: 'fixed', scope: 'messages', action: 'doubleClick', target: 'a query error', modifiers: [],
-    locked: 'Double-clicking an error reveals its source; its Go to line button also works from the keyboard.'
+    locked: 'Double-clicking an error reveals its source; its Go to Line button also works from the keyboard.'
   },
   'ssis.mouseBack': {
     title: 'Go Back', description: 'Goes back to the place an Integration Services document showed before: the list, a package or a run.',

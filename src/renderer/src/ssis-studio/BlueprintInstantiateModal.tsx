@@ -380,10 +380,10 @@ export default function BlueprintInstantiateModal({
         )}
 
         {blueprint.slots.connections.length > 0 && (
-          <section className="ssis-bp-slot-section" aria-label="Connection Manager slots">
+          <section className="ssis-bp-slot-section" aria-label="Connection manager slots">
             <div className="ssis-bp-slot-heading">
               <Icon name="plug" />
-              <span>Connection Managers ({blueprint.slots.connections.length})</span>
+              <span>Connection managers ({blueprint.slots.connections.length})</span>
             </div>
             {blueprint.slots.connections.map(slot => (
               <div key={`conn:${slot.name}`} className="ssis-bp-slot-row">
@@ -395,7 +395,7 @@ export default function BlueprintInstantiateModal({
                 {connections.length > 0 ? (
                   <select
                     className="ui-field"
-                    aria-label={`Bind connection ${slot.name}`}
+                    aria-label={`Bind Connection ${slot.name}`}
                     aria-invalid={submitted && slot.required && !connById.has(connSelection[slot.name] ?? '') ? true : undefined}
                     value={connSelection[slot.name] ?? ''}
                     disabled={busy}
@@ -441,7 +441,7 @@ export default function BlueprintInstantiateModal({
                   type="text"
                   className="ui-field"
                   list="ssis-bp-param-list"
-                  aria-label={`Bind parameter ${slot.name}`}
+                  aria-label={`Bind Parameter ${slot.name}`}
                   aria-invalid={submitted && slot.required && !(paramSelection[slot.name] ?? '').trim() ? true : undefined}
                   value={paramSelection[slot.name] ?? ''}
                   disabled={busy}
@@ -476,7 +476,7 @@ export default function BlueprintInstantiateModal({
                   type="text"
                   className="ui-field"
                   list="ssis-bp-var-list"
-                  aria-label={`Bind variable ${slot.name}`}
+                  aria-label={`Bind Variable ${slot.name}`}
                   aria-invalid={submitted && slot.required && !(varSelection[slot.name] ?? '').trim() ? true : undefined}
                   value={varSelection[slot.name] ?? ''}
                   disabled={busy}
@@ -493,10 +493,10 @@ export default function BlueprintInstantiateModal({
         )}
 
         {blueprint.kind === 'dataFlow' && blueprint.slots.inputColumns.length > 0 && (
-          <section className="ssis-bp-slot-section" aria-label="Data Flow Input Column slots">
+          <section className="ssis-bp-slot-section" aria-label="Data Flow input column slots">
             <div className="ssis-bp-slot-heading">
               <Icon name="ssis-dataflow" />
-              <span>Input Columns ({blueprint.slots.inputColumns.length})</span>
+              <span>Input columns ({blueprint.slots.inputColumns.length})</span>
             </div>
             {blueprint.slots.inputColumns.map(slot => (
               <div key={`col:${slot.name}`} className="ssis-bp-slot-row">
@@ -508,7 +508,7 @@ export default function BlueprintInstantiateModal({
                 {upstreamColumns.length > 0 ? (
                   <select
                     className="ui-field"
-                    aria-label={`Bind input column ${slot.name}`}
+                    aria-label={`Bind Input Column ${slot.name}`}
                     aria-invalid={submitted && slot.required && !colByKey.has(colSelection[slot.name] ?? '') ? true : undefined}
                     value={colSelection[slot.name] ?? ''}
                     disabled={busy}

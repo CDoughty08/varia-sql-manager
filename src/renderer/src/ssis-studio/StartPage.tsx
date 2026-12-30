@@ -53,7 +53,7 @@ function readinessCards(platform: Platform): readonly ReadinessCard[] {
     },
     {
       id: 'ssis-host',
-      title: isWindows ? 'Varia.SsisHost (net48 x64)' : 'Cross-Platform Core (net11)',
+      title: isWindows ? 'Varia.SsisHost (net48 x64)' : 'Cross-platform core (net11)',
       state: isWindows ? 'standby' : 'info',
       detail: isWindows
         ? 'Standby (0 MB until a project opens). Isolated process for local runs, COM metadata refresh, and the Windows SSIS editor.'
@@ -61,7 +61,7 @@ function readinessCards(platform: Platform): readonly ReadinessCard[] {
     },
     {
       id: 'ssis-runtime',
-      title: 'SQL 2019–2025 SSIS Runtime',
+      title: 'SQL 2019–2025 SSIS runtime',
       state: 'info',
       detail: isWindows
         ? 'Not checked yet: Varia looks for ManagedDTS v15.0–v17.0 when you validate or run a package on this computer.'
@@ -267,14 +267,14 @@ export default function StartPage({
           <span className="ssis-start-card-icon tone-accent" aria-hidden="true"><Icon name="folder-opened" /></span>
           <span className="ssis-start-card-title">{addMode ? 'Open Another Solution' : 'Open Solution / Project'}</span>
           <span className="ssis-start-card-desc">Open a Visual Studio <code>.sln</code>, <code>.slnx</code>, or <code>.dtproj</code>. Encrypted projects auto-unlock via your OS credential store.</span>
-          <span className="ssis-start-card-foot"><span>{addMode ? 'Add to workspace' : 'Open workspace'}</span><Icon name="arrow-right" /></span>
+          <span className="ssis-start-card-foot"><span>{addMode ? 'Add to Workspace' : 'Open Workspace'}</span><Icon name="arrow-right" /></span>
         </button>
 
         <button type="button" className="ssis-start-card" onClick={onNewProject}>
           <span className="ssis-start-card-icon tone-accent" aria-hidden="true"><Icon name="add" /></span>
           <span className="ssis-start-card-title">New SSIS Project</span>
           <span className="ssis-start-card-desc">Scaffold a Clean-Git <code>.dtproj</code> (Project or Package model) with externalized C# scripts and <code>.varia.json</code> layouts.</span>
-          <span className="ssis-start-card-foot"><span>Create project</span><Icon name="arrow-right" /></span>
+          <span className="ssis-start-card-foot"><span>Create Project</span><Icon name="arrow-right" /></span>
         </button>
 
         <button type="button" className="ssis-start-card" onClick={onImportSsisdb}>
@@ -291,13 +291,13 @@ export default function StartPage({
           <span className="ssis-start-card-icon tone-accent" aria-hidden="true"><Icon name="file-code" /></span>
           <span className="ssis-start-card-title">Open Standalone .dtsx</span>
           <span className="ssis-start-card-desc">Inspect, edit, trace column lineage, or run a single <code>.dtsx</code> package immediately without creating a solution.</span>
-          <span className="ssis-start-card-foot"><span>Quick inspect</span><Icon name="arrow-right" /></span>
+          <span className="ssis-start-card-foot"><span>Quick Inspect</span><Icon name="arrow-right" /></span>
         </button>
       </section>
 
       {favorites.length > 0 && <section className="ssis-start-section" aria-labelledby="ssis-favorites-heading">
         <div className="ssis-section-header">
-          <h2 id="ssis-favorites-heading">Favorite Solutions</h2>
+          <h2 id="ssis-favorites-heading">Favorite solutions</h2>
           <span className="ssis-pill neutral"><Icon name="star-full" />{favorites.length}</span>
         </div>
         <div className="ssis-start-favorites-grid">
@@ -314,7 +314,7 @@ export default function StartPage({
 
       <section className="ssis-start-section" aria-labelledby="ssis-recent-heading">
         <div className="ssis-section-header">
-          <h2 id="ssis-recent-heading">Recent Solutions &amp; Projects</h2>
+          <h2 id="ssis-recent-heading">Recent solutions &amp; projects</h2>
           <button type="button" className="ui-button ssis-section-action" data-control-variant="secondary" onClick={onManageVault}>
             <Icon name="key" />
             <span>Manage Saved Passwords</span>
@@ -341,7 +341,7 @@ export default function StartPage({
 
       <section className="ssis-start-section" aria-labelledby="ssis-toolchain-heading">
         <div className="ssis-section-header">
-          <h2 id="ssis-toolchain-heading">Local Toolchain &amp; Runtime Readiness</h2>
+          <h2 id="ssis-toolchain-heading">Local toolchain &amp; runtime readiness</h2>
           <span className="ssis-pill ok"><Icon name="check" />No Visual Studio or VSTA required</span>
         </div>
         <div className="ssis-env-strip">

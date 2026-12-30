@@ -22,7 +22,7 @@ tooltip, which stay in place while the plan loads; a narrow pane scrolls it side
 - Row flow labels describe the **child's output into its consuming parent**; arrows point toward the parent. Actual
   values include measured zero; estimates say `Est.` (or `rows/exec` without estimated executions); live values say
   `Live partial`, even after a stopped execution. Line width is logarithmic and capped and does not show provenance.
-- **Collapse inputs** and **Expand inputs** act on the selected branch, **Expand all** expands every collapsed branch; Left and Right collapse/expand
+- **Collapse Inputs** and **Expand Inputs** act on the selected branch, **Expand All** expands every collapsed branch; Left and Right collapse/expand
   before moving to the parent/first input. Collapsing selects the branch root. Selecting a hidden input from the
   outline, search or rankings expands only its ancestors.
 - An operator with a warning has an amber border and a warning icon in its corner. The selected operator has a thick accent
@@ -39,14 +39,14 @@ tooltip, which stay in place while the plan loads; a narrow pane scrolls it side
 ### Navigation
 
 - Drag or scroll to pan; pinch or Ctrl+scroll (⌘+scroll on macOS) to zoom, or use the toolbar's zoom
-  group: out, the percentage (back to 100%), in and **Fit batch**. Up/Down and Home/End select operators; Left/Right collapse or expand a branch, or move to the
-  parent or first child. **Fit statement** and **Fit batch** fit the view to the active
+  group: out, the percentage (back to 100%), in and **Fit Batch**. Up/Down and Home/End select operators; Left/Right collapse or expand a branch, or move to the
+  parent or first child. **Fit Statement** and **Fit Batch** fit the view to the active
   statement or the whole batch.
 - A plan opens fitted to its pane. Where the whole batch would be too small to name its operators, the selected statement opens
   instead (or the next one with operators), clear of the minimap that shows the others; the batch comes back when the pane has
   room for it. While a live query runs, the whole batch stays in view until you choose a statement. The plan is fitted
   again whenever the pane changes size or the graph does, as when you collapse inputs, until you pan or zoom. From then on
-  a resize keeps the zoom and what is in the middle of the view. Fit statement or Fit batch turns the refitting back on. A fitted statement
+  a resize keeps the zoom and what is in the middle of the view. Fit Statement or Fit Batch turns the refitting back on. A fitted statement
   is found again when statements are added or removed around it; when it is gone, the whole batch is fitted.
 - The virtual outline lists every operator, including inputs hidden in the graph, and supplies the row-flow wording to
   assistive technology even when edge labels are hidden at low zoom. Its rows expose selection, position and expansion
@@ -64,7 +64,7 @@ tooltip, which stay in place while the plan loads; a narrow pane scrolls it side
   The chip is a warning when a captured plan could not be displayed, the run has more than the 64 plan documents the canvas
   shows, partial snapshots were left out to stay within the viewer's limits, or live sampling failed. Other notices, such as shortened text, are only information. The chip, the filter
   and **Missing Index** stay in view while a narrow toolbar scrolls.
-- **Statement SQL** shows compiler-supplied text for exactly the current statement; **Back to graph** keeps selection and
+- **Statement SQL** shows compiler-supplied text for exactly the current statement; **Back to Graph** keeps selection and
   camera. The graph's own controls (zoom, fit, minimap, row flow, collapse and expand) are off meanwhile. It does not guess a location in an edited query, a repeated statement, a procedure or dynamic SQL.
 - **Go to XML** opens the source plan document at the operator, verified by NodeId and document revision; it is
   unavailable for live-only operators. It scrolls sideways to the operator when the plan's XML is one long line, drawing up
@@ -237,7 +237,7 @@ Use **Query › Display Estimated Execution Plan**, the query bar's **Plan ▾**
 **Cancel** stops acquisition, including compilation waiting on schema locks.
 
 Results appear in the query’s **Execution plan** tab labelled **Estimated**, with the same canvas, outline, search, properties,
-zoom and fit; runtime rows and timings are unavailable. **Open plan document** opens a `.sqlplan` document with the
+zoom and fit; runtime rows and timings are unavailable. **Open Plan Document** opens a `.sqlplan` document with the
 normal save and recovery behaviour. If the [XML limit](#limits) is reached, the viewer identifies any released
 estimate. To compile the current SQL again, choose **Display Estimated Execution Plan** for an isolated estimate
 or **Display Estimated Plan in Query Session** for a session estimate. Release leaves the query’s results and
@@ -259,7 +259,7 @@ execution replaces the estimate; F5 runs one from the output too. Varia remember
   gate, opening one with the normal defaults if needed; an existing session is never reinitialised or silently
   reconnected. Temporary objects, runtime SET options, impersonation and uncommitted data are visible to compilation.
   The toolbar database is applied temporarily and restored, as are standalone `USE` batches. The chip
-  in the output's header names the mode; press it for what the mode means and **Estimate in isolation**. The result
+  in the output's header names the mode; press it for what the mode means and **Estimate in Isolation**. The result
   reports the final compilation database and the borrowed session's SPID/login.
 
 Neither mode executes anything. Create-then-use temporary-object scripts can fail; table and local variables from
@@ -308,14 +308,14 @@ capture running, and proceeding cancels, waits, then closes with rollback.
 
 Choose **Window › Plan History**, search for **Plan History** in the Command Palette or select
 **Plan history (N)** in a `.sqlplan` tab or in the toolbar of a SQL Server query's plan, where it is an icon beside
-**Open plan document**. While that plan is paused, released or unavailable, the button is under the message instead. Each
+**Open Plan Document**. While that plan is paused, released or unavailable, the button is under the message instead. Each
 opens the same Plan History tab in the main SQL Workbench, even after all query tabs close. From a popout, the main
 window comes forward and the query stays in its own window. Return to the query tab to execute again.
 
-To open a SQL Server snapshot from the editor, enable **View execution plan** under
-[Query Hints](language-services.md#query-hints) before capturing a plan. Choose **View actual plan** after running
+To open a SQL Server snapshot from the editor, enable **View Execution Plan** under
+[Query Hints](language-services.md#query-hints) before capturing a plan. Choose **View Actual Plan** after running
 with actual capture on or **View estimated plan** after requesting an estimate. The label includes the batch
-and iteration by default, for example `View actual plan · Batch 1, iteration 1`. A numbered link marked
+and iteration by default, for example `View Actual Plan · Batch 1, iteration 1`. A numbered link marked
 **Batch**, **Run** or **Estimate** refers to the whole submission. You can close the results grid and still use the plan
 link. Removing the snapshot removes its link. Turning off a plan hint clears its links and leaves the snapshots
 in Plan History. Turn it back on before the next capture. Finish an active comparison before following another plan link.
@@ -323,11 +323,11 @@ in Plan History. Turn it back on before the next capture. Finish an active compa
 The workbench copies the original XML of completed Actual captures, Showplan results returned by SQL and successful
 estimates, whether or not you opened their viewer. Transient live samples are not retained.
 
-- Select a snapshot to view it. **Open snapshot document** opens an independent `.sqlplan` document. **Save plan as…**
+- Select a snapshot to view it. **Open Snapshot Document** opens an independent `.sqlplan` document. **Save Plan As…**
   saves `.sqlplan` or `.xml` directly, including XML too large for an editor. Saved files contain only the original
   XML.
-- **Pin snapshot** protects an entry from eviction. **Remove snapshot** removes it, pinned or not. **Clear unpinned**
-  keeps pins; **Clear all snapshots** asks for confirmation when pinned plans would be removed, then removes them too. Both cancel pending copies. Opened documents and saved files are
+- **Pin Snapshot** protects an entry from eviction. **Remove Snapshot** removes it, pinned or not. **Clear Unpinned**
+  keeps pins; **Clear All Snapshots** asks for confirmation when pinned plans would be removed, then removes them too. Both cancel pending copies. Opened documents and saved files are
   unaffected, and editing a document does not change its snapshot.
 - History belongs to the workbench window, across all its query tabs (popouts use their owner's). It survives
   re-execution, closing results or tabs, disconnecting, backend loss and closing Plan History. Closing or reloading
@@ -350,22 +350,22 @@ estimates, whether or not you opened their viewer. Transient live samples are no
 
 ## Comparing plans
 
-In **Window › Plan History**, select **Compare plans**. Choose left and right inputs from retained snapshots
-or open `.sqlplan` documents and press **Compare selected plans**. To add a file, choose **Open saved plan…**
+In **Window › Plan History**, select **Compare Plans**. Choose left and right inputs from retained snapshots
+or open `.sqlplan` documents and press **Compare Selected Plans**. To add a file, choose **Open Saved Plan…**
 and return to Plan History. You can choose the same input twice. Similar choices show a folder, start time or
 short identifier. Hover for the full path or capture context.
 
 - Pressing Compare freezes both XML strings, including a document's unsaved edits. Later edits, saves, renames,
   closing a source or removing a snapshot leave the frozen inputs intact. An unavailable input cannot be used
-  for a new comparison. **Swap plans** reverses the sides and delta direction, reusing parses and layouts.
-- **Open frozen XML** opens one side's exact input. Return to Plan History to see the comparison again. While
+  for a new comparison. **Swap Plans** reverses the sides and delta direction, reusing parses and layouts.
+- **Open Frozen XML** opens one side's exact input. Return to Plan History to see the comparison again. While
   hidden, the tab releases both graphs and the matching worker. Returning can reuse a parse still in progress.
   The tab remembers the selected pair and operator, view settings and expanded details. If the comparison
   paused, choose **Load comparison** to resume it. If it failed, the error stays visible until you choose
-  different inputs or press **Compare selected plans** to retry.
+  different inputs or press **Compare Selected Plans** to retry.
 - One row under the inputs (two in a narrow window) has both frozen inputs, the counts of what was paired and what was not, and
   the statement selector. Opening an input's line shows what is known of its capture below that row.
-- In each view the zoom and **Fit batch** stay at the end of the toolbar while the rest of it scrolls, and the outline and
+- In each view the zoom and **Fit Batch** stay at the end of the toolbar while the rest of it scrolls, and the outline and
   the properties open no wider than about a third of the view each, or their smallest width in a narrow window. This leaves the
   widths you chose for plans as they are; resizing a pane here sets them, as it does in a plan on its own.
 - With **Link selection, zoom and pan** on, both graphs show the same part. They open on the statement
@@ -392,7 +392,7 @@ short identifier. Hover for the full path or capture context.
 
 ### Inspecting differences
 
-- The statement selector lists paired, ambiguous and side-only statements. The **Pairing list** shows operator entries
+- The statement selector lists paired, ambiguous and side-only statements. The **Pairing List** shows operator entries
   with reasons, 50 per page. Outlines mark side-only, ambiguous, structural changes (different paired parent or sibling
   position) and property changes (raw properties, predicates, outputs, warnings, spills). An unpaired parent makes the
   structural relationship unavailable.

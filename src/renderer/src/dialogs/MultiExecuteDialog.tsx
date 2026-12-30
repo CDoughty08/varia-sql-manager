@@ -589,7 +589,7 @@ export function MultiExecuteDialogModal({
                 aria-expanded={showAllTargets}
                 onClick={() => setShowAllTargets(current => !current)}
               >
-                {showAllTargets ? 'Show fewer' : `+${hiddenTargetCount} more`}
+                {showAllTargets ? 'Show Fewer' : `+${hiddenTargetCount} more`}
               </button>
             )}
           </div>
@@ -638,7 +638,7 @@ export function MultiExecuteDialogModal({
                 <p className="multi-exec-mode-caveat field-note">{txCaveat}</p>
                 {!txDisabled && effectiveTimeoutSeconds === 0 && (
                   <p className="multi-exec-mode-caveat field-note">
-                    Default 5-minute (300 s) timeout applies when Execution time-out is 0 (unlimited), measured per target. Set an explicit Execution time-out to allow longer runs.
+                    Default 5-minute (300 s) timeout applies when Execution Time-Out is 0 (unlimited), measured per target. Set an explicit Execution Time-Out to allow longer runs.
                   </p>
                 )}
               </div>
@@ -665,7 +665,7 @@ export function MultiExecuteDialogModal({
                   />
                 </div>
                 <p className="multi-exec-mode-desc">
-                  Runs independently on each target (up to 8 at a time in parallel, or one at a time in sequential rollout) and reports per-target results and messages. Execution time-out applies per target once it starts; failures on one target never roll back peers.
+                  Runs independently on each target (up to 8 at a time in parallel, or one at a time in sequential rollout) and reports per-target results and messages. Execution Time-Out applies per target once it starts; failures on one target never roll back peers.
                 </p>
               </div>
             </label>

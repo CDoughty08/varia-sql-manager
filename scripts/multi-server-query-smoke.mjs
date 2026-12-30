@@ -294,8 +294,8 @@ try {
   await multiTargetTrigger(page).click()
   const popover = multiTargetPopover(page)
   await expect(popover).toBeVisible()
-  await popover.getByLabel('Shared database for all SQL Servers', { exact: true }).selectOption('Analytics')
-  await popover.getByRole('button', { name: 'Apply database to all', exact: true }).click()
+  await popover.getByLabel('Shared Database for All SQL Servers', { exact: true }).selectOption('Analytics')
+  await popover.getByRole('button', { name: 'Apply Database to All', exact: true }).click()
   await expect(popover.getByLabel('prod-sql-east-01 database', { exact: true })).toHaveValue('Analytics')
   await expect(popover.getByLabel('stage-sql-01 database', { exact: true })).toHaveValue('Analytics')
   await popover.getByRole('button', { name: 'Done', exact: true }).click()
@@ -350,7 +350,7 @@ try {
   expect(lastSingle.targets[0].database).toBe('Analytics')
 
   // 5. BigQuery Run Mode Prompt with live dry-run cost breakdown.
-  await bar.getByRole('button', { name: 'Clear selection', exact: true }).click()
+  await bar.getByRole('button', { name: 'Clear Selection', exact: true }).click()
   await rowBq1.click()
   await rowBq2.click({ modifiers: [mod] })
   await expect(bar).toContainText('2 BigQuery Projects selected')
@@ -375,7 +375,7 @@ try {
   await expect(bqDialog).toHaveCount(0)
 
   // 6. Cross-Engine Dual-Dialect Split, -- #Dialect File sync, Layer 2 Read-Only Guard, and valid execution.
-  await bar.getByRole('button', { name: 'Clear selection', exact: true }).click()
+  await bar.getByRole('button', { name: 'Clear Selection', exact: true }).click()
   await rowEast.click()
   await page.getByRole('button', { name: 'Search', exact: true }).click()
   await quickInputBox(page).fill('>New Cross-Engine SELECT')

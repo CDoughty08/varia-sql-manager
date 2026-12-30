@@ -409,16 +409,16 @@ describe('SSIS properties view', () => {
     expect(sections.every(section => section.aside === undefined)).toBe(true)
     expect(ssisSectionViews(viewState({ ...environment, variables: environment.variables.slice(0, 1) }))[1].count).toEqual({ text: '1', label: '1 variable' })
     expect(markup('general')).toContain('<dl class="fact-grid">')
-    expect(markup('general')).toContain('<dt>Last deployed</dt><dd title="2026-10-21 14:05:06 +02:00"><span class="fact-grid-val"><bdi>2026-10-21 14:05:06 +02:00</bdi></span><button type="button" class="fact-grid-copy" aria-label="Copy Last deployed"')
-    expect(markup('general')).toContain('<dt>Validation status</dt><dd title="Not validated">')
+    expect(markup('general')).toContain('<dt>Last Deployed</dt><dd title="2026-10-21 14:05:06 +02:00"><span class="fact-grid-val"><bdi>2026-10-21 14:05:06 +02:00</bdi></span><button type="button" class="fact-grid-copy" aria-label="Copy Last Deployed"')
+    expect(markup('general')).toContain('<dt>Validation Status</dt><dd title="Not validated">')
     // An empty value in General shows a muted dash, not a blank, read as None, with no copy button; in a list it is an empty cell, as it copies.
     const none = `<span class="fact-grid-val"><span class="ssis-properties-none"><span aria-hidden="true">—</span><span class="visually-hidden">${noneLabel}</span></span></span>`
     expect(markup('general')).toContain(`<dt>Description</dt><dd>${none}</dd>`)
-    expect(markup('general')).toContain(`<dt>Last validated</dt><dd>${none}</dd>`)
+    expect(markup('general')).toContain(`<dt>Last Validated</dt><dd>${none}</dd>`)
     // The code font is for names alone: numbers, times and words keep the page's own.
     const inCode = (item: ReactElement) => [...html(item).matchAll(/<dt>([^<]+)<\/dt><dd[^>]*><span class="fact-grid-val mono">/g)].map(match => match[1])
     const general = (model: SsisProjectModel | SsisPackageModel | SsisEnvironmentModel | SsisFolderModel) => inCode(createElement('div', null, ssisSectionViews(viewState(model)).find(section => section.id === 'general')!.content))
-    expect([project, pkg, environment, folder].map(general)).toEqual([['Name', 'Folder', 'Deployed by'], ['Name', 'Folder', 'Project'], ['Name', 'Folder', 'Created by'], ['Name', 'Created by']])
+    expect([project, pkg, environment, folder].map(general)).toEqual([['Name', 'Folder', 'Deployed By'], ['Name', 'Folder', 'Project'], ['Name', 'Folder', 'Created By'], ['Name', 'Created By']])
     for (const term of ['Identifier', 'Version LSN']) expect(markup('general')).toContain(`<dt>${term}</dt>`)
     expect(html(createElement('div', null, ssisSectionViews(viewState(pkg))[0]!.content))).toContain('<dt>Version</dt>')
     // Each list is a page grid named for its section, whose Save suggests a file named for the object and the list.
@@ -450,7 +450,7 @@ describe('SSIS properties view', () => {
     expect(ssisHeaderState(viewState(folder, { error: { code: 'BLOCKED', message: 'Locked.', retryable: true } }))).toEqual({ kind: 'stale', since: 1000 })
     expect(ssisHeaderState(viewState(undefined, { error: { code: 'TIMEOUT', message: 'Slow.', retryable: true } }))).toEqual({ kind: 'pill', tone: 'warning', label: 'Not loaded', title: 'Slow.' })
     expect(ssisHeaderState(viewState(folder))).toEqual({ kind: 'updated', at: 1000 })
-    expect(ssisFacts(project).map(fact => [fact.label, fact.value])).toEqual([['Folder', 'Finance'], ['Last deployed', '2026-10-21 14:05:06 +02:00'], ['Validation', 'Not validated']])
+    expect(ssisFacts(project).map(fact => [fact.label, fact.value])).toEqual([['Folder', 'Finance'], ['Last Deployed', '2026-10-21 14:05:06 +02:00'], ['Validation', 'Not validated']])
     expect(ssisFacts(environment).map(fact => fact.value)).toEqual(['Finance', '2'])
   })
   it('says which lists stop short of a truncated answer', () => {

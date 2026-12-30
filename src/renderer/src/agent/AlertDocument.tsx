@@ -72,16 +72,16 @@ function WhenSection({ state, model, draft, editable, problems, changed, service
       </select>
     </PropertyField>
     {draft.kind === 'event' && <>
-      <PropertyField id={ids.when} label="Raise on" labelFor={false} changed={isChanged('when')} {...when} onLeave={() => service.leaveField(state.id, 'errorNumber')} {...roomy && draft.raiseOn === 'message' ? { reserve: agentAlertText.messageRequired } : {}}>
+      <PropertyField id={ids.when} label="Raise On" labelFor={false} changed={isChanged('when')} {...when} onLeave={() => service.leaveField(state.id, 'errorNumber')} {...roomy && draft.raiseOn === 'message' ? { reserve: agentAlertText.messageRequired } : {}}>
         <div className="agent-field-stack">
           <span className="agent-alert-raise">
-            <Segmented id={ids.when} labelledBy={`${ids.when}-label`} segments={[{ value: 'severity', label: 'Severity' }, { value: 'message', label: 'Error number' }]} value={draft.raiseOn} disabled={!editable}
+            <Segmented id={ids.when} labelledBy={`${ids.when}-label`} segments={[{ value: 'severity', label: 'Severity' }, { value: 'message', label: 'Error Number' }]} value={draft.raiseOn} disabled={!editable}
               onChange={value => update({ raiseOn: value as 'message' | 'severity' })} {...draft.raiseOn === 'severity' ? fieldAria(ids.when, { ...when, changed: isChanged('when') }) : {}} />
             {draft.raiseOn === 'severity'
               ? <select className="property-input" aria-label="Severity" value={draft.severity} disabled={!editable} data-changed={isChanged('when') || undefined} onChange={event => update({ severity: Number(event.target.value) })}>
                 {Array.from({ length: 25 }, (_, index) => index + 1).map(severity => <option key={severity} value={severity}>{String(severity).padStart(3, '0')}</option>)}
               </select>
-              : <input className="property-input" type="text" inputMode="numeric" aria-label="Error number" maxLength={10} value={draft.messageId} disabled={!editable} data-changed={isChanged('when') || undefined} {...fieldAria(ids.when, { ...when, changed: isChanged('when') })} onChange={event => update({ messageId: event.target.value })} />}
+              : <input className="property-input" type="text" inputMode="numeric" aria-label="Error Number" maxLength={10} value={draft.messageId} disabled={!editable} data-changed={isChanged('when') || undefined} {...fieldAria(ids.when, { ...when, changed: isChanged('when') })} onChange={event => update({ messageId: event.target.value })} />}
           </span>
           {draft.raiseOn === 'message' && model.messageText && draft.messageId.trim() === String(model.alert?.messageId) && <p className="field-note">{model.messageText}</p>}
         </div>
@@ -92,7 +92,7 @@ function WhenSection({ state, model, draft, editable, problems, changed, service
           {(model.databases.includes(draft.database) || !draft.database ? model.databases : [draft.database, ...model.databases]).map(name => <option key={name} value={name}>{name}</option>)}
         </select>
       </PropertyField>
-      <PropertyField id={ids.keyword} label="Message contains" changed={isChanged('keyword')} {...keyword}>
+      <PropertyField id={ids.keyword} label="Message Contains" changed={isChanged('keyword')} {...keyword}>
         <input id={ids.keyword} className="property-input" type="text" maxLength={agentLimits.alertKeywordChars + 1} value={draft.keyword} disabled={!editable} data-changed={isChanged('keyword') || undefined} {...fieldAria(ids.keyword, { ...keyword, changed: isChanged('keyword') })} onChange={event => update({ keyword: event.target.value })} />
       </PropertyField>
     </>}
@@ -115,7 +115,7 @@ function WhenSection({ state, model, draft, editable, problems, changed, service
         <CounterValues state={state} draft={draft} service={service} />
       </div>
     </PropertyField>}
-    {wmi && model.alert && <PropertyField id={ids.when} label="WMI query" labelFor={false} {...when}>
+    {wmi && model.alert && <PropertyField id={ids.when} label="WMI Query" labelFor={false} {...when}>
       <pre className="agent-alert-wmi">{`${model.alert.wmiNamespace}\n${model.alert.wmiQuery}`}</pre>
     </PropertyField>}
   </div>
@@ -128,7 +128,7 @@ function CounterValues({ state, draft, service }: Pick<Props, 'state' | 'draft' 
   const values = reading?.result?.values ?? []
   return <div className="agent-alert-counter-values" aria-live="polite">
     <button type="button" disabled={!draft.object.trim() || !draft.counter.trim() || reading?.loading || !service.live(state.id)} onClick={() => void service.readCounter(state.id, draft.object, draft.counter)}>
-      <Icon name="refresh" />{reading?.loading ? 'Reading…' : 'Current values'}
+      <Icon name="refresh" />{reading?.loading ? 'Reading…' : 'Current Values'}
     </button>
     {reading?.result?.error && <p className="property-field-error" role="alert"><Icon name="error" />{reading.result.error.message}</p>}
     {reading?.result && !reading.result.error && (values.length === 0 ? <p className="field-note">No instance of this counter on the server.</p>
@@ -156,7 +156,7 @@ function ThenSection({ state, model, draft, editable, problems, changed, service
   const setMethods = (operator: string, methods: number) => update({ notify: methods > 0 ? draft.notify.map(entry => entry.operator === operator ? { operator, methods } : entry) : draft.notify.filter(entry => entry.operator !== operator), newOperators: methods > 0 ? draft.newOperators : draft.newOperators.filter(entry => entry.name !== operator) })
   const jobs = model.jobs ?? []
   return <div className="properties-fields agent-alert-then">
-    <PropertyField id={ids.job} label="Run job" changed={changed.has('job')} description="A job SQL Server Agent starts when the alert fires." {...fieldText('job', problems)}>
+    <PropertyField id={ids.job} label="Run Job" changed={changed.has('job')} description="A job SQL Server Agent starts when the alert fires." {...fieldText('job', problems)}>
       <select id={ids.job} className="property-input" value={draft.jobId.toLowerCase()} disabled={!editable || !model.jobs} data-changed={changed.has('job') || undefined} onChange={event => update({ jobId: event.target.value })}>
         <option value="">(No job)</option>
         {model.alert?.jobId && !jobs.some(job => job.id.toLowerCase() === model.alert!.jobId.toLowerCase()) && <option value={model.alert.jobId.toLowerCase()}>{model.alert.jobName || model.alert.jobId}</option>}
@@ -164,7 +164,7 @@ function ThenSection({ state, model, draft, editable, problems, changed, service
         {jobs.map(job => <option key={job.id} value={job.id.toLowerCase()}>{job.name}</option>)}
       </select>
     </PropertyField>
-    <PropertyField id={ids.notify} label="Notify operators" labelFor={false} changed={changed.has('notify')} {...notify}>
+    <PropertyField id={ids.notify} label="Notify Operators" labelFor={false} changed={changed.has('notify')} {...notify}>
       <div className="agent-field-stack">
         <div className="agent-alert-chips">
           <span className="agent-alert-chip-list" role="list" aria-label="Operators notified">{draft.notify.map(entry => {
@@ -177,18 +177,18 @@ function ThenSection({ state, model, draft, editable, problems, changed, service
             </span>
           })}</span>
           {(offered.length > 0 || (!adding && model.sysadmin)) && <span className="agent-alert-add">
-            {offered.length > 0 && <select className="property-input" aria-label="Add an operator" value="" disabled={!editable || draft.notify.length >= agentLimits.notificationChanges}
+            {offered.length > 0 && <select className="property-input" aria-label="Add an Operator" value="" disabled={!editable || draft.notify.length >= agentLimits.notificationChanges}
               onChange={event => { if (event.target.value) update({ notify: [...draft.notify, { operator: event.target.value, methods: notifyEmail }] }) }}>
-              <option value="">Add an operator…</option>
+              <option value="">Add an Operator…</option>
               {offered.map(name => <option key={name} value={name}>{name}</option>)}
             </select>}
-            {!adding && model.sysadmin && <button type="button" ref={newOperator} disabled={!editable || draft.newOperators.length >= agentLimits.newOperators} onClick={openNew}><Icon name="add" />New operator</button>}
+            {!adding && model.sysadmin && <button type="button" ref={newOperator} disabled={!editable || draft.newOperators.length >= agentLimits.newOperators} onClick={openNew}><Icon name="add" />New Operator</button>}
           </span>}
         </div>
         {adding && <div className="agent-alert-new-operator" role="group" aria-label="New operator">
-          <input ref={newName} className="property-input" type="text" aria-label="New operator name" placeholder="Name" maxLength={agentLimits.nameChars} value={adding.name} onChange={event => setAdding({ ...adding, name: event.target.value })} />
-          <input className="property-input" type="email" aria-label="New operator e-mail" placeholder="E-mail address" maxLength={agentLimits.addressChars} value={adding.email} onChange={event => setAdding({ ...adding, email: event.target.value })} />
-          <input className="property-input" type="text" aria-label="New operator pager" placeholder="Pager address" maxLength={agentLimits.addressChars} value={adding.pager} onChange={event => setAdding({ ...adding, pager: event.target.value })} />
+          <input ref={newName} className="property-input" type="text" aria-label="New Operator Name" placeholder="Name" maxLength={agentLimits.nameChars} value={adding.name} onChange={event => setAdding({ ...adding, name: event.target.value })} />
+          <input className="property-input" type="email" aria-label="New Operator E-mail Address" placeholder="E-mail Address" maxLength={agentLimits.addressChars} value={adding.email} onChange={event => setAdding({ ...adding, email: event.target.value })} />
+          <input className="property-input" type="text" aria-label="New Operator Pager Address" placeholder="Pager Address" maxLength={agentLimits.addressChars} value={adding.pager} onChange={event => setAdding({ ...adding, pager: event.target.value })} />
           <button type="button" className="primary" disabled={!adding.name.trim() || known.has(adding.name.trim())} onClick={() => {
             const name = adding.name.trim()
             update({ newOperators: [...draft.newOperators, { name, email: adding.email.trim(), pager: adding.pager.trim() }], notify: [...draft.notify, { operator: name, methods: adding.pager.trim() && !adding.email.trim() ? notifyPager : notifyEmail }] })
@@ -209,23 +209,23 @@ function OptionsSection({ state, model, draft, editable, problems, changed, serv
   const message = { description: 'Sent with every notification.', ...fieldText('message', problems) }
   const delay = { description: agentAlertText.delayHint, ...fieldText('delay', problems) }
   return <div className="properties-fields agent-alert-options">
-    <PropertyField id={ids.includeIn} label="Include the error text in" labelFor={false} changed={changed.has('includeIn')} description="Which notifications carry the error's own message." {...fieldText('includeIn', problems)}>
+    <PropertyField id={ids.includeIn} label="Include the Error Text In" labelFor={false} changed={changed.has('includeIn')} description="Which notifications carry the error's own message." {...fieldText('includeIn', problems)}>
       <span className="agent-alert-include" id={ids.includeIn} role="group" aria-labelledby={`${ids.includeIn}-label`}>
         {methodChoices.map(choice => <label key={choice.bit}><input type="checkbox" checked={(draft.includeIn & choice.bit) !== 0} disabled={!editable} onChange={() => update({ includeIn: draft.includeIn ^ choice.bit })} /> {choice.label}</label>)}
       </span>
     </PropertyField>
-    <PropertyField id={ids.message} label="Additional message" changed={changed.has('message')} {...message}>
+    <PropertyField id={ids.message} label="Additional Message" changed={changed.has('message')} {...message}>
       <textarea id={ids.message} className="property-input" rows={3} maxLength={agentLimits.alertMessageChars + 1} value={draft.message} disabled={!editable} data-changed={changed.has('message') || undefined} {...fieldAria(ids.message, { ...message, changed: changed.has('message') })} onChange={event => update({ message: event.target.value })} />
     </PropertyField>
-    <PropertyField id={ids.delay} label="Delay between responses (seconds)" changed={changed.has('delay')} {...delay}>
+    <PropertyField id={ids.delay} label="Delay Between Responses (seconds)" changed={changed.has('delay')} {...delay}>
       <input id={ids.delay} className="property-input" type="number" min={0} max={agentLimits.alertDelaySeconds} step={1} value={draft.delay} disabled={!editable} data-changed={changed.has('delay') || undefined} {...fieldAria(ids.delay, { ...delay, changed: changed.has('delay') })}
         onChange={event => update({ delay: Math.max(0, Math.round(Number(event.target.value) || 0)) })} />
     </PropertyField>
-    {model.alert && <PropertyField id={ids.count} label="Occurrence count" labelFor={false} changed={changed.has('count')} description={draft.resetCount ? agentAlertText.resetPending : model.sysadmin ? 'How many times the alert has fired since its count was reset.' : agentAlertText.resetSysadmin} {...fieldText('count', problems)}>
+    {model.alert && <PropertyField id={ids.count} label="Occurrence Count" labelFor={false} changed={changed.has('count')} description={draft.resetCount ? agentAlertText.resetPending : model.sysadmin ? 'How many times the alert has fired since its count was reset.' : agentAlertText.resetSysadmin} {...fieldText('count', problems)}>
       <span className="agent-alert-count">
         <strong className="agent-mono">{draft.resetCount ? 0 : model.alert.occurrences.toLocaleString()}</strong>
         {model.alert.countReset && <span className="field-note">since <span className="agent-mono">{model.alert.countReset.replace('T', ' ')}</span></span>}
-        <button type="button" id={ids.count} aria-pressed={draft.resetCount} disabled={!editable || !model.sysadmin || model.alert.occurrences === 0 && !draft.resetCount} onClick={() => update({ resetCount: !draft.resetCount })}>{draft.resetCount ? 'Keep count' : 'Reset count'}</button>
+        <button type="button" id={ids.count} aria-pressed={draft.resetCount} disabled={!editable || !model.sysadmin || model.alert.occurrences === 0 && !draft.resetCount} onClick={() => update({ resetCount: !draft.resetCount })}>{draft.resetCount ? 'Keep Count' : 'Reset Count'}</button>
       </span>
     </PropertyField>}
   </div>
@@ -268,8 +268,8 @@ export default function AlertDocument({ documentId }: { documentId: string }) {
         {model.alert && <>
           <h2 className="agent-eyebrow">Activity</h2>
           <FactGrid facts={[
-            { id: 'lastOccurred', label: 'Last occurred', value: model.alert.lastOccurred?.replace('T', ' ') ?? 'Never', mono: !!model.alert.lastOccurred },
-            { id: 'lastResponse', label: 'Last response', value: model.alert.lastResponse?.replace('T', ' ') ?? 'Never', mono: !!model.alert.lastResponse }
+            { id: 'lastOccurred', label: 'Last Occurred', value: model.alert.lastOccurred?.replace('T', ' ') ?? 'Never', mono: !!model.alert.lastOccurred },
+            { id: 'lastResponse', label: 'Last Response', value: model.alert.lastResponse?.replace('T', ' ') ?? 'Never', mono: !!model.alert.lastResponse }
           ]} />
         </>}
       </div>

@@ -198,7 +198,7 @@ export default function Toasts({ snapshot, notifications, writeClipboard = mainC
     {showStack && <section ref={stack} className="toast-stack" aria-label="Notifications" data-minimap-inset={minimapVisible ? 'true' : undefined} onFocus={entered}>
       {total > 1 && <div ref={header} className="toast-stack-header">
         <span className="toast-stack-count">{`${total} notifications`}</span>
-        <button type="button" className="toast-clear-all" aria-label="Clear all notifications" title="Clear All Notifications" onClick={clearAll}><Icon name="clear-all" />Clear all</button>
+        <button type="button" className="toast-clear-all" aria-label="Clear All Notifications" title="Clear All Notifications" onClick={clearAll}><Icon name="clear-all" />Clear All</button>
       </div>}
       {snapshot.visible.map(toast => <ToastView key={toast.id} toast={toast} notifications={notifications} writeClipboard={writeClipboard} leave={leave} />)}
       {snapshot.queued > 0 && <p className="toast-more" data-has-error={(snapshot.queuedErrors ?? 0) > 0 ? '' : undefined}>

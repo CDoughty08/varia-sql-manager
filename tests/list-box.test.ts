@@ -88,9 +88,9 @@ describe('ListBox', () => {
   })
 
   it('selects several rows under their groups with Shift, Ctrl and Ctrl+A', () => {
-    const box = show([...logins.map(item => ({ ...item, group: 'Logins' })), { value: 'role', label: 'sysadmin', group: 'Server roles' }], [], true)
+    const box = show([...logins.map(item => ({ ...item, group: 'Logins' })), { value: 'role', label: 'sysadmin', group: 'Server Roles' }], [], true)
     expect(box.list.getAttribute('aria-multiselectable')).toBe('true')
-    expect([...box.list.querySelectorAll('[role="group"]')].map(group => group.getAttribute('aria-label'))).toEqual(['Logins', 'Server roles'])
+    expect([...box.list.querySelectorAll('[role="group"]')].map(group => group.getAttribute('aria-label'))).toEqual(['Logins', 'Server Roles'])
     box.mouse('mousedown', 'reporting')
     box.mouse('mousedown', 'sales', { shiftKey: true })
     expect(box.selected()).toEqual(['reporting', 'sa', 'sales'])

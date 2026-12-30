@@ -718,12 +718,12 @@ export function ColumnFilterPopover({ source, columnName, target, filtered, grid
     <div className="column-filter-head">
       <span className={codiconClass('filter')} aria-hidden="true" />
       <h2 id={titleId}>Filter <bdi>{columnName}</bdi></h2>
-      <select className="ui-field" aria-label="Order values by" value={order} onChange={event => setOrder(event.target.value as 'count' | 'value')}>
+      <select className="ui-field" aria-label="Order Values By" value={order} onChange={event => setOrder(event.target.value as 'count' | 'value')}>
         <option value="count">Most frequent</option>
         <option value="value">Value</option>
       </select>
     </div>
-    <SearchField inputRef={searchBox} label="Search values" placeholder="Search values" value={search} maxLength={wire.search.maxText} disabled={condition === 'null' || condition === 'notNull'}
+    <SearchField inputRef={searchBox} label="Search Values" placeholder="Search Values" value={search} maxLength={wire.search.maxText} disabled={condition === 'null' || condition === 'notNull'}
       onChange={setSearch} onKeyDown={event => {
         if (event.key === 'Enter' && !event.ctrlKey && !event.metaKey) event.preventDefault()
         // Down from the search goes to the list, as in Excel's filter list.
@@ -789,7 +789,7 @@ export function ColumnFilterPopover({ source, columnName, target, filtered, grid
     {choosing && choiceNote.current && <p className="column-filter-note column-filter-choices" style={cut ? undefined : { visibility: 'hidden' }}>{choiceNote.current}</p>}
     {ranged && choosing && <p className="column-filter-note">The column's range limits the values listed. Clear filter to choose others.</p>}
     <div className="column-filter-actions">
-      {filtered && <button type="button" className="ui-button" data-control-variant="secondary" onClick={clear}>Clear filter</button>}
+      {filtered && <button type="button" className="ui-button" data-control-variant="secondary" onClick={clear}>Clear Filter</button>}
       <span className="column-filter-gap" />
       <button type="submit" className="ui-button primary" disabled={!summary}>OK</button>
       <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => onClose()}>Cancel</button>

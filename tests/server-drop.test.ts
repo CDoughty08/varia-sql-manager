@@ -418,7 +418,7 @@ describe('ServerDropLayer DropCard preview', () => {
     expect(await hoverWith({ connectionId: 'sql-1', database: 'AppData', label: 'AppData', server: 'SQL-01' })).toContain('Database: AppData.')
 
     // 4. Existing BigQuery entry with empty dataset ('') preserves 'none' instead of connection's 'analytics_default'.
-    expect(await hoverWith({ connectionId: 'bq-1', label: 'bq-proj', server: 'bq-proj' })).toContain('Default dataset: none.')
+    expect(await hoverWith({ connectionId: 'bq-1', label: 'bq-proj', server: 'bq-proj' })).toContain('Default Dataset: none.')
   })
 
   it('says what an unsent run waits for, and that a query is executing only once it is sent', async () => {

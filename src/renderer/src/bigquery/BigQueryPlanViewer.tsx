@@ -202,7 +202,7 @@ function StageInspector({ stage, stageMap, onJumpStage }: {
       </div>
 
       {shares.hasData && <div className="bq-plan-section">
-        <h4>Phase Breakdown</h4>
+        <h4>Phase breakdown</h4>
         <div className="bq-plan-phase-bar" aria-hidden="true">
           {shares.wait > 0 && <i className="phase-wait" style={{ width: `${shares.wait * 100}%` }} />}
           {shares.read > 0 && <i className="phase-read" style={{ width: `${shares.read * 100}%` }} />}
@@ -227,7 +227,7 @@ function StageInspector({ stage, stageMap, onJumpStage }: {
       </div>}
 
       {stage.inputStages.length > 0 && <div className="bq-plan-section">
-        <h4>Input Stages</h4>
+        <h4>Input stages</h4>
         <div className="bq-plan-input-chips">
           {stage.inputStages.map(inputId => {
             const target = stageMap.get(inputId)
@@ -493,7 +493,7 @@ export default function BigQueryPlanViewer({ connectionId, jobId, location, allU
       {childJobs.length > 0 && <label className="bq-plan-child-picker">
         <span>Statement</span>
         <select
-          aria-label="Select script child statement"
+          aria-label="Select Script Child Statement"
           value={activeJob.jobId}
           onChange={event => {
             const nextId = event.target.value
@@ -523,8 +523,8 @@ export default function BigQueryPlanViewer({ connectionId, jobId, location, allU
       <div className="bq-plan-controls">
         <ZoomControls store={zoomStore} disabled={!showCanvas} onZoom={factor => canvasRef.current?.zoom(factor)}
           onReset={() => canvasRef.current?.actualSize()} onFit={() => canvasRef.current?.fit()} />
-        <button type="button" className="icon-button" aria-label="Reload query plan" disabled={!!initialPlan && !connectionId}
-          title={initialPlan && !connectionId ? statementPlanHelp : 'Reload query plan'}
+        <button type="button" className="icon-button" aria-label="Reload Query Plan" disabled={!!initialPlan && !connectionId}
+          title={initialPlan && !connectionId ? statementPlanHelp : 'Reload Query Plan'}
           onClick={() => setReloadSeq(n => n + 1)}><Icon name="refresh" /></button>
       </div>
     </div>

@@ -326,7 +326,7 @@ export const agentJobText = {
   pagerDuty: (name: string, duty: string) => `${name}'s pager duty is ${duty}. A page outside those hours is not sent. A warning only; Save still works.`,
   operatorUnknown: (name: string) => `${name} is not an operator on this server.`,
   alertsReadOnly: 'Only sysadmin can change which alerts run a job: SQL Server Agent\'s roles may view alerts, not change them.',
-  alertsNew: 'New alert for this job…',
+  alertsNew: 'New Alert for This Job…',
   alertsNewHint: 'Opens New Alert with this job as its response; the alert is created when you save it.',
   alertsNewJob: 'Save the job first, then add alerts.',
   alertsNone: 'No alert runs this job.',
@@ -338,14 +338,14 @@ export const agentJobText = {
   reloadDiscard: 'Discard mine and reload',
   denied: (part: string) => `Not saved: permission denied on ${part}. Nothing was sent; your changes are kept.`,
   failed: 'Not saved: nothing was changed; your changes are kept.',
-  startOnce: 'Start once at step',
+  startOnce: 'Start Once at Step',
   startOnceNote: "Runs once from that step; the job's Start step is not changed. Steps before it are skipped.",
-  startStep: 'Start step',
+  startStep: 'Start Step',
   netSendDeprecated: 'Net send is deprecated and does nothing on current Windows; it shows only for a job that still has it set.',
   deleteJob: 'Removes the job and its history after the run; no undo.',
-  newBlank: 'Blank job',
+  newBlank: 'Blank Job',
   newBlankHint: 'Name it, then choose Create. Steps and schedules have their own sections.',
-  newCopy: 'Copy an existing job…',
+  newCopy: 'Copy an Existing Job…',
   newCopyHint: 'Pick a job to open its copy on Changes from source. Nothing is created until Create.',
   newHint: 'Nothing is created until Create, and everything stays editable.'
 } as const
@@ -432,8 +432,8 @@ export const gateClosedText = (title: string) => `${title} is not available on t
 // --- STALE: the field-by-field compare and Reload and keep my changes -------------------------------------------------------
 
 export const agentJobFieldLabels: { readonly [F in AgentJobField]: string } = {
-  name: 'Name', owner: 'Owner', category: 'Category', description: 'Description', enabled: 'Enabled', email: 'E-mail', page: 'Page', netSend: 'Net send',
-  eventLog: 'Windows event log', delete: 'Delete the job', alerts: 'Alerts', steps: 'Steps', schedules: 'Schedules'
+  name: 'Name', owner: 'Owner', category: 'Category', description: 'Description', enabled: 'Enabled', email: 'E-mail', page: 'Page', netSend: 'Net Send',
+  eventLog: 'Windows Event Log', delete: 'Delete the Job', alerts: 'Alerts', steps: 'Steps', schedules: 'Schedules'
 }
 /** A field as the compare shows it. */
 export function agentJobFieldText(draft: AgentJobDraft, field: AgentJobField, alerts: readonly AgentJobAlert[] = []): string {
@@ -573,13 +573,13 @@ export function agentJobCommandEntries(): { readonly [K in AgentJobCommandId]: A
       title: 'Move Step Up', category: 'SQL Server Agent', icon: 'arrow-up', keywords: ['agent', 'job', 'step', 'order', 'reorder', 'move', 'earlier'],
       precondition: inDraft, unavailableHint: stepToMove,
       keybindings: [{ key: 'alt+up', when: stepKeys }],
-      menus: [{ menu: 'agent.steps.context', group: '3_order', order: 2, title: 'Move up', mnemonic: 'u' }]
+      menus: [{ menu: 'agent.steps.context', group: '3_order', order: 2, title: 'Move Up', mnemonic: 'u' }]
     },
     'agentJob.moveStepDown': {
       title: 'Move Step Down', category: 'SQL Server Agent', icon: 'arrow-down', keywords: ['agent', 'job', 'step', 'order', 'reorder', 'move', 'later'],
       precondition: inDraft, unavailableHint: stepToMove,
       keybindings: [{ key: 'alt+down', when: stepKeys }],
-      menus: [{ menu: 'agent.steps.context', group: '3_order', order: 3, title: 'Move down', mnemonic: 'w' }]
+      menus: [{ menu: 'agent.steps.context', group: '3_order', order: 3, title: 'Move Down', mnemonic: 'w' }]
     },
     // The Flow view's step menu (docs/sql-server-agent.md › Steps › Flow; mock rx-flow-menu). Each acts on the step the menu was opened for
     // (right-click selects it first), so none is in the palette, where the List editor's buttons and Alt+Up/Down already serve.
@@ -587,17 +587,17 @@ export function agentJobCommandEntries(): { readonly [K in AgentJobCommandId]: A
       title: 'Edit Step', category: 'SQL Server Agent', icon: 'edit', palette: false, keywords: ['agent', 'job', 'step', 'edit', 'open'],
       precondition: inDraft, unavailableHint: stepMenuHint,
       keybindings: [{ key: 'enter', when: flowKeys }],
-      menus: [{ menu: 'agent.steps.context', group: '1_edit', order: 1, title: 'Edit step', mnemonic: 'e' }]
+      menus: [{ menu: 'agent.steps.context', group: '1_edit', order: 1, title: 'Edit Step', mnemonic: 'e' }]
     },
     'agentJob.startAtThisStep': {
       title: 'Start Job at This Step', category: 'SQL Server Agent', icon: 'play', palette: false, keywords: ['agent', 'job', 'step', 'run', 'once'],
       precondition: inJob, unavailableHint: 'Save the step first, then start the job (it is not running) at it.',
-      menus: [{ menu: 'agent.steps.context', group: '1_edit', order: 2, title: 'Start job at this step', mnemonic: 's' }]
+      menus: [{ menu: 'agent.steps.context', group: '1_edit', order: 2, title: 'Start Job at This Step', mnemonic: 's' }]
     },
     'agentJob.makeStartStep': {
       title: 'Make Start Step', category: 'SQL Server Agent', icon: 'pin', palette: false, keywords: ['agent', 'job', 'step', 'start', 'first'],
       precondition: inDraft, unavailableHint: 'Select a step that is not the Start step, of a job you can change.',
-      menus: [{ menu: 'agent.steps.context', group: '1_edit', order: 3, title: 'Make Start step', mnemonic: 'k' }]
+      menus: [{ menu: 'agent.steps.context', group: '1_edit', order: 3, title: 'Make Start Step', mnemonic: 'k' }]
     },
     // On success › and On failure › list their items from the draft (src/renderer/src/agent/step-menus.ts), each running this command with its
     // action. macOS's native menus show no such items, so there On success… and On failure… pick from the same list.
@@ -608,12 +608,12 @@ export function agentJobCommandEntries(): { readonly [K in AgentJobCommandId]: A
     'agentJob.pickStepOnSuccess': {
       title: 'On Success…', category: 'SQL Server Agent', icon: 'type-hierarchy', palette: false, keywords: ['agent', 'job', 'step', 'success', 'goto', 'quit'],
       precondition: inDraft, unavailableHint: changeStep,
-      menus: [{ menu: 'agent.steps.context', group: '2_actions', order: 1, title: 'On success…', mnemonic: 'o', platforms: ['darwin'] }]
+      menus: [{ menu: 'agent.steps.context', group: '2_actions', order: 1, title: 'On Success…', mnemonic: 'o', platforms: ['darwin'] }]
     },
     'agentJob.pickStepOnFailure': {
       title: 'On Failure…', category: 'SQL Server Agent', icon: 'type-hierarchy', palette: false, keywords: ['agent', 'job', 'step', 'failure', 'goto', 'quit'],
       precondition: inDraft, unavailableHint: changeStep,
-      menus: [{ menu: 'agent.steps.context', group: '2_actions', order: 2, title: 'On failure…', mnemonic: 'f', platforms: ['darwin'] }]
+      menus: [{ menu: 'agent.steps.context', group: '2_actions', order: 2, title: 'On Failure…', mnemonic: 'f', platforms: ['darwin'] }]
     },
     'agentJob.addStepAfter': {
       title: 'Add Step After', category: 'SQL Server Agent', icon: 'add', palette: false, keywords: ['agent', 'job', 'step', 'add', 'insert', 'new'],
@@ -622,13 +622,13 @@ export function agentJobCommandEntries(): { readonly [K in AgentJobCommandId]: A
     'agentJob.pickStepToAdd': {
       title: 'Add Step After…', category: 'SQL Server Agent', icon: 'add', palette: false, keywords: ['agent', 'job', 'step', 'add', 'insert', 'new'],
       precondition: inDraft, unavailableHint: changeStep,
-      menus: [{ menu: 'agent.steps.context', group: '3_order', order: 1, title: 'Add step after…', mnemonic: 'a', platforms: ['darwin'] }]
+      menus: [{ menu: 'agent.steps.context', group: '3_order', order: 1, title: 'Add Step After…', mnemonic: 'a', platforms: ['darwin'] }]
     },
     'agentJob.deleteStep': {
       title: 'Delete Step', category: 'SQL Server Agent', icon: 'trash', palette: false, keywords: ['agent', 'job', 'step', 'delete', 'remove'],
       precondition: inDraft, unavailableHint: changeStep,
       keybindings: [{ win: 'delete', linux: 'delete', mac: 'mod+backspace', when: flowKeys }, { mac: 'delete', when: flowKeys }],
-      menus: [{ menu: 'agent.steps.context', group: '4_delete', order: 1, title: 'Delete step', mnemonic: 'd' }]
+      menus: [{ menu: 'agent.steps.context', group: '4_delete', order: 1, title: 'Delete Step', mnemonic: 'd' }]
     }
   }
 }

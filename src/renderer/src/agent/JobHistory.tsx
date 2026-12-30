@@ -45,7 +45,7 @@ export const jobHistoryCopy = {
   stopHint: 'Stop sends sp_stop_job; the current step is canceled and the run is recorded as Canceled.',
   none: 'This job has no history yet. Runs show here as SQL Server Agent records them.',
   noneFailed: 'No failed runs in the history SQL Server Agent keeps.',
-  logViewer: "All jobs' history in Log File Viewer",
+  logViewer: "All Jobs' History in Log File Viewer",
   runningUnknown: "The other steps' states show once History has read this run, with it selected under All.",
   disconnected: "The job's history is read once the connection is back.",
   stepsCut: (rows: number) => `Showing this run's first ${rows} rows.`
@@ -180,7 +180,7 @@ export function AgentHistoryTiles({ analytics }: { readonly analytics: JobHistor
       : `needs ${jobHistoryTrendRuns + jobHistoryTrendMinimum} succeeded runs`
   return <div className="agent-job-history-tiles" role="group" aria-label="Run history metrics">
     <Tile
-      caption="Success rate"
+      caption="Success Rate"
       value={rate === undefined ? undefined : formatHistoryPercent(rate)}
       context={finished > 0 ? `${succeeded.toLocaleString('en-US')} of ${finished.toLocaleString('en-US')} finished` : 'no finished runs'}
     />
@@ -236,8 +236,8 @@ function HistoryRunCard({ bar, at, id }: { readonly bar: JobHistoryBar; readonly
       {durationText(bar.seconds)}
       {bar.delta !== undefined && <span data-tone={bar.delta > jobHistoryTrendWarning ? 'warning' : undefined}> ({formatHistoryDelta(bar.delta)} vs median)</span>}
     </>],
-    ...(bar.invokedBy ? [['Invoked by', bar.invokedBy] as [string, ReactNode]] : []),
-    ...(bar.lastStep ? [['Last step', `Step ${bar.lastStep.id} (${bar.lastStep.name})`] as [string, ReactNode]] : [])
+    ...(bar.invokedBy ? [['Invoked By', bar.invokedBy] as [string, ReactNode]] : []),
+    ...(bar.lastStep ? [['Last Step', `Step ${bar.lastStep.id} (${bar.lastStep.name})`] as [string, ReactNode]] : [])
   ]
   return <div className="agent-job-history-card" role="tooltip" id={id} data-align={align} style={{ left: `${Math.round(at.x)}px` }}>
     <div className="agent-job-history-card-head">
@@ -482,7 +482,7 @@ function RunningView({ state, model, rows, known, usual, service }: {
     </table>
     {!known && <p className="field-note">{jobHistoryCopy.runningUnknown}</p>}
     <p className="agent-job-history-actions">
-      <button type="button" className="danger" disabled={!service.canStop(state.id)} onClick={() => void commands.execute('agentJob.stop', { tabId: state.id }, 'toolbar')}><Icon name="debug-stop" />Stop job</button>
+      <button type="button" className="danger" disabled={!service.canStop(state.id)} onClick={() => void commands.execute('agentJob.stop', { tabId: state.id }, 'toolbar')}><Icon name="debug-stop" />Stop Job</button>
       <span className="field-note">{jobHistoryCopy.stopHint}</span>
     </p>
   </div>
@@ -536,12 +536,12 @@ function RunDetail({ state, model, run, service }: { readonly state: JobDocument
           {by && <span className="field-note">{by}</span>}
         </div>
         <div className="agent-job-history-actions">
-          <button type="button" className="link-button" disabled={!!openReason} title={openReason} onClick={() => open(false)}>Open in tab</button>
-          <button type="button" className="link-button" disabled={!!openReason} title={openReason} onClick={() => open(true)}>Open beside</button>
+          <button type="button" className="link-button" disabled={!!openReason} title={openReason} onClick={() => open(false)}>Open in Tab</button>
+          <button type="button" className="link-button" disabled={!!openReason} title={openReason} onClick={() => open(true)}>Open Beside</button>
           <button type="button" className="link-button" onClick={() => service.showRunInFlow(state.id, run.key)}><Icon name="type-hierarchy" />Show in Flow</button>
           {current && <>
-            <button type="button" onClick={() => service.editStep(state.id, `s${current.id}`)}><Icon name="edit" />Edit step {current.id}</button>
-            <button type="button" disabled={!service.canStart(state.id)} onClick={() => void service.start(state.id, current.name)}><Icon name="play" />Start at step {current.id}</button>
+            <button type="button" onClick={() => service.editStep(state.id, `s${current.id}`)}><Icon name="edit" />Edit Step {current.id}</button>
+            <button type="button" disabled={!service.canStart(state.id)} onClick={() => void service.start(state.id, current.name)}><Icon name="play" />Start at Step {current.id}</button>
           </>}
         </div>
       </div>
@@ -585,7 +585,7 @@ function RunDetail({ state, model, run, service }: { readonly state: JobDocument
               </td>
               <td className="mono num">{step.retries}</td>
               {hasSsisLink && <td>{item.ssisExecutionId !== undefined && <button type="button" className="link-button" disabled={!rowsAvailable}
-                aria-label={`SSIS execution ${item.ssisExecutionId} details for step ${step.stepId}`}
+                aria-label={`SSIS Execution ${item.ssisExecutionId} Details for Step ${step.stepId}`}
                 title="Select this step to look up its SSIS execution from the message" aria-pressed={step.instance === view.step}
                 onClick={() => { if (currentRows()) history.selectStep(state.id, step.instance) }}><Icon name="link" />SSIS #{item.ssisExecutionId}</button>}</td>}
             </tr>
@@ -617,7 +617,7 @@ function RunDetail({ state, model, run, service }: { readonly state: JobDocument
 
 const windowSegments = jobHistoryWindows.map(value => ({
   value: String(value),
-  label: value === 'all' ? 'All runs' : String(value)
+  label: value === 'all' ? 'All Runs' : String(value)
 }))
 const railPageSize = 200
 
@@ -691,7 +691,7 @@ export default function JobHistory({ state, model, service, onRowRender }: {
             {failedSampleNote && <span className="agent-job-history-sub">{failedSampleNote}</span>}
           </div>
           <div className="agent-job-history-controls">
-            <span id={windowLabelId} className="visually-hidden">Run history window</span>
+            <span id={windowLabelId} className="visually-hidden">Run History Window</span>
             <Segmented
               id={`agent-job-history-${state.id}-window-seg`}
               labelledBy={windowLabelId}
@@ -700,7 +700,7 @@ export default function JobHistory({ state, model, service, onRowRender }: {
               value={String(windowValue)}
               onChange={next => history.setWindow(state.id, next === 'all' ? 'all' : Number(next) as 20 | 50 | 100)}
             />
-            <span id={filterLabelId} className="visually-hidden">Runs to list</span>
+            <span id={filterLabelId} className="visually-hidden">Runs to List</span>
             <Segmented
               id={`agent-job-history-${state.id}-runs`}
               labelledBy={filterLabelId}

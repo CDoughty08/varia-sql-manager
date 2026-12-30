@@ -366,7 +366,7 @@ describe('toast stack', () => {
     for (let index = 0; index < 4; index++) notifications.notify({ severity: 'info', message: `I${index}.` })
     const stacked = renderToStaticMarkup(createElement(Toasts, { snapshot: notifications.getSnapshot(), notifications: noop }))
     expect(stacked).toContain('<section class="toast-stack" aria-label="Notifications"><div class="toast-stack-header"><span class="toast-stack-count">5 notifications</span>'
-      + '<button type="button" class="toast-clear-all" aria-label="Clear all notifications" title="Clear All Notifications"><span class="codicon codicon-clear-all" data-icon="clear-all" aria-hidden="true"></span>Clear all</button></div>')
+      + '<button type="button" class="toast-clear-all" aria-label="Clear All Notifications" title="Clear All Notifications"><span class="codicon codicon-clear-all" data-icon="clear-all" aria-hidden="true"></span>Clear All</button></div>')
     expect(stacked).toContain('<p class="toast-more">2 more notifications</p>')
     // The count is read inside the Notifications region, not announced: the live regions already read each new toast,
     // and an auto-hide the user did not cause should not speak.

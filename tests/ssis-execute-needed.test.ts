@@ -259,8 +259,8 @@ describe('Execute Package missing values', () => {
     choose(path)
     expect(fixture.ssisExecute.get(documentId)!.activeTab).toBe('advanced')
     const row = [...container.querySelectorAll('.ssis-exec-table tbody tr')].at(-1)!
-    expect(row.querySelector<HTMLInputElement>('[aria-label="Property path"]')!.value).toBe(path)
-    expect(document.activeElement).toBe(row.querySelector('[aria-label="Override value"]'))
+    expect(row.querySelector<HTMLInputElement>('[aria-label="Property Path"]')!.value).toBe(path)
+    expect(document.activeElement).toBe(row.querySelector('[aria-label="Override Value"]'))
     expect(marked(container)).toEqual({ missing: 1, dimmed: 0 })
 
     act(() => { chip()!.click() })
@@ -274,9 +274,9 @@ describe('Execute Package missing values', () => {
     expect(document.querySelector('.ssis-exec-needed')).toBeNull()
   })
 
-  it('offers Reset overrides from the start, once there is something to reset', async () => {
+  it('offers Reset Overrides from the start, once there is something to reset', async () => {
     const { fixture, documentId, container } = await open()
-    const reset = () => [...container.querySelectorAll('button')].find(item => item.textContent === 'Reset overrides')!
+    const reset = () => [...container.querySelectorAll('button')].find(item => item.textContent === 'Reset Overrides')!
     expect(reset().disabled).toBe(true)
     act(() => { fixture.ssisExecute.setOverride(documentId, parameterOverrideKey(30, 'BatchSize'), '20') })
     expect(reset().disabled).toBe(false)
@@ -285,10 +285,10 @@ describe('Execute Package missing values', () => {
     expect(reset().disabled).toBe(true)
   })
 
-  it('hands focus to the next Remove or Add override, without a held Enter pressing it', async () => {
+  it('hands focus to the next Remove or Add Override, without a held Enter pressing it', async () => {
     const { fixture, documentId, container } = await open()
     act(() => { fixture.ssisExecute.setActiveTab(documentId, 'advanced') })
-    const add = [...container.querySelectorAll('button')].find(item => item.textContent === 'Add override')!
+    const add = [...container.querySelectorAll('button')].find(item => item.textContent === 'Add Override')!
     for (let count = 0; count < 3; count++) act(() => { add.click() })
     const [first, middle, last] = [...container.querySelectorAll('button')].filter(button => button.textContent === 'Remove')
     for (const [button, next] of [[middle, last], [last, add], [first, add]]) {
@@ -298,18 +298,18 @@ describe('Execute Package missing values', () => {
     }
   })
 
-  it('goes to the row Add override adds, which a full table would show only once scrolled', async () => {
+  it('goes to the row Add Override adds, which a full table would show only once scrolled', async () => {
     const { fixture, documentId, container } = await open()
     act(() => { fixture.ssisExecute.setActiveTab(documentId, 'advanced') })
     const scrolled: Element[] = []
     const scroll = vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(function (this: Element) { scrolled.push(this) })
     cleanups.push(() => scroll.mockRestore())
     for (let count = 1; count <= 3; count++) {
-      act(() => { [...container.querySelectorAll('button')].find(item => item.textContent === 'Add override')!.click() })
+      act(() => { [...container.querySelectorAll('button')].find(item => item.textContent === 'Add Override')!.click() })
       const rows = [...container.querySelectorAll('.ssis-exec-table tbody tr')]
       expect(rows).toHaveLength(count)
       expect(scrolled.at(-1)).toBe(rows.at(-1))
-      expect(document.activeElement).toBe(rows.at(-1)!.querySelector('[aria-label="Property path"]'))
+      expect(document.activeElement).toBe(rows.at(-1)!.querySelector('[aria-label="Property Path"]'))
     }
     // Rows that a preset brings, or that go, leave focus where it is.
     await act(async () => { await loadPreset(fixture, documentId, [], [{ path: '\\Package.Properties[Name]', value: 'Load', sensitive: false }]) })
@@ -340,7 +340,7 @@ describe('Execute Package missing values', () => {
     act(() => { fixture.ssisExecute.setOverride(documentId, key, 's') })
     expect(badges()).toEqual([['Sensitive', undefined], ['Preset secret', undefined]])
     await act(async () => { await loadPreset(fixture, documentId, [key]) })
-    act(() => { [...container.querySelectorAll<HTMLButtonElement>('.ssis-exec-table button')].find(item => item.textContent === 'Use default')!.click() })
+    act(() => { [...container.querySelectorAll<HTMLButtonElement>('.ssis-exec-table button')].find(item => item.textContent === 'Use Default')!.click() })
     expect(badges()).toEqual([['Sensitive', undefined], ['Preset secret', undefined]])
 
     // Deleting the preset takes the mark of an answered secret with it. One still asked for keeps it, also as it is typed.
@@ -384,7 +384,7 @@ describe('Execute Package missing values', () => {
     // Invalid dump event code on Advanced disables Execute and replaces Ready with a warning chip that jumps to the field.
     act(() => { fixture.ssisExecute.updateDraft(documentId, { dumpOnEvent: true, dumpEventCode: 'zz' }) })
     expect([pill(), chip()?.textContent, fixture.ssisExecute.canExecute(documentId)]).toEqual(['1 value to correct', '1 value to correct', false])
-    choose('Event code')
+    choose('Event Code')
     expect(fixture.ssisExecute.get(documentId)!.activeTab).toBe('advanced')
     expect(document.activeElement?.id).toBe(`${documentId}-dump-code`)
 
@@ -397,7 +397,7 @@ describe('Execute Package missing values', () => {
       fixture.ssisExecute.updateDraft(documentId, { loggingLevel: 100, customizedLoggingLevel: '' })
     })
     expect([pill(), chip()?.textContent, fixture.ssisExecute.canExecute(documentId)]).toEqual(['1 required', '1 required', false])
-    choose('Customized level')
+    choose('Customized Level')
     expect(fixture.ssisExecute.get(documentId)!.activeTab).toBe('advanced')
     expect(document.activeElement?.id).toBe(`${documentId}-custom-logging`)
 

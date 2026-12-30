@@ -36,7 +36,7 @@ describe('ProcessesPane Clear filters', () => {
     cleanups.unshift(() => { act(() => root.unmount()); host.remove() })
 
     const input = host.querySelector<HTMLInputElement>('input[type="search"]')!
-    const clearBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Clear filters"]')!
+    const clearBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Clear Filters"]')!
     expect(clearBtn.disabled).toBe(true)
 
     await act(async () => {

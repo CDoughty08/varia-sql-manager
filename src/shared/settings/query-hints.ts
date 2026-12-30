@@ -13,10 +13,10 @@ const scopes = { all: 'All eligible sites', statement: 'Current statement' }
 const density = { compact: 'Compact', full: 'Full' }
 const general = {
   enabled: toggle('Enable query hints'),
-  defaultMode: choice('Default visibility', modes, 'smart'),
-  typingPause: range('Typing pause', 100, 5000, 500, 'ms'),
-  hold: choice('Hold to reveal', { none: 'Use the command only', altShift: 'Alt + Shift', ctrlAlt: 'Ctrl + Alt' }, 'none'),
-  maxItems: range('Maximum items to display', 100, 2000, 2000),
+  defaultMode: choice('Default Visibility', modes, 'smart'),
+  typingPause: range('Typing Pause', 100, 5000, 500, 'ms'),
+  hold: choice('Hold to Reveal', { none: 'Use the command only', altShift: 'Alt + Shift', ctrlAlt: 'Ctrl + Alt' }, 'none'),
+  maxItems: range('Maximum Items to Display', 100, 2000, 2000),
   localInference: toggle('Use local type inference'),
   describedSchema: toggle('Use SQL Server described schemas'),
   estimatedSchema: toggle('Use BigQuery dry-run schemas'),
@@ -24,20 +24,20 @@ const general = {
 }
 export const minimumHintTypingPause = general.typingPause.min
 const appearance = {
-  inlineDensity: choice('Inline density', density, 'compact'),
-  statementDensity: choice('Statement density', density, 'compact'),
+  inlineDensity: choice('Inline Density', density, 'compact'),
+  statementDensity: choice('Statement Density', density, 'compact'),
   compactNames: toggle('Use short names'),
   ...sharedHintText,
   align: choice('Alignment', { off: 'Off', projection: 'Projection group', statement: 'Statement', editor: 'Editor' }, 'statement'),
-  maxGap: range('Maximum alignment gap', 1, 80, 20, 'columns'),
-  labels: range('Maximum labels per line', 1, 12, 3),
-  maxWidth: range('Maximum hint width', 40, 800, 400, 'px'),
+  maxGap: range('Maximum Alignment Gap', 1, 80, 20, 'columns'),
+  labels: range('Maximum Labels per Line', 1, 12, 3),
+  maxWidth: range('Maximum Hint Width', 40, 800, 400, 'px'),
   hover: toggle('Show details on hover'),
   hideCaret: toggle('Hide on the caret line', false),
   hideEditing: toggle('Wait for typing pause'),
   icons: toggle('Show action icons'),
-  actionCap: range('Actions per statement row', 1, 12, 4),
-  objectSite: choice('Object information', { statement: 'Statement row', source: 'FROM or JOIN line' }, 'source')
+  actionCap: range('Actions per Statement Row', 1, 12, 4),
+  objectSite: choice('Object Information', { statement: 'Statement row', source: 'FROM or JOIN line' }, 'source')
 }
 // Name the operation, scope or destination when the short label alone can be ambiguous.
 // Keep density independent so each of these labels can still be shortened on its own.
@@ -47,11 +47,11 @@ const detailedByDefault = new Set<QueryHintId>([
 ])
 const common = {
   mode: choice('Visibility', hintModeLabels, 'inherit'),
-  scope: choice('Limit to', { ...scopes, selection: 'Selection' }, 'all'),
-  detail: choice('Label detail', { brief: 'Brief', detailed: 'Detailed' }, 'brief'),
-  priority: range('Display priority', 0, 100, 50)
+  scope: choice('Limit To', { ...scopes, selection: 'Selection' }, 'all'),
+  detail: choice('Label Detail', { brief: 'Brief', detailed: 'Detailed' }, 'brief'),
+  priority: range('Display Priority', 0, 100, 50)
 }
-const runScope = choice('Limit to', scopes, 'all')
+const runScope = choice('Limit To', scopes, 'all')
 const pages = {
   general: 'General', inline: 'Inline', statement: 'Statements', trace: 'Tracing', appearance: 'Appearance',
   sqlserver: 'SQL Server overrides', bigquery: 'BigQuery overrides'
@@ -68,9 +68,9 @@ const pageDescriptions: Partial<Record<keyof typeof pages, string>> = {
 
 const help: Record<string, string> = {
   enabled: 'Turn query hints on or off for all editors. Turning them off keeps your preferences.',
-  defaultMode: 'Smart picks useful sites for each hint. On demand waits for Show hints now or the hold gesture.',
+  defaultMode: 'Smart picks useful sites for each hint. On demand waits for Show Hints Now or the hold gesture.',
   typingPause: 'Wait this long after the last edit before checking for new hints.',
-  hold: 'Temporarily reveal eligible hints while holding these keys. Show hints now also works without a gesture.',
+  hold: 'Temporarily reveal eligible hints while holding these keys. Show Hints Now also works without a gesture.',
   maxItems: 'Hide hints when the local analysis contains more items than this limit. Also cap the number of visible labels.',
   localInference: 'Infer types, conversions and narrowing risks locally from the SQL and metadata already available to the editor.',
   inlineDensity: 'Choose Compact for decimal(12,2) or Full for decimal(12, 2).',

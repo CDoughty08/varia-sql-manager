@@ -72,12 +72,12 @@ describe('the flow checks', () => {
   it('lists the mock\'s problems: step 1 never runs and steps 3 and 4 can repeat', () => {
     const checks = flowChecks(finance())
     expect(checks.map(check => [check.kind, check.key, check.field])).toEqual([['neverRuns', 's1', 'flow'], ['loop', 's4', 'onFail']])
-    expect(checks[0]).toMatchObject({ title: 'Step 1 never runs', fix: { kind: 'makeStart' }, fixLabel: 'Make Start step' })
+    expect(checks[0]).toMatchObject({ title: 'Step 1 never runs', fix: { kind: 'makeStart' }, fixLabel: 'Make Start Step' })
     expect(checks[0]!.detail).toBe('The Start step is 2 and no step goes to step 1, so Archive old extracts is skipped on every scheduled run. Start at step can still run it.')
     expect(checks[1]!.title).toBe('Steps 3 and 4 can repeat')
     expect(checks[1]!.detail).toBe('Step 4 goes back to step 3 on failure. Agent does not count passes: the loop ends only when step 3 fails (to step 6) or step 4 succeeds (to step 5).')
   })
-  it('offers Make Start step only when the steps that run now still run from that step', () => {
+  it('offers Make Start Step only when the steps that run now still run from that step', () => {
     // Step 3 never runs and goes nowhere the Start step reaches: making it the Start step would stop steps 1 and 2.
     const checks = flowChecks(job([['A', 'next', 'qf'], ['B', 'qs', 'qf'], ['C', 'qs', 'qf']]))
     expect(checks).toMatchObject([{ kind: 'neverRuns', key: 's3' }])
@@ -90,7 +90,7 @@ describe('the flow checks', () => {
   it('warns about a loop with no way out and a last step that goes to the next step, with fixes', () => {
     expect(flowChecks(job([['A', 'next', 'qf'], ['B', 'next', 3], ['C', 2, 2]]))).toMatchObject([{ kind: 'closedLoop', key: 's3', title: 'Steps 2 and 3 repeat with no way out' }])
     const end = flowChecks(job([['A', 'next', 'qf'], ['B', 'next', 'next']]))
-    expect(end.map(check => [check.kind, check.field, check.fixLabel])).toEqual([['end', 'onSuccess', 'Quit reporting success'], ['end', 'onFail', 'Quit reporting failure']])
+    expect(end.map(check => [check.kind, check.field, check.fixLabel])).toEqual([['end', 'onSuccess', 'Quit Reporting Success'], ['end', 'onFail', 'Quit Reporting Failure']])
     expect(end[0]!.detail).toContain('"JobManager tried to run a non-existent step (3)"')
   })
   it('are warnings among the steps\' problems, so List tags them too and Save is never blocked', () => {

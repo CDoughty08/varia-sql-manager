@@ -405,9 +405,9 @@ export function SsisRemoteHostSection({ platform }: SsisRemoteHostSectionProps) 
     {error && <p className="connect-error" role="alert">{error}</p>}
     {notice && <div className="ssis-rhost-banner is-ok" role="status"><Icon name="pass" /><span>{notice}</span></div>}
 
-    <section className="options-group ssis-rhost-card" role="group" aria-label="Remote Execution Host Service">
+    <section className="options-group ssis-rhost-card" role="group" aria-label="Host status &amp; activation (opt-in)">
       <div className="options-section-head">
-        <h4 className="options-category">Host Status &amp; Activation (Opt-In)</h4>
+        <h4 className="options-category">Host status &amp; activation (opt-in)</h4>
         <p className="options-section-description">
           Paired clients run packages under the chosen Windows account over an encrypted connection. Varia never installs or starts this host automatically.
         </p>
@@ -435,7 +435,7 @@ export function SsisRemoteHostSection({ platform }: SsisRemoteHostSectionProps) 
         </div>
       </div>
 
-      <RadioCards label="Host run mode" className="ssis-rhost-mode-group" value={mode} disabled={busy} onChange={setMode} cards={[
+      <RadioCards label="Host Run Mode" className="ssis-rhost-mode-group" value={mode} disabled={busy} onChange={setMode} cards={[
         { value: 'userSession', className: `ssis-rhost-mode-card${mode === 'userSession' ? ' is-selected' : ''}`, content: <>
           <div className="ssis-rhost-mode-head">
             <Icon name="person" />
@@ -457,7 +457,7 @@ export function SsisRemoteHostSection({ platform }: SsisRemoteHostSectionProps) 
       <div className="options-grid">
         {mode === 'windowsService' && <div className="options-form-row">
           <div className="options-row-meta">
-            <label className="options-label" htmlFor="ssis-rhost-account">Service account</label>
+            <label className="options-label" htmlFor="ssis-rhost-account">Service Account</label>
           </div>
           <div className="options-row-controls">
             <input
@@ -475,7 +475,7 @@ export function SsisRemoteHostSection({ platform }: SsisRemoteHostSectionProps) 
 
         <div className="options-form-row">
           <div className="options-row-meta">
-            <label className="options-label" htmlFor="ssis-rhost-exe">Remote host executable</label>
+            <label className="options-label" htmlFor="ssis-rhost-exe">Remote Host Executable</label>
           </div>
           <div className="options-row-controls">
             <input
@@ -503,9 +503,9 @@ export function SsisRemoteHostSection({ platform }: SsisRemoteHostSectionProps) 
       </div>
     </section>
 
-    <section className="options-group ssis-rhost-card" role="group" aria-label="Network and Policy">
+    <section className="options-group ssis-rhost-card" role="group" aria-label="Network &amp; execution limits">
       <div className="options-section-head">
-        <h4 className="options-category">Network &amp; Execution Limits</h4>
+        <h4 className="options-category">Network &amp; execution limits</h4>
         <p className="options-section-description">
           Controls where the host listens, how many runs can overlap, and which local folders packages may access.
         </p>
@@ -514,7 +514,7 @@ export function SsisRemoteHostSection({ platform }: SsisRemoteHostSectionProps) 
       <div className="options-grid">
         <div className="options-form-row">
           <div className="options-row-meta">
-            <label className="options-label" htmlFor="ssis-rhost-bind">Bind address</label>
+            <label className="options-label" htmlFor="ssis-rhost-bind">Bind Address</label>
           </div>
           <div className="options-row-controls">
             <input
@@ -550,7 +550,7 @@ export function SsisRemoteHostSection({ platform }: SsisRemoteHostSectionProps) 
         </div>
         <div className="options-form-row">
           <div className="options-row-meta">
-            <label className="options-label" htmlFor="ssis-rhost-runs">Max concurrent runs</label>
+            <label className="options-label" htmlFor="ssis-rhost-runs">Max Concurrent Runs</label>
           </div>
           <div className="options-row-controls">
             <div className="options-number-wrap">
@@ -570,7 +570,7 @@ export function SsisRemoteHostSection({ platform }: SsisRemoteHostSectionProps) 
         </div>
         <div className="options-form-row">
           <div className="options-row-meta">
-            <label className="options-label" htmlFor="ssis-rhost-duration">Max run duration</label>
+            <label className="options-label" htmlFor="ssis-rhost-duration">Max Run Duration</label>
           </div>
           <div className="options-row-controls">
             <div className="options-number-wrap">
@@ -619,7 +619,7 @@ export function SsisRemoteHostSection({ platform }: SsisRemoteHostSectionProps) 
       </div>
 
       <div className="ssis-rhost-roots">
-        <label className="options-label" htmlFor="ssis-rhost-root-input">Allowed file folders</label>
+        <label className="options-label" htmlFor="ssis-rhost-root-input">Allowed File Folders</label>
         <div className="ssis-rhost-root-add">
           <input
             id="ssis-rhost-root-input"
@@ -640,7 +640,7 @@ export function SsisRemoteHostSection({ platform }: SsisRemoteHostSectionProps) 
         {allowedRoots.length > 0 && <ul className="ssis-rhost-root-list">
           {allowedRoots.map(root => <li key={root}>
             <code>{root}</code>
-            <button type="button" className="ui-button icon-button" disabled={busy} aria-label={`Remove allowed folder ${root}`} onClick={event => removeAllowedRoot(root, event.currentTarget)}>
+            <button type="button" className="ui-button icon-button" disabled={busy} aria-label={`Remove Allowed Folder ${root}`} onClick={event => removeAllowedRoot(root, event.currentTarget)}>
               <Icon name="close" />
             </button>
           </li>)}
@@ -659,9 +659,9 @@ export function SsisRemoteHostSection({ platform }: SsisRemoteHostSectionProps) 
       </div>
     </section>
 
-    <section className="options-group ssis-rhost-card" role="group" aria-label="Pairing Code and Host Fingerprint">
+    <section className="options-group ssis-rhost-card" role="group" aria-label="Live pairing code &amp; host fingerprint">
       <div className="options-section-head">
-        <h4 className="options-category">Live Pairing Code &amp; Host Fingerprint</h4>
+        <h4 className="options-category">Live pairing code &amp; host fingerprint</h4>
         <p className="options-section-description">
           Generate a one-time pairing code valid for 10 minutes, then paste it into SSIS Studio › Remote Execution Hosts… on the client workstation.
         </p>
@@ -703,9 +703,9 @@ export function SsisRemoteHostSection({ platform }: SsisRemoteHostSectionProps) 
       </div>
     </section>
 
-    <section className="options-group ssis-rhost-card" role="group" aria-label="Paired Clients">
+    <section className="options-group ssis-rhost-card" role="group" aria-label="Paired clients">
       <div className="options-section-head">
-        <h4 className="options-category">Paired Clients ({status.pairedClients.length})</h4>
+        <h4 className="options-category">Paired clients ({status.pairedClients.length})</h4>
         <p className="options-section-description">
           Revoking a client certificate immediately disconnects and blocks future requests without restarting the host ({status.revokedCount} revoked).
         </p>

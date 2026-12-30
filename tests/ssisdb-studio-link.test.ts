@@ -268,7 +268,7 @@ describe('SSISDB to SSIS Studio deep link & Heat Map bridge', () => {
     expect(host.setPerfSnapshot).not.toHaveBeenCalled()
     expect(host.navigateToSearchTarget).not.toHaveBeenCalled()
 
-    // SsisStudioLinkDialog surfaces the explicit "Use Package.dtsx (Unrelated) anyway" button.
+    // SsisStudioLinkDialog surfaces the explicit "Use Package.dtsx (Unrelated) Anyway" button.
     const fixture = workbenchFixture()
     const container = document.createElement('div')
     document.body.appendChild(container)
@@ -279,7 +279,7 @@ describe('SSISDB to SSIS Studio deep link & Heat Map bridge', () => {
         children: createElement(SsisStudioLinkDialog)
       }))
     })
-    const useAnywayBtn = [...container.querySelectorAll('button')].find(b => b.textContent?.includes('Use Package.dtsx (Unrelated) anyway'))
+    const useAnywayBtn = [...container.querySelectorAll('button')].find(b => b.textContent?.includes('Use Package.dtsx (Unrelated) Anyway'))
     expect(useAnywayBtn).toBeTruthy()
     await act(async () => { useAnywayBtn!.click() })
     expect(host.setPerfSnapshot).toHaveBeenCalledWith('pkg-unrelated-default', expect.objectContaining({ executionId: 48213 }), true)

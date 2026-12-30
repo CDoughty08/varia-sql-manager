@@ -1058,7 +1058,7 @@ describe('Round 1 Editor Surfaces regressions', () => {
     expect(reload).toHaveBeenCalledWith('sql-pending')
 
     // Focusing sql-pending's <select> while reload is in flight must NOT fire a duplicate reload and keeps loading state.
-    const sqlSelect = document.body.querySelector<HTMLSelectElement>('select[aria-label="Pending SQL database"]')!
+    const sqlSelect = document.body.querySelector<HTMLSelectElement>('select[aria-label="Pending SQL Database"]')!
     expect(sqlSelect.title).toBe('Loading…')
     await act(async () => { sqlSelect.dispatchEvent(new FocusEvent('focus', { bubbles: true })) })
     expect(reload).toHaveBeenCalledTimes(1)
@@ -1630,7 +1630,7 @@ describe('Round 2 Editor Surfaces regressions', () => {
     expect(sharedSelect.value).toBe('master')
 
     // Change SQL Lower's database dropdown to lowercase "salesdb" -> sharedChoice must update to canonical "SalesDB", NOT snap back to "master".
-    const lowerSelect = document.body.querySelector<HTMLSelectElement>('select[aria-label="SQL Lower database"]')!
+    const lowerSelect = document.body.querySelector<HTMLSelectElement>('select[aria-label="SQL Lower Database"]')!
     await act(async () => {
       const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!
       setter.call(lowerSelect, 'salesdb')
@@ -1856,7 +1856,7 @@ describe('Round 3 Editor Surfaces regressions', () => {
     expect(dialog.querySelectorAll('.multi-target-row')).toHaveLength(9)
   })
 
-  it('Finding 5: keeps constant "Stack vertically" label on stack toggle button across aria-pressed states', async () => {
+  it('Finding 5: keeps constant "Stack Vertically" label on stack toggle button across aria-pressed states', async () => {
     const { connections, documents, mount } = uiFixture()
     addSqlConnection(connections, 'sql-1', 'SQL One', { database: 'SalesDB' })
     addBqConnection(connections, 'bq-1', 'BQ One', { database: 'sales_dw' })
@@ -1874,11 +1874,11 @@ describe('Round 3 Editor Surfaces regressions', () => {
     const primarySlot = createRef<HTMLDivElement>()
     const { host } = await mount(createElement(CrossEngineEditor, { tabId: tab.id, visible: true, primarySlotRef: primarySlot }))
     const stackBtn = host.querySelector<HTMLButtonElement>('.cross-engine-stack-btn')!
-    expect(stackBtn.textContent).toBe('Stack vertically')
+    expect(stackBtn.textContent).toBe('Stack Vertically')
     expect(stackBtn.getAttribute('aria-pressed')).toBe('false')
 
     await act(async () => { stackBtn.click() })
-    expect(stackBtn.textContent).toBe('Stack vertically')
+    expect(stackBtn.textContent).toBe('Stack Vertically')
     expect(stackBtn.getAttribute('aria-pressed')).toBe('true')
   })
 
@@ -1901,7 +1901,7 @@ describe('Round 3 Editor Surfaces regressions', () => {
     expect([...pane.querySelectorAll('.cross-engine-chip-name')].map(chip => chip.textContent)).toEqual(['SQL One'])
     const addBtn = pane.querySelector<HTMLButtonElement>('.cross-engine-add-btn:not(.cross-engine-more-btn)')!
     expect(addBtn.classList.contains('is-compact')).toBe(true)
-    expect(addBtn.getAttribute('aria-label')).toBe('Add or change targets')
+    expect(addBtn.getAttribute('aria-label')).toBe('Add or Change Targets')
     const more = pane.querySelector<HTMLButtonElement>('.cross-engine-more-btn')!
     expect(more.textContent).toBe('+3')
     for (const said of ['SQL Two · SalesDB', 'SQL Three · SalesDB', '(disconnected)']) expect([more.getAttribute('aria-label'), more.title].map(text => text!.includes(said))).toEqual([true, true])

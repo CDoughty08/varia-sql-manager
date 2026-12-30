@@ -26,7 +26,7 @@ const menuNames: Readonly<Record<MenuId, string>> = {
   'output.tools': 'Results toolbar › More results tools', 'explorer.tools': 'Object Explorer header › More actions', 'peek.properties.context': 'Peek Properties context menu',
   'plan.outline.context': 'Execution plan outline context menu', 'plan.properties.context': 'Execution plan Properties context menu',
   'agent.jobs.context': 'Job Activity Monitor context menu', 'agent.steps.context': 'Job step context menu (Steps › Flow)',
-  'agent.steps.success': 'Job step context menu › On success', 'agent.steps.failure': 'Job step context menu › On failure', 'agent.steps.add': 'Job step context menu › Add step after',
+  'agent.steps.success': 'Job step context menu › On Success', 'agent.steps.failure': 'Job step context menu › On Failure', 'agent.steps.add': 'Job step context menu › Add Step After',
   'output.profile.context': 'Column profile context menu',
   'output.preview.context': 'Cell preview context menu'
 }
@@ -50,7 +50,7 @@ const contextMenuUses: Readonly<Record<ContextMenuId, string>> = {
   'plan.properties.context': 'Right-click the execution plan\x27s Properties pane, or press Shift+F10 or the context-menu key in it. Copy puts the properties whose text is selected, else the one right-clicked, else all of them, on the clipboard as Name and Value lines separated by a tab; Copy Value puts only their values, one a line.',
   'input.context': 'Right-click a text field, including those in dialogs and the editor\'s find widget, or press Shift+F10 or the context-menu key in it. It is the only menu that opens while a dialog is open; the command palette\'s field has none.',
   'agent.jobs.context': 'Right-click a job in the list of Job Activity Monitor or Fleet Job Activity Monitor (a right-click outside the selection selects that row first), or press Shift+F10 or the context-menu key in it. Items act on the jobs selected there: Open, Create Job Like This and Script Job as CREATE on the one job selected, Start, Stop, Enable and Disable as the monitor\'s bar runs them, View History on the selected jobs, and Refresh. In Fleet each job is reached on its own server, and an item that takes the jobs of one server is grayed and says so when more are selected.',
-  'agent.steps.context': 'Right-click a step in a job document\'s Steps › Flow view, which selects it, or press Shift+F10 or the context-menu key with a step focused there. Items act on that step; On success, On failure and Add step after list their choices from the draft (on macOS, On success…, On failure… and Add step after… pick from the same lists).',
+  'agent.steps.context': 'Right-click a step in a job document\'s Steps › Flow view, which selects it, or press Shift+F10 or the context-menu key with a step focused there. Items act on that step; On Success, On Failure and Add Step After list their choices from the draft (on macOS, On Success…, On Failure… and Add Step After… pick from the same lists).',
   'output.profile.context': 'Right-click the column profile panel beside the results, or press Shift+F10 or the context-menu key in it. Move to Left or Move to Right docks the panel on the other side of the results (queryResults.grid.columnProfilePosition); Selected Columns Only and Close Column Profile do what the panel\'s head buttons do.',
   'output.preview.context': 'Right-click the cell preview panel beside the results, or press Shift+F10 or the context-menu key in it. Move to Left or Move to Right docks the panel on the other side of the results (queryResults.grid.cellPreviewPosition); Close Cell Preview closes it.'
 }
@@ -145,9 +145,9 @@ function menuTable(menu: MenuId): string[] {
   const step = stepDynamic ? submenus[stepDynamic].dynamic : undefined
   if (step === 'agentStepSuccess' || step === 'agentStepFailure') {
     lines.push(
-      row(['step actions', 'Go to the next step (N · name, or none: the job fails)', code('agentJob.setStepAction'), 'Always']),
-      row(['step actions', 'Go to step N: name, one item per other step; the current choice checked', code('agentJob.setStepAction'), 'Always']),
-      row(['step actions', 'Quit the job reporting success, Quit the job reporting failure', code('agentJob.setStepAction'), 'Always']))
+      row(['step actions', 'Go to the Next Step (N · name, or none: the job fails)', code('agentJob.setStepAction'), 'Always']),
+      row(['step actions', 'Go to Step N: name, one item per other step; the current choice checked', code('agentJob.setStepAction'), 'Always']),
+      row(['step actions', 'Quit the Job Reporting Success, Quit the Job Reporting Failure', code('agentJob.setStepAction'), 'Always']))
   }
   if (step === 'agentJobCategories') {
     lines.push(

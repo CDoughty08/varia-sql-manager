@@ -37,7 +37,7 @@ internal static class SsisConfigureLiveChecks
         var succeeded = await Operations(7);
         var applied = await Configure(revision, new SsisPropertyDto("RETENTION_WINDOW", "90"), new SsisPropertyDto("MAX_PROJECT_VERSIONS", "25"));
         var (after, afterRevision) = await Describe();
-        check(applied is { Error: null, Steps: [{ Status: "done", Title: "Set Retention period (days)" }, { Status: "done", Title: "Set Maximum number of versions per project" }] }
+        check(applied is { Error: null, Steps: [{ Status: "done", Title: "Set Retention Period (days)" }, { Status: "done", Title: "Set Maximum Number of Versions per Project" }] }
             && Value(after, "RETENTION_WINDOW") == "90" && Value(after, "MAX_PROJECT_VERSIONS") == "25" && afterRevision != revision && await Operations(7) == succeeded + 2,
             "Apply sets each changed property through configure_catalog, a Configure catalog operation each, and the next read has a new revision: " + Dump(applied));
 

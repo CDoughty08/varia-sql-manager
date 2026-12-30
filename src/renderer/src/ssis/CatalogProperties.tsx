@@ -123,14 +123,14 @@ export default function CatalogProperties({ documentId }: { readonly documentId:
           <div className="ssis-references-bar" role="toolbar" aria-label="Catalog actions" tabIndex={-1} ref={barRef} {...freshEnterOnly}>
             <button type="button" ref={triggerRef} disabled={!editable || !!state.creatingFolderBusy}
               onClick={() => { setFolderOpened(count => count + 1); service.setCreatingFolder(state.id, true) }}>
-              <Icon name="folder-library" />New folder…
+              <Icon name="folder-library" />New Folder…
             </button>
           </div>
           {state.creatingFolder && <CatalogPanel documentId={state.id} label="New folder" title="New SSISDB folder" opened={folderOpened}
             onClose={() => { setNewFolderName(''); service.setCreatingFolder(state.id, false) }} onSubmit={() => void service.createFolder(state.id, newFolderName).then(ok => { if (ok) setNewFolderName('') })}
-            submitLabel="Create folder" submitDisabled={!editable || !!state.creatingFolderBusy || newFolderName.trim().length === 0} cancelDisabled={!!state.creatingFolderBusy}>
+            submitLabel="Create Folder" submitDisabled={!editable || !!state.creatingFolderBusy || newFolderName.trim().length === 0} cancelDisabled={!!state.creatingFolderBusy}>
             <div className="ssis-references-field">
-              <label htmlFor={`${state.id}-catalog-new-folder`}>Folder name</label>
+              <label htmlFor={`${state.id}-catalog-new-folder`}>Folder Name</label>
               <input id={`${state.id}-catalog-new-folder`} className="property-input" type="text" maxLength={ssisLimits.name} spellCheck={false}
                 value={newFolderName} onChange={event => setNewFolderName(event.target.value)} />
             </div>
@@ -145,7 +145,7 @@ export default function CatalogProperties({ documentId }: { readonly documentId:
   // where changes stop a Refresh.
   const reread = state.stale || state.phase === 'loadFailed' || state.error?.code === 'NOT_FOUND'
   const recovery = reread && service.canRefresh(state.id) ? [{ label: 'Refresh', run: () => service.refresh(state.id) }]
-    : reread && service.canDiscard(state.id) ? [{ label: 'Discard Changes', run: () => service.discard(state.id) }] : []
+    : reread && service.canDiscard(state.id) ? [{ label: 'Discard changes', run: () => service.discard(state.id) }] : []
   const report = state.error && { message: state.error.message, code: state.error.code, details: state.error.details, context: `${catalogPropertiesTitle} - ${displayText(model?.name ?? state.target.name ?? '')} on ${state.serverLabel}` }
   const notConnected = state.disconnected ? `${state.serverLabel} is not connected. Connect to it again to change these properties.` : undefined
   // A catalog that was never read says why where its properties would be, not above an empty page.
@@ -162,7 +162,7 @@ export default function CatalogProperties({ documentId }: { readonly documentId:
   // What says why the fields can or cannot change; the schema is in General. Until the catalog is read, and where that fails, each is a dash in its place.
   const facts = [
     { label: 'Folders', value: model?.folders.toLocaleString() ?? '—', reserve: '00' },
-    { label: 'Signed in with', value: !model ? '—' : model.profile.auth === 'sql' ? 'SQL Server authentication' : model.profile.auth === 'entra' ? 'Microsoft Entra ID' : 'Windows authentication', reserve: 'Windows authentication' },
+    { label: 'Signed In With', value: !model ? '—' : model.profile.auth === 'sql' ? 'SQL Server authentication' : model.profile.auth === 'entra' ? 'Microsoft Entra ID' : 'Windows authentication', reserve: 'Windows authentication' },
     { label: 'Role', value: !model ? '—' : model.profile.roles.sysadmin ? 'sysadmin' : model.profile.roles.ssisAdmin ? 'ssis_admin' : 'no SSIS admin role' }
   ]
   // As Database Properties: nothing to script, or a value to fix first, is a message rather than a script.

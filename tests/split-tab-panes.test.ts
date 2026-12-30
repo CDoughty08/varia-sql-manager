@@ -272,7 +272,7 @@ describe('split-tab and popout panes target their own tabId (H46)', () => {
     })
 
     const chip = () => host.querySelector<HTMLButtonElement>('[data-estimated-plan-mode]')!
-    const btn = () => Array.from(document.querySelectorAll('button')).find(button => button.textContent === 'Estimate in query session')!
+    const btn = () => Array.from(document.querySelectorAll('button')).find(button => button.textContent === 'Estimate in Query Session')!
     // Never `disabled`: the button keeps the focus, and takes it back from a prompt of its query.
     const unavailable = () => { expect(btn().disabled).toBe(false); return btn().getAttribute('aria-disabled') === 'true' }
     expect(chip().textContent).toBe('Estimated · Isolated')
@@ -362,7 +362,7 @@ describe('split-tab and popout panes target their own tabId (H46)', () => {
         children: createElement(ClientStatisticsPane, { tabId })
       })))
     }
-    const execution = () => host.querySelector<HTMLSelectElement>('select[aria-label="Statistics execution"]')!
+    const execution = () => host.querySelector<HTMLSelectElement>('select[aria-label="Statistics Execution"]')!
     const grid = () => host.querySelector<HTMLElement>('[role="grid"]')!
     const scroller = () => grid().querySelector<HTMLElement>('.rg-scroll')!
     const choose = (queryId: string) => act(() => {

@@ -128,7 +128,7 @@ describe('Connect dialog: BigQuery fields', () => {
     expect(parseCostThreshold('1048576')).toEqual({ ok: true, value: 1_048_576 })
     expect(parseCostThreshold('1,048,576')).toEqual({ ok: true, value: 1_048_576 })
     for (const bad of ['0', '1048577', '1.5', '-3', '10 GiB', '99999999']) expect(parseCostThreshold(bad).ok, bad).toBe(false)
-    expect(bigQueryAdvancedValidationError({ ...bigQueryAdvancedDraftFrom({}), threshold: '0' })).toContain('Prompt above')
+    expect(bigQueryAdvancedValidationError({ ...bigQueryAdvancedDraftFrom({}), threshold: '0' })).toContain('Prompt Above')
     expect(bigQueryAdvancedValidationError({ ...bigQueryAdvancedDraftFrom({}), threshold: '12' })).toBe('')
     expect(bigQueryAdvancedValidationError(bigQueryAdvancedDraftFrom({}))).toBe('')
     // The form sends one it names, so Connect and Save keep it, and 0 clears the saved one.

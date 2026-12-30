@@ -208,7 +208,7 @@ export function SaveToTableDialogContent({ request, onClose, onSuccess, api: api
       </div>
       <p className="field-note bq-field-error" id={tableErrorId} data-tone="error" role="alert">{tableError}</p>
       <div className="property-row">
-        <label htmlFor={dispositionId}>Write mode</label>
+        <label htmlFor={dispositionId}>Write Mode</label>
         <select id={dispositionId} className="ui-field" disabled={submitting} value={disposition} onChange={e => { setDisposition(e.target.value as BigQueryWriteDisposition); clearConfirmation() }}>
           {bigQueryWriteDispositions.map(mode => <option key={mode} value={mode}>{writeDispositionLabels[mode].label}</option>)}
         </select>

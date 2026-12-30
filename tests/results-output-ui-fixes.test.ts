@@ -301,8 +301,8 @@ describe('UI-175: Results search mode buttons keep focus in the search input', (
     })
     const { host } = mountIn(f as unknown as Workbench, createElement(ResultsToolbar, { tabId }))
     const input = host.querySelector<HTMLInputElement>('.results-search input')!
-    const columnsBtn = host.querySelector<HTMLButtonElement>('[role="group"][aria-label="Search in"] button[aria-label="Columns"]')!
-    const bothBtn = host.querySelector<HTMLButtonElement>('[role="group"][aria-label="Search in"] button[aria-label="Both"]')!
+    const columnsBtn = host.querySelector<HTMLButtonElement>('[role="group"][aria-label="Search In"] button[aria-label="Columns"]')!
+    const bothBtn = host.querySelector<HTMLButtonElement>('[role="group"][aria-label="Search In"] button[aria-label="Both"]')!
     expect(input).not.toBeNull()
     expect(columnsBtn).not.toBeNull()
     expect(bothBtn).not.toBeNull()

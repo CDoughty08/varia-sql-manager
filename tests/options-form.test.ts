@@ -41,7 +41,7 @@ describe('Options search', () => {
     const found = searchPages('  TIME-out ', 'win32')!
     expect(found.pages).toEqual(['queryExecution.sqlServer.general'])
     expect(treeRows(new Set(), found.shown).map(row => row.page.title)).toEqual(['Query Execution', 'SQL Server', 'General'])
-    expect(highlightParts('Execution time-out', ' TIME-out')).toEqual([{ text: 'Execution ', match: false }, { text: 'time-out', match: true }])
+    expect(highlightParts('Execution Time-Out', ' TIME-out')).toEqual([{ text: 'Execution ', match: false }, { text: 'Time-Out', match: true }])
   })
   it('matches descriptions, keywords, page paths, the theme note and the Shortcuts page\'s words', () => {
     expect(searchPages('waits indefinitely', 'win32')!.pages).toEqual(['queryExecution.sqlServer.general'])
@@ -74,13 +74,13 @@ describe('Options search', () => {
     const only = (text: string) => { const pages = searchAllOptions(text, 'win32')!.pages; expect(pages, text).toHaveLength(1); return pages[0] }
     const formatting = only('keyword case')
     expect(formatting).toMatchObject({ page: { id: 'textEditor.sqlFormatting' }, settings: [], opensPage: true })
-    expect(formatting.contents).toContain('Keyword case')
+    expect(formatting.contents).toContain('Keyword Case')
     expect(formatting.count).toBe(formatting.contents.length)
     for (const rule of FORMAT_RULES) {
       const label = FORMAT_RULE_UI_BY_KEY[rule.key].label
       expect(searchAllOptions(label, 'win32')!.pages.find(item => item.page.id === 'textEditor.sqlFormatting')?.contents, label).toContain(label)
     }
-    expect(only('leading comma').contents).toEqual(['Comma position'])
+    expect(only('leading comma').contents).toEqual(['Comma Position'])
     // The page's own commands and choices beside its rules, as it names them.
     for (const [text, contents] of [['detect style', 'Formatting profiles'], ['import profile', 'Formatting profiles'], ['new profile', 'Formatting profiles'], ['duplicate profile', 'Formatting profiles'], ['rename profile', 'Formatting profiles'], ['extends', 'Formatting profiles'],
       ['folder trust', 'Folder Trust'], ['.varia-format.json', 'Folder Trust'], ['rule classes', 'Rule classes in this profile'], ['scoped formatting', 'Scoped formatting defaults'], ['formatting report', 'Live Preview'], ['apply to query', 'Live Preview']]) {
@@ -89,7 +89,7 @@ describe('Options search', () => {
     }
     expect(only('clear history')).toMatchObject({ page: { id: 'environment.queryHistory' }, contents: ['Clear History'], opensPage: true })
     expect(only('proxy password')).toMatchObject({ page: { id: 'environment.network' }, contents: ['Proxy sign-in'], opensPage: true })
-    expect(only('pairing')).toMatchObject({ page: { id: 'integrationServices.remoteHost' }, contents: ['Live Pairing Code & Host Fingerprint', 'Paired Clients'], count: 2 })
+    expect(only('pairing')).toMatchObject({ page: { id: 'integrationServices.remoteHost' }, contents: ['Live pairing code & host fingerprint', 'Paired clients'], count: 2 })
     expect(searchPages('create custom theme', 'win32')!.pages).toEqual(['environment.general'])
     // What the theme cards, the Shortcuts toolbar, the tab styles, the previews and the hint sections are called there.
     for (const [text, page] of [['follow system', 'environment.general'], ['mapping scheme', 'environment.shortcuts'], ['record keys', 'environment.shortcuts'], ['conflicts', 'environment.shortcuts'], ['unbound', 'environment.shortcuts'],
@@ -232,7 +232,7 @@ describe('Options OK', () => {
 
 describe('the description pane on SQL Formatting', () => {
   it('says what a rule does, its class, its dialect and the numbers it takes', () => {
-    expect(ruleDescription('maxLineWidth')).toEqual({ title: 'Max line width', text: expect.stringContaining('line length'), notes: ['Layout rule.', 'Allowed: 40 to 240 cols.'] })
+    expect(ruleDescription('maxLineWidth')).toEqual({ title: 'Max Line Width', text: expect.stringContaining('line length'), notes: ['Layout rule.', 'Allowed: 40 to 240 cols.'] })
     for (const rule of FORMAT_RULES) expect(ruleDescription(rule.key).text, rule.key).not.toBe('')
     expect(ruleDescription(FORMAT_RULES.find(rule => rule.dialects.length === 1 && rule.dialects[0] === 'tsql')!.key).notes).toContain('T-SQL only.')
   })

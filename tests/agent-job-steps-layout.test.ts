@@ -83,7 +83,7 @@ describe('JobSteps balanced 3-column step cards (CSS + DOM contract)', () => {
     expect(valueOf('.agent-job-steps-fill .agent-step-ok, .agent-job-steps-fill .agent-step-bad', 'white-space')).toBe('nowrap')
   })
 
-  it('sets On success and On failure side by side only where both lists show their choices, and a message icon on its first line', () => {
+  it('sets On Success and On Failure side by side only where both lists show their choices, and a message icon on its first line', () => {
     const targets = '.agent-job-steps-fill .varia-split-main .agent-step-foot-targets'
     const wide = rules.filter(rule => rule.at.join(' ') === '@container step-edit (min-width: 640px)')
     expect(valueOf('.agent-step-foot-targets', 'flex-direction')).toBe('column')
@@ -213,7 +213,7 @@ describe('JobSteps balanced 3-column step cards (CSS + DOM contract)', () => {
     })
     cleanups.unshift(() => { act(() => root.unmount()); host.remove() })
 
-    const more = host.querySelector('select[aria-label="More step types"]')!
+    const more = host.querySelector('select[aria-label="More Step Types"]')!
     expect(more.textContent).toContain('SQL Server Analysis Services Command')
     expect(styleOf(more.parentElement!, 'flex-wrap')).toBe('wrap')
     expect(styleOf(more, 'max-width')).toBe('100%')
@@ -238,7 +238,7 @@ describe('JobSteps balanced 3-column step cards (CSS + DOM contract)', () => {
     ])
   })
 
-  it('puts the focus on the package once Show as fields takes the place of an SSIS step\'s text', async () => {
+  it('puts the focus on the package once Show as Fields takes the place of an SSIS step\'s text', async () => {
     const fixture = workbenchFixture()
     cleanups.push(() => fixture.dispose())
     fixture.api.push(readyBackend())
@@ -262,7 +262,7 @@ describe('JobSteps balanced 3-column step cards (CSS + DOM contract)', () => {
     await act(async () => { root.render(createElement(WorkbenchProvider, { workbench: wb, children: createElement(JobDocument, { documentId: id }) })); await settled() })
     cleanups.unshift(() => { act(() => root.unmount()); host.remove() })
     await act(async () => { service.updateStep(id, key, { command: '' }); await settled() })
-    const fields = [...host.querySelectorAll('button')].find(button => button.textContent === 'Show as fields')!
+    const fields = [...host.querySelectorAll('button')].find(button => button.textContent === 'Show as Fields')!
     await act(async () => { fields.focus(); fields.click(); await settled() })
     expect(document.activeElement).toBe(host.querySelector('.agent-step-ssis [role="combobox"]'))
   })
@@ -294,8 +294,8 @@ describe('JobSteps balanced 3-column step cards (CSS + DOM contract)', () => {
     const offer = () => fixture.notifications.getSnapshot().visible.find(item => item.message.includes("Cleared the command of step 1 'Update statistics'"))
     const picker = () => host.querySelector('.agent-step-ssis [role="combobox"]')
     await act(async () => { host.querySelector<HTMLButtonElement>('[data-label="SSIS package"]')!.click(); await settled() })
-    expect([step().command, picker(), button('Show as fields')]).toEqual(['SELECT 3;', null, undefined])
-    await act(async () => { button('Choose a package…')!.focus(); button('Choose a package…')!.click(); await settled() })
+    expect([step().command, picker(), button('Show as Fields')]).toEqual(['SELECT 3;', null, undefined])
+    await act(async () => { button('Choose a Package…')!.focus(); button('Choose a Package…')!.click(); await settled() })
     expect(step().command).toBe('')
     expect(picker()).not.toBeNull()
     expect(document.activeElement).toBe(picker())
@@ -304,11 +304,11 @@ describe('JobSteps balanced 3-column step cards (CSS + DOM contract)', () => {
     // The text is text again: emptying it to write another does not swap the editor for the fields.
     await act(async () => { service.updateStep(id, step().key, { command: '' }); await settled() })
     expect(picker()).toBeNull()
-    expect(button('Show as fields')).toBeDefined()
+    expect(button('Show as Fields')).toBeDefined()
     // Undo is for the command it left empty: once the step has another, giving the old one back would lose it, whatever its type.
     for (const next of [{ command: '/ISSERVER "\\"\\SSISDB\\Sales\\Load.dtsx\\""' }, { subsystem: 'TSQL', command: 'SELECT 4;' }] as const) {
       await act(async () => { service.updateStep(id, step().key, { subsystem: 'SSIS', command: 'SELECT 3;' }); await settled() })
-      await act(async () => { button('Choose a package…')!.click(); await settled() })
+      await act(async () => { button('Choose a Package…')!.click(); await settled() })
       expect(offer()).toBeDefined()
       if ('subsystem' in next) {
         // A change of type alone leaves it empty, so the text is still there to have back.
@@ -321,7 +321,7 @@ describe('JobSteps balanced 3-column step cards (CSS + DOM contract)', () => {
     await act(async () => { service.updateStep(id, step().key, { subsystem: 'SSIS' }); await settled() })
     // A deleted step takes its offer along.
     await act(async () => { service.updateStep(id, step().key, { command: 'SELECT 3;' }); await settled() })
-    await act(async () => { button('Choose a package…')!.click(); await settled() })
+    await act(async () => { button('Choose a Package…')!.click(); await settled() })
     expect(offer()).toBeDefined()
     await act(async () => { service.deleteStepOf(id, step().key); await settled() })
     expect(offer()).toBeUndefined()
@@ -339,9 +339,9 @@ function styleOf(element: Element, property: string): string | undefined {
 it('keeps the retry sentence on one line with short number boxes, and gives More options text boxes one width', () => {
   const host = document.createElement('div')
   host.innerHTML = `<div class="agent-job-steps-fill"><div class="varia-split-main"><div class="agent-step-edit"><div class="agent-step-grid">
-    <div class="agent-step-row"><label>Retry attempts</label><span class="agent-step-inline"><input type="number" class="property-input agent-step-short"><label>every</label><input type="number" class="property-input agent-step-short"><span>minutes</span></span></div>
-    <div class="agent-step-row"><label>Output file</label><div><span class="agent-step-inline"><input type="text" class="property-input agent-step-path"><label><input type="checkbox">Append</label></span></div></div>
-    <div class="agent-step-row"><label>Run as user</label><div><input type="text" class="property-input" id="user"></div></div>
+    <div class="agent-step-row"><label>Retry Attempts</label><span class="agent-step-inline"><input type="number" class="property-input agent-step-short"><label>every</label><input type="number" class="property-input agent-step-short"><span>minutes</span></span></div>
+    <div class="agent-step-row"><label>Output File</label><div><span class="agent-step-inline"><input type="text" class="property-input agent-step-path"><label><input type="checkbox">Append</label></span></div></div>
+    <div class="agent-step-row"><label>Run as User</label><div><input type="text" class="property-input" id="user"></div></div>
   </div></div></div></div>`
   expect(Array.from(host.querySelectorAll('.agent-step-short'), element => styleOf(element, 'width'))).toEqual(['10ch', '10ch'])
   expect(styleOf(host.querySelector('.agent-step-path')!, 'width')).toBe('100%')
@@ -420,7 +420,7 @@ describe('JobDocument, JobStepsFlow, and CreateSeveral AP-2 regressions', () => 
 
     // Its dates have the names and the format Peek, Properties and Search Objects use.
     const identity = Array.from(host.querySelectorAll('.vitals-block')).find(block => block.querySelector('.vitals-block-title')?.textContent === 'Identity')
-    expect(identity?.textContent).toMatch(/Created2026-01-02 03:04Last modified2026-11-20 14:32$/)
+    expect(identity?.textContent).toMatch(/Created2026-01-02 03:04Last Modified2026-11-20 14:32$/)
 
     const problemButtons = Array.from(host.querySelectorAll<HTMLButtonElement>('.agent-job-vitals-problem'))
     expect(problemButtons.length).toBeGreaterThanOrEqual(2)
@@ -474,10 +474,10 @@ describe('JobDocument, JobStepsFlow, and CreateSeveral AP-2 regressions', () => 
     expect(document.activeElement).toBe(host.querySelector('.agent-step-list [role="listbox"]'))
     const toast = fixture.notifications.getSnapshot().visible.find(item => item.message.includes("Deleted step 1 'Check'."))!
     expect(toast.actions?.map(action => action.label)).toEqual(['Undo'])
-    // The last one leaves no list: Add step takes the focus.
+    // The last one leaves no list: Add Step takes the focus.
     await remove()
     expect(names()).toEqual([])
-    expect((document.activeElement as HTMLElement).textContent).toBe('Add step')
+    expect((document.activeElement as HTMLElement).textContent).toBe('Add Step')
     const last = fixture.notifications.getSnapshot().visible.filter(item => item.message.includes('Deleted step'))
     expect(last.map(item => item.message.includes("'Load'"))).toEqual([true])
     // Undo from another document comes back to the job it changes.
@@ -587,7 +587,7 @@ describe('JobDocument, JobStepsFlow, and CreateSeveral AP-2 regressions', () => 
     expect(command.updateOptions.mock.calls).toContainEqual([{ scrollbar: { alwaysConsumeMouseWheel: false } }])
   })
 
-  it("brings the stacked Flow editor into view with the focus in it, opened from History's Edit step as well as in Flow", async () => {
+  it("brings the stacked Flow editor into view with the focus in it, opened from History's Edit Step as well as in Flow", async () => {
     // Flow's own layout: the pane's top at 100, and the panel under the graph at 700 until the pane scrolls.
     let width = 900
     const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
@@ -873,7 +873,7 @@ describe('JobDocument, JobStepsFlow, and CreateSeveral AP-2 regressions', () => 
       }
       await render()
       cleanups.unshift(() => { act(() => root.unmount()); host.remove() })
-      const select = host.querySelector<HTMLSelectElement>('select[aria-label="E-mail · operator, row 1"]')!
+      const select = host.querySelector<HTMLSelectElement>('select[aria-label="E-mail · Operator, row 1"]')!
       const choose = async (option: HTMLOptionElement) => {
         await act(async () => {
           select.value = option.value
@@ -1035,7 +1035,7 @@ describe('JobDocument, JobStepsFlow, and CreateSeveral AP-2 regressions', () => 
       ].join('\n'))
       await render()
 
-      const emailRow2 = host.querySelector<HTMLSelectElement>('select[aria-label="E-mail · operator, row 2"]')!
+      const emailRow2 = host.querySelector<HTMLSelectElement>('select[aria-label="E-mail · Operator, row 2"]')!
       const schedRow2 = host.querySelector<HTMLSelectElement>('select[aria-label="Schedule · Nightly 02:30, row 2"]')!
       expect(emailRow2.value).toBe('inherit')
       expect(emailRow2.closest('td')?.getAttribute('data-changed')).toBeNull()
@@ -1043,13 +1043,13 @@ describe('JobDocument, JobStepsFlow, and CreateSeveral AP-2 regressions', () => 
       expect(schedRow2.value).toBe('inherit')
       expect(schedRow2.closest('td')?.getAttribute('data-changed')).toBeNull()
 
-      const emailRow3 = host.querySelector<HTMLSelectElement>('select[aria-label="E-mail · operator, row 3"]')!
+      const emailRow3 = host.querySelector<HTMLSelectElement>('select[aria-label="E-mail · Operator, row 3"]')!
       expect(emailRow3.value).toBe('custom')
       expect(emailRow3.getAttribute('aria-invalid')).toBe('true')
       expect(emailRow3.closest('td')?.getAttribute('data-changed')).toBe('true')
       expect(emailRow3.querySelector('option[value="custom"]')?.textContent).toBe('bogus')
 
-      const emailRow4 = host.querySelector<HTMLSelectElement>('select[aria-label="E-mail · operator, row 4"]')!
+      const emailRow4 = host.querySelector<HTMLSelectElement>('select[aria-label="E-mail · Operator, row 4"]')!
       expect(emailRow4.value).not.toBe('custom')
       expect(emailRow4.value).not.toBe('inherit')
       expect(emailRow4.getAttribute('aria-invalid')).toBeNull()
@@ -1063,7 +1063,7 @@ describe('JobDocument, JobStepsFlow, and CreateSeveral AP-2 regressions', () => 
       fixture.jobDocuments.pasteSeveral(id, cols.map(c => c === 'name' ? 'Job Empty' : c === 'emailOperator' ? '(none)' : '').join('\t'))
       await render()
 
-      const emailRow2 = host.querySelector<HTMLSelectElement>('select[aria-label="E-mail · operator, row 2"]')!
+      const emailRow2 = host.querySelector<HTMLSelectElement>('select[aria-label="E-mail · Operator, row 2"]')!
       expect(emailRow2.value).toBe('inherit')
       expect(emailRow2.closest('td')?.getAttribute('data-changed')).toBeNull()
       expect(emailRow2.querySelector('option[value="custom"]')).toBeNull()
@@ -1076,7 +1076,7 @@ describe('JobDocument, JobStepsFlow, and CreateSeveral AP-2 regressions', () => 
       fixture.jobDocuments.pasteSeveral(id, cols.map(c => c === 'name' ? 'Job LiteralNone' : c === 'emailOperator' ? '(none)' : '').join('\t'))
       await render()
 
-      const emailRow2 = host.querySelector<HTMLSelectElement>('select[aria-label="E-mail · operator, row 2"]')!
+      const emailRow2 = host.querySelector<HTMLSelectElement>('select[aria-label="E-mail · Operator, row 2"]')!
       expect(emailRow2.value).toBe('opt:1')
       expect(emailRow2.closest('td')?.getAttribute('data-changed')).toBe('true')
       const row = fixture.jobDocuments.get(id)!.several!.table.rows[1]!

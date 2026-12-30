@@ -17,7 +17,7 @@ export const queryHistorySettings = [
   {
     key: 'environment.queryHistory.maxEntries',
     page: 'environment.queryHistory',
-    label: 'Maximum history entries',
+    label: 'Maximum History Entries',
     type: 'integer',
     min: queryHistoryLimits.minEntries,
     max: queryHistoryLimits.maxEntries,
@@ -29,7 +29,7 @@ export const queryHistorySettings = [
   {
     key: 'environment.queryHistory.maxPayloadMiB',
     page: 'environment.queryHistory',
-    label: 'Maximum SQL payload size',
+    label: 'Maximum SQL Payload Size',
     type: 'integer',
     min: queryHistoryLimits.minPayloadMiB,
     max: queryHistoryLimits.maxPayloadMiB,

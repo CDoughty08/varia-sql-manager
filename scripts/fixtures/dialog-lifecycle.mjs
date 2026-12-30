@@ -335,7 +335,7 @@ export async function longRunRefusals(launchOptions) {
       await page.getByRole('menu', { name: 'Object Explorer', exact: true }).getByRole('menuitem', { name: 'Create Catalog…', exact: true }).click({ force: true, timeout: 2000 })
       await expect(createDialog).toBeVisible({ timeout: 2000 })
     }).toPass()
-    await createDialog.getByLabel('Enable CLR Integration', { exact: true }).check()
+    await createDialog.getByLabel('Enable CLR integration', { exact: true }).check()
     // The stub holds a create with this password until its Stop arrives.
     await createDialog.getByLabel('Password', { exact: true }).fill('Held')
     await createDialog.getByLabel('Retype Password', { exact: true }).fill('Held')

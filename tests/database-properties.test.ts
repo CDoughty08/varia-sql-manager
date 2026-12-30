@@ -31,7 +31,7 @@ describe('Database Properties catalogue', () => {
   })
   it('labels every row as Learn\'s Options page does', () => {
     expect(all.map(def => def.label)).toEqual([
-      'Collation', 'Recovery model', 'Compatibility level', 'Containment type',
+      'Collation', 'Recovery Model', 'Compatibility Level', 'Containment Type',
       'Auto Close', 'Auto Create Incremental Statistics', 'Auto Create Statistics', 'Auto Shrink', 'Auto Update Statistics', 'Auto Update Statistics Asynchronously',
       'Default Fulltext Language LCID', 'Default Language', 'Nested Triggers Enabled', 'Transform Noise Words', 'Two Digit Year Cutoff',
       'Close Cursor on Commit Enabled', 'Default Cursor', 'FILESTREAM Directory Name', 'FILESTREAM Non-Transacted Access', 'Is Ledger Database',

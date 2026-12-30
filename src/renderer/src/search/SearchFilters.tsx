@@ -89,7 +89,7 @@ export default function SearchFilters({ id, scope, types, onScope, onTypes, opti
   const summary = searchFilterSummary(scope, types)
   return <div ref={row} className="object-search-filters" data-collapsed={layout.collapsed ? '' : undefined}>
     <div className="object-search-options">
-      <span id={scopeLabel} className="visually-hidden">Search in</span>
+      <span id={scopeLabel} className="visually-hidden">Search In</span>
       {layout.collapsed
         ? <button type="button" className="object-search-filter-button" aria-expanded={expanded} aria-controls={panel} aria-label={`Filters: ${summary}`} title={`Filters: ${summary}`} onClick={() => setExpanded(value => !value)}>
           <Icon name={summary === 'All' ? 'filter' : 'filter-filled'} /><span className="object-search-filter-summary">{summary}</span><Icon name={expanded ? 'chevron-up' : 'chevron-down'} />

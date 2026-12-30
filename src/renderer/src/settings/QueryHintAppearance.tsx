@@ -37,7 +37,7 @@ export function appearanceResults(rows: readonly SettingRow[], current: LabelId)
 
 export function MatchingHints({ id, matches, onSelect }: AppearanceMatches & { onSelect(id: LabelId): void }) {
   return <label className="options-hint-selector">
-    Matching hints ({matches.length})
+    Matching Hints ({matches.length})
     <select className="ui-field" value={id} onChange={event => onSelect(event.target.value as LabelId)}>
       {matches.map(kind => <option key={kind} value={kind}>{queryHintCatalog[kind].label}</option>)}
     </select>
@@ -110,15 +110,15 @@ export function QueryHintAppearance({ id, hints, draft, errors, onSelect, onChan
         </span>
       </div>
       <div className="options-hint-color">
-        <input type="color" className="ui-field" value={color} aria-label={`Pick ${name} theme color`}
+        <input type="color" className="ui-field" value={color} aria-label={`Pick ${name} Theme Color`}
           aria-describedby={error ? undefined : field + '-ratio'} onFocus={() => onFocus(key)} onChange={event => onChange(key, event.target.value)}
           onKeyDown={event => { if (event.key === 'Enter') event.stopPropagation() }} />
         <input type="text" className="ui-field" id={field} data-setting={key} value={text} autoComplete="off" spellCheck={false}
           maxLength={control.maxLength} placeholder={color} aria-invalid={error ? true : undefined} aria-errormessage={error ? field + '-error' : undefined}
           aria-describedby={error ? undefined : field + '-ratio'} aria-description={settingDef(key).description}
           onFocus={() => onFocus(key)} onBlur={() => onBlur(key)} onChange={event => onChange(key, event.target.value)} />
-        <button type="button" className="ui-button icon-button options-row-reset" disabled={!text} title="Use theme color"
-          aria-label={`Reset ${name} theme color`} onClick={event => { event.currentTarget.parentElement?.querySelector<HTMLElement>('[data-setting]')?.focus(); onChange(key, '') }}><Icon name="discard" /></button>
+        <button type="button" className="ui-button icon-button options-row-reset" disabled={!text} title="Use Theme Color"
+          aria-label={`Reset ${name} Theme Color`} onClick={event => { event.currentTarget.parentElement?.querySelector<HTMLElement>('[data-setting]')?.focus(); onChange(key, '') }}><Icon name="discard" /></button>
       </div>
       <div className="options-hint-example" style={{ backgroundColor: theme.colors['editor.background'], color: theme.colors['editor.foreground'] }}>
         {sample && <span>{sample}</span>}
@@ -136,8 +136,8 @@ export function QueryHintAppearance({ id, hints, draft, errors, onSelect, onChan
       <p className="options-section-description">Inherit uses the defaults above. Clear a color to follow the theme. The editor fits labels to the SQL line height.</p>
     </div>
     <div className="options-hint-selector">
-      <label htmlFor="options-hint-kind">Hint to customize</label>
-      <select className="ui-field" id="options-hint-kind" aria-label="Hint to customize" value={id}
+      <label htmlFor="options-hint-kind">Hint to Customize</label>
+      <select className="ui-field" id="options-hint-kind" aria-label="Hint to Customize" value={id}
         onChange={event => onSelect(event.target.value as LabelId)}>
         {(['inline', 'statement'] as const).map(surface => <optgroup key={surface} label={surface === 'inline' ? 'Inline' : 'Statements'}>
           {ids.filter(kind => queryHintCatalog[kind].surface === surface).map(kind =>
@@ -145,7 +145,7 @@ export function QueryHintAppearance({ id, hints, draft, errors, onSelect, onChan
         </optgroup>)}
       </select>
       <button type="button" className="ui-button" data-control-variant="secondary" disabled={!customized(id)}
-        aria-label={`Reset ${hint.label} appearance`} onClick={event => { event.currentTarget.parentElement?.querySelector('select')?.focus(); onReset() }}>Reset appearance</button>
+        aria-label={`Reset Appearance for ${hint.label}`} onClick={event => { event.currentTarget.parentElement?.querySelector('select')?.focus(); onReset() }}>Reset Appearance</button>
     </div>
     <div className="options-hint-choices">{select('style')}{select('fontSize')}{select('opacity')}</div>
     <div className="options-hint-themes">{preview('dark')}{preview('light')}</div>

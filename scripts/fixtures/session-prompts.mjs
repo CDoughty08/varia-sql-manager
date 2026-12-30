@@ -85,7 +85,7 @@ async function launch(launchOptions, name) {
   return {
     application, child, page, control, errors, state, run, connectDialog, cleanup,
     tabs: documentTabs(page).getByRole('tab'), server: queryServer(page), session: querySession(page),
-    newQuery: () => toolbarButton(page, 'New query').click(),
+    newQuery: () => toolbarButton(page, 'New Query').click(),
     activeName: () => activeDocumentName(page),
     closeTab: name => closeDocumentButton(page, name).click(),
     idle: () => expect(toolbarButton(page, 'Open')).toBeEnabled(),

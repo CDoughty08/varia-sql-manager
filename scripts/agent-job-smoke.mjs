@@ -95,7 +95,7 @@ try {
   await expect(history.getByRole('table', { name: 'Steps of the selected run', exact: true })).toContainText('Truncate')
   // Opening from a selected, successful step of the failed run must preserve that exact step.
   await history.getByRole('button', { name: '1 · Truncate', exact: true }).click()
-  await history.getByRole('button', { name: 'Open in tab', exact: true }).click()
+  await history.getByRole('button', { name: 'Open in Tab', exact: true }).click()
   const fixedNightly = documentFrame(page, 'Nightly')
   await expect(fixedNightly).toContainText('Run #12')
   await expect(liveGrid(fixedNightly, 'Run steps').locator(gridPart.cell, { hasText: /^Truncate$/ })).toBeVisible()
@@ -105,23 +105,23 @@ try {
     .toMatchObject({ args: { jobs: [nightlyId], run: { job: nightlyId, instance: 12 }, fixed: true } })
   // Opening the candidate hides a fixed source and releases its rows. Its identity survives that transition.
   await liveGrid(fixedNightly, 'Run steps').locator(gridPart.cell, { hasText: /^Load$/ }).click()
-  await fixedNightly.getByRole('button', { name: 'SSIS execution 48213', exact: true }).click()
+  await fixedNightly.getByRole('button', { name: 'SSIS Execution 48213', exact: true }).click()
   const fixedChoice = page.getByRole('group', { name: 'Choose the SSIS catalog' })
-  await fixedChoice.getByRole('combobox', { name: 'Connected server' }).selectOption({ index: 1 })
-  await fixedChoice.getByRole('button', { name: 'Inspect candidate', exact: true }).click()
+  await fixedChoice.getByRole('combobox', { name: 'Connected Server' }).selectOption({ index: 1 })
+  await fixedChoice.getByRole('button', { name: 'Inspect Candidate', exact: true }).click()
   await expect(documentFrame(page, 'SSIS candidate #48213').getByRole('grid', { name: /^Candidate messages/ })).toBeVisible()
   await closeDocumentButton(page, 'SSIS candidate #48213 - server-a').click()
   await expect(fixedNightly.getByRole('region', { name: 'Step 2 message', exact: true })).toContainText('Violation of PRIMARY KEY constraint.')
   await closeDocumentButton(page, 'Nightly · 2026-11-15 02:30:00 · #12 - server-a').click()
   await expect(history.getByRole('button', { name: '1 · Truncate', exact: true })).toHaveAttribute('aria-pressed', 'true')
   await history.getByRole('button', { name: '2 · Load', exact: true }).click()
-  await history.getByRole('button', { name: 'SSIS execution 48213', exact: true }).click()
+  await history.getByRole('button', { name: 'SSIS Execution 48213', exact: true }).click()
   const choice = page.getByRole('group', { name: 'Choose the SSIS catalog' })
-  const server = choice.getByRole('combobox', { name: 'Connected server' })
+  const server = choice.getByRole('combobox', { name: 'Connected Server' })
   await expect(server).toHaveValue('')
-  await expect(choice.getByRole('button', { name: 'Inspect beside' })).toBeDisabled()
+  await expect(choice.getByRole('button', { name: 'Inspect Beside' })).toBeDisabled()
   await server.selectOption({ index: 1 })
-  await choice.getByRole('button', { name: 'Inspect beside' }).click()
+  await choice.getByRole('button', { name: 'Inspect Beside' }).click()
   const candidate = documentFrame(page, 'SSIS candidate #48213')
   await expect(candidate).toContainText('Read-only snapshot')
   await expect(candidate.getByRole('grid', { name: /^Candidate messages/ })).toBeVisible()
@@ -231,13 +231,13 @@ try {
   console.log('Stale passed: a lost race opens the compare, and Reload and keep my changes saves on the next try.')
 
   step = 'schedules'
-  // The Schedules section: New schedule from a preset with its sentence and next runs, and a shared schedule found by search and attached.
+  // The Schedules section: New Schedule from a preset with its sentence and next runs, and a shared schedule found by search and attached.
   await inspectorTab(job('Nightly'), 'Schedules').click()
   const section = inspectorPanel(job('Nightly'))
   await expect(section.getByRole('button', { name: /Nightly 02:30/ })).toBeVisible()
-  await section.getByRole('button', { name: 'New schedule', exact: true }).click()
+  await section.getByRole('button', { name: 'New Schedule', exact: true }).click()
   // Leaving Name empty, or a frequency with a longer sentence, keeps the search and its results in place: the press that leaves Name opens a result.
-  const sharedSearch = section.getByRole('searchbox', { name: 'Search shared schedules', exact: true })
+  const sharedSearch = section.getByRole('searchbox', { name: 'Search Shared Schedules', exact: true })
   await sharedSearch.fill('quarter')
   const quarterEnd = section.getByRole('list', { name: 'Shared schedules', exact: true }).getByRole('button', { name: /Quarter end/ })
   await expect(quarterEnd).toBeVisible()
@@ -257,8 +257,8 @@ try {
   await section.getByLabel('Name', { exact: true }).fill('Weekly reports')
   const runsUnderName = async () => Math.round((await section.getByRole('region', { name: 'Next 5 runs', exact: true }).boundingBox()).y - (await section.getByLabel('Name', { exact: true }).boundingBox()).y)
   const dailyPlace = await runsUnderName()
-  await section.getByRole('button', { name: 'Weekdays at…', exact: true }).click()
-  await expect(section.getByRole('spinbutton', { name: 'Every how many weeks', exact: true })).toBeVisible()
+  await section.getByRole('button', { name: 'Weekdays At…', exact: true }).click()
+  await expect(section.getByRole('spinbutton', { name: 'Every How Many Weeks', exact: true })).toBeVisible()
   expect(await runsUnderName(), 'a preset moves none of the fields under it').toBe(dailyPlace)
   // Nor does any frequency, at widths where the longest take two, three and more lines.
   const [scheduleW, scheduleH] = await page.evaluate(() => [window.innerWidth, window.innerHeight])
@@ -268,7 +268,7 @@ try {
     const places = new Set()
     for (const frequency of ['Daily', 'Weekly', 'Monthly', 'Monthly, relative']) {
       await occurs.selectOption({ label: frequency })
-      for (const every of ['Every', 'Once at']) {
+      for (const every of ['Every', 'Once At']) {
         await section.getByRole('radio', { name: every, exact: true }).click()
         places.add(await runsUnderName())
       }
@@ -276,13 +276,13 @@ try {
     expect([...places], `the fields under a frequency stay in place at ${width}`).toHaveLength(1)
   }
   await resizeContent(app, page, scheduleW, scheduleH)
-  await section.getByRole('button', { name: 'Every day at…', exact: true }).click()
-  await section.getByRole('button', { name: 'Weekdays at…', exact: true }).click()
+  await section.getByRole('button', { name: 'Every Day At…', exact: true }).click()
+  await section.getByRole('button', { name: 'Weekdays At…', exact: true }).click()
   await expect(section.getByText('Occurs every week on Monday, Tuesday, Wednesday, Thursday, Friday at 00:00.', { exact: false })).toBeVisible()
   await expect(section.getByRole('region', { name: 'Next 5 runs', exact: true }).getByRole('listitem')).toHaveCount(5)
   await sharedSearch.fill('quarter')
   await quarterEnd.click()
-  await section.getByRole('region', { name: 'Shared schedule Quarter end', exact: true }).getByRole('button', { name: 'Attach to this job', exact: true }).click()
+  await section.getByRole('region', { name: 'Shared schedule Quarter end', exact: true }).getByRole('button', { name: 'Attach to This Job', exact: true }).click()
   await page.screenshot({ path: 'artifacts/agent-job-schedules.png' })
   await verb('Nightly', 'Save · 2 changes').click()
   await seeToast(page, 'The job was saved.')
@@ -412,8 +412,8 @@ try {
   await expect(atPart('Hours')).toHaveValue('02')
   await expect(atPart('Minutes')).toHaveValue('30')
   await expect(atPart('Seconds')).toBeFocused()
-  await at.getByRole('button', { name: 'Choose a time', exact: true }).click()
-  const timePicker = page.getByRole('dialog', { name: 'Choose a time', exact: true })
+  await at.getByRole('button', { name: 'Choose a Time', exact: true }).click()
+  const timePicker = page.getByRole('dialog', { name: 'Choose a Time', exact: true })
   await expect(timePicker.getByRole('listbox', { name: 'Seconds', exact: true })).toBeFocused()
   await timePicker.getByRole('listbox', { name: 'AM or PM', exact: true }).getByRole('option', { name: 'PM', exact: true }).click()
   await expect(atPart('AM or PM')).toHaveValue('PM')
@@ -433,15 +433,15 @@ try {
   console.log('Schedules document passed: Enabled saves at once, a rename saves under its guard, and New › Schedule… creates one with a typed and picked time.')
 
   step = 'start at step'
-  // Start once at step lists the steps and sends the chosen one; the header shows the run.
-  await job('Nightly').getByRole('button', { name: 'Start once at step', exact: true }).click()
+  // Start Once at Step lists the steps and sends the chosen one; the header shows the run.
+  await job('Nightly').getByRole('button', { name: 'Start Once at Step', exact: true }).click()
   await expect(quickInputRows(page)).toHaveCount(3)
   await quickInputRows(page).filter({ hasText: 'Rebuild indexes' }).click()
   await expect.poll(async () => (await calls('actions.execute')).filter(call => call.action === 'startJob').at(-1)).toMatchObject({ target: { name: 'Nightly' }, stepName: 'Rebuild indexes' })
   // Until the start is answered, its progress pill stands beside the state's.
   await expect(documentState(job('Nightly')).filter({ hasText: 'Running' })).toBeVisible({ timeout: 30000 })
   await expect(documentState(job('Nightly')).filter({ hasText: 'Idle · Last run succeeded' })).toBeVisible({ timeout: 45000 })
-  console.log('Start at step passed: the step menu sends the chosen step and the header follows the run.')
+  console.log('Start at Step passed: the step menu sends the chosen step and the header follows the run.')
 
   step = 'steps'
   // Steps (AG-6b): pick a step, point its failure at another, move a step to the top (its targets follow), Parse, delete with Undo, and
@@ -451,7 +451,7 @@ try {
   await expect(list.getByRole('option')).toHaveCount(3)
   await list.getByRole('option', { name: /Rebuild indexes/ }).click()
   const editor = job('Nightly').getByRole('group', { name: 'Step 2: Rebuild indexes', exact: true })
-  await expect(editor.getByLabel('Step name', { exact: true })).toHaveValue('Rebuild indexes')
+  await expect(editor.getByLabel('Step Name', { exact: true })).toHaveValue('Rebuild indexes')
   const typeChoices = editor.getByRole('radiogroup', { name: 'Type', exact: true }).getByRole('radio')
   // A small Windows desktop can start with the editor already narrower than the two-column breakpoint.
   const editorWidths = await editor.evaluate(({ style }) => ({ minWidth: style.minWidth, maxWidth: style.maxWidth }))
@@ -473,11 +473,11 @@ try {
     }
   }
   await editor.evaluate((node, widths) => { Object.assign(node.style, widths) }, editorWidths)
-  await editor.getByLabel('On failure', { exact: true }).selectOption({ label: 'Go to step 3: Update statistics' })
+  await editor.getByLabel('On Failure', { exact: true }).selectOption({ label: 'Go to step 3: Update statistics' })
   await list.getByRole('option', { name: /Update statistics/ }).click()
   const moved = job('Nightly').getByRole('group', { name: 'Step 3: Update statistics', exact: true })
-  await moved.getByRole('button', { name: 'Move up', exact: true }).click()
-  await job('Nightly').getByRole('group', { name: 'Step 2: Update statistics', exact: true }).getByRole('button', { name: 'Move up', exact: true }).click()
+  await moved.getByRole('button', { name: 'Move Up', exact: true }).click()
+  await job('Nightly').getByRole('group', { name: 'Step 2: Update statistics', exact: true }).getByRole('button', { name: 'Move Up', exact: true }).click()
   await expect(list.getByRole('option').first()).toContainText('Update statistics')
   // Rebuild indexes is step 3 now and still goes to Update statistics, step 1.
   await expect(list.getByRole('option').nth(2)).toContainText('Step 1')
@@ -485,7 +485,7 @@ try {
   await top.getByRole('button', { name: 'Parse', exact: true }).click()
   await expect(top.getByRole('status')).toContainText('Commands completed successfully.')
   expect((await calls('language.parse')).at(-1)).toMatchObject({ text: '-- Update statistics\nSELECT 3;' })
-  await top.getByRole('button', { name: 'Make Start step', exact: true }).click()
+  await top.getByRole('button', { name: 'Make Start Step', exact: true }).click()
   await list.getByRole('option', { name: /Check integrity/ }).click()
   const listTop = (await list.boundingBox()).y
   await job('Nightly').getByRole('group', { name: 'Step 2: Check integrity', exact: true }).getByRole('button', { name: 'Delete', exact: true }).focus()
@@ -514,7 +514,7 @@ try {
   console.log('Steps passed: targets follow a move, Parse reports, Delete undoes, and Save renumbers the steps with the Start step.')
 
   step = 'load from file'
-  // Load from file… (AG-11): main's own open dialog (stubbed here), filtered to the type's scripts plus All files; the file's text (UTF-16
+  // Load from File… (AG-11): main's own open dialog (stubbed here), filtered to the type's scripts plus All files; the file's text (UTF-16
   // with a byte order mark and CRLF line endings, which it keeps) replaces the command as one edit Undo takes back, and Save writes it.
   const script = resolve(control, 'cleanup.ps1')
   await writeFile(script, Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('Write-Output "Grüße"\r\nGet-ChildItem D:\\Backups\r\n', 'utf16le')]))
@@ -524,11 +524,11 @@ try {
   }, script)
   await list.getByRole('option', { name: /Rebuild indexes/ }).click()
   const rebuild = job('Nightly').getByRole('group', { name: 'Step 3: Rebuild indexes', exact: true })
-  await expect(rebuild.getByRole('button', { name: 'Load from file…', exact: true })).toHaveCount(0)
+  await expect(rebuild.getByRole('button', { name: 'Load from File…', exact: true })).toHaveCount(0)
   await rebuild.getByRole('radio', { name: 'PowerShell', exact: true }).click()
-  await rebuild.getByRole('button', { name: 'Load from file…', exact: true }).click()
+  await rebuild.getByRole('button', { name: 'Load from File…', exact: true }).click()
   await expect(editorSurface(rebuild)).toContainText('Get-ChildItem')
-  expect(await app.evaluate(() => globalThis.variaStepDialogs)).toEqual([expect.objectContaining({ title: 'Load PowerShell script', filters: [{ name: 'PowerShell scripts', extensions: ['ps1', 'psm1', 'psd1'] }, { name: 'All files', extensions: ['*'] }] })])
+  expect(await app.evaluate(() => globalThis.variaStepDialogs)).toEqual([expect.objectContaining({ title: 'Load PowerShell Script', filters: [{ name: 'PowerShell scripts', extensions: ['ps1', 'psm1', 'psd1'] }, { name: 'All files', extensions: ['*'] }] })])
   await expect(unsavedMark(documentTab(page, 'Job Properties - Nightly'))).toBeVisible()
   await editorSurface(rebuild).click()
   await page.keyboard.press('ControlOrMeta+z')
@@ -552,7 +552,7 @@ try {
   await seeToast(page, 'The job was saved.')
   await verb('Nightly', 'Save · 1 change').click()
   await seeToast(page, 'The job was saved.')
-  console.log('Load from file passed: the step type\'s filter, the text as one undoable edit, and Save writes it.')
+  console.log('Load from File passed: the step type\'s filter, the text as one undoable edit, and Save writes it.')
 
   step = 'step card geometry'
   // Balanced 3-column step cards: mixed TSQL, SSIS, and PowerShell cards share identical 44px badge width and aligned ✓/✗ X-offsets.
@@ -568,7 +568,7 @@ try {
 
   step = 'SSIS package picker'
   // The SSIS step's Package field searches the whole catalog (one packages read); Enter or a click writes the package into the field.
-  await job('Nightly').getByRole('button', { name: 'Add step', exact: true }).click()
+  await job('Nightly').getByRole('button', { name: 'Add Step', exact: true }).click()
   const ssisStep = job('Nightly').getByRole('group', { name: /^Step 4: / })
   await ssisStep.getByRole('radio', { name: 'SSIS package', exact: true }).click()
   const packageField = ssisStep.getByRole('combobox', { name: 'Package', exact: true })
@@ -593,9 +593,9 @@ try {
   const packageBox = await box(packageField.locator('..'))
   const serverBox = await box(ssisStep.getByRole('textbox', { name: 'Server', exact: true }))
   const edges = {
-    name: await right(ssisStep.getByRole('textbox', { name: 'Step name', exact: true })),
+    name: await right(ssisStep.getByRole('textbox', { name: 'Step Name', exact: true })),
     type: await right(ssisStep.getByRole('radiogroup', { name: 'Type', exact: true })),
-    runAs: await right(ssisStep.getByRole('combobox', { name: 'Run as', exact: true })),
+    runAs: await right(ssisStep.getByRole('combobox', { name: 'Run As', exact: true })),
     package: Math.round(packageBox.x + packageBox.width),
     server: Math.round(serverBox.x + serverBox.width),
     environment: await right(ssisStep.getByRole('combobox', { name: 'Environment', exact: true })),
@@ -661,19 +661,19 @@ try {
   await expect(verb('Nightly', 'Save')).toBeVisible()
 
   step = 'new job'
-  // New Job from the palette: Copy an existing job fills General and Notifications; Create adds the job.
+  // New Job from the palette: Copy an Existing Job fills General and Notifications; Create adds the job.
   await page.keyboard.press('F1')
   await expect(page.getByRole('combobox', { name: 'Command Palette', exact: true })).toBeFocused()
   await page.keyboard.type('New Job')
   await quickInputRows(page).filter({ hasText: 'New Job…' }).first().click()
   await expect(documentTab(page, 'New Job')).toHaveAttribute('aria-selected', 'true')
   const panel = documentFrame(page, 'New Job').getByRole('group', { name: 'New Job', exact: true })
-  await panel.getByRole('button', { name: /Copy an existing job/ }).click()
+  await panel.getByRole('button', { name: /Copy an Existing Job/ }).click()
   await quickInputRows(page).filter({ hasText: 'Backup' }).click()
   const draft = documentFrame(page, 'Copy of Backup')
   await inspectorTab(draft, 'General').click()
   await expect(draft.getByLabel('Description', { exact: true })).toHaveValue('Backup maintenance.')
-  // Copy an existing job opens Create Job Like This (AG-6e): Changes from source holds a Name of its own beside General's.
+  // Copy an Existing Job opens Create Job Like This (AG-6e): Changes from source holds a Name of its own beside General's.
   await inspectorTab(draft, 'Changes from source').click()
   await draft.getByRole('group', { name: 'Job', exact: true }).getByLabel('Name', { exact: true }).fill('Backup weekly')
   await documentVerb(documentFrame(page, 'Backup weekly'), 'Backup weekly', 'Create').click()
@@ -682,17 +682,17 @@ try {
   expect((await saves()).at(-1)).toMatchObject({ target: { kind: 'agent' }, agentJob: { name: 'Backup weekly', description: 'Backup maintenance.', emailLevel: 2, emailOperator: 'DBA Team' } })
   expect((await saves()).at(-1).agentJob.version).toBeUndefined()
 
-  console.log('New Job passed: the palette opens New Job, Copy an existing job fills it, and Create adds the job.')
+  console.log('New Job passed: the palette opens New Job, Copy an Existing Job fills it, and Create adds the job.')
 
   step = 'new alert'
   // The job document's Alerts section opens New Alert with the job as its response; Create sends one agentAlert action on the Agent node.
   const backupWeekly = documentFrame(page, 'Backup weekly')
   await inspectorTab(backupWeekly, 'Notifications & Alerts').click()
-  await backupWeekly.getByRole('button', { name: 'New alert for this job…', exact: true }).click()
+  await backupWeekly.getByRole('button', { name: 'New Alert for This Job…', exact: true }).click()
   await expect(documentTab(page, 'New Alert')).toHaveAttribute('aria-selected', 'true')
   await documentFrame(page, 'New Alert').getByLabel('Name', { exact: true }).fill('Backup weekly late')
   const alert = documentFrame(page, 'Backup weekly late')
-  await alert.getByLabel('Add an operator', { exact: true }).selectOption('DBA Team')
+  await alert.getByLabel('Add an Operator', { exact: true }).selectOption('DBA Team')
   await expect(alert.getByRole('listitem').filter({ hasText: 'DBA Team' })).toBeVisible()
   await documentVerb(alert, 'Backup weekly late', 'Create').click()
   await expect(documentTab(page, 'Alert Properties - Backup weekly late')).toHaveAttribute('aria-selected', 'true')
@@ -713,7 +713,7 @@ try {
   console.log('New alert passed: the job document opens New Alert for the job, Create adds it with its operator, and the Agent node\'s New opens New Alert and New Operator.')
 
   step = 'operators grid'
-  // The palette opens the grid; a cell click cycles its methods, Save sends that alert's change with its id, and Send test e-mail runs at once.
+  // The palette opens the grid; a cell click cycles its methods, Save sends that alert's change with its id, and Send Test E-mail runs at once.
   await page.keyboard.press('F1')
   await expect(page.getByRole('combobox', { name: 'Command Palette', exact: true })).toBeFocused()
   await page.keyboard.type('Operators and Notifications')
@@ -741,11 +741,11 @@ try {
   expect((await calls('actions.execute')).filter(call => call.action === 'agentAlert').at(-1)).toMatchObject({ target: { kind: 'agentAlert', name: 'Severity 017' }, agentObjectId: 21,
     agentAlert: { notifications: [{ name: 'On Call', methods: 1, change: 'add' }] } })
   await operators.getByRole('button', { name: 'DBA Team', exact: true }).click()
-  await operators.getByRole('button', { name: 'Send test e-mail', exact: true }).click()
+  await operators.getByRole('button', { name: 'Send Test E-mail', exact: true }).click()
   await seeToast(page, 'Test e-mail queued for DBA Team.')
   expect((await calls('actions.execute')).filter(call => call.action === 'notifyOperator').at(-1)).toMatchObject({ target: { kind: 'agentOperator', name: 'DBA Team' }, agentObjectId: 1 })
   await page.screenshot({ path: 'artifacts/agent-operators-dark.png' })
-  console.log('Operators grid passed: a changed cell saves as its alert\'s change, and Send test e-mail names the operator by id.')
+  console.log('Operators grid passed: a changed cell saves as its alert\'s change, and Send Test E-mail names the operator by id.')
 
   step = 'create like'
   // Create Job Like This… on Job Activity Monitor's bar (AG-6e): New Job filled from Backup with Changes from source first, saved disabled.
@@ -761,11 +761,11 @@ try {
   await expect(like.getByRole('group', { name: 'Job', exact: true }).getByRole('switch', { name: 'Enable when saved', exact: true })).not.toBeChecked()
   await expect(like.getByRole('group', { name: /^Step 1 / })).toContainText('Database')
   await like.getByLabel('Find', { exact: true }).fill('Backup')
-  await like.getByLabel('Replace with', { exact: true }).fill('Archive')
+  await like.getByLabel('Replace With', { exact: true }).fill('Archive')
   await like.getByRole('button', { name: 'Preview', exact: true }).click()
   const matches = like.getByRole('list', { name: 'Matches', exact: true }).getByRole('checkbox')
   await expect(matches).toHaveCount(1)
-  await like.getByRole('button', { name: 'Replace 1 match', exact: true }).click()
+  await like.getByRole('button', { name: 'Replace 1 Match', exact: true }).click()
   const archive = documentFrame(page, 'Copy of Archive')
   await seeToast(page, 'Replaced 1 match.')
   await archive.getByRole('button', { name: 'Compare with source', exact: true }).click()
@@ -780,38 +780,38 @@ try {
   console.log('Create like passed: Job Activity Monitor opens a copy with Changes from source, Replace previews and applies, and Create saves it disabled with its steps.')
 
   step = 'create several'
-  // Create several (AG-6f): the copy turned into a table. Paste rows adds a row per line; a name msdb has is flagged and skipped; Open full
-  // editor opens a row as a job tab whose edits come back as Other changes; each row is created on its own, then Enable the created jobs.
+  // Create several (AG-6f): the copy turned into a table. Paste Rows adds a row per line; a name msdb has is flagged and skipped; Open full
+  // editor opens a row as a job tab whose edits come back as Other changes; each row is created on its own, then Enable the Created Jobs.
   await chooseExplorerMenuItem(page, ['server-a', 'SQL Server Agent'], 'Job Activity Monitor')
   await jobCell('Backup').click()
   await chooseJamMoreAction(page, documentFrame(page, 'Job Activity Monitor'), 'Create Job Like This…')
-  await documentFrame(page, 'Copy of Backup').getByRole('button', { name: 'Create several…', exact: true }).click()
-  const several = documentFrame(page, 'Create several jobs')
+  await documentFrame(page, 'Copy of Backup').getByRole('button', { name: 'Create Several…', exact: true }).click()
+  const several = documentFrame(page, 'Create Several Jobs')
   const severalTable = several.getByRole('table', { name: 'Jobs to create', exact: true })
-  await expect(documentTab(page, 'Create several jobs')).toHaveAttribute('aria-selected', 'true')
+  await expect(documentTab(page, 'Create Several Jobs')).toHaveAttribute('aria-selected', 'true')
   await expect(severalTable.getByLabel('Name, row 1', { exact: true })).toBeFocused()
   const severalBar = several.getByRole('toolbar', { name: 'Create several', exact: true })
   const pastePlaces = await placesDuring(severalTable, async () => {
-    await severalBar.getByRole('button', { name: 'Paste rows…', exact: true }).click()
-    await expect(page.getByRole('dialog', { name: 'Paste rows', exact: true }).getByRole('textbox')).toBeFocused()
+    await severalBar.getByRole('button', { name: 'Paste Rows…', exact: true }).click()
+    await expect(page.getByRole('dialog', { name: 'Paste Rows', exact: true }).getByRole('textbox')).toBeFocused()
   })
   expect(pastePlaces, 'the paste box opens over the table').toHaveLength(1)
-  expect((await page.getByRole('dialog', { name: 'Paste rows', exact: true }).getByRole('textbox').boundingBox()).height, 'the paste box shows several lines').toBeGreaterThan(90)
-  await page.getByRole('dialog', { name: 'Paste rows', exact: true }).getByRole('textbox').fill('Backup HR\nBackup Payroll\nNightly\n')
-  await page.getByRole('button', { name: 'Add 3 rows', exact: true }).click()
+  expect((await page.getByRole('dialog', { name: 'Paste Rows', exact: true }).getByRole('textbox').boundingBox()).height, 'the paste box shows several lines').toBeGreaterThan(90)
+  await page.getByRole('dialog', { name: 'Paste Rows', exact: true }).getByRole('textbox').fill('Backup HR\nBackup Payroll\nNightly\n')
+  await page.getByRole('button', { name: 'Add 3 Rows', exact: true }).click()
   const rows = several.getByRole('table', { name: 'Jobs to create', exact: true })
   await rows.getByLabel('Name, row 1', { exact: true }).fill('Backup Ops')
   await expect(rows.getByRole('row').nth(4)).toContainText('A job with this name exists.')
-  await expect(severalBar.getByRole('button', { name: 'Review and create 3 jobs', exact: true })).toBeEnabled()
+  await expect(severalBar.getByRole('button', { name: 'Review and Create 3 Jobs', exact: true })).toBeEnabled()
   await rows.getByRole('button', { name: 'Row 2', exact: true }).click()
-  await several.getByRole('button', { name: 'Open full editor', exact: true }).click()
+  await several.getByRole('button', { name: 'Open Full Editor', exact: true }).click()
   await expect(documentTab(page, 'Row 2 · Backup HR')).toHaveAttribute('aria-selected', 'true')
   const rowEditor = documentFrame(page, 'Backup HR')
   await expect(rowEditor.getByLabel('Name', { exact: true })).toBeFocused()
   await inspectorTab(rowEditor, 'General').click()
   await rowEditor.getByLabel('Description', { exact: true }).fill('HR backups.')
   await rowEditor.getByRole('button', { name: 'Back to the table', exact: true }).click()
-  await expect(documentTab(page, 'Create several jobs')).toHaveAttribute('aria-selected', 'true')
+  await expect(documentTab(page, 'Create Several Jobs')).toHaveAttribute('aria-selected', 'true')
   await expect(documentTab(page, 'Row 2 · Backup HR')).toHaveCount(0)
   await expect(rows.getByLabel('Name, row 2', { exact: true })).toBeFocused()
   await expect(several.getByRole('table', { name: 'Differences', exact: true })).toContainText('HR backups.')
@@ -848,8 +848,8 @@ try {
   await rows.evaluate(table => { table.parentElement.scrollLeft = table.scrollWidth })
   const across = await scrolled()
   expect(across, 'the added columns scroll').toBeGreaterThan(0)
-  await severalBar.getByRole('button', { name: 'Fill names…', exact: true }).click()
-  const fillPanel = page.getByRole('dialog', { name: 'Fill names', exact: true })
+  await severalBar.getByRole('button', { name: 'Fill Names…', exact: true }).click()
+  const fillPanel = page.getByRole('dialog', { name: 'Fill Names', exact: true })
   await expect(fillPanel.getByRole('textbox')).toBeFocused()
   const pressed = rows.getByLabel(/, row 4$/).last()
   await pressed.click()
@@ -859,8 +859,8 @@ try {
   await severalBar.getByRole('button', { name: /^Columns/ }).click()
   for (const column of ['Owner', 'Category', 'Description']) await columnsPanel.getByRole('checkbox', { name: column, exact: true }).uncheck()
   await page.keyboard.press('Escape')
-  await severalBar.getByRole('button', { name: 'Review and create 3 jobs', exact: true }).click()
-  await several.getByRole('button', { name: 'Create 3 jobs', exact: true }).click()
+  await severalBar.getByRole('button', { name: 'Review and Create 3 Jobs', exact: true }).click()
+  await several.getByRole('button', { name: 'Create 3 Jobs', exact: true }).click()
   await expect(several.getByRole('status').filter({ hasText: 'Done: 3 jobs created (disabled), 1 skipped. Each row was its own transaction.' })).toBeVisible()
   const severalSaves = (await saves()).slice(-3)
   expect(severalSaves.map(save => [save.target.kind, save.agentJob.name, save.agentJob.enabled])).toEqual([['agent', 'Backup Ops', false], ['agent', 'Backup HR', false], ['agent', 'Backup Payroll', false]])
@@ -868,19 +868,19 @@ try {
   expect(new Set(severalSaves.map(save => save.requestId)).size).toBe(3)
   await expect(several.getByRole('table', { name: 'Results', exact: true })).toContainText('Skipped: A job with this name exists.')
   await page.screenshot({ path: 'artifacts/agent-job-create-several-results-dark.png' })
-  await several.getByRole('button', { name: 'Enable the 3 created jobs', exact: true }).click()
+  await several.getByRole('button', { name: 'Enable the 3 Created Jobs', exact: true }).click()
   await seeToast(page, 'Enabled 3 jobs.')
   const enabled = (await calls('actions.execute')).filter(call => call.action === 'enable').slice(-3)
   expect(enabled.map(call => call.target.name)).toEqual(['Backup Ops', 'Backup HR', 'Backup Payroll'])
   expect(enabled.every(call => /^[0-9a-f-]{36}$/.test(call.agentIdentity.jobId))).toBe(true)
   // The skipped row keeps the tab unsaved; removing it leaves only created rows, so the tab is clean and the app can quit.
-  await expect(unsavedMark(documentTab(page, 'Create several jobs'))).toHaveCount(1)
-  await several.getByRole('button', { name: 'Back to the table', exact: true }).click()
+  await expect(unsavedMark(documentTab(page, 'Create Several Jobs'))).toHaveCount(1)
+  await several.getByRole('button', { name: 'Back to the Table', exact: true }).click()
   await rows.getByRole('button', { name: 'Row 4', exact: true }).click()
-  await several.getByRole('button', { name: 'Remove row', exact: true }).click()
+  await several.getByRole('button', { name: 'Remove Row', exact: true }).click()
   await expect(rows.getByRole('button', { name: 'Row 4', exact: true })).toHaveCount(0)
-  await expect(unsavedMark(documentTab(page, 'Create several jobs'))).toHaveCount(0)
-  console.log('Create several passed: pasted rows, a skipped existing name, a full-editor edit back on its row, one save per row and Enable the created jobs.')
+  await expect(unsavedMark(documentTab(page, 'Create Several Jobs'))).toHaveCount(0)
+  console.log('Create several passed: pasted rows, a skipped existing name, a full-editor edit back on its row, one save per row and Enable the Created Jobs.')
 
   step = 'timeline'
   // The Schedules Timeline (AG-14): Backup attached to Nightly 02:30 starts during Nightly's usual 18 minutes, so the Timeline flags and
@@ -899,7 +899,7 @@ try {
   }
   await scheduleGrid.getByRole('button', { name: 'Nightly 02:30', exact: true }).click()
   const nightlySchedule = page.getByRole('region', { name: 'Schedule Nightly 02:30', exact: true })
-  await nightlySchedule.getByLabel('Attach a job', { exact: true }).selectOption({ label: 'Backup' })
+  await nightlySchedule.getByLabel('Attach a Job', { exact: true }).selectOption({ label: 'Backup' })
   await nightlySchedule.getByRole('button', { name: 'Attach', exact: true }).click()
   await nightlySchedule.getByRole('button', { name: /^Save · 1 change/ }).click()
   await seeToast(page, 'Saved Nightly 02:30.')
@@ -939,11 +939,11 @@ try {
   await nightlyLane.locator(part.agentTimelineBar).last().click()
   await expect(documentTab(page, 'Job Properties - Nightly')).toHaveAttribute('aria-selected', 'true')
   await documentTab(page, 'Schedules - server-a').click()
-  const zoomIn = page.getByRole('button', { name: 'Zoom in', exact: true })
+  const zoomIn = page.getByRole('button', { name: 'Zoom In', exact: true })
   await zoomIn.click()
-  await expect(page.getByRole('slider', { name: 'Scroll the timeline', exact: true })).toBeEnabled()
+  await expect(page.getByRole('slider', { name: 'Scroll the Timeline', exact: true })).toBeEnabled()
   // Show all turns itself off and keeps the focus.
-  const showAll = page.getByRole('button', { name: 'Show all', exact: true })
+  const showAll = page.getByRole('button', { name: 'Show All', exact: true })
   await showAll.focus()
   await page.keyboard.press('Enter')
   await expect(showAll).toHaveAttribute('aria-disabled', 'true')

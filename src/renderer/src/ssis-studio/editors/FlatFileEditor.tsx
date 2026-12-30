@@ -95,7 +95,7 @@ function FlatFileSourceForm({ component, connections, nameProblem, onApply, onCa
 
         <div className="ssis-ed-section-head">
           <div>
-            <strong>Output Columns ({config.outputColumns.length})</strong>
+            <strong>Output columns ({config.outputColumns.length})</strong>
             <span className="ssis-ed-hint">Columns emitted from the flat file source. Use Refresh Metadata on the canvas toolbar to infer from CSV.</span>
           </div>
         </div>
@@ -209,7 +209,6 @@ function FlatFileDestinationForm({ component, upstreamColumns, connections, name
           <span className="ssis-ed-label">Header Text (optional)</span>
           <textarea
             className="ui-field ssis-ed-mono ssis-ed-expr-area"
-            aria-label="Flat file destination header text"
             placeholder="Optional header line written at top of output file"
             value={config.header}
             onChange={e => setConfig(prev => ({ ...prev, header: e.target.value }))}
@@ -218,7 +217,7 @@ function FlatFileDestinationForm({ component, upstreamColumns, connections, name
 
         <div className="ssis-ed-section-head">
           <div>
-            <strong>Input to External Column Mappings</strong>
+            <strong>Input to external column mappings</strong>
             <span className="ssis-ed-hint">Map pipeline columns to output flat file columns.</span>
           </div>
           <button type="button" className="ui-button" data-control-variant="secondary" onClick={addMapping}>
@@ -246,7 +245,7 @@ function FlatFileDestinationForm({ component, upstreamColumns, connections, name
                     const mapVal = m.inputColumnLineageId || m.inputColumnName
                     return <select
                       className="ui-field ssis-ed-mono"
-                      aria-label="Flat file input column"
+                      aria-label="Flat File Input Column"
                       value={mapVal}
                       onChange={e => {
                         const col = upstreamColumns.find(c => c.lineageId === e.target.value)
@@ -264,7 +263,7 @@ function FlatFileDestinationForm({ component, upstreamColumns, connections, name
                   })() : <input
                     type="text"
                     className="ui-field ssis-ed-mono"
-                    aria-label="Flat file input column"
+                    aria-label="Flat File Input Column"
                     title={isCanonicalLineageId(m.inputColumnLineageId, m.inputColumnName) ? `Preserved lineage ID: ${m.inputColumnLineageId}` : undefined}
                     value={m.inputColumnName}
                     onChange={e => {
@@ -283,13 +282,13 @@ function FlatFileDestinationForm({ component, upstreamColumns, connections, name
                   <input
                     type="text"
                     className="ui-field ssis-ed-mono"
-                    aria-label="Flat file output column"
+                    aria-label="Flat File Output Column"
                     value={m.externalColumnName}
                     onChange={e => updateMapping(m.id, { externalColumnName: e.target.value, externalColumnId: '' })}
                   />
                 </td>
                 <td className="ssis-ed-actions-cell">
-                  <button type="button" className="ui-button icon-button" aria-label="Remove flat file column mapping" onClick={() => removeMapping(m.id)}>
+                  <button type="button" className="ui-button icon-button" aria-label="Remove Flat File Column Mapping" onClick={() => removeMapping(m.id)}>
                     <Icon name="trash" />
                   </button>
                 </td>

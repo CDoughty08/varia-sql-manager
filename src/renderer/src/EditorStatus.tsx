@@ -106,7 +106,7 @@ export default function EditorStatus({ tab, status }: { readonly tab?: QueryTab;
   const file = active.file
   const position = `Line ${caret.line}, column ${caret.column}, character ${caret.character}`
   const count = caret.cursors ? `${caret.cursors} cursors` : undefined
-  const goToLine = withKey('Go to line', goToLineKey)
+  const goToLine = withKey('Go to Line', goToLineKey)
   const encoding = documentEncodingLabel(file, values['environment.documents.saveWithSpecificEncoding'] ? values['environment.documents.saveEncoding'] : undefined)
   // A BigQuery tab's IntelliSense is Varia's IndexCompletionService; SQL Server's uses ScriptDom + IndexLookup.
   const bigQueryLanguage = isQueryDocument(active) ? indexCompletion.availability(active.id) : undefined
@@ -153,7 +153,7 @@ export default function EditorStatus({ tab, status }: { readonly tab?: QueryTab;
         </span>
         {count && <span>{count}</span>}
       </button>
-      <button type="button" className="editor-status-mode editor-status-action" disabled={!canToggleMode} aria-pressed={mode === 'overtype'} aria-label={mode === 'insert' ? 'Switch to overtype mode' : 'Switch to insert mode'} title={mode === 'insert' ? 'Insert mode (Insert switches to overtype). Click to switch to overtype.' : 'Overtype mode (Insert switches to insert). Click to switch to insert.'}
+      <button type="button" className="editor-status-mode editor-status-action" disabled={!canToggleMode} aria-pressed={mode === 'overtype'} aria-label={mode === 'insert' ? 'Switch to Overtype Mode' : 'Switch to Insert Mode'} title={mode === 'insert' ? 'Insert mode (Insert switches to overtype). Click to switch to overtype.' : 'Overtype mode (Insert switches to insert). Click to switch to insert.'}
         onClick={() => { if (tab && tab.id !== activeId) documents.activate(tab.id); void commands.execute('editor.toggleOvertype', undefined, 'toolbar'); documents.focusActive() }}>
         <ReservedLabel text={mode === 'insert' ? 'INS' : 'OVR'} options={['INS', 'OVR']} />
       </button>

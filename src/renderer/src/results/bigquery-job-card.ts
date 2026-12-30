@@ -164,7 +164,7 @@ export function jobDetailFacts(job: BigQueryJobSummary, prices: boolean, elapsed
   if (job.cacheHit !== undefined) push('Cache hit', job.cacheHit ? 'Yes' : 'No')
   push('Job priority', job.priority)
   if (job.useLegacySql !== undefined) push('Use legacy SQL', job.useLegacySql ? 'true (Legacy SQL)' : 'false (GoogleSQL)')
-  if (job.maximumBytesBilled !== undefined) push('Maximum bytes billed', formatBytes(job.maximumBytesBilled))
+  if (job.maximumBytesBilled !== undefined) push('Maximum Bytes Billed', formatBytes(job.maximumBytesBilled))
   if (job.session) push('Session', 'Active tab session')
   if (job.destination) {
     facts.push({ label: 'Destination table', value: destinationSqlRef(job.destination), mono: true, ...job.destination.temporary ? { lead: 'Temporary table · ' } : {} })

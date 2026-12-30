@@ -40,11 +40,11 @@ async function link(text = message, complete = true) {
 describe('Investigate a job step in a connected SSIS catalog', () => {
   it('requires a server even for an unambiguous message and passes the explicit remote target', async () => {
     const { f, open, manual, button, click, choose } = await link()
-    await click('SSIS execution 41')
-    expect(button('Inspect candidate')!.disabled).toBe(true)
+    await click('SSIS Execution 41')
+    expect(button('Inspect Candidate')!.disabled).toBe(true)
     expect(open).not.toHaveBeenCalled()
     await choose()
-    await click('Inspect beside')
+    await click('Inspect Beside')
     expect(open).toHaveBeenCalledWith('agent', 'remote', 41, true, expect.any(Function))
     expect(f.api.executeSsis).not.toHaveBeenCalled()
     expect(manual).not.toHaveBeenCalled()
@@ -54,8 +54,8 @@ describe('Investigate a job step in a connected SSIS catalog', () => {
     [message.replace('41', '1,234'), true], ['Execution ID: 41. Unrelated output. Package execution on IS Server failed.', true],
     [message.padEnd(4000, 'x'), true]] as const)('offers only manual lookup for incomplete or ambiguous output', async (text, complete) => {
     const { open, manual, click, choose, button } = await link(text, complete)
-    await click('Look up in Operations')
-    expect(button('Inspect beside')).toBeUndefined()
+    await click('Look Up in Operations')
+    expect(button('Inspect Beside')).toBeUndefined()
     await choose()
     await click('Open Operations')
     expect(open).not.toHaveBeenCalled()
@@ -77,7 +77,7 @@ describe('Investigate a job step in a connected SSIS catalog', () => {
     const question = f.operations.get(id)?.confirm
     expect(question?.id).toBe(22)
     const report = vi.spyOn(f.commands, 'reportError')
-    await click('Look up in Operations')
+    await click('Look Up in Operations')
     await choose()
     await click('Open Operations')
     expect(report).toHaveBeenCalledWith(expect.stringContaining('Stop confirmation'))
@@ -92,7 +92,7 @@ describe('Investigate a job step in a connected SSIS catalog', () => {
     const id = f.operations.openMonitor('remote')
     f.operations.preview(id, 22)
     expect(f.operations.get(id)?.preview?.executionId).toBe(22)
-    await click('Look up in Operations')
+    await click('Look Up in Operations')
     await choose()
     await click('Open Operations')
     expect(f.operations.get(id)?.preview).toBeUndefined()
@@ -104,7 +104,7 @@ describe('Investigate a job step in a connected SSIS catalog', () => {
     const id = f.operations.openCompare('remote', 22, 23)
     const filters = { ...f.operations.get(id)!.filters, folder: 'Nightly' }
     f.operations.setFilters(id, filters)
-    await click('Look up in Operations')
+    await click('Look Up in Operations')
     await choose()
     await click('Open Operations')
     expect(f.operations.place(id)?.kind).toBe('list')
@@ -115,12 +115,12 @@ describe('Investigate a job step in a connected SSIS catalog', () => {
 
   it('refuses a changed step and invalidates the server choice on reconnect', async () => {
     const { f, open, button, click, choose, stillSelected } = await link()
-    await click('SSIS execution 41')
+    await click('SSIS Execution 41')
     await choose()
     stillSelected.mockReturnValue(false)
-    await click('Inspect candidate')
+    await click('Inspect Candidate')
     expect(open).not.toHaveBeenCalled()
     await act(async () => { f.connections.remove('remote'); f.connect(connectionInfo('remote', 2)) })
-    expect(button('Inspect candidate')!.disabled).toBe(true)
+    expect(button('Inspect Candidate')!.disabled).toBe(true)
   })
 })

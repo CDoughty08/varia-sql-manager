@@ -302,7 +302,7 @@ describe('the saved index in the Memory panel', () => {
     const rowText = () => mounted.panel().querySelector<HTMLElement>('.memory-row[data-feature="index"] p')!.textContent
     expect(rowText()).toContain('Disconnect a server to release its index.')
     await act(async () => { mounted.indexMemory.update({ usedBytes: 32 * MB, globalBytes: 512 * MB, generation: 1, seq: 2, store: store({ mode: 'encrypted' }) }) })
-    expect(rowText()).toContain('Less-used parts move to disk automatically; lowering Index memory limit frees memory at once.')
+    expect(rowText()).toContain('Less-used parts move to disk automatically; lowering Index Memory Limit frees memory at once.')
     expect(rowText()).not.toContain('Disconnect a server')
     await act(async () => { mounted.indexMemory.update({ usedBytes: 400 * MB, globalBytes: 512 * MB, generation: 1, seq: 3, store: store({ mode: 'clearText' }) }) })
     expect(rowText()).toContain('Hot cache is filling.')
@@ -318,12 +318,12 @@ describe('MemoryIndicator live label and quick-free actions', () => {
     // Keep room for the word and for the largest figure before formatBytes switches to GB.
     const kept = (trigger: HTMLElement) => [...trigger.querySelectorAll('.reserved-label > [data-reserve]')].map(item => item.getAttribute('data-reserve'))
     expect(kept(unavailable.trigger())).toEqual(['Memory', '9,999 MB'])
-    expect(unavailable.trigger().getAttribute('aria-label')).toBe('Memory usage. Search Indexer unavailable, Results unavailable.')
+    expect(unavailable.trigger().getAttribute('aria-label')).toBe('Memory Usage. Search Indexer unavailable, Results unavailable.')
 
     const live = await mountIndicator({ indexBytes: 32 * MB, indexBudget: 512 * MB, resultBytes: 115 * MB, resultBudget: 256 * MB, pin: false })
     expect(live.trigger().textContent).toBe('147 MB')
     expect(kept(live.trigger())).toEqual(['Memory', '9,999 MB'])
-    expect(live.trigger().getAttribute('aria-label')).toContain('Memory usage, 147 MB.')
+    expect(live.trigger().getAttribute('aria-label')).toContain('Memory Usage, 147 MB.')
     expect(live.trigger().getAttribute('aria-label')).toContain('Search Indexer 6%, Results 44%')
 
     const large = await mountIndicator({ resultBytes: 1024 * MB, resultBudget: 2048 * MB, pin: false })
@@ -405,7 +405,7 @@ describe('MemoryIndicator live label and quick-free actions', () => {
     expect(view.results.removeEntry).not.toHaveBeenCalled()
 
     const closeAll = view.panel().querySelector<HTMLButtonElement>('.memory-close-all')!
-    expect(closeAll.textContent).toBe('Close all')
+    expect(closeAll.textContent).toBe('Close All')
     closeAll.focus()
     await act(async () => { closeAll.click() })
     expect(view.results.closeAllResults).toHaveBeenCalledTimes(1)
