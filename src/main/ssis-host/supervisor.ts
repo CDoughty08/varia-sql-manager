@@ -734,15 +734,19 @@ export class SsisHostSupervisor {
   async restart(): Promise<void> {
     if (!this.supported || this.closing) return
     this.losses = []
+    const genBefore = this.generation
     await this.retireActive('manual')
-    if (!this.closing) this.setState({ status: 'standby' })
+    if (!this.closing && !this.connection && this.generation === genBefore) this.setState({ status: 'standby' })
   }
 
   /** Tears down any running Varia.SsisHost on renderer reload/crash and returns cleanly to Standby (0 MB). */
   async reset(): Promise<void> {
     if (!this.supported || this.closing) return
+    const genBefore = this.generation
     await this.retireActive('reload')
-    if (!this.closing && this.snapshot.status !== 'failed') this.setState({ status: 'standby' })
+    if (!this.closing && !this.connection && this.generation === genBefore && this.snapshot.status !== 'failed') {
+      this.setState({ status: 'standby' })
+    }
   }
 
   /** Permanently stops Varia.SsisHost (idempotent; safe to call when Standby/never spawned or on non-Windows). */

@@ -358,7 +358,10 @@ export class SsisProjectHydrator {
     }
 
     if (isStillOpen && !isStillOpen()) {
-      if (newlyRegistered.size > 0) this.deps.registry.deleteHandles(newlyRegistered)
+      if (newlyRegistered.size > 0) {
+        this.deps.registry.deleteHandles(newlyRegistered)
+        for (const id of newlyRegistered) solution.ownedHandleIds.delete(id)
+      }
       return false
     }
 
@@ -366,6 +369,7 @@ export class SsisProjectHydrator {
       ...prev,
       name: refreshed.name,
       trusted,
+      startup: rec.summary.startup,
       state: refreshed.locked ? 'locked' : 'loaded',
       vaultUnlocked: refreshed.locked ? false : prev.vaultUnlocked,
       deploymentModel: refreshed.deploymentModel,
