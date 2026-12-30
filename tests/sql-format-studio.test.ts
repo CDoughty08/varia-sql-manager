@@ -1050,6 +1050,12 @@ describe('SqlFormattingPreview & SqlFormattingStudio UI invariants (H1, M1, M5, 
     }
   })
 
+  it('leaves a four-pixel gap between the modified dot and its formatting rule label', () => {
+    const styles = (selector: string) => Object.fromEntries(stylesheetRules().filter(rule => rule.selector === selector && !rule.at.length).flatMap(rule => rule.declarations).map(item => [item.property, item.value]))
+    const offset = styles('.sql-fmt-rule-title-row > .options-row-dot')['inset-inline-start']
+    expect(-parseFloat(offset) - parseFloat(styles('.options-row-dot').width)).toBe(4)
+  })
+
   it('calls the rules of a report what the page calls them', async () => {
     const host = document.createElement('div')
     document.body.appendChild(host)

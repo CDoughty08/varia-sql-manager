@@ -199,17 +199,20 @@ describe('domThemeTarget', () => {
     expect(forceTokenization.mock.invocationCallOrder[0]).toBeGreaterThan(monaco.editor.setTheme.mock.invocationCallOrder[0]!)
   })
   it('gives Monaco the high-contrast palette of the system background in forced colors, whatever the theme, and the theme again afterwards', () => {
-    const { media, scheme, system, monaco, target } = fakeDom(true)
+    const { media, scheme, system, monaco, target, properties } = fakeDom(true)
+    const preview = () => ['kw', 'fn', 'str', 'num', 'cm', 'op', 'delimiter'].map(token => properties.get('--hc-sql-' + token)?.toUpperCase())
     const last = () => monaco.editor.defineTheme.mock.lastCall as unknown as [string, { base: string; rules: unknown[] }]
     system.canvas = 'rgb(255, 255, 255)'
     target.apply(resolveBuiltin('dark'))
     // Under the name every editor opens with, so none brings the theme's own colors back.
     expect(last()).toEqual(['varia', { base: 'hc-light', inherit: true, rules: [], colors: {} }])
+    expect(preview()).toEqual(['#0000FF', '#C700C7', '#B5200D', '#098658', '#008000', '#778899', '#000000'])
     expect(monaco.editor.setTheme).toHaveBeenLastCalledWith('varia')
     // Another contrast theme flips the color scheme while forced colors stay on.
     system.canvas = 'rgb(32, 32, 32)'
     scheme.change()
     expect(last()[1].base).toBe('hc-black')
+    expect(preview()).toEqual(['#569CD6', '#FF00FF', '#FF0000', '#FFFFFF', '#608B4E', '#778899', '#FFFF00'])
     media.matches = false
     media.change()
     expect(last()).toEqual(['varia', expect.objectContaining({ base: 'vs-dark' })])

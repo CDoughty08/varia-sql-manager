@@ -269,7 +269,7 @@ export default function ShortcutsPage({ draft, stored, onChange, platform, files
       </>}
     </div>
     {view === 'mouse'
-      ? <div className="shortcuts-mouse-wrap"><MouseView draft={draft} onChange={onChange} platform={platform} search={query} onOpenPage={onOpenPage} multiCursorModifier={linked?.multiCursorModifier} /></div>
+      ? <div className="shortcuts-mouse-wrap"><MouseView draft={draft} onChange={onChange} platform={platform} search={query} onClearFilters={clearFilters} onOpenPage={onOpenPage} multiCursorModifier={linked?.multiCursorModifier} /></div>
       : <>
         <ShortcutTable groups={groups} platform={platform} gestures={gestures} onShowMouse={showMouse}
           selected={current ? selectionOf(current) : undefined}

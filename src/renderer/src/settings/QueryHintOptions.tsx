@@ -29,10 +29,11 @@ function effective(hints: QueryHintDraft, id: QueryHintId, provider: ProviderId)
 }
 
 /** Shared by hint pages, provider overrides, Search and Modified. */
-export function effectiveModeSummary(hints: QueryHintDraft, key: string) {
+export function effectiveModeSummary(hints: QueryHintDraft, key: string, view: 'grouped' | 'results' = 'results') {
   const row = modes.get(key)
   if (!row?.id) return
   const { id, provider } = row
+  if (provider && view === 'grouped') return effective(hints, id, provider)
   return (provider ? [provider] : providerIds).map(engine => `${providers[engine]} · ${effective(hints, id, engine)}`).join(' · ')
 }
 

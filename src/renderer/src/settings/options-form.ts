@@ -70,10 +70,13 @@ export interface SettingRow {
   readonly changed: boolean
   readonly disabled: boolean
 }
-/** A label that repeats its group's name ("Output type · Visibility"), split so a row under that heading can leave the repeat out. */
-export function labelParts(def: SettingDef): { readonly prefix: string; readonly own: string } {
+/** In "Output type · Visibility", the hint heading supplies the first part and an override heading supplies the last. */
+export function labelParts(def: SettingDef): { readonly prefix?: string; readonly own: string; readonly suffix?: string } {
   const prefix = def.group ? `${def.group} · ` : ''
-  return prefix && def.label.startsWith(prefix) ? { prefix, own: def.label.slice(prefix.length) } : { prefix: '', own: def.label }
+  if (prefix && def.label.startsWith(prefix)) return { prefix, own: def.label.slice(prefix.length) }
+  const suffix = ' · Visibility'
+  if (def.group === 'Visibility overrides' && def.label.endsWith(suffix)) return { own: def.label.slice(0, -suffix.length), suffix }
+  return { own: def.label }
 }
 
 export interface RowGroup { readonly label?: string; readonly description?: string; readonly rows: readonly SettingRow[] }
@@ -151,7 +154,7 @@ export function settingRow(def: SettingDef, draft: OptionsDraft, correcting?: Se
   }
 }
 // Share the same draft and reset behavior on General. Search and Modified still list each setting once under Appearance.
-const onOptionsPage = (def: SettingDef, pageId: string) => def.page === pageId || (pageId === 'textEditor.queryHints.general'
+export const onOptionsPage = (def: SettingDef, pageId: string) => def.page === pageId || (pageId === 'textEditor.queryHints.general'
   && (def.key === 'textEditor.queryHints.appearance.align' || def.key === 'textEditor.queryHints.appearance.maxGap'))
 
 /**
