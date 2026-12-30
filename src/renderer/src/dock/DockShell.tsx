@@ -228,7 +228,8 @@ function DockShellInner<
 
   function ensureMainWorkspace(focus?: () => boolean): boolean {
     if (workbench.workspace && workbench.workspace.active !== workspace) {
-      return workbench.workspace.switchTo(workspace, focus ? { focus } : {})
+      const deferFocus = hiddenRef.current ? focus : undefined
+      return workbench.workspace.switchTo(workspace, deferFocus ? { focus: deferFocus } : {}) && !!deferFocus
     }
     return false
   }

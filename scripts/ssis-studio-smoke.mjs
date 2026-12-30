@@ -2241,7 +2241,9 @@ try {
     await menubar(page).getByRole('menuitem', { name: 'Window', exact: true }).click()
     const winMenuPopout = openMenus(page).first()
     await expect(winMenuPopout).toBeVisible()
-    await winMenuPopout.getByRole('menuitem', { name: 'Properties', exact: true }).click()
+    const propertiesItem = winMenuPopout.getByRole('menuitemcheckbox', { name: 'Properties', exact: true })
+    await expect(propertiesItem).toHaveAttribute('aria-checked', 'false')
+    await propertiesItem.click()
   }
   const propsRegionPopout = ssisPane(page, 'properties')
   await expect(propsRegionPopout).toBeVisible({ timeout: 10_000 })
