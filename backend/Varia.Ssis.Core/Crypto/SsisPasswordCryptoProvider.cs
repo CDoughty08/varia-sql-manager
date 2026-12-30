@@ -1698,7 +1698,6 @@ public sealed class SsisPasswordCryptoProvider : ISsisPasswordCrypto
             if (ConnectionStringSanitizer.TryExtractAndStripSensitiveKeys(connStrAttr.Value, out var extractedSecrets, out var sanitizedConnectionString))
             {
                 connStrAttr.Value = sanitizedConnectionString;
-                var emittedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 foreach (var (rawKey, secretValue) in extractedSecrets)
                 {
                     if (secretValue.Length == 0)
@@ -1709,27 +1708,35 @@ public sealed class SsisPasswordCryptoProvider : ISsisPasswordCrypto
                     var isPrimaryPassword = rawKey.Equals("Password", StringComparison.OrdinalIgnoreCase)
                         || rawKey.Equals("Pwd", StringComparison.OrdinalIgnoreCase);
                     var nameAttr = isPrimaryPassword ? "Password" : rawKey;
-                    if (!emittedNames.Add(nameAttr))
-                    {
-                        continue;
-                    }
 
-                    var hasExistingNode = isPrimaryPassword
-                        ? cmEl.Elements().Any(e =>
+                    var existingNodes = isPrimaryPassword
+                        ? cmEl.Elements().Where(e =>
                             (e.Name == SsisNamespaces.Dts + "Password"
-                                && (e.Attribute(SsisNamespaces.Dts + "Name")?.Value is null or "Password"))
-                            || IsEncryptedDataElement(e))
-                        : cmEl.Elements().Any(e =>
+                                && (e.Attribute(SsisNamespaces.Dts + "Name") is null
+                                    || string.Equals(e.Attribute(SsisNamespaces.Dts + "Name")!.Value, "Password", StringComparison.OrdinalIgnoreCase)
+                                    || string.Equals(e.Attribute(SsisNamespaces.Dts + "Name")!.Value, "Pwd", StringComparison.OrdinalIgnoreCase)))
+                            || IsEncryptedDataElement(e)).ToList()
+                        : cmEl.Elements().Where(e =>
                             e.Name == SsisNamespaces.Dts + "Password"
-                            && string.Equals(e.Attribute(SsisNamespaces.Dts + "Name")?.Value, nameAttr, StringComparison.OrdinalIgnoreCase));
+                            && string.Equals(e.Attribute(SsisNamespaces.Dts + "Name")?.Value, nameAttr, StringComparison.OrdinalIgnoreCase)).ToList();
 
-                    if (!hasExistingNode)
+                    var newPasswordEl = new XElement(
+                        SsisNamespaces.Dts + "Password",
+                        new XAttribute(SsisNamespaces.Dts + "Name", nameAttr),
+                        new XAttribute("Sensitive", "1"),
+                        secretValue);
+
+                    if (existingNodes.Count > 0)
                     {
-                        cmEl.Add(new XElement(
-                            SsisNamespaces.Dts + "Password",
-                            new XAttribute(SsisNamespaces.Dts + "Name", nameAttr),
-                            new XAttribute("Sensitive", "1"),
-                            secretValue));
+                        existingNodes[0].ReplaceWith(newPasswordEl);
+                        for (var i = 1; i < existingNodes.Count; i++)
+                        {
+                            existingNodes[i].Remove();
+                        }
+                    }
+                    else
+                    {
+                        cmEl.Add(newPasswordEl);
                     }
                 }
             }
@@ -1770,20 +1777,44 @@ public sealed class SsisPasswordCryptoProvider : ISsisPasswordCrypto
                         continue;
                     }
 
-                    var targetElemName = localName is "Password" or "ServerPassword" or "ProxyPassword" or "FtpPassword" or "SmtpPassword"
-                        ? SsisNamespaces.Dts + localName
-                        : SsisNamespaces.Dts + "Password";
-                    var hasExistingChild = el.Elements().Any(c =>
-                        c.Name.LocalName.Equals(localName, StringComparison.OrdinalIgnoreCase)
-                        || (c.Name == SsisNamespaces.Dts + "Password"
-                            && string.Equals(c.Attribute(SsisNamespaces.Dts + "Name")?.Value, localName, StringComparison.OrdinalIgnoreCase)));
-                    if (!hasExistingChild)
+                    var canonicalElementLocalName =
+                        localName.Equals("Password", StringComparison.OrdinalIgnoreCase) ? "Password" :
+                        localName.Equals("ServerPassword", StringComparison.OrdinalIgnoreCase) ? "ServerPassword" :
+                        localName.Equals("ProxyPassword", StringComparison.OrdinalIgnoreCase) ? "ProxyPassword" :
+                        localName.Equals("FtpPassword", StringComparison.OrdinalIgnoreCase) ? "FtpPassword" :
+                        localName.Equals("SmtpPassword", StringComparison.OrdinalIgnoreCase) ? "SmtpPassword" :
+                        "Password";
+                    var targetElemName = SsisNamespaces.Dts + canonicalElementLocalName;
+                    var isPrimaryAttr = localName.Equals("Password", StringComparison.OrdinalIgnoreCase)
+                        || localName.Equals("Pwd", StringComparison.OrdinalIgnoreCase);
+                    var existingChildren = isPrimaryAttr
+                        ? el.Elements().Where(c =>
+                            c.Name.LocalName.Equals("Password", StringComparison.OrdinalIgnoreCase)
+                            && (c.Attribute(SsisNamespaces.Dts + "Name") is null
+                                || string.Equals(c.Attribute(SsisNamespaces.Dts + "Name")!.Value, "Password", StringComparison.OrdinalIgnoreCase)
+                                || string.Equals(c.Attribute(SsisNamespaces.Dts + "Name")!.Value, "Pwd", StringComparison.OrdinalIgnoreCase))).ToList()
+                        : el.Elements().Where(c =>
+                            c.Name.LocalName.Equals(localName, StringComparison.OrdinalIgnoreCase)
+                            || (c.Name == SsisNamespaces.Dts + "Password"
+                                && string.Equals(c.Attribute(SsisNamespaces.Dts + "Name")?.Value, localName, StringComparison.OrdinalIgnoreCase))).ToList();
+
+                    var newChild = new XElement(
+                        targetElemName,
+                        new XAttribute(SsisNamespaces.Dts + "Name", localName),
+                        new XAttribute("Sensitive", "1"),
+                        secretVal);
+
+                    if (existingChildren.Count > 0)
                     {
-                        el.Add(new XElement(
-                            targetElemName,
-                            new XAttribute(SsisNamespaces.Dts + "Name", localName),
-                            new XAttribute("Sensitive", "1"),
-                            secretVal));
+                        existingChildren[0].ReplaceWith(newChild);
+                        for (var i = 1; i < existingChildren.Count; i++)
+                        {
+                            existingChildren[i].Remove();
+                        }
+                    }
+                    else
+                    {
+                        el.Add(newChild);
                     }
                 }
             }

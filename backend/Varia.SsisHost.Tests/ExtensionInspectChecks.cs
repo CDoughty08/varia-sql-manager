@@ -282,5 +282,127 @@ WHERE dt &gt;= '2026-01-01'</QueryText>
         var nestedDiags = (List<object?>)nestedApply["diagnostics"]!;
         check(nestedDiags.Count == 1 && (string)((Dictionary<string, object?>)nestedDiags[0]!)["code"]! == "EXT_PROP_COMPLEX_ELEMENT",
             "M3: emits EXT_PROP_COMPLEX_ELEMENT diagnostic for nested XML element");
+
+        // 10. UI-516 (#1744): IsEncryptedPackageXml accurately detects levels 1..4 (numeric/named, attribute & legacy DTS:Property),
+        //     <EncryptedData> / <DTS:EncryptedData>, inline Salt+IV, and omitted ProtectionLevel, while allowing 0 and 5 (ServerStorage).
+        check(!ExtensionReflectionCore.IsEncryptedPackageXml(sampleXml),
+            "UI-516: ProtectionLevel=0 (DontSaveSensitive) is not encrypted");
+        check(!ExtensionReflectionCore.IsEncryptedPackageXml(sampleXml.Replace("DTS:ProtectionLevel=\"0\"", "DTS:ProtectionLevel=\"DontSaveSensitive\"")),
+            "UI-516: ProtectionLevel=DontSaveSensitive is not encrypted");
+        check(!ExtensionReflectionCore.IsEncryptedPackageXml(sampleXml.Replace("DTS:ProtectionLevel=\"0\"", "DTS:ProtectionLevel=\"5\"")),
+            "UI-516: ProtectionLevel=5 (ServerStorage) is not encrypted");
+        check(!ExtensionReflectionCore.IsEncryptedPackageXml(sampleXml.Replace("DTS:ProtectionLevel=\"0\"", "DTS:ProtectionLevel=\"ServerStorage\"")),
+            "UI-516: ProtectionLevel=ServerStorage is not encrypted");
+        check(!ExtensionReflectionCore.IsEncryptedPackageXml(
+                "<?xml version=\"1.0\"?><DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\" DTS:ProtectionLevel=\"5\"><DTS:Property DTS:Name=\"Param\" DTS:Sensitive=\"1\"></DTS:Property></DTS:Executable>"),
+            "UI-516: ServerStorage (5) with bare DTS:Sensitive=\"1\" and no encrypted payload is not encrypted");
+        check(!ExtensionReflectionCore.IsEncryptedPackageXml(
+                "<?xml version=\"1.0\"?><DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\"><DTS:Property DTS:Name=\"ProtectionLevel\">0</DTS:Property></DTS:Executable>"),
+            "UI-516: Legacy DTS:Property ProtectionLevel=0 is not encrypted");
+        check(!ExtensionReflectionCore.IsEncryptedPackageXml(
+                "<?xml version=\"1.0\"?><DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\"><DTS:Property DTS:Name=\"ProtectionLevel\">5</DTS:Property></DTS:Executable>"),
+            "UI-516: Legacy DTS:Property ProtectionLevel=5 (ServerStorage) is not encrypted");
+        check(!ExtensionReflectionCore.IsEncryptedPackageXml(
+                "<?xml version=\"1.0\"?><DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\" DTS:ProtectionLevel=\"0\"><!-- DTS:ProtectionLevel=\"2\" --></DTS:Executable>"),
+            "UI-516: Commented ProtectionLevel=2 inside ProtectionLevel=0 is not treated as encrypted");
+
+        foreach (var encToken in new[]
+        {
+            "1", "2", "3", "4",
+            "EncryptSensitiveWithUserKey", "EncryptSensitiveWithPassword",
+            "EncryptAllWithPassword", "EncryptAllWithUserKey"
+        })
+        {
+            var attrXml = sampleXml.Replace("DTS:ProtectionLevel=\"0\"", $"DTS:ProtectionLevel=\"{encToken}\"");
+            check(ExtensionReflectionCore.IsEncryptedPackageXml(attrXml),
+                $"UI-516: Attribute DTS:ProtectionLevel=\"{encToken}\" detected as encrypted");
+
+            var legacyXml = $"<?xml version=\"1.0\"?><DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\"><DTS:Property DTS:Name=\"ProtectionLevel\">{encToken}</DTS:Property></DTS:Executable>";
+            check(ExtensionReflectionCore.IsEncryptedPackageXml(legacyXml),
+                $"UI-516: Legacy DTS:Property ProtectionLevel={encToken} detected as encrypted");
+        }
+
+        check(ExtensionReflectionCore.IsEncryptedPackageXml(
+                "<?xml version=\"1.0\"?><DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\" DTS:ObjectName=\"OmittedProt\" />"),
+            "UI-516: Omitted ProtectionLevel defaults to EncryptSensitiveWithUserKey (encrypted)");
+        check(ExtensionReflectionCore.IsEncryptedPackageXml(
+                "<EncryptedData xmlns=\"http://www.w3.org/2001/04/xmlenc#\"><CipherData><CipherValue>abc</CipherValue></CipherData></EncryptedData>"),
+            "UI-516: Root <EncryptedData> detected as encrypted");
+        check(ExtensionReflectionCore.IsEncryptedPackageXml(
+                "<DTS:EncryptedData xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\"><CipherData><CipherValue>abc</CipherValue></CipherData></DTS:EncryptedData>"),
+            "UI-516: Prefixed root <DTS:EncryptedData> detected as encrypted");
+        check(ExtensionReflectionCore.IsEncryptedPackageXml(
+                "<?xml version=\"1.0\"?><DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\" DTS:ProtectionLevel=\"0\"><DTS:Property DTS:Name=\"P\"><DTS:EncryptedData /></DTS:Property></DTS:Executable>"),
+            "UI-516: Nested prefixed <DTS:EncryptedData> inside ProtectionLevel=0 detected as encrypted");
+        check(ExtensionReflectionCore.IsEncryptedPackageXml(
+                "<?xml version=\"1.0\"?><DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\" DTS:ProtectionLevel=\"5\"><DTS:Property DTS:Name=\"P\" DTS:Salt=\"AAAA\" DTS:IV=\"BBBB\">CIPHER</DTS:Property></DTS:Executable>"),
+            "UI-516: Inline Salt+IV inside ServerStorage (5) detected as encrypted");
+        check(ExtensionReflectionCore.IsEncryptedPackageXml(
+                "<?xml version=\"1.0\"?><DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\"><DTS:Property DTS:Name=\"ProtectionLevel\" DTS:Salt=\"AAAA\" DTS:IV=\"BBBB\">0</DTS:Property></DTS:Executable>"),
+            "UI-516: Inline Salt+IV on legacy ProtectionLevel property element detected as encrypted");
+        check(ExtensionReflectionCore.IsEncryptedPackageXml("<DTS:Executable broken"),
+            "UI-516: Malformed XML fails closed as encrypted");
+
+        // End-to-end ApplyAndValidate: ServerStorage (5) succeeds without ManagedDTS, while ProtectionLevel="1" and nested <DTS:EncryptedData> fail closed!
+        var serverStorageXml = sampleXml.Replace("DTS:ProtectionLevel=\"0\"", "DTS:ProtectionLevel=\"5\"");
+        var ssApply = ExtensionReflectionCore.ApplyAndValidate(
+            null,
+            serverStorageXml,
+            null,
+            "16.0",
+            "task",
+            "{AAAA1111-1111-1111-1111-111111111111}",
+            null,
+            "Run BigQuery Extract",
+            null,
+            null,
+            new[] { new ExtensionPropertyUpdate("TimeoutSeconds", 240L, false) });
+        check(ssApply["ok"] is true && ssApply["changed"] is true,
+            "UI-516: ApplyAndValidate permits unencrypted ServerStorage (ProtectionLevel=5) without ManagedDTS");
+
+        var prot1ApplyBlocked = false;
+        try
+        {
+            ExtensionReflectionCore.ApplyAndValidate(
+                null,
+                sampleXml.Replace("DTS:ProtectionLevel=\"0\"", "DTS:ProtectionLevel=\"1\""),
+                null,
+                "16.0",
+                "task",
+                "{AAAA1111-1111-1111-1111-111111111111}",
+                null,
+                "Run BigQuery Extract",
+                null,
+                null,
+                new[] { new ExtensionPropertyUpdate("TimeoutSeconds", 240L, false) });
+        }
+        catch (RequestException ex) when (ex.Code == "SSIS_RUNTIME_MISSING")
+        {
+            prot1ApplyBlocked = true;
+        }
+        check(prot1ApplyBlocked, "UI-516: ApplyAndValidate fails closed on ProtectionLevel=1 without ManagedDTS");
+
+        var dtsEncApplyBlocked = false;
+        try
+        {
+            var prefixedNestedXml = sampleXml.Replace("</DTS:Executables>", "</DTS:Executables><DTS:Property DTS:Name=\"Secret\"><DTS:EncryptedData /></DTS:Property>");
+            ExtensionReflectionCore.ApplyAndValidate(
+                null,
+                prefixedNestedXml,
+                null,
+                "16.0",
+                "task",
+                "{AAAA1111-1111-1111-1111-111111111111}",
+                null,
+                "Run BigQuery Extract",
+                null,
+                null,
+                new[] { new ExtensionPropertyUpdate("TimeoutSeconds", 240L, false) });
+        }
+        catch (RequestException ex) when (ex.Code == "SSIS_RUNTIME_MISSING")
+        {
+            dtsEncApplyBlocked = true;
+        }
+        check(dtsEncApplyBlocked, "UI-516: ApplyAndValidate fails closed on prefixed <DTS:EncryptedData> without ManagedDTS");
     }
 }

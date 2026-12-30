@@ -148,11 +148,15 @@ internal static class SsisCoreAuditChecks
             && !encConmgr.Contains("ElemSmtpSecret!8", StringComparison.Ordinal),
             "P0-04: EncryptConnectionManagerXml encrypts both ServerPassword/ProxyPassword/FtpPassword/SmtpPassword attributes and elements");
         var decConmgr = crypto.DecryptConnectionManagerXml(encConmgr, pw);
-        check(decConmgr.Contains("ElemServerSecret!5", StringComparison.Ordinal)
-            && decConmgr.Contains("ElemProxySecret!6", StringComparison.Ordinal)
-            && decConmgr.Contains("ElemFtpSecret!7", StringComparison.Ordinal)
-            && decConmgr.Contains("ElemSmtpSecret!8", StringComparison.Ordinal),
-            "P0-04: DecryptConnectionManagerXml recovers ServerPassword, ProxyPassword, FtpPassword, and SmtpPassword elements");
+        check(decConmgr.Contains("FtpServerSecret!1", StringComparison.Ordinal)
+            && decConmgr.Contains("ProxySecret!2", StringComparison.Ordinal)
+            && decConmgr.Contains("FtpSecret!3", StringComparison.Ordinal)
+            && decConmgr.Contains("SmtpSecret!4", StringComparison.Ordinal)
+            && !decConmgr.Contains("ElemServerSecret!5", StringComparison.Ordinal)
+            && !decConmgr.Contains("ElemProxySecret!6", StringComparison.Ordinal)
+            && !decConmgr.Contains("ElemFtpSecret!7", StringComparison.Ordinal)
+            && !decConmgr.Contains("ElemSmtpSecret!8", StringComparison.Ordinal),
+            "P0-04 / UI-510: DecryptConnectionManagerXml recovers updated ServerPassword, ProxyPassword, FtpPassword, and SmtpPassword attribute secrets");
 
         // Attribute-only sensitive password attributes on .conmgr and package-level .dtsx FTP/HTTP/SMTP connections
         const string attrOnlyConmgrXml = """

@@ -2124,16 +2124,81 @@ public sealed class RemoteAppSessionService : IAsyncDisposable
         return results;
     }
 
-    private static string? TryExtractSimpleStringLiteral(string? expr)
+    internal static string? TryExtractSimpleStringLiteral(string? expr)
     {
         if (string.IsNullOrWhiteSpace(expr)) return null;
         var t = expr!.Trim();
-        if (t.Length >= 2 && t[0] == '"' && t[^1] == '"')
+        if (t.Length < 2 || t[0] != '"') return null;
+
+        var sb = new StringBuilder(t.Length - 2);
+        var pos = 1;
+        while (pos < t.Length)
         {
-            var inner = t[1..^1];
-            if (!inner.Contains('"')) return inner.Replace(@"\\", @"\");
+            var c = t[pos++];
+            if (c == '\0') return null;
+            if (c == '"')
+            {
+                // Trailing content after closing quote means a compound expression (e.g. "a" + "b"); fail closed.
+                return pos == t.Length ? sb.ToString() : null;
+            }
+            if (c == '\\')
+            {
+                if (pos >= t.Length) return null;
+                var esc = t[pos++];
+                switch (esc)
+                {
+                    case '"': sb.Append('"'); break;
+                    case '\'': sb.Append('\''); break;
+                    case '\\': sb.Append('\\'); break;
+                    case '?': sb.Append('?'); break;
+                    case 'n': sb.Append('\n'); break;
+                    case 'r': sb.Append('\r'); break;
+                    case 't': sb.Append('\t'); break;
+                    case 'b': sb.Append('\b'); break;
+                    case 'f': sb.Append('\f'); break;
+                    case 'a': sb.Append('\a'); break;
+                    case 'v': sb.Append('\v'); break;
+                    case '0': return null; // Fail closed on NUL-byte escape smuggling.
+                    case 'x':
+                    case 'u':
+                        if (pos + 4 <= t.Length && TryParseHex4(t, pos, out var codeUnit))
+                        {
+                            if (codeUnit == 0) return null;
+                            sb.Append((char)codeUnit);
+                            pos += 4;
+                        }
+                        else
+                        {
+                            return null;
+                        }
+                        break;
+                    default:
+                        return null;
+                }
+            }
+            else
+            {
+                sb.Append(c);
+            }
         }
+
         return null;
+    }
+
+    private static bool TryParseHex4(string text, int startIndex, out ushort value)
+    {
+        value = 0;
+        for (var i = 0; i < 4; i++)
+        {
+            var ch = text[startIndex + i];
+            int digit;
+            if (ch >= '0' && ch <= '9') digit = ch - '0';
+            else if (ch >= 'a' && ch <= 'f') digit = 10 + (ch - 'a');
+            else if (ch >= 'A' && ch <= 'F') digit = 10 + (ch - 'A');
+            else return false;
+            value = (ushort)((value << 4) | digit);
+        }
+        return true;
     }
 
     private static bool IsTruthyFlag(string? value)

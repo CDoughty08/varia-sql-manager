@@ -286,11 +286,69 @@ internal sealed class MetadataRefreshHandler : ISsisHostHandler
     internal static bool ResolveAllowRemoteAppUserKey(bool isRemoteAppPipeSession, bool requestedAllowUserKey) =>
         isRemoteAppPipeSession && requestedAllowUserKey;
 
-    internal static void ValidatePackageEncryptionFailClosed(
-        string packageXml,
-        string? packagePassword,
-        bool allowLocalUserKey = false,
-        string operationLabel = "refreshing metadata")
+    internal readonly struct PackageEncryptionScanResult
+    {
+        public PackageEncryptionScanResult(
+            bool hasDeclaredProtectionLevel,
+            bool anyUserKeyProtectionLevel,
+            bool anyPasswordProtectionLevel,
+            bool anyUnknownProtectionLevel,
+            bool rootIsEncryptedData,
+            bool rootIsExecutable,
+            bool rootHasSalt,
+            bool hasDpapiEncryptedData,
+            bool hasPasswordEncryptedData,
+            bool hasInlineSaltIv)
+        {
+            HasDeclaredProtectionLevel = hasDeclaredProtectionLevel;
+            AnyUserKeyProtectionLevel = anyUserKeyProtectionLevel;
+            AnyPasswordProtectionLevel = anyPasswordProtectionLevel;
+            AnyUnknownProtectionLevel = anyUnknownProtectionLevel;
+            RootIsEncryptedData = rootIsEncryptedData;
+            RootIsExecutable = rootIsExecutable;
+            RootHasSalt = rootHasSalt;
+            HasDpapiEncryptedData = hasDpapiEncryptedData;
+            HasPasswordEncryptedData = hasPasswordEncryptedData;
+            HasInlineSaltIv = hasInlineSaltIv;
+        }
+
+        public bool HasDeclaredProtectionLevel { get; }
+        public bool AnyUserKeyProtectionLevel { get; }
+        public bool AnyPasswordProtectionLevel { get; }
+        public bool AnyUnknownProtectionLevel { get; }
+        public bool RootIsEncryptedData { get; }
+        public bool RootIsExecutable { get; }
+        public bool RootHasSalt { get; }
+        public bool HasDpapiEncryptedData { get; }
+        public bool HasPasswordEncryptedData { get; }
+        public bool HasInlineSaltIv { get; }
+
+        public bool IsPasswordProtected => AnyPasswordProtectionLevel || (RootIsEncryptedData && RootHasSalt);
+
+        // ManagedDTS defaults an omitted ProtectionLevel on <DTS:Executable> to EncryptSensitiveWithUserKey (1).
+        public bool IsDefaultOmittedUserKey =>
+            !HasDeclaredProtectionLevel
+            && RootIsExecutable
+            && !RootIsEncryptedData
+            && !HasPasswordEncryptedData
+            && !HasInlineSaltIv;
+
+        public bool IsUserKeyProtected =>
+            AnyUserKeyProtectionLevel
+            || (RootIsEncryptedData && !RootHasSalt)
+            || IsDefaultOmittedUserKey;
+
+        public bool IsEncryptedPackage =>
+            RootIsEncryptedData
+            || IsUserKeyProtected
+            || IsPasswordProtected
+            || AnyUnknownProtectionLevel
+            || HasDpapiEncryptedData
+            || HasPasswordEncryptedData
+            || HasInlineSaltIv;
+    }
+
+    internal static PackageEncryptionScanResult ScanPackageEncryption(string packageXml, int maxDepth = 0)
     {
         var settings = new XmlReaderSettings
         {
@@ -304,125 +362,156 @@ internal sealed class MetadataRefreshHandler : ISsisHostHandler
         var hasDeclaredProt = false;
         var anyUserKeyProt = false;
         var anyPasswordProt = false;
+        var anyUnknownProt = false;
         var rootIsEncryptedData = false;
         var rootIsExecutable = false;
         var rootHasSalt = false;
         var hasDpapiEncryptedData = false;
         var hasPasswordEncryptedData = false;
         var hasInlineSaltIv = false;
-        static bool IsUserKeyToken(string? v)
+
+        static void ClassifyProtectionLevel(string? raw, ref bool hasDeclared, ref bool anyUserKey, ref bool anyPassword, ref bool anyUnknown)
         {
-            var t = (v ?? string.Empty).Trim();
-            return t == "1" || t == "4"
-                || t.Equals("EncryptSensitiveWithUserKey", StringComparison.OrdinalIgnoreCase)
-                || t.Equals("EncryptAllWithUserKey", StringComparison.OrdinalIgnoreCase);
-        }
-        static bool IsPasswordToken(string? v)
-        {
-            var t = (v ?? string.Empty).Trim();
-            return t == "2" || t == "3"
-                || t.Equals("EncryptSensitiveWithPassword", StringComparison.OrdinalIgnoreCase)
-                || t.Equals("EncryptAllWithPassword", StringComparison.OrdinalIgnoreCase);
-        }
-        try
-        {
-            using var sr = new StringReader(packageXml);
-            using var reader = XmlReader.Create(sr, settings);
-            var rootSeen = false;
-            var rootDepth = -1;
-            var needRead = true;
-            while (!reader.EOF && (!needRead || reader.Read()))
+            var t = (raw ?? string.Empty).Trim();
+            if (t.Length == 0) return;
+            hasDeclared = true;
+            if (t == "0" || t.Equals("DontSaveSensitive", StringComparison.OrdinalIgnoreCase)
+                || t == "5" || t.Equals("ServerStorage", StringComparison.OrdinalIgnoreCase))
             {
-                needRead = true;
-                if (reader.NodeType != XmlNodeType.Element) continue;
-                var currentDepth = reader.Depth;
-                var localName = reader.LocalName;
+                return;
+            }
+            if (t == "1" || t == "4"
+                || t.Equals("EncryptSensitiveWithUserKey", StringComparison.OrdinalIgnoreCase)
+                || t.Equals("EncryptAllWithUserKey", StringComparison.OrdinalIgnoreCase))
+            {
+                anyUserKey = true;
+                return;
+            }
+            if (t == "2" || t == "3"
+                || t.Equals("EncryptSensitiveWithPassword", StringComparison.OrdinalIgnoreCase)
+                || t.Equals("EncryptAllWithPassword", StringComparison.OrdinalIgnoreCase))
+            {
+                anyPassword = true;
+                return;
+            }
+            anyUnknown = true;
+        }
 
-                if (!rootSeen)
-                {
-                    rootSeen = true;
-                    rootDepth = currentDepth;
-                    if (localName.Equals("EncryptedData", StringComparison.OrdinalIgnoreCase))
-                    {
-                        rootIsEncryptedData = true;
-                        var saltAttr = ReadOptionalSalt(reader);
-                        rootHasSalt = !string.IsNullOrWhiteSpace(saltAttr);
-                        if (rootHasSalt) hasPasswordEncryptedData = true;
-                        else hasDpapiEncryptedData = true;
-                    }
-                    else if (localName == "Executable")
-                    {
-                        rootIsExecutable = true;
-                        var attrProt = (reader.GetAttribute("ProtectionLevel", "www.microsoft.com/SqlServer/Dts")
-                            ?? reader.GetAttribute("DTS:ProtectionLevel")
-                            ?? reader.GetAttribute("ProtectionLevel"))?.Trim();
-                        if (!string.IsNullOrEmpty(attrProt))
-                        {
-                            hasDeclaredProt = true;
-                            if (IsUserKeyToken(attrProt)) anyUserKeyProt = true;
-                            else if (IsPasswordToken(attrProt)) anyPasswordProt = true;
-                        }
-                    }
-                }
-                else if (!rootIsEncryptedData
-                    && rootDepth >= 0
-                    && currentDepth == rootDepth + 1
-                    && localName == "Property")
-                {
-                    var propName = reader.GetAttribute("Name", "www.microsoft.com/SqlServer/Dts")
-                        ?? reader.GetAttribute("DTS:Name")
-                        ?? reader.GetAttribute("Name");
-                    if (string.Equals(propName, "ProtectionLevel", StringComparison.OrdinalIgnoreCase))
-                    {
-                        var propProt = reader.ReadElementContentAsString()?.Trim();
-                        if (!string.IsNullOrEmpty(propProt))
-                        {
-                            hasDeclaredProt = true;
-                            if (IsUserKeyToken(propProt)) anyUserKeyProt = true;
-                            else if (IsPasswordToken(propProt)) anyPasswordProt = true;
-                        }
-                        // ReadElementContentAsString leaves the reader positioned on the next sibling node;
-                        // do not skip over an immediately following <EncryptedData> element in compact XML!
-                        needRead = false;
-                        continue;
-                    }
-                }
+        using var sr = new StringReader(packageXml);
+        using var reader = XmlReader.Create(sr, settings);
+        var rootSeen = false;
+        var rootDepth = -1;
+        var needRead = true;
+        while (!reader.EOF && (!needRead || reader.Read()))
+        {
+            needRead = true;
+            if (maxDepth > 0 && reader.Depth > maxDepth)
+            {
+                throw new XmlException($"Package XML exceeds maximum nesting depth ({maxDepth}).");
+            }
+            if (reader.NodeType != XmlNodeType.Element) continue;
+            var currentDepth = reader.Depth;
+            var localName = reader.LocalName;
 
+            if (!rootSeen)
+            {
+                rootSeen = true;
+                rootDepth = currentDepth;
                 if (localName.Equals("EncryptedData", StringComparison.OrdinalIgnoreCase))
                 {
-                    var salt = ReadOptionalSalt(reader);
-                    if (string.IsNullOrWhiteSpace(salt))
-                        hasDpapiEncryptedData = true;
-                    else
-                        hasPasswordEncryptedData = true;
+                    rootIsEncryptedData = true;
+                    var saltAttr = ReadOptionalSalt(reader);
+                    rootHasSalt = !string.IsNullOrWhiteSpace(saltAttr);
+                    if (rootHasSalt) hasPasswordEncryptedData = true;
+                    else hasDpapiEncryptedData = true;
                 }
-
-                var elemSalt = ReadOptionalSalt(reader);
-                var elemIv = ReadOptionalIv(reader);
-                if (!string.IsNullOrWhiteSpace(elemSalt) && !string.IsNullOrWhiteSpace(elemIv))
+                else if (localName == "Executable")
                 {
-                    hasInlineSaltIv = true;
+                    rootIsExecutable = true;
+                    var attrProt = (reader.GetAttribute("ProtectionLevel", "www.microsoft.com/SqlServer/Dts")
+                        ?? reader.GetAttribute("DTS:ProtectionLevel")
+                        ?? reader.GetAttribute("ProtectionLevel", "www.microsoft.com/SqlServer/SSIS")
+                        ?? reader.GetAttribute("SSIS:ProtectionLevel")
+                        ?? reader.GetAttribute("ProtectionLevel"))?.Trim();
+                    ClassifyProtectionLevel(attrProt, ref hasDeclaredProt, ref anyUserKeyProt, ref anyPasswordProt, ref anyUnknownProt);
                 }
             }
+            else if (!rootIsEncryptedData
+                && rootDepth >= 0
+                && currentDepth == rootDepth + 1
+                && localName == "Property")
+            {
+                var propName = reader.GetAttribute("Name", "www.microsoft.com/SqlServer/Dts")
+                    ?? reader.GetAttribute("DTS:Name")
+                    ?? reader.GetAttribute("Name");
+                if (string.Equals(propName, "ProtectionLevel", StringComparison.OrdinalIgnoreCase))
+                {
+                    var propSalt = ReadOptionalSalt(reader);
+                    var propIv = ReadOptionalIv(reader);
+                    if (!string.IsNullOrWhiteSpace(propSalt) && !string.IsNullOrWhiteSpace(propIv))
+                    {
+                        hasInlineSaltIv = true;
+                    }
+                    var propProt = reader.ReadElementContentAsString()?.Trim();
+                    ClassifyProtectionLevel(propProt, ref hasDeclaredProt, ref anyUserKeyProt, ref anyPasswordProt, ref anyUnknownProt);
+                    // ReadElementContentAsString leaves the reader positioned on the next sibling node;
+                    // do not skip over an immediately following <EncryptedData> element in compact XML!
+                    needRead = false;
+                    continue;
+                }
+            }
+
+            if (localName.Equals("EncryptedData", StringComparison.OrdinalIgnoreCase))
+            {
+                var salt = ReadOptionalSalt(reader);
+                if (string.IsNullOrWhiteSpace(salt))
+                    hasDpapiEncryptedData = true;
+                else
+                    hasPasswordEncryptedData = true;
+            }
+
+            var elemSalt = ReadOptionalSalt(reader);
+            var elemIv = ReadOptionalIv(reader);
+            if (!string.IsNullOrWhiteSpace(elemSalt) && !string.IsNullOrWhiteSpace(elemIv))
+            {
+                hasInlineSaltIv = true;
+            }
+        }
+
+        return new PackageEncryptionScanResult(
+            hasDeclaredProtectionLevel: hasDeclaredProt,
+            anyUserKeyProtectionLevel: anyUserKeyProt,
+            anyPasswordProtectionLevel: anyPasswordProt,
+            anyUnknownProtectionLevel: anyUnknownProt,
+            rootIsEncryptedData: rootIsEncryptedData,
+            rootIsExecutable: rootIsExecutable,
+            rootHasSalt: rootHasSalt,
+            hasDpapiEncryptedData: hasDpapiEncryptedData,
+            hasPasswordEncryptedData: hasPasswordEncryptedData,
+            hasInlineSaltIv: hasInlineSaltIv);
+    }
+
+    internal static void ValidatePackageEncryptionFailClosed(
+        string packageXml,
+        string? packagePassword,
+        bool allowLocalUserKey = false,
+        string operationLabel = "refreshing metadata")
+    {
+        PackageEncryptionScanResult scan;
+        try
+        {
+            scan = ScanPackageEncryption(packageXml);
         }
         catch (XmlException ex)
         {
             throw new RequestException("INVALID_PARAMS", "Package XML is malformed: " + ex.Message);
         }
 
-        var isPasswordProtected = anyPasswordProt || (rootIsEncryptedData && rootHasSalt);
-
-        // ManagedDTS defaults an omitted ProtectionLevel on <DTS:Executable> to EncryptSensitiveWithUserKey (1).
-        var isDefaultOmittedUserKey = !hasDeclaredProt && rootIsExecutable && !rootIsEncryptedData && !hasPasswordEncryptedData && !hasInlineSaltIv;
-        var isUserKeyProt = anyUserKeyProt
-            || (rootIsEncryptedData && !rootHasSalt)
-            || isDefaultOmittedUserKey;
-
         // UserKey (DPAPI) packages (1 = EncryptSensitiveWithUserKey, 4 = EncryptAllWithUserKey, omitted default,
         // or any saltless DPAPI <EncryptedData> even if ProtectionLevel claims password mode):
         // Forward natively only on local Windows Varia.SsisHost or an explicit Tier 2B RDS RemoteApp
         // Windows user session; fail closed on Tier 2A and service-hosted remote RPCs so DPAPI encryption is never stripped.
-        if (isUserKeyProt || hasDpapiEncryptedData)
+        if (scan.IsUserKeyProtected || scan.HasDpapiEncryptedData)
         {
             if (!allowLocalUserKey)
             {
@@ -430,7 +519,7 @@ internal sealed class MetadataRefreshHandler : ISsisHostHandler
                     "SSIS_UNSUPPORTED_PROTECTION_LEVEL",
                     $"Cannot complete {operationLabel}: UserKey (DPAPI) encrypted packages require local Windows SSIS or Tier 2B RDS RemoteApp (Windows AD user session) on the same Windows user account; never strips encryption.");
             }
-            if (!isPasswordProtected && !hasPasswordEncryptedData && !hasInlineSaltIv)
+            if (!scan.IsPasswordProtected && !scan.HasPasswordEncryptedData && !scan.HasInlineSaltIv)
                 return;
         }
 
@@ -438,9 +527,9 @@ internal sealed class MetadataRefreshHandler : ISsisHostHandler
         // actual encrypted payload (<EncryptedData> with Salt, or inline Salt+IV) require an unlocked password.
         // Bare DTS:Sensitive="1" metadata flags on unencrypted DontSaveSensitive (0) / ServerStorage (5) packages
         // without encrypted payloads do NOT require a password.
-        var requiresPassword = isPasswordProtected
-            || hasPasswordEncryptedData
-            || hasInlineSaltIv;
+        var requiresPassword = scan.IsPasswordProtected
+            || scan.HasPasswordEncryptedData
+            || scan.HasInlineSaltIv;
 
         if (requiresPassword && string.IsNullOrEmpty(packagePassword))
         {

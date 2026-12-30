@@ -393,29 +393,14 @@ public static class IspacBuilder
                 if (IsRootEncryptedData(pkgXDoc)) anyRootDpapiArtifact = true;
             }
 
-            if (preserveDpapiForLocalHost || pkgHasDpapi)
+            var preservePkgDpapi = preserveDpapiForLocalHost || pkgHasDpapi;
+            if (preservePkgDpapi && IsRootEncryptedData(pkgXDoc))
             {
-                if (IsRootEncryptedData(pkgXDoc))
-                {
-                    var preservedAllXml = SsisXml.WriteCanonical(pkgXDoc);
-                    if (!packages.TryAdd(pkgFileName, preservedAllXml))
-                    {
-                        throw new SsisCoreException(IspacLimits.DuplicateEntryErrorCode, $"Duplicate package entry '{pkgFileName}' in project '{project.Name}'.");
-                    }
-                    continue;
-                }
-
-                var dpapiPkg = DtsxSerializer.ParseDocument(pkgXDoc);
-                if (cleanGitStripDesignTime)
-                {
-                    pkgXDoc.Root?.Element(SsisNamespaces.Dts + "DesignTimeProperties")?.Remove();
-                }
-                var preservedPkgXml = SsisXml.WriteCanonical(pkgXDoc);
-                if (!packages.TryAdd(pkgFileName, preservedPkgXml))
+                var preservedAllXml = SsisXml.WriteCanonical(pkgXDoc);
+                if (!packages.TryAdd(pkgFileName, preservedAllXml))
                 {
                     throw new SsisCoreException(IspacLimits.DuplicateEntryErrorCode, $"Duplicate package entry '{pkgFileName}' in project '{project.Name}'.");
                 }
-                packageModels[pkgFileName] = dpapiPkg;
                 continue;
             }
 
@@ -445,18 +430,42 @@ public static class IspacBuilder
             }
 
             // Inject compiled Tier A & Tier B binaries strictly into this in-memory staged DtsxPackage copy.
+            var injectedForPackage = false;
             if (scriptsByPackage.TryGetValue(pkgFileName, out var packageScripts))
             {
                 foreach (var scriptInput in packageScripts)
                 {
                     InjectCompiledScriptIntoStagedPackage(canonicalRoot, pkgFull, pkg, scriptInput);
                     injectedCount++;
+                    injectedForPackage = true;
                 }
             }
 
-            pkg.ProtectionLevel = targetProtectionLevel;
             var saveMode = cleanGitStripDesignTime ? DtsxSaveMode.CleanGit : DtsxSaveMode.MixedTeam;
-            var finalPkgXml = ApplyProtectionToPackage(pkg, saveMode, targetProtectionLevel, outputPassword, cipherAlgorithm, passwordCrypto);
+            string finalPkgXml;
+            if (preservePkgDpapi)
+            {
+                if (injectedForPackage)
+                {
+                    // Serialize the staged package with injected Tier A/B script binaries while preserving
+                    // ProtectionLevel and all DPAPI <EncryptedData> payloads intact (stripSensitive: false).
+                    finalPkgXml = DtsxSerializer.Write(pkg, saveMode, stripSensitive: false);
+                }
+                else
+                {
+                    if (cleanGitStripDesignTime)
+                    {
+                        pkgXDoc.Root?.Element(SsisNamespaces.Dts + "DesignTimeProperties")?.Remove();
+                    }
+                    finalPkgXml = SsisXml.WriteCanonical(pkgXDoc);
+                }
+            }
+            else
+            {
+                pkg.ProtectionLevel = targetProtectionLevel;
+                finalPkgXml = ApplyProtectionToPackage(pkg, saveMode, targetProtectionLevel, outputPassword, cipherAlgorithm, passwordCrypto);
+            }
+
             if (!packages.TryAdd(pkgFileName, finalPkgXml))
             {
                 throw new SsisCoreException(IspacLimits.DuplicateEntryErrorCode, $"Duplicate package entry '{pkgFileName}' in project '{project.Name}'.");
