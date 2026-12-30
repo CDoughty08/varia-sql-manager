@@ -382,6 +382,7 @@ export default function SsisStudioModals({ liveConnections }: SsisStudioModalsPr
       onClose={() => ssisStudio.closeRemoteHostsModal()}
     />}
     {pluginsModalOpen && <PluginManagerModal
+      solutionName={solutionDisplayName((pluginsSolutionId ? solutionById(workspaces, pluginsSolutionId) : undefined) ?? workspace)}
       snapshot={plugins}
       busy={busy}
       onRefresh={() => ssisStudio.refreshPlugins({ throwOnError: true }).then(() => {})}

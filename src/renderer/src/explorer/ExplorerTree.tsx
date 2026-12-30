@@ -384,7 +384,7 @@ export default function ExplorerTree({ activeConnectionId, activeQueryId }: { re
     unpin: rowId => run('explorer.unpinObject', rowId),
     // The text goes as plain text too, so other apps take it; the query editor accepts only the Varia type. A server row
     // also carries its own type when there are servers to reorder among (or move between folders), a pinned item carries
-    // `explorerPinDragType` to reorder inside `★ Pinned (N)`, a Connection Folder header carries `explorerFolderDragType`
+    // `explorerPinDragType` to reorder inside Pinned, a Connection Folder header carries `explorerFolderDragType`
     // to reorder folders, and a connected server or database row carries the retarget type (ServerDropService).
     dragStart: (rowId, transfer) => {
       // Cancel any pending mod+click so Ctrl+Drag (explorer.dropServerName) leaves selection, scroll, and toasts untouched.

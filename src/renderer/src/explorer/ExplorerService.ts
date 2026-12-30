@@ -24,7 +24,6 @@ import { serverNameParts, type ServerNameParts } from '../../../shared/server-na
 import type { LiveConnection } from '../services/connections'
 import { ExplorerLoader, type ExplorerLimitValues, type LoaderLimits, type LoadOutcome, type LoadPriority, type LoadTask } from './loader'
 import { emptyRows, flatten, rowIndex, rowKindOf, rowOwner, RowKind, siblingPlan, type NodeError, type NodeNote, type NodeTable, type TreeNode, type VisibleRows } from './tree-model'
-import { pinnedFolderLabel } from './ExplorerPins'
 
 export type { NodeNote, TreeNode } from './tree-model'
 /** A sentence for the tree's live region; `id` changes with every announcement, so a repeated sentence is heard again. */
@@ -152,7 +151,7 @@ export interface ExplorerServiceOptions {
   readonly targets?: ExplorerTargets
   /** Per-principal BigQuery Starred Projects (`BigQueryStarredService`), shown below each BigQuery server's billing project. */
   readonly bigQueryStarred?: BigQueryStarredSource
-  /** Per-server pinned objects (`ExplorerPinsService`), rendered under each connected server as `★ Pinned (N)`. */
+  /** Per-server pinned objects (`ExplorerPinsService`), rendered under each connected server as Pinned. */
   readonly pins?: ExplorerPinsSource
   /** User-named Connection Folders (`ConnectionFoldersService`), used when `groupConnectionsByFolder` is enabled. */
   readonly connectionFolders?: ConnectionFoldersSource
@@ -1746,7 +1745,7 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
     const pinned = this.pinnedItemsByKey.get(`${canonical.connectionId}\0${pinObjectPathKey(canonical.ref.object)}`)
     if (pinned && !pinned.detached) this.copyLiveMetadataToPinned(pinned, canonical)
   }
-  /** Reconciles the synthetic `★ Pinned (N)` folder at index 0 of a connected server's children. */
+  /** Reconciles the synthetic Pinned folder at index 0 of a connected server's children. */
   private syncPinnedFolder(root: TreeNode): void {
     const existingId = this.pinnedFolderByServer.get(root.id)
     const existing = existingId === undefined ? undefined : this.nodes.get(existingId)
@@ -1777,7 +1776,7 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
     let folder = existing && !existing.detached ? existing : undefined
     let folderCreated = false
     if (!folder) {
-      folder = this.createNode(root.id, root.connectionId, serverRef, 'folder', undefined, root.level, pinnedFolderLabel(pins.length), 'folder')
+      folder = this.createNode(root.id, root.connectionId, serverRef, 'folder', undefined, root.level, 'Pinned', 'folder')
       folder.syntheticKind = 'pinnedFolder'
       folder.hasChildren = true
       folder.expanded = !(this.pins?.isCollapsed(serverKey) ?? false)
@@ -1789,8 +1788,6 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
       folder.parent = root.id
       folder.connectionId = root.connectionId
       folder.level = root.level + 1
-      folder.label = pinnedFolderLabel(pins.length)
-      folder.lower = folder.label.toLocaleLowerCase()
       folder.expanded = !(this.pins?.isCollapsed(serverKey) ?? false)
       folder.hasChildren = true
       folder.load = 'loaded'
@@ -1838,7 +1835,7 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
     if (addedChildren) this.addDescendants(folder, addedChildren)
     if (removedChildren.length) this.detach(folder, removedChildren, false)
     folder.rev++
-    // Place `★ Pinned (N)` first under the server root.
+    // Place Pinned first under the server root.
     const rest = root.children.filter(child => child !== folder && child.syntheticKind !== 'pinnedFolder')
     root.children = [folder, ...rest]
     if (folderCreated) this.addDescendants(root, 1)
@@ -2909,7 +2906,7 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
     while (object.kind === 'folder' && object.parent) object = this.nodes.get(object.parent) ?? object
     return (object.parent ? this.nodes.get(object.parent) : undefined) ?? object
   }
-  /** The owning pinned object when `node` is a `pinnedItem` or a static child folder directly under one (so `missingParent` would otherwise land on `★ Pinned`). */
+  /** The owning pinned object when `node` is a `pinnedItem` or a static child folder directly under one (so `missingParent` would otherwise land on Pinned). */
   private missingPinnedOwner(node: TreeNode): TreeNode | undefined {
     if (node.pinnedItem && node.pinKey) return node
     if (node.kind !== 'folder') return undefined

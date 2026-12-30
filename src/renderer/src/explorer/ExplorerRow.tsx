@@ -62,7 +62,7 @@ export interface RowActions {
   remove(rowId: number): void
   /** Toggles starred state on a non-billing BigQuery project row without disrupting expansion. */
   toggleProjectStar?(rowId: number): void
-  /** Unpins a pinned object row inside `★ Pinned (N)`. */
+  /** Unpins an object row inside Pinned. */
   unpin?(rowId: number): void
   /** Fills a drag's data with the row's insert text, or starts moving a server row; false cancels the drag. */
   dragStart(rowId: number, transfer: DataTransfer): boolean
@@ -150,11 +150,13 @@ export const changedSentence = 'Its state changed since Databases loaded. Refres
 const clip = (text: string) => text.length > explorerLimits.detail ? text.slice(0, explorerLimits.detail - 1) + '…' : text
 
 /**
- * How many objects a listing folder holds, as its first page counted them (with any Filter Settings applied), without
- * its static subfolders; undefined for other rows and before the folder has loaded.
+ * How many objects Pinned holds, or a listing folder's first page counted (with Filter Settings applied)
+ * excluding static subfolders. Other rows and unloaded folders have no count.
  */
-export function itemCount(node: Pick<TreeNode, 'kind' | 'folder' | 'total' | 'staticCount'>): number | undefined {
-  if (node.kind !== 'folder' || !node.folder || !folderSpecs[node.folder].list || node.total === undefined) return undefined
+export function itemCount(node: Pick<TreeNode, 'kind' | 'folder' | 'syntheticKind' | 'total' | 'staticCount'>): number | undefined {
+  if (node.kind !== 'folder' || node.total === undefined) return undefined
+  if (node.syntheticKind === 'pinnedFolder') return node.total
+  if (!node.folder || !folderSpecs[node.folder].list) return undefined
   return Math.max(0, node.total - node.staticCount)
 }
 const items = (value: number) => `${numbers.format(value)} item${value === 1 ? '' : 's'}`
