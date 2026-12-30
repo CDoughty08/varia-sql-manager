@@ -1977,7 +1977,9 @@ try {
     expect(windowLabels).toContain('Reset Window Layout')
     expect(windowLabels).not.toContain('Object Explorer')
     expect(windowLabels).not.toContain('Results')
-    await windowMenu.getByRole('menuitem', { name: 'Solution Explorer', exact: true }).click()
+    const solutionExplorerItem = windowMenu.getByRole('menuitemcheckbox', { name: 'Solution Explorer', exact: true })
+    await expect(solutionExplorerItem).toHaveAttribute('aria-checked', 'false')
+    await solutionExplorerItem.click()
     await expect(ssisPane(page, 'solutionExplorer')).toBeVisible()
 
     await menubar(page).getByRole('menuitem', { name: 'Window', exact: true }).click()
@@ -2233,12 +2235,28 @@ try {
   // Same for the docked Properties pane opened through the Window menu: opening and clicking inside it keeps
   // LoadSales inspected instead of switching to CrossPlatformDemo.
   if (process.platform === 'darwin') {
+    if (await ssisPane(page, 'properties').isVisible()) {
+      await nativeLayout('ssisWindow.properties')
+      await expect(ssisPane(page, 'properties')).toBeHidden()
+    }
     await nativeLayout('ssisWindow.properties')
   } else {
     await menubar(page).getByRole('menuitem', { name: 'Window', exact: true }).click()
     const winMenuPopout = openMenus(page).first()
     await expect(winMenuPopout).toBeVisible()
-    await winMenuPopout.getByRole('menuitem', { name: 'Properties', exact: true }).click()
+    const propertiesItem = winMenuPopout.getByRole('menuitemcheckbox', { name: 'Properties', exact: true })
+    if (await propertiesItem.getAttribute('aria-checked') === 'true') {
+      await propertiesItem.click()
+      await expect(ssisPane(page, 'properties')).toBeHidden()
+      await menubar(page).getByRole('menuitem', { name: 'Window', exact: true }).click()
+      const reopenMenu = openMenus(page).first()
+      await expect(reopenMenu).toBeVisible()
+      const reopenItem = reopenMenu.getByRole('menuitemcheckbox', { name: 'Properties', exact: true })
+      await expect(reopenItem).toHaveAttribute('aria-checked', 'false')
+      await reopenItem.click()
+    } else {
+      await propertiesItem.click()
+    }
   }
   const propsRegionPopout = ssisPane(page, 'properties')
   await expect(propsRegionPopout).toBeVisible({ timeout: 10_000 })
@@ -2337,11 +2355,11 @@ try {
   // Main Window must still be on SQL Workbench untouched.
   await expect(page.locator('[data-workspace="sql"]')).toHaveAttribute('data-active', 'true')
 
-  // Dock both SSIS popouts back into Main Window and switch Main back to SSIS Studio.
+  // Docking SSIS popouts back into Main Window automatically switches Main back to SSIS Studio (UI-532).
   await dockQueryPopoutBack(dtsxPopout)
+  await expect(page.locator('[data-workspace="ssis"]')).toHaveAttribute('data-active', 'true', { timeout: 10_000 })
   await dockQueryPopoutBack(csPopout)
   await page.bringToFront()
-  await page.keyboard.press('ControlOrMeta+Shift+w')
   await expect(page.locator('[data-workspace="ssis"]')).toHaveAttribute('data-active', 'true', { timeout: 10_000 })
   await expect(ssisDocumentTab(page, /LoadSales\.dtsx/).first()).toBeVisible({ timeout: 10_000 })
   await expect(ssisDocumentTab(page, /EnrichRates/).first()).toBeVisible({ timeout: 10_000 })

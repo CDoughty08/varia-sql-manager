@@ -226,12 +226,20 @@ function DockShellInner<
     void confirmClosePanes([id]).then(ok => { if (ok) performClose(id) }).catch(err => reportLayoutError(errorText(err)))
   }
 
+  function ensureMainWorkspace(focus?: () => boolean): boolean {
+    if (workbench.workspace && workbench.workspace.active !== workspace) {
+      const deferFocus = hiddenRef.current ? focus : undefined
+      return workbench.workspace.switchTo(workspace, deferFocus ? { focus: deferFocus } : {}) && !!deferFocus
+    }
+    return false
+  }
+
   function moveToMainWindow(id: TPaneId, drop?: { group?: DockviewGroupPanel; position: Position }) {
     const record = popoutManager.recordOf(id)
     if (!record) return
     popoutManager.removeFromWindow(id)
     focusLeft(record.id)
-    reveal(id, hiddenRef.current ? undefined : { focus: true })
+    reveal(id, { focus: true })
     const api = apiRef.current, panel = api?.getPanel(id)
     if (!drop || (!drop.group && drop.position === 'center') || !api || !panel) return
     try {
@@ -245,6 +253,9 @@ function DockShellInner<
 
   function dockAt(id: TPaneId, side: DockSide) {
     const fromWindow = !!popoutManager.recordOf(id)
+    const switched = fromWindow
+      ? false
+      : ensureMainWorkspace(() => { focusWindowOf(root.current); focusPane(id); return true })
     if (fromWindow) moveToMainWindow(id)
     const api = apiRef.current, panel = api?.getPanel(id)
     if (!api || !panel) return
@@ -256,19 +267,22 @@ function DockShellInner<
       panel.api.moveTo({ group, position: 'center' })
     }, sizeOn(api, id, side))
     changed('panels')
-    focusMoved(id, fromWindow)
+    if (!switched) focusMoved(id, fromWindow)
   }
 
   function tabWith(id: TPaneId, other: TPaneId) {
     if (popoutManager.recordOf(other)) return
     const fromWindow = !!popoutManager.recordOf(id)
+    const switched = fromWindow
+      ? false
+      : ensureMainWorkspace(() => { focusWindowOf(root.current); focusPane(id); return true })
     if (fromWindow) moveToMainWindow(id)
     const panel = apiRef.current?.getPanel(id), target = apiRef.current?.getPanel(other)
     if (!panel || !target || id === other) return
     rememberDock(id)
     keepDockSizes(apiRef.current!, [id], () => panel.api.moveTo({ group: target.group, position: 'center' }))
     changed('panels')
-    focusMoved(id, fromWindow)
+    if (!switched) focusMoved(id, fromWindow)
   }
 
   /** Shows or hides each group's tabs. A panel whose tab shows is marked on its own host, as Dockview draws panels outside their
@@ -426,7 +440,13 @@ function DockShellInner<
       if (options?.focus || covers) focusPane(id)
       return
     }
+    const switchFocus = options?.focus
+      ? () => { focusWindowOf(root.current); focusPane(id); return true }
+      : options?.raise
+        ? () => { focusWindowOf(root.current); focusReturned(id); return true }
+        : undefined
     if (!api || !ready.current) {
+      if (switchFocus) ensureMainWorkspace(switchFocus)
       const prev = pendingReveals.current.get(id)
       pendingReveals.current.set(id, {
         ...(prev?.focus || options?.focus ? { focus: true } : {}),
@@ -435,9 +455,11 @@ function DockShellInner<
       })
       return
     }
+    const switched = switchFocus ? ensureMainWorkspace(switchFocus) : false
     const held = dockHolder()
     arrangePanels(() => revealPanel(api, id))
     publishVisibility(api)
+    if (switched) return
     if (options?.focus || options?.raise) focusWindowOf(root.current)
     if (options?.focus) focusPane(id)
     else if (options?.raise) focusReturned(id)
@@ -605,7 +627,10 @@ function DockShellInner<
       fitDock(api)
     } catch (err) {
       api.fromJSON(previous, { reuseExistingPanels: true })
+      syncHeaders(api)
+      if (width > 0 && height > 0) api.layout(width, height)
       holdSavedWidths(api, previous)
+      fitDock(api)
       if (ready.current) focusRelaid(held)
       throw err
     } finally { restoring.current = false }

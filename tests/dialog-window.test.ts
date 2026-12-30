@@ -225,6 +225,26 @@ describe('DialogWindow', () => {
     await fromPopout.hide()
     expect(focus).toHaveBeenCalledTimes(1)
   })
+  it('never steals OS focus when an unfocused DialogWindow unmounts, but returns focus on a focused OS pagehide close (UI-567)', async () => {
+    const focus = vi.spyOn(window, 'focus').mockImplementation(() => {})
+    vi.spyOn(windows, 'active').mockReturnValue(window)
+
+    // 1. Unfocused DialogWindow unmounting programmatically must NOT steal OS focus to opener/window.
+    const unfocused = await mount()
+    vi.spyOn(unfocused.fake.child.document, 'hasFocus').mockReturnValue(false)
+    await unfocused.hide()
+    expect(focus).not.toHaveBeenCalled()
+
+    // 2. Focused DialogWindow closed via OS pagehide (where child.closed is already true before cleanup) DOES return focus.
+    const focused = await mount()
+    const hasFocus = vi.spyOn(focused.fake.child.document, 'hasFocus').mockReturnValue(true)
+    await act(async () => { focused.fake.emit('focus') })
+    hasFocus.mockReturnValue(false)
+    await act(async () => { focused.fake.emit('pagehide') })
+    focused.fake.child.closed = true
+    await focused.hide()
+    expect(focus).toHaveBeenCalled()
+  })
   it('notices within a second a window torn down without its pagehide', async () => {
     vi.useFakeTimers()
     try {

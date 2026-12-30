@@ -524,8 +524,9 @@ export default function QueryBar({ tabId, onActivate }: { tabId?: string; onActi
   ])
   const activate = (focusEditor = false) => {
     if (!tabId) return
-    if (documents.getSnapshot().activeId === tabId) return
+    const wasActive = documents.getSnapshot().activeId === tabId
     onActivate?.()
+    if (wasActive) return
     if (documents.getSnapshot().activeId !== tabId) documents.activate(tabId)
     if (focusEditor) documents.focusActive()
   }

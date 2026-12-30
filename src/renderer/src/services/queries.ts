@@ -1135,7 +1135,11 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
   /** Refuses a Cross-Engine execution locally (zero IPC), logging clickable READ_ONLY_VIOLATION lines and focusing the first violation. */
   refuseReadOnly(tabId: string, violations: readonly ReadOnlyRefusalItem[]): void {
     if (this.disposed || !violations.length || !this.documents.get(tabId) || (this.isRunning(tabId) && !this.isGated(tabId)) || this.documents.getSnapshot().busy) return
-    if (this.isGated(tabId)) this.gated.delete(tabId)
+    const gated = this.gated.get(tabId)
+    if (gated && this.isGated(tabId)) {
+      this.gated.delete(tabId)
+      gated.stop.abort()
+    }
     const queryId = crypto.randomUUID()
     const revision = this.documents.revision(tabId)
     this.sources.set(tabId, { queryId, revision })

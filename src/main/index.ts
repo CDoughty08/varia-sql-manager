@@ -343,7 +343,8 @@ const windowStateKept = !testSeams || process.env.VARIA_TEST_WINDOW_STATE === '1
 const windowStates = new WindowStateStore(join(app.getPath('userData'), 'window-state.json'))
 // Read at once, so the first window waits for nothing more than a small file read already done.
 const windowStateRead = windowStateKept ? windowStates.load().catch(() => undefined) : Promise.resolve(undefined)
-let windowTracker = new WindowStateTracker({ platform: process.platform, save: state => windowStates.save(state) })
+const canPositionWindow = () => !onWayland(process.platform, { ozonePlatform: app.commandLine.getSwitchValue('ozone-platform'), ozonePlatformHint: app.commandLine.getSwitchValue('ozone-platform-hint') }, process.env)
+let windowTracker = new WindowStateTracker({ platform: process.platform, canPosition: canPositionWindow(), save: state => windowStates.save(state) })
 // Tools › Options. Constructing it reads nothing; code that acts on a value awaits load(), and current() is for menu titles.
 const profileDirectory = workbenchProfile(app.getPath('userData'))
 const settings = new SettingsStore(join(profileDirectory, 'settings.json'), join(profileDirectory, 'scripting-options.json'))
@@ -1114,8 +1115,8 @@ function createWindow(place: { bounds?: Rectangle; maximized?: boolean } = {}): 
   contents.on('will-navigate', event => event.preventDefault())
   contents.on('will-frame-navigate', event => event.preventDefault())
   contents.on('will-redirect', event => event.preventDefault())
-  mainFocusSeq = 0
   mainZSeq = nextActivationSequence()
+  mainFocusSeq = window.isFocused() ? mainZSeq : 0
   const activation = userActivation = new UserActivation()
   contents.on('input-event', (_event, input) => activation.note(input.type))
   installPermissionHandlers(contents.session, () => mainWindow?.webContents)
@@ -2908,7 +2909,7 @@ app.whenReady().then(async () => {
     } catch (error) { closeApproved = false; throw error }
   })
   buildMenu()
-  windowTracker = new WindowStateTracker({ platform: process.platform, save: state => windowStates.save(state) }, await windowStateRead)
+  windowTracker = new WindowStateTracker({ platform: process.platform, canPosition: canPositionWindow(), save: state => windowStates.save(state) }, await windowStateRead)
   createWindow()
   started = true
   // The full catalogue only feeds the menu, so it loads after the window is on its way.

@@ -2,7 +2,7 @@
 // (15 min ago, 1 hr ago, 24 hr ago, custom UTC within the time-travel window) and Restore / Clone at Time
 // (`CREATE TABLE <dest> CLONE <src> FOR SYSTEM_TIME AS OF TIMESTAMP '...'`). Freezes each clicked preset timestamp
 // so the opened SQL matches the preview verbatim, while re-validating against the live clock on Open.
-import { useEffect, useId, useMemo, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useId, useMemo, useState, useSyncExternalStore } from 'react'
 import type { VariaApi } from '../../../shared/contracts'
 import {
   buildTimeTravelCloneSql, buildTimeTravelQuerySql, clampTimeTravelWindowHours, formatUtcInput, timeTravelPresets,
@@ -94,9 +94,30 @@ export function TimeTravelDialogContent({ request, nowMs, onOpenSql, onClose, ap
     ? buildSqlFor(tsValidation.timestampIso)
     : ''
 
-  const canSubmit = tsValidation.valid && !destError && sql.length > 0
+  const subscribeConnections = useCallback(
+    (listener: () => void) => (connections?.subscribe ? connections.subscribe(listener) : () => {}),
+    [connections]
+  )
+  const connLive = useSyncExternalStore(
+    subscribeConnections,
+    () => {
+      if (!connections) return true
+      const conn = connections.get(request.connectionId)
+      return !!conn && !conn.lost && (!conn.lifecycle || conn.lifecycle.state === 'connected')
+    }
+  )
+  const disconnected = !connLive
+
+  const canSubmit = !disconnected && tsValidation.valid && !destError && sql.length > 0
 
   const handleOpen = () => {
+    if (connections) {
+      const liveConn = connections.get(request.connectionId)
+      if (!liveConn || liveConn.lost || (liveConn.lifecycle && liveConn.lifecycle.state !== 'connected')) {
+        setSubmitError('The BigQuery connection is no longer connected.')
+        return
+      }
+    }
     // Re-validate the frozen preset or custom timestamp against the live clock at click time so aged-out
     // timestamps are caught while guaranteeing the opened SQL matches the reviewed preview verbatim.
     const liveNow = readNow()
@@ -123,7 +144,9 @@ export function TimeTravelDialogContent({ request, nowMs, onOpenSql, onClose, ap
   }
 
   const windowDays = (windowHours / 24).toFixed(windowHours % 24 === 0 ? 0 : 1)
-  const tsError = submitError ?? (!tsValidation.valid ? tsValidation.error : undefined)
+  const tsError = disconnected
+    ? 'The BigQuery connection is no longer connected.'
+    : (submitError ?? (!tsValidation.valid ? tsValidation.error : undefined))
 
   return <SubDialog
     title="BigQuery Time Travel"
@@ -132,7 +155,7 @@ export function TimeTravelDialogContent({ request, nowMs, onOpenSql, onClose, ap
     onOk={handleOpen}
     onCancel={onClose}
     className="bq-time-travel-dialog"
-    status={`Time-travel window: up to ${windowDays} days (${windowHours} hr)`}>
+    status={disconnected ? 'Connection lost — reconnect before opening Time Travel SQL.' : `Time-travel window: up to ${windowDays} days (${windowHours} hr)`}>
     <div className="property-grid">
       <div className="property-row">
         <span className="load-sample-label">Source Table</span>

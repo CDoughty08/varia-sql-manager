@@ -8,6 +8,7 @@ import type {
   BigQueryCopyToTableResult,
   BigQueryWriteDisposition
 } from '../../../shared/bigquery/copy'
+import type { ConnectionService } from '../services/connections'
 import type { NotificationService } from '../core/notifications'
 import { SnapshotStore } from '../core/store'
 
@@ -33,6 +34,7 @@ export interface SaveToTableSnapshot {
 export interface SaveToTableServiceDeps {
   readonly api?: Partial<Pick<VariaApi, 'bigQueryCopyToTable'>>
   readonly notifications?: Pick<NotificationService, 'notify'>
+  readonly connections?: Pick<ConnectionService, 'get' | 'subscribe'>
 }
 
 export function formatCopySuccessMessage(saved: BigQueryCopyToTableResult): string {
@@ -54,18 +56,41 @@ function copyFlightKey(request: SaveToTableRequest, destination: BigQueryCopyDes
 
 export class SaveToTableService extends SnapshotStore<SaveToTableSnapshot> {
   private readonly inFlight = new Set<string>()
+  private readonly stopConnections?: () => void
 
   constructor(private readonly deps: SaveToTableServiceDeps = {}) {
     super({})
+    if (deps.connections?.subscribe) {
+      this.stopConnections = deps.connections.subscribe(() => this.syncConnection())
+    }
+  }
+
+  private isConnectionLive(connectionId: string): boolean {
+    if (!this.deps.connections) return true
+    const conn = this.deps.connections.get(connectionId)
+    return !!conn && !conn.lost && (!conn.lifecycle || conn.lifecycle.state === 'connected')
+  }
+
+  private syncConnection(): void {
+    const req = this.getSnapshot().request
+    if (req && !this.isConnectionLive(req.connectionId)) {
+      this.close()
+    }
   }
 
   open(request: SaveToTableRequest): void {
+    if (!this.isConnectionLive(request.connectionId)) return
     this.publish({ request })
   }
 
   close(): void {
     if (!this.getSnapshot().request) return
     this.publish({})
+  }
+
+  dispose(): void {
+    this.stopConnections?.()
+    this.close()
   }
 
   /**
@@ -84,6 +109,12 @@ export class SaveToTableService extends SnapshotStore<SaveToTableSnapshot> {
   ): Promise<ApiResult<BigQueryCopyToTableResult>> {
     const api = overrides?.api ?? this.deps.api ?? (typeof window !== 'undefined' ? window.varia : undefined)
     const notifications = overrides?.notifications ?? this.deps.notifications
+    if (!this.isConnectionLive(request.connectionId)) {
+      const msg = 'The BigQuery connection is no longer connected.'
+      if (this.getSnapshot().request === request) this.close()
+      notifications?.notify({ severity: 'error', message: `Save to BigQuery table failed: ${msg}` })
+      return { ok: false, error: msg }
+    }
     if (!api?.bigQueryCopyToTable) {
       const msg = 'BigQuery copy API is unavailable.'
       notifications?.notify({ severity: 'error', message: msg })

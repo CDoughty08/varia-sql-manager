@@ -248,7 +248,7 @@ export function windowCloseContribution(
  * workbench's full lifetime). The panel commands act on the panel whose tab menu runs them.
  */
 export function shellContribution(
-  { commands, documents, quickInput, connections, shellOptions, longRuns, editorGroups, startupReconnect, backend, workspace, monaco, output, queries, results, notifications }: Pick<Workbench, 'commands' | 'documents' | 'quickInput' | 'connections' | 'queries' | 'output' | 'shellOptions' | 'longRuns' | 'results' | 'notifications'> & Partial<Pick<Workbench, 'files' | 'startupReconnect' | 'editorGroups' | 'backend' | 'ssisStudio' | 'workspace' | 'monaco'>>,
+  { commands, documents, quickInput, connections, shellOptions, longRuns, editorGroups, startupReconnect, backend, workspace, monaco, output, queries, results, notifications, ssisPanes }: Pick<Workbench, 'commands' | 'documents' | 'quickInput' | 'connections' | 'queries' | 'output' | 'shellOptions' | 'longRuns' | 'results' | 'notifications'> & Partial<Pick<Workbench, 'files' | 'startupReconnect' | 'editorGroups' | 'backend' | 'ssisStudio' | 'ssisPanes' | 'workspace' | 'monaco'>>,
   host: ShellHost,
   getSsisHost?: () => SsisShellHost | null | undefined
 ): Disposable {
@@ -461,11 +461,17 @@ export function shellContribution(
     commands.register('pane.tabWithSearch', ssisTabWith('search')),
     commands.register('pane.tabWithProperties', ssisTabWith('properties')),
     commands.register('pane.tabWithColumnLineage', ssisTabWith('columnLineage')),
-    commands.register('ssisWindow.solutionExplorer', { run: () => { getSsisHost?.()?.reveal('solutionExplorer', { focus: true }) } }),
-    commands.register('ssisWindow.variables', { run: () => { getSsisHost?.()?.reveal('variables', { focus: true }) } }),
-    commands.register('ssisWindow.search', { run: () => { getSsisHost?.()?.reveal('search', { focus: true }) } }),
-    commands.register('ssisWindow.properties', { run: () => { getSsisHost?.()?.reveal('properties', { focus: true }) } }),
-    commands.register('ssisWindow.columnLineage', { run: () => { getSsisHost?.()?.reveal('columnLineage', { focus: true }) } }),
+    ...(['solutionExplorer', 'variables', 'search', 'properties', 'columnLineage'] as const).map(pane =>
+      commands.register(`ssisWindow.${pane}` as const, {
+        run: () => {
+          const ssis = getSsisHost?.()
+          if (!ssis) return
+          const visible = ssisPanes ? !!ssisPanes.getSnapshot()[pane] : ssis.paneLocation(pane) !== 'closed'
+          if (visible) ssis.closePane(pane)
+          else ssis.reveal(pane, { focus: true })
+        }
+      })
+    ),
     commands.register('window.togglePanelTabs', { run: () => shellOptions.togglePanelTabs() })
   ]
   return { dispose: () => registrations.forEach(registration => registration.dispose()) }

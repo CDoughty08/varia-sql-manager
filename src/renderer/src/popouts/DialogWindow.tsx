@@ -533,17 +533,33 @@ export default function DialogWindow({
     }
     cancelSaveTimerRef.current = cancelPendingSave
     saveNowRef.current = saveNow
+    let childFocused = !child.closed && typeof child.document?.hasFocus === 'function' && child.document.hasFocus()
+    let lastBlurAt = 0
+    let closedByWindow = false
+    let focusedBeforeClose = false
+    const onChildFocus = () => { if (!closing) childFocused = true }
+    const onChildBlur = () => {
+      if (!closing) {
+        if (childFocused) lastBlurAt = Date.now()
+        childFocused = false
+      }
+      saveNow()
+    }
     // Once, whichever notices first (pagehide or the poll): a dialog still open after it (saving or confirming unsaved
     // edits) moves over the main window without unmounting its React tree.
     const closed = () => {
       if (closing) return
+      closedByWindow = true
+      focusedBeforeClose = (!child.closed && typeof child.document?.hasFocus === 'function' && child.document.hasFocus())
+        || childFocused
+        || (lastBlurAt > 0 && Date.now() - lastBlurAt < 250)
       closing = true
       clearInterval(poll)
       cancelPendingSave()
       saveNow()
       rescueContainer(child.document)
       disposeOpened()
-      fellBack.current = true
+      fellBack.current = focusedBeforeClose
       closeRef.current()
       // A dialog that stays open (Options while OK saves or asking to discard unsaved edits) shows over the main window
       // from here; one that closed is gone in the same render.
@@ -593,13 +609,17 @@ export default function DialogWindow({
     }
     child.addEventListener('pagehide', closed)
     child.addEventListener('resize', resized)
-    child.addEventListener('blur', saveNow)
+    child.addEventListener('focus', onChildFocus)
+    child.addEventListener('blur', onChildBlur)
     // A window torn down without its pagehide (by the OS, or a crash), which popouts watch for the same way, plus periodic position capture.
     poll = setInterval(() => {
       if (child.closed) closed()
       else { syncMaximized(); saveNow() }
     }, 1000)
     return () => {
+      const hadFocus = closedByWindow
+        ? focusedBeforeClose
+        : (!child.closed && typeof child.document?.hasFocus === 'function' && child.document.hasFocus())
       closing = true
       maximizeSeqRef.current++
       clearInterval(poll)
@@ -610,13 +630,15 @@ export default function DialogWindow({
       if (saveNowRef.current === saveNow) saveNowRef.current = undefined
       child.removeEventListener('pagehide', closed)
       child.removeEventListener('resize', resized)
-      child.removeEventListener('blur', saveNow)
+      child.removeEventListener('focus', onChildFocus)
+      child.removeEventListener('blur', onChildBlur)
       rescueContainer(child.document)
       disposeOpened()
       if (!child.closed) child.close()
       // The main window takes the keyboard back for the focus the dialog returns, when the dialog opened from it;
       // a parent dialog window (e.g. SsisEditorModal -> ExpressionEditorModal) regains focus directly.
-      if (returnsFocusRef.current?.() === false) return
+      // Never steal OS focus when the closing dialog window was unfocused (e.g. user switched to another app/window).
+      if (!hadFocus || returnsFocusRef.current?.() === false) return
       if (!opener || opener === window) window.focus()
       else if (!opener.closed && typeof opener.focus === 'function') opener.focus()
     }

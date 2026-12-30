@@ -311,8 +311,9 @@ export class JobDiffService extends SnapshotStore<JobDiffSnapshot> implements Cu
     const nextLeft = view.right
     const nextRight = view.left
     const diff = nextLeft.model && nextRight.model ? diffAgentJobs(nextLeft.model, nextRight.model) : undefined
+    const { diff: _staleDiff, selectedStepKey: _staleSelectedStepKey, ...baseView } = view
     this.setView(id, {
-      ...view,
+      ...baseView,
       left: nextLeft,
       right: nextRight,
       ...(diff ? { diff, selectedStepKey: defaultStepKey(diff) } : {}),

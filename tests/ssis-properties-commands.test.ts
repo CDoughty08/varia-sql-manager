@@ -120,7 +120,8 @@ describe('SSIS Studio unified Properties commands & keybindings', () => {
       notifications: wb.notifications,
       shellOptions: wb.shellOptions,
       longRuns: wb.longRuns,
-      workspace: wb.workspace
+      workspace: wb.workspace,
+      ssisPanes: wb.ssisPanes
     }, sqlHost, () => ssisHost)
     cleanups.push(() => reg.dispose())
 
@@ -134,6 +135,15 @@ describe('SSIS Studio unified Properties commands & keybindings', () => {
       await expect(commands.execute(`ssisWindow.${pane}`, undefined, 'menu')).resolves.toBe(true)
       expect(ssisHost.reveal).toHaveBeenLastCalledWith(pane, { focus: true })
     }
+    // When a pane is visible, invoking its ssisWindow.* command toggles it closed.
+    wb.ssisPanes.set(
+      { solutionExplorer: true, editor: true, variables: true, search: false, properties: true, columnLineage: false },
+      { solutionExplorer: 'grid', editor: 'grid', variables: 'grid', search: 'closed', properties: 'grid', columnLineage: 'closed' }
+    )
+    await expect(commands.execute('ssisWindow.properties', undefined, 'menu')).resolves.toBe(true)
+    expect(ssisHost.closePane).toHaveBeenCalledWith('properties')
+    await expect(commands.execute('ssisWindow.variables', undefined, 'menu')).resolves.toBe(true)
+    expect(ssisHost.closePane).toHaveBeenCalledWith('variables')
 
     const fromExplorer = { target: { kind: 'dockTab' as const, pane: 'solutionExplorer' as const, popout: false, workspace: 'ssis' as const } }
     const fromProperties = { target: { kind: 'dockTab' as const, pane: 'properties' as const, popout: false, workspace: 'ssis' as const } }

@@ -466,7 +466,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
   const entry = useMemo(() => savedEntry(library.profiles, entryKeys, options, selectedId), [library, entryKeys, options, selectedId])
   // The chosen row, until the settings name another entry: the form then shows that one, and Save or Connect is about it.
   const selected = entry && entry.id !== selectedId ? undefined : library.profiles.find(profile => profile.id === selectedId)
-  const locked = busy || saving || !!testing || changingPassword
+  const locked = busy || saving || !!testing || changingPassword || !!reviewOpen
   const auth = authenticationCatalog[options.authentication]
   const authReady = !requiresUser(options.authentication) || !!options.username?.trim()
   // The request Stop cancels: the running connect's, and the running Load databases' (cancelled when the form changes).

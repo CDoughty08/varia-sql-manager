@@ -2136,24 +2136,24 @@ export const commandCatalog = {
   },
   // SSIS Studio outer dock panes (Window menu & Command Palette).
   'ssisWindow.solutionExplorer': {
-    title: 'Show Solution Explorer', category: 'View', icon: 'list-tree', keywords: ['ssis', 'solution', 'explorer', 'tree'], providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
+    title: 'Show Solution Explorer', category: 'View', icon: 'list-tree', keywords: ['ssis', 'solution', 'explorer', 'tree'], toggled: 'ssisSolutionExplorerVisible', providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
     menus: [{ menu: 'window', group: '1_panes', order: 1, title: 'Solution Explorer', mnemonic: 'o' }]
   },
   'ssisWindow.variables': {
-    title: 'Show Variables', category: 'View', icon: 'ssis-expression', keywords: ['ssis', 'variables', 'package'], providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
+    title: 'Show Variables', category: 'View', icon: 'ssis-expression', keywords: ['ssis', 'variables', 'package'], toggled: 'ssisVariablesVisible', providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
     menus: [{ menu: 'window', group: '1_panes', order: 2, title: 'Variables', mnemonic: 'v' }]
   },
   'ssisWindow.search': {
-    title: 'Show Find in Solution', category: 'View', icon: 'search', keywords: ['ssis', 'search', 'find', 'references'], providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
+    title: 'Show Find in Solution', category: 'View', icon: 'search', keywords: ['ssis', 'search', 'find', 'references'], toggled: 'ssisSearchVisible', providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
     menus: [{ menu: 'window', group: '1_panes', order: 3, title: 'Find in Solution', mnemonic: 'f' }]
   },
   'ssisWindow.properties': {
-    title: 'Show Properties', category: 'View', icon: 'list-flat', keywords: ['ssis', 'properties', 'inspector', 'attributes', 'expressions'], providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
+    title: 'Show Properties', category: 'View', icon: 'list-flat', keywords: ['ssis', 'properties', 'inspector', 'attributes', 'expressions'], toggled: 'ssisPropertiesVisible', providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
     keybindings: [{ key: 'f4' }, { key: 'alt+enter', when: '!editorFocus && !textInputFocus' }],
     menus: [{ menu: 'window', group: '1_panes', order: 4, title: 'Properties', mnemonic: 'e' }]
   },
   'ssisWindow.columnLineage': {
-    title: 'Show Column Lineage', category: 'View', icon: 'type-hierarchy', keywords: ['ssis', 'column', 'lineage', 'dataflow', 'trace', 'diagnostics'], providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
+    title: 'Show Column Lineage', category: 'View', icon: 'type-hierarchy', keywords: ['ssis', 'column', 'lineage', 'dataflow', 'trace', 'diagnostics'], toggled: 'ssisColumnLineageVisible', providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
     menus: [{ menu: 'window', group: '1_panes', order: 5, title: 'Column Lineage', mnemonic: 'c' }]
   },
   // The header's search box: open queries, commands, and the servers' objects (Search Objects' search). SSMS 22's search box

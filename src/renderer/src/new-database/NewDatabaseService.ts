@@ -376,9 +376,12 @@ export class NewDatabaseService extends SnapshotStore<NewDatabaseSnapshot> imple
   /** Path's "…": the server file picker, for a folder on this server. */
   async choosePath(id: string, key: number): Promise<void> {
     const state = this.get(id), connectionId = this.connectionOf(id), row = state?.files.find(item => item.key === key)
-    if (!state?.model || !row || !connectionId || !this.canEdit(id) || !this.options.serverFiles) return
+    if (!state?.model || !row || !connectionId || !this.canEdit(id) || !this.live(id) || !this.options.serverFiles) return
     const chosen = await this.options.serverFiles.pick({ connectionId, purpose: 'folder', initialPath: row.path })
-    if (chosen !== undefined && this.get(id)) this.setFile(id, key, { path: folderOf(chosen, state.model.linux ? '/' : '\\') })
+    if (chosen === undefined || this.disposed) return
+    const live = this.get(id)
+    if (!live?.model || !this.canEdit(id) || !this.live(id) || this.connectionOf(id) !== connectionId || !live.files.some(item => item.key === key)) return
+    this.setFile(id, key, { path: folderOf(chosen, live.model.linux ? '/' : '\\') })
   }
 
   /** Add Filegroup: a new rows, FILESTREAM or memory-optimized filegroup, its name filled in by the person. Its key, so the view

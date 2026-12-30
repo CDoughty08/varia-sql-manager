@@ -292,6 +292,7 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
   private readonly inFlight = new Map<string, Set<string>>()
   private readonly slotRequests = new Map<string, string>()
   private readonly generations = new Map<string, number>()
+  private readonly compareSeqs = new Map<string, number>()
   private readonly api: QueryStoreBackendApi
   private readonly disposables: Disposable[] = []
   private readonly targetBindings: CustomDocumentTargets
@@ -437,6 +438,7 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
     for (const slot of ['overview', 'ranked', 'detail', 'planXml', 'script'] as const) {
       this.nextGen(`${documentId}:${slot}`)
     }
+    this.compareSeqs.set(documentId, (this.compareSeqs.get(documentId) ?? 0) + 1)
   }
 
   private evictDocumentPlanCache(documentId: string): void {
@@ -590,6 +592,7 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
     this.targetBindings.forget(documentId)
     this.evictDocumentPlanCache(documentId)
     this.inFlight.delete(documentId)
+    this.compareSeqs.delete(documentId)
     this.emit()
   }
 
@@ -1121,17 +1124,46 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
     const rightPlan = doc.detail.plans.find(p => p.planId === rightId)
     if (!leftPlan || !rightPlan) return undefined
 
-    const existingBeforeFetch = this.findOpenComparison(doc.connectionId, doc.database, doc.selectedQueryId, leftId, rightId)
+    const { connectionId, database, selectedQueryId } = doc
+    const explicitPlans = leftPlanId !== undefined || rightPlanId !== undefined
+    const existingBeforeFetch = this.findOpenComparison(connectionId, database, selectedQueryId, leftId, rightId)
     if (existingBeforeFetch) {
       this.deps.documents.activate(existingBeforeFetch.documentId)
       return existingBeforeFetch.documentId
     }
 
-    const [leftRes, rightRes] = await Promise.all([
-      this.fetchPlanXml(documentId, doc.selectedQueryId, leftId),
-      this.fetchPlanXml(documentId, doc.selectedQueryId, rightId)
-    ])
-    if (this.disposed || !this.docs.has(documentId) || this.docs.get(documentId)?.disconnected) return undefined
+    const seq = (this.compareSeqs.get(documentId) ?? 0) + 1
+    this.compareSeqs.set(documentId, seq)
+    const stillCurrent = (): QueryStoreDocumentState | undefined => {
+      if (this.disposed || this.compareSeqs.get(documentId) !== seq) return undefined
+      const current = this.docs.get(documentId)
+      if (
+        !current
+        || current.disconnected
+        || current.connectionId !== connectionId
+        || current.database !== database
+        || current.selectedQueryId !== selectedQueryId
+        || (!explicitPlans && (current.selectedPlanId !== leftId || current.comparePlanId !== rightId))
+      ) return undefined
+      return current
+    }
+
+    let leftRes: Awaited<ReturnType<QueryStoreService['fetchPlanXml']>>
+    let rightRes: Awaited<ReturnType<QueryStoreService['fetchPlanXml']>>
+    try {
+      ;[leftRes, rightRes] = await Promise.all([
+        this.fetchPlanXml(documentId, selectedQueryId, leftId),
+        this.fetchPlanXml(documentId, selectedQueryId, rightId)
+      ])
+    } catch (error) {
+      if (stillCurrent()) {
+        const message = error instanceof Error && error.message ? error.message : 'Could not load plans for comparison.'
+        this.deps.notifications?.notify({ severity: 'error', key: 'queryStore.compare.failed', message })
+      }
+      return undefined
+    }
+    const liveDoc = stillCurrent()
+    if (!liveDoc) return undefined
     if ('error' in leftRes) {
       this.deps.notifications?.notify({ severity: 'error', key: 'queryStore.compare.failed', message: leftRes.error.message })
       return undefined
@@ -1141,7 +1173,7 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
       return undefined
     }
 
-    const existingAfterFetch = this.findOpenComparison(doc.connectionId, doc.database, doc.selectedQueryId, leftId, rightId)
+    const existingAfterFetch = this.findOpenComparison(connectionId, database, selectedQueryId, leftId, rightId)
     if (existingAfterFetch) {
       this.deps.documents.activate(existingAfterFetch.documentId)
       return existingAfterFetch.documentId
@@ -1157,16 +1189,16 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
       return undefined
     }
 
-    const leftInput = buildComparisonInput(doc.database, doc.serverLabel, doc.selectedQueryId, leftPlan, leftRes.xml)
-    const rightInput = buildComparisonInput(doc.database, doc.serverLabel, doc.selectedQueryId, rightPlan, rightRes.xml)
+    const leftInput = buildComparisonInput(database, liveDoc.serverLabel, selectedQueryId, leftPlan, leftRes.xml)
+    const rightInput = buildComparisonInput(database, liveDoc.serverLabel, selectedQueryId, rightPlan, rightRes.xml)
     const title = pageTitle('Compare Plans', `#${leftId} vs #${rightId}`)
-    const tab = this.deps.documents.openCustom('planComparison', title, doc.connectionId, doc.database)
-    this.targetBindings.bind(tab.id, doc.connectionId)
+    const tab = this.deps.documents.openCustom('planComparison', title, connectionId, database)
+    this.targetBindings.bind(tab.id, connectionId)
     this.comparisons.set(tab.id, {
       documentId: tab.id,
-      connectionId: doc.connectionId,
-      database: doc.database,
-      queryId: doc.selectedQueryId,
+      connectionId,
+      database,
+      queryId: selectedQueryId,
       leftPlanId: leftId,
       rightPlanId: rightId,
       title,
@@ -1372,6 +1404,7 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
     this.comparisons.clear()
     this.gridStates.clear()
     this.planXmlCache.clear()
+    this.compareSeqs.clear()
     this.planXmlCacheBytes = 0
     this.comparisonXmlBytes = 0
     this.inFlight.clear()

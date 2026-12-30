@@ -169,14 +169,14 @@
   {"id":"ssisStudio.manageRemoteHosts","label":"SSIS Remote Execution Hosts…","registerAccelerator":false,"type":"normal","click":[["command","ssisStudio.manageRemoteHosts"]]}
 {"id":"menu.window","label":"Window"}
   {"accelerator":"F8","id":"window.explorer","label":"Object Explorer","registerAccelerator":false,"type":"normal","click":[["command","window.explorer"]]}
-  {"id":"ssisWindow.solutionExplorer","label":"Solution Explorer","registerAccelerator":false,"type":"normal","click":[["command","ssisWindow.solutionExplorer"]]}
+  {"id":"ssisWindow.solutionExplorer","label":"Solution Explorer","registerAccelerator":false,"type":"checkbox","click":[["command","ssisWindow.solutionExplorer"]],"checkedAfterClick":false}
   {"id":"window.editor","label":"Query Editor","registerAccelerator":false,"type":"normal","click":[["command","window.editor"]]}
-  {"id":"ssisWindow.variables","label":"Variables","registerAccelerator":false,"type":"normal","click":[["command","ssisWindow.variables"]]}
-  {"id":"ssisWindow.search","label":"Find in Solution","registerAccelerator":false,"type":"normal","click":[["command","ssisWindow.search"]]}
+  {"id":"ssisWindow.variables","label":"Variables","registerAccelerator":false,"type":"checkbox","click":[["command","ssisWindow.variables"]],"checkedAfterClick":false}
+  {"id":"ssisWindow.search","label":"Find in Solution","registerAccelerator":false,"type":"checkbox","click":[["command","ssisWindow.search"]],"checkedAfterClick":false}
   {"id":"window.results","label":"Results","registerAccelerator":false,"type":"normal","click":[["command","window.results"]]}
   {"id":"window.messages","label":"Messages","registerAccelerator":false,"type":"normal","click":[["command","window.messages"]]}
-  {"accelerator":"F4","id":"ssisWindow.properties","label":"Properties","registerAccelerator":false,"type":"normal","click":[["command","ssisWindow.properties"]]}
-  {"id":"ssisWindow.columnLineage","label":"Column Lineage","registerAccelerator":false,"type":"normal","click":[["command","ssisWindow.columnLineage"]]}
+  {"accelerator":"F4","id":"ssisWindow.properties","label":"Properties","registerAccelerator":false,"type":"checkbox","click":[["command","ssisWindow.properties"]],"checkedAfterClick":false}
+  {"id":"ssisWindow.columnLineage","label":"Column Lineage","registerAccelerator":false,"type":"checkbox","click":[["command","ssisWindow.columnLineage"]],"checkedAfterClick":false}
   {"id":"window.plan","label":"Execution Plan","registerAccelerator":false,"type":"normal","click":[["command","window.plan"]]}
   {"id":"window.planHistory","label":"Plan History","registerAccelerator":false,"type":"normal","click":[["command","window.planHistory"]]}
   {"accelerator":"Ctrl+R","id":"view.toggleResultsPane","label":"Show Results Pane","registerAccelerator":false,"type":"checkbox","click":[["command","view.toggleResultsPane"]],"checkedAfterClick":false}
