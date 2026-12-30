@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { chmod, mkdir, open, readdir, rm, stat } from 'node:fs/promises'
 import { createReadStream } from 'node:fs'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { assetFor, compareVersions, stagedAssetFor, updateErrors, updateLimits, updateManifestSchema, type InstallKind, type UpdateAsset, type UpdateErrorCode, type UpdateManifest, type UpdatePhase, type UpdateState } from '../shared/updates'
 import { replaceFile } from './json-file'
 
@@ -657,7 +657,7 @@ export class Updater {
   }
 
   private async sweepNow(keep: UpdateAsset | undefined): Promise<void> {
-    const keepNames = keep ? new Set([this.stagedPath(keep).slice(this.options.downloadDir.length + 1), `.${keep.name}.partial`]) : new Set<string>()
+    const keepNames = keep ? new Set([basename(this.stagedPath(keep)), `.${keep.name}.partial`]) : new Set<string>()
     let names: string[]
     try { names = await readdir(this.options.downloadDir) } catch { return }
     for (const name of names) {

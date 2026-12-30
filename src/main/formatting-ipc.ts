@@ -18,7 +18,7 @@ export interface FormattingIpcDeps {
     'listState' | 'saveProfile' | 'deleteProfile' | 'setScopedDefault' | 'exportProfileToFile' | 'importProfileFromFile'
   >
   readonly formattingTrust: SqlFormatTrustStore
-  readonly files: Pick<SqlFileStore, 'sessionFile'>
+  readonly getFiles: () => Pick<SqlFileStore, 'sessionFile'>
   readonly smokeProfile?: string | null
   readonly folderDeps?: VariaFormatConfigDeps
   readonly documentsDir: () => string
@@ -40,7 +40,7 @@ export interface FormattingIpcDeps {
  * canonical folder-trust binding (`expectedConfigDir`), and sandboxed `.varia-profile.json` dialogs.
  */
 export function registerFormattingIpc(handle: IpcRegistrar, deps: FormattingIpcDeps): void {
-  const { formattingProfiles, formattingTrust, files, smokeProfile, folderDeps, documentsDir, showSaveDialog, showOpenDialog } = deps
+  const { formattingProfiles, formattingTrust, getFiles, smokeProfile, folderDeps, documentsDir, showSaveDialog, showOpenDialog } = deps
   const effectiveFolderDeps: VariaFormatConfigDeps = { ...folderDeps, smokeProfile }
 
   handle('formatting:listState', () => formattingProfiles.listState())
@@ -49,11 +49,11 @@ export function registerFormattingIpc(handle: IpcRegistrar, deps: FormattingIpcD
   handle('formatting:setScopedDefault', value => formattingProfiles.setScopedDefault(value))
   handle('formatting:resolveFolderConfig', value => {
     const req = resolveFolderConfigRequestSchema.parse(value ?? {})
-    return resolveFolderFormatConfigForFileId(req.fileId, files, formattingTrust, effectiveFolderDeps)
+    return resolveFolderFormatConfigForFileId(req.fileId, getFiles(), formattingTrust, effectiveFolderDeps)
   })
   handle('formatting:trustFolder', value => {
     const req = trustFolderRequestSchema.parse(value)
-    return trustFolderFormatConfigForFileId(req.fileId, req.expectedConfigDir, files, formattingTrust, effectiveFolderDeps)
+    return trustFolderFormatConfigForFileId(req.fileId, req.expectedConfigDir, getFiles(), formattingTrust, effectiveFolderDeps)
   })
   handle('formatting:listTrustedFolders', () => formattingTrust.list())
   handle('formatting:revokeFolderTrust', async value => {

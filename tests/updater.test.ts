@@ -324,6 +324,38 @@ describe('Updater', () => {
     await instance.whenSwept()
     expect((await readdir(shared)).sort()).toEqual(['.Varia-SQL-Manager-1.1.0-Windows-x64-Portable.exe.update', 'Varia-SQL-Manager-1.0.0-Windows-x64-Portable.exe', 'notes.txt'])
   })
+  it('keeps the just-verified update file when downloadDir ends with a path separator (drive root / trailing slash)', async () => {
+    const { sep } = await import('node:path')
+    const shared = join(dir, 'root-shared')
+    await import('node:fs/promises').then(fs => fs.mkdir(shared))
+    await writeFile(join(shared, 'Varia-SQL-Manager-1.0.0-Windows-x64-Portable.exe'), 'the running copy')
+    await writeFile(join(shared, '.Varia-SQL-Manager-1.0.5-Windows-x64-Portable.exe.update'), 'an older update')
+    await writeFile(join(shared, 'notes.txt'), 'the user\'s')
+    // Trailing separator mirrors drive roots (`D:\`) and POSIX root (`/`), where `join(dir, name)` does not insert an extra sep.
+    const { instance } = updater(
+      { manifest: [json(manifest())], asset: [file(payload)] },
+      { kind: 'portable', downloadDir: `${shared}${sep}`, privateDir: false }
+    )
+    expect(await instance.check(false)).toMatchObject({ status: 'ready' })
+    await instance.whenSwept()
+    expect((await readdir(shared)).sort()).toEqual([
+      '.Varia-SQL-Manager-1.1.0-Windows-x64-Portable.exe.update',
+      'Varia-SQL-Manager-1.0.0-Windows-x64-Portable.exe',
+      'notes.txt'
+    ])
+
+    // Also verify privateDir with trailing separator (and redundant trailing separator).
+    const priv = join(dir, 'root-private')
+    await import('node:fs/promises').then(fs => fs.mkdir(priv))
+    await writeFile(join(priv, 'Varia-SQL-Manager-1.0.5-Windows-x64-Setup.exe'), 'older installer')
+    const privUpdater = updater(
+      { manifest: [json(manifest())], asset: [file(payload)] },
+      { kind: 'nsis', downloadDir: `${priv}${sep}${sep}`, privateDir: true }
+    )
+    expect(await privUpdater.instance.check(false)).toMatchObject({ status: 'ready' })
+    await privUpdater.instance.whenSwept()
+    expect(await readdir(priv)).toEqual(['Varia-SQL-Manager-1.1.0-Windows-x64-Setup.exe'])
+  })
   it('makes the downloaded AppImage executable', async () => {
     const { instance } = updater({ manifest: [json(manifest())], asset: [file(payload)] }, { kind: 'appimage' })
     await instance.check(false)

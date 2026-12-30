@@ -685,7 +685,7 @@ describe('SqlFormatTrustStore & hardened .varia-format.json loader', () => {
         {
           formattingProfiles: store,
           formattingTrust: trust,
-          files,
+          getFiles: () => files,
           smokeProfile: null,
           folderDeps: sandbox.deps,
           documentsDir: () => sandbox.dir,
@@ -893,4 +893,88 @@ describe('SqlFormatTrustStore & hardened .varia-format.json loader', () => {
       await sandbox.cleanup()
     }
   })
+
+  it('resolves formatting:resolveFolderConfig and formatting:trustFolder against the current SqlFileStore after reload/recreate (UI-521)', async () => {
+    const sandbox = await createProjectSandbox('reload-file-store')
+    try {
+      const profilesFile = join(sandbox.dir, 'profiles.json')
+      const trustFile = join(sandbox.dir, 'trust.json')
+      const store = new SqlFormattingProfileStore(profilesFile)
+      const trust = new SqlFormatTrustStore(trustFile, sandbox.deps)
+
+      const repo1 = join(sandbox.dir, 'repo-before-reload')
+      const repo2 = join(sandbox.dir, 'repo-after-reload')
+      await mkdir(repo1, { recursive: true })
+      await mkdir(repo2, { recursive: true })
+      const sql1 = join(repo1, 'first.sql')
+      const sql2 = join(repo2, 'second.sql')
+      await writeFile(sql1, 'SELECT 1;\n', 'utf8')
+      await writeFile(sql2, 'SELECT 2;\n', 'utf8')
+      await writeFile(join(repo1, VARIA_FORMAT_CONFIG_FILENAME), JSON.stringify({ defaultProfile: 'compact' }), 'utf8')
+      await writeFile(join(repo2, VARIA_FORMAT_CONFIG_FILENAME), JSON.stringify({ defaultProfile: 'river' }), 'utf8')
+
+      const fileId1 = '77777777-7777-4777-8777-777777777771'
+      const fileId2 = '77777777-7777-4777-8777-777777777772'
+
+      // Simulate `let files = new SqlFileStore(...)` in src/main/index.ts before and after resetRendererState().
+      let liveFiles: SessionFileResolver = {
+        sessionFile: id => (id === fileId1 ? { path: sql1 } : undefined)
+      }
+
+      const handlers = new Map<string, (value: unknown) => unknown | Promise<unknown>>()
+      registerFormattingIpc(
+        (channel, fn) => { handlers.set(channel, fn) },
+        {
+          formattingProfiles: store,
+          formattingTrust: trust,
+          getFiles: () => liveFiles,
+          smokeProfile: null,
+          folderDeps: sandbox.deps,
+          documentsDir: () => sandbox.dir,
+          showSaveDialog: async () => ({ canceled: true }),
+          showOpenDialog: async () => ({ canceled: true, filePaths: [] })
+        }
+      )
+
+      const invoke = async <T>(channel: string, payload?: unknown): Promise<T> =>
+        await handlers.get(channel)!(payload) as T
+
+      const beforeReload = await invoke<{ found: boolean; trusted: boolean; ignoredReason?: string; configDir?: string }>('formatting:resolveFolderConfig', { fileId: fileId1 })
+      expect(beforeReload.found).toBe(true)
+      expect(beforeReload.ignoredReason).toBe('untrusted')
+
+      // Simulate renderer reload / crash recovery / macOS window reopen replacing `files = new SqlFileStore(...)`.
+      liveFiles = {
+        sessionFile: id => (id === fileId2 ? { path: sql2 } : undefined)
+      }
+
+      // Old fileId from the dead store must no longer resolve.
+      expect(await invoke<unknown>('formatting:resolveFolderConfig', { fileId: fileId1 })).toBeNull()
+
+      // New fileId registered in the live store must resolve and trust cleanly.
+      const afterReload = await invoke<{ found: boolean; trusted: boolean; ignoredReason?: string; configDir?: string }>('formatting:resolveFolderConfig', { fileId: fileId2 })
+      expect(afterReload.found).toBe(true)
+      expect(afterReload.ignoredReason).toBe('untrusted')
+
+      const trustedAfterReload = await invoke<{ trusted: boolean; profileId?: string }>('formatting:trustFolder', {
+        fileId: fileId2,
+        expectedConfigDir: afterReload.configDir!
+      })
+      expect(trustedAfterReload.trusted).toBe(true)
+      expect(trustedAfterReload.profileId).toBe('river')
+
+      const resolvedTrusted = await invoke<{ found: boolean; trusted: boolean; profileId?: string }>('formatting:resolveFolderConfig', { fileId: fileId2 })
+      expect(resolvedTrusted.found).toBe(true)
+      expect(resolvedTrusted.trusted).toBe(true)
+      expect(resolvedTrusted.profileId).toBe('river')
+
+      // Verify src/main/index.ts wires getFiles: () => files instead of capturing files by value.
+      const { readFile } = await import('node:fs/promises')
+      const mainSrc = await readFile(join(process.cwd(), 'src/main/index.ts'), 'utf8')
+      expect(mainSrc).toMatch(/registerFormattingIpc\(handle,\s*\{[\s\S]*?getFiles:\s*\(\)\s*=>\s*files\b/)
+    } finally {
+      await sandbox.cleanup()
+    }
+  })
 })
+

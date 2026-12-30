@@ -49,6 +49,7 @@ export class RemoteWindowsExecutionProvider implements ISsisExecutionProvider {
   private activeBand: SsisHostTargetBand | undefined
   private activeCleanup: (() => Promise<void>) | undefined
   private generation = 0
+  private stopEpoch = 0
   private connecting: Promise<SsisHostConnection> | undefined
   private connectingBand: SsisHostTargetBand | undefined
 
@@ -57,6 +58,14 @@ export class RemoteWindowsExecutionProvider implements ISsisExecutionProvider {
     private readonly registry: RemoteHostRegistry
   ) {
     this.targetId = remoteTargetIdForHost(hostId)
+  }
+
+  get hasActiveExecution(): boolean {
+    return this.connection ? !this.connection.lost && this.connection.hasActiveExecution() : false
+  }
+
+  get hasActiveBandOperation(): boolean {
+    return this.connection ? !this.connection.lost && this.connection.hasActiveBandOperation() : false
   }
 
   private get profile(): SsisRemoteHostProfileView | undefined {
@@ -286,11 +295,17 @@ export class RemoteWindowsExecutionProvider implements ISsisExecutionProvider {
   }
 
   async restart(): Promise<void> {
-    await this.closeActive()
+    this.stopEpoch++
+    this.connecting = undefined
+    this.connectingBand = undefined
+    await this.closeActiveConnection()
   }
 
   async stop(): Promise<void> {
-    await this.closeActive()
+    this.stopEpoch++
+    this.connecting = undefined
+    this.connectingBand = undefined
+    await this.closeActiveConnection()
   }
 
   private async request<M extends SsisHostMethod>(
@@ -305,9 +320,15 @@ export class RemoteWindowsExecutionProvider implements ISsisExecutionProvider {
       if (!this.connection || this.connection.lost || this.connection.generation !== options.generation) {
         throw new SsisHostError('HOST_LOST', ssisHostSentences.staleGeneration)
       }
+      if (options.targetBand !== undefined && this.activeBand !== options.targetBand) {
+        throw new SsisHostError('HOST_LOST', ssisHostSentences.staleGeneration)
+      }
     }
     const conn = await this.ensureConnected(options.targetBand)
-    await conn.ready
+    if (options.generation !== undefined && (conn.lost || conn.generation !== options.generation)) {
+      throw new SsisHostError('HOST_LOST', ssisHostSentences.staleGeneration)
+    }
+    if (!conn.isReady) await conn.ready
     if (!conn.isMethodSupported(method)) {
       throw new SsisHostError('METHOD_NOT_FOUND', `Remote execution host does not support '${method}'. Update Varia.SsisRemoteHost on the Windows host.`)
     }
@@ -322,10 +343,22 @@ export class RemoteWindowsExecutionProvider implements ISsisExecutionProvider {
   }
 
   private async ensureConnected(targetBand?: SsisHostTargetBand): Promise<SsisHostConnection> {
+    const callEpoch = this.stopEpoch
     for (;;) {
+      if (this.stopEpoch !== callEpoch) {
+        throw new SsisHostError('HOST_UNAVAILABLE', ssisHostSentences.closing)
+      }
+      if (!this.supported) {
+        throw new SsisHostError('HOST_UNAVAILABLE', this.unavailableReason ?? ssisHostSentences.unavailable)
+      }
+
       if (this.connecting) {
         if (targetBand === undefined || this.connectingBand === targetBand) {
-          return this.connecting
+          const conn = await this.connecting
+          if (this.stopEpoch !== callEpoch || conn.lost) {
+            throw new SsisHostError('HOST_UNAVAILABLE', ssisHostSentences.closing)
+          }
+          return conn
         }
         try { await this.connecting } catch { /* retry with requested band */ }
         continue
@@ -335,14 +368,27 @@ export class RemoteWindowsExecutionProvider implements ISsisExecutionProvider {
         if (targetBand === undefined || this.activeBand === targetBand) {
           return this.connection
         }
-        await this.closeActive()
+        if (this.connection.hasActiveBandOperation()) {
+          throw new SsisHostError(
+            'SSIS_HOST_BAND_BUSY',
+            `Cannot switch the remote Windows SSIS host from SQL band ${this.activeBand ?? 'default'} to ${targetBand} while a remote SSIS execution or WinForms editor is active. Wait for it to finish or close it first.`
+          )
+        }
+        await this.closeActiveConnection()
         continue
       }
 
+      const openEpoch = callEpoch
       this.connectingBand = targetBand
       const openPromise = (async () => {
         const generation = ++this.generation
         const { session, stream, cleanup } = await this.registry.openRpcStream(this.hostId, targetBand)
+        if (this.stopEpoch !== openEpoch) {
+          try { stream.destroy() } catch { /* ignore */ }
+          try { if (!session.closed && !session.destroyed) session.close() } catch { /* ignore */ }
+          await cleanup().catch(() => {})
+          throw new SsisHostError('HOST_UNAVAILABLE', ssisHostSentences.closing)
+        }
         const transport = new Http2ProtocolTransport({
           stream,
           session,
@@ -367,10 +413,28 @@ export class RemoteWindowsExecutionProvider implements ISsisExecutionProvider {
         try {
           await conn.ready
         } catch (err) {
+          if (this.connection === conn) {
+            this.connection = undefined
+            this.activeBand = undefined
+            this.activeCleanup = undefined
+          }
           await conn.close().catch(() => {})
           await cleanup().catch(() => {})
+          if (this.stopEpoch !== openEpoch) {
+            throw new SsisHostError('HOST_UNAVAILABLE', ssisHostSentences.closing)
+          }
           const detail = err && typeof err === 'object' && 'detail' in err ? String((err as { detail: unknown }).detail) : 'Remote HELLO handshake failed.'
           throw new SsisHostError('HOST_UNAVAILABLE', detail)
+        }
+        if (this.stopEpoch !== openEpoch || conn.lost) {
+          if (this.connection === conn) {
+            this.connection = undefined
+            this.activeBand = undefined
+            this.activeCleanup = undefined
+          }
+          await conn.close().catch(() => {})
+          await cleanup().catch(() => {})
+          throw new SsisHostError('HOST_UNAVAILABLE', ssisHostSentences.closing)
         }
         return conn
       })()
@@ -387,7 +451,7 @@ export class RemoteWindowsExecutionProvider implements ISsisExecutionProvider {
     }
   }
 
-  private async closeActive(): Promise<void> {
+  private async closeActiveConnection(): Promise<void> {
     const conn = this.connection
     const cleanup = this.activeCleanup
     this.connection = undefined

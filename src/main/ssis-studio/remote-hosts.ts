@@ -549,6 +549,7 @@ export class RemoteHostRegistry {
   private readonly now: () => number
   private readonly pathsRefused: boolean
   private records = new Map<string, StoredRemoteHostRecord>()
+  private readonly hostMutationEpochs = new Map<string, number>()
   private loaded = false
   private loading: Promise<void> | undefined
   private persistQueue: Promise<void> = Promise.resolve()
@@ -560,6 +561,16 @@ export class RemoteHostRegistry {
     this.onHostsChanged = deps.onHostsChanged
     this.now = deps.now ?? (() => Date.now())
     this.pathsRefused = deps.pathsRefused ?? profilePathsRefused(deps.smokeProfile ?? null)
+  }
+
+  private hostEpoch(hostId: string): number {
+    return this.hostMutationEpochs.get(hostId) ?? 0
+  }
+
+  private bumpHostEpoch(hostId: string): number {
+    const next = this.hostEpoch(hostId) + 1
+    this.hostMutationEpochs.set(hostId, next)
+    return next
   }
 
   get tunnels(): SshTunnelRunner {
@@ -627,17 +638,38 @@ export class RemoteHostRegistry {
     if (!this.loaded) await this.load()
     const rec = this.records.get(hostId)
     if (!rec) throw new Error(`Remote SSIS host '${hostId}' was not found.`)
+    const epoch = this.hostEpoch(hostId)
     const storage = await this.cipher.state()
+    if (!this.records.has(hostId) || this.hostEpoch(hostId) !== epoch) {
+      throw new Error(`Remote SSIS host '${hostId}' was removed while unlocking credentials.`)
+    }
     if (!storage.available) {
       throw new Error('OS credential storage is unavailable; cannot unlock remote host client certificate key.')
     }
     const { text: clientKeyPem, reEncrypt } = await this.cipher.decrypt(Buffer.from(rec.encryptedPrivateKeyBase64, 'base64'))
+    const afterDecrypt = this.records.get(hostId)
+    if (!afterDecrypt || this.hostEpoch(hostId) !== epoch) {
+      throw new Error(`Remote SSIS host '${hostId}' was removed while unlocking credentials.`)
+    }
+    let finalRecord = afterDecrypt
     if (reEncrypt) {
       const updatedBuf = await this.cipher.encrypt(clientKeyPem)
-      this.records.set(hostId, { ...rec, encryptedPrivateKeyBase64: updatedBuf.toString('base64') })
-      await this.persist()
+      const current = this.records.get(hostId)
+      if (!current || this.hostEpoch(hostId) !== epoch) {
+        throw new Error(`Remote SSIS host '${hostId}' was removed while unlocking credentials.`)
+      }
+      if (current.encryptedPrivateKeyBase64 === rec.encryptedPrivateKeyBase64) {
+        finalRecord = { ...current, encryptedPrivateKeyBase64: updatedBuf.toString('base64') }
+        this.records.set(hostId, finalRecord)
+        await this.persist()
+        const afterPersist = this.records.get(hostId)
+        if (!afterPersist || this.hostEpoch(hostId) !== epoch) {
+          throw new Error(`Remote SSIS host '${hostId}' was removed while unlocking credentials.`)
+        }
+        finalRecord = afterPersist
+      }
     }
-    return { record: rec, clientKeyPem }
+    return { record: finalRecord, clientKeyPem }
   }
 
   /**
@@ -758,12 +790,14 @@ export class RemoteHostRegistry {
     }
 
     await this.notifyChanged()
-    return this.getProfileView(hostId)!
+    return this.getProfileView(hostId) ?? toProfileView(baseRecord, this.now())
   }
 
   /** Tests connectivity (`/v2/health`) and automatically renews the client cert when within the renewal window. */
   async testHost(hostId: string): Promise<SsisRemoteHostTestResult> {
+    if (!this.loaded) await this.load()
     const startMs = this.now()
+    const epoch = this.hostEpoch(hostId)
     let certRenewed = false
     try {
       const creds = await this.decryptCredentials(hostId)
@@ -779,6 +813,9 @@ export class RemoteHostRegistry {
       }
 
       const freshCreds = certRenewed ? await this.decryptCredentials(hostId) : creds
+      if (!this.records.has(hostId) || this.hostEpoch(hostId) !== epoch) {
+        throw new Error(`Remote SSIS host '${hostId}' was removed while testing connectivity.`)
+      }
       const { session, cleanup } = await this.openAuthenticatedSession(freshCreds)
       try {
         const res = await http2JsonRequest<{
@@ -793,19 +830,22 @@ export class RemoteHostRegistry {
         }>(session, 'GET', '/v2/health')
 
         const latencyMs = Math.max(1, this.now() - startMs)
+        if (!this.records.has(hostId) || this.hostEpoch(hostId) !== epoch) {
+          return { ok: false, hostId, latencyMs, status: 'offline', message: `Remote SSIS host '${hostId}' was removed while testing connectivity.` }
+        }
         if (res.status === 403 || res.status === 401) {
           const msg = res.data?.message ?? 'Client certificate was revoked or rejected by the remote host.'
-          await this.updateHostStatus(hostId, 'revoked', latencyMs, msg)
+          await this.updateHostStatus(hostId, 'revoked', latencyMs, msg, epoch)
           return { ok: false, hostId, latencyMs, status: 'revoked', message: msg }
         }
         if (res.status !== 200 || !res.data?.ok) {
           const msg = res.data?.message ?? `Remote host health check failed (HTTP ${res.status}).`
-          await this.updateHostStatus(hostId, 'offline', latencyMs, msg)
+          await this.updateHostStatus(hostId, 'offline', latencyMs, msg, epoch)
           return { ok: false, hostId, latencyMs, status: 'offline', message: msg }
         }
 
         const mode: SsisRemoteHostMode = res.data.mode === 'windowsService' ? 'windowsService' : 'userSession'
-        await this.updateHostStatus(hostId, 'connected', latencyMs, undefined)
+        await this.updateHostStatus(hostId, 'connected', latencyMs, undefined, epoch)
         return {
           ok: true,
           hostId,
@@ -829,8 +869,8 @@ export class RemoteHostRegistry {
       const msg = revoked
         ? 'Client certificate was rejected or revoked by the remote host during TLS 1.3 handshake.'
         : (error instanceof Error ? error.message : 'Could not reach remote execution host.')
-      if (this.records.has(hostId)) {
-        await this.updateHostStatus(hostId, status, latencyMs, msg)
+      if (this.records.has(hostId) && this.hostEpoch(hostId) === epoch) {
+        await this.updateHostStatus(hostId, status, latencyMs, msg, epoch)
       }
       return { ok: false, hostId, latencyMs, status, message: msg }
     }
@@ -838,8 +878,13 @@ export class RemoteHostRegistry {
 
   /** Re-probes `/v2/capabilities` over pinned mTLS and persists updated SSIS bands, drivers, extensions, and WinForms modes. */
   async probeCapabilities(hostId: string): Promise<SsisRemoteHostProfileView> {
+    if (!this.loaded) await this.load()
     const startMs = this.now()
+    const epoch = this.hostEpoch(hostId)
     const creds = await this.decryptCredentials(hostId)
+    if (!this.records.has(hostId) || this.hostEpoch(hostId) !== epoch) {
+      throw new Error(`Remote SSIS host '${hostId}' was removed during capability probe.`)
+    }
     let opened: { readonly session: ClientHttp2Session; readonly cleanup: () => Promise<void> }
     try {
       opened = await this.openAuthenticatedSession(creds)
@@ -849,25 +894,34 @@ export class RemoteHostRegistry {
       const msg = revoked
         ? 'Client certificate was rejected or revoked by the remote host during TLS 1.3 handshake.'
         : (error instanceof Error ? error.message : 'Capability probe failed.')
-      if (this.records.has(hostId)) {
-        await this.updateHostStatus(hostId, revoked ? 'revoked' : 'offline', latencyMs, msg)
+      if (this.records.has(hostId) && this.hostEpoch(hostId) === epoch) {
+        await this.updateHostStatus(hostId, revoked ? 'revoked' : 'offline', latencyMs, msg, epoch)
       }
       throw new Error(msg)
     }
     const { session, cleanup } = opened
     try {
+      if (!this.records.has(hostId) || this.hostEpoch(hostId) !== epoch) {
+        throw new Error(`Remote SSIS host '${hostId}' was removed during capability probe.`)
+      }
       const res = await http2JsonRequest<Record<string, unknown>>(session, 'GET', '/v2/capabilities')
       const latencyMs = Math.max(1, this.now() - startMs)
+      if (!this.records.has(hostId) || this.hostEpoch(hostId) !== epoch) {
+        throw new Error(`Remote SSIS host '${hostId}' was removed during capability probe.`)
+      }
       if (res.status === 403 || res.status === 401) {
-        await this.updateHostStatus(hostId, 'revoked', latencyMs, 'Client certificate rejected or revoked.')
+        await this.updateHostStatus(hostId, 'revoked', latencyMs, 'Client certificate rejected or revoked.', epoch)
         throw new Error('Client certificate was rejected or revoked by the remote host.')
       }
       if (res.status !== 200 || !res.data) {
-        await this.updateHostStatus(hostId, 'offline', latencyMs, `Capability probe failed (HTTP ${res.status}).`)
+        await this.updateHostStatus(hostId, 'offline', latencyMs, `Capability probe failed (HTTP ${res.status}).`, epoch)
         throw new Error(`Capability probe failed with HTTP ${res.status}.`)
       }
       const caps = parseCapabilitiesPayload(res.data)
-      const current = this.records.get(hostId)!
+      const current = this.records.get(hostId)
+      if (!current || this.hostEpoch(hostId) !== epoch) {
+        throw new Error(`Remote SSIS host '${hostId}' was removed during capability probe.`)
+      }
       const nextLabel = current.label === `${current.host}:${current.port}` && caps?.machineName
         ? caps.machineName
         : current.label
@@ -882,15 +936,20 @@ export class RemoteHostRegistry {
       })
       await this.persist()
       await this.notifyChanged()
-      return this.getProfileView(hostId)!
+      const view = this.getProfileView(hostId)
+      if (!view || this.hostEpoch(hostId) !== epoch) {
+        throw new Error(`Remote SSIS host '${hostId}' was removed during capability probe.`)
+      }
+      return view
     } catch (error) {
       const latencyMs = Math.max(1, this.now() - startMs)
       const revoked = isTlsClientCertRejectedError(error)
       const msg = revoked
         ? 'Client certificate was rejected or revoked by the remote host during TLS 1.3 handshake.'
         : (error instanceof Error ? error.message : 'Capability probe failed.')
-      if (this.records.has(hostId) && this.records.get(hostId)!.status !== 'revoked') {
-        await this.updateHostStatus(hostId, revoked ? 'revoked' : 'offline', latencyMs, msg)
+      const current = this.records.get(hostId)
+      if (current && this.hostEpoch(hostId) === epoch && current.status !== 'revoked') {
+        await this.updateHostStatus(hostId, revoked ? 'revoked' : 'offline', latencyMs, msg, epoch)
       }
       throw error
     } finally {
@@ -900,12 +959,23 @@ export class RemoteHostRegistry {
 
   /** Renews the paired client certificate via authenticated `POST /v2/renew` using a fresh ECDSA P-256 keypair. */
   async renewCertificate(hostId: string, validityDays?: number): Promise<SsisRemoteHostProfileView> {
+    if (!this.loaded) await this.load()
+    const epoch = this.hostEpoch(hostId)
     const creds = await this.decryptCredentials(hostId)
+    if (!this.records.has(hostId) || this.hostEpoch(hostId) !== epoch) {
+      throw new Error(`Remote SSIS host '${hostId}' was removed during certificate renewal.`)
+    }
     const { privateKeyPem, csrPem } = generateEcdsaP256KeyAndCsr(creds.record.label)
     const encryptedPrivateKey = await this.cipher.encrypt(privateKeyPem)
+    if (!this.records.has(hostId) || this.hostEpoch(hostId) !== epoch) {
+      throw new Error(`Remote SSIS host '${hostId}' was removed during certificate renewal.`)
+    }
 
     const { session, cleanup } = await this.openAuthenticatedSession(creds)
     try {
+      if (!this.records.has(hostId) || this.hostEpoch(hostId) !== epoch) {
+        throw new Error(`Remote SSIS host '${hostId}' was removed during certificate renewal.`)
+      }
       const res = await http2JsonRequest<{
         ok?: boolean
         clientCertPem?: string
@@ -919,15 +989,22 @@ export class RemoteHostRegistry {
         ...(validityDays ? { validityDays } : {})
       })
 
+      if (!this.records.has(hostId) || this.hostEpoch(hostId) !== epoch) {
+        throw new Error(`Remote SSIS host '${hostId}' was removed during certificate renewal.`)
+      }
+
       if (res.status !== 200 || !res.data?.ok || !res.data.clientCertPem || !res.data.thumbprintSha256) {
         const msg = res.data?.message ?? res.data?.error ?? `Certificate renewal failed (HTTP ${res.status}).`
         if (res.status === 403 || res.status === 401) {
-          await this.updateHostStatus(hostId, 'revoked', undefined, msg)
+          await this.updateHostStatus(hostId, 'revoked', undefined, msg, epoch)
         }
         throw new Error(msg)
       }
 
-      const current = this.records.get(hostId)!
+      const current = this.records.get(hostId)
+      if (!current || this.hostEpoch(hostId) !== epoch) {
+        throw new Error(`Remote SSIS host '${hostId}' was removed during certificate renewal.`)
+      }
       this.records.set(hostId, {
         ...current,
         clientCertPem: res.data.clientCertPem,
@@ -940,7 +1017,11 @@ export class RemoteHostRegistry {
       })
       await this.persist()
       await this.notifyChanged()
-      return this.getProfileView(hostId)!
+      const view = this.getProfileView(hostId)
+      if (!view || this.hostEpoch(hostId) !== epoch) {
+        throw new Error(`Remote SSIS host '${hostId}' was removed during certificate renewal.`)
+      }
+      return view
     } finally {
       await cleanup()
     }
@@ -951,6 +1032,7 @@ export class RemoteHostRegistry {
     if (!this.loaded) await this.load()
     const existed = this.records.delete(hostId)
     if (existed) {
+      this.bumpHostEpoch(hostId)
       await this.persist()
       await this.notifyChanged()
     }
@@ -970,6 +1052,8 @@ export class RemoteHostRegistry {
     readonly stream: ClientHttp2Stream
     readonly cleanup: () => Promise<void>
   }> {
+    if (!this.loaded) await this.load()
+    const epoch = this.hostEpoch(hostId)
     const creds = await this.decryptCredentials(hostId)
     // Auto-renew silently when approaching expiration if still valid.
     const expMs = Date.parse(creds.record.certExpiresAtUtc)
@@ -983,8 +1067,15 @@ export class RemoteHostRegistry {
         // Proceed with current still-valid certificate.
       }
     }
+    if (!this.records.has(hostId) || this.hostEpoch(hostId) !== epoch) {
+      throw new Error(`Remote SSIS host '${hostId}' was removed while opening remote session.`)
+    }
 
     const { session, cleanup } = await this.openAuthenticatedSession(activeCreds)
+    if (!this.records.has(hostId) || this.hostEpoch(hostId) !== epoch) {
+      await cleanup().catch(() => {})
+      throw new Error(`Remote SSIS host '${hostId}' was removed while opening remote session.`)
+    }
     const query = targetBand ? `?band=${encodeURIComponent(targetBand)}` : ''
     const stream = session.request({
       ':method': 'POST',
@@ -1028,7 +1119,7 @@ export class RemoteHostRegistry {
           ? 'Remote execution host rejected or revoked this client certificate.'
           : `Remote execution session refused with HTTP ${status}.`
         if (status === 401 || status === 403) {
-          void this.updateHostStatus(hostId, 'revoked', undefined, msg).catch(() => {})
+          void this.updateHostStatus(hostId, 'revoked', undefined, msg, epoch).catch(() => {})
         }
         settle(new Error(msg))
       }
@@ -1251,9 +1342,16 @@ export class RemoteHostRegistry {
     }
   }
 
-  private async updateHostStatus(hostId: string, status: SsisRemoteHostStatus, latencyMs?: number, lastError?: string): Promise<void> {
+  private async updateHostStatus(
+    hostId: string,
+    status: SsisRemoteHostStatus,
+    latencyMs?: number,
+    lastError?: string,
+    expectedEpoch?: number
+  ): Promise<void> {
     const rec = this.records.get(hostId)
     if (!rec) return
+    if (expectedEpoch !== undefined && this.hostEpoch(hostId) !== expectedEpoch) return
     this.records.set(hostId, {
       ...rec,
       status,
