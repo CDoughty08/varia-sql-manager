@@ -675,7 +675,7 @@ export default function SsisEditorModal({
           onClick={requestToggleView}
         >
           <Icon name={showPropertyGrid ? route.icon : 'list-flat'} />
-          <span>{showPropertyGrid ? 'Native View' : 'Properties Grid'}</span>
+          <span>{showPropertyGrid ? 'Editor View' : 'Properties Grid'}</span>
         </button> : undefined}
         closeLabel="Close Editor"
         onClose={requestClose}

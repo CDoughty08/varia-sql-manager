@@ -468,9 +468,9 @@ export default function RemoteExtensionEditorModal({
     : data.remoteWinFormsModes[0]
   const canOpenTier2WinForms = Boolean(preferredWinFormsMode && onOpenNativeWinForms)
   const tier2WinFormsTooltip = preferredWinFormsMode === 'embedded-stream'
-    ? `Stream native WinForms UI from ${data.targetLabel} (User-Session)`
+    ? `Stream the Windows SSIS editor from ${data.targetLabel} (User-Session)`
     : preferredWinFormsMode === 'rdp-remoteapp'
-      ? `Launch native WinForms UI via Windows Server RDS RemoteApp on ${data.targetLabel}`
+      ? `Launch the Windows SSIS editor via Windows Server RDS RemoteApp on ${data.targetLabel}`
       : 'Requires User-Session mode or Windows Server RDS RemoteApp'
 
   const isBusy = busy || saving

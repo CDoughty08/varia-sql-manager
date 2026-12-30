@@ -2183,11 +2183,11 @@ export default function PackageDesignerTab({
     [extensionIconIndex]
   )
   const winFormsDisabledReason = !winFormsSupported
-    ? 'Native Windows SSIS editors (WinForms IDtsTaskUI) require Windows with Varia.SsisHost.'
+    ? 'Windows SSIS editors (WinForms IDtsTaskUI) require Windows with Varia.SsisHost.'
     : !projectTrusted
-      ? 'This workspace is in Restricted Mode. Trust the folder before opening native Windows SSIS editors.'
+      ? 'This workspace is in Restricted Mode. Trust the folder before opening Windows SSIS editors.'
       : winFormsSession
-        ? 'Another native Windows SSIS editor dialog is currently open.'
+        ? 'Another Windows SSIS editor is currently open.'
         : undefined
 
   const execStatus = execState?.status ?? 'idle'
@@ -2664,11 +2664,11 @@ export default function PackageDesignerTab({
     setSaveError('')
 
     if (!winFormsSupported) {
-      setWinFormsNotice('Native Windows SSIS editors (WinForms IDtsTaskUI) are available on Windows only.')
+      setWinFormsNotice('Windows SSIS editors (WinForms IDtsTaskUI) are available on Windows only.')
       return
     }
     if (!projectTrusted) {
-      setSaveError('This SSIS workspace is in Restricted Mode. Trust the workspace folder before opening native Windows WinForms editors.')
+      setSaveError('This SSIS workspace is in Restricted Mode. Trust the workspace folder before opening Windows SSIS editors.')
       return
     }
 
@@ -2699,11 +2699,11 @@ export default function PackageDesignerTab({
         if (!mountedRef.current) return
         // H-12: Signal DataFlowView to clear cached sessions and reload updated .dtsx from disk after WinForms edits.
         setWinFormsReloadSeq(s => s + 1)
-        setWinFormsNotice(`Applied native WinForms changes for "${exec.objectName}" and saved canonical .dtsx XML.`)
+        setWinFormsNotice(`Applied Windows SSIS editor changes for "${exec.objectName}" and saved canonical .dtsx XML.`)
       }
     } catch (error) {
       if (!mountedRef.current) return
-      setSaveError(error instanceof Error ? error.message : 'Could not open native Windows SSIS editor.')
+      setSaveError(error instanceof Error ? error.message : 'Could not open the Windows SSIS editor.')
     }
   }, [
     selectedNodes,

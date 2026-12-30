@@ -216,7 +216,7 @@ internal sealed class WinFormsOpenHandler : ISsisHostHandler
             // BEFORE instantiating WinForms editors or starting a remote streaming session.
             // Local Windows WinForms requests may explicitly forward UserKey (DPAPI) packages to ManagedDTS on the same user account.
             var allowLocalUserKey = MetadataRefreshHandler.ResolveAllowLocalUserKey(requestedAllowUserKey && !enableStream, effectivePolicy);
-            MetadataRefreshHandler.ValidatePackageEncryptionFailClosed(packageXml, packagePassword, allowLocalUserKey, "opening the native WinForms editor");
+            MetadataRefreshHandler.ValidatePackageEncryptionFailClosed(packageXml, packagePassword, allowLocalUserKey, "opening the Windows SSIS editor");
             RemoteHostPolicyGuard.ValidatePackageXmlForPolicy(packageXml, effectivePolicy, allowEncryptedForPostLoadValidation: true);
 
             var runner = new WinFormsEditorRunner(runtimeLoader, adapterEmitter, sta, modalTracker, windowFocus, effectivePolicy);
@@ -226,7 +226,7 @@ internal sealed class WinFormsOpenHandler : ISsisHostHandler
                 // H4: Check modalTracker and atomically claim streamRegistry BEFORE starting capture so a concurrent
                 // winforms.open can never hijack or clear an active Session A!
                 if (modalTracker.IsActive)
-                    throw new RequestException("BUSY", "Another native Windows SSIS editor dialog is already open.");
+                    throw new RequestException("BUSY", "Another Windows SSIS editor is already open.");
 
                 var candidate = new RemoteWinFormsStreamSession(
                     sessionId,

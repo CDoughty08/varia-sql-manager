@@ -65,11 +65,11 @@ export default function WinFormsOverlay({
       const res = await onBringToFront()
       if (!aliveRef.current) return
       if (res.focused) {
-        setFeedback({ tone: 'info', text: 'Brought the native Windows SSIS dialog to the foreground.' })
+        setFeedback({ tone: 'info', text: 'Brought the Windows SSIS editor to the foreground.' })
       } else if (res.active && !res.hasWindow) {
-        setFeedback({ tone: 'warn', text: 'The native dialog window is still initializing. Try again in a moment, or force-close the host if it is stuck.' })
+        setFeedback({ tone: 'warn', text: 'The Windows SSIS editor is still initializing. Try again in a moment, or force-close the host if it is stuck.' })
       } else {
-        setFeedback({ tone: 'warn', text: 'Could not focus the native Windows dialog. Use Force-Close WinForms Host to recover.' })
+        setFeedback({ tone: 'warn', text: 'Could not focus the Windows SSIS editor. Use Force-Close WinForms Host to recover.' })
       }
     } catch (error) {
       if (!aliveRef.current) return
@@ -118,7 +118,7 @@ export default function WinFormsOverlay({
           <span className="ssis-modal-heading-icon" aria-hidden="true">
             <Icon name="ssis-host" />
           </span>
-          <h2 id="ssis-winforms-title">Native Windows SSIS Editor Active</h2>
+          <h2 id="ssis-winforms-title">Windows SSIS Editor Active</h2>
         </div>
         <span className={`ssis-pill ${pill.tone}`}>
           <Icon name={pill.icon} spin={pill.spin} />
@@ -149,8 +149,8 @@ export default function WinFormsOverlay({
 
         <p className="field-note" id="ssis-winforms-desc">
           {session.state === 'opening'
-            ? 'Starting the native Windows SSIS editor window… Editing inside SSIS Studio is paused until the dialog closes.'
-            : 'The native Windows SSIS editor is open in a separate dialog window. Editing inside SSIS Studio is paused while the WinForms dialog is open so package XML stays consistent.'}
+            ? 'Starting the Windows SSIS editor window… Editing inside SSIS Studio is paused until the dialog closes.'
+            : 'The Windows SSIS editor is open in a separate dialog window. Editing inside SSIS Studio is paused while the WinForms dialog is open so package XML stays consistent.'}
         </p>
 
         <p className="field-note">

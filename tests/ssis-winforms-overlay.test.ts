@@ -52,7 +52,7 @@ describe('WinFormsOverlay & SsisStudioService WinForms state', () => {
 
     const dialog = host.querySelector('[role="dialog"]')
     expect(dialog).not.toBeNull()
-    expect(host.textContent).toContain('Native Windows SSIS Editor Active')
+    expect(host.textContent).toContain('Windows SSIS Editor Active')
     expect(host.textContent).toContain('Execute SQL — Truncate Staging')
     expect(host.textContent).toContain('Execute SQL Task')
     expect(host.textContent).toContain('SQL Server 2022 (16.0)')
@@ -68,7 +68,7 @@ describe('WinFormsOverlay & SsisStudioService WinForms state', () => {
     // Clicking Bring Dialog to Front calls callback and shows confirmation status.
     await act(async () => { bringBtn!.click() })
     expect(onBringToFront).toHaveBeenCalledTimes(1)
-    expect(host.textContent).toContain('Brought the native Windows SSIS dialog to the foreground.')
+    expect(host.textContent).toContain('Brought the Windows SSIS editor to the foreground.')
 
     // Clicking Force-Close WinForms Host invokes destructive recovery callback.
     await act(async () => { forceBtn!.click() })

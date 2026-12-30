@@ -1428,7 +1428,7 @@ try {
   if (process.env.VARIA_SSIS_PROPS_SCREENSHOT_DIR) {
     await execSqlWin.screenshot({ path: join(process.env.VARIA_SSIS_PROPS_SCREENSHOT_DIR, 'ssis-properties-modal-grid-dark.png') })
   }
-  await modalGridDialog.getByRole('button', { name: 'Native View', exact: true }).click()
+  await modalGridDialog.getByRole('button', { name: 'Editor View', exact: true }).click()
   // The first key typed into the editor stays.
   const taskName = execSqlDialog.getByLabel('Execute SQL Task Name', { exact: true })
   await taskName.focus()

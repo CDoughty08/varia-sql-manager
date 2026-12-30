@@ -358,7 +358,7 @@ export class RemoteWinFormsClient {
 
     const provider = this.deps.router.resolveExecutableProvider(input.targetId)
     if (!provider) {
-      throw new Error('No interactive Windows or paired Remote SSIS host is available for native WinForms editing.')
+      throw new Error('No interactive Windows or paired Remote SSIS host is available for the Windows SSIS editor.')
     }
 
     const caps = await this.deps.router.getProviderCapabilities(provider)
@@ -942,7 +942,7 @@ export class RemoteWinFormsClient {
         virtualOriginY: typeof ev.virtualOriginY === 'number' ? ev.virtualOriginY : 0,
         hostDesktopVisibleWarning: typeof ev.hostDesktopVisibleWarning === 'string'
           ? ev.hostDesktopVisibleWarning
-          : 'The native WinForms dialog is currently visible on the interactive Windows host desktop.'
+          : 'The Windows SSIS editor is currently visible on the interactive Windows host desktop.'
       })
     } else if (ev.type === 'winforms.frame') {
       const tiles = parseRawTiles(ev.tiles)

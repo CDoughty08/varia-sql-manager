@@ -2506,7 +2506,7 @@ describe('Script Task & Script Component Wave 2 UX Editors, Graphs & Modals', ()
     })
     expect(onClose).toHaveBeenCalledTimes(1)
 
-    // VB.NET ScriptTask shows read-only banner and disables Edit Script, while keeping Native WinForms enabled
+    // VB.NET ScriptTask shows read-only banner and disables Edit Script, while keeping the Windows SSIS editor enabled
     const vbExec: SsisExecutableDto = {
       ...scriptExec,
       id: '{BBBB-2222}',

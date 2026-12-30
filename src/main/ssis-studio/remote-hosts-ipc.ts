@@ -228,7 +228,7 @@ export function registerSsisStudioRemoteHostsIpc(deps: SsisStudioRemoteHostsIpcD
     register('varia:ssis-studio-remote-winforms-open', arg => {
       const input = ssisRemoteWinFormsOpenSchema.parse(arg)
       return remoteWinForms.open(input)
-    }, 'Could not open remote native WinForms editor.')
+    }, 'Could not open the remote Windows SSIS editor.')
 
     register('varia:ssis-studio-remote-winforms-input', arg => {
       const input = ssisRemoteWinFormsInputSchema.parse(arg)

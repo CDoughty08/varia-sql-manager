@@ -1184,7 +1184,7 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     whether another program changed the file). In the renderer every such save goes through `saveUnlessChanged`; a new
     editor of a package adds its version to `SsisDocumentService.checkExternalChanges` and reloads on
     `onDidReloadPackage`. An Overwrite answer covers only the versions editors held when it was given, so every load
-    reports its version to `PackageChangeGuard.give`. The native Windows editors, whose package main holds, save only
+    reports its version to `PackageChangeGuard.give`. The Windows SSIS editors, whose package main holds, save only
     through `savePackageXml` (`src/main/ssis-studio/package-xml-save.ts`), which asks the same question; the renderer
     opens them through `nativeEditor`, so their answers count for the package's other editors too. The check on focus
     leaves out a package whose save (or native editor) is still running and comes back to it when that ends.

@@ -57,7 +57,7 @@ export class SsisRemoteAndPluginsController {
       return {
         supported: false,
         reason: 'host-unavailable',
-        message: 'Native Windows WinForms editor bridge is unavailable in this session.'
+        message: 'The Windows SSIS editor is unavailable in this session.'
       }
     }
     return this.host.nativeEditor(input.packageId, async () => unwrap(await ssis.openWinFormsEditor!(input)))
@@ -344,7 +344,7 @@ export class SsisRemoteAndPluginsController {
         virtualOriginX: 0,
         virtualOriginY: 0,
         frameCount: 0,
-        hostDesktopVisibleWarning: 'The native WinForms dialog is currently visible on the interactive Windows host desktop.',
+        hostDesktopVisibleWarning: 'The Windows SSIS editor is currently visible on the interactive Windows host desktop.',
         pendingTiles: [],
         tilesRevision: 0,
         tileQueue: []
@@ -375,8 +375,8 @@ export class SsisRemoteAndPluginsController {
               ...live,
               status: res.supported ? 'completed' : 'error',
               statusMessage: res.changed
-                ? 'Saved changes from native WinForms editor.'
-                : (res.message ?? (res.cancelled ? 'Native WinForms editor was canceled.' : 'Native WinForms session finished.')),
+                ? 'Saved changes from the Windows SSIS editor.'
+                : (res.message ?? (res.cancelled ? 'The Windows SSIS editor was canceled.' : 'The Windows SSIS editor session finished.')),
               ...(!res.supported && res.message ? { errorMessage: res.message } : {})
             }
           })

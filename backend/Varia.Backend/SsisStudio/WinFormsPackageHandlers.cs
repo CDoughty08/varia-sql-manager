@@ -129,7 +129,7 @@ internal sealed class ReadPackageXmlHandler(SsisStudioWorkspaceState state) : IS
             {
                 throw new SsisCoreException(
                     SsisErrorCodes.InvalidPassword,
-                    "Encrypted package requires an unlocked project session before opening in the native WinForms editor.");
+                    "Encrypted package requires an unlocked project session before opening in the Windows SSIS editor.");
             }
             if (SsisProjectInspector.HasEncryptedXml(doc))
                 xml = state.PasswordCrypto.DecryptPackageXml(xml, cachedPassword.AsSpan());

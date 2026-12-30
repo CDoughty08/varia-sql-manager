@@ -139,7 +139,7 @@ internal sealed class WinFormsEditorRunner
         cancellationToken.ThrowIfCancellationRequested();
 
         if (!modalTracker.TryBeginSession(request.SessionId, staDispatcher.NativeThreadId))
-            throw new RequestException("BUSY", "Another native Windows SSIS editor dialog is already open.");
+            throw new RequestException("BUSY", "Another Windows SSIS editor is already open.");
 
         try
         {
@@ -181,7 +181,7 @@ internal sealed class WinFormsEditorRunner
                         if (formatted is not null)
                             throw new RequestException("SSIS_UNSUPPORTED_PROTECTION_LEVEL", formatted);
                         var detail = FormatSafeAssemblyLoadDetail(tie.InnerException, request.TargetBand, request.PackagePassword);
-                        throw new RequestException("BACKEND_ERROR", $"Native SSIS editor failed ({tie.InnerException.GetType().Name}).{detail}");
+                        throw new RequestException("BACKEND_ERROR", $"The Windows SSIS editor failed ({tie.InnerException.GetType().Name}).{detail}");
                     }
                     catch (Exception ex) when (ex is not RequestException && ex is not OperationCanceledException)
                     {
@@ -255,7 +255,7 @@ internal sealed class WinFormsEditorRunner
                 var registeredUiTypes = CollectRegisteredUiTypeNames(app, "PipelineComponentInfos");
                 var uiTypeName = ResolveComponentUiTypeName(app, component, pipelineWrapAssembly);
                 if (string.IsNullOrWhiteSpace(uiTypeName))
-                    throw new RequestException("NOT_FOUND", "This Data Flow component does not declare a native WinForms IDtsComponentUI editor.");
+                    throw new RequestException("NOT_FOUND", "This Data Flow component does not declare a Windows SSIS editor (IDtsComponentUI).");
 
                 var uiInstance = InstantiateUi(uiTypeName!, "component", request.TargetBand, managedDts, designAssembly, registeredUiTypes);
                 (accepted, dialogResultName) = RunComponentUiOnSta(request, uiInstance, component, package, serviceProvider, cancellationToken);
@@ -268,7 +268,7 @@ internal sealed class WinFormsEditorRunner
                 var registeredUiTypes = CollectRegisteredUiTypeNames(app, "TaskInfos");
                 var uiTypeName = ResolveTaskUiTypeName(app, taskHost);
                 if (string.IsNullOrWhiteSpace(uiTypeName))
-                    throw new RequestException("NOT_FOUND", "This task does not declare a native WinForms IDtsTaskUI editor.");
+                    throw new RequestException("NOT_FOUND", "This task does not declare a Windows SSIS editor (IDtsTaskUI).");
 
                 var uiInstance = InstantiateUi(uiTypeName!, "task", request.TargetBand, managedDts, designAssembly, registeredUiTypes);
                 (accepted, dialogResultName) = RunTaskUiOnSta(request, uiInstance, taskHost, serviceProvider, cancellationToken);
@@ -1097,7 +1097,7 @@ internal sealed class WinFormsEditorRunner
         if (uiType is null)
         {
             var detail = FormatSafeAssemblyLoadDetail(loadError, targetBand);
-            throw new RequestException("HOST_UNAVAILABLE", $"Could not load native WinForms editor UI type '{uiTypeName}'.{detail}");
+            throw new RequestException("HOST_UNAVAILABLE", $"Could not load the Windows SSIS editor UI type '{uiTypeName}'.{detail}");
         }
 
         // Validate the SSIS UI contract strictly BEFORE invoking any constructor so a crafted UITypeName
@@ -1106,7 +1106,7 @@ internal sealed class WinFormsEditorRunner
 
         var instance = Activator.CreateInstance(uiType);
         if (instance is null)
-            throw new RequestException("BACKEND_ERROR", $"Could not instantiate native WinForms editor UI type '{uiType.FullName}'.");
+            throw new RequestException("BACKEND_ERROR", $"Could not instantiate the Windows SSIS editor UI type '{uiType.FullName}'.");
         return instance;
     }
 
@@ -1184,7 +1184,7 @@ internal sealed class WinFormsEditorRunner
                 ? " No 64-bit SSMS or Visual Studio SSIS UI folder was detected on this machine."
                 : string.Empty;
             var missing = asmName is not null ? $" Missing assembly '{asmName}'." : string.Empty;
-            return $"{missing}{ideHint} Native SSIS UI editors require 64-bit SSMS (21/22+) or Visual Studio SSIS / SSDT for band {targetBand}; otherwise use Varia's built-in Property Grid.";
+            return $"{missing}{ideHint} Windows SSIS editors require 64-bit SSMS (21/22+) or Visual Studio SSIS / SSDT for band {targetBand}; otherwise use Varia's built-in Property Grid.";
         }
         if (current is BadImageFormatException bife)
         {
@@ -1261,7 +1261,7 @@ internal sealed class WinFormsEditorRunner
             missingName = "Microsoft.SqlServer.IntegrationServices.Graph";
         else if (message.IndexOf("Microsoft.DataTransformationServices.Controls", StringComparison.OrdinalIgnoreCase) >= 0)
             missingName = "Microsoft.DataTransformationServices.Controls";
-        return $"This native SSIS editor requires {missingName} (installed with Visual Studio SSIS / SSDT), which is not installed on this machine. Use Varia's built-in Property Grid to edit properties directly.";
+        return $"This Windows SSIS editor requires {missingName} (installed with Visual Studio SSIS / SSDT), which is not installed on this machine. Use Varia's built-in Property Grid to edit properties directly.";
     }
 
     private static object? ReadComOrClrProperty(object target, string propertyName, Type? comInterfaceHint) =>

@@ -237,7 +237,7 @@ export function applyRemoteWinFormsEvent(
         virtualOriginX: event.virtualOriginX,
         virtualOriginY: event.virtualOriginY,
         hostDesktopVisibleWarning: event.hostDesktopVisibleWarning,
-        statusMessage: `Streaming native WinForms UI (${event.width}×${event.height} @ ${Math.round(event.dpiScale * 100)}% DPI)`
+        statusMessage: `Streaming the Windows SSIS editor (${event.width}×${event.height} @ ${Math.round(event.dpiScale * 100)}% DPI)`
       }
     case 'winforms.frame': {
       const nextRevision = current.tilesRevision + 1
@@ -285,15 +285,15 @@ export function applyRemoteWinFormsEvent(
         remoteAppAlias: event.remoteAppAlias,
         rdpExpiresAtUtc: event.expiresAtUtc,
         rdpClientCommand: event.clientCommand,
-        statusMessage: `Launched native RDS RemoteApp (${event.remoteAppAlias}) on ${event.rdpHost}:${event.rdpPort}.`
+        statusMessage: `Launched RDS RemoteApp (${event.remoteAppAlias}) on ${event.rdpHost}:${event.rdpPort}.`
       }
     case 'winforms.sessionClosed':
       return {
         ...current,
         status: event.error ? 'error' : 'completed',
         statusMessage: event.changed
-          ? 'Changes saved from native WinForms editor.'
-          : event.message ?? (event.cancelled ? 'Native WinForms editor was canceled.' : 'Native WinForms session finished.'),
+          ? 'Changes saved from the Windows SSIS editor.'
+          : event.message ?? (event.cancelled ? 'The Windows SSIS editor was canceled.' : 'The Windows SSIS editor session finished.'),
         ...(event.error ? { errorMessage: event.error } : {})
       }
   }
@@ -711,7 +711,7 @@ export default function RemoteWinFormsModal({
     >
       <DialogHeading
         id="ssis-rwf-title"
-        title={`Native WinForms: ${session.targetName}`}
+        title={`Windows SSIS Editor: ${session.targetName}`}
         icon="window"
         closeLabel="Close Remote WinForms Editor"
         disabled={cancelling}
@@ -804,7 +804,7 @@ export default function RemoteWinFormsModal({
           />
           {session.status === 'connecting' && <div className="ssis-rwf-overlay">
             <Icon name="loading" spin />
-            <span>Opening native WinForms editor on {session.targetLabel}…</span>
+            <span>Opening the Windows SSIS editor on {session.targetLabel}…</span>
           </div>}
         </div>
       </> : <div className="connection-scroll ssis-modal-body ssis-rwf-remoteapp-body" data-testid="ssis-rwf-remoteapp-panel">
@@ -844,7 +844,7 @@ export default function RemoteWinFormsModal({
             <span>
               Hardened temporary <code>.rdp</code> posture: Drives, Printers, Clipboard, COM ports, and Smart Cards
               redirection are forced OFF (<code>0600</code> inside a <code>0700</code> temp folder, unlinked automatically
-              on exit or within 30 s). Click <strong>OK</strong> or <strong>Cancel</strong> inside the native RemoteApp
+              on exit or within 30 s). Click <strong>OK</strong> or <strong>Cancel</strong> inside the RemoteApp
               dialog to return updated package XML over mTLS HTTP/2.
             </span>
           </div>

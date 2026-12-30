@@ -95,7 +95,7 @@ internal sealed class WindowsInteractiveDesktopProbe : IInteractiveDesktopProbe
                 isSession0: false,
                 isLocked: true,
                 desktopName: null,
-                reason: "The Windows host desktop is currently locked. Unlock the interactive host session before streaming native WinForms UI.");
+                reason: "The Windows host desktop is currently locked. Unlock the interactive host session before streaming the Windows SSIS editor.");
         }
 
         var hDesktop = OpenInputDesktop(0, false, DesktopReadObjects);
@@ -2061,7 +2061,7 @@ internal sealed class Win32RemoteWinFormsInputInjector : IRemoteWinFormsInputInj
 internal sealed class RemoteWinFormsStreamSession : IDisposable
 {
     public const string HostDesktopVisibilityWarning =
-        "The native WinForms dialog is currently visible on the interactive Windows host desktop.";
+        "The Windows SSIS editor is currently visible on the interactive Windows host desktop.";
 
     private readonly string sessionId;
     private readonly WinFormsModalTracker modalTracker;

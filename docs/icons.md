@@ -52,7 +52,7 @@ with theme keys; Microsoft's SSMS icons are never used.
 | `ssis-import` | SSIS Studio: import a project from SSISDB or a local .ispac archive. |
 | `ssis-solution` | SSIS Studio: multi-project solutions (.sln / .slnx). |
 | `ssis-script` | SSIS Studio: C# Script Task and Script Component editors. |
-| `ssis-host` | SSIS Studio: native Windows Varia.SsisHost runtime and WinForms editors. |
+| `ssis-host` | SSIS Studio: Windows Varia.SsisHost runtime and Windows SSIS editors. |
 | `ssis-workspace-switch` | Toggle between SQL Workbench and SSIS Studio workspaces. |
 | `drive` | Drives in the server file picker. |
 | `ssis-environment` | Integration Services environments (planned). |
