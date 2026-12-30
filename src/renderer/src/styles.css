@@ -9011,6 +9011,10 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
   .ssis-designer-bar .ssis-df-task-picker > span { display: none; }
   .ssis-designer-bar .ssis-df-task-picker select { min-width: 0; width: 100%; }
 }
+@container ssis-designer (max-width: 539px) {
+  .ssis-designer-bar:has(.ssis-df-task-picker) .ssis-clean-git-status > .ssis-pill { width: 8px; height: 8px; padding: 0; border: 4px solid currentColor; overflow: hidden; }
+  .ssis-designer-bar:has(.ssis-df-task-picker) .ssis-clean-git-status .reserved-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+}
 @container ssis-designer (max-width: 439px) {
   .ssis-designer-bar .ssis-clean-git-status > .ssis-pill { width: 8px; height: 8px; padding: 0; border: 4px solid currentColor; overflow: hidden; }
   .ssis-designer-bar .ssis-clean-git-status .reserved-label, .ssis-designer-bar > .ui-button > .reserved-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
@@ -10144,7 +10148,7 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
   .ssis-designer-bar > [aria-label="Toggle SSIS Toolbox"] { display: none; }
   .ssis-bar-spacer { min-width: 0; }
   .ssis-studio-run-bar > .ssis-run-status-chip:not(.ssis-attach-chip) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-  .ssis-designer-bar [aria-label="Toggle Data Flow Toolbox"] { display: none; }
+  .ssis-designer-bar [aria-label="Toggle Data Flow Toolbox"], .ssis-designer-bar .ssis-df-task-picker { display: none; }
 }
 @container ssis-designer (max-width: 439px) { .ssis-run-package > span:not(.codicon) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; } }
 .ssis-run-btn.is-pressed { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); border-color: var(--varia-focusBorder); font-weight: 600; }
