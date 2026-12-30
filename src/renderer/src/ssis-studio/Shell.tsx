@@ -360,6 +360,7 @@ export default function SsisStudioShell({
   const closeVariablesPane = useCallback(() => { outerShellRef.current?.close('variables') }, [])
   const closeSearchPane = useCallback(() => { outerShellRef.current?.close('search') }, [])
   const closePropertiesPane = useCallback(() => { outerShellRef.current?.close('properties') }, [])
+  const closeColumnLineagePane = useCallback(() => { outerShellRef.current?.close('columnLineage') }, [])
 
   // Explicit Properties requests (F4, Alt+Enter, the Properties menu item) and Data Flow's Lineage toggle reveal their panes.
   const lastPropertiesRevealRef = useRef(propertiesRevealSeq)
@@ -395,8 +396,8 @@ export default function SsisStudioShell({
     variables: <SsisVariablesPane mounted={variablesLocation !== 'closed'} onRequestClose={closeVariablesPane} />,
     search: <SsisSearchPane onRequestClose={closeSearchPane} />,
     properties: <SsisPropertiesPane onRequestClose={closePropertiesPane} />,
-    columnLineage: <SsisColumnLineagePane />
-  }), [recentViews, tabAdapter, variablesLocation, closeVariablesPane, closeSearchPane, closePropertiesPane])
+    columnLineage: <SsisColumnLineagePane onRequestClose={closeColumnLineagePane} />
+  }), [recentViews, tabAdapter, variablesLocation, closeVariablesPane, closeSearchPane, closePropertiesPane, closeColumnLineagePane])
 
   const loadSsisLayouts = useCallback(() => (
     window.varia?.loadSsisLayouts ? window.varia.loadSsisLayouts() : Promise.resolve({ ok: true as const, value: { state: emptySsisLayoutState() } })
@@ -439,8 +440,9 @@ export default function SsisStudioShell({
       panelDefaults={outerPanelDefaults}
       beforeClose={beforeOuterClose}
       onLayoutChange={() => { if (activeRef.current) onLayoutRef.current?.() }}
-      onPublishVisibility={(_api, { showing, location }) => {
+      onPublishVisibility={(_api, { showing, location, hasOuterTab }) => {
         const each = <T,>(read: (id: SsisPaneId) => T) => Object.fromEntries(ssisPaneIds.map(id => [id, read(id)])) as Record<SsisPaneId, T>
+        ssisPanes.setOuterTabs(each(hasOuterTab))
         ssisPanes.set(each(showing), each(location))
         lineagePane.layoutChanged()
       }}

@@ -374,7 +374,7 @@ describe('PR 7C: SSIS Solution Search & Find All References', () => {
       expect(below.startsWith(`<div class="ssis-search-categories" role="group" aria-label="${filters}">`)).toBe(true)
     }
     expect(refsHtml.split('</form>')[1]).toContain('aria-label="Reference symbol kind" title="Variable"')
-    expect(refsHtml).toMatch(/data-value="references"[^>]* aria-checked="true"[^>]*>Find All References</)
+    expect(refsHtml).toMatch(/data-value="references"[^>]* aria-checked="true"[^>]*><span[^>]*><\/span><span class="segmented-text">Find All References</)
     expect(refsHtml).toContain('User::BatchId')
     expect(refsHtml).toContain('Expression')
   })

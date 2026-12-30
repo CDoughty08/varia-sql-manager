@@ -9,7 +9,7 @@ half pixels, so they are sharp at 100 % zoom where the icon's box starts on a wh
 same name. Icons are sized with the `--varia-glyph-*` tokens ([metrics](themes/metrics.md)) and coloured
 with theme keys; Microsoft's SSMS icons are never used.
 
-## Varia's icons (72)
+## Varia's icons (73)
 
 | Id | Use |
 | --- | --- |
@@ -51,6 +51,7 @@ with theme keys; Microsoft's SSMS icons are never used.
 | `ssis-deploy` | SSIS Studio: deploy project (.ispac) to SSISDB. |
 | `ssis-import` | SSIS Studio: import a project from SSISDB or a local .ispac archive. |
 | `ssis-solution` | SSIS Studio: multi-project solutions (.sln / .slnx). |
+| `ssis-project` | SSIS Studio: projects (.dtproj). |
 | `ssis-script` | SSIS Studio: C# Script Task and Script Component editors. |
 | `ssis-host` | SSIS Studio: Windows Varia.SsisHost runtime and Windows SSIS editors. |
 | `ssis-workspace-switch` | Toggle between SQL Workbench and SSIS Studio workspaces. |

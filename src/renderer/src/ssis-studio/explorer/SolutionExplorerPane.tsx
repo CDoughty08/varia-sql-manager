@@ -8,7 +8,6 @@ import type {
 } from '../../../../shared/ssis-studio/contracts'
 import type { SsisSharedScriptIndexEntry } from '../../../../shared/ssis-studio/scripts'
 import type { SsisBlueprintSummaryView } from '../../../../shared/ssis-studio/blueprints'
-import type { IconId } from '../../../../shared/icons'
 import { useOptionalWorkbench } from '../../core/WorkbenchContext'
 import Icon from '../../Icon'
 import SearchField from '../../kit/SearchField'
@@ -18,6 +17,7 @@ import type { SsisSolutionAppearanceTarget } from '../services/types'
 import TrustBanner from '../TrustBanner'
 import SolutionFavoritesBand from './SolutionFavoritesBand'
 import SolutionTree from './SolutionTree'
+import { solutionIcon } from '../solution-icon'
 
 export interface SolutionExplorerProps {
   readonly workspace: SsisWorkspaceSnapshot
@@ -65,12 +65,6 @@ function footerText(workspaces: readonly SsisWorkspaceSnapshot[], projects: read
   if (workspaces.length === 0) return 'No solution open'
   if (projects.length === 0) return workspaces.every(w => w.kind === 'standalone') ? 'Standalone package' : 'No projects'
   return `${projects.filter(p => p.state === 'loaded').length} of ${projects.length} ${projects.length === 1 ? 'project' : 'projects'} loaded`
-}
-
-function recentIcon(kind: SsisRecentView['kind']): IconId {
-  if (kind === 'sln' || kind === 'slnx') return 'ssis-solution'
-  if (kind === 'dtproj') return 'ssis-package'
-  return 'file-code'
 }
 
 /**
@@ -305,7 +299,7 @@ export default function SolutionExplorerPane({
                 disabled={busy}
                 onClick={() => onOpenRecent(entry.id)}
               >
-                <Icon name={recentIcon(entry.kind)} />
+                <Icon name={solutionIcon(entry.kind)} />
                 <span className="ssis-explorer-recent-name">{label}</span>
                 {(entry.favorite || entry.pinned) && <Icon name="star-full" />}
               </button>
