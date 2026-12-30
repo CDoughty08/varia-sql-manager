@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { connectionPrincipalSchema } from './connections'
 import { maxScriptCharacters } from './files/session'
 import { scanGoogleSql } from './googlesql/lexer'
 import { lexSql } from './sql/lexer'
@@ -44,10 +45,16 @@ export const queryHistoryEntryIdSchema = z.string().regex(queryHistoryEntryIdPat
 export const queryHistoryDialectSchema = z.enum(queryHistoryDialects)
 export const queryHistoryStatusSchema = z.enum(queryHistoryStatuses)
 
+/** A durable target and its verified destination. Never include credentials, connection options or a live handle. */
+export const queryHistoryTargetSchema = z.object({
+  id: z.uuid(), endpoint: z.string().min(1).max(queryHistoryLimits.serverChars), principal: connectionPrincipalSchema
+}).strict()
+
 export const queryHistoryRecordSchema = z.object({
   sqlText: z.string().min(1).max(queryHistoryLimits.maxSqlChars, 'The SQL text exceeds the 1,000,000 character limit.'),
   dialect: queryHistoryDialectSchema,
   server: z.string().min(1).max(queryHistoryLimits.serverChars),
+  target: queryHistoryTargetSchema.optional(),
   database: z.string().max(queryHistoryLimits.databaseChars).optional(),
   environment: z.string().max(queryHistoryLimits.environmentChars).optional(),
   status: queryHistoryStatusSchema,
@@ -98,6 +105,7 @@ export interface QueryHistoryEntry {
   readonly executedAt: number
   readonly dialect: QueryHistoryDialect
   readonly server: string
+  readonly target?: z.infer<typeof queryHistoryTargetSchema>
   readonly database?: string
   readonly environment?: string
   readonly status: QueryHistoryStatus
@@ -144,6 +152,7 @@ export const queryHistoryIndexEntrySchema = z.object({
   executedAt: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
   dialect: queryHistoryDialectSchema,
   server: z.string().min(1).max(queryHistoryLimits.serverChars),
+  target: queryHistoryTargetSchema.optional(),
   database: z.string().max(queryHistoryLimits.databaseChars).optional(),
   environment: z.string().max(queryHistoryLimits.environmentChars).optional(),
   status: queryHistoryStatusSchema,

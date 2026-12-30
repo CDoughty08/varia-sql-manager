@@ -4,6 +4,7 @@
 
 ### Changes to everyday use
 
+- **Query History** checks the original connection and account before reopening SQL. Connections with the same display name can no longer redirect a query to a different server.
 - **Environment Matrix** removes a queued Create if a reload finds the variable already exists. Review the variable before choosing to bind the parameter.
 - **Add Variable** and **Edit Value** require a fresh sensitive value after you leave the tab. To save a blank String, select **Use an empty string**.
 - **Clone Environment** opens for sensitive variables named `constructor` or `toString`. If the environment editor stops, you can retry in that tab without reloading the workbench.

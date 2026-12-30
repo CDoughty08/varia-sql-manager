@@ -1,4 +1,5 @@
 import type { ConnectionInfo, QueryHistoryApi, VariaApi } from '../../../shared/contracts'
+import { samePrincipal } from '../../../shared/connection-targets'
 import {
   queryHistoryEntryIdPattern, queryHistoryLimits,
   type QueryHistoryDialect,
@@ -69,7 +70,7 @@ export interface QueryHistorySettingsAdapter {
 }
 
 export interface QueryHistoryConnectionsAdapter {
-  getSnapshot(): readonly (ConnectionInfo & { readonly lost?: true })[]
+  getSnapshot(): readonly (ConnectionInfo & { readonly lost?: true; readonly inExplorer?: boolean })[]
   isLive(id: string): boolean
 }
 
@@ -320,6 +321,7 @@ export class QueryHistoryService extends SnapshotStore<QueryHistoryState> implem
       sqlText: input.sqlText,
       dialect: input.dialect,
       server: (input.server.trim() || 'Unknown server').slice(0, queryHistoryLimits.serverChars),
+      ...input.target ? { target: input.target } : {},
       ...input.database ? { database: input.database.slice(0, queryHistoryLimits.databaseChars) } : {},
       ...input.environment ? { environment: input.environment.slice(0, queryHistoryLimits.environmentChars) } : {},
       status: input.status,
@@ -680,14 +682,15 @@ export class QueryHistoryService extends SnapshotStore<QueryHistoryState> implem
 
   private openSql(entry: QueryHistoryEntry | undefined, sql: string): boolean {
     const dialect = entry?.dialect ?? 'sqlserver'
-    const matchingConn = entry
-      ? this.options.connections.getSnapshot().find(conn =>
-        !conn.lost
-        && this.options.connections.isLive(conn.id)
-        && (conn.providerId ?? 'sqlserver') === dialect
-        && (conn.displayName === entry.server || conn.server === entry.server)
-      )
-      : undefined
+    // Labels are neither unique nor stable. Old entries without a verified target open disconnected.
+    const target = entry?.target
+    const candidates = target ? this.options.connections.getSnapshot().filter(conn =>
+      conn.targetId === target.id && !conn.lost && conn.inExplorer !== false && this.options.connections.isLive(conn.id)
+    ) : []
+    const candidate = candidates.length === 1 ? candidates[0] : undefined
+    const matchingConn = target && candidate?.authentication && (candidate.providerId ?? 'sqlserver') === dialect
+      && target.principal.provider === dialect && candidate.server === target.endpoint
+      && samePrincipal(candidate.authentication.principal, target.principal) ? candidate : undefined
     const database = entry?.database ?? (dialect === 'bigquery' ? '' : 'master')
     // H4: Thread dialect provider so disconnected BigQuery history entries open with GoogleSQL language & icon.
     const provider = dialect === 'bigquery' ? 'bigquery' : undefined

@@ -956,6 +956,7 @@ export class QueryHistoryStore {
         executedAt,
         dialect: input.dialect,
         server: input.server.trim().slice(0, queryHistoryLimits.serverChars) || input.server.slice(0, queryHistoryLimits.serverChars),
+        ...input.target ? { target: input.target } : {},
         ...input.database ? { database: input.database.slice(0, queryHistoryLimits.databaseChars) } : {},
         ...input.environment ? { environment: input.environment.slice(0, queryHistoryLimits.environmentChars) } : {},
         status: input.status,
