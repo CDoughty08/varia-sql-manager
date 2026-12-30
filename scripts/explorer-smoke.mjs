@@ -7,7 +7,7 @@ import { explorerStubData, installExplorerStub } from './fixtures/explorer-stub.
 import {
   anyResultGrid, closeDocumentButton, connectDialogWindow, dialogWindow, documentFrame, documentTab, gridCell, activeDocumentName, activeServerRows, backendReady, connectionDot, copyOutcome, documentTabs, editorText as editorTextOf, editorTextIn, emptyState, emptyStateDetail, emptyStateIcon, explorerEmpty, explorerFault,
   explorerFooter, explorerFreshness, explorerFreshnessScope, explorerLabel, explorerName, explorerSearchCheck, explorerSearchField, explorerSearchCurrent, explorerSearchHits, explorerSearchOptions, explorerSearchPopover, explorerSearchSplitter, explorerSearchToggle, explorerSearchTypeSummary, explorerSearchTypes, explorerServerCount, explorerDropLine, pressToClose, searchHitApproximate, explorerSublabel, explorerToolbar, explorerFilterToolbar, itemCount,
-  dependenciesDialog, dependenciesTree, dependencyNode, inspectorTab, localGrid, menuItemNames, movePane, objectSearchBox, objectSearchGroup, objectSearchHits, objectSearchIndexLines, explorerSearchIndexLine, documentVerb, objectSearchSelected, objectSearchServer, objectSearchServerOptions, objectSearchSummary, paneMenuButton, part, peekDefinitionText, peekEditorWidgetHosts, dockPopoutBack, queryEditorText, primaryAction, quickInput, selectOpenDocument, serverRows, staleBadge, statusChips, submitConnect, toolbarButton as mainToolbarButton, expectEditorShown, dialogClosed, editorTextbox } from './fixtures/ui.mjs'
+  dependenciesDialog, dependenciesTree, dependencyNode, expectPeekColumnsShortcut, inspectorTab, localGrid, menuItemNames, movePane, objectSearchBox, objectSearchGroup, objectSearchHits, objectSearchIndexLines, explorerSearchIndexLine, documentVerb, objectSearchSelected, objectSearchServer, objectSearchServerOptions, objectSearchSummary, paneMenuButton, part, peekDefinitionText, peekEditorWidgetHosts, dockPopoutBack, queryEditorText, primaryAction, quickInput, selectOpenDocument, serverRows, staleBadge, statusChips, submitConnect, toolbarButton as mainToolbarButton, expectEditorShown, dialogClosed, editorTextbox } from './fixtures/ui.mjs'
 import { runScratchBatch } from './fixtures/live-rows.mjs'
 import { pinStackedResults } from './fixtures/results-pane.mjs'
 import { activeDocument, emptyQueryStripPoint, explorerMultiBar, memoryIndicator, memorySaved, multiTargetTrigger, queryDatabase, queryServer, serverDropCard, toasts } from './fixtures/ui.mjs'
@@ -727,6 +727,7 @@ try {
   // Overview opens first with General facts, and the right Vitals rail shows compact storage vitals.
   await expect(peekCard.getByRole('region', { name: 'General', exact: true })).toContainText('Non temporal table')
   await expect(peekCard.getByRole('complementary', { name: 'Vitals', exact: true })).toContainText('12,345')
+  await expectPeekColumnsShortcut(peekCard, 2, 'Columns 2')
   // Ctrl+3 (Cmd+3 on macOS) jumps directly to Storage & Layout; Ctrl+2 jumps to Definition.
   const peekVitals = peekCard.getByRole('complementary', { name: 'Vitals', exact: true })
   const railWidth = (await peekVitals.boundingBox()).width

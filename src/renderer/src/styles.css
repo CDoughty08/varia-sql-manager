@@ -6629,9 +6629,12 @@ button.agent-alert-method[aria-pressed="true"] { background: var(--varia-list-ac
 .tab-label::after { content: attr(data-label) / ''; display: block; height: 0; overflow: hidden; visibility: hidden; font-weight: 600; }
 .inspector-tab-count { color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); font-weight: 400; font-variant-numeric: tabular-nums; }
 .inspector-tab-count[data-room] { min-width: 2ch; }
+/* Reserve a complete list count, including the thousands separator and a possible truncation mark.
+   The boxed shortcut is a direct child on Peek tabs, which receive their counts asynchronously. */
+.inspector-tab:has(> .inspector-tab-idx) > .inspector-tab-count[data-room]::after { content: "0,000+" / ''; display: block; height: 0; overflow: hidden; visibility: hidden; }
 .inspector-tab-dot { width: 5px; height: 5px; flex: none; border-radius: 50%; background: var(--varia-panelTitle-activeBorder); }
-/* The dot of an edit before the words, the problem mark and the key's digit after them, all in the tab's own padding: none moves its words or the
-   tabs after it as it comes and goes, and the first tab, whose words start close to the pane's edge, has room for each. */
+/* Keep the edit dot in the leading padding and the problem mark in the trailing padding. Property sheets
+   share the latter with the digit. Peek reserves the digit's own space before the label. */
 .inspector-tab { position: relative; padding: 0 calc(var(--varia-space-4) + var(--varia-space-1)); }
 /* The first tab's words start where the document's do, so its padding before them is that inset and no more. */
 .inspector-tab:first-child { margin-left: calc(-1 * var(--varia-space-4)); padding-inline-start: var(--varia-space-4); }

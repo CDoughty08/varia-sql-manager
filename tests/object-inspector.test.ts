@@ -158,6 +158,29 @@ describe('ObjectInspectorFrameView keyboard, overflow, archetypes and Vitals sas
     expect(frame().hasAttribute('data-mod-held')).toBe(true)
   })
 
+  it('keeps the Peek shortcut before the name, clear of the count, problem and edit marks', () => {
+    const frame = (surface: 'full' | 'peek', count?: number) => createElement(ObjectInspectorFrameView, {
+      id: 'insp', title: 'Orders', surface, leadingShortcuts: true, activeTab: 'columns', onSelectTab: () => {},
+      tabs: [{ id: 'columns', title: 'Columns', layout: 'flow', content: null, countRoom: true, count, modified: true, problem: 'warning' }]
+    })
+    const el = mount(frame('peek'))
+    const button = el.querySelector<HTMLButtonElement>('[role="tab"]')!
+    const badge = button.querySelector('.inspector-tab-idx')!
+    expect(badge.parentElement).toBe(button)
+    expect(badge.getAttribute('aria-hidden')).toBe('true')
+    expect(button.querySelector('.inspector-tab-mark > .codicon-warning')).not.toBeNull()
+    expect(button.querySelector('.inspector-tab-dot')).not.toBeNull()
+    expect(button.querySelector('.inspector-tab-count[data-room]')?.textContent).toBe('')
+    act(() => { root!.render(frame('peek', 13)) })
+    expect(button.querySelector('.inspector-tab-count[data-room]')?.textContent).toBe('13')
+    expect(button.querySelector('.inspector-tab-idx')).toBe(badge)
+    expect(button.title).toContain('Modified')
+    expect(button.title).toContain('Has a warning')
+    act(() => { root!.render(frame('full', 13)) })
+    expect(el.querySelector('.inspector-frame')?.hasAttribute('data-mod-held')).toBe(false)
+    expect(button.querySelector('.inspector-tab-idx')).toBe(badge)
+  })
+
   it('gives the Vitals rail a close button of its own only where no other Close is beside it, in a full tab', () => {
     const frame = (surface: 'full' | 'peek') => createElement(ObjectInspectorFrameView, {
       id: 'insp', title: 'Orders', surface, tabs: makeTabs(2), activeTab: 'sec-1', onSelectTab: () => {}, vitals: 'Facts', vitalsOpen: true, onVitalsOpenChange: () => {}
