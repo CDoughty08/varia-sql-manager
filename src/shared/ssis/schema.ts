@@ -598,6 +598,8 @@ export interface SsisEnvironmentVariablePreview {
   readonly name: string
   readonly type: string
   readonly sensitive: boolean
+  /** The backend withheld the value because a sensitive parameter uses the variable, which is not sensitive itself. */
+  readonly masked: boolean
   readonly value?: string
 }
 export interface SsisCustomizedLoggingLevel {

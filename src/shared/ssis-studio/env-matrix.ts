@@ -88,6 +88,8 @@ export interface SsisEnvMatrixCellView {
   readonly variableDataType?: string | null
   readonly variableSensitive?: boolean | null
   readonly displayValue?: string | null
+  /** The backend withheld the value: the variable or a parameter that uses it is sensitive, and `displayValue` is a placeholder. */
+  readonly valueMasked: boolean
   readonly isBoundReference: boolean
   readonly hasVariable: boolean
   readonly needsBinding: boolean

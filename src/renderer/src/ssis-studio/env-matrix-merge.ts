@@ -65,6 +65,10 @@ export interface SsisMultiServerCellView extends SsisEnvMatrixCellView {
   readonly windowsAuthBlocked: boolean
   readonly windowsAuthMessage?: string | null
   readonly unavailableReason?: string | null
+  /** This server's own answer: the same parameter can be sensitive on one server and not on another. */
+  readonly parameterSensitive: boolean
+  /** The local design value as this server's load gave it; the row's is masked when any server says sensitive. */
+  readonly localDisplayValue?: string | null
 }
 
 export interface SsisMultiServerRowView extends Omit<SsisEnvMatrixRowView, 'cells'> {
@@ -83,6 +87,100 @@ export interface SsisProjectEnvPreview {
   readonly envLabel: string
   readonly overrides: Readonly<Record<string, string>>
   readonly statuses: Readonly<Record<string, { readonly status: string; readonly detail: string }>>
+}
+
+/** Whether the cell's value is write-only here: never shown, searched or used as a draft. */
+export function isCellSensitive(cell: Pick<SsisMultiServerCellView, 'parameterSensitive' | 'valueMasked' | 'variableSensitive'>): boolean {
+  return cell.parameterSensitive || cell.valueMasked || cell.variableSensitive === true
+}
+
+/** What a queued sync starts from. A masked placeholder must never become the value that is written. */
+export function initialSyncDraft(cell: SsisMultiServerCellView): string {
+  return isCellSensitive(cell) ? '' : (cell.localDisplayValue ?? cell.displayValue ?? '')
+}
+
+export type SsisEnvCellAction = 'createVariable' | 'setVariableValue' | 'bindParameterToEnvVar'
+
+/** What syncing the cell does, or null when it cannot be synced. */
+export function defaultActionForCell(
+  row: SsisMultiServerRowView,
+  cell: SsisMultiServerCellView
+): SsisEnvCellAction | null {
+  if (cell.unavailableReason) return null
+  if (row.rowKind !== 'parameter' || !row.isSupportedType) return null
+  if (cell.status === 'TypeMismatch' || cell.status === 'SensitivityMismatch') return null
+  if (!cell.hasVariable) return 'createVariable'
+  if (cell.needsBinding) return 'bindParameterToEnvVar'
+  if (cell.status === 'OverrideActive' || cell.status === 'Matched') return 'setVariableValue'
+  return null
+}
+
+/** The variable a sync of the cell writes or binds; strictly this server's, never another one's `row.referencedVariableName`. */
+export function syncVariableName(row: SsisMultiServerRowView, cell: SsisMultiServerCellView): string {
+  return cell.variableName || row.parameterName
+}
+
+/**
+ * Gives queued syncs the reloaded matrix's rows and cells. A draft typed for a value that is masked now, or was, is dropped.
+ * An entry stays only while it still does what was queued to the same variable, or the binding that is left of a created variable; anything else
+ * would write a value nobody chose. `resetKeys` names the entries whose draft or place in the queue is gone.
+ */
+export function refreshQueuedSyncs<T extends {
+  readonly row: SsisMultiServerRowView
+  readonly cell: SsisMultiServerCellView
+  readonly actionKind: SsisEnvCellAction
+  readonly draftValue: string
+}>(
+  queued: Readonly<Record<string, T>>,
+  matrix: SsisMultiServerMatrixView
+): { readonly queued: Readonly<Record<string, T>>; readonly resetKeys: readonly string[] } {
+  const rows = new Map(matrix.rows.map(row => [row.rowId, row]))
+  const next: Record<string, T> = {}
+  const resetKeys: string[] = []
+  for (const [key, item] of Object.entries(queued)) {
+    const row = rows.get(item.row.rowId)
+    const cell = row?.cells.find(c => c.columnKey === item.cell.columnKey)
+    if (!row || !cell || cell.unavailableReason) {
+      next[key] = item
+      continue
+    }
+    const actionKind = defaultActionForCell(row, cell)
+    const sameAction = actionKind === item.actionKind || (item.actionKind === 'createVariable' && actionKind === 'bindParameterToEnvVar')
+    if (!actionKind || !sameAction || syncVariableName(row, cell).toLowerCase() !== syncVariableName(item.row, item.cell).toLowerCase()) {
+      resetKeys.push(key)
+      continue
+    }
+    const reset = isCellSensitive(cell) !== isCellSensitive(item.cell)
+    if (reset) resetKeys.push(key)
+    next[key] = { ...item, row, cell, actionKind, ...(reset ? { draftValue: initialSyncDraft(cell) } : {}) }
+  }
+  return { queued: next, resetKeys }
+}
+
+/** The matrix's text filter: matches only what the row shows. */
+export function envMatrixRowMatches(row: SsisMultiServerRowView, search: string): boolean {
+  const q = search.trim().toLowerCase()
+  if (!q) return true
+  const has = (text: string | null | undefined): boolean => text?.toLowerCase().includes(q) ?? false
+  return has(row.parameterName)
+    || has(row.objectName)
+    || has(row.dataType)
+    || has(row.referencedVariableName)
+    || has(row.localDisplayValue)
+    || row.cells.some(c =>
+      has(c.serverLabel)
+      || has(`${c.folderName}/${c.environmentName}`)
+      || has(c.projectFolderName)
+      || has(c.variableName)
+      || (!isCellSensitive(c) && has(c.displayValue))
+      || has(c.detail)
+    )
+}
+
+/** The value `Project.params` previews for a cell, or undefined when the environment has none. */
+export function envPreviewValue(cell: SsisEnvMatrixCellView, parameterSensitive: boolean): string | undefined {
+  if (cell.displayValue === null || cell.displayValue === undefined) return undefined
+  return isCellSensitive({ ...cell, parameterSensitive }) ? '[SSISDB Sensitive]' : cell.displayValue
 }
 
 /** Strict unique key for a multi-server environment column: (connectionId, projectFolderName, projectName, folderName, environmentName). */
@@ -256,6 +354,8 @@ export function mergeMultiServerEnvMatrices(
         rowOrder.push(row.rowId)
         const { cells: _cells, ...meta } = row
         rowMetaById.set(row.rowId, meta)
+      } else if (row.sensitive && !rowMetaById.get(row.rowId)!.sensitive) {
+        rowMetaById.set(row.rowId, { ...rowMetaById.get(row.rowId)!, sensitive: true, localDisplayValue: row.localDisplayValue })
       }
       const sourceCell = row.cells.find(c => c.columnId.toLowerCase() === matchedCol.columnId.toLowerCase())
       if (!sourceCell) continue
@@ -275,7 +375,9 @@ export function mergeMultiServerEnvMatrices(
         catalogDatabase: colView.catalogDatabase,
         projectDeployed: colView.projectDeployed,
         windowsAuthBlocked: colView.windowsAuthBlocked,
-        windowsAuthMessage: colView.windowsAuthMessage
+        windowsAuthMessage: colView.windowsAuthMessage,
+        parameterSensitive: row.sensitive,
+        localDisplayValue: row.localDisplayValue
       })
     }
   }
@@ -343,6 +445,9 @@ export function mergeMultiServerEnvMatrices(
           variableDataType: null,
           variableSensitive: null,
           displayValue: null,
+          valueMasked: false,
+          parameterSensitive: meta.sensitive,
+          localDisplayValue: meta.localDisplayValue,
           isBoundReference: false,
           hasVariable: false,
           needsBinding: false,
@@ -375,6 +480,9 @@ export function mergeMultiServerEnvMatrices(
           variableDataType: null,
           variableSensitive: null,
           displayValue: null,
+          valueMasked: false,
+          parameterSensitive: meta.sensitive,
+          localDisplayValue: meta.localDisplayValue,
           isBoundReference: false,
           hasVariable: false,
           needsBinding: false,
@@ -404,6 +512,9 @@ export function mergeMultiServerEnvMatrices(
         variableDataType: null,
         variableSensitive: null,
         displayValue: null,
+        valueMasked: false,
+        parameterSensitive: meta.sensitive,
+        localDisplayValue: meta.localDisplayValue,
         isBoundReference: false,
         hasVariable: false,
         needsBinding: true,
@@ -447,9 +558,8 @@ export function buildProjectEnvPreview(
     const cell = row.cells.find(c => c.columnKey === columnKey)
     if (!cell || cell.unavailableReason) continue
     statuses[row.parameterName] = { status: cell.status, detail: cell.detail }
-    if (cell.displayValue !== null && cell.displayValue !== undefined) {
-      overrides[row.parameterName] = row.sensitive ? '[SSISDB Sensitive]' : cell.displayValue
-    }
+    const value = envPreviewValue(cell, cell.parameterSensitive)
+    if (value !== undefined) overrides[row.parameterName] = value
   }
   const hasMultipleServers = new Set(matrix.columns.map(c => c.connectionId)).size > 1
   const envLabel = hasMultipleServers

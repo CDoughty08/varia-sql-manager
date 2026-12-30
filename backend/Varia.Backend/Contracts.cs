@@ -1458,7 +1458,7 @@ internal sealed record SsisProjectModel(string View, long Id, string Folder, str
     List<SsisEnvironmentChoiceDto> Environments, List<SsisBindingDto> Bindings, List<SsisBindingVariableDto> BindingVariables, bool Truncated);
 internal sealed record SsisPackageModel(string View, long Id, string Folder, string Project, string Name, string? Description, int FormatVersion, string Version, string? VersionComments,
     bool EntryPoint, string ValidationStatus, string? Validated, List<SsisParameterDto> Parameters, bool Truncated);
-internal sealed record SsisEnvironmentVariablePreviewDto(string EnvironmentFolder, string Environment, string Name, string Type, bool Sensitive, string? Value);
+internal sealed record SsisEnvironmentVariablePreviewDto(string EnvironmentFolder, string Environment, string Name, string Type, bool Sensitive, string? Value, bool Masked);
 internal sealed record SsisCustomizedLoggingLevelDto(string Name, string? Description);
 internal sealed record SsisPackageExecuteModel(string View, long Id, string Folder, string Project, string Name, string? Description, bool EntryPoint, string Auth, bool Cloud,
     bool ScaleOutSupported, long? ScaleOutWorkers, int? DefaultLoggingLevel, List<SsisParameterDto> ProjectParameters, List<SsisParameterDto> PackageParameters,
@@ -3631,6 +3631,7 @@ internal sealed record SsisStudioEnvMatrixCellDto(
     string? VariableDataType,
     bool? VariableSensitive,
     string? DisplayValue,
+    bool ValueMasked,
     bool IsBoundReference,
     bool HasVariable,
     bool NeedsBinding,

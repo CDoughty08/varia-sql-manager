@@ -87,7 +87,7 @@ const sampleModel = (): SsisPackageExecuteModel => ({
     { id: 11, type: 'A', folder: 'Shared', environment: 'QA', validationStatus: 'N' }
   ],
   environmentVariables: [
-    { environmentFolder: 'Finance', environment: 'Prod', name: 'EnvName', type: 'String', sensitive: false, value: 'Production' }
+    { environmentFolder: 'Finance', environment: 'Prod', name: 'EnvName', type: 'String', sensitive: false, masked: false, value: 'Production' }
   ],
   customizedLoggingLevels: [{ name: 'AuditOnly' }],
   truncated: false

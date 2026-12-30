@@ -1103,7 +1103,7 @@ describe('PR 3 — Durable SSIS Session Stores', () => {
             variableName: 'BatchSize',
             variableDataType: 'Int32',
             variableSensitive: false,
-            displayValue: null,
+            displayValue: null, valueMasked: false,
             isBoundReference: false,
             hasVariable: false,
             needsBinding: true,

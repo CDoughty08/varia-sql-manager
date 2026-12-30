@@ -6,19 +6,21 @@ namespace Varia.Ssis.Core;
 public static class SsisCiphertext
 {
     /// <summary>
-    /// Whether a file is encrypted as a whole, with a password or a user key. Its parameters, tasks or connection then read as none,
-    /// so an editor must not write such a document back. Text in a root without elements counts too: only ciphertext stands there.
+    /// Whether the file is encrypted as a whole, with a password or a user key, so that nothing in it can be read, not even which
+    /// values are sensitive. It then parses as an empty document, which must not be written back. Only the root and its children
+    /// count: a file whose sensitive values alone are encrypted has its marks further down. Text in a root without elements counts
+    /// too, since only ciphertext stands there.
     /// </summary>
-    public static bool IsWholeFile(XDocument document) => document.Root is { } root
+    public static bool IsWholeFile(XElement? root) => root is not null
         && (IsEncryptedData(root)
             || root.Elements().Any(IsEncryptedData)
-            || root.Attributes().Any(a => a.Name.LocalName is "Salt" or "IV" || IsMark(a.Name, a.Value))
+            || root.Attributes().Any(attribute => attribute.Name.LocalName is "Salt" or "IV" || IsMark(attribute.Name, attribute.Value))
             || (!root.HasElements && !string.IsNullOrWhiteSpace(root.Value)));
 
     /// <summary>Throws for a file that <see cref="IsWholeFile"/> says cannot be read. Call it on what is to be parsed, after any decryption.</summary>
     public static void RequireReadable(XDocument document, string fileName)
     {
-        if (IsWholeFile(document)) throw Unreadable(fileName);
+        if (IsWholeFile(document.Root)) throw Unreadable(fileName);
     }
 
     public static SsisCoreException Unreadable(string fileName) => new(

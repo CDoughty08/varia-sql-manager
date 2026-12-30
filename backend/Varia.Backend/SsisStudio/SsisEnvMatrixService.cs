@@ -80,68 +80,7 @@ internal sealed class SsisEnvMatrixService
             args.ProjectKey);
 
         var warnings = new List<string>();
-        var localParams = new List<SsisEnvLocalParam>();
-
-        if (locked)
-        {
-            warnings.Add($"Project '{project.Name}' is password-encrypted and currently locked. Unlock it to include local parameters.");
-        }
-        else
-        {
-            var paramsDoc = SsisStudioExpressionHelpers.TryLoadProjectParams(state, canonicalProjectDir, needsPassword, password);
-            if (paramsDoc is null) warnings.Add("Project.params is encrypted and cannot be decrypted, so the matrix leaves out the project's local parameters.");
-            foreach (var p in paramsDoc?.Parameters ?? [])
-            {
-                var (typeName, supported) = SsisEnvDataTypes.FromProjectParamTypeCode(p.DataType);
-                localParams.Add(new SsisEnvLocalParam(
-                    ObjectType: 20,
-                    ObjectName: project.Name,
-                    ParameterName: p.Name,
-                    DataType: typeName,
-                    IsSupportedType: supported,
-                    Sensitive: p.Sensitive,
-                    Required: p.Required,
-                    HasValue: p.HasValue,
-                    NonSensitiveValue: p.Sensitive ? null : p.Value,
-                    Description: p.Description));
-            }
-
-            if (args.IncludePackageParameters)
-            {
-                foreach (var pkgEntry in project.Packages)
-                {
-                    if (token.IsCancellationRequested)
-                        throw new RequestException("CANCELLED", "Loading the SSIS environment matrix was canceled.");
-                    try
-                    {
-                        var pkgPath = SsisPathGuard.ResolveContainedPath(canonicalProjectDir, pkgEntry.RelativePath);
-                        if (!File.Exists(pkgPath)) continue;
-                        var pkg = LoadPackageParametersSafe(canonicalProjectDir, pkgPath, needsPassword, password);
-                        if (pkg is null) continue;
-                        foreach (var pp in pkg.PackageParameters)
-                        {
-                            var (typeName, supported) = SsisEnvDataTypes.FromPackageParamVarEnum(pp.DataType);
-                            var hasVal = !string.IsNullOrEmpty(pp.Value) || pp.RawEncryptedElement is not null;
-                            localParams.Add(new SsisEnvLocalParam(
-                                ObjectType: 30,
-                                ObjectName: pkgEntry.Name,
-                                ParameterName: pp.ObjectName,
-                                DataType: typeName,
-                                IsSupportedType: supported,
-                                Sensitive: pp.Sensitive,
-                                Required: pp.Required,
-                                HasValue: hasVal,
-                                NonSensitiveValue: pp.Sensitive ? null : pp.Value,
-                                Description: pp.Description ?? string.Empty));
-                        }
-                    }
-                    catch (Exception ex) when (ex is SsisCoreException or IOException)
-                    {
-                        warnings.Add($"Skipped package parameters for '{pkgEntry.Name}': {ex.Message}");
-                    }
-                }
-            }
-        }
+        var local = ReadLocalParameters(project, canonicalProjectDir, needsPassword, password, locked, args.IncludePackageParameters, warnings, token);
 
         // 2. Check SQL Server compatibility & Windows Auth preflight status.
         var host = ssisHost ?? throw new RequestException("NOT_SUPPORTED", "SSISDB host is not available.");
@@ -276,17 +215,19 @@ internal sealed class SsisEnvMatrixService
             {
                 var key = new SsisEnvColumnKey(sel.FolderName, sel.EnvironmentName);
                 if (!fetchedKeys.Add(key) || !sel.ExistsInCatalog) continue;
-                var vars = await ReadEnvironmentVariablesAsync(connection, prologue, sel.FolderName, sel.EnvironmentName, token).ConfigureAwait(false);
+                var vars = await ReadEnvironmentVariablesAsync(connection, prologue, sel.FolderName, sel.EnvironmentName, remoteProjectId, token).ConfigureAwait(false);
                 allVariables.AddRange(vars);
             }
 
             var comparison = SsisEnvMatrixComparer.Compare(
                 projectFolderName: folderName,
-                localParameters: localParams,
+                localParameters: local.Shown,
                 remoteParameters: remoteParams,
                 references: references,
                 selectedEnvironments: selections,
-                environmentVariables: allVariables);
+                environmentVariables: allVariables,
+                sensitiveLocalParameters: local.Sensitive,
+                maskAllValues: local.Unreadable);
 
             return new SsisStudioEnvMatrixLoadResult(
                 CatalogAvailable: true,
@@ -330,6 +271,7 @@ internal sealed class SsisEnvMatrixService
                         cell.VariableDataType,
                         cell.VariableSensitive,
                         cell.DisplayValue,
+                        cell.ValueMasked,
                         cell.IsBoundReference,
                         cell.HasVariable,
                         cell.NeedsBinding,
@@ -952,22 +894,117 @@ internal sealed class SsisEnvMatrixService
         && string.Equals(authMode, "sql", StringComparison.OrdinalIgnoreCase)
         && !Options.IgnoreSqlAuthentication;
 
+    /// <summary>
+    /// The local parameters to compare, and which local parameters are sensitive. The second is read for the packages and
+    /// for a locked project too: leaving a parameter out of the comparison must not uncover the variable it uses.
+    /// <c>Unreadable</c> says that some could not be read, so that any variable may hold a sensitive value.
+    /// </summary>
+    internal (List<SsisEnvLocalParam> Shown, HashSet<SsisEnvParamKey> Sensitive, bool Unreadable) ReadLocalParameters(
+        SsisProject project,
+        string canonicalProjectDir,
+        bool needsPassword,
+        string? password,
+        bool locked,
+        bool includePackageParameters,
+        List<string> warnings,
+        CancellationToken token)
+    {
+        var shown = new List<SsisEnvLocalParam>();
+        var sensitive = new HashSet<SsisEnvParamKey>();
+        // A project encrypted as a whole can hide its package list as well; Varia never reads one encrypted with a user key.
+        var unreadable = project.ProtectionLevel == SsisProtectionLevel.EncryptAllWithUserKey
+            || (locked && project.ProtectionLevel == SsisProtectionLevel.EncryptAllWithPassword);
+
+        void Add(SsisEnvLocalParam parameter)
+        {
+            if (parameter.Sensitive) sensitive.Add(new SsisEnvParamKey(parameter.ObjectType, parameter.ObjectName, parameter.ParameterName));
+            if (!locked && (parameter.ObjectType == 20 || includePackageParameters)) shown.Add(parameter);
+        }
+
+        if (locked)
+            warnings.Add($"Project '{project.Name}' is password-encrypted and currently locked. Unlock it to include local parameters.");
+
+        try
+        {
+            var paramsDoc = SsisStudioExpressionHelpers.TryLoadProjectParams(state, canonicalProjectDir, needsPassword, password);
+            unreadable |= paramsDoc is null;
+            foreach (var p in paramsDoc?.Parameters ?? [])
+            {
+                var (typeName, supported) = SsisEnvDataTypes.FromProjectParamTypeCode(p.DataType);
+                Add(new SsisEnvLocalParam(
+                    ObjectType: 20,
+                    ObjectName: project.Name,
+                    ParameterName: p.Name,
+                    DataType: typeName,
+                    IsSupportedType: supported,
+                    Sensitive: p.Sensitive,
+                    Required: p.Required,
+                    HasValue: p.HasValue,
+                    NonSensitiveValue: p.Sensitive ? null : p.Value,
+                    Description: p.Description));
+            }
+        }
+        catch (Exception ex) when (locked && ex is SsisCoreException or IOException or UnauthorizedAccessException)
+        {
+            unreadable = true;
+        }
+
+        foreach (var pkgEntry in project.Packages)
+        {
+            if (token.IsCancellationRequested)
+                throw new RequestException("CANCELLED", "Loading the SSIS environment matrix was canceled.");
+            try
+            {
+                var pkgPath = SsisPathGuard.ResolveContainedPath(canonicalProjectDir, pkgEntry.RelativePath);
+                if (!File.Exists(pkgPath)) continue;
+                var pkg = LoadPackageParametersSafe(canonicalProjectDir, pkgPath, needsPassword, password);
+                if (pkg is null)
+                {
+                    unreadable = true;
+                    continue;
+                }
+                foreach (var pp in pkg.PackageParameters)
+                {
+                    var (typeName, supported) = SsisEnvDataTypes.FromPackageParamVarEnum(pp.DataType);
+                    var hasVal = !string.IsNullOrEmpty(pp.Value) || pp.RawEncryptedElement is not null;
+                    Add(new SsisEnvLocalParam(
+                        ObjectType: 30,
+                        ObjectName: pkgEntry.Name,
+                        ParameterName: pp.ObjectName,
+                        DataType: typeName,
+                        IsSupportedType: supported,
+                        Sensitive: pp.Sensitive,
+                        Required: pp.Required,
+                        HasValue: hasVal,
+                        NonSensitiveValue: pp.Sensitive ? null : pp.Value,
+                        Description: pp.Description ?? string.Empty));
+                }
+            }
+            catch (Exception ex) when (ex is SsisCoreException or IOException or UnauthorizedAccessException)
+            {
+                unreadable = true;
+                warnings.Add($"Skipped package parameters for '{pkgEntry.Name}': {ex.Message}");
+            }
+        }
+
+        if (unreadable)
+            warnings.Add("Some local parameters could not be read, so any server value may be sensitive. All of them are masked.");
+        return (shown, sensitive, unreadable);
+    }
+
+    /// <summary>The package, or null when it is encrypted as a whole and cannot be decrypted here.</summary>
     private DtsxPackage? LoadPackageParametersSafe(string canonicalProjectDir, string pkgPath, bool needsPassword, string? password)
     {
         var doc = SsisXml.LoadFile(canonicalProjectDir, pkgPath);
         var xml = SsisXml.WriteCanonical(doc);
-        var hasEncrypted = SsisProjectInspector.HasEncryptedXml(doc);
-        if (hasEncrypted && needsPassword)
+        if (needsPassword && !string.IsNullOrEmpty(password) && state.PasswordCrypto is SsisPasswordCryptoProvider provider
+            && SsisProjectInspector.HasEncryptedXml(doc))
         {
-            if (string.IsNullOrEmpty(password)) return null;
-            if (state.PasswordCrypto is SsisPasswordCryptoProvider provider)
-            {
-                xml = provider.DecryptPackageXml(xml, password.AsSpan());
-            }
-            else if (doc.Root?.Name.LocalName.Equals("EncryptedData", StringComparison.Ordinal) == true)
-            {
-                return null;
-            }
+            xml = provider.DecryptPackageXml(xml, password.AsSpan());
+        }
+        else if (SsisCiphertext.IsWholeFile(doc.Root))
+        {
+            return null;
         }
         return DtsxSerializer.Parse(xml);
     }
@@ -1124,6 +1161,7 @@ internal sealed class SsisEnvMatrixService
         string prologue,
         string folderName,
         string environmentName,
+        long? projectId,
         CancellationToken token)
     {
         var list = new List<SsisEnvVariable>();
@@ -1133,19 +1171,22 @@ internal sealed class SsisEnvMatrixService
         cmd.Parameters.Add("@take", SqlDbType.Int).Value = SsisEnvMatrixLimits.MaxEnvironmentVariables;
         cmd.Parameters.Add("@folder_name", SqlDbType.NVarChar, 128).Value = folderName;
         cmd.Parameters.Add("@environment_name", SqlDbType.NVarChar, 128).Value = environmentName;
+        cmd.Parameters.Add("@project_id", SqlDbType.BigInt).Value = projectId is { } id ? id : DBNull.Value;
 
         await using var reader = await cmd.ExecuteReaderAsync(token).ConfigureAwait(false);
         while (await reader.ReadAsync(token).ConfigureAwait(false))
         {
             var sensitive = reader.GetBoolean(2);
+            var usedBySensitive = reader.GetBoolean(5);
             list.Add(new SsisEnvVariable(
                 FolderName: folderName,
                 EnvironmentName: environmentName,
                 Name: reader.GetString(0),
                 DataType: reader.GetString(1),
                 Sensitive: sensitive,
-                Value: sensitive || reader.IsDBNull(3) ? null : reader.GetString(3),
-                Description: reader.IsDBNull(4) ? null : reader.GetString(4)));
+                Value: sensitive || usedBySensitive || reader.IsDBNull(3) ? null : reader.GetString(3),
+                Description: reader.IsDBNull(4) ? null : reader.GetString(4),
+                UsedBySensitive: usedBySensitive));
         }
 
         return list;

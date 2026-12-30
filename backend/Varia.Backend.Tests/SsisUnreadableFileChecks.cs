@@ -65,6 +65,10 @@ internal static class SsisUnreadableFileChecks
         {
             project.Write("Project.params", UserKeyParams);
             await project.CheckRefusedAsync(check, "ssisStudio.saveProjectParams", project.SaveParams(null), "Project.params", "saveProjectParams in an unlocked password project");
+            var warnings = new List<string>();
+            var local = new SsisEnvMatrixService(new SsisStudioWorkspaceState()).ReadLocalParameters(
+                new SsisProject { Name = "P", ProtectionLevel = SsisProtectionLevel.EncryptAllWithPassword }, SsisPathGuard.CanonicalizeRoot(project.ProjectDir), true, "Unreadable#2026", false, false, warnings, CancellationToken.None);
+            check(local is { Unreadable: true, Shown.Count: 0 } && warnings.Count == 1, "the Environment Matrix says once that Project.params encrypted with a user key cannot be read in an unlocked password project");
             await project.CheckRefusedAsync(check, "ssisStudio.saveProjectProperties", project.ChangeLevel("EncryptAllWithPassword", "Rotated#2026"), "Project.params", "a password change");
         }
     }

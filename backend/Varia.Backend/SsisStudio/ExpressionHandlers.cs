@@ -80,7 +80,7 @@ internal static class SsisStudioExpressionHelpers
         var paramsXmlDoc = SsisXml.LoadFile(canonicalProjectDir, paramsPath);
         var paramsXml = SsisXml.WriteCanonical(paramsXmlDoc);
         var hasEncrypted = SsisProjectInspector.HasEncryptedXml(paramsXmlDoc);
-        var wholeFile = SsisCiphertext.IsWholeFile(paramsXmlDoc);
+        var wholeFile = SsisCiphertext.IsWholeFile(paramsXmlDoc.Root);
 
         if (hasEncrypted && needsPassword && !string.IsNullOrEmpty(password))
         {

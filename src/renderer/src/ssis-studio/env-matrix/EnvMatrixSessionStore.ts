@@ -4,6 +4,7 @@ import type {
   SsisEnvMatrixLoadView
 } from '../../../../shared/ssis-studio/env-matrix'
 import type { Disposable } from '../../core/types'
+import { isCellSensitive } from '../env-matrix-merge'
 import type {
   SsisEnvServerColumnSpec,
   SsisMultiServerCellView,
@@ -147,7 +148,7 @@ export class EnvMatrixSessionStore implements Disposable {
     const nextQueued: Record<string, EnvMatrixQueuedCellSync> = { ...session.queuedMap }
     for (const [key, value] of session.draftOverrides.entries()) {
       const existing = nextQueued[key]
-      if (existing && !existing.row.sensitive && existing.draftValue !== value) {
+      if (existing && !isCellSensitive(existing.cell) && existing.draftValue !== value) {
         nextQueued[key] = { ...existing, draftValue: value }
         changed = true
       }
