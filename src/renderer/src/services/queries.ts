@@ -1956,13 +1956,16 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
           ? `Parameterized query failed (${errorCode}). Error details omitted to protect parameter values.`
           : 'Parameterized query failed. Error details omitted to protect parameter values.')
         : rawErrorSummary
-      const db = summary?.database ?? document.database
+      // USE can move the live session. A replay still needs the context of the first batch.
+      const db = bigQuery ? summary?.database ?? capturedDatabase : capturedDatabase
+      const finalDatabase = !bigQuery && summary?.database !== db ? summary?.database : undefined
       const record: QueryHistoryRecordInput = {
         sqlText: sql,
         dialect: bigQuery ? 'bigquery' : 'sqlserver',
         server: connection.displayName || connection.server,
         target: historyTarget(connection),
         ...db ? { database: db } : {},
+        ...finalDatabase ? { finalDatabase } : {},
         ...connection.environment ? { environment: connection.environment } : {},
         status,
         durationMs,

@@ -958,6 +958,7 @@ export class QueryHistoryStore {
         server: input.server.trim().slice(0, queryHistoryLimits.serverChars) || input.server.slice(0, queryHistoryLimits.serverChars),
         ...input.target ? { target: input.target } : {},
         ...input.database ? { database: input.database.slice(0, queryHistoryLimits.databaseChars) } : {},
+        ...input.finalDatabase ? { finalDatabase: input.finalDatabase } : {},
         ...input.environment ? { environment: input.environment.slice(0, queryHistoryLimits.environmentChars) } : {},
         status: input.status,
         durationMs: Math.max(0, Math.round(input.durationMs)),
@@ -1037,6 +1038,7 @@ export class QueryHistoryStore {
       for (const entry of filtered) {
         const metaHit = entry.server.toLowerCase().includes(needle)
           || (entry.database?.toLowerCase().includes(needle) ?? false)
+          || (entry.finalDatabase?.toLowerCase().includes(needle) ?? false)
           || (entry.environment?.toLowerCase().includes(needle) ?? false)
           || entry.preview.toLowerCase().includes(needle)
           || (entry.errorSummary?.toLowerCase().includes(needle) ?? false)

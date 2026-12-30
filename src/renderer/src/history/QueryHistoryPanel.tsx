@@ -764,7 +764,11 @@ export default function QueryHistoryPanel({ documentId }: { readonly documentId:
               </ScrollStrip>
 
               <ScrollStrip className="qh-detail-meta" label="Query History details" role="group">
-                <span className="qh-detail-target"><strong title={selectedEntry.server}>{selectedEntry.server}</strong>{selectedEntry.database && <> · <span title={selectedEntry.database}>{selectedEntry.database}</span></>}</span>
+                <span className="qh-detail-target">
+                  <strong title={selectedEntry.server}>{selectedEntry.server}</strong>
+                  {selectedEntry.database && <> · <span title={selectedEntry.database}>{selectedEntry.database}</span></>}
+                  {selectedEntry.finalDatabase && <> · Ended in <span title={selectedEntry.finalDatabase}>{selectedEntry.finalDatabase}</span></>}
+                </span>
                 <span>{selectedEntry.dialect === 'bigquery' ? 'BigQuery (GoogleSQL)' : 'SQL Server (T-SQL)'}</span>
                 <span>{formatDateClock(selectedEntry.executedAt)}</span>
                 <span>{formatDuration(selectedEntry.durationMs)}</span>
