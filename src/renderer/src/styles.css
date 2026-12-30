@@ -8981,7 +8981,7 @@ button.agent-alert-method[aria-pressed="true"] { background: var(--varia-chip-ac
 .ssis-designer-state-meta { color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); font-family: var(--varia-font-mono); }
 .ssis-designer-state-actions { display: inline-flex; align-items: center; gap: var(--varia-space-2); margin-top: var(--varia-space-1); }
 .ssis-designer-bar { height: 36px; flex: none; display: flex; align-items: center; gap: var(--varia-space-1); padding: 0 var(--varia-space-3); border-bottom: 1px solid var(--varia-editorGroup-border); background: var(--varia-editor-background); }
-.ssis-designer-bar > .ui-button { flex: none; }
+.ssis-designer-bar > .ui-button, .ssis-designer-bar .ssis-df-toolbar-slot > .ui-button { flex: none; }
 .ssis-sub-tabs { display: inline-flex; align-items: center; gap: 2px; padding: 2px; background: var(--varia-input-background); border: 1px solid var(--varia-editorWidget-border); border-radius: var(--varia-radius-sm); flex: none; }
 .ssis-sub-tab { display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 var(--varia-space-2); border: 0; border-radius: var(--varia-radius-sm); background: transparent; color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); white-space: nowrap; }
 .ssis-sub-tab:hover { color: var(--varia-foreground); background: var(--varia-list-hoverBackground); }
@@ -9007,6 +9007,9 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
    colours keep) and Save an icon. The names stay for screen readers and in the tooltips. */
 @container ssis-designer (max-width: 759px) {
   .ssis-sub-tab > .tab-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .ssis-designer-bar .ssis-df-task-picker { min-width: 0; flex: 0 1 150px; overflow: hidden; }
+  .ssis-designer-bar .ssis-df-task-picker > span { display: none; }
+  .ssis-designer-bar .ssis-df-task-picker select { min-width: 0; width: 100%; }
 }
 @container ssis-designer (max-width: 439px) {
   .ssis-designer-bar .ssis-clean-git-status > .ssis-pill { width: 8px; height: 8px; padding: 0; border: 4px solid currentColor; overflow: hidden; }
@@ -9014,7 +9017,9 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 }
 @container ssis-designer (max-width: 299px) {
   .ssis-designer-bar { padding: 0 var(--varia-space-1); }
-  .ssis-designer-bar > .ssis-bar-sep, .ssis-designer-bar .ssis-sub-tab-count { display: none; }
+  .ssis-designer-bar > .ssis-bar-sep, .ssis-designer-bar .ssis-df-toolbar-slot > .ssis-bar-sep, .ssis-designer-bar .ssis-sub-tab-count { display: none; }
+  .ssis-designer-bar .ssis-df-task-picker > [data-icon] { display: none; }
+  .ssis-designer-bar .ssis-df-task-picker select { padding: 0 var(--varia-space-1); }
 }
 .ssis-designer-error { flex: none; display: flex; align-items: center; gap: var(--varia-space-2); padding: var(--varia-space-1) var(--varia-space-3); border-bottom: 1px solid var(--varia-editorGroup-border); background: var(--varia-banner-warningBackground); color: var(--varia-errorForeground); font-size: var(--varia-size-xs); }
 .ssis-designer-error > span { flex: 1; min-width: 0; }
@@ -10124,6 +10129,7 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
   .ssis-designer-bar > [aria-label="Toggle SSIS Toolbox"] { display: none; }
   .ssis-bar-spacer { min-width: 0; }
   .ssis-studio-run-bar > .ssis-run-status-chip:not(.ssis-attach-chip) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .ssis-designer-bar [aria-label="Toggle Data Flow Toolbox"] { display: none; }
 }
 @container ssis-designer (max-width: 439px) { .ssis-run-package > span:not(.codicon) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; } }
 .ssis-run-btn.is-pressed { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); border-color: var(--varia-focusBorder); font-weight: 600; }
