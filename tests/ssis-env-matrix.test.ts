@@ -20,6 +20,7 @@ import ProjectParamsTab from '../src/renderer/src/ssis-studio/ProjectParamsTab'
 import { SsisStudioService } from '../src/renderer/src/ssis-studio/SsisStudioService'
 import {
   buildProjectEnvPreview,
+  defaultActionForCell,
   envMatrixRowMatches,
   groupServerColumnSpecs,
   initialSyncDraft,
@@ -27,6 +28,7 @@ import {
   makeServerColumnKey,
   makeUnavailableEnvMatrixView,
   mergeMultiServerEnvMatrices,
+  refreshQueuedSyncs,
   type SsisEnvServerColumnSpec
 } from '../src/renderer/src/ssis-studio/env-matrix-merge'
 
@@ -915,6 +917,52 @@ describe('SSISDB Environment Matrix schemas & Main IPC handlers (PR 7D)', () => 
       expect(prodOp).toMatchObject({ sensitive: true })
       expect(prodOp).not.toHaveProperty('value')
     }
+  })
+
+  it('drops a queued draft when a reload masks or uncovers its value, and keeps it otherwise', () => {
+    const spec: SsisEnvServerColumnSpec = { key: makeServerColumnKey(connUuid, 'Finance', 'Dev', 'Finance', 'SalesEtl'), connectionId: connUuid, serverLabel: 'SQL-DEV', folderName: 'Finance', projectName: 'SalesEtl', environmentName: 'Dev' }
+    const load = (valueMasked: boolean) => mergeMultiServerEnvMatrices([spec], {
+      [makeLoadGroupKey(connUuid, 'Finance', 'SalesEtl')]: {
+        ...sampleMatrix, rows: [{ ...sampleMatrix.rows[0]!, cells: [{ ...sampleMatrix.rows[0]!.cells[0]!, valueMasked, displayValue: valueMasked ? '[Sensitive]' : '5000' }] }]
+      }
+    })
+    const plain = load(false)
+    const masked = load(true)
+    const queue = (matrix: typeof plain, draftValue: string) => ({ k: { key: 'k', row: matrix.rows[0]!, cell: matrix.rows[0]!.cells[0]!, actionKind: 'setVariableValue' as const, draftValue } })
+    const covered = refreshQueuedSyncs(queue(plain, 'typed secret'), masked)
+    expect(covered.resetKeys).toEqual(['k'])
+    expect(covered.queued.k!.draftValue).toBe('')
+    expect(buildSyncOperationsForItems(Object.values(covered.queued), 'SalesEtl')[0]).toMatchObject({ sensitive: true })
+    expect(JSON.stringify(buildSyncOperationsForItems(Object.values(covered.queued), 'SalesEtl'))).not.toContain('typed secret')
+    expect(refreshQueuedSyncs(queue(masked, ''), plain).queued.k!.draftValue).toBe(initialSyncDraft(plain.rows[0]!.cells[0]!))
+    expect(refreshQueuedSyncs(queue(plain, 'typed'), load(false))).toMatchObject({ resetKeys: [], queued: { k: { draftValue: 'typed' } } })
+  })
+
+  it('keeps a queued sync through a reload only while it still does what was queued', () => {
+    const spec: SsisEnvServerColumnSpec = { key: 'dev', connectionId: connUuid, serverLabel: 'SQL-DEV', folderName: 'Finance', projectName: 'SalesEtl', environmentName: 'Dev' }
+    const load = (cell: Partial<SsisEnvMatrixLoadView['rows'][number]['cells'][number]>) => mergeMultiServerEnvMatrices([spec], {
+      [makeLoadGroupKey(connUuid, 'Finance', 'SalesEtl')]: {
+        ...sampleMatrix, rows: [{ ...sampleMatrix.rows[0]!, cells: [{ ...sampleMatrix.rows[0]!.cells[0]!, ...cell }] }]
+      }
+    }).rows[0]!
+    const missing = load({ status: 'MissingRequired', hasVariable: false, needsBinding: true, displayValue: null })
+    const unbound = load({ status: 'OverrideActive', hasVariable: true, needsBinding: true })
+    const bound = load({ status: 'OverrideActive', hasVariable: true, needsBinding: false })
+    const mismatch = load({ status: 'SensitivityMismatch', hasVariable: true, needsBinding: false })
+    const after = (from: typeof missing, to: typeof missing) => {
+      const item = { key: 'k', row: from, cell: from.cells[0]!, actionKind: defaultActionForCell(from, from.cells[0]!)!, draftValue: 'typed' }
+      const matrix = { ...mergeMultiServerEnvMatrices([spec], {}), rows: [to] }
+      return refreshQueuedSyncs({ k: item }, matrix).queued.k?.actionKind
+    }
+    expect(after(missing, missing)).toBe('createVariable')
+    expect(after(missing, unbound)).toBe('bindParameterToEnvVar')
+    expect(after(bound, bound)).toBe('setVariableValue')
+    // Bound elsewhere meanwhile, or no longer syncable: the queue must not go on to overwrite the variable.
+    expect(after(unbound, bound)).toBeUndefined()
+    expect(after(missing, bound)).toBeUndefined()
+    expect(after(bound, mismatch)).toBeUndefined()
+    // Rebound to another variable meanwhile: the draft was typed for the first one.
+    expect(after(bound, load({ status: 'OverrideActive', hasVariable: true, needsBinding: false, variableName: 'AnotherVariable' }))).toBeUndefined()
   })
 
   it('treats a plain parameter\'s masked variable as write-only, never syncing the placeholder', () => {

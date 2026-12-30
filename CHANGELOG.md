@@ -18,6 +18,7 @@
 - **Reopened queries** return to the caret and scroll position you left in each tab, including both panes of a split Cross-Engine query.
 - **Sensitive values shown in the Environment Matrix:** SSIS Studio showed the plain value of an environment variable when the parameter was sensitive only on the server, and the filter could find one that the matrix had masked. The value is now masked, there and in the preview in `Project.params`, when the variable, the local parameter or the deployed parameter is sensitive.
 - **Plain parameters showing a sensitive parameter's value:** In Execute Package, a parameter bound to the same environment variable as a sensitive one showed the variable's value. The value is now masked for both.
+- **Queued changes in the Environment Matrix** follow the matrix when it reloads. A change that no longer does what you queued leaves the queue instead of writing an outdated value.
 - **SSIS Studio** keeps your solutions, pinned tabs and split editor groups if you close or reload Varia while they are reopening.
 - **Plan comparison toggles that did not look pressed:** Differences and Pairing list now look pressed while they are on, and Compare selected plans is the filled button.
 - **Plan comparison** prompts you to choose two plans, skips zero counts and labels saved files by name and revision. The bars beside changed operators stay the same width in both lists, even when selected.

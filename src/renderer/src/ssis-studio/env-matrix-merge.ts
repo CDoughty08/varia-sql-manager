@@ -99,6 +99,64 @@ export function initialSyncDraft(cell: SsisMultiServerCellView): string {
   return isCellSensitive(cell) ? '' : (cell.localDisplayValue ?? cell.displayValue ?? '')
 }
 
+export type SsisEnvCellAction = 'createVariable' | 'setVariableValue' | 'bindParameterToEnvVar'
+
+/** What syncing the cell does, or null when it cannot be synced. */
+export function defaultActionForCell(
+  row: SsisMultiServerRowView,
+  cell: SsisMultiServerCellView
+): SsisEnvCellAction | null {
+  if (cell.unavailableReason) return null
+  if (row.rowKind !== 'parameter' || !row.isSupportedType) return null
+  if (cell.status === 'TypeMismatch' || cell.status === 'SensitivityMismatch') return null
+  if (!cell.hasVariable) return 'createVariable'
+  if (cell.needsBinding) return 'bindParameterToEnvVar'
+  if (cell.status === 'OverrideActive' || cell.status === 'Matched') return 'setVariableValue'
+  return null
+}
+
+/** The variable a sync of the cell writes or binds; strictly this server's, never another one's `row.referencedVariableName`. */
+export function syncVariableName(row: SsisMultiServerRowView, cell: SsisMultiServerCellView): string {
+  return cell.variableName || row.parameterName
+}
+
+/**
+ * Gives queued syncs the reloaded matrix's rows and cells. A draft typed for a value that is masked now, or was, is dropped.
+ * An entry stays only while it still does what was queued to the same variable, or the binding that is left of a created variable; anything else
+ * would write a value nobody chose. `resetKeys` names the entries whose draft or place in the queue is gone.
+ */
+export function refreshQueuedSyncs<T extends {
+  readonly row: SsisMultiServerRowView
+  readonly cell: SsisMultiServerCellView
+  readonly actionKind: SsisEnvCellAction
+  readonly draftValue: string
+}>(
+  queued: Readonly<Record<string, T>>,
+  matrix: SsisMultiServerMatrixView
+): { readonly queued: Readonly<Record<string, T>>; readonly resetKeys: readonly string[] } {
+  const rows = new Map(matrix.rows.map(row => [row.rowId, row]))
+  const next: Record<string, T> = {}
+  const resetKeys: string[] = []
+  for (const [key, item] of Object.entries(queued)) {
+    const row = rows.get(item.row.rowId)
+    const cell = row?.cells.find(c => c.columnKey === item.cell.columnKey)
+    if (!row || !cell || cell.unavailableReason) {
+      next[key] = item
+      continue
+    }
+    const actionKind = defaultActionForCell(row, cell)
+    const sameAction = actionKind === item.actionKind || (item.actionKind === 'createVariable' && actionKind === 'bindParameterToEnvVar')
+    if (!actionKind || !sameAction || syncVariableName(row, cell).toLowerCase() !== syncVariableName(item.row, item.cell).toLowerCase()) {
+      resetKeys.push(key)
+      continue
+    }
+    const reset = isCellSensitive(cell) !== isCellSensitive(item.cell)
+    if (reset) resetKeys.push(key)
+    next[key] = { ...item, row, cell, actionKind, ...(reset ? { draftValue: initialSyncDraft(cell) } : {}) }
+  }
+  return { queued: next, resetKeys }
+}
+
 /** The matrix's text filter: matches only what the row shows. */
 export function envMatrixRowMatches(row: SsisMultiServerRowView, search: string): boolean {
   const q = search.trim().toLowerCase()

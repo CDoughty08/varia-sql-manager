@@ -58,19 +58,11 @@ internal static class SsisStudioExpressionHelpers
         return (project, canonicalProjectDir, password, needsPassword, locked);
     }
 
-    private static bool HasRootEncryptionMarker(System.Xml.Linq.XElement? root)
+    /// <summary>Whether Project.params is encrypted as a whole, which <see cref="LoadProjectParams"/> reads as empty without a password.</summary>
+    public static bool ProjectParamsEncrypted(string canonicalProjectDir)
     {
-        if (root is null) return false;
-        if (root.Name.LocalName.Equals("EncryptedData", StringComparison.Ordinal)) return true;
-        var hasSalt = false;
-        var hasIv = false;
-        foreach (var attr in root.Attributes())
-        {
-            if (attr.Name.LocalName.Equals("Salt", StringComparison.Ordinal)) hasSalt = true;
-            else if (attr.Name.LocalName.Equals("IV", StringComparison.Ordinal)) hasIv = true;
-            if (hasSalt && hasIv) return true;
-        }
-        return root.Elements().Any(el => el.Name.LocalName.Equals("EncryptedData", StringComparison.Ordinal));
+        var paramsPath = SsisPathGuard.ResolveContainedPath(canonicalProjectDir, "Project.params");
+        return File.Exists(paramsPath) && SsisCiphertext.IsWholeFile(SsisXml.LoadFile(canonicalProjectDir, paramsPath).Root);
     }
 
     public static ProjectParamsDocument LoadProjectParams(
@@ -86,7 +78,7 @@ internal static class SsisStudioExpressionHelpers
         var paramsXmlDoc = SsisXml.LoadFile(canonicalProjectDir, paramsPath);
         var paramsXml = SsisXml.WriteCanonical(paramsXmlDoc);
         var hasEncrypted = SsisProjectInspector.HasEncryptedXml(paramsXmlDoc);
-        var rootEncrypted = HasRootEncryptionMarker(paramsXmlDoc.Root);
+        var rootEncrypted = SsisCiphertext.IsWholeFile(paramsXmlDoc.Root);
 
         if (hasEncrypted && needsPassword && !string.IsNullOrEmpty(password))
         {

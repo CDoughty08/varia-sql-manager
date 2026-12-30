@@ -30,6 +30,7 @@ import { useSsisDocumentToasts } from './use-document-toasts'
 import { EnvMatrixSessionStore } from './env-matrix/EnvMatrixSessionStore'
 import {
   buildProjectEnvPreview,
+  defaultActionForCell,
   envMatrixRowMatches,
   groupServerColumnSpecs,
   initialSyncDraft,
@@ -38,6 +39,8 @@ import {
   makeServerColumnKey,
   makeUnavailableEnvMatrixView,
   mergeMultiServerEnvMatrices,
+  refreshQueuedSyncs,
+  syncVariableName,
   type SsisEnvServerColumnSpec,
   type SsisMultiServerCellView,
   type SsisMultiServerMatrixView,
@@ -116,19 +119,6 @@ function cellSyncKey(rowId: string, columnKey: string): string {
   return `${rowId}::${columnKey}`
 }
 
-function defaultActionForCell(
-  row: SsisMultiServerRowView,
-  cell: SsisMultiServerCellView
-): 'createVariable' | 'setVariableValue' | 'bindParameterToEnvVar' | null {
-  if (cell.unavailableReason) return null
-  if (row.rowKind !== 'parameter' || !row.isSupportedType) return null
-  if (cell.status === 'TypeMismatch' || cell.status === 'SensitivityMismatch') return null
-  if (!cell.hasVariable) return 'createVariable'
-  if (cell.needsBinding) return 'bindParameterToEnvVar'
-  if (cell.status === 'OverrideActive' || cell.status === 'Matched') return 'setVariableValue'
-  return null
-}
-
 function actionLabel(kind: SsisEnvSyncOperationInput['kind']): string {
   switch (kind) {
     case 'createEnvironment': return 'create_environment'
@@ -162,8 +152,7 @@ export function buildSyncOperationsForItems(
 
   for (const item of queued) {
     const { row, cell, actionKind } = item
-    // Strictly per-cell variable name: never inherit another server's `row.referencedVariableName`.
-    const varName = cell.variableName || row.parameterName
+    const varName = syncVariableName(row, cell)
     const sensitive = isCellSensitive(cell)
     const effectiveValue = sensitive
       ? sensitiveValues?.[item.key]
@@ -618,8 +607,13 @@ export default function EnvMatrixTab({
         sess.draftOverrides.clear()
         setQueuedMap({})
         setApplyResultsByConn({})
-      } else if (!includePkg) {
+      } else {
         setQueuedMap(prev => {
+          const refreshed = refreshQueuedSyncs(prev, mergeMultiServerEnvMatrices(sess.columnSpecs, sess.resultsByGroup))
+          for (const key of refreshed.resetKeys) sess.draftOverrides.delete(key)
+          return refreshed.queued
+        })
+        if (!includePkg) setQueuedMap(prev => {
           const next: Record<string, QueuedCellSync> = {}
           let changed = false
           for (const [k, v] of Object.entries(prev)) {

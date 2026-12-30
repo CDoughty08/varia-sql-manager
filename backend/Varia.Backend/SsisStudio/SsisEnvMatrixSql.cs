@@ -48,11 +48,16 @@ internal static partial class SsisEnvMatrixSql
         + "WHERE r.[project_id] = @project_id "
         + "ORDER BY r.[reference_id];";
 
+    // The server says which variables a sensitive parameter of the project uses, over every parameter, so the parameter
+    // listing's row limit cannot uncover a value; UPPER because the comparison matches names without case.
     public const string EnvironmentVariables =
         "SELECT TOP (@take) v.[name], v.[type], v.[sensitive], "
-        + "CASE WHEN v.[sensitive] = 1 THEN NULL ELSE CONVERT(nvarchar(4000), v.[value]) END, "
-        + "v.[description] "
+        + "CASE WHEN v.[sensitive] = 1 OR used.masked = 1 THEN NULL ELSE CONVERT(nvarchar(4000), v.[value]) END, "
+        + "v.[description], used.masked "
         + "FROM [catalog].[environment_variables] AS v "
+        + "CROSS APPLY (SELECT CONVERT(bit, CASE WHEN EXISTS (SELECT 1 FROM [catalog].[object_parameters] AS op "
+        + "WHERE op.[project_id] = @project_id AND op.[sensitive] = 1 "
+        + "AND UPPER(COALESCE(op.[referenced_variable_name], op.[parameter_name])) = UPPER(v.[name])) THEN 1 ELSE 0 END) AS masked) AS used "
         + "JOIN [catalog].[environments] AS e ON e.[environment_id] = v.[environment_id] "
         + "JOIN [catalog].[folders] AS f ON f.[folder_id] = e.[folder_id] "
         + "WHERE f.[name] = @folder_name AND e.[name] = @environment_name "
@@ -189,7 +194,8 @@ internal static partial class SsisEnvMatrixSql
             {
                 issues.Add("Read listing must be bounded by SELECT TOP (@take) and ORDER BY.");
             }
-            if (sql.Contains("[catalog].[object_parameters]", StringComparison.OrdinalIgnoreCase))
+            if (sql.Contains("[catalog].[object_parameters]", StringComparison.OrdinalIgnoreCase)
+                && sql.Contains("default_value]", StringComparison.OrdinalIgnoreCase))
             {
                 if (!sql.Contains("CASE WHEN p.[sensitive] = 1 THEN NULL ELSE CONVERT(nvarchar(4000), p.[design_default_value]) END", StringComparison.Ordinal)
                     || !sql.Contains("CASE WHEN p.[sensitive] = 1 THEN NULL ELSE CONVERT(nvarchar(4000), p.[default_value]) END", StringComparison.Ordinal))
@@ -199,9 +205,9 @@ internal static partial class SsisEnvMatrixSql
             }
             if (sql.Contains("[catalog].[environment_variables]", StringComparison.OrdinalIgnoreCase)
                 && sql.Contains("v.[value]", StringComparison.OrdinalIgnoreCase)
-                && !sql.Contains("CASE WHEN v.[sensitive] = 1 THEN NULL ELSE CONVERT(nvarchar(4000), v.[value]) END", StringComparison.Ordinal))
+                && !sql.Contains("CASE WHEN v.[sensitive] = 1 OR used.masked = 1 THEN NULL ELSE CONVERT(nvarchar(4000), v.[value]) END", StringComparison.Ordinal))
             {
-                issues.Add("environment_variables value read must guard v.[value] with CASE WHEN v.[sensitive] = 1 THEN NULL.");
+                issues.Add("environment_variables value read must guard v.[value] with CASE WHEN v.[sensitive] = 1 OR used.masked = 1 THEN NULL.");
             }
         }
 
