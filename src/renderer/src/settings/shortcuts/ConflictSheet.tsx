@@ -62,7 +62,7 @@ export function Sheet({ title, role = 'alertdialog', onCancel, children, classNa
   const blockScrim = (event: { target: EventTarget | null; currentTarget: EventTarget | null; preventDefault(): void; stopPropagation(): void }) => {
     if (event.target === event.currentTarget) { event.preventDefault(); event.stopPropagation() }
   }
-  const sheet = <div className="shortcuts-scrim" onPointerDown={blockScrim} onMouseDown={blockScrim}>
+  const sheet = <div className="shortcuts-scrim modal-portal" onPointerDown={blockScrim} onMouseDown={blockScrim}>
     <div className={'shortcuts-sheet' + (className ? ' ' + className : '')} role={role} aria-modal="true" aria-labelledby={id} tabIndex={-1} onKeyDown={keyDown}>
       <h4 id={id}>{title}</h4>
       {children}

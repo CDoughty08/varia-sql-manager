@@ -57,14 +57,16 @@ export interface QuerySizeWarningProps {
 
 const seenWarningsByDocs = new WeakMap<object, Map<string, Set<string>>>()
 
-function sizeWarningSeenMap(documents: { subscribe?(listener: () => void): () => void; getSnapshot?(): { readonly documents: readonly { readonly id: string }[] } }): Map<string, Set<string>> {
+function sizeWarningSeenMap(documents: { subscribe?(listener: () => void): () => void; getSnapshot?(): { readonly documents?: readonly { readonly id: string }[] } }): Map<string, Set<string>> {
   let map = seenWarningsByDocs.get(documents)
   if (!map) {
     map = new Map()
     seenWarningsByDocs.set(documents, map)
     documents.subscribe?.(() => {
       if (map!.size === 0 || typeof documents.getSnapshot !== 'function') return
-      const openIds = new Set(documents.getSnapshot().documents.map(doc => doc.id))
+      const docs = documents.getSnapshot()?.documents
+      if (!Array.isArray(docs)) return
+      const openIds = new Set(docs.map(doc => doc.id))
       for (const id of [...map!.keys()]) {
         if (!openIds.has(id)) map!.delete(id)
       }

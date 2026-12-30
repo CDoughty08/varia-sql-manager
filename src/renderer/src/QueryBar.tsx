@@ -424,14 +424,16 @@ const EMPTY_HYGIENE_STORE = {
 
 const seenReadOnlyBlockedByDocs = new WeakMap<object, Map<string, number>>()
 
-function readOnlyBlockedSeenMap(documents: { subscribe?(listener: () => void): () => void; getSnapshot?(): { readonly documents: readonly { readonly id: string }[] } }): Map<string, number> {
+function readOnlyBlockedSeenMap(documents: { subscribe?(listener: () => void): () => void; getSnapshot?(): { readonly documents?: readonly { readonly id: string }[] } }): Map<string, number> {
   let map = seenReadOnlyBlockedByDocs.get(documents)
   if (!map) {
     map = new Map()
     seenReadOnlyBlockedByDocs.set(documents, map)
     documents.subscribe?.(() => {
       if (map!.size === 0 || typeof documents.getSnapshot !== 'function') return
-      const openIds = new Set(documents.getSnapshot().documents.map(doc => doc.id))
+      const docs = documents.getSnapshot()?.documents
+      if (!Array.isArray(docs)) return
+      const openIds = new Set(docs.map(doc => doc.id))
       for (const id of [...map!.keys()]) {
         if (!openIds.has(id)) map!.delete(id)
       }
@@ -459,8 +461,13 @@ export default function QueryBar({ tabId, onActivate }: { tabId?: string; onActi
   const tranCount = useServiceSelector(queries, snapshot => snapshot[queryKey]?.transaction?.tranCount)
   const readOnlyBlocked = useServiceSelector(queries, snapshot => (tabId ?? tab?.id) ? snapshot[(tabId ?? tab?.id)!]?.readOnlyBlocked : undefined)
   const [lockPopoverOpen, setLockPopoverOpen] = useState(false)
+  const prevQueryKeyRef = useRef(queryKey)
   useEffect(() => {
     const seen = readOnlyBlockedSeenMap(documents)
+    if (prevQueryKeyRef.current !== queryKey) {
+      prevQueryKeyRef.current = queryKey
+      setLockPopoverOpen(false)
+    }
     if (!queryKey) return
     if (busy || running) {
       if (lockPopoverOpen) setLockPopoverOpen(false)
@@ -469,9 +476,9 @@ export default function QueryBar({ tabId, onActivate }: { tabId?: string; onActi
     if (readOnlyBlocked && readOnlyBlocked.at !== seen.get(queryKey)) {
       seen.set(queryKey, readOnlyBlocked.at)
       setLockPopoverOpen(true)
-    } else if (!readOnlyBlocked && seen.has(queryKey)) {
+    } else if (!readOnlyBlocked) {
       seen.delete(queryKey)
-      setLockPopoverOpen(false)
+      if (lockPopoverOpen) setLockPopoverOpen(false)
     }
   }, [documents, queryKey, readOnlyBlocked, busy, running, lockPopoverOpen])
   const scope = useExecutionScope(tabId)

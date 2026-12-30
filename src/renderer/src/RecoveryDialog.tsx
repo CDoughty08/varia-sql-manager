@@ -1,4 +1,4 @@
-import { useEffect, useState, type KeyboardEvent } from 'react'
+import { useCallback, useEffect, useState, type KeyboardEvent } from 'react'
 import { focusToReturn, returnFocusTo } from './core/focus'
 import { useServiceSnapshot, useWorkbench } from './core/WorkbenchContext'
 import Icon from './Icon'
@@ -23,7 +23,7 @@ export default function RecoveryDialog() {
   const [error, setError] = useState('')
   const chosen = entries.filter(entry => !unselected.has(entry.id)).map(entry => entry.id)
   const all = chosen.length === entries.length, some = chosen.length > 0 && !all
-  const restoreFocus = () => {
+  const restoreFocus = useCallback(() => {
     if (before?.isConnected && before !== before.ownerDocument.body && !before.closest('[data-workspace-hidden="true"]')) {
       returnFocusTo(before)
       return
@@ -31,7 +31,7 @@ export default function RecoveryDialog() {
     if (!workspace || workspace.getSnapshot().active === 'sql') {
       requestAnimationFrame(() => documents?.focusActive?.())
     }
-  }
+  }, [before, workspace, documents])
   const close = () => {
     if (busy) return
     recovery.closeDialog()
@@ -42,7 +42,7 @@ export default function RecoveryDialog() {
     if (entries.length) return
     recovery.closeDialog()
     restoreFocus()
-  }, [entries.length, recovery])
+  }, [entries.length, recovery, restoreFocus])
   const toggle = (id: string, checked: boolean) => {
     setConfirming(false)
     setUnselected(current => { const next = new Set(current); if (checked) next.delete(id); else next.add(id); return next })

@@ -263,6 +263,30 @@ describe('UI-553 (#1781): persistent popover dismissal across tab switches and Q
     // A newer blocked attempt opens it again.
     await act(async () => { fx.queries.setReadOnlyBlocked(q1.id, [makeStatement()], 'DELETE blocked again', true) })
     expect(document.querySelector('.safety-readonly-popover')).not.toBeNull()
+
+    // Switching tabId in place on a mounted QueryBar to Tab B (no open popover or previously dismissed) must close lockPopoverOpen.
+    const q2 = fx.documents.create('ro2.sql', 'DELETE FROM t2', 'master', info.id)
+    fx.documents.update(q2.id, { readOnlyLock: true })
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, { workbench: wb, children: createElement(QueryBar, { tabId: q2.id }) }))
+    })
+    expect(document.querySelector('.safety-readonly-popover')).toBeNull()
+
+    // Block and dismiss on q2, switch in place to q1 (which reopens via a new block), then switch back in place to q2: q2 must remain closed.
+    await act(async () => { fx.queries.setReadOnlyBlocked(q2.id, [makeStatement()], 'q2 blocked', true) })
+    expect(document.querySelector('.safety-readonly-popover')).not.toBeNull()
+    await act(async () => { host.querySelector<HTMLButtonElement>('button.query-lock-button')!.click() })
+    expect(document.querySelector('.safety-readonly-popover')).toBeNull()
+
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, { workbench: wb, children: createElement(QueryBar, { tabId: q1.id }) }))
+    })
+    await act(async () => { fx.queries.setReadOnlyBlocked(q1.id, [makeStatement()], 'q1 blocked third time', true) })
+    expect(document.querySelector('.safety-readonly-popover')).not.toBeNull()
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, { workbench: wb, children: createElement(QueryBar, { tabId: q2.id }) }))
+    })
+    expect(document.querySelector('.safety-readonly-popover')).toBeNull()
   })
 
   it('keeps dismissed QuerySizeWarning popover closed across unmount/remount', async () => {
