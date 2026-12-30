@@ -928,6 +928,94 @@ internal static class SsisDeployChecks
             check(mixedManifestXml.Contains("SSIS:ProtectionLevel=\"EncryptSensitiveWithUserKey\"", StringComparison.Ordinal),
                 $"Mixed-level DPAPI .ispac promotes @Project.manifest ProtectionLevel to EncryptSensitiveWithUserKey");
         }
+
+        // Regression #15 (UI-511 / #1739): Local-host staging for EncryptSensitiveWithUserKey packages MUST still
+        // inspect Tier B scripts and inject compiled Tier A & Tier B script binaries while preserving DPAPI <EncryptedData>.
+        var (ukScriptDir, ukScriptDtproj, ukScriptPkgPath) = ScaffoldSampleProject(
+            root,
+            "UserKeyCompiledScriptsProj",
+            includeScriptTask: true,
+            includeScriptComponent: true,
+            includeTierBManifest: true,
+            includeProxyPathParam: false);
+        File.WriteAllText(ukScriptDtproj, File.ReadAllText(ukScriptDtproj).Replace("DontSaveSensitive", "EncryptSensitiveWithUserKey"), new UTF8Encoding(false));
+        var ukScriptDoc = SsisXml.Parse(File.ReadAllText(ukScriptPkgPath));
+        ukScriptDoc.Root!.SetAttributeValue(SsisNamespaces.Dts + "ProtectionLevel", "1");
+        ukScriptDoc.Root.Add(new XElement(
+            SsisNamespaces.Dts + "PackageParameters",
+            new XElement(
+                SsisNamespaces.Dts + "PackageParameter",
+                new XAttribute(SsisNamespaces.Dts + "DataType", "8"),
+                new XAttribute(SsisNamespaces.Dts + "DTSID", "{99999999-9999-9999-9999-999999999998}"),
+                new XAttribute(SsisNamespaces.Dts + "ObjectName", "DpapiSecretParam"),
+                new XAttribute(SsisNamespaces.Dts + "Sensitive", "True"),
+                new XElement(
+                    SsisNamespaces.Dts + "Property",
+                    new XAttribute(SsisNamespaces.Dts + "DataType", "8"),
+                    new XAttribute(SsisNamespaces.Dts + "Name", "ParameterValue"),
+                    new XAttribute(SsisNamespaces.Dts + "Sensitive", "1"),
+                    XElement.Parse("<EncryptedData xmlns=\"http://www.w3.org/2001/04/xmlenc#\"><CipherData><CipherValue>DPAPI_SCRIPT_PKG_SECRET</CipherValue></CipherData></EncryptedData>")))));
+        File.WriteAllText(ukScriptPkgPath, SsisXml.WriteCanonical(ukScriptDoc), new UTF8Encoding(false));
+        var ukScriptSourceHashBefore = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(ukScriptPkgPath)));
+
+        var ukTierABytes = Encoding.UTF8.GetBytes("FAKE-USERKEY-TIERA-DLL");
+        var ukTierBShimBytes = Encoding.UTF8.GetBytes("FAKE-USERKEY-TIERB-SHIM");
+        var ukTierBWorkerBytes = Encoding.UTF8.GetBytes("FAKE-USERKEY-TIERB-WORKER");
+
+        var ukBuilt = IspacBuilder.Build(
+            new IspacBuildRequest(
+                SolutionRoot: root,
+                ProjectPath: ukScriptDtproj,
+                Configuration: "Validation",
+                ProtectionLevelOverride: null,
+                CompiledScripts:
+                [
+                    new IspacCompiledScriptInput("DailyLoad.dtsx", "ST_0123456789abcdef0123456789abcdef", "TierA", ukTierABytes, "ST_0123456789abcdef0123456789abcdef"),
+                    new IspacCompiledScriptInput("DailyLoad.dtsx", "SC_abcdef0123456789abcdef0123456789", "TierB", ukTierBShimBytes, "SC_abcdef0123456789abcdef0123456789", TierBWorkerBytes: ukTierBWorkerBytes, TierBWorkerFileName: "bin/VariaProxyWorker.dll"),
+                ],
+                AllowUserKeyForLocalHost: true));
+
+        var ukScriptSourceHashAfter = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(ukScriptPkgPath)));
+        check(ukScriptSourceHashBefore == ukScriptSourceHashAfter,
+            "UI-511: Staging compiled scripts into UserKey package leaves source .dtsx untouched on disk");
+        check(ukBuilt.InjectedScriptCount == 2
+            && ukBuilt.TierBScripts.Count == 1
+            && ukBuilt.Warnings.Any(w => w.Contains("$Project::ProxyPath", StringComparison.Ordinal)),
+            $"UI-511: UserKey local-host staging inspected Tier B scripts and injected 2 compiled scripts (injected={ukBuilt.InjectedScriptCount}, tierB={ukBuilt.TierBScripts.Count})");
+
+        using (var ukScriptZip = ZipFile.OpenRead(ukBuilt.IspacPath))
+        using (var ukSr = new StreamReader(ukScriptZip.GetEntry("DailyLoad.dtsx")!.Open(), Encoding.UTF8))
+        {
+            var stagedUkScriptXml = ukSr.ReadToEnd();
+            check(stagedUkScriptXml.Contains("DPAPI_SCRIPT_PKG_SECRET", StringComparison.Ordinal)
+                && stagedUkScriptXml.Contains("DTS:ProtectionLevel=\"1\"", StringComparison.Ordinal),
+                "UI-511: UserKey staged .dtsx preserves DPAPI EncryptedData and ProtectionLevel=1 after script injection");
+
+            var stagedUkModel = DtsxSerializer.Parse(stagedUkScriptXml);
+            var ukStRead = ScriptTaskProjectCodec.Read(stagedUkModel.Executables.First(e => e.ObjectName == "FetchPartnerCsv"));
+            var ukScRead = ScriptComponentCodec.Read(stagedUkModel.Executables.First(e => e.ObjectName == "TransformFlow").DataFlow!.Components[0]);
+            check(ukStRead.BinaryItems.Any(b => b.Bytes.SequenceEqual(ukTierABytes))
+                && ukScRead.BinaryItems.Any(b => b.Bytes.SequenceEqual(ukTierBShimBytes))
+                && ukScRead.BinaryItems.Any(b => b.Bytes.SequenceEqual(ukTierBWorkerBytes)),
+                "UI-511: UserKey staged .ispac carries injected Tier A ScriptTask binary and Tier B ScriptComponent shim + worker binaries");
+        }
+
+        // Also verify BuildToStream collects Tier B warnings on UserKey packages even when CompiledScripts is empty.
+        using (var ukInspectOnlyMs = new MemoryStream())
+        {
+            var ukInspectOnlyWarnings = IspacBuilder.BuildToStream(
+                new IspacBuildRequest(
+                    SolutionRoot: root,
+                    ProjectPath: ukScriptDtproj,
+                    Configuration: "Validation",
+                    ProtectionLevelOverride: null,
+                    AllowUserKeyForLocalHost: true),
+                ukInspectOnlyMs);
+            check(ukInspectOnlyWarnings.Any(w => w.Contains("$Project::ProxyPath", StringComparison.Ordinal)),
+                "UI-511: UserKey local-host BuildToStream still collects Tier B warnings when CompiledScripts is empty");
+        }
+
+        _ = ukScriptDir;
         _ = mixedDir;
         _ = boolProjDir;
         _ = ukDir;

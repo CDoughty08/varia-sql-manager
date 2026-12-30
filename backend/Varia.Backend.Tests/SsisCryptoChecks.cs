@@ -588,7 +588,8 @@ internal static class SsisCryptoChecks
 
         var decSens = crypto.DecryptPackageXml(encSens, pw);
         var decPkg = DtsxSerializer.Parse(decSens);
-        check(decSens.Contains("ExistingNodePass!2", StringComparison.Ordinal)
+        check(decSens.Contains("InlineLeak!1", StringComparison.Ordinal)
+            && !decSens.Contains("ExistingNodePass!2", StringComparison.Ordinal)
             && decSens.Contains("ExtractedPwd!3", StringComparison.Ordinal)
             && decSens.Contains("KeepAccountKey!77", StringComparison.Ordinal)
             && decSens.Contains("KeepAccountKey!88", StringComparison.Ordinal)
@@ -596,7 +597,7 @@ internal static class SsisCryptoChecks
             && decPkg.PackageParameters.Single(p => p.ObjectName == "ChildOnlySensitiveParam") is { Sensitive: true, Value: "ChildSensParamSecret!4" }
             && decPkg.Variables.Single(v => v.ObjectName == "ParentSensVar") is { Sensitive: true, Value: "ParentSensVarSecret!5", RawEncryptedElement: null }
             && decPkg.Variables.Single(v => v.ObjectName == "ChildSensVar") is { Sensitive: true, Value: "ChildSensVarSecret!6", RawEncryptedElement: null },
-            "DecryptPackageXml recovers child-sensitive parameters, sensitive variables, and extracted connection secrets");
+            "DecryptPackageXml recovers child-sensitive parameters, sensitive variables, and updated inline connection secrets");
 
         // 2. Nested <EncryptedData> inside a wrapper carrying DTS:Salt/DTS:IV (per DtsxPackage.cs:849-855) decrypts cleanly
         var wrappedDoc = SsisXml.Parse(encSens);
@@ -705,6 +706,92 @@ internal static class SsisCryptoChecks
             .Select(i => encWrapped.CiphertextBase64.Substring(i * 32, Math.Min(32, encWrapped.CiphertextBase64.Length - i * 32))));
         check(crypto.DecryptSensitiveValue(folded, pw, encWrapped.SaltBase64, encWrapped.IvBase64) == "line-wrapped-base64-secret-value-0123456789",
             "DecryptSensitiveValue accepts line-wrapped base64 ciphertext cleanly");
+
+        // 8. UI-510 (#1738): Newly edited inline connection passwords and sensitive attributes replace existing <DTS:Password>/sensitive children instead of being discarded
+        const string pkgWithStaleAndEditedInlinePw = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <DTS:Executable xmlns:DTS="www.microsoft.com/SqlServer/Dts" DTS:ObjectName="InlinePwEditPkg" DTS:ProtectionLevel="0">
+              <DTS:ConnectionManagers>
+                <DTS:ConnectionManager DTS:ObjectName="OleDbConn" DTS:CreationName="OLEDB" DTS:DTSID="{10101010-1010-1010-1010-101010101010}">
+                  <DTS:ObjectData>
+                    <DTS:ConnectionManager DTS:ConnectionString="Data Source=sql.example;User ID=sa;Password=FreshInlinePass!2026;Initial Catalog=AppDb;">
+                      <DTS:Password DTS:Name="Password" Sensitive="1">StaleOldPass!1999</DTS:Password>
+                      <DTS:Password DTS:Name="ProxyPassword" Sensitive="1">KeepSiblingProxy!77</DTS:Password>
+                    </DTS:ConnectionManager>
+                  </DTS:ObjectData>
+                </DTS:ConnectionManager>
+                <DTS:ConnectionManager DTS:ObjectName="FtpAndHttpConn" DTS:CreationName="FTP" DTS:DTSID="{20202020-2020-2020-2020-202020202020}">
+                  <DTS:ObjectData>
+                    <DTS:FtpConnection DTS:ServerName="ftp.example" DTS:ServerPassword="FreshFtpPass!2026">
+                      <DTS:ServerPassword DTS:Name="ServerPassword" Sensitive="1">StaleFtpPass!1999</DTS:ServerPassword>
+                    </DTS:FtpConnection>
+                    <DTS:HttpConnection DTS:ServerURL="https://api.example" DTS:Password="FreshHttpPass!2026">
+                      <DTS:Password DTS:Name="Password" Sensitive="1">StaleHttpPass!1999</DTS:Password>
+                      <DTS:Password DTS:Name="ProxyPassword" Sensitive="1">KeepHttpProxy!88</DTS:Password>
+                    </DTS:HttpConnection>
+                  </DTS:ObjectData>
+                </DTS:ConnectionManager>
+              </DTS:ConnectionManagers>
+            </DTS:Executable>
+            """;
+
+        var encEditedPkg = crypto.EncryptPackageXml(pkgWithStaleAndEditedInlinePw, pw, SsisProtectionLevel.EncryptSensitiveWithPassword, SsisCipherAlgorithm.Aes256Cbc);
+        check(!encEditedPkg.Contains("FreshInlinePass!2026", StringComparison.Ordinal)
+            && !encEditedPkg.Contains("StaleOldPass!1999", StringComparison.Ordinal)
+            && !encEditedPkg.Contains("FreshFtpPass!2026", StringComparison.Ordinal)
+            && !encEditedPkg.Contains("StaleFtpPass!1999", StringComparison.Ordinal)
+            && !encEditedPkg.Contains("FreshHttpPass!2026", StringComparison.Ordinal)
+            && !encEditedPkg.Contains("StaleHttpPass!1999", StringComparison.Ordinal),
+            "UI-510: EncryptPackageXml leaves zero plaintext inline or stale secrets in ciphertext");
+
+        var decEditedPkg = crypto.DecryptPackageXml(encEditedPkg, pw);
+        var decEditedDoc = SsisXml.Parse(decEditedPkg);
+        var decOleDbInner = decEditedDoc.Descendants(SsisNamespaces.Dts + "ConnectionManager")
+            .First(e => e.Attribute(SsisNamespaces.Dts + "ObjectName")?.Value == "OleDbConn")
+            .Descendants(SsisNamespaces.Dts + "ConnectionManager").First();
+        var decPrimaryPwNodes = decOleDbInner.Elements(SsisNamespaces.Dts + "Password")
+            .Where(e => string.Equals(e.Attribute(SsisNamespaces.Dts + "Name")?.Value, "Password", StringComparison.OrdinalIgnoreCase)).ToList();
+        var decProxyPwNode = decOleDbInner.Elements(SsisNamespaces.Dts + "Password")
+            .FirstOrDefault(e => string.Equals(e.Attribute(SsisNamespaces.Dts + "Name")?.Value, "ProxyPassword", StringComparison.OrdinalIgnoreCase));
+        check(decPrimaryPwNodes.Count == 1
+            && decPrimaryPwNodes[0].Value == "FreshInlinePass!2026"
+            && decProxyPwNode?.Value == "KeepSiblingProxy!77"
+            && !decEditedPkg.Contains("StaleOldPass!1999", StringComparison.Ordinal),
+            "UI-510: Newly edited inline ConnectionString password replaces existing <DTS:Password> while preserving sibling ProxyPassword");
+
+        var decFtpNode = decEditedDoc.Descendants(SsisNamespaces.Dts + "FtpConnection").First();
+        var decFtpPwNodes = decFtpNode.Elements(SsisNamespaces.Dts + "ServerPassword").ToList();
+        var decHttpNode = decEditedDoc.Descendants(SsisNamespaces.Dts + "HttpConnection").First();
+        var decHttpPrimaryPw = decHttpNode.Elements(SsisNamespaces.Dts + "Password")
+            .Where(e => string.Equals(e.Attribute(SsisNamespaces.Dts + "Name")?.Value, "Password", StringComparison.OrdinalIgnoreCase)).ToList();
+        var decHttpProxyPw = decHttpNode.Elements(SsisNamespaces.Dts + "Password")
+            .FirstOrDefault(e => string.Equals(e.Attribute(SsisNamespaces.Dts + "Name")?.Value, "ProxyPassword", StringComparison.OrdinalIgnoreCase));
+        check(decFtpPwNodes.Count == 1
+            && decFtpPwNodes[0].Value == "FreshFtpPass!2026"
+            && decHttpPrimaryPw.Count == 1
+            && decHttpPrimaryPw[0].Value == "FreshHttpPass!2026"
+            && decHttpProxyPw?.Value == "KeepHttpProxy!88"
+            && !decEditedPkg.Contains("StaleFtpPass!1999", StringComparison.Ordinal)
+            && !decEditedPkg.Contains("StaleHttpPass!1999", StringComparison.Ordinal),
+            "UI-510: Newly edited sensitive attributes replace existing child elements while preserving unrelated sibling secrets");
+
+        const string conmgrWithStaleAndEditedPw = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <DTS:ConnectionManager xmlns:DTS="www.microsoft.com/SqlServer/Dts" DTS:ObjectName="SharedDb" DTS:CreationName="OLEDB" DTS:DTSID="{30303030-3030-3030-3030-303030303030}">
+              <DTS:ObjectData>
+                <DTS:ConnectionManager DTS:ConnectionString="Data Source=sql.example;User ID=sa;Pwd=FreshConmgrPass!55;">
+                  <DTS:Password DTS:Name="Password" Sensitive="1">StaleConmgrPass!11</DTS:Password>
+                </DTS:ConnectionManager>
+              </DTS:ObjectData>
+            </DTS:ConnectionManager>
+            """;
+        var encEditedConmgr = crypto.EncryptConnectionManagerXml(conmgrWithStaleAndEditedPw, pw, SsisProtectionLevel.EncryptSensitiveWithPassword, SsisCipherAlgorithm.Aes256Cbc);
+        var decEditedConmgr = crypto.DecryptConnectionManagerXml(encEditedConmgr, pw);
+        var decConmgrPwNodes = SsisXml.Parse(decEditedConmgr).Descendants(SsisNamespaces.Dts + "Password").ToList();
+        check(decConmgrPwNodes.Count == 1
+            && decConmgrPwNodes[0].Value == "FreshConmgrPass!55"
+            && !decEditedConmgr.Contains("StaleConmgrPass!11", StringComparison.Ordinal),
+            "UI-510: EncryptConnectionManagerXml replaces stale <DTS:Password> when inline Pwd= is edited");
     }
 
     private static bool ThrowsCode(Action action, string expectedCode, params string[] forbiddenSubstrings)

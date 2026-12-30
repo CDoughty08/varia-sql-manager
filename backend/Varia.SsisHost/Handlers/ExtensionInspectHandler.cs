@@ -434,13 +434,16 @@ internal static class ExtensionReflectionCore
 
     internal static bool IsEncryptedPackageXml(string xml)
     {
-        if (string.IsNullOrEmpty(xml)) return false;
-        if (xml.IndexOf("<EncryptedData", StringComparison.OrdinalIgnoreCase) >= 0) return true;
-        if (xml.IndexOf("DTS:Sensitive=\"1\"", StringComparison.OrdinalIgnoreCase) >= 0) return true;
-        return Regex.IsMatch(
-            xml,
-            @"DTS:ProtectionLevel\s*=\s*""(?:2|3|4|5|EncryptSensitiveWithPassword|EncryptAllWithPassword|EncryptSensitiveWithUserKey|EncryptAllWithUserKey)""",
-            RegexOptions.IgnoreCase);
+        if (string.IsNullOrWhiteSpace(xml)) return false;
+        try
+        {
+            return MetadataRefreshHandler.ScanPackageEncryption(xml, MaxXmlDepth).IsEncryptedPackage;
+        }
+        catch (XmlException)
+        {
+            // Fail closed on malformed or excessively nested XML.
+            return true;
+        }
     }
 
     internal static string ExtractPackageFromIspac(byte[] ispacBytes, string entryName, int maxExtractedBytes)

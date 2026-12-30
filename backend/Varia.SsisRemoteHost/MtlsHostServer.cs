@@ -72,6 +72,20 @@ public sealed class MtlsHostServer : IAsyncDisposable
 
     public Uri? BoundUri { get; private set; }
 
+    internal int ActiveTrackedStreamCount
+    {
+        get
+        {
+            lock (activeRpcStreamsGate)
+            {
+                var count = 0;
+                foreach (var bucket in activeRpcStreams.Values)
+                    count += bucket.Count;
+                return count;
+            }
+        }
+    }
+
     public WebApplication BuildApplication(bool useWindowsService = false)
     {
         var builder = WebApplication.CreateSlimBuilder();
@@ -431,17 +445,8 @@ public sealed class MtlsHostServer : IAsyncDisposable
 
         // H-45: Track this live /v2/rpc stream by client thumbprint under lock so bucket cleanup can never
         // orphan a newly registered stream from revocation disconnect.
-        var streamKey = Guid.NewGuid().ToString("N");
         using var streamCts = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted);
-        lock (activeRpcStreamsGate)
-        {
-            if (!activeRpcStreams.TryGetValue(thumb, out var thumbBucket))
-            {
-                thumbBucket = new Dictionary<string, CancellationTokenSource>(StringComparer.Ordinal);
-                activeRpcStreams[thumb] = thumbBucket;
-            }
-            thumbBucket[streamKey] = streamCts;
-        }
+        var streamKey = RegisterActiveStream(thumb, streamCts);
 
         try
         {
@@ -477,14 +482,34 @@ public sealed class MtlsHostServer : IAsyncDisposable
         }
         finally
         {
-            lock (activeRpcStreamsGate)
+            UnregisterActiveStream(thumb, streamKey);
+        }
+    }
+
+    private string RegisterActiveStream(string thumb, CancellationTokenSource cts)
+    {
+        var key = Guid.NewGuid().ToString("N");
+        lock (activeRpcStreamsGate)
+        {
+            if (!activeRpcStreams.TryGetValue(thumb, out var thumbBucket))
             {
-                if (activeRpcStreams.TryGetValue(thumb, out var thumbBucket))
-                {
-                    thumbBucket.Remove(streamKey);
-                    if (thumbBucket.Count == 0)
-                        activeRpcStreams.Remove(thumb);
-                }
+                thumbBucket = new Dictionary<string, CancellationTokenSource>(StringComparer.Ordinal);
+                activeRpcStreams[thumb] = thumbBucket;
+            }
+            thumbBucket[key] = cts;
+        }
+        return key;
+    }
+
+    private void UnregisterActiveStream(string thumb, string key)
+    {
+        lock (activeRpcStreamsGate)
+        {
+            if (activeRpcStreams.TryGetValue(thumb, out var thumbBucket))
+            {
+                thumbBucket.Remove(key);
+                if (thumbBucket.Count == 0)
+                    activeRpcStreams.Remove(thumb);
             }
         }
     }
@@ -559,36 +584,95 @@ public sealed class MtlsHostServer : IAsyncDisposable
             return;
         }
 
-        var outcome = await remoteAppService.AwaitSessionAsync(
-            thumb,
-            remoteIp,
-            body.SessionId,
-            body.TimeoutSeconds,
-            context.RequestAborted).ConfigureAwait(false);
+        using var awaitCts = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted);
+        var streamKey = RegisterActiveStream(thumb, awaitCts);
+        try
+        {
+            // Re-check authorization after registering stream to close any race with concurrent revocation.
+            if (!pairingService.IsThumbprintAuthorized(thumb))
+            {
+                audit.Record(
+                    "remoteapp.await.revoked",
+                    "denied",
+                    clientThumbprint: thumb,
+                    clientSubject: cert.Subject,
+                    remoteIp: remoteIp,
+                    method: "POST /v2/winforms/remoteapp/await",
+                    reason: "Client certificate was revoked before RemoteApp await began.");
+                context.Response.StatusCode = StatusCodes.Status403Forbidden;
+                await context.Response.WriteAsJsonAsync(
+                    new { ok = false, error = "CLIENT_CERT_REVOKED_OR_UNTRUSTED", message = "Client certificate has been revoked." },
+                    JsonOptions).ConfigureAwait(false);
+                return;
+            }
 
-        if (context.RequestAborted.IsCancellationRequested) return;
-        context.Response.StatusCode = outcome.HttpStatusCode;
-        if (outcome.Succeeded)
-        {
-            await context.Response.WriteAsJsonAsync(new
+            var outcome = await remoteAppService.AwaitSessionAsync(
+                thumb,
+                remoteIp,
+                body.SessionId,
+                body.TimeoutSeconds,
+                awaitCts.Token).ConfigureAwait(false);
+
+            if (context.RequestAborted.IsCancellationRequested) return;
+
+            // Re-check authorization immediately before writing updatedXml to block revoked clients even if
+            // the session completed concurrently with revocation.
+            if (!pairingService.IsThumbprintAuthorized(thumb))
             {
-                ok = true,
-                changed = outcome.Changed,
-                cancelled = outcome.Cancelled,
-                dialogResult = outcome.DialogResult,
-                updatedXml = outcome.UpdatedXml,
-                warnings = outcome.Warnings,
-                errors = outcome.Errors
-            }, JsonOptions).ConfigureAwait(false);
+                audit.Record(
+                    "remoteapp.await.revoked",
+                    "denied",
+                    clientThumbprint: thumb,
+                    clientSubject: cert.Subject,
+                    remoteIp: remoteIp,
+                    method: "POST /v2/winforms/remoteapp/await",
+                    reason: "Client certificate was revoked during RemoteApp await; suppressed response payload.");
+                if (context.Response.HasStarted)
+                {
+                    try { context.Abort(); } catch { }
+                    return;
+                }
+                context.Response.StatusCode = StatusCodes.Status403Forbidden;
+                await context.Response.WriteAsJsonAsync(
+                    new { ok = false, error = "CLIENT_CERT_REVOKED_OR_UNTRUSTED", message = "Client certificate has been revoked." },
+                    JsonOptions).ConfigureAwait(false);
+                return;
+            }
+
+            if (awaitCts.IsCancellationRequested)
+            {
+                // Server shutdown cancelled this active await.
+                try { context.Abort(); } catch { }
+                return;
+            }
+
+            context.Response.StatusCode = outcome.HttpStatusCode;
+            if (outcome.Succeeded)
+            {
+                await context.Response.WriteAsJsonAsync(new
+                {
+                    ok = true,
+                    changed = outcome.Changed,
+                    cancelled = outcome.Cancelled,
+                    dialogResult = outcome.DialogResult,
+                    updatedXml = outcome.UpdatedXml,
+                    warnings = outcome.Warnings,
+                    errors = outcome.Errors
+                }, JsonOptions).ConfigureAwait(false);
+            }
+            else
+            {
+                await context.Response.WriteAsJsonAsync(new
+                {
+                    ok = false,
+                    error = outcome.ErrorCode,
+                    message = outcome.ErrorMessage
+                }, JsonOptions).ConfigureAwait(false);
+            }
         }
-        else
+        finally
         {
-            await context.Response.WriteAsJsonAsync(new
-            {
-                ok = false,
-                error = outcome.ErrorCode,
-                message = outcome.ErrorMessage
-            }, JsonOptions).ConfigureAwait(false);
+            UnregisterActiveStream(thumb, streamKey);
         }
     }
 

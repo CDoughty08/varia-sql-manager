@@ -2299,6 +2299,37 @@ internal static class RemoteHostPolicyGuard
         }
     }
 
+    internal static readonly string[] FileBackedConnectionFilePathKeys =
+    {
+        "Data Source", "DataSource", "DBQ", "File Name", "FileName",
+        "AttachDbFilename", "Initial File Name", "FILEDSN", "SAVEFILE"
+    };
+
+    internal static readonly string[] EmbeddedConnectionFilePathKeys =
+    {
+        "DBQ", "File Name", "FileName", "AttachDbFilename", "Initial File Name", "FILEDSN", "SAVEFILE"
+    };
+
+    internal static readonly string[] ConnectionUrlKeys =
+    {
+        "ServerURL", "URL", "Uri", "Endpoint", "BaseUrl",
+        "ServiceUrl", "Service Document Url", "ServiceDocumentUrl", "ProxyURL"
+    };
+
+    internal static readonly string[] FileBackedSecondaryHostKeys =
+    {
+        "Server", "Address", "Addr", "Network Address", "Host", "HostName",
+        "ServerName", "SmtpServer", "SqlServerName", "Failover Partner",
+        "FailoverPartner", "MirrorServer", "ProxyServer", "ProxyHost"
+    };
+
+    internal static readonly string[] ConnectionHostKeys =
+    {
+        "Data Source", "DataSource", "Server", "Address", "Addr", "Network Address",
+        "Host", "HostName", "ServerName", "SmtpServer", "SqlServerName",
+        "Failover Partner", "FailoverPartner", "MirrorServer", "ProxyServer", "ProxyHost"
+    };
+
     internal static void ValidateConnectionManagerForPolicy(
         string creationName,
         string rawConnStr,
@@ -2329,16 +2360,17 @@ internal static class RemoteHostPolicyGuard
             return;
         }
 
-        if (IsFileBackedOleDbProvider(upper, rawConnStr))
+        var isFileBacked = IsFileBackedOleDbProvider(upper, rawConnStr);
+        if (isFileBacked)
         {
-            // H1: Validate EVERY occurrence of Data Source / DataSource / DBQ / File Name / FileName / AttachDbFilename / Initial File Name / FILEDSN / SAVEFILE!
-            var filePaths = ExtractAllConnectionStringValues(rawConnStr, "Data Source", "DataSource", "DBQ", "File Name", "FileName", "AttachDbFilename", "Initial File Name", "FILEDSN", "SAVEFILE");
+            // H1: Validate EVERY occurrence of canonical file-backed connection path keys!
+            var filePaths = ExtractAllConnectionStringValues(rawConnStr, FileBackedConnectionFilePathKeys);
             for (var i = 0; i < filePaths.Count; i++)
             {
                 if (!TryValidatePolicyFilePath(filePaths[i], policy, out _, out var errCode, out var reason))
                     throw new RequestException(errCode ?? "POLICY_PATH_DENIED", $"File-backed OLE DB/Excel connection path denied by remote host policy: {reason}");
             }
-            // Fall through so any mixed URL/host attributes (e.g., Failover Partner / ServerName) are also checked!
+            // Fall through so any mixed URL/host attributes (e.g., Failover Partner / ServerName / ProxyURL) are also checked!
         }
 
         // C-15: Enforce target-host/UNC/SSRF validation across ALL network connection managers
@@ -2347,9 +2379,9 @@ internal static class RemoteHostPolicyGuard
         var isWmi = IsWmiConnectionCreationName(upper);
 
         // 1. Validate any embedded file-path attributes in non-file connection strings (e.g. AttachDbFilename, DBQ, ODBC FILEDSN/SAVEFILE).
-        if (!IsFileBackedOleDbProvider(upper, rawConnStr))
+        if (!isFileBacked)
         {
-            var extraFiles = ExtractAllConnectionStringValues(rawConnStr, "DBQ", "File Name", "FileName", "AttachDbFilename", "Initial File Name", "FILEDSN", "SAVEFILE");
+            var extraFiles = ExtractAllConnectionStringValues(rawConnStr, EmbeddedConnectionFilePathKeys);
             for (var i = 0; i < extraFiles.Count; i++)
             {
                 ValidateRequiredPolicyFilePath(extraFiles[i], $"{upper} connection file path", policy);
@@ -2357,7 +2389,7 @@ internal static class RemoteHostPolicyGuard
         }
 
         // 2. Validate URL attributes or raw URL connection strings (HTTP, ODATA, REST, etc.).
-        var urlVals = ExtractAllConnectionStringValues(rawConnStr, "ServerURL", "URL", "Uri", "Endpoint", "BaseUrl", "ServiceUrl", "Service Document Url", "ServiceDocumentUrl", "ProxyURL");
+        var urlVals = ExtractAllConnectionStringValues(rawConnStr, ConnectionUrlKeys);
         for (var i = 0; i < urlVals.Count; i++)
         {
             ValidateUrlOrFilePath(urlVals[i], $"{upper} connection URL", policy, dnsResolver);
@@ -2369,9 +2401,7 @@ internal static class RemoteHostPolicyGuard
         }
 
         // 3. Validate host/server attributes across OLEDB, ADO.NET, ODBC, SMTP, FTP, MSOLAP, SMOServer, WMI, etc.
-        var hostKeys = IsFileBackedOleDbProvider(upper, rawConnStr)
-            ? new[] { "Server", "Address", "Addr", "Network Address", "Host", "HostName", "ServerName", "SmtpServer", "SqlServerName", "Failover Partner", "FailoverPartner", "MirrorServer", "ProxyServer", "ProxyHost" }
-            : new[] { "Data Source", "DataSource", "Server", "Address", "Addr", "Network Address", "Host", "HostName", "ServerName", "SmtpServer", "SqlServerName", "Failover Partner", "FailoverPartner", "MirrorServer", "ProxyServer", "ProxyHost" };
+        var hostKeys = isFileBacked ? FileBackedSecondaryHostKeys : ConnectionHostKeys;
         var hostVals = ExtractAllConnectionStringValues(rawConnStr, hostKeys);
         for (var i = 0; i < hostVals.Count; i++)
         {
@@ -2379,6 +2409,11 @@ internal static class RemoteHostPolicyGuard
             if (LooksLikeNetworkUri(rawHost))
             {
                 ValidateUrlOrFilePath(rawHost, $"{upper} connection endpoint", policy, dnsResolver);
+                continue;
+            }
+            if (!isWmi && (HasForbiddenDevicePathOrAds(rawHost) || (rawHost.Length >= 2 && char.IsLetter(rawHost[0]) && rawHost[1] == ':')))
+            {
+                ValidateRequiredPolicyFilePath(rawHost, $"{upper} connection file path", policy);
                 continue;
             }
             if (!isWmi && IsUncPath(rawHost) && HasUncShareComponent(rawHost))
@@ -2409,7 +2444,7 @@ internal static class RemoteHostPolicyGuard
     private static bool IsWmiConnectionCreationName(string upperCreationName) =>
         upperCreationName == "WMI" || upperCreationName.StartsWith("WMI:", StringComparison.Ordinal);
 
-    private static bool LooksLikeNetworkUri(string value) =>
+    internal static bool LooksLikeNetworkUri(string value) =>
         value.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
         || value.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
         || value.StartsWith("ftp://", StringComparison.OrdinalIgnoreCase)
@@ -2417,7 +2452,7 @@ internal static class RemoteHostPolicyGuard
         || value.StartsWith("sftp://", StringComparison.OrdinalIgnoreCase)
         || value.StartsWith("file://", StringComparison.OrdinalIgnoreCase);
 
-    private static bool HasUncShareComponent(string uncPath)
+    internal static bool HasUncShareComponent(string uncPath)
     {
         if (uncPath.Length <= 3) return false;
         var rest = uncPath.Substring(2);
@@ -2663,17 +2698,81 @@ internal static class RemoteHostPolicyGuard
         return DtsPipelineComReflector.ReadProperty(target, name);
     }
 
-    private static string? TryExtractSimpleStringLiteral(string? expr)
+    internal static string? TryExtractSimpleStringLiteral(string? expr)
     {
         if (string.IsNullOrWhiteSpace(expr)) return null;
         var t = expr!.Trim();
-        if (t.Length >= 2 && t[0] == '"' && t[t.Length - 1] == '"')
+        if (t.Length < 2 || t[0] != '"') return null;
+
+        var sb = new StringBuilder(t.Length - 2);
+        var pos = 1;
+        while (pos < t.Length)
         {
-            var inner = t.Substring(1, t.Length - 2);
-            if (inner.IndexOf('"') < 0)
-                return inner.Replace(@"\\", @"\");
+            var c = t[pos++];
+            if (c == '\0') return null;
+            if (c == '"')
+            {
+                // Trailing content after closing quote means a compound expression (e.g. "a" + "b"); fail closed.
+                return pos == t.Length ? sb.ToString() : null;
+            }
+            if (c == '\\')
+            {
+                if (pos >= t.Length) return null;
+                var esc = t[pos++];
+                switch (esc)
+                {
+                    case '"': sb.Append('"'); break;
+                    case '\'': sb.Append('\''); break;
+                    case '\\': sb.Append('\\'); break;
+                    case '?': sb.Append('?'); break;
+                    case 'n': sb.Append('\n'); break;
+                    case 'r': sb.Append('\r'); break;
+                    case 't': sb.Append('\t'); break;
+                    case 'b': sb.Append('\b'); break;
+                    case 'f': sb.Append('\f'); break;
+                    case 'a': sb.Append('\a'); break;
+                    case 'v': sb.Append('\v'); break;
+                    case '0': return null; // Fail closed on NUL-byte escape smuggling.
+                    case 'x':
+                    case 'u':
+                        if (pos + 4 <= t.Length && TryParseHex4(t, pos, out var codeUnit))
+                        {
+                            if (codeUnit == 0) return null;
+                            sb.Append((char)codeUnit);
+                            pos += 4;
+                        }
+                        else
+                        {
+                            return null;
+                        }
+                        break;
+                    default:
+                        return null;
+                }
+            }
+            else
+            {
+                sb.Append(c);
+            }
         }
+
         return null;
+    }
+
+    private static bool TryParseHex4(string text, int startIndex, out ushort value)
+    {
+        value = 0;
+        for (var i = 0; i < 4; i++)
+        {
+            var ch = text[startIndex + i];
+            int digit;
+            if (ch >= '0' && ch <= '9') digit = ch - '0';
+            else if (ch >= 'a' && ch <= 'f') digit = 10 + (ch - 'a');
+            else if (ch >= 'A' && ch <= 'F') digit = 10 + (ch - 'A');
+            else return false;
+            value = (ushort)((value << 4) | digit);
+        }
+        return true;
     }
 
     private static object? TryGetProperty(object target, string name)

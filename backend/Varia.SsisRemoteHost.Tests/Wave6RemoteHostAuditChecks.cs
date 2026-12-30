@@ -24,6 +24,7 @@ internal static class Wave6RemoteHostAuditChecks
         CheckH47CapabilityProberAndBandForwarding(check);
         CheckM44AuditLoggerAsyncRotationAndRedaction(check);
         await CheckRound2RemoteHostAdversarialFixesAsync(check);
+        await CheckUi502AndUi515SecurityFixesAsync(check);
     }
 
     private static void CheckC15RemotePolicyFailClosed(Action<bool, string> check)
@@ -633,6 +634,222 @@ internal static class Wave6RemoteHostAuditChecks
                 var logText = File.ReadAllText(resilientPath);
                 check(logText.Contains("after-lock-released", StringComparison.Ordinal),
                     "R2-#23: RemoteAuditLogger writer loop survived transient IOException and wrote subsequent entries");
+            }
+        }
+        finally
+        {
+            CleanupDir(temp);
+        }
+    }
+
+    private static async Task CheckUi502AndUi515SecurityFixesAsync(Action<bool, string> check)
+    {
+        var temp = CreateTempDir("ui502-ui515");
+        try
+        {
+            // 1. UI-502 (#1730): Full SSIS string literal unescaper (\xHHHH, \uHHHH, standard escapes, fail-closed on malformed/unrecognized/NUL).
+            check(RemoteAppSessionService.TryExtractSimpleStringLiteral(@"""http://\x0031\x0036\x0039.254.169.254/""") == "http://169.254.169.254/",
+                "UI-502: RemoteApp TryExtractSimpleStringLiteral decodes \\xHHHH escapes");
+            check(RemoteAppSessionService.TryExtractSimpleStringLiteral(@"""C:\u005cWindows\u005Cwin.ini""") == @"C:\Windows\win.ini",
+                "UI-502: RemoteApp TryExtractSimpleStringLiteral decodes \\uHHHH escapes");
+            check(RemoteAppSessionService.TryExtractSimpleStringLiteral(@"""a\""b\\c\n\r\t""") == "a\"b\\c\n\r\t",
+                "UI-502: RemoteApp TryExtractSimpleStringLiteral decodes standard SSIS escapes");
+            check(RemoteAppSessionService.TryExtractSimpleStringLiteral(@"""http://\x31example.com/""") is null,
+                "UI-502: RemoteApp TryExtractSimpleStringLiteral fails closed on short \\x escape");
+            check(RemoteAppSessionService.TryExtractSimpleStringLiteral(@"""http://\uZZZZ.example.com/""") is null,
+                "UI-502: RemoteApp TryExtractSimpleStringLiteral fails closed on invalid hex \\u escape");
+            check(RemoteAppSessionService.TryExtractSimpleStringLiteral(@"""C:\qWindows\win.ini""") is null,
+                "UI-502: RemoteApp TryExtractSimpleStringLiteral fails closed on unrecognized escape");
+            check(RemoteAppSessionService.TryExtractSimpleStringLiteral(@"""http://169.254.169.254\x0000.example.com/""") is null
+                && RemoteAppSessionService.TryExtractSimpleStringLiteral(@"""http://169.254.169.254\0.example.com/""") is null,
+                "UI-502: RemoteApp TryExtractSimpleStringLiteral fails closed on NUL-byte escape");
+            check(RemoteAppSessionService.TryExtractSimpleStringLiteral(@"""http://a"" + ""/b""") is null,
+                "UI-502: RemoteApp TryExtractSimpleStringLiteral fails closed on compound expression");
+
+            var allowedFile = Path.Combine(temp, "ok.csv");
+            File.WriteAllText(allowedFile, "id\n1\n");
+
+            var rdsPolicy = new RemotePolicyConfig
+            {
+                BindAddress = "127.0.0.1",
+                Port = 0,
+                DataDirectory = temp,
+                AllowRemoteWinForms = true,
+                AllowScriptTasks = false,
+                AllowExecuteProcess = false,
+                AllowPrivateTargetHosts = false,
+                MappedUserSid = ValidUserSid,
+                AllowedRoots = [temp]
+            }.Validate();
+            var rdsProbe = new StaticEnvProbe(new SessionEnvironmentInfo(0, true, false, IsWindowsServer: true, IsRdsRemoteAppSupported: true));
+            using var audit = new RemoteAuditLogger(Path.Combine(temp, "audit-ui502-515.jsonl"));
+            await using var remoteApp = new RemoteAppSessionService(rdsPolicy, audit, rdsProbe, pipeName: "varia-ui515-pipe-" + Guid.NewGuid().ToString("N"));
+
+            var bypassPayloads = new (string Label, string Xml, string ExpectedCode)[]
+            {
+                (
+                    "HTTP PropertyExpression \\xHHHH SSRF",
+                    "<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\"><DTS:ConnectionManagers><DTS:ConnectionManager DTS:CreationName=\"HTTP\"><DTS:PropertyExpression DTS:Name=\"ServerURL\">\"http://\\x0031\\x0036\\x0039.254.169.254/latest/meta-data/\"</DTS:PropertyExpression></DTS:ConnectionManager></DTS:ConnectionManagers></DTS:Executable>",
+                    "SSRF_BLOCKED"
+                ),
+                (
+                    "HTTP PropertyExpression \\uHHHH SSRF",
+                    "<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\"><DTS:ConnectionManagers><DTS:ConnectionManager DTS:CreationName=\"HTTP\"><DTS:PropertyExpression DTS:Name=\"ServerURL\">\"http://\\u0031\\u0036\\u0039.254.169.254/\"</DTS:PropertyExpression></DTS:ConnectionManager></DTS:ConnectionManagers></DTS:Executable>",
+                    "SSRF_BLOCKED"
+                ),
+                (
+                    "FILE PropertyExpression \\xHHHH AllowedRoots bypass",
+                    "<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\"><DTS:ConnectionManagers><DTS:ConnectionManager DTS:CreationName=\"FILE\"><DTS:PropertyExpression DTS:Name=\"ConnectionString\">\"C:\\x005cWindows\\x005cwin.ini\"</DTS:PropertyExpression></DTS:ConnectionManager></DTS:ConnectionManagers></DTS:Executable>",
+                    "POLICY_PATH_DENIED"
+                ),
+                (
+                    "FILE PropertyExpression \\uHHHH AllowedRoots bypass",
+                    "<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\"><DTS:ConnectionManagers><DTS:ConnectionManager DTS:CreationName=\"FILE\"><DTS:PropertyExpression DTS:Name=\"ConnectionString\">\"C:\\u005cWindows\\u005cSystem32\\u005ccmd.exe\"</DTS:PropertyExpression></DTS:ConnectionManager></DTS:ConnectionManagers></DTS:Executable>",
+                    "POLICY_PATH_DENIED"
+                ),
+                (
+                    "HTTP PropertyExpression malformed \\x escape fail-closed",
+                    "<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\"><DTS:ConnectionManagers><DTS:ConnectionManager DTS:CreationName=\"HTTP\"><DTS:PropertyExpression DTS:Name=\"ServerURL\">\"http://\\x31example.com/\"</DTS:PropertyExpression></DTS:ConnectionManager></DTS:ConnectionManagers></DTS:Executable>",
+                    "SSRF_BLOCKED"
+                )
+            };
+            foreach (var (label, xml, expectedCode) in bypassPayloads)
+            {
+                var v = remoteApp.ValidateRemoteAppPackageXmlPolicy(Encoding.UTF8.GetBytes(xml));
+                check(v is not null && v.Value.Code == expectedCode,
+                    $"UI-502: RemoteApp XML policy blocked {label} with {expectedCode} (got {v?.Code ?? "ALLOWED"})");
+            }
+
+            var allowedExprXml = $"<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\" DTS:ProtectionLevel=\"0\"><DTS:ConnectionManagers><DTS:ConnectionManager DTS:CreationName=\"FILE\"><DTS:PropertyExpression DTS:Name=\"ConnectionString\">\"{allowedFile.Replace("\\", "\\\\")}\"</DTS:PropertyExpression></DTS:ConnectionManager></DTS:ConnectionManagers></DTS:Executable>";
+            var allowedViolation = remoteApp.ValidateRemoteAppPackageXmlPolicy(Encoding.UTF8.GetBytes(allowedExprXml));
+            check(allowedViolation is null,
+                $"UI-502: RemoteApp XML policy still permits valid escaped literal inside AllowedRoots (got {allowedViolation?.Code ?? "ok"})");
+
+            // 2. UI-515 (#1743): MtlsHostServer.HandleRemoteAppAwaitSessionAsync cancels in-flight await immediately on
+            //    certificate revocation (both direct ClientRevoked and out-of-process revoked.json sweep) and NEVER returns updatedXml to a revoked client!
+            using var pairing = new PairingService(rdsPolicy, audit);
+            var bridge = new RemoteSessionBridge(rdsPolicy, audit, new EchoOkBackendFactory());
+            await using var server = new MtlsHostServer(rdsPolicy, pairing, bridge, audit, rdsProbe, remoteApp);
+            await server.StartAsync();
+            var baseUri = server.BoundUri!;
+
+            static async Task WaitForTrackedStreamAsync(MtlsHostServer srv, int expectedCount)
+            {
+                var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+                while (srv.ActiveTrackedStreamCount < expectedCount && DateTime.UtcNow < deadline)
+                {
+                    await Task.Delay(10);
+                }
+            }
+
+            var safePkgB64 = Convert.ToBase64String(Encoding.UTF8.GetBytes("<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\" DTS:ProtectionLevel=\"0\"></DTS:Executable>"));
+
+            // (a) Direct ClientRevoked cancels a 600s RemoteApp await immediately with 403 CLIENT_CERT_REVOKED_OR_UNTRUSTED!
+            using (var certA = EnrollClientCert(pairing, "ui515-direct"))
+            using (var httpA = CreateMtlsHttp2Client(pairing.ServerFingerprintSha256, certA))
+            {
+                var thumbA = PairingService.GetSha256Thumbprint(certA);
+                var sessA = remoteApp.CreateSession(thumbA, "127.0.0.1", new RemoteAppSessionCreateRequest(
+                    "task", "16.0", safePkgB64, "{11111111-1111-1111-1111-111111111111}", null, "T", null, null));
+                check(sessA.Succeeded && sessA.SessionId is not null, "UI-515: Created session A for direct revocation test");
+
+                var awaitTaskA = httpA.SendAsync(new HttpRequestMessage(HttpMethod.Post, new Uri(baseUri, "/v2/winforms/remoteapp/await"))
+                {
+                    Version = HttpVersion.Version20,
+                    VersionPolicy = HttpVersionPolicy.RequestVersionExact,
+                    Content = JsonContent.Create(new { sessionId = sessA.SessionId!, timeoutSeconds = 600 })
+                });
+                await WaitForTrackedStreamAsync(server, 1);
+                check(server.ActiveTrackedStreamCount >= 1, "UI-515: In-flight RemoteApp await is registered in activeRpcStreams");
+
+                check(pairing.RevokeClient(thumbA), "UI-515: Revoked client A mid-await");
+                using var respA = await awaitTaskA.WaitAsync(TimeSpan.FromSeconds(5));
+                var bodyA = await respA.Content.ReadAsStringAsync();
+                check(respA.StatusCode == HttpStatusCode.Forbidden
+                    && bodyA.Contains("CLIENT_CERT_REVOKED_OR_UNTRUSTED", StringComparison.Ordinal)
+                    && !bodyA.Contains("updatedXml", StringComparison.Ordinal),
+                    $"UI-515: Direct revocation cancelled 600s RemoteApp await immediately with 403 (got {(int)respA.StatusCode}: {bodyA})");
+            }
+
+            // (b) Out-of-process revoked.json update cancels an in-flight RemoteApp await via revocationSweepTimer!
+            using (var certB = EnrollClientCert(pairing, "ui515-sweep"))
+            using (var httpB = CreateMtlsHttp2Client(pairing.ServerFingerprintSha256, certB))
+            {
+                var thumbB = PairingService.GetSha256Thumbprint(certB);
+                var sessB = remoteApp.CreateSession(thumbB, "127.0.0.1", new RemoteAppSessionCreateRequest(
+                    "task", "16.0", safePkgB64, "{11111111-1111-1111-1111-111111111111}", null, "T", null, null));
+                check(sessB.Succeeded && sessB.SessionId is not null, "UI-515: Created session B for sweep revocation test");
+
+                var awaitTaskB = httpB.SendAsync(new HttpRequestMessage(HttpMethod.Post, new Uri(baseUri, "/v2/winforms/remoteapp/await"))
+                {
+                    Version = HttpVersion.Version20,
+                    VersionPolicy = HttpVersionPolicy.RequestVersionExact,
+                    Content = JsonContent.Create(new { sessionId = sessB.SessionId!, timeoutSeconds = 600 })
+                });
+                await WaitForTrackedStreamAsync(server, 1);
+
+                var revokedPath = Path.Combine(pairing.PkiDirectory, "revoked.json");
+                File.WriteAllText(revokedPath, JsonSerializer.Serialize(new[] { thumbB }));
+
+                using var respB = await awaitTaskB.WaitAsync(TimeSpan.FromSeconds(5));
+                var bodyB = await respB.Content.ReadAsStringAsync();
+                check(respB.StatusCode == HttpStatusCode.Forbidden
+                    && bodyB.Contains("CLIENT_CERT_REVOKED_OR_UNTRUSTED", StringComparison.Ordinal)
+                    && !bodyB.Contains("updatedXml", StringComparison.Ordinal),
+                    $"UI-515: Out-of-process revoked.json sweep cancelled 600s RemoteApp await with 403 (got {(int)respB.StatusCode}: {bodyB})");
+            }
+
+            // (c) Completion-vs-revocation race: write thumbC to revoked.json (no ClientRevoked event yet) AND immediately
+            //     complete the Named Pipe session with sensitive updatedXml -> post-await IsThumbprintAuthorized check MUST suppress updatedXml!
+            using (var certC = EnrollClientCert(pairing, "ui515-post-await"))
+            using (var httpC = CreateMtlsHttp2Client(pairing.ServerFingerprintSha256, certC))
+            {
+                var thumbC = PairingService.GetSha256Thumbprint(certC);
+                var sessC = remoteApp.CreateSession(thumbC, "127.0.0.1", new RemoteAppSessionCreateRequest(
+                    "task", "16.0", safePkgB64, "{11111111-1111-1111-1111-111111111111}", null, "T", null, null));
+                check(sessC.Succeeded && sessC.SessionId is not null, "UI-515: Created session C for post-await revocation race test");
+
+                var awaitTaskC = httpC.SendAsync(new HttpRequestMessage(HttpMethod.Post, new Uri(baseUri, "/v2/winforms/remoteapp/await"))
+                {
+                    Version = HttpVersion.Version20,
+                    VersionPolicy = HttpVersionPolicy.RequestVersionExact,
+                    Content = JsonContent.Create(new { sessionId = sessC.SessionId!, timeoutSeconds = 60 })
+                });
+                await WaitForTrackedStreamAsync(server, 1);
+
+                // Claim pipe first so pipe handoff is ready, then persist revocation to disk right before returning updatedXml.
+                var c2s = new Pipe();
+                var s2c = new Pipe();
+                using var serverStream = new DuplexStream(c2s.Reader.AsStream(), s2c.Writer.AsStream());
+                using var clientStream = new DuplexStream(s2c.Reader.AsStream(), c2s.Writer.AsStream());
+                var pipeTask = remoteApp.HandlePipeClientStreamAsync(serverStream, ValidUserSid, CancellationToken.None);
+
+                var claimBytes = RemoteProtocolV2.EncodeMap(new Dictionary<string, object?> { ["sessionId"] = sessC.SessionId! });
+                await RemoteAppSessionService.WriteLengthPrefixedAsync(clientStream, claimBytes, CancellationToken.None);
+                _ = await RemoteAppSessionService.ReadLengthPrefixedAsync(clientStream, 16 * 1024 * 1024, CancellationToken.None);
+
+                // Persist revocation on disk right before completing the session so AwaitSessionAsync returns Succeeded=true with updatedXml!
+                var revokedPath = Path.Combine(pairing.PkiDirectory, "revoked.json");
+                File.WriteAllText(revokedPath, JsonSerializer.Serialize(new[] { thumbC }));
+
+                var replyBytes = RemoteProtocolV2.EncodeMap(new Dictionary<string, object?>
+                {
+                    ["ok"] = true,
+                    ["changed"] = true,
+                    ["cancelled"] = false,
+                    ["dialogResult"] = "OK",
+                    ["updatedXml"] = "<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\" DTS:ProtectionLevel=\"0\"><!-- SECRET_REVOKED_UPDATED_XML --></DTS:Executable>"
+                });
+                await RemoteAppSessionService.WriteLengthPrefixedAsync(clientStream, replyBytes, CancellationToken.None);
+                await c2s.Writer.CompleteAsync();
+                await pipeTask.WaitAsync(TimeSpan.FromSeconds(5));
+
+                using var respC = await awaitTaskC.WaitAsync(TimeSpan.FromSeconds(5));
+                var bodyC = await respC.Content.ReadAsStringAsync();
+                check(respC.StatusCode == HttpStatusCode.Forbidden
+                    && bodyC.Contains("CLIENT_CERT_REVOKED_OR_UNTRUSTED", StringComparison.Ordinal)
+                    && !bodyC.Contains("SECRET_REVOKED_UPDATED_XML", StringComparison.Ordinal),
+                    $"UI-515: Post-await revocation check blocked returning updatedXml to revoked client with 403 (got {(int)respC.StatusCode})");
             }
         }
         finally
