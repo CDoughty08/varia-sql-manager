@@ -154,6 +154,8 @@ export interface SsisCanvasOptions {
   onDoubleClickConstraint(constraintId: string): void
   onCameraChanged(camera: CanvasCamera, viewportWidth: number, viewportHeight: number, userInitiated: boolean): void
   onInitialized?(): void
+  /** After each drawing, in its frame. */
+  onDrawn?(): void
   onFailed(): void
 }
 
@@ -413,6 +415,11 @@ export class SsisCanvasEngine {
 
   isReady(): boolean {
     return this.placed && !this.disposed
+  }
+
+  /** Whether a drawing comes by itself. A canvas without a WebGL context, such as one over the budget, waits for the user. */
+  canDraw(): boolean {
+    return this.host.state === 'initializing' || this.host.state === 'live'
   }
 
   setActive(active: boolean): void {
@@ -1553,6 +1560,7 @@ export class SsisCanvasEngine {
     // M-07: Never call global TexturePool.clear(true) during normal draws (evicts textures of sibling PixiJS canvases).
     app.render()
     prunePixiTextCache(app)
+    if (this.placed) this.options.onDrawn?.()
   }
 
   private drawDropContainer(g: Graphics, container: Rect, c: SsisCanvasColors): void {

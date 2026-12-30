@@ -31,6 +31,7 @@ import {
 import { itemBeside } from './canvas-selection'
 import { CANVAS_TOP_INSET, computeRevealItemsCamera, computeRevealLineCamera, measureCanvasOverlays, showsNone, type CanvasCamera } from './canvas-overlays'
 import CanvasInlineRename, { computeSafeRenamePan, type CanvasInlineRenameTarget } from './CanvasInlineRename'
+import { useCanvasReveal } from './useCanvasReveal'
 import { useMinimapFits } from './useMinimapFits'
 import Minimap, { type MinimapCameraSource } from './Minimap'
 import { useSsisPalette } from './canvas-colors'
@@ -223,7 +224,7 @@ export default function ControlFlowCanvasView({
   const [retryCount, setRetryCount] = useState(0)
   const [dropActive, setDropActive] = useState(false)
   const [engineReadyTick, setEngineReadyTick] = useState(0)
-  const [cameraReady, setCameraReady] = useState(false)
+  const reveal = useCanvasReveal(hostRef, active)
 
   const scene: ControlFlowScene = useMemo(
     () => buildControlFlowScene(executables, precedenceConstraints, layout, scopeKey, undefined, nameOutcomes),
@@ -471,7 +472,7 @@ export default function ControlFlowCanvasView({
   }, [active, failed, renamingNodeId, renameTarget, engineReadyTick])
 
   // Before the browser lays out the output that a starting run opens over the canvas.
-  useLayoutEffect(() => { engineRef.current?.setRunActive?.(runActive) }, [runActive, engineReadyTick])
+  useLayoutEffect(() => { engineRef.current?.setRunActive(runActive) }, [runActive, engineReadyTick])
 
   // Shows nodes just added, once the scene has them; a scene without them (a collapsed container) drops the request.
   const applyPendingReveal = useCallback((current: ControlFlowScene) => {
@@ -499,7 +500,7 @@ export default function ControlFlowCanvasView({
     if (!element) return
     let disposed = false
     setFailed(false)
-    setCameraReady(false)
+    reveal.hold()
 
     const mountEngine = (EngineClass: SsisCanvasEngineClass) => {
       if (disposed) return
@@ -540,7 +541,6 @@ export default function ControlFlowCanvasView({
           if (w > 0 && h > 0) {
             viewportSizeRef.current = { width: w, height: h }
           }
-          if (!disposed && w > 1 && h > 1) setCameraReady(true)
           notifyCameraListeners()
           latestRef.current.onCameraLiveChanged?.(nextCam, latestRef.current.scopeKey)
           if (userInitiated) scheduleViewportCommit(nextCam)
@@ -570,17 +570,22 @@ export default function ControlFlowCanvasView({
           }
           applyPendingReveal(latestRef.current.scene)
         },
-        onFailed: () => { if (!disposed) setFailed(true) }
+        onDrawn: reveal.drawn,
+        onFailed: () => fail()
       })
+      if (!engineRef.current.canDraw()) reveal.show()
     }
 
+    const fail = () => {
+      if (disposed) return
+      reveal.show()
+      setFailed(true)
+    }
     const cached = getLoadedCanvasEngine()
     if (cached) {
-      mountEngine(cached)
+      try { mountEngine(cached) } catch { fail() }
     } else {
-      void loadCanvasEngine().then(mountEngine).catch(() => {
-        if (!disposed) setFailed(true)
-      })
+      void loadCanvasEngine().then(mountEngine).catch(fail)
     }
 
     return () => {
@@ -628,10 +633,11 @@ export default function ControlFlowCanvasView({
     engineRef.current?.setActive?.(active)
     if (active) {
       engineRef.current?.syncSurface?.()
+      if (engineRef.current && !engineRef.current.canDraw()) reveal.show()
     } else {
       flushViewportTimer()
     }
-  }, [active, flushViewportTimer])
+  }, [active, flushViewportTimer, reveal])
 
   useEffect(() => {
     const eng = engineRef.current
@@ -661,7 +667,7 @@ export default function ControlFlowCanvasView({
   }, [scene, selectedNodes, selectedConstraints, interactionMode, nodeExecutionStatuses, resolveTaskIcon, heatMapMetrics, portabilityTiers, renamingNodeId, fileReads, fitIfLost, applyPendingReveal])
 
   useEffect(() => {
-    engineRef.current?.colors?.(palette)
+    engineRef.current?.colors(palette)
   }, [palette])
 
   useEffect(() => {
@@ -896,7 +902,6 @@ export default function ControlFlowCanvasView({
       selectedNodes={selectedNodes}
       colors={palette}
       active={active && minimapHasRoom}
-      ready={cameraReady}
       onNavigate={handleMinimapNavigate}
     />}
   </div>

@@ -27,8 +27,6 @@ export interface SsisMinimapProps {
   readonly selectedNodes: ReadonlySet<string>
   readonly colors: SsisCanvasColors
   readonly active?: boolean
-  /** False while the canvas engine has not yet reported its initial camera; keeps the box measurable for fit-to-view without drawing a stale top-left frame. */
-  readonly ready?: boolean
   readonly onNavigate: (camera: Camera) => void
 }
 
@@ -48,7 +46,6 @@ const Minimap = memo(function Minimap({
   selectedNodes,
   colors,
   active = true,
-  ready = true,
   onNavigate
 }: SsisMinimapProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
@@ -56,7 +53,6 @@ const Minimap = memo(function Minimap({
   const dragMappingRef = useRef<{ readonly scale: number; readonly offsetX: number; readonly offsetY: number } | null>(null)
   const rafRef = useRef<number | null>(null)
   const rafViewRef = useRef<Window | null>(null)
-  const prevReadyRef = useRef(ready)
 
   const latestPropsRef = useRef({
     scene,
@@ -68,7 +64,6 @@ const Minimap = memo(function Minimap({
     cameraSource,
     selectedNodes,
     colors,
-    ready,
     onNavigate
   })
   latestPropsRef.current = {
@@ -81,7 +76,6 @@ const Minimap = memo(function Minimap({
     cameraSource,
     selectedNodes,
     colors,
-    ready,
     onNavigate
   }
 
@@ -125,13 +119,12 @@ const Minimap = memo(function Minimap({
   }
 
   const drawNow = useCallback(() => {
-    const p = latestPropsRef.current
-    if (!p.ready) return
     const el = canvasRef.current
     if (!el) return
     const ctx = el.getContext('2d')
     if (!ctx) return
 
+    const p = latestPropsRef.current
     const dpr = windowOf(el).devicePixelRatio || 1
     if (el.width !== Math.round(MINIMAP_W * dpr) || el.height !== Math.round(MINIMAP_H * dpr)) {
       el.width = Math.round(MINIMAP_W * dpr)
@@ -290,12 +283,6 @@ const Minimap = memo(function Minimap({
     drawNow()
   }, [scene, dataFlowScene, activeLineage, camera, viewportWidth, viewportHeight, selectedNodes, colors, drawNow])
 
-  useEffect(() => {
-    const wasReady = prevReadyRef.current
-    prevReadyRef.current = ready
-    if (!wasReady && ready) drawNow()
-  }, [ready, drawNow])
-
   // M-01: Subscribe to imperative camera updates with rAF coalescing (zero parent React re-renders).
   useEffect(() => {
     if (!cameraSource) return
@@ -378,7 +365,7 @@ const Minimap = memo(function Minimap({
     })
   }
 
-  return <div className="ssis-minimap" role="region" aria-label="Canvas Minimap" style={ready ? undefined : { visibility: 'hidden' }}>
+  return <div className="ssis-minimap" role="region" aria-label="Canvas Minimap">
     <div className="ssis-minimap-label">Minimap</div>
     <canvas
       ref={canvasRef}

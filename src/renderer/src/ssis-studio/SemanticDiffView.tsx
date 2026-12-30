@@ -348,13 +348,12 @@ function DiffCanvasPreview({ mode, surfaceIdentity, controlFlow, dataFlow, selec
       syncEngineToLatest(engine, true)
     }
 
+    const fail = () => { if (!cancelled) setWebglFailed(true) }
     const cached = getLoadedCanvasEngine()
     if (cached) {
-      mountEngine(cached)
+      try { mountEngine(cached) } catch { fail() }
     } else {
-      void loadCanvasEngine().then(mountEngine).catch(() => {
-        if (!cancelled) setWebglFailed(true)
-      })
+      void loadCanvasEngine().then(mountEngine).catch(fail)
     }
 
     return () => {

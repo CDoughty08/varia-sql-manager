@@ -25,7 +25,7 @@ import type { SsisCanvasLayoutDto, SsisExecutableDto, SsisLayoutSidecarDto, Ssis
 import type { Rect } from '../../plans/geometry'
 import { isValidSsisObjectName, placeCanvasAnnotations, rekeySidecarLayoutsOnRename, type PlacedCanvasAnnotation, type Point } from './ControlFlowGraph'
 import { columnsOnCard, withArrivingColumns } from './column-flow'
-import { cardsTooClose, makeRoomFor, nearestFreeOffset, type CardSpacing } from './free-spot'
+import { cardsTooClose, makeRoomFor, nearestFreeOffset, NORMAL_VIEW_SHAPE, type CardSpacing } from './free-spot'
 
 export const DF_CARD_WIDTH = 246
 export const DF_CARD_HEADER_HEIGHT = 56
@@ -91,6 +91,8 @@ export interface DataFlowScene {
   readonly nonErrorOutCountBySource: ReadonlyMap<string, number>
   readonly annotations?: readonly PlacedCanvasAnnotation[]
   readonly bounds: Rect
+  /** Whether the components without a path stand in a wrapped block. */
+  readonly wrapped: boolean
 }
 
 export type DataFlowHitTarget =
@@ -197,12 +199,16 @@ function distToSegmentSq(px: number, py: number, a: Point, b: Point): number {
   return (px - projX) ** 2 + (py - projY) ** 2
 }
 
+/** Fits about seven components below each other. */
+const MIN_WRAP_HEIGHT = 760
+
 function computeDefaultPositions(
   components: readonly SsisDataFlowComponentDto[],
-  paths: readonly SsisDataFlowPathDto[]
-): Map<string, Point> {
+  paths: readonly SsisDataFlowPathDto[],
+  wrapLoose: boolean
+): { readonly positions: ReadonlyMap<string, Point>; readonly wrapped: boolean } {
   const positions = new Map<string, Point>()
-  if (components.length === 0) return positions
+  if (components.length === 0) return { positions, wrapped: false }
 
   // Compute topological column rank (left-to-right layers), separating error-only destinations below their emitters.
   const inEdges = new Map<string, SsisDataFlowPathDto[]>()
@@ -264,27 +270,26 @@ function computeDefaultPositions(
 
   const sortedLayers = [...byLayer.keys()].sort((a, b) => a - b)
   const rowGapY = 38
-  // Wrap tall single-rank columns (e.g. many unconnected components in a diff) into side-by-side sub-columns so Fit to view stays readable.
-  const maxColHeight = 760
-  let maxMainBottom = 56 + DF_CARD_HEADER_HEIGHT
-  let nextColSlot = 0
-  for (const layer of sortedLayers) {
-    const list = byLayer.get(layer)!
-    const baseSlot = Math.max(layer, nextColSlot)
-    let subCol = 0
-    let curY = 56
+  const heightOf = (comp: SsisDataFlowComponentDto) => measuredHeight.get(comp.id) ?? DF_CARD_HEADER_HEIGHT
+  const columnHeight = (list: readonly SsisDataFlowComponentDto[]) => list.reduce((sum, comp, index) => sum + heightOf(comp) + (index > 0 ? rowGapY : 0), 0)
+  const placeColumn = (list: readonly SsisDataFlowComponentDto[], x: number, top: number) => {
+    let y = top
     for (const comp of list) {
-      const h = measuredHeight.get(comp.id) ?? DF_CARD_HEADER_HEIGHT
-      if (curY > 56 && curY - 56 + h > maxColHeight) {
-        subCol += 1
-        curY = 56
-      }
-      const x = 48 + (baseSlot + subCol) * DF_LAYER_GAP_X
-      positions.set(comp.id, { x, y: curY })
-      maxMainBottom = Math.max(maxMainBottom, curY + h)
-      curY += h + rowGapY
+      positions.set(comp.id, { x, y })
+      y += heightOf(comp) + rowGapY
     }
-    nextColSlot = baseSlot + subCol + 1
+    return y - rowGapY
+  }
+
+  // Components without a path that would make a column too tall go into a block below the graph, where no line can cross them.
+  const isLoose = (comp: SsisDataFlowComponentDto) => inEdges.get(comp.id)!.length === 0 && outEdges.get(comp.id)!.length === 0
+  const graphColumn = (layer: number) => byLayer.get(layer)!.filter(comp => !isLoose(comp))
+  const tallestGraphColumn = Math.max(0, ...sortedLayers.map(layer => columnHeight(graphColumn(layer))))
+  const wrapped = wrapLoose && sortedLayers.some(layer => byLayer.get(layer)!.some(isLoose) && columnHeight(byLayer.get(layer)!) > Math.max(MIN_WRAP_HEIGHT, tallestGraphColumn))
+
+  let maxMainBottom = 56 + DF_CARD_HEADER_HEIGHT
+  for (const layer of sortedLayers) {
+    maxMainBottom = Math.max(maxMainBottom, placeColumn(wrapped ? graphColumn(layer) : byLayer.get(layer)!, 48 + layer * DF_LAYER_GAP_X, 56))
   }
 
   // Tuck error-only destinations cleanly below their error-emitting component, spreading multiple error
@@ -305,7 +310,25 @@ function computeDefaultPositions(
     errorOffsetIdx++
   }
 
-  return positions
+  if (wrapped) {
+    let top = 56
+    for (const comp of components) {
+      const placed = positions.get(comp.id)
+      if (placed) top = Math.max(top, placed.y + heightOf(comp) + 56)
+    }
+    const loose = sortedLayers.flatMap(layer => byLayer.get(layer)!.filter(isLoose))
+    const area = loose.reduce((sum, comp) => sum + DF_LAYER_GAP_X * (heightOf(comp) + rowGapY), 0)
+    const maxHeight = Math.max(MIN_WRAP_HEIGHT, Math.sqrt(area / NORMAL_VIEW_SHAPE))
+    const block: SsisDataFlowComponentDto[][] = []
+    for (const comp of loose) {
+      const column = block.at(-1)
+      if (column && columnHeight([...column, comp]) <= maxHeight) column.push(comp)
+      else block.push([comp])
+    }
+    block.forEach((column, index) => placeColumn(column, 48 + index * DF_LAYER_GAP_X, top))
+  }
+
+  return { positions, wrapped }
 }
 
 function buildRoundedCorridorSamples(waypoints: readonly Point[], cornerRadius = 14): Point[] {
@@ -382,8 +405,9 @@ export function buildDataFlowScene(
   const lowerNodes = lowerCaseNodes(layout.nodes)
 
   // M-07: Skip full topological auto-layout & redundant layoutColumnPills when all components already have saved geometry.
-  const needsDefaults = components.some(comp => !findDataFlowGeometry(comp, layout.nodes, lowerNodes))
-  const defaults = needsDefaults ? computeDefaultPositions(components, paths) : undefined
+  const saved = components.filter(comp => findDataFlowGeometry(comp, layout.nodes, lowerNodes)).length
+  // A diagram that somebody has arranged keeps its components where they are, so only one without any saved position is wrapped.
+  const defaults = saved < components.length ? computeDefaultPositions(components, paths, saved === 0) : undefined
   const diagCounts = new Map<string, { errors: number; warnings: number }>()
   for (const diag of diagnostics) {
     if (!diag.componentId) continue
@@ -398,7 +422,7 @@ export function buildDataFlowScene(
 
   for (const comp of components) {
     const geom = findDataFlowGeometry(comp, layout.nodes, lowerNodes)
-    const fallback = defaults?.get(comp.id) ?? { x: 64, y: 64 }
+    const fallback = defaults?.positions.get(comp.id) ?? { x: 64, y: 64 }
     const x = geom ? Math.round(geom.x) : Math.round(fallback.x)
     const y = geom ? Math.round(geom.y) : Math.round(fallback.y)
     const width = geom && geom.width >= 180 ? Math.round(geom.width) : DF_CARD_WIDTH
@@ -750,7 +774,7 @@ export function buildDataFlowScene(
     }
   }
 
-  return { components: placedComponents, componentById, paths: placedPaths, pathById, nonErrorOutCountBySource, annotations: placedAnnotations, bounds }
+  return { components: placedComponents, componentById, paths: placedPaths, pathById, nonErrorOutCountBySource, annotations: placedAnnotations, bounds, wrapped: defaults?.wrapped ?? false }
 }
 
 const PATH_PILL_GAP = 6
@@ -902,6 +926,9 @@ export function moveComponentsLayoutOnly(
   if (selectedIds.size === 0 || (dx === 0 && dy === 0)) return layout
   const scene = buildDataFlowScene(components, paths, layout)
   const nextNodes: Record<string, SsisNodeGeometryDto> = { ...layout.nodes }
+  // Only components without any saved position are wrapped, so the first one saved takes the others along.
+  const others = scene.wrapped ? scene.components.filter(comp => !selectedIds.has(comp.id)) : []
+  for (const { id, refId, x, y, width } of others) nextNodes[refId || id] = { x, y, width, height: DF_CARD_HEADER_HEIGHT }
   for (const id of selectedIds) {
     const placed = scene.componentById.get(id)
     if (!placed) continue

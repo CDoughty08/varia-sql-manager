@@ -123,18 +123,23 @@
 - **The sample Data Viewer in the SSIS Studio guide** now lines up amounts on the right and shows only the buttons you can use.
 - **Comparison cards in the SSIS Studio guide** now appear in pairs, or one per row in a narrow window.
 - **Column Lineage saying there are no columns while a Data Flow loads:** The pane, and its Diagnostics tab, now say that they are loading, or that the Data Flow could not be loaded.
-- **SSIS Studio canvas, data flow and task editors:**
-  - Changing **SQL Source Type** in the Execute SQL Task editor now keeps one draft per source type instead of copying your SQL query into the variable or file connection field, and brings the query back when you return to **DirectInput**.
-  - The Script Component output checkbox now keeps the fixed label **Synchronous (Input 0)** instead of showing an unchecked box labelled **Asynchronous**, and the window title bar no longer keeps a stale **Transform** badge after you switch Pipeline Role.
-  - Flat File and OLE DB Source/Destination editors now list only matching connection managers (preserving any existing stored reference without offering wrong-kind connections as a fallback).
-  - The **SSIS Expression** column in the Derived Column editor now takes all free horizontal width and shows the full expression in a tooltip.
-  - Task editors and menus now drop the redundant **Native Editor** header pill and use one consistent label, **Open Windows SSIS Editor…**, for Microsoft's Windows WinForms editor.
-  - Automatic layout now wraps wide Control Flow rows and tall Data Flow columns, and **Fit to view** scales down below 20% when needed so large diagrams fit completely inside the view.
-  - Data Flow Task cards now update their component count immediately after a Data Flow or package save and spell out **component** / **components** in full.
-  - The precedence constraint context menu now marks the active **Success**, **Failure** or **Completion** value, offers **Disable** / **Enable** matching the selection bar, and task and constraint selection bars both label their edit button **Edit…**.
-  - **Control Flow**, **Data Flow** and **Event Handlers** tabs now form one Tab stop with **Left**, **Right**, **Home** and **End** keyboard navigation.
-  - The canvas engine module now preloads when a solution opens and the minimap waits for the engine's first camera before drawing, preventing the empty-canvas flash and top-left minimap jump.
-  - Toolbox task and component icons now use the same chart color tokens as their nodes on the canvas.
+- **SQL text landing in the variable field of an Execute SQL Task:** Changing **SQL Source Type** no longer copies the query into the field for the variable or file connection. The query is still there when you go back to **DirectInput**.
+- **An Execute SQL Task losing its query:** **Apply Changes** now asks for the variable or file connection when that field is empty, instead of saving the task without a statement.
+- **Synchronous outputs of a Script Component:** The check box is now always called **Synchronous (Input 0)**. It used to read **Asynchronous** while it was cleared.
+- **Wrong role in the title of the Script Component editor:** The title no longer says **Transform** after you choose another role.
+- **Wrong connections in Flat File and OLE DB editors:** The connection list now offers only connections of the right kind. The connection a component already has stays in the list.
+- **Short expression box in the Derived Column editor:** The **SSIS Expression** column now takes all free width and shows the whole expression in a tooltip.
+- **Two names for Microsoft's editors in SSIS Studio:** Buttons, menus and messages now all say **Windows SSIS editor**.
+- **Switching back from the Properties Grid of a task editor:** The button is now called **Editor View** instead of **Native View**.
+- **Very wide or tall diagrams in new SSIS layouts:** Tasks and components without any connection now go into a block of rows or columns when a single one would be too long. Diagrams you have arranged stay as they are.
+- **Fit to view cutting off large SSIS diagrams:** It can now zoom out further than 20%, so the whole diagram fits.
+- **Old component count on a Data Flow Task:** The card now shows the new count as soon as you save.
+- **Current value of a precedence constraint:** Its right-click menu now marks **Success**, **Failure** or **Completion**.
+- **Disabling a precedence constraint:** Its right-click menu now has **Disable** and **Enable**, like the bar above the canvas.
+- **Edit button above the SSIS canvas:** It is now called **Edit…** for both tasks and constraints.
+- **Keyboard use of the Control Flow, Data Flow and Event Handlers tabs:** They are now one Tab stop, and **Left**, **Right**, **Home** and **End** move between them.
+- **Flicker when an SSIS package opens:** The diagram, the minimap and the zoom buttons now appear together, in their final place.
+- **Different icon colors in the SSIS Toolbox:** An item's icon now has the same color in the Toolbox and on the canvas.
 - **Hard to read button labels under the pointer:** Pointing at Run Profile, the main button in the IntelliSense popover or the new rows button of a live grid changed only part of its colors. The label now stays readable in both themes.
 - **Options search missed parts of some pages:** Searching Options now finds the SQL formatting rules and profile commands, Clear History, the proxy sign-in, the hint visibility presets, the theme choices, the tab styles, the live previews, the toolbar of Shortcuts and everything on the Remote Execution Host page. Each result has a button that opens its page. Searching for "remote execution host" no longer lists the page in the tree while the results say that nothing matches.
 - **The SSIS Timeline showed impossible times while a loop ran:** A task inside a running loop could show many minutes after a few seconds, and hundreds of tasks running at once. Each pass of a task now ends when its next one starts, so its time stays within the time the run has taken and a loop that runs one pass at a time shows a peak of 1x. The canvas Heat Map and the durations in the run's output use the same times. In a long run, the run counts and durations now go on past the 2,000 task runs that the Timeline draws. A task or container that starts after a long loop now has its row while the run goes on, not only at the end.

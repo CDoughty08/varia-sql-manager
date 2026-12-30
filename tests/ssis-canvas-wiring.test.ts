@@ -64,6 +64,8 @@ vi.mock('../src/renderer/src/ssis-studio/canvas/SsisCanvasEngine', () => ({
       else queueMicrotask(start)
     }
     isReady() { return this.ready }
+    canDraw() { return true }
+    colors() {}
     getCamera() { return { x: 0, y: 0, scale: 1 } }
     getViewportSize() { return { width: 320, height: 240 } }
     setCamera(camera: Camera) { this.cameras.push(camera) }
@@ -2320,6 +2322,19 @@ describe('a package that is read again after it changed on disk', () => {
     expect(properties.target).toMatchObject(designer === 'Data Flow' ? { kind: 'dfComponent', componentId: 'b' } : { kind: 'executable', executableId: 'b' })
   })
 
+  it('shows a Data Flow canvas with its diagram, not with the empty drawing before it is read', async () => {
+    let read = (_flow: typeof flow) => {}
+    const waiting = new Promise<typeof flow>(resolve => { read = resolve })
+    const { host, engine } = await mountDesigner('Data Flow', nightly, 0, { studio: { loadDataFlow: () => waiting } })
+    const undrawn = () => host.querySelector('.ssis-canvas-shell')!.hasAttribute('data-undrawn')
+    act(() => engine.options.onDrawn!())
+    expect(undrawn()).toBe(true)
+    await act(async () => { read(flow) })
+    expect(undrawn()).toBe(true)
+    act(() => engine.options.onDrawn!())
+    expect(undrawn()).toBe(false)
+  })
+
   const theProject: SsisPropertyTarget = { kind: 'project', projectId: 'project', projectName: 'Nightly' }
   // Only the package stands for the empty canvas of the Control Flow; the others leave the selection as it is.
   it.each([
@@ -3371,7 +3386,7 @@ describe('an open editor with changes', () => {
     // The other view starts from what was applied too.
     await press('Properties Grid')
     expect([...editors()[0]!.querySelectorAll('input')].map(input => input.value)).toContain('Renamed')
-    await press('Native View')
+    await press('Editor View')
     expect(field(label).value).toBe('Renamed')
 
     await retype(label, name)

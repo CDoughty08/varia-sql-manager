@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 // Regression tests for Batch 13 (SSIS Studio: canvas, data flow & task editors):
 // UI-130, UI-131, UI-132, UI-133, UI-147, UI-148, UI-173, UI-216, UI-244, UI-247, UI-259, UI-314, UI-321.
-import { readFileSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
@@ -9,9 +9,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { commandCatalog } from '../src/shared/commands/catalog'
 import { contextRecord } from '../src/shared/commands/context-keys'
 import type { SsisConnectionManagerView } from '../src/shared/ssis-studio/connections'
-import type { SsisDataFlowComponentDto } from '../src/shared/ssis-studio/dataflow'
+import type { SsisDataFlowComponentDto, SsisDataFlowPathDto } from '../src/shared/ssis-studio/dataflow'
 import { parseExecuteSqlConfig } from '../src/shared/ssis-studio/editor-codecs'
-import type { SsisExecutableDto, SsisPackageGraphDto } from '../src/shared/ssis-studio/graph'
+import type { SsisExecutableDto, SsisPackageGraphDto, SsisPrecedenceConstraintDto } from '../src/shared/ssis-studio/graph'
 import { resolveBuiltin } from '../src/shared/theme/resolve'
 import { CommandService } from '../src/renderer/src/core/commands'
 import { ssisStudioContribution } from '../src/renderer/src/contributions/ssis-studio'
@@ -24,9 +24,8 @@ import { registerSsisCanvasController } from '../src/renderer/src/ssis-studio/ca
 import { buildSingleExecOverflowItems } from '../src/renderer/src/ssis-studio/canvas/CanvasSelectionOverflow'
 import ColumnLineagePanel from '../src/renderer/src/ssis-studio/canvas/ColumnLineagePanel'
 import ControlFlowCanvasView from '../src/renderer/src/ssis-studio/canvas/ControlFlowCanvasView'
-import { buildControlFlowScene, computeAutoPositions, ControlFlowHistory } from '../src/renderer/src/ssis-studio/canvas/ControlFlowGraph'
-import { buildDataFlowScene, DataFlowHistory } from '../src/renderer/src/ssis-studio/canvas/DataFlowGraph'
-import Minimap from '../src/renderer/src/ssis-studio/canvas/Minimap'
+import { buildControlFlowScene, computeAutoPositions, ControlFlowHistory, moveNodesLayoutOnly, toggleContainerCollapsedLayoutOnly } from '../src/renderer/src/ssis-studio/canvas/ControlFlowGraph'
+import { buildDataFlowScene, DataFlowHistory, moveComponentsLayoutOnly } from '../src/renderer/src/ssis-studio/canvas/DataFlowGraph'
 import { PackageDesignerSessionStore } from '../src/renderer/src/ssis-studio/canvas/PackageDesignerSessionStore'
 import DerivedColumnEditor from '../src/renderer/src/ssis-studio/editors/DerivedColumnEditor'
 import ExecuteSqlEditor from '../src/renderer/src/ssis-studio/editors/ExecuteSqlEditor'
@@ -42,9 +41,11 @@ import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 
 const fakeEngineHooks = vi.hoisted(() => ({
-  deferCamera: false,
+  broken: false,
+  canDraw: true,
   lastOpts: null as null | {
     onInitialized?: () => void
+    onDrawn?: () => void
     onCameraChanged?: (c: { x: number; y: number; scale: number }, w: number, h: number, u: boolean) => void
   }
 }))
@@ -52,15 +53,15 @@ const fakeEngineHooks = vi.hoisted(() => ({
 vi.mock('../src/renderer/src/ssis-studio/canvas/SsisCanvasEngine', () => {
   class FakeSsisCanvasEngine {
     constructor(opts: { onInitialized?: () => void; onCameraChanged?: (c: { x: number; y: number; scale: number }, w: number, h: number, u: boolean) => void }) {
+      if (fakeEngineHooks.broken) throw new Error('No WebGL')
       fakeEngineHooks.lastOpts = opts
       queueMicrotask(() => {
-        if (!fakeEngineHooks.deferCamera) {
-          opts.onCameraChanged?.({ x: 0, y: 0, scale: 1 }, 960, 600, false)
-        }
+        opts.onCameraChanged?.({ x: 0, y: 0, scale: 1 }, 960, 600, false)
         opts.onInitialized?.()
       })
     }
     isReady() { return true }
+    canDraw() { return fakeEngineHooks.canDraw }
     getCamera() { return { x: 0, y: 0, scale: 1 } }
     getViewportSize() { return { width: 960, height: 600 } }
     setCamera() {}
@@ -94,7 +95,8 @@ const cleanups: Array<() => void> = []
 afterEach(() => {
   while (cleanups.length > 0) cleanups.pop()!()
   document.body.replaceChildren()
-  fakeEngineHooks.deferCamera = false
+  fakeEngineHooks.broken = false
+  fakeEngineHooks.canDraw = true
   fakeEngineHooks.lastOpts = null
   resetCanvasEngineLoaderForTests()
 })
@@ -216,6 +218,41 @@ describe('UI-130: Execute SQL Task per-source-type text isolation', () => {
     expect(applied.sqlSourceType).toBe('Variable')
     expect(applied.sqlStatementSource).toBe('User::SqlQuery')
   })
+
+  const variableTask = (source: string) => makeExec('sql-1', 'Load Query', 'ExecuteSql', {
+    objectDataXml: `<DTS:ObjectData xmlns:DTS="www.microsoft.com/SqlServer/Dts"><SQLTask:SqlTaskData xmlns:SQLTask="www.microsoft.com/sqlserver/dts/tasks/sqltask" ${source} /></DTS:ObjectData>`
+  })
+  const openEditor = (executable: SsisExecutableDto, onApply: (updated: SsisExecutableDto) => void) => {
+    const host = mount(createElement(ExecuteSqlEditor, { executable, packageId: 'pkg-1', connections: [], onApply, onCancel: vi.fn() }))
+    return { host, apply: () => act(() => { [...host.querySelectorAll('button')].find(button => button.textContent === 'Apply Changes')!.click() }) }
+  }
+
+  it('asks for the variable or file connection instead of dropping the query', () => {
+    const onApply = vi.fn()
+    const { host, apply } = openEditor(variableTask('SQLTask:SqlStatementSourceType="DirectInput" SQLTask:SqlStatementSource="SELECT 1"'), onApply)
+    for (const [type, message] of [['Variable', 'Enter the variable that holds the SQL statement.'], ['FileConnection', 'Enter the file connection that holds the SQL statement.']] as const) {
+      act(() => { setField(host.querySelector<HTMLSelectElement>('select[aria-label="SQL Source Type"]')!, type) })
+      act(() => { [...host.querySelectorAll<HTMLButtonElement>('[role="tab"]')].at(-1)!.click() })
+      apply()
+      const field = host.querySelector<HTMLInputElement>('input[aria-label="SQL Statement Source"]')!
+      expect(host.querySelector('[role="alert"]')?.textContent).toBe(message)
+      expect(field.getAttribute('aria-invalid')).toBe('true')
+      expect(document.activeElement).toBe(field)
+    }
+    expect(onApply).not.toHaveBeenCalled()
+  })
+
+  it('still applies a task stored without a source, and one whose source is an expression', () => {
+    const unchanged = vi.fn()
+    openEditor(variableTask('SQLTask:SqlStatementSourceType="Variable"'), unchanged).apply()
+    expect(unchanged).toHaveBeenCalledTimes(1)
+
+    const byExpression = vi.fn(), task = variableTask('SQLTask:SqlStatementSourceType="DirectInput" SQLTask:SqlStatementSource="SELECT 1"')
+    const { host, apply } = openEditor({ ...task, propertyExpressions: [{ name: 'SqlStatementSource', expression: '@[User::Name]' }] }, byExpression)
+    act(() => { setField(host.querySelector<HTMLSelectElement>('select[aria-label="SQL Source Type"]')!, 'Variable') })
+    apply()
+    expect(byExpression).toHaveBeenCalledTimes(1)
+  })
 })
 
 describe('UI-131: Script Component synchronous output checkbox keeps fixed label', () => {
@@ -250,7 +287,7 @@ describe('UI-132: Fit to view wraps large auto-layouts and fits oversized diagra
   it('wraps 25 unconnected Control Flow tasks into multiple rows that fit comfortably inside a 1440x720 view', () => {
     const tasks = Array.from({ length: 25 }, (_, i) => makeExec(`t-${i}`, `Task ${i + 1}`))
     const sizes = new Map(tasks.map(t => [t.id, { width: 228, height: 64 }]))
-    const positions = computeAutoPositions(tasks, [], sizes)
+    const { positions } = computeAutoPositions(tasks, [], sizes)
     const distinctRows = new Set([...positions.values()].map(p => p.y))
     expect(distinctRows.size).toBeGreaterThanOrEqual(4)
 
@@ -282,6 +319,81 @@ describe('UI-132: Fit to view wraps large auto-layouts and fits oversized diagra
       const bottom = (comp.y + comp.height) * cam.scale + cam.y
       expect(top).toBeGreaterThanOrEqual(CANVAS_TOP_INSET)
       expect(bottom).toBeLessThanOrEqual(720)
+    }
+  })
+
+  const noLayout = { nodes: {}, annotations: [] }
+  type Box = { readonly x: number; readonly y: number; readonly width: number; readonly height: number }
+  const overlaps = (cards: readonly Box[]) => cards.flatMap((a, i) => cards.slice(i + 1).filter(b => a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height)).length
+  /** The cards a line runs through without starting or ending there. */
+  const crossed = (cards: readonly (Box & { readonly id: string })[], samples: readonly { readonly x: number; readonly y: number }[], ends: readonly string[]) =>
+    cards.filter(card => !ends.includes(card.id) && samples.some(p => p.x > card.x + 1 && p.x < card.x + card.width - 1 && p.y > card.y + 1 && p.y < card.y + card.height - 1)).map(card => card.id)
+  const link = (from: SsisExecutableDto, to: SsisExecutableDto): SsisPrecedenceConstraintDto => ({ id: `${from.id}>${to.id}`, dtsId: '', refId: `${from.id}>${to.id}`, objectName: '', fromRefId: from.refId, toRefId: to.refId, value: 'Success', evalOp: 'Constraint', logicalAnd: true, disabled: false })
+  const path = (from: SsisDataFlowComponentDto, to: SsisDataFlowComponentDto): SsisDataFlowPathDto => ({ id: `${from.id}>${to.id}`, refId: `${from.id}>${to.id}`, name: '', startId: `${from.id}-out`, endId: `${to.id}-in`, sourceComponentId: from.id, targetComponentId: to.id, sourceOutputId: `${from.id}-out`, sourceOutputName: 'Output 0', targetInputId: `${to.id}-in`, targetInputName: 'Input 0', isErrorOutput: false, carriedLineageIds: [] })
+  const execs = (count: number, name = 'T') => Array.from({ length: count }, (_, i) => makeExec(`${name}${i}`, `${name}${i}`))
+  const comps = (count: number, name = 'C') => Array.from({ length: count }, (_, i) => makeDfComp(`${name}${i}`, `${name}${i}`, 'Transform', 'DerivedColumn'))
+  const chains = execs(24), fan = execs(14, 'F')
+  const chainLinks = chains.flatMap((task, i) => i % 3 < 2 ? [link(task, chains[i + 1]!)] : [])
+  const fanLinks = fan.slice(1, 13).flatMap(task => [link(fan[0]!, task), link(task, fan[13]!)])
+
+  it.each([
+    ['eight chains of three', chains, chainLinks, 0],
+    ['a fan of twelve', fan, fanLinks, 0],
+    ['eight chains beside loose tasks', [...chains, ...execs(20, 'L')], chainLinks, 20],
+    ['a fan beside loose tasks', [...execs(15, 'L'), ...fan], fanLinks, 15]
+  ])('keeps the layers of connected tasks whole: %s', (_name, tasks, links, loose) => {
+    const scene = buildControlFlowScene(tasks, links, noLayout, 'Package')
+    expect(overlaps(scene.nodes)).toBe(0)
+    for (const line of scene.constraints) expect(crossed(scene.nodes, line.samples, [line.fromId, line.toId]), line.id).toEqual([])
+    const linked = scene.nodes.filter(node => !node.id.startsWith('L')), alone = scene.nodes.filter(node => node.id.startsWith('L'))
+    expect(new Set(linked.map(node => node.y)).size).toBe(3)
+    expect(alone).toHaveLength(loose)
+    for (const node of alone) expect(node.y).toBeGreaterThan(Math.max(...linked.map(other => other.y + other.height)))
+    // The same package always looks the same.
+    expect(buildControlFlowScene(tasks, links, noLayout, 'Package').nodes).toEqual(scene.nodes)
+  })
+
+  it('keeps the layers of connected components whole beside loose ones', () => {
+    const [source, ...targets] = comps(13), rows = comps(24, 'R')
+    const paths = [...targets.map(target => path(source!, target)), ...rows.flatMap((comp, i) => i % 3 < 2 ? [path(comp, rows[i + 1]!)] : [])]
+    const scene = buildDataFlowScene([...comps(20, 'L'), source!, ...targets, ...rows], paths, noLayout)
+    expect(scene.wrapped).toBe(true)
+    expect(overlaps(scene.components)).toBe(0)
+    for (const line of scene.paths) expect(crossed(scene.components, line.samples, [line.path.sourceComponentId, line.path.targetComponentId]).filter(id => id.startsWith('L')), line.id).toEqual([])
+    const linked = scene.components.filter(comp => !comp.id.startsWith('L'))
+    expect(new Set(linked.map(comp => comp.x)).size).toBe(3)
+    for (const comp of scene.components.filter(comp => comp.id.startsWith('L'))) expect(comp.y).toBeGreaterThan(Math.max(...linked.map(other => other.y + other.height)))
+  })
+
+  it('leaves an arranged diagram alone: one saved position keeps the others in their single row or column', () => {
+    const tasks = execs(12), scene = buildControlFlowScene(tasks, [], { nodes: { [tasks[0]!.refId]: { x: 900, y: 700, width: 228, height: 64 } }, annotations: [] }, 'Package')
+    expect(scene.wrappedScopes.size).toBe(0)
+    expect(new Set(scene.nodes.slice(1).map(node => node.y)).size).toBe(1)
+    const components = comps(16), flow = buildDataFlowScene(components, [], { nodes: { [components[0]!.refId]: { x: 900, y: 700, width: 246, height: 56 } }, annotations: [] })
+    expect(flow.wrapped).toBe(false)
+    expect(new Set(flow.components.slice(1).map(comp => comp.x)).size).toBe(1)
+  })
+
+  it('keeps the rest of a wrapped block in place when one of its items is moved', () => {
+    const tasks = execs(12), before = buildControlFlowScene(tasks, [], noLayout, 'Package')
+    const after = buildControlFlowScene(tasks, [], moveNodesLayoutOnly(tasks, [], noLayout, new Set(['T0']), 0, -20), 'Package')
+    expect(after.nodes.slice(1).map(({ x, y }) => ({ x, y }))).toEqual(before.nodes.slice(1).map(({ x, y }) => ({ x, y })))
+    const boxes = tasks.map((task, i) => i ? task : { ...task, kind: 'Sequence' as const, isContainer: true }), open = buildControlFlowScene(boxes, [], noLayout, 'Package')
+    const collapsed = buildControlFlowScene(boxes, [], toggleContainerCollapsedLayoutOnly(boxes, [], noLayout, 'T0'), 'Package')
+    expect(open.wrappedScopes.size).toBe(1)
+    expect(collapsed.nodes.slice(1).map(({ x, y }) => ({ x, y }))).toEqual(open.nodes.slice(1).map(({ x, y }) => ({ x, y })))
+    const components = comps(16), flow = buildDataFlowScene(components, [], noLayout)
+    const moved = buildDataFlowScene(components, [], moveComponentsLayoutOnly(components, [], noLayout, new Set(['C0']), 0, -20))
+    expect(moved.components.slice(1).map(({ x, y }) => ({ x, y }))).toEqual(flow.components.slice(1).map(({ x, y }) => ({ x, y })))
+  })
+
+  it('gives a large block about the shape of a view', () => {
+    for (const { width, height } of [
+      ...[60, 500].map(count => buildControlFlowScene(execs(count), [], noLayout, 'Package').bounds),
+      ...[60, 300].map(count => buildDataFlowScene(comps(count), [], noLayout).bounds)
+    ]) {
+      expect(width / height).toBeGreaterThan(1.2)
+      expect(width / height).toBeLessThan(2.2)
     }
   })
 
@@ -384,6 +496,27 @@ describe('UI-133: Flat File and OLE DB editors filter connections without wrong-
       }))
       const storedSel = storedHost.querySelector<HTMLSelectElement>(`select[aria-label="OLE DB ${role} Connection Manager"]`)!
       expect(storedSel.value).toBe('Project.ConnectionManagers[SalesCsv]')
+    }
+  })
+
+  it('offers the stored connection by its name while another one is chosen, and gives it back as it was', () => {
+    const adoConn: SsisConnectionManagerView = { ...dbConn, id: 'conn-ado', dtsId: '{ADO-1}', name: 'WarehouseAdo', kind: 'adonet', creationName: 'ADO.NET' }
+    for (const [kind, name, offered] of [['FlatFile', 'FlatFileConnection', ffConn], ['OleDb', 'OleDbConnection', dbConn]] as const) for (const role of ['Source', 'Destination'] as const) {
+      const onApply = vi.fn(), stored = { name, connectionManagerId: '{ADO-1}:external', connectionManagerRefId: 'Project.ConnectionManagers[WarehouseAdo]' }
+      const host = mount(createElement(SsisEditorModal, {
+        target: { kind: 'component', component: makeDfComp(`${kind}-${role}`, 'Load', role, `${kind}${role}`, { connections: [stored] }), upstreamColumns: [], onApply },
+        packageId: 'pkg-1',
+        connections: [offered, adoConn],
+        onClose: vi.fn()
+      }))
+      const select = host.querySelector<HTMLSelectElement>('select[aria-label$="Connection Manager"]')!, texts = () => [...select.options].slice(1).map(option => option.text)
+      expect(texts()).toEqual([`${offered.name} (project)`, 'WarehouseAdo (project)'])
+      act(() => { setField(select, `Project.ConnectionManagers[${offered.name}]`) })
+      expect(texts()).toEqual([`${offered.name} (project)`, 'WarehouseAdo (project)'])
+      act(() => { setField(select, 'Project.ConnectionManagers[WarehouseAdo]') })
+      expect(select.selectedOptions[0]!.text).toBe('WarehouseAdo (project)')
+      act(() => { [...host.querySelectorAll('button')].find(button => button.textContent === 'Apply Changes')!.click() })
+      expect(onApply.mock.calls[0]![0].connections).toEqual([stored])
     }
   })
 })
@@ -749,7 +882,7 @@ describe('UI-216: Derived Column expression column expands and exposes full tool
   })
 })
 
-describe('UI-244: Canvas engine preload and deferred minimap draw until first camera', () => {
+describe('UI-244: Canvas engine preload and the first drawing', () => {
   it('preloads and synchronously caches the canvas engine module', async () => {
     expect(getLoadedCanvasEngine()).toBeUndefined()
     preloadCanvasEngine()
@@ -759,95 +892,79 @@ describe('UI-244: Canvas engine preload and deferred minimap draw until first ca
     expect(shellSrc).toContain('preloadCanvasEngine()')
   })
 
-  it('keeps Minimap measurable but hidden and undrawn until ready becomes true', () => {
-    const getContextSpy = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null)
-    cleanups.push(() => getContextSpy.mockRestore())
-
-    const scene = buildControlFlowScene([makeExec('t1', 'Task 1')], [], { nodes: {}, annotations: [] }, 'Package')
-    const colors = ssisThemeColors(darkTheme)
-    const host = document.createElement('div')
-    document.body.append(host)
-    const root = createRoot(host)
-    cleanups.push(() => {
-      act(() => { root.unmount() })
-      host.remove()
-    })
-
-    act(() => {
-      root.render(createElement(Minimap, {
-        scene,
-        camera: { x: 0, y: 0, scale: 1 },
-        selectedNodes: new Set<string>(),
-        colors,
-        ready: false,
-        onNavigate: vi.fn()
-      }))
-    })
-    const wrapper = host.querySelector<HTMLDivElement>('.ssis-minimap')!
-    expect(wrapper.style.visibility).toBe('hidden')
-    expect(getContextSpy).not.toHaveBeenCalled()
-
-    act(() => {
-      root.render(createElement(Minimap, {
-        scene,
-        camera: { x: 120, y: 80, scale: 0.75 },
-        selectedNodes: new Set<string>(),
-        colors,
-        ready: true,
-        onNavigate: vi.fn()
-      }))
-    })
-    expect(wrapper.style.visibility).toBe('')
-    expect(getContextSpy).toHaveBeenCalled()
-  })
-
-  it('keeps Minimap hidden in ControlFlowCanvasView if onInitialized fires before a positive-size onCameraChanged', async () => {
-    fakeEngineHooks.deferCamera = true
-    const themeSnap = { active: darkTheme }
-    const fakeWorkbench = {
+  const themeSnap = { active: darkTheme }
+  const canvasView = (active = true) => createElement(WorkbenchProvider, {
+    workbench: {
       platform: 'win32',
       theme: { getSnapshot: () => themeSnap, subscribe: () => () => {} },
       gestures: { matches: () => false },
       menuTargets: { register: () => ({ dispose: () => {} }) }
-    } as unknown as Workbench
+    } as unknown as Workbench,
+    children: createElement(ControlFlowCanvasView, {
+      packageId: 'pkg-cam',
+      active,
+      scopeKey: 'Package',
+      executables: [makeExec('t1', 'Task 1')],
+      precedenceConstraints: [],
+      layout: { nodes: {}, annotations: [] },
+      selectedNodes: new Set<string>(),
+      selectedConstraints: new Set<string>(),
+      interactionMode: 'select',
+      showMinimap: true,
+      onInteractionModeChange: vi.fn(),
+      onSelectNodes: vi.fn(),
+      onSelectConstraint: vi.fn(),
+      onToggleContainerCollapse: vi.fn(),
+      onCommitDrag: vi.fn(),
+      onConnect: vi.fn(),
+      onDropToolboxItem: vi.fn(),
+      onDoubleClickNode: vi.fn(),
+      onDoubleClickConstraint: vi.fn(),
+      onViewportChanged: vi.fn()
+    })
+  })
+  const engineMounted = () => act(async () => { await loadCanvasEngine(); await Promise.resolve() })
+  const undrawn = (host: HTMLElement) => host.querySelector('.ssis-canvas-shell')!.hasAttribute('data-undrawn')
 
-    const host = mount(createElement(WorkbenchProvider, {
-      workbench: fakeWorkbench,
-      children: createElement(ControlFlowCanvasView, {
-        packageId: 'pkg-cam',
-        scopeKey: 'Package',
-        executables: [makeExec('t1', 'Task 1')],
-        precedenceConstraints: [],
-        layout: { nodes: {}, annotations: [] },
-        selectedNodes: new Set<string>(),
-        selectedConstraints: new Set<string>(),
-        interactionMode: 'select',
-        showMinimap: true,
-        onInteractionModeChange: vi.fn(),
-        onSelectNodes: vi.fn(),
-        onSelectConstraint: vi.fn(),
-        onToggleContainerCollapse: vi.fn(),
-        onCommitDrag: vi.fn(),
-        onConnect: vi.fn(),
-        onDropToolboxItem: vi.fn(),
-        onDoubleClickNode: vi.fn(),
-        onDoubleClickConstraint: vi.fn(),
-        onViewportChanged: vi.fn()
-      })
-    }))
+  it('shows the canvas, the minimap and the zoom buttons together with the first drawing', async () => {
+    const host = mount(canvasView())
+    expect(undrawn(host)).toBe(true)
+    await engineMounted()
+    expect(undrawn(host)).toBe(true)
+    act(() => { fakeEngineHooks.lastOpts!.onDrawn!() })
+    expect(undrawn(host)).toBe(false)
+    // Hidden, not removed: their boxes decide where the first fit puts the diagram.
+    const rule = readFileSync('src/renderer/src/styles.css', 'utf8').split('\n').find(line => line.startsWith('.ssis-canvas-shell[data-undrawn]'))!
+    expect(rule).toMatch(/\{ visibility: hidden; \}$/)
+    for (const part of ['.ssis-canvas-hud-bl', '.ssis-minimap', '.ssis-canvas-empty-hint', '.ssis-canvas-surface > canvas']) expect(rule).toContain(part)
+  })
 
-    // Let dynamic engine import and onInitialized microtask settle without a positive-size camera report
-    await act(async () => { await Promise.resolve(); await Promise.resolve(); await Promise.resolve() })
-    const minimapEl = host.querySelector<HTMLDivElement>('.ssis-minimap')!
-    expect(minimapEl.style.visibility).toBe('hidden')
+  it('never leaves the canvas hidden when no drawing comes', async () => {
+    fakeEngineHooks.canDraw = false
+    const waiting = mount(canvasView())
+    await engineMounted()
+    expect(undrawn(waiting)).toBe(false)
 
-    // Zero-size camera report must still keep Minimap hidden
-    act(() => { fakeEngineHooks.lastOpts?.onCameraChanged?.({ x: 0, y: 0, scale: 1 }, 0, 0, false) })
-    expect(minimapEl.style.visibility).toBe('hidden')
+    fakeEngineHooks.canDraw = true
+    vi.useFakeTimers()
+    cleanups.push(() => { vi.useRealTimers() })
+    const silent = mount(canvasView())
+    await engineMounted()
+    expect(undrawn(silent)).toBe(true)
+    act(() => { vi.advanceTimersByTime(1000) })
+    expect(undrawn(silent)).toBe(false)
+  })
 
-    // Once the engine reports a positive-size camera, Minimap becomes visible
-    act(() => { fakeEngineHooks.lastOpts?.onCameraChanged?.({ x: 60, y: 40, scale: 0.9 }, 960, 600, false) })
-    expect(minimapEl.style.visibility).toBe('')
+  it('shows Retry when the engine cannot start, whether or not its module is loaded already', async () => {
+    fakeEngineHooks.broken = true
+    const first = mount(canvasView())
+    await engineMounted()
+    expect(getLoadedCanvasEngine()).toBeDefined()
+    const second = mount(canvasView())
+    for (const host of [first, second]) {
+      expect(host.querySelector('.ssis-canvas-fallback')?.textContent).toContain('Retry')
+      expect(undrawn(host)).toBe(false)
+    }
   })
 })
 
@@ -883,6 +1000,10 @@ describe('UI-259 & UI-321: Unified Windows SSIS Editor label and removal of stal
     expect(sqlModal.textContent).not.toContain('Native Editor')
     expect(sqlModal.textContent).toContain('Open Windows SSIS Editor…')
     expect(sqlModal.textContent).not.toContain('Open Native SSIS Editor')
+
+    const toggle = [...sqlModal.querySelectorAll('button')].find(button => button.textContent === 'Properties Grid')!
+    act(() => { toggle.click() })
+    expect(toggle.textContent).toBe('Editor View')
 
     const scriptExec = makeExec('st-1', 'Run Script', 'ScriptTask')
     const scriptHtml = renderToStaticMarkup(createElement(ScriptTaskEditor, {
@@ -948,6 +1069,14 @@ describe('UI-259 & UI-321: Unified Windows SSIS Editor label and removal of stal
     expect(remoteHtml).toContain('Open Windows SSIS Editor…')
   })
 
+  it('calls it the Windows SSIS editor in every message', () => {
+    const files = ['src/main/ssis-host', 'src/main/ssis-studio', 'src/renderer/src/ssis-studio', 'backend/Varia.SsisHost', 'backend/Varia.Backend/SsisStudio']
+      .flatMap(folder => readdirSync(folder, { recursive: true, encoding: 'utf8' }).filter(name => /\.(tsx?|cs)$/.test(name) && !/(^|[\\/])(bin|obj)[\\/]/.test(name)).map(name => `${folder}/${name}`))
+    expect(files.length).toBeGreaterThan(100)
+    const found = files.flatMap(file => readFileSync(file, 'utf8').split('\n').filter(line => !/^\s*(\/\/|\*|\/\*)/.test(line) && /native (Windows )?(SSIS|WinForms|Windows (dialog|editor))/i.test(line)).map(line => `${file}: ${line.trim()}`))
+    expect(found).toEqual([])
+  })
+
   it('UI-321: omits stale role badge from Script Component modal header so only the live role card reflects Source', () => {
     const comp = makeDfComp('sc-1', 'My Script', 'Transform', 'ScriptComponent')
     const host = mount(createElement(SsisEditorModal, {
@@ -968,14 +1097,19 @@ describe('UI-259 & UI-321: Unified Windows SSIS Editor label and removal of stal
 })
 
 describe('UI-314: Toolbox icon colours match canvas chart palette tokens', () => {
-  it('uses charts-blue, charts-purple and charts-green for tone-blue, tone-purple and tone-teal', () => {
+  it('gives every tone the color of its card', () => {
     const css = readFileSync('src/renderer/src/styles.css', 'utf8')
-    expect(css).toContain('.ssis-toolbox-ic.tone-blue { color: var(--varia-charts-blue); }')
-    expect(css).toContain('.ssis-toolbox-ic.tone-purple { color: var(--varia-charts-purple); }')
-    expect(css).toContain('.ssis-toolbox-ic.tone-teal { color: var(--varia-charts-green); }')
     const palette = ssisThemeColors(darkTheme)
-    expect(palette.blue).toBe(darkTheme.colors['charts.blue'])
-    expect(palette.purple).toBe(darkTheme.colors['charts.purple'])
-    expect(palette.teal).toBe(darkTheme.colors['charts.green'])
+    for (const [tone, color, key] of [
+      ['accent', palette.accent, 'focusBorder'],
+      ['blue', palette.blue, 'charts.blue'],
+      ['purple', palette.purple, 'charts.purple'],
+      ['teal', palette.teal, 'charts.green'],
+      ['warning', palette.warning, 'warningForeground'],
+      ['success', palette.success, 'successForeground']
+    ] as const) {
+      expect(css).toContain(`.ssis-toolbox-ic.tone-${tone} { color: var(--varia-${key.replace('.', '-')}); }`)
+      expect(color).toBe(darkTheme.colors[key])
+    }
   })
 })
