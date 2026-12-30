@@ -483,11 +483,18 @@ describe('MonacoAdvancedPreview and OptionsDialog integration', () => {
 
     const descTitle = () => host.querySelector('.options-description-head strong')?.textContent
     expect(descTitle()).toBe('Highlight matching selections')
+    expect(host.querySelector('.options-note')?.textContent).toContain('The preview changes at once. Apply or OK changes all open query editors.')
 
     // Filtering by section chip updates the bottom description pane to the first visible setting in that section.
     const chips = [...host.querySelectorAll<HTMLButtonElement>('[aria-label="Monaco Advanced sections"] button')]
     const minimapChip = chips.find(btn => btn.textContent?.startsWith('Minimap & Scrolling'))!
+    const checked = () => chips.filter(chip => chip.querySelector('[data-icon="check"]'))
+    expect(checked()).toEqual([chips[0]])
+    expect(chips[0].querySelector('.chip-count')?.textContent).toBe(String(monacoAdvancedSettings.length))
+    expect(minimapChip.querySelector('.chip-count')?.textContent).toBe(String(monacoAdvancedSettings.filter(def => def.group === 'Minimap & Scrolling').length))
     act(() => { minimapChip.click() })
+    expect(checked()).toEqual([minimapChip])
+    expect(minimapChip.getAttribute('aria-pressed')).toBe('true')
     expect(descTitle()).toBe('Show minimap')
 
     // Live Preview disclosure button uses aria-expanded (never conflicting aria-pressed) and omits dangling aria-controls when collapsed.
@@ -512,6 +519,7 @@ describe('MonacoAdvancedPreview and OptionsDialog integration', () => {
     act(() => { crumb.click() })
     const allChip = host.querySelector<HTMLButtonElement>('[aria-label="Monaco Advanced sections"] button')!
     expect(allChip.getAttribute('aria-pressed')).toBe('true')
+    expect(allChip.querySelector('[data-icon="check"]')).not.toBeNull()
     expect(descTitle()).toBe('Highlight matching selections')
   })
 })

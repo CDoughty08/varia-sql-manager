@@ -390,7 +390,7 @@ describe('PR 7C: SSIS Solution Search & Find All References', () => {
       } as never))
       return ['solution', 'project'].map(kind => new RegExp(`aria-label="Filter by ${kind}" title="([^"]*)"`).exec(html)?.[1])
     }
-    expect(titles(null, null)).toEqual(['All Solutions (2)', 'All Projects (2)'])
+    expect(titles(null, null)).toEqual(['All Solutions 2', 'All Projects 2'])
     expect(titles('s1', 'p1')).toEqual(['Enterprise Data Warehouse', 'Regional Sales Warehouse Nightly Load'])
   })
 })

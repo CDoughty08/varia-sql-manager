@@ -379,7 +379,7 @@ describe('an open editor and changes made beside it', () => {
     clickButton(document.body, 'Discard & Switch')
     const fields = () => [...document.querySelectorAll<HTMLInputElement>('.ssis-editor-modal input')].map(field => field.value)
     expect(fields()).toContain('45')
-    const search = document.querySelector<HTMLInputElement>('.ssis-editor-modal input[aria-label="Search properties"]')!
+    const search = document.querySelector<HTMLInputElement>('.ssis-editor-modal input[aria-label="Filter properties"]')!
     act(() => { setInputValue(search, 'TimeOut') })
     const rows = fields().length
     set('60')

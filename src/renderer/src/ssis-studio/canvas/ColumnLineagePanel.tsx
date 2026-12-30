@@ -227,7 +227,7 @@ const ColumnLineagePanel = memo(function ColumnLineagePanel({
     {panelTab === 'lineage' ? <div className="ssis-lineage-body">
       {/* M-14: Keep column search visible at the top of the Lineage tab so wide selected components never push it off-screen */}
       <div className="ssis-toolbox-search-row">
-        <SearchField label="Search pipeline columns" placeholder="Search columns or origin…" value={filter} onChange={setFilter} />
+        <SearchField label="Filter pipeline columns" placeholder="Filter columns or origin" value={filter} onChange={setFilter} />
       </div>
 
       {/* Active Trace Summary & Ordered Hop-by-Hop Chain */}

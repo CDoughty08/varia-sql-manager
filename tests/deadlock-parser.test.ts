@@ -361,6 +361,7 @@ describe('DeadlockViewer UI rendering', () => {
 
     // Switch to Lock Matrix tab
     const matrixTab = [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(b => b.textContent?.includes('Lock Matrix'))!
+    expect(matrixTab.textContent).toMatch(/^Lock Matrix \d+$/)
     await act(async () => { matrixTab.click() })
     expect(container.querySelector('.deadlock-matrix')).not.toBeNull()
     expect(container.querySelector('.deadlock-matrix .status-pill[data-tone="critical"]')).not.toBeNull()

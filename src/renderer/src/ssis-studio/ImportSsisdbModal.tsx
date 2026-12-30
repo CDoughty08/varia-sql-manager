@@ -403,7 +403,7 @@ export default function ImportSsisdbModal({
           </div>}
 
           {catalogEntries.length > 0 && <div className="ssis-deploy-catalog-head">
-            <SearchField className="ssis-deploy-catalog-search" label="Filter SSISDB folders and projects" placeholder="Filter SSISDB folders and projects…" value={catalogSearch} onChange={setCatalogSearch} disabled={importing} autoComplete="off" spellCheck={false} />
+            <SearchField className="ssis-deploy-catalog-search" label="Filter SSISDB folders and projects" placeholder="Filter SSISDB folders and projects" value={catalogSearch} onChange={setCatalogSearch} disabled={importing} autoComplete="off" spellCheck={false} />
             <span className="ssis-deploy-catalog-meta">
               {catalogSearch.trim()
                 ? `${filteredCatalogEntries.length} of ${catalogEntries.length} ${catalogEntries.length === 1 ? 'project' : 'projects'}`

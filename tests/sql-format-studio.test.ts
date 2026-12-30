@@ -1050,6 +1050,12 @@ describe('SqlFormattingPreview & SqlFormattingStudio UI invariants (H1, M1, M5, 
     }
   })
 
+  it('leaves a four-pixel gap between the modified dot and its formatting rule label', () => {
+    const styles = (selector: string) => Object.fromEntries(stylesheetRules().filter(rule => rule.selector === selector && !rule.at.length).flatMap(rule => rule.declarations).map(item => [item.property, item.value]))
+    const offset = styles('.sql-fmt-rule-title-row > .options-row-dot')['inset-inline-start']
+    expect(-parseFloat(offset) - parseFloat(styles('.options-row-dot').width)).toBe(4)
+  })
+
   it('calls the rules of a report what the page calls them', async () => {
     const host = document.createElement('div')
     document.body.appendChild(host)
@@ -1327,14 +1333,16 @@ describe('SqlFormattingPreview & SqlFormattingStudio UI invariants (H1, M1, M5, 
       await act(async () => { root.render(createElement(SqlFormattingStudio, { draft: defaultSettings })) })
       await act(async () => {})
       // Among the modified rules the row goes with its button.
-      await act(async () => { button('Mod (').click() })
+      expect(button('Mod ').textContent).toBe('Mod 2')
+      await act(async () => { button('Mod ').click() })
+      expect(button('Mod ').querySelector('[data-icon="check"]')).not.toBeNull()
       const rules = () => [...host.querySelectorAll<HTMLElement>('[data-rule]')]
       expect(rules()).toHaveLength(2)
       const kept = rules()[1]
       expect((await press(rules()[0].querySelector<HTMLElement>('[aria-label^="Reset "]')!))?.closest('[data-rule]')).toBe(kept)
       expect(rules()).toEqual([kept])
-      expect(await press(kept.querySelector<HTMLElement>('[aria-label^="Reset "]')!)).toBe(button('Mod ('))
-      await act(async () => { button('Mod (').click() })
+      expect(await press(kept.querySelector<HTMLElement>('[aria-label^="Reset "]')!)).toBe(button('Mod '))
+      await act(async () => { button('Mod ').click() })
 
       expect(await press(named('Clear global default'))).toBe(named('Global default formatting profile'))
       const profile = host.querySelector<HTMLSelectElement>('#sql-fmt-profile-select')!
@@ -1612,6 +1620,9 @@ describe('SqlFormattingPreview & SqlFormattingStudio UI invariants (H1, M1, M5, 
         }, createElement(SqlFormattingStudio, { draft: defaultSettings })))
       })
       await act(async () => { await Promise.resolve() })
+
+      const tiers = [...host.querySelectorAll('button')].map(button => button.textContent).filter(text => /^(Essentials|Show All) /.test(text ?? ''))
+      expect(tiers).toEqual(['Essentials 12', expect.stringMatching(/^Show All \d+$/)])
 
       // Switch to Show All so kwCaseOverrides is rendered
       const showAllBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.startsWith('Show All')) as HTMLButtonElement

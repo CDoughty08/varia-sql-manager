@@ -413,7 +413,7 @@ function ColumnsPane({ view, value, preset }: { readonly view: BigQueryPropertie
 
   return <>
     <div className="bq-props-fill-toolbar">
-      <SearchField className="bq-props-search" label="Filter columns" placeholder="Filter columns or types…" value={filter} onChange={setFilter} />
+      <SearchField className="bq-props-search" label="Filter columns" placeholder="Filter columns or types" value={filter} onChange={setFilter} />
       <span className="bq-props-toolbar-meta">{countText}</span>
       <span className="bq-props-toolbar-spacer" />
       {structPaths.length > 0 && !filtering && <>
@@ -454,7 +454,7 @@ function ParametersPane({ view, value, preset }: { readonly view: BigQueryProper
 
   return <>
     <div className="bq-props-fill-toolbar">
-      <SearchField className="bq-props-search" label="Filter parameters" placeholder="Filter parameters or types…" value={filter} onChange={setFilter} />
+      <SearchField className="bq-props-search" label="Filter parameters" placeholder="Filter parameters or types" value={filter} onChange={setFilter} />
       <span className="bq-props-toolbar-meta">{countText}</span>
     </div>
 

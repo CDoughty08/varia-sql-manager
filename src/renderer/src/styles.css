@@ -918,7 +918,7 @@ button.ui-button[aria-pressed="true"], button.ui-button[aria-pressed="true"]:hov
 .options-pages [aria-expanded="true"] .options-twisty .codicon { transform: rotate(90deg); }
 .options-empty { margin: 8px var(--varia-space-4); color: var(--varia-descriptionForeground); }
 .options-dialog mark { background: transparent; color: var(--varia-list-highlightForeground); font-weight: 600; }
-.varia-split-main.options-page { overflow-y: auto; scrollbar-gutter: stable; }
+.options-page { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow-y: auto; scrollbar-gutter: stable; }
 .options-filter-bar { display: flex; align-items: center; padding: 10px var(--varia-space-4) 0; }
 .options-back-link { display: inline-flex; align-items: center; gap: 4px; padding: 0; font-size: var(--varia-size-xs); color: var(--varia-list-highlightForeground); font-weight: 600; }
 .options-back-link:hover { text-decoration: underline; }
@@ -985,7 +985,7 @@ button.ui-button[aria-pressed="true"], button.ui-button[aria-pressed="true"]:hov
 .options-theme-card { display: flex; align-items: center; gap: 10px; padding: 8px 10px; text-align: left; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); color: var(--varia-foreground); }
 .options-theme-card:hover { background: var(--varia-list-hoverBackground); border-color: var(--varia-widget-border); }
 .options-theme-card[aria-checked="true"], .tab-style-card.is-active, .ssis-rhost-mode-card.is-selected { border-color: var(--varia-chip-activeBorder); background: var(--varia-chip-activeBackground); box-shadow: inset 0 0 0 1px var(--varia-chip-activeBorder); transition: none; }
-button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .ssis-rhost-mode-card.is-selected):hover:not(:disabled) { background: var(--varia-chip-activeBackground); color: var(--varia-foreground); }
+button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .ssis-rhost-mode-card.is-selected):hover:not(:disabled) { background: var(--varia-chip-activeBackground); color: var(--varia-foreground); transition: none; }
 .options-theme-card:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: -2px; }
 .options-theme-preview { flex: none; width: 42px; height: 28px; display: flex; overflow: hidden; border-radius: var(--varia-radius-sm); border: 1px solid var(--swatch-line, var(--varia-panel-border)); background: var(--swatch-bg, var(--varia-editor-background)); }
 .options-theme-rail { flex: none; width: 12px; background: var(--swatch-side, var(--varia-sideBar-background)); border-right: 1px solid var(--swatch-line, var(--varia-panel-border)); }
@@ -1097,6 +1097,17 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
   .chip.options-monaco-preview-toggle[aria-expanded="true"]:focus-visible { outline-color: HighlightText; outline-offset: -3px; }
   .monaco-preview-live-dot, .monaco-preview-ruler, .monaco-preview-tick, .monaco-preview-caret, .monaco-preview-caret.is-block, .monaco-preview-mm-bar, .monaco-preview-mm-bar.is-kw { forced-color-adjust: none; background: CanvasText; opacity: 1; }
   .monaco-preview-caret.is-block-outline { background: transparent; box-shadow: none; outline: 1px solid CanvasText; outline-offset: -1px; }
+  /* Only syntax tokens opt out. The canvas, selections and line numbers keep system colors. */
+  :is(.options-sql-preview-code, .monaco-preview-code) {
+    --sql-kw: var(--hc-sql-kw, CanvasText);
+    --sql-fn: var(--hc-sql-fn, CanvasText);
+    --sql-str: var(--hc-sql-str, CanvasText);
+    --sql-num: var(--hc-sql-num, CanvasText);
+    --sql-cm: var(--hc-sql-cm, CanvasText);
+  }
+  :is(.options-sql-preview-code, .monaco-preview-code) :is(.sql-kw, .sql-fn, .sql-str, .sql-num, .sql-cm) { forced-color-adjust: none; font-style: normal; font-weight: 400; }
+  :is(.options-sql-preview-code, .monaco-preview-code) .sql-op { forced-color-adjust: none; color: var(--hc-sql-op, CanvasText); }
+  :is(.options-sql-preview-code, .monaco-preview-code) .sql-delimiter { forced-color-adjust: none; color: var(--hc-sql-delimiter, CanvasText); }
   .monaco-preview-sel { forced-color-adjust: none; background: Highlight; color: HighlightText; }
   .monaco-preview-sel .sql-kw, .monaco-preview-sel .monaco-preview-ws { color: inherit; opacity: 1; }
   .monaco-preview-shl, .monaco-preview-whl { box-shadow: none; outline: 1px solid Highlight; }
@@ -1165,12 +1176,12 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .shortcuts-search[data-recording] .shortcuts-search-input { --ui-field-border: var(--varia-chip-activeBorder); }
 .shortcuts-check { display: inline-flex; align-items: center; gap: 4px; }
 .shortcuts-count { margin-left: auto; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); font-variant-numeric: tabular-nums; }
-.shortcuts-table { flex: 1 1 160px; min-height: 120px; overflow: auto; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); }
+.shortcuts-table { flex: 1 1 160px; min-height: 120px; overflow: auto; scroll-padding-top: var(--varia-row); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); }
 /* Separate borders: a collapsed one belongs to the table, not to the sticky header, and scrolls away with the rows. */
 .shortcuts-table table, .mouse-view { width: 100%; border-collapse: separate; border-spacing: 0; table-layout: fixed; }
 .shortcuts-table td { height: var(--varia-row); }
 .shortcuts-table th, .shortcuts-table td { padding: 0 6px; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.shortcuts-table thead th { position: sticky; top: 0; z-index: 1; background: var(--varia-editorWidget-background); color: var(--varia-descriptionForeground); font-weight: 600; font-size: var(--varia-size-xs); border-bottom: 1px solid var(--varia-panel-border); }
+.shortcuts-table thead th { height: var(--varia-row); position: sticky; top: 0; z-index: 1; background: var(--varia-editorWidget-background); color: var(--varia-descriptionForeground); font-weight: 600; font-size: var(--varia-size-xs); border-bottom: 1px solid var(--varia-panel-border); }
 .shortcuts-table thead th:first-child { width: 42%; }
 .shortcuts-table table[data-platforms] thead th:first-child { width: 34%; }
 .shortcuts-group th { height: var(--varia-row); color: var(--varia-settings-headerForeground); font-weight: 600; font-size: var(--varia-size-xs); border-top: 1px solid var(--varia-panel-border); }
@@ -1182,6 +1193,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .shortcuts-table tr[data-row]:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: -2px; }
 .shortcuts-table tr[aria-selected="true"] td { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); }
 .shortcuts-table tr[aria-selected="true"] .shortcuts-muted, .shortcuts-table tr[aria-selected="true"] .shortcuts-source { color: inherit; }
+.shortcuts-table tr[aria-selected="true"] kbd { color: inherit; background: transparent; border-color: currentColor; }
 .shortcuts-table tr.shortcuts-gesture { cursor: pointer; }
 .shortcuts-command { display: flex; align-items: center; gap: 6px; }
 .shortcuts-command-title { overflow: hidden; text-overflow: ellipsis; }
@@ -1446,7 +1458,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .document-view { display: flex; flex-direction: column; overflow: hidden; }
 .editor-groups .document-view > .editor-container { flex: 1; height: auto; }
 .editor-empty { position: relative; display: flex; flex-direction: column; height: 100%; }
-.editor-empty > .editor-group-actions { position: absolute; top: 0; right: 0; height: var(--varia-bar); }
+.editor-empty > .editor-group-actions { position: absolute; top: 0; right: 0; height: var(--varia-documentTab); }
 .query-tab { position: relative; isolation: isolate; display: flex; align-items: center; flex-shrink: 0; height: 100%; container-type: inline-size; border-right: 1px solid var(--varia-documentTabs-border); border-top: 2px solid transparent; color: var(--varia-documentTabs-inactiveForeground); }
 .tab-select, .tab-pin, .tab-close { z-index: 1; }
 .query-tab.active { background: var(--varia-documentTabs-activeBackground); border-top-color: var(--varia-tab-activeBorderTop); color: var(--varia-documentTabs-activeForeground); }
@@ -5284,6 +5296,8 @@ body:has(.modal-backdrop:not(.sub-dialog-backdrop)) .sub-dialog-backdrop::before
   .property-field-control > :is(input, select, textarea):focus-visible, .property-field-control > .property-input-action > .property-input:focus-visible { outline-color: Highlight; }
 }
 .property-input { width: min(100%, 360px); min-width: 0; height: var(--varia-control); padding: 0 var(--varia-space-2); }
+/* Chromium insets select text by 4px. Leave 4px more in an Agent editor, or 3px where inspector and job fields use a 2px inline border. */
+:where(.agent-step-edit, .agent-schedule-editor) select.property-input { padding-inline-start: var(--varia-space-1); }
 textarea.property-input { height: auto; padding-block: var(--varia-space-1); resize: vertical; }
 .property-input[data-changed] { font-weight: 600; }
 /* A value that cannot be changed here reads as text, not as a box to type in; the focus ring stays, since its text can be selected and copied: the
@@ -6685,7 +6699,7 @@ button.agent-alert-method[aria-pressed="true"] { background: var(--varia-list-ac
 .inspector-pane-flow .property-field { grid-template-columns: minmax(156px, min(28%, 220px)) minmax(0, 1fr); column-gap: 0; min-height: var(--varia-control); padding: var(--varia-space-1) 0; }
 .inspector-pane-flow .property-field-label { padding-right: var(--varia-space-4); color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
 .inspector-pane-flow .property-field-control > .property-input, .inspector-pane-flow .property-field-control > select { width: min(100%, 240px); }
-.inspector-pane-flow .property-field-control > select, .inspector-pane-flow select.property-input { height: var(--varia-control); min-width: 0; padding: 0; border: 1px solid transparent; border-inline: var(--varia-space-0) solid transparent; border-radius: var(--varia-radius-sm); background: var(--varia-input-background); color: var(--varia-input-foreground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
+.inspector-pane-flow .property-field-control > select, .inspector-pane-flow select.property-input { height: var(--varia-control); min-width: 0; padding: 0; padding-inline-start: 3px; border: 1px solid transparent; border-inline: var(--varia-space-0) solid transparent; border-radius: var(--varia-radius-sm); background: var(--varia-input-background); color: var(--varia-input-foreground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
 .inspector-pane-flow .property-field-control > select:not(:focus-visible), .inspector-pane-flow select.property-input:not(:focus-visible) { outline: 1px solid var(--varia-input-border); outline-offset: -1px; }
 .inspector-pane-flow .property-field-control > select:focus-visible, .inspector-pane-flow select.property-input:focus-visible { outline: var(--varia-space-0) solid var(--varia-focusBorder); outline-offset: calc(-1 * var(--varia-space-0)); }
 .inspector-pane-flow .property-field-control > .switch-field { min-height: var(--varia-control); }
@@ -7853,7 +7867,7 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .inspector-pane-flow .agent-job-notifications .property-field-control > select,
 .inspector-pane-flow .agent-copy .property-field-control > .property-input,
 .inspector-pane-flow .agent-copy .property-field-control > select { width: min(100%, 420px); }
-.inspector-pane-flow .agent-job-notify > select { width: 100%; height: var(--varia-control); min-width: 0; padding: 0; border: 1px solid transparent; border-inline: var(--varia-space-0) solid transparent; border-radius: var(--varia-radius-sm); background: var(--varia-input-background); color: var(--varia-input-foreground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
+.inspector-pane-flow .agent-job-notify > select { width: 100%; height: var(--varia-control); min-width: 0; padding: 0; padding-inline-start: 3px; border: 1px solid transparent; border-inline: var(--varia-space-0) solid transparent; border-radius: var(--varia-radius-sm); background: var(--varia-input-background); color: var(--varia-input-foreground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
 .inspector-pane-flow .agent-job-notify > select:not(:focus-visible) { outline: 1px solid var(--varia-input-border); outline-offset: -1px; }
 .inspector-pane-flow .agent-job-notify > select:focus-visible { outline: var(--varia-space-0) solid var(--varia-focusBorder); outline-offset: calc(-1 * var(--varia-space-0)); }
 .inspector-pane-flow .agent-job-notify > .property-input { width: 100%; min-width: 0; }
@@ -7981,7 +7995,7 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 }
 .agent-job-schedules-main .property-field-control > .property-input,
 .agent-job-schedules-main .property-field-control > select { width: min(100%, 420px); }
-.agent-job-schedules-main .property-field-control > select, .agent-job-schedules-main select.property-input { height: var(--varia-control); min-width: 0; padding: 0; border: 1px solid transparent; border-inline: var(--varia-space-0) solid transparent; border-radius: var(--varia-radius-sm); background: var(--varia-input-background); color: var(--varia-input-foreground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
+.agent-job-schedules-main .property-field-control > select, .agent-job-schedules-main select.property-input { height: var(--varia-control); min-width: 0; padding: 0; padding-inline-start: 3px; border: 1px solid transparent; border-inline: var(--varia-space-0) solid transparent; border-radius: var(--varia-radius-sm); background: var(--varia-input-background); color: var(--varia-input-foreground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
 .agent-job-schedules-main .property-field-control > select:not(:focus-visible), .agent-job-schedules-main select.property-input:not(:focus-visible) { outline: 1px solid var(--varia-input-border); outline-offset: -1px; }
 .agent-job-schedules-main .property-field-control > select:focus-visible, .agent-job-schedules-main select.property-input:focus-visible { outline: var(--varia-space-0) solid var(--varia-focusBorder); outline-offset: calc(-1 * var(--varia-space-0)); }
 .agent-job-schedules-main .property-field-control > .switch-field { min-height: var(--varia-control); }
@@ -8617,7 +8631,7 @@ button.agent-alert-method[aria-pressed="true"] { background: var(--varia-chip-ac
 /* A document or a pane itself is no control: it holds the focus until something in it can. */
 .ssis-doc-panel:focus-visible, .ssis-variables-dock:focus-visible, .ssis-column-lineage-pane:focus-visible { outline: none; }
 .ssis-editor-empty { display: flex; flex-direction: column; align-items: stretch; justify-content: flex-start; overflow: hidden; }
-.ssis-editor-empty > .editor-group-actions { position: absolute; top: 4px; right: 6px; z-index: 6; }
+.ssis-editor-empty > .editor-group-actions { position: absolute; top: 4px; right: 6px; height: var(--varia-bar); z-index: 6; }
 .ssis-editor-empty > .ssis-start-page { flex: 1; min-height: 0; }
 .ssis-watermark-solution-bar { flex: none; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-4); padding-right: 40px; border-bottom: 1px solid var(--varia-panel-border); background: var(--varia-sideBar-background); }
 .ssis-watermark-solution-info { display: inline-flex; align-items: center; gap: var(--varia-space-2); min-width: 0; font-size: var(--varia-size-sm); color: var(--varia-settings-headerForeground); }
@@ -15779,7 +15793,14 @@ button.ui-button.query-bar-action.query-lock-button[data-blocked]:hover:not(:dis
 .tab-studio-ctrl-row label { font-weight: 500; }
 .tab-studio-hint { font-weight: 400; font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
 .tab-studio-ctrl-val { font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); color: var(--varia-list-highlightForeground); font-variant-numeric: tabular-nums; }
-.tab-studio-range { width: 100%; height: 4px; padding: 0; border: 0; background: transparent; cursor: pointer; }
+.tab-studio-range { width: 100%; height: 14px; margin: 0; border: 0; cursor: pointer; }
+/* Override the dialog's text field inset so the thumb travels the full width of the track. */
+.options-dialog input.tab-studio-range[type="range"] { padding: 0; }
+/* Paint only the distance the thumb's center travels. Keep the system slider in forced colors. */
+@media (forced-colors: none) {
+  .tab-studio-range { appearance: none; background: linear-gradient(to right, var(--varia-button-background) var(--tab-range-fill), var(--varia-input-border) var(--tab-range-fill)) center / calc(100% - 14px) 4px no-repeat; }
+  .tab-studio-range::-webkit-slider-thumb { appearance: none; width: 14px; height: 14px; border-radius: 50%; background: var(--varia-button-background); }
+}
 .tab-studio-swatch-row { display: flex; align-items: center; gap: var(--varia-space-1); flex-wrap: wrap; margin-top: var(--varia-space-0); }
 .tab-studio-swatch { width: 20px; height: 20px; padding: 0; border-radius: var(--varia-radius-sm); border: 1px solid var(--varia-button-border); cursor: pointer; }
 .tab-studio-swatch:hover:not(:disabled) { border-color: var(--varia-focusBorder); }
@@ -16321,7 +16342,7 @@ button.agent-job-diff-step-btn[aria-pressed="true"], .agent-job-diff-step-btn[ar
 .sql-fmt-rule-row[data-disabled="true"] { opacity: 0.58; }
 .sql-fmt-rule-info { overflow-wrap: anywhere; display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 auto; }
 .sql-fmt-rule-title-row { position: relative; display: flex; align-items: center; gap: var(--varia-space-1); flex-wrap: wrap; }
-.sql-fmt-rule-title-row > .options-row-dot { position: absolute; inset-inline-start: -7px; }
+.sql-fmt-rule-title-row > .options-row-dot { position: absolute; inset-inline-start: -10px; }
 .sql-fmt-rule-label { font-size: var(--varia-size-sm); font-weight: 500; color: var(--varia-foreground); }
 .sql-fmt-badge { display: inline-flex; align-items: center; padding: 0 5px; border-radius: var(--varia-radius-pill); font-size: var(--varia-size-xs); font-family: var(--varia-font-mono); background: var(--varia-badge-background); color: var(--varia-badge-foreground); line-height: 16px; }
 .sql-fmt-disabled-note { font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }

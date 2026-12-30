@@ -2206,7 +2206,7 @@ describe('Connect v2 sidebar deduplication, filter clear and Undo', () => {
     expect(view.button('Connect').disabled).toBe(true)
     expect(view.button('Save').disabled).toBe(true)
     expect(view.button('Test Connection').disabled).toBe(true)
-    expect(view.button('Modified (0)').textContent).toBe('Modified (0)')
+    expect(view.button('Modified 0').textContent).toBe('Modified 0')
     // One message, above the footer whose buttons it disables, that the field and the buttons point at.
     const alerts = [...view.host.querySelectorAll('[role="alert"]')].filter(alert => alert.textContent)
     expect(alerts.map(alert => [alert.id, !!alert.closest('.connect-outcome'), alert.textContent])).toEqual([['connect-advanced-error', true, 'Packet size must be between 512 and 32767.']])
@@ -2238,7 +2238,7 @@ describe('Connect v2 sidebar deduplication, filter clear and Undo', () => {
     expect(view.button('Connect').disabled).toBe(true)
     await pick(view, '#advanced-connectTimeout', '20')
     expect(view.button('Connect').disabled).toBe(false)
-    expect(view.button('Modified (2)').textContent).toBe('Modified (2)')
+    expect(view.button('Modified 2').textContent).toBe('Modified 2')
   })
 
   it('marks the selected custom connection color and leaves exactly one check as focus and colors change', async () => {

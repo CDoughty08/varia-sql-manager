@@ -1,5 +1,6 @@
 import { useEffect, useMemo } from 'react'
 import { targetServerName } from '../../../shared/connection-targets'
+import { paneTitles } from '../../../shared/layouts'
 import { isLiveConnection } from '../services/connection-availability'
 import { backendSeverity } from '../services/backend'
 import { isQueryDocument, type QueryTab } from '../documents'
@@ -14,6 +15,9 @@ import NotificationBell from '../kit/NotificationBell'
 import { EditorAreaPane, type EditorAreaController, type QueryPopoutRecord } from './EditorArea'
 
 const emptyTab: QueryTab = { id: '', name: '', dirty: false, savedVersionId: null, database: 'master' }
+
+export const queryPopoutTitle = (tab?: Pick<QueryTab, 'name' | 'dirty'>) =>
+  `${tab?.dirty ? '* ' : ''}${tab?.name ?? paneTitles.editor} — Varia SQL Manager`
 
 /**
  * An independent OS window hosting a full-featured Dockview editor area (`EditorAreaPane`) portaled into a same-origin
@@ -75,7 +79,7 @@ export default function QueryPopoutWindow({ record, controller }: {
   const compact = runtime !== undefined && activeConnected
   const appearance = statusBarAppearance(displayTab, connection, connections, rememberedTargets)
   const accent = useConnectionAccent(appearance.accentColor)
-  const titleText = activeTab ? `${activeTab.dirty ? '* ' : ''}${activeTab.name} — Varia SQL Manager` : 'Query editor — Varia SQL Manager'
+  const titleText = queryPopoutTitle(activeTab)
 
   useEffect(() => { record.title(titleText) }, [record, titleText])
 

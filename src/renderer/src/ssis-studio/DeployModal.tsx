@@ -967,7 +967,7 @@ export default function DeployModal({
 
           {browseCatalogOpen && hasLiveCatalogPicker && <div className="ssis-deploy-catalog-panel ssis-form-span" role="region" aria-label="SSISDB Catalog Browser">
             <div className="ssis-deploy-catalog-head">
-              <SearchField className="ssis-deploy-catalog-search" label="Filter SSISDB folders and projects" placeholder="Filter SSISDB folders and projects…" value={catalogSearch} autoComplete="off" spellCheck={false}
+              <SearchField className="ssis-deploy-catalog-search" label="Filter SSISDB folders and projects" placeholder="Filter SSISDB folders and projects" value={catalogSearch} autoComplete="off" spellCheck={false}
                 onChange={text => {
                   setCatalogSearch(text)
                   setSearchCollapsedFolders(new Set())

@@ -2130,7 +2130,7 @@ export default function ScriptEditorTab({
               onClick={() => setBottomTab('problems')}
             >
               <Icon name={errorCount > 0 ? 'error' : 'warning'} />
-              <TabLabel text={`Problems (${diagnostics.length}${diagnosticsTruncated ? '+' : ''})`} />
+              <TabLabel text={`Problems ${diagnostics.length}${diagnosticsTruncated ? '+' : ''}`} />
             </button>
             <button
               type="button"

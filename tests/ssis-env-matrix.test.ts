@@ -787,8 +787,9 @@ describe('SSISDB Environment Matrix schemas & Main IPC handlers (PR 7D)', () => 
     }))
 
     // Consistent ROW counts on status pills: BatchSize has OverrideActive in QA, ApiSecret has OverrideActive in Dev -> 2 rows (not 3 cells!)
-    const overridePill = [...host.querySelectorAll('.ssis-filter-pill')].find(b => b.textContent?.includes('Override ('))!
-    expect(overridePill.textContent).toContain('Override (2)')
+    const labels = [...host.querySelectorAll('.ssis-filter-pill')].map(button => button.textContent)
+    expect(labels).toContain('Override 2')
+    for (const label of labels) expect(label).toMatch(/ \d+$/)
 
     // Queue BatchSize on SQL-DEV Dev
     const batchCheck = host.querySelector<HTMLInputElement>('input[aria-label="Sync BatchSize on SQL-DEV Dev"]')!

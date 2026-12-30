@@ -211,6 +211,29 @@ describe('Query Hints in Tools › Options', () => {
     expect(filter()).toBeNull()
   })
 
+  it.each([['sqlserver', 'SQL Server'], ['bigquery', 'BigQuery']])('shortens %s override rows only under their heading', async (provider, title) => {
+    await mount(provider)
+    const key = 'textEditor.queryHints.outputType.' + provider + '.mode'
+    const row = () => field(key)!.closest('.options-form-row')!
+    const label = () => row().querySelector('.options-label')!
+    const summary = () => row().querySelector('.options-hint-effective')!.textContent
+    expect(label().textContent).toBe('Output type · Visibility')
+    expect(label().querySelector('.visually-hidden')?.textContent).toBe(' · Visibility')
+    await enter(field(key)!, 'off')
+    expect(summary()).toBe('Off (provider override)')
+    const modified = () => host.querySelector<HTMLButtonElement>('.options-modified-pill')!
+    await click(modified())
+    const checkFull = () => {
+      expect(label().querySelector('.visually-hidden')).toBeNull()
+      expect(label().textContent).toBe('Output type · Visibility')
+      expect(summary()).toBe(title + ' · Off (provider override)')
+    }
+    checkFull()
+    await click(modified())
+    await search(key)
+    checkFull()
+  })
+
   it('previews effective overrides, excludes customizations, stages and undoes a preset and saves once', async () => {
     const { update } = await mount('general', { [engine]: 'always', [ordinal]: 'off' })
     const preview = () => host.querySelector('[aria-label="Preset preview"]')
@@ -223,10 +246,10 @@ describe('Query Hints in Tools › Options', () => {
     await click(button('Use preset'))
     expect(document.activeElement).toBe(button('Undo preset'))
     const modes = activeHintIds.map(id => `textEditor.queryHints.${id}.mode` as const).filter(key => defaultSettings[key] !== 'onDemand')
-    expect(button(`Modified (${modes.length - 1})`)).toBeDefined()
+    expect(button(`Modified ${modes.length - 1}`)).toBeDefined()
     await click(button('Undo preset'))
     expect(document.activeElement).toBe(button('Use preset'))
-    expect(button('Modified (0)')).toBeDefined()
+    expect(button('Modified 0')).toBeDefined()
     expect(update).not.toHaveBeenCalled()
     await click(host.querySelector<HTMLInputElement>('#hint-customized')!)
     await click(button('Use preset'))
@@ -234,7 +257,7 @@ describe('Query Hints in Tools › Options', () => {
     expect(update).toHaveBeenCalledExactlyOnceWith(Object.fromEntries(modes.map(key => [key, 'onDemand'])),
       Object.fromEntries(modes.map(key => [key, key === ordinal ? 'off' : defaultSettings[key]])))
     expect(button('Undo preset').disabled).toBe(true)
-    expect(button('Modified (0)')).toBeDefined()
+    expect(button('Modified 0')).toBeDefined()
   })
 
   it('saves statement settings independently and gates SQL Server index counts by provider', async () => {
@@ -310,7 +333,7 @@ describe('Query Hints in Tools › Options', () => {
     expect(field(align)?.value).toBe('statement')
     expect(field(gap)?.value).toBe('20')
     await enter(field(gap)!, '15')
-    await click(button('Modified (2)'))
+    await click(button('Modified 2'))
     for (const key of [align, gap]) expect(host.querySelectorAll(`[data-setting="${key}"]`)).toHaveLength(1)
     await click(button('Apply'))
     expect(update).toHaveBeenCalledExactlyOnceWith({ [align]: null, [gap]: 15 }, { [align]: 'off', [gap]: 20 })
@@ -327,12 +350,12 @@ describe('Query Hints in Tools › Options', () => {
     await search('')
     await enter(field(align)!, 'editor')
     await enter(field(gap)!, '12')
-    await click(button('Modified (2)'))
+    await click(button('Modified 2'))
     expect(field(gap)?.value).toBe('12')
     await enter(field(gap)!, '')
     await enter(field(align)!, 'off')
     expect(field(gap)).toBeNull()
-    expect(button('Modified (1)')).toBeDefined()
+    expect(button('Modified 1')).toBeDefined()
     expect(host.textContent).toContain('Maximum alignment gap · 12 (pending while hidden)')
     await click(button('Apply'))
     expect(update).toHaveBeenCalledExactlyOnceWith({ [gap]: 12 }, { [gap]: 20 })
@@ -473,7 +496,7 @@ describe('Query Hints in Tools › Options', () => {
     expect(picker().value).toBe('viewResults')
     expect(field(resultsLight)?.value).toBe('#abc123')
     await search('')
-    await click(button('Modified (1)'))
+    await click(button('Modified 1'))
     await click(button('Revert View results · Light theme color'))
     expect(button('Apply').disabled).toBe(true)
     expect(update).not.toHaveBeenCalled()
@@ -485,10 +508,10 @@ describe('Query Hints in Tools › Options', () => {
     expect(field('textEditor.queryHints.ordinal.expression')?.value).toBe('alias')
     expect(field(length)).toBeNull()
     await click(button('Reset Page'))
-    await click(button('Modified (1)'))
+    await click(button('Modified 1'))
     expect(field(length)).toBeNull()
     expect(host.textContent).toContain('Ordinal column references · Maximum expression length · 48 (pending while hidden)')
-    expect(await press(button('Revert Ordinal column references · Maximum expression length'))).toBe(button('Modified (0)'))
+    expect(await press(button('Revert Ordinal column references · Maximum expression length'))).toBe(button('Modified 0'))
     expect(button('Apply').disabled).toBe(true)
     expect(update).not.toHaveBeenCalled()
   })
@@ -538,7 +561,7 @@ describe('Query Hints in Tools › Options', () => {
     await enter(pause, '350')
     await click(button('Apply'))
     expect(update).toHaveBeenCalledTimes(2)
-    expect(button('Modified (0)')).toBeDefined()
+    expect(button('Modified 0')).toBeDefined()
     expect(button('Reset Page').disabled).toBe(false)
   })
 

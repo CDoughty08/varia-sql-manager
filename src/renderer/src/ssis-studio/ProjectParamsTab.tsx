@@ -403,7 +403,7 @@ export default function ProjectParamsTab({
         <span>Env Matrix</span>
       </button>}
 
-      <SearchField className="ssis-toolbar-search" label="Filter project parameters" placeholder="Filter parameters…" value={filter} onChange={text => activeStore.setFilter(projectId, text)} />
+      <SearchField className="ssis-toolbar-search" label="Filter project parameters" placeholder="Filter parameters" value={filter} onChange={text => activeStore.setFilter(projectId, text)} />
       <ToolbarOverflow />
     </div>
 

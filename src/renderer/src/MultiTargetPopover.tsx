@@ -876,7 +876,7 @@ export default function MultiTargetPopover({ tabId, onActivate, onReconnectTarge
           </button>
         </div>
         {showFilter && <div className="multi-target-filter">
-          <SearchField inputRef={filterInput} label="Filter target servers" placeholder="Filter servers…" value={filter} onChange={setFilter} />
+          <SearchField inputRef={filterInput} label="Filter target servers" placeholder="Filter servers" value={filter} onChange={setFilter} />
         </div>}
         <div className="multi-target-popover-body">
           {locked && <div className="multi-target-notice" role="status">{waiting === checkingRun ? 'Targets are locked while this query is being checked.' : waiting ? 'Targets are locked until you answer the prompt.' : 'Targets are locked while this query is executing.'}</div>}
