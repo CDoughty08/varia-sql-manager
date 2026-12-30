@@ -151,6 +151,64 @@ describe('Wave 2a: Dual-model DocumentService & Cross-Engine lifecycle', () => {
     expect(f.documents.getSecondaryModel(reopened.id)?.getValue()).toBe('SELECT 30')
   })
 
+  it.each(['lf', 'crlf'] as const)('keeps edits, Undo and the saved baseline when Split would drop a preamble (%s)', async eol => {
+    const f = documentFixture()
+    const file = { id: uuid(99), name: 'cross.sql', path: 'cross.sql', encoding: 'utf8' as const, readOnly: false }
+    const line = eol === 'lf' ? '\n' : '\r\n'
+    const original = serializeCrossEngineSql('SELECT 101', 'SELECT 102', line)
+    const doc = f.documents.openMultiQuery({ mode: 'cross', targets: [], sql: original, file, eol })
+    expect(f.documents.setCrossView(doc.id, 'file')).toEqual({ ok: true })
+    const model = f.model(doc.id)
+    const edited = '-- Pending approval before release' + line + line + original
+    model.edit(edited)
+    const version = f.documents.revision(doc.id)
+    expect(f.documents.setCrossView(doc.id, 'split')).toMatchObject({ ok: false, reason: expect.stringContaining('File view') })
+    expect(f.documents.get(doc.id)).toMatchObject({ crossView: 'file', dirty: true })
+    expect(f.documents.getSecondaryModel(doc.id)).toBeUndefined()
+    expect(f.documents.revision(doc.id)).toBe(version)
+    expect(f.documents.getText(doc.id)).toBe(edited)
+    expect(f.documents.getCrossEngineScripts(doc.id)).toMatchObject({ ok: true, sqlserver: 'SELECT 101', bigquery: 'SELECT 102', sqlServerStartLine: 4 })
+    model.undo()
+    expect(model.getValue()).toBe(original)
+    expect(f.documents.get(doc.id)?.dirty).toBe(false)
+    model.redo()
+    await f.documents.save(doc.id)
+    expect(f.api.saveSqlFile).toHaveBeenCalledWith(expect.objectContaining({ content: edited }))
+    // Deleting only the preamble changes the saved file even though both pane bodies still match.
+    model.edit(original)
+    expect(f.documents.setCrossView(doc.id, 'split')).toEqual({ ok: true })
+    expect(f.documents.get(doc.id)?.dirty).toBe(true)
+    expect(f.documents.setCrossView(doc.id, 'file')).toEqual({ ok: true })
+    expect(f.documents.get(doc.id)?.dirty).toBe(true)
+  })
+
+  it.each([
+    '\n' + serializeCrossEngineSql('SELECT 1', 'SELECT 2'),
+    '/* keep */\r\n' + serializeCrossEngineSql('SELECT 1', 'SELECT 2', '\r\n'),
+    '-- #Dialect="bigquery"\nSELECT 2\n-- #Dialect="sqlserver"\nSELECT 1',
+    '-- #Dialect = "SQLSERVER"\nSELECT 1\n-- #Dialect="bigquery"\nSELECT 2'
+  ])('keeps the complete file on open, restore and reload when pane serialization would change it (%#)', text => {
+    const f = documentFixture()
+    const file = { id: uuid(99), name: 'cross.sql', path: 'cross.sql', encoding: 'utf8' as const, readOnly: false }
+    const eol = text.includes('\r\n') ? 'crlf' : 'lf'
+    for (const unsaved of [false, true]) {
+      const doc = unsaved
+        ? f.documents.restore(file.name, text, 'sql', eol, file, undefined, undefined, { multiMode: 'cross', multiTargets: [], crossView: 'split' })
+        : f.documents.openMultiQuery({ mode: 'cross', targets: [], sql: text, file, eol, crossView: 'split' })
+      expect(f.documents.get(doc.id)).toMatchObject({ crossView: 'file', dirty: unsaved })
+      expect(f.documents.getText(doc.id)).toBe(text)
+      expect(f.documents.getCrossEngineScripts(doc.id)).toMatchObject({ ok: true, sqlserver: 'SELECT 1', bigquery: 'SELECT 2' })
+    }
+    const previous = serializeCrossEngineSql('SELECT 3', 'SELECT 4', eol === 'lf' ? '\n' : '\r\n')
+    const doc = f.documents.openMultiQuery({ mode: 'cross', targets: [], sql: previous, file, eol })
+    f.documents.reload(doc.id, text, eol, file)
+    expect(f.documents.get(doc.id)).toMatchObject({ crossView: 'file', dirty: false })
+    expect(f.documents.getText(doc.id)).toBe(text)
+    f.model(doc.id).undo()
+    expect(f.documents.getText(doc.id)).toBe(previous)
+    expect(f.documents.get(doc.id)?.dirty).toBe(true)
+  })
+
   it('transitions malformed Cross-Engine files cleanly to File mode on reload and rejects malformed File -> Split', () => {
     const f = documentFixture()
     const file = { id: uuid(99), name: 'cross.sql', path: 'cross.sql', encoding: 'utf8' as const, readOnly: false }

@@ -17,6 +17,18 @@ import { computeMinimalTextEdit, lineNumberChars } from '../editor/text-ops'
 
 export const documentUri = (id: string): string => `varia-sql://query/${id}`
 export const secondaryDocumentUri = (id: string): string => `varia-sql://query/${id}/secondary`
+
+/** Execution accepts comments before the sections and flexible headers. The two pane models cannot store them. */
+function splitForEditing(text: string): ParseCrossEngineResult {
+  const parsed = parseCrossEngineSql(text)
+  if (!parsed.ok) return parsed
+  const eol = text.includes('\r\n') ? '\r\n' : '\n'
+  if (serializeCrossEngineSql(parsed.sqlserver, parsed.bigquery, eol) !== text) {
+    return { ok: false, reason: 'Split would change text outside the two dialects. Keep File view to preserve comments, blank lines and the original headers.' }
+  }
+  return parsed
+}
+
 /** The query a first launch opens. It names its result with a `#Name` marker, so the first run shows a named result
  *  (docs/named-result-sets-scope.md, The default query). */
 export const welcomeQueryText = '-- Connect this query to a server and press F5 to execute.\n-- A #Name comment names the result that follows it.\n\n/* #Name="Sample Query" */\nSELECT\n    @@SERVERNAME AS server_name,\n    DB_NAME() AS database_name,\n    SYSDATETIME() AS server_time;\n'
@@ -389,7 +401,7 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
       this.notifyContentChanged(id)
       return { ok: true }
     }
-    const parsed = parseCrossEngineSql(entry.model.getValue())
+    const parsed = splitForEditing(entry.model.getValue())
     if (!parsed.ok) return parsed
     const secondary = this.createSecondaryModel(id, parsed.bigquery, eol)
     entry.secondaryModel = secondary.model
@@ -398,7 +410,7 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
     try { this.replaceModelValue(entry.model, parsed.sqlserver, eol) }
     finally { entry.syncing = false }
     entry.edits++
-    const savedParsed = entry.savedCrossBaseline && entry.savedCrossBaseline.eol === eol ? parseCrossEngineSql(entry.savedCrossBaseline.text) : undefined
+    const savedParsed = entry.savedCrossBaseline && entry.savedCrossBaseline.eol === eol ? splitForEditing(entry.savedCrossBaseline.text) : undefined
     const primaryMatchesSaved = !wasDirty || (!!savedParsed?.ok && parsed.sqlserver === savedParsed.sqlserver)
     const secondaryMatchesSaved = !wasDirty || (!!savedParsed?.ok && parsed.bigquery === savedParsed.bigquery)
     entry.savedSecondaryVersionId = secondaryMatchesSaved ? secondary.model.getAlternativeVersionId() : null
@@ -859,7 +871,7 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
     if (crossView === 'split') {
       if (secondaryText === undefined) {
         if (primaryText.length > 0) {
-          const parsed = parseCrossEngineSql(primaryText)
+          const parsed = splitForEditing(primaryText)
           if (parsed.ok) {
             primaryText = parsed.sqlserver
             secondaryText = parsed.bigquery
@@ -1385,7 +1397,7 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
   /**
    * Puts a file's text, as read again, in its document (File changed's Yes): one undoable edit of only the part that
    * changed, so the caret stays where it can, with the file's line ending; the document is clean afterwards.
-   * For a Cross-Engine Split tab whose reloaded file is no longer well-formed `-- #Dialect`, transitions cleanly to File view.
+   * A Cross-Engine file that cannot round-trip through both panes stays intact in File view.
    */
   reload(id: string, text: string, eol: LineEnding, file: NonNullable<QueryDocument['file']>): void {
     const document = this.get(id), entry = this.entries.get(id), model = entry?.model
@@ -1393,7 +1405,7 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
     if (entry) { entry.fill?.finish(); entry.fill = undefined }
     if (this.pendingReveal?.id === id) this.dropPendingFocus()
     if (document.multiMode === 'cross' && document.crossView !== 'file' && entry.secondaryModel) {
-      const parsed = parseCrossEngineSql(text)
+      const parsed = splitForEditing(text)
       if (parsed.ok) {
         entry.syncing = true
         try {
@@ -1407,9 +1419,14 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
         this.notifyContentChanged(id)
         return
       }
+      const previous = this.getText(id)
       this.disposeSecondaryModel(id, entry)
       entry.syncing = true
-      try { this.applyTextEdit(model, text, eol) }
+      try {
+        // Undo of Reload must restore the entire previous file, including GoogleSQL.
+        this.replaceModelValue(model, previous, model.getEOL() === '\r\n' ? 'crlf' : 'lf')
+        this.applyTextEdit(model, text, eol)
+      }
       finally { entry.syncing = false }
       entry.edits++
       entry.savedCrossBaseline = { text: model.getValue(), eol }
