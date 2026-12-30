@@ -83,8 +83,8 @@ async function windowStateChecks() {
   const restored = await placement(), bounds = await mainBounds()
   if (restored.outcome === 'sizeOnly') expect([bounds.width, bounds.height]).toEqual([placed.width, placed.height])
   else { expect(restored.outcome).toBe('restored'); expect(bounds).toEqual(placed) }
-  // Redock while SQL stays hidden until quit. Wait for the popout to reach disk first, so an older docked
-  // layout cannot pass this check if the hidden workspace skips its final write.
+  // Returning a popped-out SQL pane while SSIS Studio is active switches Main Window back to SQL Workbench (UI-532).
+  // Switching back to SSIS Studio before quitting still verifies that a hidden SQL workspace flushes its redocked layout on exit.
   await movePane(page, 'explorer', 'right')
   await expect.poll(async () => await x('explorer') > await x('editor')).toBe(true)
   const [explorerWindow] = await Promise.all([
@@ -97,6 +97,10 @@ async function windowStateChecks() {
   await studio.click()
   await expect(pane('editor')).toBeHidden()
   await dockPopoutBack(explorerWindow)
+  await expect(studio).toHaveAttribute('aria-selected', 'false')
+  await expect(pane('explorer')).toBeVisible()
+  await expect(pane('editor')).toBeVisible()
+  await studio.click()
   await expect(studio).toHaveAttribute('aria-selected', 'true')
   await expect(pane('editor')).toBeHidden()
   await application.close()

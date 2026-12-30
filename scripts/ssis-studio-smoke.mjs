@@ -1978,7 +1978,9 @@ try {
     expect(windowLabels).toContain('Reset Window Layout')
     expect(windowLabels).not.toContain('Object Explorer')
     expect(windowLabels).not.toContain('Results')
-    await windowMenu.getByRole('menuitem', { name: 'Solution Explorer', exact: true }).click()
+    const solutionExplorerItem = windowMenu.getByRole('menuitemcheckbox', { name: 'Solution Explorer', exact: true })
+    await expect(solutionExplorerItem).toHaveAttribute('aria-checked', 'false')
+    await solutionExplorerItem.click()
     await expect(ssisPane(page, 'solutionExplorer')).toBeVisible()
 
     await menubar(page).getByRole('menuitem', { name: 'Window', exact: true }).click()
