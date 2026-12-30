@@ -83,6 +83,7 @@ function createFakeHistoryApi(initialMode: QueryHistoryPersistenceMode = 'encryp
         executedAt: input.executedAt ?? Date.now(),
         dialect: input.dialect,
         server: input.server,
+        ...input.target ? { target: input.target } : {},
         ...input.database ? { database: input.database } : {},
         ...input.environment ? { environment: input.environment } : {},
         status: input.status,
@@ -936,6 +937,58 @@ describe('QueryHistoryPanel and QueryHistoryService', () => {
     expect(fake.entries[0]!.errorSummary).toContain('Connection dropped')
   })
 
+  it('reopens the original verified target across duplicate labels and new handles, never a different server or account', async () => {
+    const f = workbenchFixture()
+    cleanups.push(f.dispose)
+    const fake = createFakeHistoryApi('encrypted')
+    Object.assign(f.api, { queryHistory: fake.api })
+    f.api.push(readyBackend())
+    await f.settings.update({ 'environment.queryHistory.enabled': true })
+    const principal = { provider: 'sqlserver' as const, authentication: 'sql' as const, id: 'reader-id' }
+    const stage = { ...connectionInfo('stage'), displayName: 'Reports', server: 'sql-stage', environment: 'Staging', authentication: { principal, credential: { profileId: crypto.randomUUID(), revision: crypto.randomUUID() } } }
+    f.connections.add({ ...stage, id: 'prod', server: 'sql-prod', environment: 'Production' }, connectionOptions)
+    f.connections.add(stage, connectionOptions)
+    const tab = f.documents.create('Reports.sql', 'SELECT 17', 'master', stage.id)
+    f.api.execute.mockResolvedValueOnce({ ok: true, value: queryOutput })
+    await f.queries.execute(tab.id)
+    await vi.waitFor(() => expect(fake.entries).toHaveLength(1))
+    const entry = fake.entries[0]!
+    const reopen = async () => {
+      expect(await f.queryHistory.openInNewTab(entry.id)).toBe(true)
+      return f.documents.active?.connectionId
+    }
+    expect(await reopen()).toBe('stage')
+    expect(entry.target).toEqual({ id: f.connections.get('stage')!.targetId, endpoint: 'sql-stage', principal })
+    expect(JSON.stringify(entry)).not.toContain(stage.authentication.credential.profileId)
+    const live = f.connections.get('stage')!
+    const snapshot = vi.spyOn(f.connections, 'getSnapshot').mockReturnValueOnce([live, { ...live }])
+    try { expect(await reopen()).toBeUndefined() } finally { snapshot.mockRestore() }
+    f.connections.replace('stage', { ...stage, id: 'new-handle', displayName: 'Renamed' }, connectionOptions)
+    expect(await reopen()).toBe('new-handle')
+    f.connections.replace('new-handle', { ...stage, server: 'sql-prod' }, connectionOptions)
+    expect(await reopen()).toBeUndefined()
+    f.connections.replace('stage', { ...stage, authentication: { principal: { ...principal, id: 'another-id' } } }, connectionOptions)
+    expect(await reopen()).toBeUndefined()
+    f.connections.replace('stage', { ...stage, authentication: undefined }, connectionOptions)
+    expect(await reopen()).toBeUndefined()
+    f.connections.replace('stage', { ...stage, providerId: 'bigquery' }, connectionOptions)
+    expect(await reopen()).toBeUndefined()
+    expect(f.api.execute).toHaveBeenCalledTimes(1)
+  })
+
+  it('opens legacy history disconnected even when a single live server has the same name', async () => {
+    const f = workbenchFixture()
+    cleanups.push(f.dispose)
+    const fake = createFakeHistoryApi('encrypted')
+    Object.assign(f.api, { queryHistory: fake.api })
+    f.api.push(readyBackend())
+    f.connections.add({ ...connectionInfo('prod'), displayName: 'Reports' }, connectionOptions)
+    await fake.api.record({ sqlText: 'SELECT 1', dialect: 'sqlserver', server: 'Reports', database: 'Sales', status: 'succeeded', durationMs: 1 })
+    await f.queryHistory.openInNewTab(fake.entries[0]!.id)
+    expect(f.documents.active?.connectionId).toBeUndefined()
+    expect(f.documents.active).toMatchObject({ lastServer: 'Reports', database: 'Sales' })
+  })
+
   it('records a cancelled history entry when the query tab closes mid-flight', async () => {
     const fixture = workbenchFixture()
     cleanups.push(fixture.dispose)
@@ -974,9 +1027,9 @@ describe('QueryHistoryPanel and QueryHistoryService', () => {
     Object.assign(fixture.api, { queryHistory: fake.api })
     fixture.api.push(readyBackend())
 
-    const sqlA = { ...connectionInfo('sql-a'), displayName: 'SQL-A', server: 'sql-a.local', database: 'Sales', environment: 'Production' }
+    const sqlA = { ...connectionInfo('sql-a'), displayName: 'SQL-A', server: 'sql-a.local', database: 'Sales', environment: 'Production', authentication: { principal: { provider: 'sqlserver', authentication: 'sql', id: 'reader' } } as const }
     const sqlB = { ...connectionInfo('sql-b'), displayName: 'SQL-B', server: 'sql-b.local', database: 'Sales', environment: 'Production' }
-    const bqA = { ...connectionInfo('bq-a'), providerId: 'bigquery' as const, displayName: 'BQ-Analytics', server: 'bq-proj-1', database: 'analytics', environment: 'Staging' }
+    const bqA = { ...connectionInfo('bq-a'), providerId: 'bigquery' as const, displayName: 'BQ-Analytics', server: 'bq-proj-1', database: 'analytics', environment: 'Staging', authentication: { principal: { provider: 'bigquery', project: 'bq-proj-1', principal: 'account-a' } } as const }
     fixture.connections.add(sqlA, connectionOptions)
     fixture.connections.add(sqlB, connectionOptions)
     fixture.connections.add(bqA, connectionOptions)
@@ -1019,6 +1072,7 @@ describe('QueryHistoryPanel and QueryHistoryService', () => {
     await vi.waitFor(() => expect(fake.entries).toHaveLength(1))
     expect(fake.entries[0]!.dialect).toBe('sqlserver')
     expect(fake.entries[0]!.server).toBe('SQL-A (+1)')
+    expect(fake.entries[0]!.target).toBeUndefined()
     expect(fake.entries[0]!.rowCount).toBe(20)
     expect(fake.entries[0]!.status).toBe('succeeded')
 
@@ -1112,6 +1166,8 @@ describe('QueryHistoryPanel and QueryHistoryService', () => {
     const sqlEntry = latestTwo.find(e => e.dialect === 'sqlserver')!
     const bqEntry = latestTwo.find(e => e.dialect === 'bigquery')!
     expect(sqlEntry.server).toBe('SQL-A')
+    expect(sqlEntry.target?.id).toBe(fixture.connections.get(sqlA.id)?.targetId)
+    expect(bqEntry.target?.id).toBe(fixture.connections.get(bqA.id)?.targetId)
     expect(sqlEntry.status).toBe('succeeded')
     expect(sqlEntry.rowCount).toBe(7)
     expect(sqlEntry.preview).toContain('dbo.Users')
@@ -1129,6 +1185,13 @@ describe('QueryHistoryPanel and QueryHistoryService', () => {
     })
     await vi.waitFor(() => expect(fake.entries).toHaveLength(8))
     expect(fake.entries.slice(0, 2).every(e => e.status === 'cancelled')).toBe(true)
+
+    await fixture.queryHistory.openInNewTab(bqEntry.id)
+    expect(fixture.documents.active).toMatchObject({ provider: 'bigquery', database: 'analytics', connectionId: bqA.id })
+    fixture.connections.replace(bqA.id, { ...bqA, authentication: { principal: { ...bqA.authentication.principal, principal: 'Account-A' } } }, connectionOptions)
+    await fixture.queryHistory.openInNewTab(bqEntry.id)
+    expect(fixture.documents.active).toMatchObject({ provider: 'bigquery', database: 'analytics' })
+    expect(fixture.documents.active?.connectionId).toBeUndefined()
   })
 
   it('skips background refresh while the Query History tab is hidden and refreshes on reveal', async () => {

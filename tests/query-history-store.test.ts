@@ -432,10 +432,12 @@ describe('QueryHistoryStore encrypted persistence & security', () => {
     const store = new QueryHistoryStore(historyDir, keyStore)
 
     const markerSql = "SELECT 'UNIQUE_PLAINTEXT_MARKER_42', OrderId FROM SalesDB.dbo.SecretOrders WHERE CustomerName = 'AcmeCorpUnique';"
+    const target = { id: 'f8b615f3-20a3-4491-9bc1-fda3236d614f', endpoint: 'sql-stage', principal: { provider: 'sqlserver', authentication: 'sql', id: 'account-unique-01' } } as const
     const recorded = await store.record({
       sqlText: markerSql,
       dialect: 'sqlserver',
       server: 'PROD-SQL-UNIQUE-01',
+      target,
       database: 'SalesDBUnique',
       environment: 'Production',
       status: 'succeeded',
@@ -455,6 +457,7 @@ describe('QueryHistoryStore encrypted persistence & security', () => {
       expect(latin1).not.toContain('AcmeCorpUnique')
       expect(latin1).not.toContain('PROD-SQL-UNIQUE-01')
       expect(latin1).not.toContain('SalesDBUnique')
+      expect(latin1).not.toContain(target.principal.id)
     }
 
     // Reopen fresh store instance and verify decryption works end-to-end
@@ -464,7 +467,9 @@ describe('QueryHistoryStore encrypted persistence & security', () => {
     expect(listed.entries).toHaveLength(1)
     expect(listed.entries[0]!.id).toBe(recorded!.id)
     expect(listed.entries[0]!.server).toBe('PROD-SQL-UNIQUE-01')
+    expect(listed.entries[0]!.target).toEqual(target)
     const fetched = await reloaded.get(recorded!.id)
+    expect(fetched?.target).toEqual(target)
     expect(fetched?.sqlText).toBe(markerSql)
   })
 

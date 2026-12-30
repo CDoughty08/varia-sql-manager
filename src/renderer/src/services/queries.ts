@@ -11,7 +11,7 @@ import { cancelNotesText, sessionCloseNoteText, sessionPromptLimits, type Sessio
 import { defaultSettings, type SettingsValues } from '../../../shared/settings/catalog'
 import type { ClassifiedStatement } from '../../../shared/safety/guardrails'
 import type { LineMapSegment } from '../../../shared/statement-scope'
-import type { QueryHistoryRecordInput } from '../../../shared/query-history'
+import { queryHistoryTargetSchema, type QueryHistoryRecordInput } from '../../../shared/query-history'
 import { EventBus } from '../core/events'
 import { SnapshotStore } from '../core/store'
 import type { Disposable } from '../core/types'
@@ -185,6 +185,14 @@ export const bigQueryDisconnectedSessionMessage = 'This query started a new BigQ
 const bigQueryNoticeMessages: Readonly<Record<SessionNotice, string>> = { restarted: newSessionMessage, lost: bigQueryLostSessionMessage, disconnected: bigQueryDisconnectedSessionMessage }
 /** A live connection: its Advanced properties' command timeout, when the profile set one, wins over Tools › Options. */
 type QueryConnection = ConnectionInfo & ConnectionAvailability & { readonly targetId?: string; readonly options?: { readonly provider?: string; readonly maximumBytesBilled?: number; readonly advanced?: { readonly commandTimeout?: number } } }
+
+function historyTarget(connection: ConnectionInfo): QueryHistoryRecordInput['target'] {
+  if (!connection.targetId || !connection.authentication) return
+  const parsed = queryHistoryTargetSchema.safeParse({
+    id: connection.targetId, endpoint: connection.server, principal: connection.authentication.principal
+  })
+  return parsed.success ? parsed.data : undefined
+}
 /** Failures after which the tab has no session, so no open transaction. */
 const sessionGone: ReadonlySet<ErrorCode | undefined> = new Set<ErrorCode | undefined>(['SESSION_LOST', 'SESSION_CLOSED', 'NOT_CONNECTED', 'CONNECTION_LOST', 'BACKEND_LOST'])
 /** How long ending sessions waits for the queries it cancelled to stop; their sessions close (and roll back) either way. */
@@ -1174,6 +1182,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
       ? settings['queryExecution.bigQuery.maximumBytesBilled'] * 2 ** 30 : undefined
     const resolvedTargets: MultiQueryTarget[] = []
     const identities: MultiTargetIdentity[] = []
+    const historyTargets = new Map<string, QueryHistoryRecordInput['target']>()
     let hasSqlServer = false, hasBigQuery = false
     let maxCommandTimeout: number | undefined
     const mergeTimeout = (connection: QueryConnection) => {
@@ -1205,6 +1214,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
         mergeTimeout(connection)
         const label = cleanMultiLabel(target.label)
         const database = provider === 'sqlserver' && target.database !== undefined ? cleanSqlServerDatabase(target.database) : undefined
+        historyTargets.set(target.connectionId, historyTarget(connection))
         resolvedTargets.push({ ...target, label, ...database !== undefined ? { database } : {} })
         identities.push({
           targetKey: target.targetKey,
@@ -1222,6 +1232,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
         const connection = this.getConnection(target.connectionId)
         if (!isLiveConnection(connection)) continue
         seenConnections.add(connection.id)
+        historyTargets.set(connection.id, historyTarget(connection))
         const provider: ProviderId = connection.providerId === 'bigquery' ? 'bigquery' : 'sqlserver'
         if (provider === 'bigquery') hasBigQuery = true; else hasSqlServer = true
         mergeTimeout(connection)
@@ -1432,6 +1443,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
             sqlText: payload.scripts.sqlserver,
             dialect: 'sqlserver',
             server: sqlTargets.length === 1 ? sqlTargets[0]!.label : `${sqlTargets[0]!.label} (+${sqlTargets.length - 1})`,
+            target: sqlTargets.length === 1 ? historyTargets.get(sqlTargets[0]!.connectionId) : undefined,
             ...sqlTargets[0]?.database ? { database: sqlTargets[0].database } : {},
             ...sqlTargets[0]?.environment ? { environment: sqlTargets[0].environment } : {},
             durationMs,
@@ -1445,6 +1457,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
             sqlText: payload.scripts.bigquery,
             dialect: 'bigquery',
             server: bqTargets.length === 1 ? bqTargets[0]!.label : `${bqTargets[0]!.label} (+${bqTargets.length - 1})`,
+            target: bqTargets.length === 1 ? historyTargets.get(bqTargets[0]!.connectionId) : undefined,
             ...bqTargets[0]?.database ? { database: bqTargets[0].database } : {},
             ...bqTargets[0]?.environment ? { environment: bqTargets[0].environment } : {},
             durationMs,
@@ -1459,6 +1472,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
           sqlText: payload.sql,
           dialect,
           server: identities.length === 1 ? identities[0]!.label : `${identities[0]!.label} (+${identities.length - 1})`,
+          target: identities.length === 1 ? historyTargets.get(identities[0]!.connectionId) : undefined,
           ...identities[0]?.database ? { database: identities[0].database } : {},
           ...identities[0]?.environment ? { environment: identities[0].environment } : {},
           durationMs,
@@ -1947,6 +1961,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
         sqlText: sql,
         dialect: bigQuery ? 'bigquery' : 'sqlserver',
         server: connection.displayName || connection.server,
+        target: historyTarget(connection),
         ...db ? { database: db } : {},
         ...connection.environment ? { environment: connection.environment } : {},
         status,
