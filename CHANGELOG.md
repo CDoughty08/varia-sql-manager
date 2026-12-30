@@ -4,6 +4,7 @@
 
 ### Changes to everyday use
 
+- **Add Variable** and **Edit Value** require a fresh sensitive value after you leave the tab. To save a blank String, select **Use an empty string**.
 - **Clone Environment** opens for sensitive variables named `constructor` or `toString`. If the environment editor stops, you can retry in that tab without reloading the workbench.
 - When **New Query** takes its target from Object Explorer, an unavailable selection opens a disconnected tab even if another server is connected.
 - **Dual-Dialect Split** keeps the query in File view when a switch would lose leading comments or change the file layout. The unsaved marker and Undo history stay intact.
