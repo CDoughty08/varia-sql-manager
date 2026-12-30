@@ -24,21 +24,79 @@ internal static class JsonBridge
     /// strict UTF-8, bounded depth and sizes, fully consumed). Throws only <see cref="ProtocolException"/>.
     /// With <paramref name="sensitive"/> (connect requests) the intermediate JSON is sized never to regrow and is zeroed
     /// afterwards; the returned element's own copy and any managed strings cannot be zeroed.</summary>
-    public static JsonElement ParseControl(ReadOnlySpan<byte> body, bool sensitive = false)
+    public static JsonElement ParseControl(ReadOnlySpan<byte> body, bool sensitive = false) =>
+        ParseControl(body, sensitive, sensitivePool: null);
+
+    internal static JsonElement ParseControl(ReadOnlySpan<byte> body, bool sensitive, ArrayPool<byte>? sensitivePool)
     {
-        // JSON needs at most 6 bytes per MessagePack byte (a control character becomes \u00XX).
-        var buffer = new ArrayBufferWriter<byte>(sensitive ? body.Length * 6 + 1024 : Math.Clamp(body.Length * 2, 256, 1 << 20));
-        try
+        if (sensitive)
         {
+            // SensitiveBufferWriter zeroes the entire backing array (including unflushed slack bytes written before a throw)
+            // on every growth and on disposal before returning to the pool.
+            using var zeroing = new SensitiveBufferWriter(checked(body.Length * 6 + 1024), sensitivePool);
             var reader = new MsgPackReader(body);
-            using (var writer = new Utf8JsonWriter(buffer, WriterOptions)) ToJson(ref reader, writer);
+            using (var writer = new Utf8JsonWriter(zeroing, WriterOptions)) ToJson(ref reader, writer);
             if (reader.Remaining > 0) throw new ProtocolException("TRAILING", reader.Consumed);
-            using var document = JsonDocument.Parse(buffer.WrittenMemory, ControlDocumentOptions);
+            using var document = JsonDocument.Parse(zeroing.WrittenMemory, ControlDocumentOptions);
             return document.RootElement.Clone();
         }
-        finally
+        var buffer = new ArrayBufferWriter<byte>(Math.Clamp(body.Length * 2, 256, 1 << 20));
+        var plainReader = new MsgPackReader(body);
+        using (var writer = new Utf8JsonWriter(buffer, WriterOptions)) ToJson(ref plainReader, writer);
+        if (plainReader.Remaining > 0) throw new ProtocolException("TRAILING", plainReader.Consumed);
+        using var plainDocument = JsonDocument.Parse(buffer.WrittenMemory, ControlDocumentOptions);
+        return plainDocument.RootElement.Clone();
+    }
+
+    private sealed class SensitiveBufferWriter : IBufferWriter<byte>, IDisposable
+    {
+        private readonly ArrayPool<byte> pool;
+        private byte[]? buffer;
+        private int written;
+
+        public SensitiveBufferWriter(int initialCapacity, ArrayPool<byte>? pool)
         {
-            if (sensitive) CryptographicOperations.ZeroMemory(MemoryMarshal.AsMemory(buffer.WrittenMemory).Span);
+            this.pool = pool ?? ArrayPool<byte>.Shared;
+            buffer = this.pool.Rent(Math.Max(256, initialCapacity));
+        }
+
+        public ReadOnlyMemory<byte> WrittenMemory => buffer is null ? ReadOnlyMemory<byte>.Empty : buffer.AsMemory(0, written);
+
+        public void Advance(int count)
+        {
+            if (count < 0 || buffer is null || count > buffer.Length - written) throw new InvalidOperationException();
+            written += count;
+        }
+
+        public Memory<byte> GetMemory(int sizeHint = 0) { Ensure(sizeHint); return buffer.AsMemory(written); }
+        public Span<byte> GetSpan(int sizeHint = 0) { Ensure(sizeHint); return buffer.AsSpan(written); }
+
+        private void Ensure(int sizeHint)
+        {
+            if (sizeHint <= 0) sizeHint = 1;
+            if (buffer is not null && buffer.Length - written >= sizeHint) return;
+            var required = checked(written + sizeHint);
+            var current = buffer?.Length ?? 0;
+            var doubled = current <= Array.MaxLength / 2 ? current * 2 : Array.MaxLength;
+            var next = pool.Rent(Math.Max(required, doubled));
+            if (buffer is not null)
+            {
+                if (written > 0) buffer.AsSpan(0, written).CopyTo(next);
+                CryptographicOperations.ZeroMemory(buffer);
+                pool.Return(buffer);
+            }
+            buffer = next;
+        }
+
+        public void Dispose()
+        {
+            if (buffer is not null)
+            {
+                CryptographicOperations.ZeroMemory(buffer);
+                pool.Return(buffer);
+                buffer = null;
+            }
+            written = 0;
         }
     }
 

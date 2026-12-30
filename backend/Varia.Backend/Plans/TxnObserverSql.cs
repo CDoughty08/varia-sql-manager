@@ -27,7 +27,8 @@ internal static class TxnObserverSql
         SELECT CAST(1 AS int);
         SELECT TOP (1)
             CONVERT(int, s.open_transaction_count) AS open_transaction_count,
-            DATEDIFF_BIG(millisecond, at.transaction_begin_time, SYSDATETIME()) AS tran_elapsed_ms
+            at.transaction_begin_time AS tran_begin_time,
+            SYSDATETIME() AS server_now
         FROM sys.dm_exec_sessions s
         INNER JOIN sys.dm_exec_connections c ON c.session_id = s.session_id
         LEFT JOIN sys.dm_tran_session_transactions st ON st.session_id = s.session_id AND st.is_user_transaction = 1

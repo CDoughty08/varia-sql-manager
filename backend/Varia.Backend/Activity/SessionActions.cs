@@ -615,12 +615,13 @@ internal sealed partial class SessionActions
             command.Parameters.Add(new SqlParameter(parameter.Name, parameter.Type) { Value = value(parameter) ?? DBNull.Value, Size = parameter.Size > 0 ? parameter.Size : 0 });
         // SqlSequentialTextReader.ReadAsync does not wire CancellationToken into the underlying TDS socket read, so
         // cancel the command directly on budget/user cancellation (matching LivePlanSampler / ActualPlanCapture).
+        token.ThrowIfCancellationRequested();
         using var cancel = token.Register(() =>
         {
             try { command.Cancel(); }
             catch (Exception error) when (error is InvalidOperationException or SqlException or ObjectDisposedException) { }
         });
-        var reader = await command.ExecuteReaderAsync(CommandBehavior.SequentialAccess, token).ConfigureAwait(false);
+        var reader = await command.ExecuteReaderAsync(CommandBehavior.SequentialAccess, CancellationToken.None).ConfigureAwait(false);
         return await ReadSequentialPlanRowAsync(reader, statement.Columns, maxUtf8Bytes, command.Cancel, token).ConfigureAwait(false);
     }
 
@@ -634,17 +635,26 @@ internal sealed partial class SessionActions
         var abortedOversized = false;
         try
         {
+            token.ThrowIfCancellationRequested();
             if (reader.FieldCount != expectedColumns.Count || Enumerable.Range(0, reader.FieldCount).Any(index => !string.Equals(reader.GetName(index), expectedColumns[index], StringComparison.OrdinalIgnoreCase)))
                 throw new RequestException("BACKEND_ERROR", "An Activity Monitor statement returned columns other than the ones it declares.");
             var rows = new List<object?[]>(1);
-            if (!await reader.ReadAsync(token).ConfigureAwait(false))
+            if (!await reader.ReadAsync(CancellationToken.None).ConfigureAwait(false))
+            {
+                token.ThrowIfCancellationRequested();
                 return (rows, false);
+            }
+            token.ThrowIfCancellationRequested();
             var planCol = reader.FieldCount - 1;
             var row = new object?[reader.FieldCount];
             for (var index = 0; index < planCol; index++)
-                row[index] = await reader.IsDBNullAsync(index, token).ConfigureAwait(false) ? null : reader.GetValue(index);
-            if (!await reader.IsDBNullAsync(planCol, token).ConfigureAwait(false))
             {
+                row[index] = await reader.IsDBNullAsync(index, CancellationToken.None).ConfigureAwait(false) ? null : reader.GetValue(index);
+                token.ThrowIfCancellationRequested();
+            }
+            if (!await reader.IsDBNullAsync(planCol, CancellationToken.None).ConfigureAwait(false))
+            {
+                token.ThrowIfCancellationRequested();
                 string? text;
                 long utf8Bytes;
                 bool tooLarge;
@@ -662,13 +672,14 @@ internal sealed partial class SessionActions
                     row[planCol] = new BoundedPlanText(text, utf8Bytes);
                 }
             }
+            token.ThrowIfCancellationRequested();
             rows.Add(row);
             return (rows, abortedOversized);
         }
         finally
         {
             try { await reader.DisposeAsync().ConfigureAwait(false); }
-            catch (SqlException) when (abortedOversized) { }
+            catch (Exception error) when ((abortedOversized || token.IsCancellationRequested) && error is SqlException or InvalidOperationException or IOException) { }
         }
     }
 

@@ -121,6 +121,40 @@ static class TransactionObserverChecks
             session.Exit();
         }
 
+        // #1773: TxnObserverSql must not rely on SQL Server 2016+ DATEDIFF_BIG, and ComputeTransactionElapsedMs must handle >24 days and negative skew.
+        var begin = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Unspecified);
+        var fortyDaysLater = begin.AddDays(40).AddMilliseconds(250);
+        check(TxnObserverSql.All.All(sql => !sql.Contains("DATEDIFF_BIG", StringComparison.OrdinalIgnoreCase)
+                && sql.Contains("at.transaction_begin_time AS tran_begin_time", StringComparison.Ordinal)
+                && sql.Contains("SYSDATETIME() AS server_now", StringComparison.Ordinal))
+            && SqlService.ComputeTransactionElapsedMs(begin, fortyDaysLater) == (40L * 86_400_000L + 250L)
+            && SqlService.ComputeTransactionElapsedMs(fortyDaysLater, begin) == 0L,
+            "TxnObserverSql avoids SQL Server 2016+ DATEDIFF_BIG and ComputeTransactionElapsedMs computes >24d durations and clamps negative skew cleanly");
+
+        // #1773: A stale trackerSeq (e.g. concurrent query/transaction action/close advanced sequence) must fence the entire returned tuple to default.
+        var trackerForMethod = typeof(SqlService).GetMethod("TrackerFor", flags)!;
+        var tracker = trackerForMethod.Invoke(service, [session])!;
+        var advanceMethod = tracker.GetType().GetMethod("AdvanceSequence")!;
+        var currentSeq = (long)advanceMethod.Invoke(tracker, null)!;
+        observerCalled = false;
+        var stalePreCheck = await (Task<(int? TranCount, string? TranState, string? XactState, long? TranOpenedAt)>)observeMethod.Invoke(
+            service, [connectionId, "master", session, true, true, false, currentSeq - 1, CancellationToken.None])!;
+        check(!observerCalled && stalePreCheck == default,
+            $"ObserveTransactionAfterExecutionAsync with stale trackerSeq short-circuits and returns fenced default tuple: observer={observerCalled} {stalePreCheck}");
+
+        // Sequence advancing mid-observation (while DMV query is in flight) must also fence the entire returned tuple.
+        service.ObserverFault = _ =>
+        {
+            observerCalled = true;
+            advanceMethod.Invoke(tracker, null);
+            return new InvalidOperationException("simulated-dmv-fail");
+        };
+        var racedMidObserve = await (Task<(int? TranCount, string? TranState, string? XactState, long? TranOpenedAt)>)observeMethod.Invoke(
+            service, [connectionId, "master", session, true, true, false, currentSeq, CancellationToken.None])!;
+        check(observerCalled && racedMidObserve == default,
+            $"ObserveTransactionAfterExecutionAsync fences the entire returned tuple when sequence advances mid-observation: {racedMidObserve}");
+        service.ObserverFault = _ => { observerCalled = true; return new InvalidOperationException("observer-denied"); };
+
         // 5. query.transactionAction validation, closed-session, and busy-session guards.
         var json = new JsonSerializerOptions(JsonSerializerDefaults.Web);
         async Task<(string Code, string? Message)> DispatchRaw(object payload)

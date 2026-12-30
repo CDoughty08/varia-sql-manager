@@ -1209,6 +1209,103 @@ internal static class DeadlockChecks
         try { service.DispatchAsync("deadlocks.get", JsonSerializer.SerializeToElement(new DeadlocksGetArgs(Guid.NewGuid().ToString(), Guid.NewGuid().ToString(), "bad\nid"), json), json).GetAwaiter().GetResult(); }
         catch (RequestException ex) when (ex.Code == "INVALID_PARAMS") { invalid++; }
         check(invalid == 2, "DeadlockReader rejects out-of-range limit and control characters in deadlockId");
+
+        // Early-break command cancellation and pool teardown checks (#1772).
+        var capCancels = 0;
+        var capReader = new FakeDeadlockDataReader(
+            [["row1"], ["row2"], ["row3"]],
+            disposeError: CreateSqlException(0, "Operation cancelled by user."));
+        var (capRows, capCancelled) = DeadlockReader.ReadBoundedRowsAsync(
+            capReader, rowCap: 2, readBudget: null, () => capCancels++, CancellationToken.None).GetAwaiter().GetResult();
+        check(capCancelled && capCancels == 1 && capReader.Disposed && capRows.Count == 2 && capReader.ValuesRead == 2,
+            $"DeadlockReader.ReadBoundedRowsAsync cancels command before reading past rowCap and swallows cancel DisposeAsync error (cancelled={capCancelled}, cancels={capCancels}, rows={capRows.Count}, read={capReader.ValuesRead})");
+
+        var budgetCancels = 0;
+        var budgetReader = new FakeDeadlockDataReader(
+            [[new string('a', 100)], [new string('b', 100)], [new string('c', 100)]]);
+        var budget = new DeadlockReader.ReadCharBudget(150);
+        var (budgetRows, budgetCancelled) = DeadlockReader.ReadBoundedRowsAsync(
+            budgetReader, rowCap: 10, budget,
+            () => { budgetCancels++; throw new ObjectDisposedException("SqlCommand"); },
+            CancellationToken.None).GetAwaiter().GetResult();
+        check(budgetCancelled && budgetCancels == 1 && budget.Exceeded && budgetReader.Disposed && budgetRows.Count == 1,
+            $"DeadlockReader.ReadBoundedRowsAsync cancels command on readBudget overflow and swallows ObjectDisposedException (cancelled={budgetCancelled}, cancels={budgetCancels}, rows={budgetRows.Count})");
+
+        var cleanReader = new FakeDeadlockDataReader([["only"]]);
+        var cleanCancels = 0;
+        var (cleanRows, cleanCancelled) = DeadlockReader.ReadBoundedRowsAsync(
+            cleanReader, rowCap: 1, readBudget: null, () => cleanCancels++, CancellationToken.None).GetAwaiter().GetResult();
+        check(!cleanCancelled && cleanCancels == 0 && cleanReader.Disposed && cleanRows.Count == 1,
+            "DeadlockReader.ReadBoundedRowsAsync does not send spurious Cancel when exact rowCap rows reach EOF cleanly");
+
+        using var liveHost = new SqlService();
+        using var liveSvc = new LiveService((ILiveHost)liveHost, LiveCatalog.Current);
+        var dlReader = new DeadlockReader(liveHost, liveSvc);
+        using (var cancelCts = new CancellationTokenSource())
+        {
+            cancelCts.Cancel();
+            var cancelledOpenConn = new SqlConnection("Data Source=offline;Pooling=true");
+            dlReader.ReleaseConnectionAsync(cancelledOpenConn, opened: false, healthy: false, cancelCts.Token).GetAwaiter().GetResult();
+            var clearsAfterCancelledOpen = dlReader.PoolClears;
+
+            var unhealthyConn = new SqlConnection("Data Source=offline;Pooling=true");
+            dlReader.ReleaseConnectionAsync(unhealthyConn, opened: true, healthy: false, CancellationToken.None).GetAwaiter().GetResult();
+            var clearsAfterUnhealthy = dlReader.PoolClears;
+
+            var healthyConn = new SqlConnection("Data Source=offline;Pooling=true");
+            dlReader.ReleaseConnectionAsync(healthyConn, opened: true, healthy: true, CancellationToken.None).GetAwaiter().GetResult();
+            var clearsAfterHealthy = dlReader.PoolClears;
+
+            check(clearsAfterCancelledOpen == 0 && clearsAfterUnhealthy == 1 && clearsAfterHealthy == 1
+                && cancelledOpenConn.ConnectionString.Length == 0 && unhealthyConn.ConnectionString.Length == 0 && healthyConn.ConnectionString.Length == 0,
+                $"DeadlockReader.ReleaseConnectionAsync clears pool on unhealthy connection, skips ClearPool on cancelled unopened/healthy connections, and disposes all (clears={clearsAfterCancelledOpen}/{clearsAfterUnhealthy}/{clearsAfterHealthy})");
+        }
+    }
+
+    private sealed class FakeDeadlockDataReader(object?[][] rows, Exception? disposeError = null) : System.Data.Common.DbDataReader
+    {
+        private int index = -1;
+        public bool Disposed { get; private set; }
+        public int ValuesRead { get; private set; }
+        public override int FieldCount => rows.Length > 0 ? rows[0].Length : 0;
+        public override bool HasRows => rows.Length > 0;
+        public override bool IsClosed => Disposed;
+        public override int RecordsAffected => -1;
+        public override int Depth => 0;
+        public override object this[int ordinal] => GetValue(ordinal);
+        public override object this[string name] => throw new NotSupportedException();
+        public override bool Read() => ++index < rows.Length;
+        public override Task<bool> ReadAsync(CancellationToken cancellationToken) => Task.FromResult(Read());
+        public override bool IsDBNull(int ordinal) => rows[index][ordinal] is null;
+        public override Task<bool> IsDBNullAsync(int ordinal, CancellationToken cancellationToken) => Task.FromResult(IsDBNull(ordinal));
+        public override object GetValue(int ordinal) { ValuesRead++; return rows[index][ordinal]!; }
+        public override ValueTask DisposeAsync()
+        {
+            Disposed = true;
+            if (disposeError is not null) return ValueTask.FromException(disposeError);
+            return ValueTask.CompletedTask;
+        }
+        public override bool NextResult() => false;
+        public override bool GetBoolean(int ordinal) => throw new NotSupportedException();
+        public override byte GetByte(int ordinal) => throw new NotSupportedException();
+        public override long GetBytes(int ordinal, long dataOffset, byte[]? buffer, int bufferOffset, int length) => throw new NotSupportedException();
+        public override char GetChar(int ordinal) => throw new NotSupportedException();
+        public override long GetChars(int ordinal, long dataOffset, char[]? buffer, int bufferOffset, int length) => throw new NotSupportedException();
+        public override string GetDataTypeName(int ordinal) => "nvarchar";
+        public override DateTime GetDateTime(int ordinal) => throw new NotSupportedException();
+        public override decimal GetDecimal(int ordinal) => throw new NotSupportedException();
+        public override double GetDouble(int ordinal) => throw new NotSupportedException();
+        public override System.Collections.IEnumerator GetEnumerator() => throw new NotSupportedException();
+        public override Type GetFieldType(int ordinal) => typeof(string);
+        public override float GetFloat(int ordinal) => throw new NotSupportedException();
+        public override Guid GetGuid(int ordinal) => throw new NotSupportedException();
+        public override short GetInt16(int ordinal) => throw new NotSupportedException();
+        public override int GetInt32(int ordinal) => throw new NotSupportedException();
+        public override long GetInt64(int ordinal) => throw new NotSupportedException();
+        public override string GetName(int ordinal) => "c" + ordinal;
+        public override int GetOrdinal(string name) => throw new NotSupportedException();
+        public override string GetString(int ordinal) => (string)GetValue(ordinal);
+        public override int GetValues(object[] values) => throw new NotSupportedException();
     }
 
     private static SqlException CreateSqlException(int number, string message)
