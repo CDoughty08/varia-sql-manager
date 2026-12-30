@@ -11,7 +11,7 @@ import { contextRecord } from '../src/shared/commands/context-keys'
 import type { SsisConnectionManagerView } from '../src/shared/ssis-studio/connections'
 import type { SsisDataFlowComponentDto, SsisDataFlowPathDto } from '../src/shared/ssis-studio/dataflow'
 import { parseExecuteSqlConfig } from '../src/shared/ssis-studio/editor-codecs'
-import type { SsisExecutableDto, SsisPackageGraphDto, SsisPrecedenceConstraintDto } from '../src/shared/ssis-studio/graph'
+import type { SsisCanvasLayoutDto, SsisExecutableDto, SsisPackageGraphDto, SsisPrecedenceConstraintDto } from '../src/shared/ssis-studio/graph'
 import { resolveBuiltin } from '../src/shared/theme/resolve'
 import { CommandService } from '../src/renderer/src/core/commands'
 import { ssisStudioContribution } from '../src/renderer/src/contributions/ssis-studio'
@@ -24,7 +24,7 @@ import { registerSsisCanvasController } from '../src/renderer/src/ssis-studio/ca
 import { buildSingleExecOverflowItems } from '../src/renderer/src/ssis-studio/canvas/CanvasSelectionOverflow'
 import ColumnLineagePanel from '../src/renderer/src/ssis-studio/canvas/ColumnLineagePanel'
 import ControlFlowCanvasView from '../src/renderer/src/ssis-studio/canvas/ControlFlowCanvasView'
-import { buildControlFlowScene, computeAutoPositions, ControlFlowHistory, moveNodesLayoutOnly, toggleContainerCollapsedLayoutOnly } from '../src/renderer/src/ssis-studio/canvas/ControlFlowGraph'
+import { buildControlFlowScene, computeAutoPositions, ControlFlowHistory, moveNodesLayoutOnly, nudgeNodesLayoutOnly, toggleContainerCollapsedLayoutOnly } from '../src/renderer/src/ssis-studio/canvas/ControlFlowGraph'
 import { buildDataFlowScene, DataFlowHistory, moveComponentsLayoutOnly } from '../src/renderer/src/ssis-studio/canvas/DataFlowGraph'
 import { PackageDesignerSessionStore } from '../src/renderer/src/ssis-studio/canvas/PackageDesignerSessionStore'
 import DerivedColumnEditor from '../src/renderer/src/ssis-studio/editors/DerivedColumnEditor'
@@ -71,6 +71,7 @@ vi.mock('../src/renderer/src/ssis-studio/canvas/SsisCanvasEngine', () => {
     zoomToFit() {}
     update() {}
     updateDataFlow() {}
+    redraw() {}
     colors() {}
     dispose() {}
   }
@@ -232,8 +233,11 @@ describe('UI-130: Execute SQL Task per-source-type text isolation', () => {
     const { host, apply } = openEditor(variableTask('SQLTask:SqlStatementSourceType="DirectInput" SQLTask:SqlStatementSource="SELECT 1"'), onApply)
     for (const [type, message] of [['Variable', 'Enter the variable that holds the SQL statement.'], ['FileConnection', 'Enter the file connection that holds the SQL statement.']] as const) {
       act(() => { setField(host.querySelector<HTMLSelectElement>('select[aria-label="SQL Source Type"]')!, type) })
+      // Only a direct child of `.ssis-ed-field` gets the width and height of a field.
+      expect(host.querySelector('.ssis-ed-field > input[aria-label="SQL Statement Source"]')).not.toBeNull()
       act(() => { [...host.querySelectorAll<HTMLButtonElement>('[role="tab"]')].at(-1)!.click() })
       apply()
+      expect(host.querySelector('.ssis-ed-field > input[aria-label="SQL Statement Source"]')).not.toBeNull()
       const field = host.querySelector<HTMLInputElement>('input[aria-label="SQL Statement Source"]')!
       expect(host.querySelector('[role="alert"]')?.textContent).toBe(message)
       expect(field.getAttribute('aria-invalid')).toBe('true')
@@ -385,6 +389,95 @@ describe('UI-132: Fit to view wraps large auto-layouts and fits oversized diagra
     const components = comps(16), flow = buildDataFlowScene(components, [], noLayout)
     const moved = buildDataFlowScene(components, [], moveComponentsLayoutOnly(components, [], noLayout, new Set(['C0']), 0, -20))
     expect(moved.components.slice(1).map(({ x, y }) => ({ x, y }))).toEqual(flow.components.slice(1).map(({ x, y }) => ({ x, y })))
+  })
+
+  const seeded = (seed: number) => () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff }
+  const directions = [[8, 0], [0, 8], [-8, 0], [0, -8]] as const
+
+  it('keeps the other containers of a wrapped package in place while a task in one of them is nudged', () => {
+    const boxes = ['Extract', 'Stage', 'Load', 'Publish'].map(name => makeExec(name, name, 'Sequence', { isContainer: true, executables: execs(2, `${name}T`).map(task => ({ ...task, refId: `Package\\${name}\\${task.id}` })) }))
+    const before = buildControlFlowScene(boxes, [], noLayout, 'Package')
+    expect(before.wrappedScopes.has(null)).toBe(true)
+    for (const [dx, dy] of directions.slice(2)) {
+      let layout: SsisCanvasLayoutDto = noLayout
+      for (let press = 0; press < 5; press++) {
+        layout = nudgeNodesLayoutOnly(boxes, [], layout, new Set(['PublishT0']), dx, dy)
+        const after = buildControlFlowScene(boxes, [], layout, 'Package')
+        for (const node of before.nodes.filter(({ id }) => !id.startsWith('Publish'))) expect(after.nodeById.get(node.id), `${node.id} after ${press + 1} presses`).toMatchObject({ x: node.x, y: node.y })
+      }
+    }
+    expect(noLayout.nodes).toEqual({})
+  })
+
+  it('moves a node of a wrapped package as if every node had been saved where it is drawn', () => {
+    let wrapped = 0
+    for (let seed = 1; seed <= 60; seed++) {
+      const random = seeded(seed), upTo = (n: number) => Math.floor(random() * n)
+      const linksIn = (list: readonly SsisExecutableDto[]) => [...new Map(Array.from({ length: upTo(6) }, () => [upTo(list.length), upTo(list.length)] as const).filter(([a, b]) => a < b).map(([a, b]) => [`${a}>${b}`, link(list[a]!, list[b]!)])).values()]
+      const tasks = execs(3 + upTo(18)).map(task => {
+        if (random() > 0.3) return task
+        const executables = execs(1 + upTo(13), `${task.id}K`).map(child => ({ ...child, refId: `${task.refId}\\${child.id}` }))
+        return { ...task, kind: 'Sequence' as const, isContainer: true, executables, precedenceConstraints: linksIn(executables) }
+      }), links = linksIn(tasks)
+      // Some have been arranged in part.
+      const nodes = seed % 3 ? {} : Object.fromEntries(tasks.filter(() => random() < 0.3).map(task => [task.refId, { x: upTo(2000), y: upTo(1200), width: 228, height: 64 }]))
+      const draw = (layout: SsisCanvasLayoutDto) => buildControlFlowScene(tasks, links, layout, 'Package')
+      const places = (scene: ReturnType<typeof draw>) => scene.nodes.map(({ id, x, y }) => [id, x, y])
+      const first = draw({ ...noLayout, nodes }), moving = new Set([first.nodes[upTo(first.nodes.length)]!.id])
+      const asDrawn = { ...nodes, ...Object.fromEntries(first.nodes.filter(node => first.wrappedScopes.has(node.parentId)).map(({ executable, x, y, width, height, parentId }) => {
+        const shift = (parentId && first.shifts.get(parentId)) || { x: 0, y: 0 }
+        return [executable.refId, { x: x - shift.x, y: y - shift.y, width, height }]
+      })) }
+      if (first.wrappedScopes.size > 0) wrapped++
+      expect(places(draw({ ...noLayout, nodes: asDrawn }))).toEqual(places(first))
+      for (const [dx, dy] of directions) {
+        let layout: SsisCanvasLayoutDto = { ...noLayout, nodes }, saved: SsisCanvasLayoutDto = { ...noLayout, nodes: asDrawn }
+        for (let press = 0; press < 8; press++) {
+          layout = nudgeNodesLayoutOnly(tasks, links, layout, moving, dx, dy)
+          saved = nudgeNodesLayoutOnly(tasks, links, saved, moving, dx, dy)
+          // In a package arranged in part, the row without positions goes on following the size of a container in it.
+          const follows = seed % 3 ? 0 : 8 * (press + 1), expected = draw(saved)
+          const off = draw(layout).nodes.filter(({ id, x, y }) => Math.max(Math.abs(x - expected.nodeById.get(id)!.x), Math.abs(y - expected.nodeById.get(id)!.y)) > follows)
+          expect(off.map(({ id }) => id), `package ${seed}, ${[...moving]} by ${dx},${dy}, press ${press + 1}`).toEqual([])
+        }
+      }
+    }
+    expect(wrapped).toBeGreaterThan(30)
+  })
+
+  it('moves a component of a wrapped Data Flow as if every component had been saved where it is drawn', () => {
+    let wrapped = 0
+    for (let seed = 1; seed <= 60; seed++) {
+      const random = seeded(seed), upTo = (n: number) => Math.floor(random() * n)
+      const list = comps(6 + upTo(20)), paths = list.slice(1).flatMap((comp, i) => random() < 0.3 ? [path(list[upTo(i + 1)]!, comp)] : [])
+      const nodes = seed % 3 ? {} : Object.fromEntries(list.filter(() => random() < 0.3).map(comp => [comp.refId, { x: upTo(2000), y: upTo(1200), width: 246, height: 56 }]))
+      const draw = (layout: SsisCanvasLayoutDto) => buildDataFlowScene(list, paths, layout)
+      const places = (scene: ReturnType<typeof draw>) => scene.components.map(({ id, x, y }) => [id, x, y])
+      const first = draw({ ...noLayout, nodes }), moving = new Set([list[upTo(list.length)]!.id])
+      const asDrawn = first.wrapped ? Object.fromEntries(first.components.map(({ refId, x, y }) => [refId, { x, y, width: 246, height: 56 }])) : nodes
+      if (first.wrapped) wrapped++
+      for (const [dx, dy] of directions) {
+        let layout: SsisCanvasLayoutDto = { ...noLayout, nodes }, saved: SsisCanvasLayoutDto = { ...noLayout, nodes: asDrawn }
+        for (let press = 0; press < 8; press++) {
+          layout = moveComponentsLayoutOnly(list, paths, layout, moving, dx, dy)
+          saved = moveComponentsLayoutOnly(list, paths, saved, moving, dx, dy)
+          expect(places(draw(layout)), `flow ${seed}, ${[...moving]} by ${dx},${dy}, press ${press + 1}`).toEqual(places(draw(saved)))
+        }
+        // The first press takes nothing else along: a component only gives way to one that comes too close.
+        const one = draw(moveComponentsLayoutOnly(list, paths, { ...noLayout, nodes }, moving, dx, -2))
+        if (first.wrapped && dx === 0) expect(places(one).filter(([id], i) => !moving.has(id as string) && places(first)[i]!.join() !== places(one)[i]!.join())).toEqual([])
+      }
+    }
+    expect(wrapped).toBeGreaterThan(20)
+  })
+
+  it('leaves what is around a wrapped block in place when a container in it collapses', () => {
+    const box = (name: string, inner: readonly SsisExecutableDto[]) => makeExec(name, name, 'Sequence', { isContainer: true, executables: inner.map(task => ({ ...task, refId: `Package\\${name}\\${task.id}` })) })
+    const boxes = [box('T0', [box('T0K0', execs(2, 'A')), ...execs(1, 'B')]), box('T1', execs(2, 'C')), box('T2', execs(2, 'D')), box('T3', execs(2, 'E'))]
+    const before = buildControlFlowScene(boxes, [], noLayout, 'Package')
+    expect(before.wrappedScopes.has(null)).toBe(true)
+    const after = buildControlFlowScene(boxes, [], toggleContainerCollapsedLayoutOnly(boxes, [], noLayout, 'T0K0'), 'Package')
+    for (const id of ['T0', 'T1', 'T2', 'T3']) expect(after.nodeById.get(id), id).toMatchObject({ x: before.nodeById.get(id)!.x, y: before.nodeById.get(id)!.y })
   })
 
   it('gives a large block about the shape of a view', () => {
@@ -939,6 +1032,20 @@ describe('UI-244: Canvas engine preload and the first drawing', () => {
     for (const part of ['.ssis-canvas-hud-bl', '.ssis-minimap', '.ssis-canvas-empty-hint', '.ssis-canvas-surface > canvas']) expect(rule).toContain(part)
   })
 
+  it('has the zoom figure of the drawing before the browser paints it', async () => {
+    const host = mount(canvasView())
+    await engineMounted()
+    const figure = host.querySelector('.ssis-hud-zoom-pct')!
+    expect(figure.textContent).toBe('100%')
+    ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = false
+    cleanups.push(() => { (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true })
+    fakeEngineHooks.lastOpts!.onCameraChanged!({ x: 0, y: 0, scale: 0.45 }, 960, 600, false)
+    fakeEngineHooks.lastOpts!.onDrawn!()
+    // Microtasks run at the end of the frame's callback, before its paint.
+    await Promise.resolve()
+    expect([undrawn(host), figure.textContent]).toEqual([false, '45%'])
+  })
+
   it('never leaves the canvas hidden when no drawing comes', async () => {
     fakeEngineHooks.canDraw = false
     const waiting = mount(canvasView())
@@ -1070,10 +1177,10 @@ describe('UI-259 & UI-321: Unified Windows SSIS Editor label and removal of stal
   })
 
   it('calls it the Windows SSIS editor in every message', () => {
-    const files = ['src/main/ssis-host', 'src/main/ssis-studio', 'src/renderer/src/ssis-studio', 'backend/Varia.SsisHost', 'backend/Varia.Backend/SsisStudio']
+    const files = ['src/main', 'src/shared/ssis-studio', 'src/renderer/src/ssis-studio', 'src/renderer/src/help', 'backend/Varia.SsisHost', 'backend/Varia.SsisRemoteHost', 'backend/Varia.Backend/SsisStudio']
       .flatMap(folder => readdirSync(folder, { recursive: true, encoding: 'utf8' }).filter(name => /\.(tsx?|cs)$/.test(name) && !/(^|[\\/])(bin|obj)[\\/]/.test(name)).map(name => `${folder}/${name}`))
     expect(files.length).toBeGreaterThan(100)
-    const found = files.flatMap(file => readFileSync(file, 'utf8').split('\n').filter(line => !/^\s*(\/\/|\*|\/\*)/.test(line) && /native (Windows )?(SSIS|WinForms|Windows (dialog|editor))/i.test(line)).map(line => `${file}: ${line.trim()}`))
+    const found = files.flatMap(file => readFileSync(file, 'utf8').split('\n').filter(line => !/^\s*(\/\/|\*|\/\*)/.test(line) && (/native (Windows )?(SSIS|WinForms|Windows (dialog|editor))/i.test(line) || /(^|[^.\w])WinForms(?![\w.;/])/.test(line))).map(line => `${file}: ${line.trim()}`))
     expect(found).toEqual([])
   })
 

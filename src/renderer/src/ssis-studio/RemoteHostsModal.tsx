@@ -351,7 +351,7 @@ export default function RemoteHostsModal({
                     {item.capabilities.installedOleDbProviders.length} OLE DB drivers
                   </span>}
                   {item.capabilities && item.capabilities.remoteWinFormsModes.length > 0 && <span className="ssis-rhosts-cap-pill">
-                    WinForms Interactive
+                    Windows SSIS editor
                   </span>}
                 </div>
 

@@ -37,7 +37,7 @@ import { liveSourceKeyForDataFlow, liveSourceKeyForPackage, SsisPropertiesStore 
 
 interface Placed extends Rect { readonly id: string }
 interface Line { readonly id: string; readonly mid: { readonly x: number; readonly y: number } }
-interface FakeEngine { readonly options: SsisCanvasOptions; drawn: readonly Line[]; items: readonly Placed[]; selected: ReadonlySet<string>; lines: ReadonlySet<string>; readonly cameras: Camera[]; readonly runReveals: number; readonly fits: number; readonly revealPending: boolean; readonly runActive: boolean; readonly dropContainer: string | null }
+interface FakeEngine { readonly options: SsisCanvasOptions; drawn: readonly Line[]; items: readonly Placed[]; selected: ReadonlySet<string>; lines: ReadonlySet<string>; readonly cameras: Camera[]; readonly runReveals: number; readonly redraws: number; readonly fits: number; readonly revealPending: boolean; readonly runActive: boolean; readonly dropContainer: string | null }
 const engines = vi.hoisted((): FakeEngine[] => [])
 /** While `held`, a canvas is not laid out, like that of a tab in the background. `release` shows it. */
 const layout = vi.hoisted(() => ({ held: false, waiting: [] as (() => void)[] }))
@@ -50,6 +50,7 @@ vi.mock('../src/renderer/src/ssis-studio/canvas/SsisCanvasEngine', () => ({
     drawn: readonly Line[] = []
     readonly cameras: Camera[] = []
     runReveals = 0
+    redraws = 0
     fits = 0
     revealPending = false
     runActive = false
@@ -75,6 +76,7 @@ vi.mock('../src/renderer/src/ssis-studio/canvas/SsisCanvasEngine', () => ({
     cancelRunReveal() { this.revealPending = false }
     zoomToFit() { this.fits++ }
     setRunActive(active: boolean) { this.runActive = active }
+    redraw() { this.redraws++ }
     update(scene: SsisCanvasOptions['scene'], selected: ReadonlySet<string>, lines: ReadonlySet<string>) { this.options.scene = scene; this.items = scene.nodes; this.drawn = scene.constraints; this.selected = selected; this.lines = lines }
     updateDataFlow(scene: { components: readonly Placed[]; paths: readonly Line[] }, selected: ReadonlySet<string>, lines: ReadonlySet<string>) { this.items = scene.components; this.drawn = scene.paths; this.selected = selected; this.lines = lines }
     hitTestClient() { return { kind: 'canvas' } }
@@ -2331,6 +2333,22 @@ describe('a package that is read again after it changed on disk', () => {
     expect(undrawn()).toBe(true)
     await act(async () => { read(flow) })
     expect(undrawn()).toBe(true)
+    act(() => engine.options.onDrawn!())
+    expect(undrawn()).toBe(false)
+  })
+
+  it('shows a Data Flow again at once when the user goes back to it while another one is still being read', async () => {
+    const other = task('other', 'Other', 'DataFlow')
+    const { host, engine, changeView } = await mountDesigner('Data Flow', nightly, 2, { studio: { loadDataFlow: ({ taskId }: { taskId: string }) => taskId === 'other' ? new Promise(() => {}) : Promise.resolve(flow) }, view: { dataFlowTasks: [loadTask, other] } })
+    const undrawn = () => host.querySelector('.ssis-canvas-shell')!.hasAttribute('data-undrawn')
+    act(() => engine.options.onDrawn!())
+    expect(undrawn()).toBe(false)
+    await act(async () => { changeView({ activeTaskId: 'other' }) })
+    expect(undrawn()).toBe(true)
+    const { redraws } = engine
+    await act(async () => { changeView({ activeTaskId: flowId }) })
+    // The diagram did not change, so the canvas has to be asked for the drawing.
+    expect(engine.redraws).toBeGreaterThan(redraws)
     act(() => engine.options.onDrawn!())
     expect(undrawn()).toBe(false)
   })

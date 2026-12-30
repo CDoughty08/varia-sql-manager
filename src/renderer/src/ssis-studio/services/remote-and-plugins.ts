@@ -327,7 +327,7 @@ export class SsisRemoteAndPluginsController {
 
   private async executeRemoteWinFormsSession(origin: RemoteWinFormsOrigin, mode: SsisRemoteWinFormsMode): Promise<void> {
     const fn = this.host.api.ssisStudio?.openRemoteWinForms
-    if (!fn) throw new Error('Remote WinForms bridge is unavailable.')
+    if (!fn) throw new Error('The remote Windows SSIS editor is unavailable.')
     const sessionId = crypto.randomUUID()
     this.host.patch({
       remoteWinFormsSession: {
@@ -390,7 +390,7 @@ export class SsisRemoteAndPluginsController {
             remoteWinFormsSession: {
               ...live,
               status: 'error',
-              errorMessage: error instanceof Error ? error.message : 'Remote WinForms session failed.'
+              errorMessage: error instanceof Error ? error.message : 'The remote Windows SSIS editor failed.'
             }
           })
         }

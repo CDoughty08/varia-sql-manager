@@ -175,7 +175,7 @@ internal sealed class WinFormsOpenHandler : ISsisHostHandler
 
             var sta = staProvider();
             if (sta is null || !sta.IsReady)
-                throw new RequestException("HOST_UNAVAILABLE", "The Windows STA WinForms dispatcher is not ready.");
+                throw new RequestException("HOST_UNAVAILABLE", "The Windows SSIS editor host is not ready.");
 
             string packageXml;
             try
@@ -239,7 +239,7 @@ internal sealed class WinFormsOpenHandler : ISsisHostHandler
                 if (streamRegistry is not null && !streamRegistry.TryRegister(candidate))
                 {
                     candidate.Dispose();
-                    throw new RequestException("BUSY", "Another remote WinForms streaming session is already active.");
+                    throw new RequestException("BUSY", "Another remote Windows SSIS editor is already open.");
                 }
                 streamSession = candidate;
                 streamSession.Start();

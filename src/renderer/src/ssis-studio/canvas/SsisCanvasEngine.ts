@@ -379,6 +379,8 @@ export class SsisCanvasEngine {
   private get width(): number { return this.host.width }
   private get height(): number { return this.host.height }
   private invalidate(): void { this.host.invalidate() }
+  /** Draws once more, changed or not. */
+  redraw(): void { this.invalidate() }
 
   private syncLiveTelemetry(): void {
     const cfRunning = Boolean(

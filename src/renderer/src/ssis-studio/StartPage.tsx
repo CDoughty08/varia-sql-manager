@@ -56,7 +56,7 @@ function readinessCards(platform: Platform): readonly ReadinessCard[] {
       title: isWindows ? 'Varia.SsisHost (net48 x64)' : 'Cross-Platform Core (net11)',
       state: isWindows ? 'standby' : 'info',
       detail: isWindows
-        ? 'Standby (0 MB until a project opens). Isolated process for local runs, COM metadata refresh, and classic WinForms editors.'
+        ? 'Standby (0 MB until a project opens). Isolated process for local runs, COM metadata refresh, and the Windows SSIS editor.'
         : 'Authoring, canonical XML editing, .ispac packaging, and SSISDB deployment run natively; Windows COM execution runs on Windows.'
     },
     {

@@ -1250,7 +1250,7 @@ describe('PR 8B-3 — Approved UX Surfaces (RemoteExtensionEditorModal & RemoteW
       mode: 'embedded-stream'
     })).rejects.toMatchObject({
       code: 'SSIS_UNSUPPORTED_PROTECTION_LEVEL',
-      message: expect.stringMatching(/Tier 2A embedded WinForms streaming/i)
+      message: expect.stringMatching(/streamed Windows SSIS editor \(Tier 2A\)/)
     })
 
     expect(openWinFormsSpy).not.toHaveBeenCalled()

@@ -508,7 +508,7 @@ export default function ExecuteSqlEditor({
               setSourceTexts(prev => ({ ...prev, DirectInput: sql }))
               setConfig(prev => ({ ...prev, sqlStatementSource: sql }))
             }}
-          /> : <div className="ssis-ed-checked-field"><input
+          /> : <div className="ssis-ed-field ssis-ed-checked-field"><input
             ref={source.fieldRef}
             type="text"
             className="ui-field ssis-ed-mono"
@@ -766,7 +766,7 @@ export default function ExecuteSqlEditor({
         className="ui-button"
         data-control-variant="secondary"
         disabled={!!winFormsDisabledReason}
-        title={winFormsDisabledReason ?? 'Open the Windows SSIS WinForms editor (IDtsTaskUI)'}
+        title={winFormsDisabledReason ?? 'Open the Windows SSIS editor (IDtsTaskUI)'}
         onClick={onOpenWinForms}
       >
         <Icon name="ssis-host" />

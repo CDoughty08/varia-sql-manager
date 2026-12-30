@@ -160,7 +160,7 @@ export class SsisWinFormsService {
         return {
           supported: false,
           reason: 'host-unavailable',
-          message: res.message ?? 'Remote WinForms editing is unavailable on the selected remote host.'
+          message: res.message ?? 'The remote Windows SSIS editor is unavailable on the selected remote host.'
         }
       }
       return {

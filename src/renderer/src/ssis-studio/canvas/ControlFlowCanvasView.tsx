@@ -1,5 +1,5 @@
 // Reusable PixiJS canvas surface shared by Control Flow and Event Handlers tabs (PR 3A).
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { ssisExecutableKinds, type SsisCanvasLayoutDto, type SsisExecutableDto, type SsisExecutableKind, type SsisPrecedenceConstraintDto } from '../../../../shared/ssis-studio/graph'
 import { parseExtensionTaskDragPayload, type SsisExtensionTaskView } from '../../../../shared/ssis-studio/extensions'
 import {
@@ -116,15 +116,8 @@ export const CanvasZoomPercentButton = memo(function CanvasZoomPercentButton({
   readonly cameraSource: MinimapCameraSource
   readonly onResetZoom: () => void
 }) {
-  const [zoomPct, setZoomPct] = useState(() => Math.round(cameraSource.getCamera().scale * 100))
-  useEffect(() => {
-    const sync = () => {
-      const next = Math.round(cameraSource.getCamera().scale * 100)
-      setZoomPct(prev => (prev === next ? prev : next))
-    }
-    sync()
-    return cameraSource.subscribe(sync)
-  }, [cameraSource])
+  // Not state: the figure must change in the same frame as the drawing, and this hook renders before the next paint.
+  const zoomPct = useSyncExternalStore(cameraSource.subscribe, () => Math.round(cameraSource.getCamera().scale * 100))
   return <button type="button" className="ssis-hud-btn ssis-hud-zoom-pct" title="Reset Zoom to 100%" onClick={onResetZoom}>
     {zoomPct}%
   </button>

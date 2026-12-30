@@ -314,7 +314,7 @@ function isPrintableTextKey(event: KeyboardEvent<HTMLCanvasElement>, platform: s
 }
 
 /**
- * Tier 2 Remote WinForms Escape Hatch Modal (`RemoteWinFormsModal`):
+ * Tier 2 remote Windows SSIS editor Modal (`RemoteWinFormsModal`):
  * - Tier 2A (`embedded-stream`): CSP-compliant `createImageBitmap(new Blob(...))` `<canvas>` player,
  *   explicit interactive-host desktop visibility warning banner, explicit copy/paste clipboard bar,
  *   pointer/wheel/keyboard forwarding, and debounced ResizeObserver viewport sync.
@@ -698,7 +698,7 @@ export default function RemoteWinFormsModal({
 
   return <DialogWindow
     kind="ssisRemoteWinForms"
-    title={`Remote WinForms Editor — ${session.targetName}`}
+    title={`Remote Windows SSIS Editor — ${session.targetName}`}
     onClose={() => { void handleCancelAndClose() }}
   >
     <div
@@ -713,7 +713,7 @@ export default function RemoteWinFormsModal({
         id="ssis-rwf-title"
         title={`Windows SSIS Editor: ${session.targetName}`}
         icon="window"
-        closeLabel="Close Remote WinForms Editor"
+        closeLabel="Close Remote Windows SSIS Editor"
         disabled={cancelling}
         onClose={() => { void handleCancelAndClose() }}
       />
@@ -732,7 +732,7 @@ export default function RemoteWinFormsModal({
             {session.frameCount} {session.frameCount === 1 ? 'frame' : 'frames'}
           </span>}
         </div>
-        {session.availableModes.length > 1 && onSwitchMode && <Segmented id={modeId} label="Remote WinForms transport mode" manual value={session.mode} busy={cancelling} onChange={next => onSwitchMode(next as typeof session.mode)}
+        {session.availableModes.length > 1 && onSwitchMode && <Segmented id={modeId} label="Remote Windows SSIS editor transport mode" manual value={session.mode} busy={cancelling} onChange={next => onSwitchMode(next as typeof session.mode)}
           segments={session.availableModes.map(mode => ({ value: mode, label: mode === 'embedded-stream' ? 'Embedded Stream' : 'RDS RemoteApp' }))} />}
       </div>
 
@@ -791,7 +791,7 @@ export default function RemoteWinFormsModal({
             ref={canvasRef}
             className="ssis-rwf-canvas"
             tabIndex={0}
-            aria-label={`Remote WinForms surface for ${session.targetName}`}
+            aria-label={`Remote Windows SSIS editor for ${session.targetName}`}
             data-testid="ssis-rwf-canvas"
             data-takes-keys={session.status === 'streaming' ? '' : undefined}
             onMouseMove={handleCanvasMouseMove}
@@ -859,7 +859,7 @@ export default function RemoteWinFormsModal({
       <DialogFooter
         leading={<span className="ssis-rwf-footer-note">
           {session.mode === 'embedded-stream'
-            ? 'Click OK or Cancel inside the streamed WinForms dialog to save or discard changes.'
+            ? 'Click OK or Cancel inside the streamed Windows SSIS editor to save or discard changes.'
             : 'Mutated .dtsx XML streams back over mTLS HTTP/2 with sensitive buffers zeroed.'}
         </span>}
         trailing={<>

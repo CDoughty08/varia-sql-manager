@@ -47,6 +47,7 @@ vi.mock('../src/renderer/src/ssis-studio/canvas/SsisCanvasEngine', () => ({
     cancelRunReveal() {}
     zoomToFit() {}
     setRunActive() {}
+    redraw() {}
     update(scene: { nodes: readonly Placed[] }) { this.items = scene.nodes }
     updateDataFlow(scene: { components: readonly Placed[] }) { this.items = scene.components }
     hitTestClient() { return { kind: 'canvas' } }

@@ -206,7 +206,7 @@ function GenericExecutableGrid({
         className="ui-button"
         data-control-variant="secondary"
         disabled={!!winFormsDisabledReason}
-        title={winFormsDisabledReason ?? 'Open the Windows SSIS WinForms editor (IDtsTaskUI)'}
+        title={winFormsDisabledReason ?? 'Open the Windows SSIS editor (IDtsTaskUI)'}
         onClick={onOpenWinForms}
       >
         <Icon name="ssis-host" />

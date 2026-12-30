@@ -1304,6 +1304,7 @@ export function moveNodesLayoutOnly(
   }
 
   const nextNodes: Record<string, SsisNodeGeometryDto> = { ...layout.nodes }
+  saveWrappedAround(scene, selectedIds, nextNodes)
   const movedVisibleIds = new Set<string>()
   for (const node of scene.nodes) {
     const key = layoutKeyOf(node.executable)
@@ -1341,7 +1342,6 @@ export function moveNodesLayoutOnly(
   }
   translateHidden(executables, { x: 0, y: 0 })
 
-  saveWrappedSiblings(scene, nextNodes)
   return { ...layout, nodes: nextNodes }
 }
 
@@ -1360,11 +1360,14 @@ function saveWhereDrawn(was: ControlFlowScene, automatic: readonly PlacedControl
   }
 }
 
-/** Only nodes without any saved position are wrapped, so the first one saved among them takes the others along, where `was` drew them. */
-function saveWrappedSiblings(was: ControlFlowScene, nodes: Record<string, SsisNodeGeometryDto>): void {
+/**
+ * Saves the wrapped blocks that the nodes `ids` or their containers are in where `was` drew them. A block is wrapped anew when
+ * one of its nodes is saved or a container in it changes its size, which would throw its other nodes across the canvas.
+ */
+function saveWrappedAround(was: ControlFlowScene, ids: ReadonlySet<string>, nodes: Record<string, SsisNodeGeometryDto>): void {
   for (const scope of was.wrappedScopes) {
-    const siblings = was.nodes.filter(node => node.parentId === scope), automatic = siblings.filter(node => !findGeometry(node.executable, nodes))
-    if (automatic.length < siblings.length) saveWhereDrawn(was, automatic, nodes)
+    const siblings = was.nodes.filter(node => node.parentId === scope)
+    if (siblings.some(node => [...ids].some(id => isAncestorInScene(was, node.id, id)))) saveWhereDrawn(was, siblings, nodes)
   }
 }
 
@@ -1381,6 +1384,22 @@ export function nudgeNodesLayoutOnly(
   dx: number,
   dy: number,
   rootScopeKey = 'Package'
+): SsisCanvasLayoutDto {
+  const nodes = { ...layout.nodes }
+  saveWrappedAround(buildControlFlowScene(executables, constraints, layout, rootScopeKey), selectedIds, nodes)
+  const standing = { ...layout, nodes }
+  const nudged = nudgeStandingNodes(executables, constraints, standing, selectedIds, dx, dy, rootScopeKey)
+  return nudged === standing ? layout : nudged
+}
+
+function nudgeStandingNodes(
+  executables: readonly SsisExecutableDto[],
+  constraints: readonly SsisPrecedenceConstraintDto[],
+  layout: SsisCanvasLayoutDto,
+  selectedIds: ReadonlySet<string>,
+  dx: number,
+  dy: number,
+  rootScopeKey: string
 ): SsisCanvasLayoutDto {
   const moved = moveNodesLayoutOnly(executables, constraints, layout, selectedIds, dx, dy, rootScopeKey)
   if (moved === layout) return layout
@@ -2021,17 +2040,15 @@ export function toggleContainerCollapsedLayoutOnly(
   const shift = scene.shifts.get(containerId) ?? { x: 0, y: 0 }
   const shown = placed && !placed.collapsed ? { x: placed.x - shift.x, y: placed.y - shift.y, width: placed.width, height: placed.height } : undefined
   const from = nextCollapsed && shown && (shown.x !== existing?.x || shown.y !== existing.y) ? shown : existing ?? shown
-  const toggledNodes: Record<string, SsisNodeGeometryDto> = {
-    ...layout.nodes,
-    [layoutKeyOf(exec)]: {
-      x: Math.round(from?.x ?? placed?.x ?? 64),
-      y: Math.round(from?.y ?? placed?.y ?? 56),
-      width: Math.round(from?.width ?? CONTAINER_MIN_WIDTH),
-      height: Math.round(from?.height ?? CONTAINER_MIN_HEIGHT),
-      collapsed: nextCollapsed
-    }
+  const toggledNodes: Record<string, SsisNodeGeometryDto> = { ...layout.nodes }
+  saveWrappedAround(scene, new Set([containerId]), toggledNodes)
+  toggledNodes[layoutKeyOf(exec)] = {
+    x: Math.round(from?.x ?? placed?.x ?? 64),
+    y: Math.round(from?.y ?? placed?.y ?? 56),
+    width: Math.round(from?.width ?? CONTAINER_MIN_WIDTH),
+    height: Math.round(from?.height ?? CONTAINER_MIN_HEIGHT),
+    collapsed: nextCollapsed
   }
-  saveWrappedSiblings(scene, toggledNodes)
   const toggled: SsisCanvasLayoutDto = { ...layout, nodes: toggledNodes }
   // The new size can change how far that is. Then everything outside the container keeps its place, so that the toggle stays
   // under the pointer and the next click gives the same picture again.

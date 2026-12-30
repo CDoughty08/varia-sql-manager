@@ -62,7 +62,7 @@ internal sealed class WindowsInteractiveDesktopProbe : IInteractiveDesktopProbe
                 isSession0: true,
                 isLocked: false,
                 desktopName: null,
-                reason: "Remote WinForms streaming cannot run in Session 0 (Windows Service). Switch the remote host to User-Session mode or use Windows Server RDS RemoteApp.");
+                reason: "The remote Windows SSIS editor cannot be streamed in Session 0 (Windows Service). Switch the remote host to User-Session mode or use Windows Server RDS RemoteApp.");
         }
 
         if (!Environment.UserInteractive)
@@ -2125,7 +2125,7 @@ internal sealed class RemoteWinFormsStreamSession : IDisposable
         {
             throw new RequestException(
                 "WINFORMS_DESKTOP_UNAVAILABLE",
-                status.Reason ?? "Interactive Windows desktop is unavailable for remote WinForms streaming.");
+                status.Reason ?? "Interactive Windows desktop is unavailable for the remote Windows SSIS editor.");
         }
         return status;
     }

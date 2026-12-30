@@ -98,7 +98,7 @@ internal sealed class ReadPackageXmlHandler(SsisStudioWorkspaceState state) : IS
             }
 
             if (xml.Length > MaxXmlChars)
-                throw new RequestException("RESPONSE_TOO_LARGE", "Package XML exceeds the WinForms in-memory transfer limit.");
+                throw new RequestException("RESPONSE_TOO_LARGE", "Package XML exceeds the in-memory transfer limit of the Windows SSIS editor.");
 
             if (isRootDpapi)
             {
@@ -147,7 +147,7 @@ internal sealed class ReadPackageXmlHandler(SsisStudioWorkspaceState state) : IS
         }
 
         if (xml.Length > MaxXmlChars)
-            throw new RequestException("RESPONSE_TOO_LARGE", "Package XML exceeds the WinForms in-memory transfer limit.");
+            throw new RequestException("RESPONSE_TOO_LARGE", "Package XML exceeds the in-memory transfer limit of the Windows SSIS editor.");
 
         var hasDesignTime = doc.Root?.Element(SsisNamespaces.Dts + "DesignTimeProperties") is not null;
         var result = new SsisStudioReadPackageXmlResult(
@@ -321,7 +321,7 @@ internal sealed class ApplyPackageXmlHandler(SsisStudioWorkspaceState state) : I
             {
                 throw new SsisCoreException(
                     SsisErrorCodes.InvalidPassword,
-                    "Password-protected package requires an unlocked project session before saving WinForms changes.");
+                    "Password-protected package requires an unlocked project session before saving changes from the Windows SSIS editor.");
             }
             effectivePassword = cached;
             if (!hasExistingProt && existingEncryptedOnDisk)

@@ -1074,7 +1074,7 @@ internal sealed class WinFormsEditorRunner
         {
             throw new RequestException(
                 "POLICY_UI_TYPE_DENIED",
-                $"WinForms UI type '{uiTypeName}' is not registered in SSIS TaskInfos/PipelineComponentInfos or an allowlisted SSIS assembly.");
+                $"Windows SSIS editor type '{uiTypeName}' is not registered in SSIS TaskInfos/PipelineComponentInfos or an allowlisted SSIS assembly.");
         }
 
         Type? uiType = null;
@@ -1113,7 +1113,7 @@ internal sealed class WinFormsEditorRunner
     private static void ValidateUiContract(Type uiType, string targetKind)
     {
         if (!uiType.IsClass || uiType.IsAbstract || uiType.IsGenericTypeDefinition || uiType.GetConstructor(Type.EmptyTypes) is null)
-            throw new RequestException("INVALID_PARAMS", $"UI type '{uiType.FullName}' is not an instantiable SSIS WinForms editor.");
+            throw new RequestException("INVALID_PARAMS", $"UI type '{uiType.FullName}' is not an instantiable Windows SSIS editor.");
 
         if (FindInitializeMethod(uiType) is null)
             throw new RequestException("INVALID_PARAMS", $"UI type '{uiType.FullName}' does not implement SSIS Initialize(target, IServiceProvider).");

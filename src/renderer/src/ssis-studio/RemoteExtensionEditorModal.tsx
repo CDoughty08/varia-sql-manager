@@ -704,7 +704,7 @@ export default function RemoteExtensionEditorModal({
         </>}
         confirm={pendingAction ? {
           message: `${pendingAction === 'winforms' ? 'Opening the Windows SSIS editor' : 'Closing'} discards ${dirtyNames.size} unsaved ${dirtyNames.size === 1 ? 'change' : 'changes'}.`,
-          discardLabel: pendingAction === 'winforms' ? 'Discard & Open WinForms' : 'Discard & Close',
+          discardLabel: pendingAction === 'winforms' ? 'Discard & Open' : 'Discard & Close',
           onKeep: () => setPendingAction(null),
           onDiscard: confirmPendingAction
         } : undefined}

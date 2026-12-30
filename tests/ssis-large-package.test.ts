@@ -39,6 +39,7 @@ vi.mock('../src/renderer/src/ssis-studio/canvas/SsisCanvasEngine', () => {
     zoomToFit() {}
     update() {}
     updateDataFlow() {}
+    redraw() {}
     setRunActive() {}
     setColors() {}
     setSurface() {}

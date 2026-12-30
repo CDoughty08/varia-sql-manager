@@ -493,7 +493,7 @@ internal static class Program
                     packageXml!,
                     packagePassword,
                     allowLocalUserKey: allowRemoteAppUserKey,
-                    operationLabel: "opening the remote WinForms editor");
+                    operationLabel: "opening the remote Windows SSIS editor");
                 RemoteHostPolicyGuard.ValidatePackageXmlForPolicy(
                     packageXml!,
                     effectivePolicy,
@@ -538,7 +538,7 @@ internal static class Program
                 {
                     ["ok"] = false,
                     ["code"] = dpapiMessage is not null ? "SSIS_UNSUPPORTED_PROTECTION_LEVEL" : "BACKEND_ERROR",
-                    ["message"] = dpapiMessage ?? $"RemoteApp WinForms editor failed ({ex.GetType().Name})."
+                    ["message"] = dpapiMessage ?? $"The Windows SSIS editor in the RemoteApp failed ({ex.GetType().Name})."
                 }, sensitive: false);
                 await WriteLengthPrefixedAsync(pipeStream, responseBytes, ct).ConfigureAwait(false);
                 return 1;

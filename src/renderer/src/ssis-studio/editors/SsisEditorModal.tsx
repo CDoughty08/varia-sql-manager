@@ -862,7 +862,7 @@ export default function SsisEditorModal({
           discardLabel: pendingAction === 'toggleView'
             ? 'Discard & Switch'
             : pendingAction === 'openWinForms'
-              ? 'Discard & Open WinForms'
+              ? 'Discard & Open'
               : pendingAction === 'linking' && !dirty ? 'Close Editor' : 'Discard & Close',
           onKeep: () => setPendingAction(null),
           onDiscard: confirmPendingAction

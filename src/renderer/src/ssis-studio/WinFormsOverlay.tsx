@@ -36,7 +36,7 @@ function statusPillFor(state: SsisWinFormsActiveSession['state']): {
  * IDtsTaskUI / IDtsComponentUI dialog is active in Varia.SsisHost.
  *
  * Blocks concurrent SSIS Studio mutations while staying 100% interactive (Electron mainWindow is NEVER
- * disabled via setEnabled(false)), offering Bring Dialog to Front and Force-Close WinForms Host recovery.
+ * disabled via setEnabled(false)), offering Bring Dialog to Front and Force-Close Windows SSIS Editor recovery.
  */
 export default function WinFormsOverlay({
   session,
@@ -69,7 +69,7 @@ export default function WinFormsOverlay({
       } else if (res.active && !res.hasWindow) {
         setFeedback({ tone: 'warn', text: 'The Windows SSIS editor is still initializing. Try again in a moment, or force-close the host if it is stuck.' })
       } else {
-        setFeedback({ tone: 'warn', text: 'Could not focus the Windows SSIS editor. Use Force-Close WinForms Host to recover.' })
+        setFeedback({ tone: 'warn', text: 'Could not focus the Windows SSIS editor. Use Force-Close Windows SSIS Editor to recover.' })
       }
     } catch (error) {
       if (!aliveRef.current) return
@@ -87,7 +87,7 @@ export default function WinFormsOverlay({
       await onForceClose()
     } catch (error) {
       if (!aliveRef.current) return
-      setFeedback({ tone: 'warn', text: error instanceof Error ? error.message : 'Could not force-close WinForms host.' })
+      setFeedback({ tone: 'warn', text: error instanceof Error ? error.message : 'Could not force-close the Windows SSIS editor.' })
       setForcing(false)
     }
   }
@@ -150,7 +150,7 @@ export default function WinFormsOverlay({
         <p className="field-note" id="ssis-winforms-desc">
           {session.state === 'opening'
             ? 'Starting the Windows SSIS editor window… Editing inside SSIS Studio is paused until the dialog closes.'
-            : 'The Windows SSIS editor is open in a separate dialog window. Editing inside SSIS Studio is paused while the WinForms dialog is open so package XML stays consistent.'}
+            : 'The Windows SSIS editor is open in a separate dialog window. Editing inside SSIS Studio is paused while it is open so package XML stays consistent.'}
         </p>
 
         <p className="field-note">
@@ -175,7 +175,7 @@ export default function WinFormsOverlay({
           onClick={() => { void handleForceClose() }}
         >
           <Icon name="circle-slash" />
-          <span>{forcing ? 'Force-Closing…' : 'Force-Close WinForms Host'}</span>
+          <span>{forcing ? 'Force-Closing…' : 'Force-Close Windows SSIS Editor'}</span>
         </button>
         <span className="dialog-footer-spacer" />
         <button

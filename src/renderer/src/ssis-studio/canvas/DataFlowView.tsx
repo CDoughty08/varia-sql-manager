@@ -3114,6 +3114,8 @@ export default function DataFlowView({
   useEffect(() => {
     engineLoadedRef.current = !loading && !!model
     if (loadError || (engineLoadedRef.current && engineRef.current?.canDraw() === false)) reveal.show()
+    // Back to a diagram that is on the canvas already, nothing else asks for the drawing that shows it.
+    else if (engineLoadedRef.current) engineRef.current?.redraw()
   }, [loading, loadError, model, reveal])
 
   // P0-14: Consume each focusComponentSeq strictly ONCE after both comp and an initialized engineRef exist.

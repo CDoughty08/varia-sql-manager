@@ -288,7 +288,7 @@ describe('Windows WinForms Host Orchestration (Node mock sidecar)', () => {
     }
     expect(focused).toBe(true)
 
-    // Force-Close WinForms Host terminates sidecar cleanly, resolves pending open with { cancelled: true, forced: true }, and clears overlay!
+    // Force-Close Windows SSIS Editor terminates sidecar cleanly, resolves pending open with { cancelled: true, forced: true }, and clears overlay!
     const forceRes = await coordinator.forceClose()
     expect(forceRes).toEqual({ closed: true, hadActiveSession: true })
     expect(coordinator.activeSession).toBeNull()

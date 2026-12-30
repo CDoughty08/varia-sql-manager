@@ -25,7 +25,7 @@ Download and extract `varia-remote-host-<version>-win-x64.zip` on the Windows ho
 Runs under your logged-in Windows user account (`mode: "userSession"`):
 
 - **Zero Admin UAC required for loopback binding** (`127.0.0.1:47921`, ideal with the optional OS-`ssh` tunnel). Binding a LAN IP requires setting `allowLanBind: true` and creating a one-time Windows Firewall inbound rule.
-- Inherits **1-hop Windows Integrated Authentication (`SSPI`/Kerberos)** to SQL Server and `SSISDB`, user network shares, user-installed drivers, and interactive desktop access for **Tier 2A** embedded WinForms streaming.
+- Inherits **1-hop Windows Integrated Authentication (`SSPI`/Kerberos)** to SQL Server and `SSISDB`, user network shares, user-installed drivers, and interactive desktop access for the streamed Windows SSIS editor (**Tier 2A**).
 
 Install from **Tools › Options › SQL Server Integration Services › Remote Execution Host** on Windows, or via CLI:
 
@@ -46,7 +46,7 @@ Runs unattended in Session 0 even when no user is logged in (`mode: "windowsServ
 
 - Configure with `--account <DOMAIN\user>` (preserving 1-hop Windows Auth/Kerberos on a dedicated box; multi-hop Kerberos delegation requires standard Active Directory Constrained Delegation) or a dedicated low-privilege service account / gMSA (`DOMAIN\svc_ssis$`).
 - **Hard-refuses `NT AUTHORITY\SYSTEM`.**
-- Because Session 0 has no interactive `WinSta0` desktop, **Tier 1 Reflected Extension Editing** works natively while **Tier 2A** embedded WinForms streaming is unavailable (and **Tier 2B** requires verified Windows Server RDS / `TSAppAllowList`).
+- Because Session 0 has no interactive `WinSta0` desktop, **Tier 1 Reflected Extension Editing** works natively while the streamed Windows SSIS editor (**Tier 2A**) is unavailable (and **Tier 2B** requires verified Windows Server RDS / `TSAppAllowList`).
 
 ```powershell
 # Install as a Windows Service under a dedicated user or gMSA (never LocalSystem)
@@ -148,7 +148,7 @@ Default location: `%LOCALAPPDATA%\Varia\RemoteHost\remote-host.policy.json` (ove
 | `maxStagedPayloadBytes` | `67108864` (64 MiB) | `1024`–`67108864`; bounds staged package/project payloads and ephemeral file sync. |
 | `maxRunDurationSeconds` | `1800` (30 min) | `1`–`86400`; cancels and terminates overdue sessions. |
 | `idleTimeoutSeconds` | `300` (5 min) | `1`–`86400`; reclaims idle session bridges and child `Varia.SsisHost.exe` processes. |
-| `allowRemoteWinForms` | `false` | Opt-in gate for Tier 2 remote WinForms editing (2A PNG-tile stream / 2B RDS RemoteApp). |
+| `allowRemoteWinForms` | `false` | Opt-in gate for the Tier 2 remote Windows SSIS editor (2A PNG-tile stream / 2B RDS RemoteApp). |
 | `allowExecuteProcess` | `false` | Defense-in-depth policy flag passed to child `Varia.SsisHost.exe` via trusted environment config. |
 | `allowPrivateTargetHosts` | `false` | Controls whether `ConnectionTestHandler` permits non-metadata private targets (`blockedTargetHosts` always take precedence). |
 | `blockedTargetHosts` | `[]` | Explicit hostname/IP denylist for remote `ConnectionTestHandler` probes. |
@@ -176,7 +176,7 @@ When editing 3rd-party SSIS tasks or Data Flow components from macOS or Linux ag
 
 | Tier | Host Requirement | How It Works | Security & Fidelity Notes |
 | --- | --- | --- | --- |
-| **Tier 1 · Reflected Editor (Default)** | Any `VariaRemoteHostService` (User-Session **or** Session 0 Windows Service) | Reflects runtime `TaskHost.Properties` / `IDTSCustomProperty100` (`ssisHost.extensions.inspect`), renders typed categories + Monaco code editing in Varia's native `DialogWindow`, then runs headless `SetValue`/`SetComponentProperty`, `ReinitializeMetaData()`, `Validate()`, and `SaveToXML()` (`ssisHost.extensions.applyAndValidate`). | Zero latency, Session 0 safe, wire-zeroed (`IsSensitiveRequest` + `IsSensitiveResponse`), redacts `[PasswordPropertyText]` & `EncryptionRequired`. Covers ~95–100% of Visual Studio's Properties Window, though WinForms-only code-behind pickers/OAuth popups require Tier 2. |
+| **Tier 1 · Reflected Editor (Default)** | Any `VariaRemoteHostService` (User-Session **or** Session 0 Windows Service) | Reflects runtime `TaskHost.Properties` / `IDTSCustomProperty100` (`ssisHost.extensions.inspect`), renders typed categories + Monaco code editing in Varia's native `DialogWindow`, then runs headless `SetValue`/`SetComponentProperty`, `ReinitializeMetaData()`, `Validate()`, and `SaveToXML()` (`ssisHost.extensions.applyAndValidate`). | Zero latency, Session 0 safe, wire-zeroed (`IsSensitiveRequest` + `IsSensitiveResponse`), redacts `[PasswordPropertyText]` & `EncryptionRequired`. Covers ~95–100% of Visual Studio's Properties Window, though pickers and OAuth popups that only the Windows SSIS editor has require Tier 2. |
 | **Tier 2A · Embedded PNG-Tile Stream** | `mode: "userSession"`, `allowRemoteWinForms: true`, unlocked interactive Windows desktop | Opens the Windows SSIS editor (`IDtsTaskUI`/`IDtsComponentUI`) on the host's `[STAThread]`, captures dirty-rect GDI+ PNG tiles (`<= 192 KiB` per event, JPEG fallback for photographic regions) + owned child popups, renders onto a `<canvas>` in Varia, and forwards keyboard/mouse/clipboard via wire-zeroed RPCs. | Checks `OpenInputDesktop` + `WTSQuerySessionInformation` upfront (refusing locked desktops cleanly instead of streaming black frames). Warns visibly that the modal is displayed on the host's interactive desktop. |
 | **Tier 2B · Verified RDS RemoteApp** | Windows Server RDS with `TSAppAllowList`, `allowRemoteWinForms: true`, exact `mappedUserSid` or `clientUserSidMap` configured | Allocates an atomically single-use opaque `sessionId` (`60 s` TTL) over mTLS (`POST /v2/winforms/remoteapp/sessions`, with optional `allowUserKey: true` for DPAPI `UserKey` packages), writes a hardened `.rdp` file in a `0700`/`0600` temp directory (disabling drive/printer/clipboard/COM redirection, omitting secrets/`allowUserKey`, and rejecting `\r\n\0`), launches Windows App (macOS), `xfreerdp3` (Linux), or `mstsc.exe` (Windows), and correlates `Varia.SsisHost.exe --remote-winforms-session <sessionId>` over an ACL'd local Named Pipe verifying the **exact mapped Windows user SID** before streaming mutated `.dtsx` XML back on `POST /v2/winforms/remoteapp/await`. | Rejected on Windows Home and Windows Pro (where RDP disconnects the local console user). Runs inside the authenticated Windows AD user's own RDS session, enabling safe DPAPI `UserKey` (`ProtectionLevel=1/4`) WinForms round-trips with no-downgrade save checks while Tier 2A and service-hosted RPCs remain fail-closed. No bearer secret ever appears on the command line, and exact SID enforcement prevents multi-user RDS Event 4688 `sessionId` hijacking. |
 

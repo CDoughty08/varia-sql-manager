@@ -233,21 +233,21 @@ export function registerSsisStudioRemoteHostsIpc(deps: SsisStudioRemoteHostsIpcD
     register('varia:ssis-studio-remote-winforms-input', arg => {
       const input = ssisRemoteWinFormsInputSchema.parse(arg)
       return remoteWinForms.sendInput(input)
-    }, 'Could not forward input to remote WinForms editor.')
+    }, 'Could not forward input to the remote Windows SSIS editor.')
 
     register('varia:ssis-studio-remote-winforms-clipboard', arg => {
       const input = ssisRemoteWinFormsClipboardSchema.parse(arg)
       return remoteWinForms.clipboard(input)
-    }, 'Could not synchronize clipboard with remote WinForms editor.')
+    }, 'Could not synchronize the clipboard with the remote Windows SSIS editor.')
 
     register('varia:ssis-studio-remote-winforms-resize', arg => {
       const input = ssisRemoteWinFormsResizeSchema.parse(arg)
       return remoteWinForms.resize(input)
-    }, 'Could not resize remote WinForms viewport.')
+    }, 'Could not resize the remote Windows SSIS editor.')
 
     register('varia:ssis-studio-remote-winforms-cancel', arg => {
       const { sessionId } = ssisRemoteWinFormsCancelSchema.parse(arg)
       return remoteWinForms.cancel(sessionId)
-    }, 'Could not cancel remote WinForms session.')
+    }, 'Could not cancel the remote Windows SSIS editor.')
   }
 }

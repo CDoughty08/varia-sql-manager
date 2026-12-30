@@ -476,7 +476,7 @@ describe('Wave 2 codecs & component editors (H-20, H-21, H-22, H-27, M-28, M-29,
     act(() => { wfBtn.click() })
     expect(onOpenWinForms).not.toHaveBeenCalled()
     expect(modalMount.host.querySelector('.dialog-footer.is-confirming[role="alert"]')).not.toBeNull()
-    const confirmWf = [...modalMount.host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('Discard & Open WinForms'))!
+    const confirmWf = [...modalMount.host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('Discard & Open'))!
     act(() => { confirmWf.click() })
     expect(onOpenWinForms).toHaveBeenCalledTimes(1)
   })

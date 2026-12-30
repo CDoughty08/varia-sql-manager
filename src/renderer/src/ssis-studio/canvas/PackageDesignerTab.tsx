@@ -2183,7 +2183,7 @@ export default function PackageDesignerTab({
     [extensionIconIndex]
   )
   const winFormsDisabledReason = !winFormsSupported
-    ? 'Windows SSIS editors (WinForms IDtsTaskUI) require Windows with Varia.SsisHost.'
+    ? 'Windows SSIS editors (IDtsTaskUI) require Windows with Varia.SsisHost.'
     : !projectTrusted
       ? 'This workspace is in Restricted Mode. Trust the folder before opening Windows SSIS editors.'
       : winFormsSession
@@ -2664,7 +2664,7 @@ export default function PackageDesignerTab({
     setSaveError('')
 
     if (!winFormsSupported) {
-      setWinFormsNotice('Windows SSIS editors (WinForms IDtsTaskUI) are available on Windows only.')
+      setWinFormsNotice('Windows SSIS editors (IDtsTaskUI) are available on Windows only.')
       return
     }
     if (!projectTrusted) {
