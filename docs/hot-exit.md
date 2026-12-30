@@ -178,9 +178,10 @@ need an explicit connection choice.
 
 ## Rename Tab
 
-- `document.rename`, **Rename Tab…**: tab menu (`documentTab.context`), palette, F2 on a focused tab, or double-click a
-  tab. Enter or leaving the box keeps the name; Escape keeps the old one.
-  After either key, focus returns to where it was before (the editor, from the palette); after F2 or a double-click, to the tab.
+- To rename a query, double-click its tab or choose **Rename Tab…** (`document.rename`) from its menu or the palette.
+  F2 works when the tab has keyboard focus. A single click puts the caret in the editor.
+  Enter or leaving the box keeps the name. Escape keeps the old one. After either key, focus returns to the tab if
+  you used F2 or a double-click, or to the previous control if you used the palette.
 - Names are trimmed, each run of control characters becomes a space, at most 128 characters (`tabNameChars`). An empty name, or the tab's
   default name, removes the rename.
 - The custom name is used wherever the tab is named (tab, close and session prompts, Save As). The tooltip has the file's
