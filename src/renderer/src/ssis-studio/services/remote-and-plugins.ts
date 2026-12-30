@@ -63,22 +63,32 @@ export class SsisRemoteAndPluginsController {
     return this.host.nativeEditor(input.packageId, async () => unwrap(await ssis.openWinFormsEditor!(input)))
   }
 
-  async bringWinFormsToFront(): Promise<SsisWinFormsBringToFrontResult> {
+  async bringWinFormsToFront(sessionId?: string): Promise<SsisWinFormsBringToFrontResult> {
     const ssis = this.host.api.ssisStudio
     if (!ssis?.bringWinFormsToFront) return { focused: false, active: false, hasWindow: false }
-    return unwrap(await ssis.bringWinFormsToFront())
+    return unwrap(await ssis.bringWinFormsToFront(sessionId))
   }
 
-  async forceCloseWinFormsHost(): Promise<SsisWinFormsForceCloseResult> {
+  async forceCloseWinFormsHost(sessionId?: string): Promise<SsisWinFormsForceCloseResult> {
     const ssis = this.host.api.ssisStudio
+    const clearLocally = () => {
+      if (this.host.isDisposed()) return
+      const current = this.host.getSnapshot().winFormsSessions
+        ?? (this.host.getSnapshot().winFormsSession ? [this.host.getSnapshot().winFormsSession!] : [])
+      const remaining = sessionId ? current.filter(s => s.sessionId !== sessionId) : []
+      this.host.patch({
+        winFormsSessions: remaining,
+        winFormsSession: remaining.length > 0 ? remaining[remaining.length - 1]! : null
+      })
+    }
     if (!ssis?.forceCloseWinFormsHost) {
-      this.host.patch({ winFormsSession: null })
+      clearLocally()
       return { closed: false, hadActiveSession: false }
     }
     try {
-      return unwrap(await ssis.forceCloseWinFormsHost())
+      return unwrap(await ssis.forceCloseWinFormsHost(sessionId))
     } finally {
-      if (!this.host.isDisposed()) this.host.patch({ winFormsSession: null })
+      clearLocally()
     }
   }
 

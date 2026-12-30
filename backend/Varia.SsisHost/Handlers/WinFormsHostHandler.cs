@@ -77,6 +77,7 @@ internal sealed class WinFormsOpenHandler : ISsisHostHandler
             ParamValidation.EnsureOnlyKeys(
                 parameters,
                 "sessionId",
+                "packageId",
                 "targetKind",
                 "targetBand",
                 "stageId",
@@ -97,6 +98,7 @@ internal sealed class WinFormsOpenHandler : ISsisHostHandler
             context.Token.ThrowIfCancellationRequested();
 
             var sessionId = ParamValidation.OptionalString(parameters, "sessionId", 1, MaxSessionIdChars) ?? Guid.NewGuid().ToString("D");
+            var packageId = ParamValidation.OptionalString(parameters, "packageId", 1, MaxIdChars);
             var targetKind = ParamValidation.RequireString(parameters, "targetKind", 4, 16);
             if (targetKind != "task" && targetKind != "component")
                 throw new RequestException("INVALID_PARAMS", "Parameter 'targetKind' must be 'task' or 'component'.");
@@ -284,7 +286,9 @@ internal sealed class WinFormsOpenHandler : ISsisHostHandler
                         componentName,
                         packagePassword,
                         ownerBounds,
-                        notifyWindowReady),
+                        notifyWindowReady,
+                        packageId,
+                        enableStream),
                     context.Token).ConfigureAwait(false);
             }
             finally
@@ -308,7 +312,8 @@ internal sealed class WinFormsOpenHandler : ISsisHostHandler
             {
                 ["changed"] = outcome.Changed,
                 ["cancelled"] = outcome.Cancelled,
-                ["dialogResult"] = outcome.DialogResult
+                ["dialogResult"] = outcome.DialogResult,
+                ["wasForegroundAtClose"] = outcome.WasForegroundAtClose
             };
             if (outcome.UpdatedXml is not null)
                 result["updatedXml"] = outcome.UpdatedXml;

@@ -9,7 +9,7 @@ import { MainDiagnostics } from './diagnostics'
 import { configureDevelopmentProfile } from './development-profile'
 import { BackendError, sentences } from './backend/errors'
 import { backendSpawnSpec, resultMemoryEnvironment } from './backend/spawn-spec'
-import { SsisHostExecutionClient, SsisHostExtensionsClient, SsisHostMetadataClient, SsisHostSupervisor, SsisHostValidateClient, WinFormsModalCoordinator, runWillQuitShutdown, shutdownRemoteSsisResources, ssisHostSpawnSpec } from './ssis-host'
+import { SsisHostExecutionClient, SsisHostExtensionsClient, SsisHostMetadataClient, SsisHostSupervisor, SsisHostValidateClient, WinFormsModalCoordinator, grantWin32ForegroundPermission, runWillQuitShutdown, shutdownRemoteSsisResources, ssisHostSpawnSpec } from './ssis-host'
 import { ssisRunnerSpawnSpec } from './ssis-runner'
 import { ScriptLangSupervisor, scriptLangSpawnSpec } from './ssis-lang-host'
 import { SsisRecentStore } from './ssis-recent'
@@ -1531,7 +1531,7 @@ app.whenReady().then(async () => {
   })
   const winFormsCoordinator = new WinFormsModalCoordinator({
     host: ssisHost,
-    onSessionChanged: active => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('varia:ssis-studio-winforms-changed', active) },
+    onSessionsChanged: sessions => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('varia:ssis-studio-winforms-changed', sessions) },
     getOwnerBounds: () => {
       const target = BrowserWindow.getFocusedWindow() ?? mainWindow
       if (!target || target.isDestroyed()) return undefined
@@ -1554,11 +1554,18 @@ app.whenReady().then(async () => {
       }
       return dipBounds
     },
-    yieldFocus: () => {
-      // H1: Only blur when an Electron window actually holds foreground focus — never blur an unfocused mainWindow
-      // (which on Windows steals foreground away from the newly opened WinForms dialog).
+    allowSetForegroundWindow: async pid => {
       const focused = BrowserWindow.getFocusedWindow()
-      if (focused && !focused.isDestroyed() && focused.isFocused()) focused.blur()
+      const command = ssisHost?.spawnCommand
+      if (process.platform !== 'win32' || !command || !focused || focused.isDestroyed() || !focused.isFocused()) return
+      await grantWin32ForegroundPermission(command, pid)
+    },
+    captureFocusOwner: () => {
+      const target = BrowserWindow.getFocusedWindow() ?? mainWindow
+      if (!target || target.isDestroyed()) return undefined
+      return () => {
+        if (!target.isDestroyed() && !target.isMinimized()) target.focus()
+      }
     }
   })
   const ssisExecutionRouter = new SsisExecutionRouter({

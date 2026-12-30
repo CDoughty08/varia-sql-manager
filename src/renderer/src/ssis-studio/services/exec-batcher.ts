@@ -1,6 +1,6 @@
 import type { SsisExecutionEvent } from '../../../../shared/ssis-studio/execution'
 import type { SsisRecentView, SsisWorkspaceSnapshot } from '../../../../shared/ssis-studio/contracts'
-import type { SsisWinFormsActiveSession } from '../../../../shared/ssis-studio/winforms'
+import type { SsisWinFormsStatePayload } from '../../../../shared/ssis-studio/winforms'
 import { applyRemoteWinFormsEvent, bootstrapRemoteWinFormsSessionFromEvent } from '../RemoteWinFormsModal'
 import type { SsisExecutionEventReducer } from './execution-reducer'
 import type { SsisStudioConfirmApi, SsisStudioSnapshot } from './types'
@@ -105,7 +105,7 @@ export function subscribeSsisStudioApiEvents(
     readonly applyWorkspace: (ws: SsisWorkspaceSnapshot) => void
     readonly patch: (update: Partial<SsisStudioSnapshot>) => void
     readonly onRecent: (recent: readonly SsisRecentView[]) => void
-    readonly onWinForms: (session: SsisWinFormsActiveSession | null) => void
+    readonly onWinForms: (sessions: SsisWinFormsStatePayload) => void
     readonly onExecutionEvent: (event: SsisExecutionEvent) => void
     readonly onExecutionTargets: (targets: NonNullable<SsisStudioSnapshot['executionTargets']>) => void
     readonly onRemoteHosts: (hosts: SsisStudioSnapshot['remoteHosts']) => void

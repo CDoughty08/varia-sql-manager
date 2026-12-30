@@ -1,4 +1,6 @@
+import { spawn as nodeSpawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
+import { cancelReasons, type CancelReason } from '../../shared/ipc/wire/protocol'
 import type {
   SsisHostMethods,
   SsisHostProbeResult,
@@ -21,6 +23,7 @@ import type { SsisHostRequestOptions } from './supervisor'
  */
 export interface SsisHostWinFormsClient {
   readonly supported: boolean
+  readonly pid?: number
   probe(targetBand?: SsisHostTargetBand): Promise<SsisHostProbeResult>
   stageSnapshot(
     bytes: Uint8Array,
@@ -34,10 +37,17 @@ export interface SsisHostWinFormsClient {
     params?: SsisHostMethods['ssisHost.winforms.bringToFront']['params'],
     options?: SsisHostRequestOptions
   ): Promise<SsisHostMethods['ssisHost.winforms.bringToFront']['result']>
+  cancel?(generation: number, id: number, reason: CancelReason): void
   /** Terminates the active Varia.SsisHost process cleanly and returns to standby so later opens still work. */
   restart?(): Promise<void>
   /** Terminates Varia.SsisHost cleanly (used when a minimal host mock implements stop() only). */
   stop(): Promise<void>
+}
+
+export interface LoadedWinFormsPackageXml {
+  readonly packageName?: string
+  readonly packageXml: string
+  readonly applyUpdatedXml: (updatedXml: string) => Promise<PackageXmlSaveResult>
 }
 
 export interface WinFormsModalOpenParams {
@@ -54,9 +64,15 @@ export interface WinFormsModalOpenParams {
   readonly componentName?: string
   readonly packagePassword?: string
   readonly allowUserKey?: boolean
-  readonly packageXml: string
+  /** Inline package XML (used directly when `loadPackageXml` is not supplied). */
+  readonly packageXml?: string
   /** Called ONLY when the user clicks OK in WinForms; routes updated XML to Varia.Ssis.Core canonical save. */
-  readonly applyUpdatedXml: (updatedXml: string) => Promise<PackageXmlSaveResult>
+  readonly applyUpdatedXml?: (updatedXml: string) => Promise<PackageXmlSaveResult>
+  /**
+   * Optional lazy package XML loader invoked AFTER emitting the `'opening'` session state and probing the host,
+   * so the UI receives immediate opening feedback before backend XML decryption/read completes.
+   */
+  readonly loadPackageXml?: () => Promise<LoadedWinFormsPackageXml>
 }
 
 export interface WinFormsOwnerBounds {
@@ -68,47 +84,117 @@ export interface WinFormsOwnerBounds {
 
 export interface WinFormsModalCoordinatorDeps {
   readonly host?: SsisHostWinFormsClient
+  /** Single-session compatibility callback (receives the most recent active session or null). */
   readonly onSessionChanged?: (session: SsisWinFormsActiveSession | null) => void
+  /** Multi-session callback receiving all active sessions in insertion order. */
+  readonly onSessionsChanged?: (sessions: readonly SsisWinFormsActiveSession[]) => void
   /** Returns the invoking Electron BrowserWindow bounds so native WinForms dialogs center on the right monitor. */
   readonly getOwnerBounds?: () => WinFormsOwnerBounds | undefined
-  /** Yields Electron foreground focus (e.g. `BrowserWindow.blur()`, NEVER `setEnabled(false)`) so Windows 11 activates WinForms cleanly. */
-  readonly yieldFocus?: () => void
+  /**
+   * Grants Win32 foreground activation permission (`AllowSetForegroundWindow(pid)`) to `Varia.SsisHost` while Varia
+   * holds foreground focus, WITHOUT calling `BrowserWindow.blur()` or perturbing OS Z-order.
+   */
+  readonly allowSetForegroundWindow?: (pid: number) => Promise<void> | void
+  /**
+   * Captures the invoking BrowserWindow at dialog open time and returns a focus-restore callback invoked ONLY when
+   * the native WinForms dialog was in the foreground at close time.
+   */
+  readonly captureFocusOwner?: () => (() => void) | undefined
   /** Package XML payloads larger than this UTF-8 byte threshold transfer via PR 1C chunked stage RPC (`ssisHost.stage.*`). */
   readonly inlineThresholdBytes?: number
+  /** Grace period (ms) to wait for per-session CANCEL before escalating to full host restart when multiple sessions are open. */
+  readonly perSessionCloseGraceMs?: number
 }
 
 interface PendingModalHandle {
   session: SsisWinFormsActiveSession
   generation?: number
+  requestId?: number
   forced: boolean
+  cancellingSingle: boolean
   resolveForced: (result: SsisWinFormsOpenResult) => void
+  resolveSettled: () => void
+  settledPromise: Promise<void>
 }
 
 const DEFAULT_INLINE_THRESHOLD_BYTES = 1_500_000
+const DEFAULT_PER_SESSION_CLOSE_GRACE_MS = 1_500
+const MAX_CONCURRENT_SESSIONS = 8
 
 /**
- * Coordinates Windows native WinForms `IDtsTaskUI` / `IDtsComponentUI` modal dialogs inside `Varia.SsisHost`.
+ * Grants Windows foreground-set permission to a running `Varia.SsisHost.exe` process by invoking its
+ * `--allow-foreground <pid>` fast-path from the foreground Electron process (inheriting Win32 foreground rights
+ * cleanly without calling `BrowserWindow.blur()` or perturbing OS Z-order).
+ */
+export function grantWin32ForegroundPermission(
+  command: string,
+  pid: number,
+  spawnFn: typeof nodeSpawn = nodeSpawn,
+  timeoutMs = 500
+): Promise<boolean> {
+  if (!command || !Number.isInteger(pid) || pid <= 0) return Promise.resolve(false)
+  return new Promise(resolve => {
+    let settled = false
+    const finish = (ok: boolean): void => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      resolve(ok)
+    }
+    let child: ReturnType<typeof nodeSpawn>
+    try {
+      child = spawnFn(command, ['--allow-foreground', String(pid)], {
+        windowsHide: true,
+        stdio: 'ignore'
+      })
+    } catch {
+      resolve(false)
+      return
+    }
+    const timer = setTimeout(() => {
+      try { child.kill() } catch { /* ignore */ }
+      finish(false)
+    }, Math.max(50, timeoutMs))
+    child.once('error', () => finish(false))
+    child.once('exit', code => finish(code === 0))
+  })
+}
+
+/**
+ * Coordinates Windows native WinForms `IDtsTaskUI` / `IDtsComponentUI` dialogs inside `Varia.SsisHost`.
  *
- * CRITICAL SAFETY INVARIANTS:
- * - NEVER calls `BrowserWindow.setEnabled(false)` (Win32 `EnableWindow(FALSE)` blocks all input to `mainWindow`,
- *   deadlocking the Calm Pro in-page recovery buttons).
+ * CRITICAL SAFETY & CONCURRENCY INVARIANTS (Option C):
+ * - NEVER calls `BrowserWindow.setEnabled(false)` or `BrowserWindow.blur()`.
+ * - Allows one writable native Windows SSIS editor per package; distinct packages can open side by side while
+ *   blocking a second concurrent native editor for the same package cleanly.
+ * - Emits `'opening'` synchronously before `host.probe()` and `readPackageXml()` so the UI shows immediate feedback.
  * - Transfers package XML strictly in memory (inline sensitive frame for small packages, PR 1C chunked `stageSnapshot`
  *   for > 1.5 MiB / > 2 MiB packages; zero plaintext temp files).
- * - Exposes `bringToFront()` (`ssisHost.winforms.bringToFront`) and `forceClose()` (terminating `Varia.SsisHost`
- *   cleanly, resolving any pending promise with `{ supported: true, changed: false, cancelled: true, forced: true }`,
- *   and guaranteeing the renderer overlay clears).
+ * - Grants foreground permission via `AllowSetForegroundWindow(pid)` before activating dialogs and restores focus to
+ *   the invoking Varia window on close ONLY when the WinForms dialog was foreground at close time.
  */
 export class WinFormsModalCoordinator {
   private readonly inlineThresholdBytes: number
-  private pending: PendingModalHandle | null = null
-  private opening = false
+  private readonly perSessionCloseGraceMs: number
+  private readonly sessions = new Map<string, PendingModalHandle>()
+  private readonly sessionsByPackage = new Map<string, PendingModalHandle>()
 
   constructor(private readonly deps: WinFormsModalCoordinatorDeps = {}) {
     this.inlineThresholdBytes = deps.inlineThresholdBytes ?? DEFAULT_INLINE_THRESHOLD_BYTES
+    this.perSessionCloseGraceMs = deps.perSessionCloseGraceMs ?? DEFAULT_PER_SESSION_CLOSE_GRACE_MS
   }
 
   get activeSession(): SsisWinFormsActiveSession | null {
-    return this.pending ? this.pending.session : null
+    const list = this.activeSessions
+    return list.length > 0 ? list[list.length - 1]! : null
+  }
+
+  get activeSessions(): readonly SsisWinFormsActiveSession[] {
+    return [...this.sessions.values()].map(h => h.session)
+  }
+
+  hasActiveSessionForPackage(packageId: string): boolean {
+    return this.sessionsByPackage.has(packageId)
   }
 
   async open(params: WinFormsModalOpenParams): Promise<SsisWinFormsOpenResult> {
@@ -121,23 +207,57 @@ export class WinFormsModalCoordinator {
       }
     }
 
-    if (this.pending || this.opening) {
-      throw new Error('Another Windows SSIS editor is already open. Close or force-close it first.')
+    const existingForPackage = this.sessionsByPackage.get(params.packageId)
+    if (existingForPackage) {
+      const pkgLabel = existingForPackage.session.packageName || params.packageName || 'this package'
+      throw new Error(`A Windows SSIS editor is already open for "${pkgLabel}". Close it before opening another editor for this package.`)
     }
 
-    // Reserve the slot synchronously before the async probe() so concurrent open() calls cannot race past the guard.
-    this.opening = true
-    let effectiveBand: SsisHostTargetBand = params.targetBand
-    let sessionId: string
-    let forcedPromise: Promise<SsisWinFormsOpenResult>
-    let initialSession: SsisWinFormsActiveSession
-    let handle: PendingModalHandle
+    if (this.sessions.size >= MAX_CONCURRENT_SESSIONS) {
+      throw new Error('Too many Windows SSIS editors are open at once. Close one before opening another.')
+    }
+
+    const sessionId = randomUUID()
+    let resolveForced!: (result: SsisWinFormsOpenResult) => void
+    const forcedPromise = new Promise<SsisWinFormsOpenResult>(resolve => { resolveForced = resolve })
+    let resolveSettled!: () => void
+    const settledPromise = new Promise<void>(resolve => { resolveSettled = resolve })
+
+    const initialSession: SsisWinFormsActiveSession = {
+      sessionId,
+      packageId: params.packageId,
+      packageName: params.packageName,
+      targetKind: params.targetKind,
+      targetName: params.targetName,
+      targetTypeLabel: params.targetTypeLabel,
+      targetBand: params.targetBand,
+      startedAt: new Date().toISOString(),
+      state: 'opening'
+    }
+
+    const handle: PendingModalHandle = {
+      session: initialSession,
+      forced: false,
+      cancellingSingle: false,
+      resolveForced,
+      resolveSettled,
+      settledPromise
+    }
+
+    // Reserve the per-package slot and emit 'opening' synchronously BEFORE probe() or readPackageXml().
+    this.sessions.set(sessionId, handle)
+    this.sessionsByPackage.set(params.packageId, handle)
+    const restoreFocus = this.safeCaptureFocusOwner()
+    this.emitSessions()
+
+    let xmlBytes: Buffer | undefined
     try {
-      // Probe installed ManagedDTS bands cleanly before launching the modal overlay.
+      // Probe installed ManagedDTS bands cleanly (cached per live host generation in SsisHostSupervisor).
       let probeResult: SsisHostProbeResult
       try {
         probeResult = await host.probe(params.targetBand)
       } catch (error) {
+        if (handle.forced) return await forcedPromise
         if (error && typeof error === 'object' && 'code' in error && (error as { code?: unknown }).code === 'SSIS_HOST_BAND_BUSY') {
           throw error
         }
@@ -148,6 +268,8 @@ export class WinFormsModalCoordinator {
           message: detail
         }
       }
+
+      if (handle.forced) return await forcedPromise
 
       if (!probeResult.supported) {
         return {
@@ -165,39 +287,32 @@ export class WinFormsModalCoordinator {
           message: 'No local SQL Server Integration Services runtime (15.0 / 16.0 / 17.0) was detected on this machine. Install SSIS to open Windows SSIS editors.'
         }
       }
+
+      let effectiveBand: SsisHostTargetBand = params.targetBand
       if (!installedBands.some(b => b.band === effectiveBand)) {
         effectiveBand = installedBands[installedBands.length - 1]!.band
+        this.patchSession(handle, { targetBand: effectiveBand })
       }
 
-      sessionId = randomUUID()
-      let resolveForced!: (result: SsisWinFormsOpenResult) => void
-      forcedPromise = new Promise<SsisWinFormsOpenResult>(resolve => { resolveForced = resolve })
-
-      initialSession = {
-        sessionId,
-        packageId: params.packageId,
-        packageName: params.packageName,
-        targetKind: params.targetKind,
-        targetName: params.targetName,
-        targetTypeLabel: params.targetTypeLabel,
-        targetBand: effectiveBand,
-        startedAt: new Date().toISOString(),
-        state: 'opening'
+      let packageXml: string
+      let applyUpdatedXml: (updatedXml: string) => Promise<PackageXmlSaveResult>
+      if (params.loadPackageXml) {
+        const loaded = await params.loadPackageXml()
+        if (handle.forced) return await forcedPromise
+        packageXml = loaded.packageXml
+        applyUpdatedXml = loaded.applyUpdatedXml
+        if (loaded.packageName && loaded.packageName !== handle.session.packageName) {
+          this.patchSession(handle, { packageName: loaded.packageName })
+        }
+      } else {
+        if (params.packageXml === undefined || !params.applyUpdatedXml) {
+          throw new Error('WinFormsModalCoordinator.open requires either packageXml/applyUpdatedXml or loadPackageXml.')
+        }
+        packageXml = params.packageXml
+        applyUpdatedXml = params.applyUpdatedXml
       }
 
-      handle = {
-        session: initialSession,
-        forced: false,
-        resolveForced
-      }
-      this.pending = handle
-    } finally {
-      this.opening = false
-    }
-    this.emitSession(initialSession)
-
-    const xmlBytes = Buffer.from(params.packageXml, 'utf8')
-    try {
+      xmlBytes = Buffer.from(packageXml, 'utf8')
       let openParams: SsisHostMethods['ssisHost.winforms.open']['params']
       let pinnedGeneration: number | undefined
 
@@ -220,6 +335,7 @@ export class WinFormsModalCoordinator {
         handle.generation = staged.generation
         openParams = {
           sessionId,
+          packageId: params.packageId,
           targetKind: params.targetKind,
           targetBand: effectiveBand,
           stageId: staged.stageId,
@@ -235,6 +351,7 @@ export class WinFormsModalCoordinator {
       } else {
         openParams = {
           sessionId,
+          packageId: params.packageId,
           targetKind: params.targetKind,
           targetBand: effectiveBand,
           packageXmlBase64: xmlBytes.toString('base64'),
@@ -249,15 +366,18 @@ export class WinFormsModalCoordinator {
         }
       }
 
-      // H1: Yield Electron foreground focus BEFORE launching WinForms so Windows 11 lets Varia.SsisHost take focus
-      // cleanly on dialog show, and never blur again after winforms.windowReady (which would race with BringToFront).
-      this.safeYieldFocus()
+      // Grant Win32 foreground permission cleanly to Varia.SsisHost while Varia is foreground (no BrowserWindow.blur()).
+      await this.safeAllowSetForegroundWindow(host.pid)
+      if (handle.forced) return await forcedPromise
 
       // Keep session in 'opening' until Varia.SsisHost emits winforms.windowReady proving a real visible HWND exists.
       const hostOutcomePromise = host.openWinForms(openParams, {
         ...(pinnedGeneration !== undefined ? { generation: pinnedGeneration } : {}),
         targetBand: effectiveBand,
-        onSent: (_id, gen) => { handle.generation = gen },
+        onSent: (id, gen) => {
+          handle.requestId = id
+          handle.generation = gen
+        },
         onEvent: event => {
           if (!event || typeof event !== 'object') return
           const ev = event as { readonly type?: unknown; readonly sessionId?: unknown }
@@ -283,6 +403,11 @@ export class WinFormsModalCoordinator {
       }
 
       const outcome = raced.value
+      // Restore focus to the invoking Varia window ONLY when the WinForms dialog itself was foreground at close time.
+      if (outcome.wasForegroundAtClose === true) {
+        this.safeRestoreFocus(restoreFocus)
+      }
+
       if (!outcome.changed || !outcome.updatedXml) {
         return {
           supported: true,
@@ -295,7 +420,7 @@ export class WinFormsModalCoordinator {
       }
 
       this.updateSessionState(handle, 'saving')
-      const applied = await params.applyUpdatedXml(outcome.updatedXml)
+      const applied = await applyUpdatedXml(outcome.updatedXml)
       return {
         supported: true,
         changed: !keptOutsideVersion(applied.outsideChange),
@@ -307,7 +432,7 @@ export class WinFormsModalCoordinator {
         ...(outcome.errors ? { errors: outcome.errors } : {})
       }
     } catch (error) {
-      if (handle.forced) {
+      if (handle.forced || handle.cancellingSingle) {
         return {
           supported: true,
           changed: false,
@@ -318,61 +443,115 @@ export class WinFormsModalCoordinator {
       }
       throw error
     } finally {
-      xmlBytes.fill(0)
-      if (this.pending === handle) {
-        this.pending = null
-        this.emitSession(null)
+      xmlBytes?.fill(0)
+      let removed = false
+      if (this.sessions.get(sessionId) === handle) {
+        this.sessions.delete(sessionId)
+        removed = true
+      }
+      if (this.sessionsByPackage.get(params.packageId) === handle) {
+        this.sessionsByPackage.delete(params.packageId)
+      }
+      handle.resolveSettled()
+      if (removed) {
+        this.emitSessions()
       }
     }
   }
 
-  /** Brings the active WinForms modal dialog to the foreground via Win32 SetForegroundWindow (non-STA). */
-  async bringToFront(): Promise<SsisWinFormsBringToFrontResult> {
-    const current = this.pending
+  /** Brings an active WinForms dialog (by sessionId, or the most recent active session) to the foreground (non-STA). */
+  async bringToFront(sessionId?: string): Promise<SsisWinFormsBringToFrontResult> {
+    const target = sessionId ? this.sessions.get(sessionId) : this.latestHandle()
     const host = this.deps.host
-    if (!current || !host || !host.supported) {
+    if (!target || !host || !host.supported) {
       return { focused: false, active: false, hasWindow: false }
     }
-    this.safeYieldFocus()
+    await this.safeAllowSetForegroundWindow(host.pid)
     try {
       const res = await host.bringWinFormsToFront(
-        { sessionId: current.session.sessionId },
-        current.generation !== undefined ? { generation: current.generation } : {}
+        { sessionId: target.session.sessionId },
+        target.generation !== undefined ? { generation: target.generation } : {}
       )
-      if (res.hasWindow && current.session.state === 'opening') {
-        this.updateSessionState(current, 'open')
+      if (res.hasWindow && target.session.state === 'opening') {
+        this.updateSessionState(target, 'open')
       }
       return res
     } catch {
-      return { focused: false, active: this.pending === current, hasWindow: false }
+      return { focused: false, active: this.sessions.get(target.session.sessionId) === target, hasWindow: false }
     }
   }
 
   /**
-   * Force-closes Varia.SsisHost cleanly, resolves any pending WinForms promise with `{ cancelled: true, forced: true }`,
-   * and guarantees the renderer overlay clears immediately.
+   * Closes a specific active WinForms session (cancelling only that session when other packages have open editors,
+   * falling back to host restart if hung) or force-closes all active sessions and terminates `Varia.SsisHost` cleanly
+   * when `sessionId` is omitted.
    */
-  async forceClose(): Promise<SsisWinFormsForceCloseResult> {
-    const current = this.pending
-    const host = this.deps.host
-    if (!current) {
-      return { closed: false, hadActiveSession: false }
+  async forceClose(sessionId?: string): Promise<SsisWinFormsForceCloseResult> {
+    if (sessionId) {
+      const target = this.sessions.get(sessionId)
+      if (!target) return { closed: false, hadActiveSession: false }
+      const host = this.deps.host
+
+      // When multiple packages have open editors, try targeted per-session CANCEL first so other packages stay open.
+      if (
+        this.sessions.size > 1
+        && target.generation !== undefined
+        && target.requestId !== undefined
+        && typeof host?.cancel === 'function'
+      ) {
+        target.cancellingSingle = true
+        this.updateSessionState(target, 'closing')
+        try {
+          host.cancel(target.generation, target.requestId, cancelReasons.user)
+        } catch {
+          // Fall through to grace wait / host recovery.
+        }
+        const closedGracefully = await Promise.race([
+          target.settledPromise.then(() => true),
+          new Promise<boolean>(resolve => { setTimeout(() => resolve(false), this.perSessionCloseGraceMs) })
+        ])
+        if (closedGracefully || !this.sessions.has(sessionId)) {
+          return { closed: true, hadActiveSession: true }
+        }
+        // Dialog did not respond to graceful close: escalate to full host termination so user is never stuck.
+        return this.forceCloseAll()
+      }
+
+      // If this session has not dispatched a host request yet (e.g. during probe/read) while others are open, cancel just it.
+      if (this.sessions.size > 1 && target.requestId === undefined) {
+        this.forceResolveHandle(target)
+        this.emitSessions()
+        return { closed: true, hadActiveSession: true }
+      }
     }
 
-    current.forced = true
-    this.updateSessionState(current, 'closing')
+    return this.forceCloseAll()
+  }
 
-    // Clear active overlay state and resolve pending promise cleanly even if host termination throws.
-    this.pending = null
-    this.emitSession(null)
-    current.resolveForced({
-      supported: true,
-      changed: false,
-      cancelled: true,
-      forced: true,
-      dialogResult: 'ForceClosed'
-    })
+  async forceClosePackage(packageId: string): Promise<boolean> {
+    const handle = this.sessionsByPackage.get(packageId)
+    if (!handle) return false
+    const res = await this.forceClose(handle.session.sessionId)
+    return res.hadActiveSession
+  }
 
+  async reset(): Promise<void> {
+    if (this.sessions.size > 0) {
+      await this.forceCloseAll()
+    }
+  }
+
+  private async forceCloseAll(): Promise<SsisWinFormsForceCloseResult> {
+    if (this.sessions.size === 0) {
+      return { closed: false, hadActiveSession: false }
+    }
+    const handles = [...this.sessions.values()]
+    for (const handle of handles) {
+      this.forceResolveHandle(handle)
+    }
+    this.emitSessions()
+
+    const host = this.deps.host
     if (host && host.supported) {
       // Terminate the active Varia.SsisHost process cleanly. Prefer restart() on SsisHostSupervisor so the
       // supervisor returns cleanly to Standby (0 MB) instead of permanently closing for the app lifetime;
@@ -391,17 +570,41 @@ export class WinFormsModalCoordinator {
     return { closed: true, hadActiveSession: true }
   }
 
-  async reset(): Promise<void> {
-    if (this.pending) {
-      await this.forceClose()
+  private forceResolveHandle(handle: PendingModalHandle): void {
+    handle.forced = true
+    handle.session = { ...handle.session, state: 'closing' }
+    if (this.sessions.get(handle.session.sessionId) === handle) {
+      this.sessions.delete(handle.session.sessionId)
     }
+    if (this.sessionsByPackage.get(handle.session.packageId) === handle) {
+      this.sessionsByPackage.delete(handle.session.packageId)
+    }
+    handle.resolveForced({
+      supported: true,
+      changed: false,
+      cancelled: true,
+      forced: true,
+      dialogResult: 'ForceClosed'
+    })
+  }
+
+  private latestHandle(): PendingModalHandle | undefined {
+    let latest: PendingModalHandle | undefined
+    for (const handle of this.sessions.values()) latest = handle
+    return latest
   }
 
   private updateSessionState(handle: PendingModalHandle, state: SsisWinFormsActiveSession['state']): void {
-    if (this.pending !== handle) return
-    const next: SsisWinFormsActiveSession = { ...handle.session, state }
-    handle.session = next
-    this.emitSession(next)
+    if (this.sessions.get(handle.session.sessionId) !== handle) return
+    if (handle.session.state === state) return
+    handle.session = { ...handle.session, state }
+    this.emitSessions()
+  }
+
+  private patchSession(handle: PendingModalHandle, patch: Partial<Pick<SsisWinFormsActiveSession, 'packageName' | 'targetBand'>>): void {
+    if (this.sessions.get(handle.session.sessionId) !== handle) return
+    handle.session = { ...handle.session, ...patch }
+    this.emitSessions()
   }
 
   private safeGetOwnerBounds(): WinFormsOwnerBounds | undefined {
@@ -412,19 +615,44 @@ export class WinFormsModalCoordinator {
     }
   }
 
-  private safeYieldFocus(): void {
+  private async safeAllowSetForegroundWindow(pid: number | undefined): Promise<void> {
+    if (!pid || !Number.isInteger(pid) || pid <= 0) return
     try {
-      this.deps.yieldFocus?.()
+      await this.deps.allowSetForegroundWindow?.(pid)
     } catch {
-      // Never block WinForms activation if window blur throws.
+      // Never block WinForms activation if foreground grant fails.
     }
   }
 
-  private emitSession(session: SsisWinFormsActiveSession | null): void {
+  private safeCaptureFocusOwner(): (() => void) | undefined {
     try {
-      this.deps.onSessionChanged?.(session)
+      return this.deps.captureFocusOwner?.()
     } catch {
-      // Isolate listener errors so overlay cleanup never breaks.
+      return undefined
+    }
+  }
+
+  private safeRestoreFocus(restore: (() => void) | undefined): void {
+    if (!restore) return
+    try {
+      restore()
+    } catch {
+      // Never fail close flow if restoring focus throws.
+    }
+  }
+
+  private emitSessions(): void {
+    const list = this.activeSessions
+    const latest = list.length > 0 ? list[list.length - 1]! : null
+    try {
+      this.deps.onSessionChanged?.(latest)
+    } catch {
+      // Isolate listener errors so session cleanup never breaks.
+    }
+    try {
+      this.deps.onSessionsChanged?.(list)
+    } catch {
+      // Isolate listener errors so session cleanup never breaks.
     }
   }
 }

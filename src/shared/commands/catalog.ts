@@ -2756,7 +2756,7 @@ export const commandCatalog = {
     providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
     title: 'Open Windows SSIS Editor…', category: 'Integration Services', icon: 'ssis-host', palette: false,
     precondition: 'ssisStudioEnabled && ssisSolutionOpen',
-    menus: [{ menu: 'ssisCanvas.context', group: '0_editor', order: 3, title: 'Open Windows SSIS Editor…', mnemonic: 'w', when: "ssisCanvasTargetKind == 'task' && !ssisCanvasMultiSelected && !ssisCanvasIsDataFlow" }]
+    menus: [{ menu: 'ssisCanvas.context', group: '0_editor', order: 3, title: 'Open Windows SSIS Editor…', mnemonic: 'w', when: "ssisCanvasTargetKind == 'task' && !ssisCanvasMultiSelected" }]
   },
   'ssisCanvas.openProperties': {
     providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,

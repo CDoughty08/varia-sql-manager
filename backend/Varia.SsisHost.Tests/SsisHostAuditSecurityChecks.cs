@@ -690,6 +690,7 @@ public static class SsisHostAuditSecurityChecks
     private sealed class NoopWindowFocus : IWin32WindowFocus
     {
         public bool IsValidWindow(IntPtr hwnd) => false;
+        public bool IsForegroundWindow(IntPtr hwnd) => false;
         public bool BringToFront(IntPtr hwnd) => false;
         public void RequestClose(IntPtr hwnd) { }
         public IntPtr FindVisibleThreadWindow(uint nativeThreadId, IntPtr excludeHwnd) => IntPtr.Zero;

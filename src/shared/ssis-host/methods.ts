@@ -258,6 +258,7 @@ export interface SsisHostMethods {
       readonly targetKind: 'task' | 'component'
       readonly targetBand: SsisHostTargetBand
       readonly stageId?: string
+      readonly packageId?: string
       readonly packageXmlBase64?: string
       readonly packagePassword?: string
       readonly allowUserKey?: boolean
@@ -281,6 +282,7 @@ export interface SsisHostMethods {
       readonly changed: boolean
       readonly cancelled: boolean
       readonly dialogResult: string
+      readonly wasForegroundAtClose?: boolean
       readonly updatedXml?: string
       readonly warnings?: readonly string[]
       readonly errors?: readonly string[]

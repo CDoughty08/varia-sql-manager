@@ -126,7 +126,7 @@ describe('Wave 2 CSS & Z-index contracts (H-19, M-17, M-30)', () => {
     const zModalOverflow = zOf('.editor-overflow-widgets.monaco-editor.ssis-modal-overflow-widgets')
     const zMigration = zOf('.ssis-port-migration-backdrop')
     const zExpr = zOf('.ssis-expr-backdrop')
-    const zWinForms = zOf('.ssis-winforms-backdrop')
+    const zWinForms = zOf('.ssis-winforms-dock')
     const zMenu = zOf('.menu-layer')
 
     expect(zWinForms).toBeLessThan(zModal)

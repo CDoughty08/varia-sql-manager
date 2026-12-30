@@ -114,6 +114,7 @@ const winFormsOpenResultSchema = z.object({
   changed: z.boolean(),
   cancelled: z.boolean(),
   dialogResult: z.string().min(1).max(64),
+  wasForegroundAtClose: z.boolean().optional(),
   updatedXml: z.string().max(16 * 1024 * 1024).optional(),
   warnings: z.array(z.string().max(2048)).max(128).optional(),
   errors: z.array(z.string().max(2048)).max(128).optional()
@@ -426,6 +427,7 @@ export class SsisHostSupervisor {
   private expectedTick = 0
   private windowStart = 0
   private suspended = false
+  private probeCache: { readonly generation: number; readonly promise: Promise<SsisHostProbeResult> } | undefined
 
   constructor(spec: SsisHostSpawnSpec | undefined, deps: SsisHostSupervisorDeps = {}) {
     this.spec = spec
@@ -448,6 +450,8 @@ export class SsisHostSupervisor {
   get current(): SsisHostConnection | undefined { return this.connection }
   get currentGeneration(): number { return this.generation }
   get readyGeneration(): number | undefined { return this.connection?.isReady ? this.connection.generation : undefined }
+  get pid(): number | undefined { return this.connection && !this.connection.lost ? this.connection.info?.pid : undefined }
+  get spawnCommand(): string | undefined { return this.spec?.command }
   get targetBand(): SsisHostTargetBand | undefined { return this.activeBand }
   get hasActiveExecution(): boolean { return this.connection ? !this.connection.lost && this.connection.hasActiveExecution() : false }
   get hasActiveBandOperation(): boolean { return this.connection ? !this.connection.lost && this.connection.hasActiveBandOperation() : false }
@@ -458,10 +462,42 @@ export class SsisHostSupervisor {
     return () => { this.listeners.delete(listener) }
   }
 
-  /** Probes toolchain readiness. On non-Windows returns `{ supported: false, reason: 'windows-only' }` without spawning. */
+  /** Probes toolchain readiness, caching per live host generation. On non-Windows returns `{ supported: false, reason: 'windows-only' }` without spawning. */
   async probe(targetBand?: SsisHostTargetBand): Promise<SsisHostProbeResult> {
     if (!this.supported) return { supported: false, reason: 'windows-only' }
-    return this.request('ssisHost.probe', {}, { targetBand })
+    const activeConn = this.connection
+    if (
+      activeConn
+      && !activeConn.lost
+      && this.probeCache
+      && this.probeCache.generation === activeConn.generation
+      && (targetBand === undefined || this.crossPlatform || this.activeBand === targetBand)
+    ) {
+      return this.probeCache.promise
+    }
+    let sentGeneration: number | undefined
+    let cachedEntry: { readonly generation: number; readonly promise: Promise<SsisHostProbeResult> } | undefined
+    let settled = false
+    let finalPromise: Promise<SsisHostProbeResult> | undefined
+    const cacheForGeneration = (gen: number, targetPromise: Promise<SsisHostProbeResult>): void => {
+      if (settled || this.connection?.generation !== gen || this.connection.lost) return
+      cachedEntry = { generation: gen, promise: targetPromise }
+      this.probeCache = cachedEntry
+    }
+    const rawPromise = this.request('ssisHost.probe', {}, {
+      targetBand,
+      onSent: (_id, gen) => {
+        sentGeneration = gen
+        if (finalPromise) cacheForGeneration(gen, finalPromise)
+      }
+    })
+    finalPromise = rawPromise.catch(error => {
+      settled = true
+      if (cachedEntry && this.probeCache === cachedEntry) this.probeCache = undefined
+      throw error
+    })
+    if (sentGeneration !== undefined) cacheForGeneration(sentGeneration, finalPromise)
+    return finalPromise
   }
 
   /** Transfers a sensitive in-memory package/project snapshot over bounded ≤ 2 MiB sensitive chunks (256 MiB total cap). */
@@ -755,6 +791,7 @@ export class SsisHostSupervisor {
     const previous = this.connection
     this.connection = undefined
     this.activeBand = undefined
+    this.probeCache = undefined
     this.stopWatchdog()
     if (this.supported && this.snapshot.status !== 'stopped') this.setState({ status: 'stopped' })
     const error = new SsisHostError('HOST_UNAVAILABLE', ssisHostSentences.closing)
@@ -766,6 +803,7 @@ export class SsisHostSupervisor {
     if (!previous) return
     this.connection = undefined
     this.activeBand = undefined
+    this.probeCache = undefined
     this.stopWatchdog()
     this.remember(previous, reason, undefined)
     const closed = previous.close()
@@ -807,6 +845,7 @@ export class SsisHostSupervisor {
     if (this.connection !== connection) return
     this.connection = undefined
     this.activeBand = undefined
+    this.probeCache = undefined
     this.stopWatchdog()
     const failure = ssisHostFailureMessage(loss, this.spec?.packaged ?? false)
     if (failure) {
