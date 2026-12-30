@@ -1,8 +1,8 @@
-import type { IconId } from '../../../shared/icons'
 import type { Platform } from '../../../shared/commands/keybindings'
 import Icon from '../Icon'
 import { useOptionalConnectionAccent } from './explorer/solution-accent'
 import type { SsisSolutionAppearanceTarget } from './services/types'
+import { solutionIcon } from './solution-icon'
 
 export interface SsisStartRecentEntry {
   readonly id: string
@@ -56,7 +56,7 @@ function readinessCards(platform: Platform): readonly ReadinessCard[] {
       title: isWindows ? 'Varia.SsisHost (net48 x64)' : 'Cross-Platform Core (net11)',
       state: isWindows ? 'standby' : 'info',
       detail: isWindows
-        ? 'Standby (0 MB until a project opens). Isolated process for local runs, COM metadata refresh, and classic WinForms editors.'
+        ? 'Standby (0 MB until a project opens). Isolated process for local runs, COM metadata refresh, and the Windows SSIS editor.'
         : 'Authoring, canonical XML editing, .ispac packaging, and SSISDB deployment run natively; Windows COM execution runs on Windows.'
     },
     {
@@ -68,12 +68,6 @@ function readinessCards(platform: Platform): readonly ReadinessCard[] {
         : 'Configure an SSIS reference assembly folder to compile C# Script Tasks and Script Components off Windows.'
     }
   ]
-}
-
-function recentIcon(kind: SsisStartRecentEntry['kind']): IconId {
-  if (kind === 'sln' || kind === 'slnx') return 'ssis-solution'
-  if (kind === 'dtproj') return 'ssis-package'
-  return 'file-code'
 }
 
 function StartRecentEntryRow({
@@ -107,7 +101,7 @@ function StartRecentEntryRow({
   >
     <button type="button" className="ssis-recent-row" onClick={() => onOpenRecent?.(entry.id)}>
       {accent && <span className="ssis-sol-color-dot" style={{ background: accent }} aria-hidden="true" />}
-      <span className="ssis-recent-icon" aria-hidden="true"><Icon name={recentIcon(entry.kind)} /></span>
+      <span className="ssis-recent-icon" aria-hidden="true"><Icon name={solutionIcon(entry.kind)} /></span>
       <span className="ssis-recent-body">
         <span className="ssis-recent-name">
           {label}
@@ -187,7 +181,7 @@ function StartFavoriteCard({
     <button type="button" className="ssis-favorite-card-main" onClick={() => onOpenRecent?.(entry.id)}>
       <div className="ssis-favorite-card-top">
         {accent && <span className="ssis-sol-color-dot" style={{ background: accent }} aria-hidden="true" />}
-        <Icon name={recentIcon(entry.kind)} />
+        <Icon name={solutionIcon(entry.kind)} />
         <strong className="ssis-favorite-card-title">{label}</strong>
       </div>
       {hasAlias && <span className="ssis-favorite-card-orig">{entry.name}</span>}

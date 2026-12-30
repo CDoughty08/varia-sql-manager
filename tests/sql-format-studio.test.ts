@@ -1003,6 +1003,8 @@ describe('SqlFormattingPreview & SqlFormattingStudio UI invariants (H1, M1, M5, 
         expect(copyBtn.disabled).toBe(false)
       })
 
+      expect(copyBtn.querySelector('.visually-hidden')?.textContent).toBe('Copy')
+      expect(copyBtn.title).toBe('Copy formatted SQL')
       // Canned sample: Apply MUST be disabled!
       expect(applyBtn).toBeDefined()
       expect(applyBtn.disabled).toBe(true)
@@ -1016,6 +1018,8 @@ describe('SqlFormattingPreview & SqlFormattingStudio UI invariants (H1, M1, M5, 
       await vi.waitFor(() => {
         expect(applyBtn.disabled).toBe(false)
       })
+
+      expect(sourceSelect.title).toBe('Current Editor SQL')
 
       // Backend returns verification abort -> BOTH Apply and Copy are disabled!
       nextResult = makeFormatResult('select 1', { aborted: true, abortReason: 'Verification failed' })
@@ -1050,6 +1054,12 @@ describe('SqlFormattingPreview & SqlFormattingStudio UI invariants (H1, M1, M5, 
     }
   })
 
+  it('leaves a four-pixel gap between the modified dot and its formatting rule label', () => {
+    const styles = (selector: string) => Object.fromEntries(stylesheetRules().filter(rule => rule.selector === selector && !rule.at.length).flatMap(rule => rule.declarations).map(item => [item.property, item.value]))
+    const offset = styles('.sql-fmt-rule-title-row > .options-row-dot')['inset-inline-start']
+    expect(-parseFloat(offset) - parseFloat(styles('.options-row-dot').width)).toBe(4)
+  })
+
   it('calls the rules of a report what the page calls them', async () => {
     const host = document.createElement('div')
     document.body.appendChild(host)
@@ -1065,7 +1075,9 @@ describe('SqlFormattingPreview & SqlFormattingStudio UI invariants (H1, M1, M5, 
         }))
       })
       const trigger = host.querySelector<HTMLButtonElement>('[data-sql-fmt-report-trigger="true"]')!
-      await vi.waitFor(() => { expect(trigger.textContent).toBe('Report · 2 issues') })
+      await vi.waitFor(() => { expect(trigger.textContent).toBe('2') })
+      expect(trigger.getAttribute('aria-label')).toBe('Formatting Report · 2 issues')
+      expect(trigger.title).toBe('Formatting Report · 2 issues')
       await act(async () => { trigger.click() })
       expect([...document.querySelectorAll('.sql-fmt-report-list li')].map(item => item.textContent)).toEqual(['Max line width: Too narrow.', 'Anchor spacing · disabledByDependency'])
     } finally {
@@ -1327,14 +1339,16 @@ describe('SqlFormattingPreview & SqlFormattingStudio UI invariants (H1, M1, M5, 
       await act(async () => { root.render(createElement(SqlFormattingStudio, { draft: defaultSettings })) })
       await act(async () => {})
       // Among the modified rules the row goes with its button.
-      await act(async () => { button('Mod (').click() })
+      expect(button('Mod ').textContent).toBe('Mod 2')
+      await act(async () => { button('Mod ').click() })
+      expect(button('Mod ').querySelector('[data-icon="check"]')).not.toBeNull()
       const rules = () => [...host.querySelectorAll<HTMLElement>('[data-rule]')]
       expect(rules()).toHaveLength(2)
       const kept = rules()[1]
       expect((await press(rules()[0].querySelector<HTMLElement>('[aria-label^="Reset "]')!))?.closest('[data-rule]')).toBe(kept)
       expect(rules()).toEqual([kept])
-      expect(await press(kept.querySelector<HTMLElement>('[aria-label^="Reset "]')!)).toBe(button('Mod ('))
-      await act(async () => { button('Mod (').click() })
+      expect(await press(kept.querySelector<HTMLElement>('[aria-label^="Reset "]')!)).toBe(button('Mod '))
+      await act(async () => { button('Mod ').click() })
 
       expect(await press(named('Clear global default'))).toBe(named('Global default formatting profile'))
       const profile = host.querySelector<HTMLSelectElement>('#sql-fmt-profile-select')!
@@ -1612,6 +1626,9 @@ describe('SqlFormattingPreview & SqlFormattingStudio UI invariants (H1, M1, M5, 
         }, createElement(SqlFormattingStudio, { draft: defaultSettings })))
       })
       await act(async () => { await Promise.resolve() })
+
+      const tiers = [...host.querySelectorAll('button')].map(button => button.textContent).filter(text => /^(Essentials|Show All) /.test(text ?? ''))
+      expect(tiers).toEqual(['Essentials 12', expect.stringMatching(/^Show All \d+$/)])
 
       // Switch to Show All so kwCaseOverrides is rendered
       const showAllBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.startsWith('Show All')) as HTMLButtonElement
@@ -2995,7 +3012,8 @@ describe('PR #1000 Round 2 code review regressions (MF2–3, SF1–9, Nits 2 & 4
 
       // While preview source is T-SQL Sample, last editor run skipped spans must NOT pollute the preview badge or popover (SF4)!
       const reportBtn = host.querySelector('[data-sql-fmt-report-trigger="true"]') as HTMLButtonElement
-      expect(reportBtn.textContent).toBe('Report')
+      expect(reportBtn.textContent).toBe('')
+      expect(reportBtn.title).toBe('Formatting Report')
       expect(reportBtn.getAttribute('aria-label')).toBe('Formatting Report')
 
       // Switch preview source to Current Editor SQL -> now last editor run skipped spans ARE counted and surfaced in popover!
@@ -3004,7 +3022,8 @@ describe('PR #1000 Round 2 code review regressions (MF2–3, SF1–9, Nits 2 & 4
         sourceSelect.value = 'currentEditor'
         sourceSelect.dispatchEvent(new Event('change', { bubbles: true }))
       })
-      expect(reportBtn.textContent).toBe('Report · 1 issue')
+      expect(reportBtn.textContent).toBe('1')
+      expect(reportBtn.title).toBe('Formatting Report · 1 issue')
       expect(reportBtn.getAttribute('aria-label')).toBe('Formatting Report · 1 issue')
       await act(async () => { reportBtn.click() })
       expect(document.querySelector('[data-last-run-report="true"]')?.textContent).toContain('unsupportedConstruct')
@@ -3962,7 +3981,8 @@ describe('PR #1000 Round 2 code review regressions (MF2–3, SF1–9, Nits 2 & 4
           sourceSelect.dispatchEvent(new Event('change', { bubbles: true }))
         })
         await vi.waitFor(() => {
-          expect(reportBtn.textContent).toBe('Report')
+          expect(reportBtn.textContent).toBe('')
+          expect(reportBtn.title).toBe('Formatting Report')
         })
         expect(host.querySelector('.sql-fmt-feedback-strip')?.textContent ?? '').not.toContain('Syntax error in Tab B')
       }
@@ -4267,6 +4287,9 @@ describe('PR #1000 Round 2 code review regressions (MF2–3, SF1–9, Nits 2 & 4
       expect(formatSpy).toHaveBeenCalledTimes(callsBeforeSwitch)
       expect(host.querySelector('[data-empty-current-editor="true"]')?.textContent).toContain('Active editor is empty')
       expect(host.querySelector('.sql-fmt-preview-status-text')?.textContent).toBe('Active editor is empty')
+      const report = host.querySelector('[data-sql-fmt-report-trigger="true"]')!
+      expect(report.getAttribute('aria-label')).toBe('Formatting Report')
+      expect(report.querySelector('[data-icon]')?.getAttribute('data-icon')).toBe('info')
       expect(host.textContent).not.toContain('dbo.Orders')
       const applyBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Apply to query') as HTMLButtonElement
       const copyBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Copy') as HTMLButtonElement

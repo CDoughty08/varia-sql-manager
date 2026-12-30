@@ -7,7 +7,7 @@ import { resizeWindow } from './fixtures/window-resize.mjs'
 import { actionsStubData, caution, dependentsMessage, detachFiles, detachScript, installActionsStub, longDatabase, longRole, offlineScript, offlineWarning, propertiesScript, restoreFilesScript, restoreScript, scriptText, stubServerFiles, stubSessions, tablePropertiesScript } from './fixtures/actions-stub.mjs'
 import {
   activeDocument, activeDocumentName, addObjectDialogSteps, attachFileNameShown, backendReady, closeDocumentButton, connectDialogWindow, documentBanner, documentCrumbs, documentFrame, documentState, documentSubtitle, documentTab, documentVerb, editorText, editorTextbox, openDocument, openDocuments, selectOpenDocument,
-  errorBanner, explorerFooter, explorerLabel, fieldHint, frameSection, gridCell, gridPart, inputShowsEnd, inspectorPanel, inspectorTab, inspectorTabLabels, localGrid, localGridFrame, objectDialogConnection, objectDialogMappedUsers, objectDialogPage, objectDialogPlaces, objectDialogProgress, objectDialogSessions, objectDialogSessionsToggle, objectDialogStepItems, objectDialogTabs, objectDialogWarningIcons, objectDialogWarnings, openMenus as openMenusOf, part,
+  errorBanner, explorerFooter, explorerLabel, fieldHint, frameSection, gridCell, gridPart, inputShowsEnd, inspectorPanel, inspectorTab, inspectorTabLabels, localGrid, localGridFrame, objectDialogBody, objectDialogConnection, objectDialogMappedUsers, objectDialogPage, objectDialogPlaces, objectDialogProgress, objectDialogSessions, objectDialogSessionsToggle, objectDialogStepItems, objectDialogTabs, objectDialogWarningIcons, objectDialogWarnings, openMenus as openMenusOf, part,
   openRenameSchemaMenu, passwordField, propertyFact, propertyRow, queryDatabase, quickInput, quickInputActive, quickInputMessage, renameBox, scriptActions, scriptDrawer, scriptNotice, scriptText as drawerText, scriptToggle, sectionList as sectionListOf, statusSegment, submitConnect, clearAllToasts, toastMessage, toastStackCount, toasts, toastsWaiting, toolbarButton, unsavedMark,
   warningBanner as warningBannerOf, outputPane, expectChoiceAlignment
 } from './fixtures/ui.mjs'
@@ -100,18 +100,18 @@ try {
 
   // 1. SSMS's order: the query items, Script … as, Copy Name, then Rename and Delete, then Refresh, and Properties on tables; SQL Server's own
   // database shows Rename and Delete greyed, and F2 does nothing there.
-  expect(await menuOf(...ordersPath)).toEqual(['Select Top 1000 Rows', 'Peek', 'Script Table as', 'View Dependencies', 'Compare With…', 'Copy Name', 'Rename', 'Delete', 'Pin to Server Favorites', 'Refresh', 'Properties'])
+  expect(await menuOf(...ordersPath)).toEqual(['Select Top 1000 Rows', 'Peek', 'Script Table as', 'View Dependencies', 'Compare With…', 'Copy Name', 'Rename', 'Delete', 'Pin Object', 'Refresh', 'Properties'])
   await closeMenu()
-  expect(await menuOf(...appData, 'Views', 'dbo.OrderSummary')).toEqual(['Select Top 1000 Rows', 'Peek', 'Script View as', 'View Dependencies', 'Compare With…', 'Copy Name', 'Rename', 'Delete', 'Pin to Server Favorites', 'Refresh'])
+  expect(await menuOf(...appData, 'Views', 'dbo.OrderSummary')).toEqual(['Select Top 1000 Rows', 'Peek', 'Script View as', 'View Dependencies', 'Compare With…', 'Copy Name', 'Rename', 'Delete', 'Pin Object', 'Refresh'])
   await closeMenu()
-  expect(await menuOf(...appData, 'Programmability', 'Stored Procedures', 'dbo.ShipOrder')).toEqual(['Modify', 'Peek', 'Script Stored Procedure as', 'View Dependencies', 'Compare With…', 'Copy Name', 'Rename', 'Delete', 'Pin to Server Favorites', 'Refresh'])
+  expect(await menuOf(...appData, 'Programmability', 'Stored Procedures', 'dbo.ShipOrder')).toEqual(['Modify', 'Peek', 'Script Stored Procedure as', 'View Dependencies', 'Compare With…', 'Copy Name', 'Rename', 'Delete', 'Pin Object', 'Refresh'])
   await closeMenu()
-  expect(await menuOf(...appData)).toEqual(['New Database…', 'New Query', 'Search Objects…', 'Peek', 'Script Database as', 'Compare With…', 'Tasks', 'Copy Name', 'Rename', 'Delete', 'Pin to Server Favorites', 'Refresh', 'Properties'])
+  expect(await menuOf(...appData)).toEqual(['New Database…', 'New Query', 'Search Objects…', 'Peek', 'Script Database as', 'Compare With…', 'Tasks', 'Copy Name', 'Rename', 'Delete', 'Pin Object', 'Refresh', 'Properties'])
   await closeMenu()
   // SSMS offers Properties on its own databases too: only Rename, Delete and Tasks' items are greyed. Tasks holds Detach…, Take
   // Offline, Bring Online and Restore › Database… so far, all greyed there (system databases restore with T-SQL), so the submenu is greyed too.
   expect(await explorerMenuItems(page, 'server-a', 'Databases', 'System Databases', 'master')).toEqual({
-    names: ['New Database…', 'New Query', 'Search Objects…', 'Peek', 'Script Database as', 'Compare With…', 'Tasks', 'Copy Name', 'Rename', 'Delete', 'Pin to Server Favorites', 'Refresh', 'Properties'], disabled: ['Tasks', 'Rename', 'Delete']
+    names: ['New Database…', 'New Query', 'Search Objects…', 'Peek', 'Script Database as', 'Compare With…', 'Tasks', 'Copy Name', 'Rename', 'Delete', 'Pin Object', 'Refresh', 'Properties'], disabled: ['Tasks', 'Rename', 'Delete']
   })
   await closeMenu()
   await select('server-a', 'Databases', 'System Databases', 'master')
@@ -273,11 +273,29 @@ try {
     await expect(inspectorTabLabels(table())).toHaveText(['Overview', 'Definition', 'Storage & Layout', 'Columns', 'Indexes & Keys', 'Dependencies', 'Permissions & RLS', 'Extended Properties', 'Preview Rows'])
     await expect(propertyFact(inspectorPanel(table()), 'Name')).toHaveText('Lines')
     await expect(propertyFact(inspectorPanel(table()), 'Schema')).toHaveText('dbo')
-    // Storage & Layout shows compression, row count and (for partitioned tables only) Partitions.
+    // Storage & Layout keeps the rail in place. Only the duplicate meter and facts leave it.
+    const vitals = table().getByRole('complementary', { name: 'Vitals', exact: true })
+    await expect(propertyFact(vitals, 'Compression')).toHaveText('Page')
+    const railWidth = (await vitals.boundingBox()).width
     await inspectorTab(table(), 'Storage & Layout').click()
     await expect(propertyFact(inspectorPanel(table()), 'Data compression')).toHaveText('Page')
     await expect(propertyFact(inspectorPanel(table()), 'Row count')).toHaveText((1200).toLocaleString())
     await expect(localGrid(table(), 'Partitions')).toHaveCount(0)
+    await expect(propertyFact(vitals, 'Schema')).toHaveText('dbo')
+    await expect(propertyFact(vitals, 'Compression')).toHaveCount(0)
+    await expect(propertyFact(vitals, 'Filegroup')).toHaveCount(0)
+    await expect(vitals).not.toContainText('Space allocation')
+    expect((await vitals.boundingBox()).width).toBe(railWidth)
+    await inspectorTab(table(), 'Overview').click()
+    await expect(propertyFact(vitals, 'Compression')).toHaveText('Page')
+    await vitals.getByRole('button', { name: 'Hide Vitals panel', exact: true }).click()
+    await inspectorTab(table(), 'Storage & Layout').click()
+    await expect(vitals).toBeHidden()
+    await inspectorTab(table(), 'Overview').click()
+    await expect(vitals).toBeHidden()
+    await table().getByRole('button', { name: 'Show Vitals panel', exact: true }).click()
+    await expect(propertyFact(vitals, 'Compression')).toHaveText('Page')
+    expect((await vitals.boundingBox()).width).toBe(railWidth)
     // Permissions & RLS is a natural-height page grid: Ctrl+A then Ctrl+Shift+C copy it with headers as a results grid does.
     await inspectorTab(table(), 'Permissions & RLS').click()
     const permissionsGrid = localGrid(table(), 'Permissions')
@@ -1798,14 +1816,14 @@ try {
   const chooseLogin = (name, item) => chooseExplorerMenuItem(page, [...logins, name], item)
   // A SQL Server login offers Unlock… whatever its state (only its dialog reads whether it is locked out); other kinds do not. Every
   // login offers Properties (Login Properties, D2c), SQL Server's own too, as in SSMS.
-  expect((await loginMenu('AppUser')).names).toEqual(['New Login…', 'Peek', 'Script Login as', 'Compare With…', 'Copy Name', 'Disable', 'Unlock…', 'Rename', 'Delete', 'Pin to Server Favorites', 'Refresh', 'Properties'])
+  expect((await loginMenu('AppUser')).names).toEqual(['New Login…', 'Peek', 'Script Login as', 'Compare With…', 'Copy Name', 'Disable', 'Unlock…', 'Rename', 'Delete', 'Pin Object', 'Refresh', 'Properties'])
   await closeMenu()
-  expect((await loginMenu('Retired')).names).toEqual(['New Login…', 'Peek', 'Script Login as', 'Compare With…', 'Copy Name', 'Enable', 'Unlock…', 'Rename', 'Delete', 'Pin to Server Favorites', 'Refresh', 'Properties'])
+  expect((await loginMenu('Retired')).names).toEqual(['New Login…', 'Peek', 'Script Login as', 'Compare With…', 'Copy Name', 'Enable', 'Unlock…', 'Rename', 'Delete', 'Pin Object', 'Refresh', 'Properties'])
   await closeMenu()
   // A Windows group cannot be disabled (SQL Server refuses it), and SQL Server's own logins cannot be changed.
-  expect(await loginMenu('CONTOSO\\Ops')).toEqual({ names: ['New Login…', 'Peek', 'Script Login as', 'Compare With…', 'Copy Name', 'Disable', 'Rename', 'Delete', 'Pin to Server Favorites', 'Refresh', 'Properties'], disabled: ['Disable'] })
+  expect(await loginMenu('CONTOSO\\Ops')).toEqual({ names: ['New Login…', 'Peek', 'Script Login as', 'Compare With…', 'Copy Name', 'Disable', 'Rename', 'Delete', 'Pin Object', 'Refresh', 'Properties'], disabled: ['Disable'] })
   await closeMenu()
-  expect(await loginMenu('##MS_PolicyTsqlExecutionLogin##')).toEqual({ names: ['New Login…', 'Peek', 'Script Login as', 'Compare With…', 'Copy Name', 'Enable', 'Unlock…', 'Rename', 'Delete', 'Pin to Server Favorites', 'Refresh', 'Properties'], disabled: ['Enable', 'Unlock…', 'Rename', 'Delete'] })
+  expect(await loginMenu('##MS_PolicyTsqlExecutionLogin##')).toEqual({ names: ['New Login…', 'Peek', 'Script Login as', 'Compare With…', 'Copy Name', 'Enable', 'Unlock…', 'Rename', 'Delete', 'Pin Object', 'Refresh', 'Properties'], disabled: ['Enable', 'Unlock…', 'Rename', 'Delete'] })
   await closeMenu()
   // The palette says why a greyed login verb is greyed for the login selected, in its own words.
   await select(...logins, 'CONTOSO\\Ops')
@@ -1826,7 +1844,7 @@ try {
   expect((await stubCalls('actions.execute')).at(-1)).toEqual({ action: 'disable', connectionId: expect.any(String), requestId: expect.any(String), target: { kind: 'login', name: 'AppUser' },
     loginIdentity: { sid: '01', created: '2026-01-02T03:04:05.000' } })
   // The row follows once Logins is listed again; each read opens the row's menu afresh.
-  await expect.poll(async () => (await loginMenu('AppUser')).names).toEqual(['New Login…', 'Peek', 'Script Login as', 'Compare With…', 'Copy Name', 'Enable', 'Unlock…', 'Rename', 'Delete', 'Pin to Server Favorites', 'Refresh', 'Properties'])
+  await expect.poll(async () => (await loginMenu('AppUser')).names).toEqual(['New Login…', 'Peek', 'Script Login as', 'Compare With…', 'Copy Name', 'Enable', 'Unlock…', 'Rename', 'Delete', 'Pin Object', 'Refresh', 'Properties'])
   // Enable runs at once; the notice says the login still may not connect while its CONNECT SQL is denied.
   await closeMenu()
   await chooseLogin('Retired', 'Enable')
@@ -2114,7 +2132,7 @@ try {
   // databases it could not check, SSMS's orphan note and the option to delete the users too, which Script and OK send with the
   // identity of the login it read. A login with sessions is refused with the dialog kept; another is deleted and leaves Logins.
   // Logins may still be reloading after the rename; each read opens sa's menu afresh.
-  await expect.poll(() => loginMenu('sa')).toEqual({ names: ['New Login…', 'Peek', 'Script Login as', 'Compare With…', 'Copy Name', 'Disable', 'Unlock…', 'Rename', 'Delete', 'Pin to Server Favorites', 'Refresh', 'Properties'], disabled: ['Delete'] })
+  await expect.poll(() => loginMenu('sa')).toEqual({ names: ['New Login…', 'Peek', 'Script Login as', 'Compare With…', 'Copy Name', 'Disable', 'Unlock…', 'Rename', 'Delete', 'Pin Object', 'Refresh', 'Properties'], disabled: ['Delete'] })
   await closeMenu()
   await chooseLogin('AppOwner', 'Delete')
   await expect(objectDialogProgress(dialog())).toHaveText('Ready')
@@ -2340,22 +2358,82 @@ try {
     // No status sample in the stub, so the state is unknown and the dialog's describe decides: all three are offered.
     expect(agentMenu.disabled).not.toContain('Restart')
     await closeMenu()
-    const restartDialog = () => page.getByRole('dialog', { name: 'Restart SQL Server Agent', exact: true })
-    await chooseExplorerMenuItem(page, ['server-a', 'SQL Server Agent'], 'Restart')
-    await expect(restartDialog().getByText('Are you sure you want to restart the SQLSERVERAGENT service on DB01?', { exact: true })).toBeVisible()
-    await expect(restartDialog().getByRole('button', { name: 'Script', exact: true })).toHaveCount(0)
-    await restartDialog().getByRole('button', { name: 'Restart', exact: true }).click()
-    await expect(objectDialogProgress(restartDialog())).toHaveText('Success')
-    await expect(objectDialogStepItems(restartDialog())).toHaveCount(4)
+    const openService = async verb => {
+      await chooseExplorerMenuItem(page, ['server-a', 'SQL Server Agent'], verb)
+      const service = page.getByRole('dialog', { name: verb + ' SQL Server Agent', exact: true })
+      await expect(objectDialogProgress(service)).toHaveText('Ready')
+      expect(await service.boundingBox()).toMatchObject({ width: 560, height: 320 })
+      await expect(service.getByRole('button', { name: 'Script', exact: true })).toHaveCount(0)
+      return service
+    }
+    for (const verb of ['Start', 'Stop']) {
+      const service = await openService(verb)
+      await expect(service.getByText(`Are you sure you want to ${verb.toLowerCase()} the SQLSERVERAGENT service on DB01?`, { exact: true })).toBeVisible()
+      await service.getByRole('button', { name: 'Cancel', exact: true }).click()
+      await expect(service).toHaveCount(0)
+    }
+    // A full-length instance and machine name wrap the question onto two lines.
+    const names = { service: 'SQLAgent$WAREHOUSEWEST001', machine: 'WAREHOUSE-WEST1' }
+    await application.evaluate((_electron, data) => { globalThis.variaStub.refuseRestart = { ...data, ...Promise.withResolvers() } }, names)
+    const restart = await openService('Restart')
+    await expect(restart.getByText(`Are you sure you want to restart the ${names.service} service on ${names.machine}?`, { exact: true })).toBeVisible()
+    const button = name => restart.getByRole('button', { name, exact: true })
+    const frame = await restart.boundingBox(), action = await button('Cancel').boundingBox()
+    const unchanged = await runMovesNothing(restart)
+    const body = objectDialogBody(restart)
+    try {
+      await button('Restart').click()
+      await expect(objectDialogStepItems(restart)).toHaveCount(4)
+      await unchanged()
+      expect(await button('Stop').boundingBox()).toEqual(action)
+      await resizeWindow(application, page, 1024, 768)
+      await zoom(2.5)
+      await expect.poll(() => page.evaluate(() => innerWidth < 608 && innerHeight < 368)).toBe(true)
+      // The viewport has fractional CSS pixels at 250% zoom. Check each inset before rounding the dialog size.
+      const insets = await restart.evaluate(form => {
+        const box = form.getBoundingClientRect()
+        return [box.left, box.top, innerWidth - box.right, innerHeight - box.bottom]
+      })
+      for (const inset of insets) expect(Math.abs(inset - 24)).toBeLessThanOrEqual(1)
+      const narrow = await button('Stop').boundingBox()
+      await expect(body).toHaveAttribute('tabindex', '0')
+      await button('Stop').press('Tab')
+      await expect(body).toBeFocused()
+      await body.press('End')
+      await expect.poll(() => body.evaluate(box => box.scrollTop)).toBeGreaterThan(0)
+      await body.press('Home')
+      await expect.poll(() => body.evaluate(box => box.scrollTop)).toBe(0)
+      await body.press('Shift+Tab')
+      await expect(button('Stop')).toBeFocused()
+      await application.evaluate(() => { globalThis.variaStub.refuseRestart.resolve() })
+      await expect(restart.getByRole('alert')).toHaveText('Access denied.')
+      await expect(restart.getByRole('alert')).toBeInViewport()
+      expect(await body.evaluate(box => box.scrollWidth <= box.clientWidth && box.scrollTop > 0)).toBe(true)
+      expect(await button('Cancel').boundingBox()).toEqual(narrow)
+    } finally {
+      // Release the held write even after a failed assertion so closing the test app cannot hang.
+      await application.evaluate(() => { globalThis.variaStub.refuseRestart?.resolve() })
+      await zoom(zoomBefore)
+      await resizeWindow(application, page, ...sizeBefore)
+    }
+    await expect.poll(() => restart.boundingBox()).toEqual(frame)
+    await expect(objectDialogStepItems(restart)).toHaveCount(4)
+    expect(await button('Cancel').boundingBox()).toEqual(action)
+    expect(await body.evaluate(box => box.scrollHeight - box.clientHeight), 'all four steps and an error fit').toBe(0)
+    await expect(body).not.toHaveAttribute('tabindex', '0')
+    await button('Restart').click()
+    await expect(objectDialogProgress(restart)).toHaveText('Success')
+    await expect(objectDialogStepItems(restart)).toHaveCount(4)
+    expect(await button('Close').boundingBox()).toEqual(action)
     expect((await stubCalls('actions.execute')).at(-1)).toMatchObject({ action: 'restartAgent', target: { kind: 'agent' } })
     await page.screenshot({ path: resolve('artifacts', 'object-actions-restart-agent-dark.png') })
-    await restartDialog().getByRole('button', { name: 'Close', exact: true }).click()
-    await expect(restartDialog()).toHaveCount(0)
+    await button('Close').click()
+    await expect(restart).toHaveCount(0)
   } else {
     expect(agentMenu.disabled).toEqual(expect.arrayContaining(['Start', 'Stop', 'Restart']))
     await closeMenu()
   }
-  console.log('Object action checks: a job\'s Start Job at Step…, Stop Job and Disable, and the Agent node\'s Restart (on Windows; greyed elsewhere).')
+  console.log('Object action checks: a job\'s Start Job at Step…, Stop Job and Disable, and the Agent service confirmations (on Windows; greyed elsewhere).')
 
   // SQL Server Agent Properties (AG-8a): the Agent node's Properties opens General with the service account and SSMS's two restart
   // boxes. History lists what the limits keep for each job; Delete old history asks inline with Cancel focused, runs apart from OK and

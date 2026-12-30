@@ -70,10 +70,13 @@ export interface SettingRow {
   readonly changed: boolean
   readonly disabled: boolean
 }
-/** A label that repeats its group's name ("Output type · Visibility"), split so a row under that heading can leave the repeat out. */
-export function labelParts(def: SettingDef): { readonly prefix: string; readonly own: string } {
+/** In "Output type · Visibility", the hint heading supplies the first part and an override heading supplies the last. */
+export function labelParts(def: SettingDef): { readonly prefix?: string; readonly own: string; readonly suffix?: string } {
   const prefix = def.group ? `${def.group} · ` : ''
-  return prefix && def.label.startsWith(prefix) ? { prefix, own: def.label.slice(prefix.length) } : { prefix: '', own: def.label }
+  if (prefix && def.label.startsWith(prefix)) return { prefix, own: def.label.slice(prefix.length) }
+  const suffix = ' · Visibility'
+  if (def.group === 'Visibility overrides' && def.label.endsWith(suffix)) return { own: def.label.slice(0, -suffix.length), suffix }
+  return { own: def.label }
 }
 
 export interface RowGroup { readonly label?: string; readonly description?: string; readonly rows: readonly SettingRow[] }
@@ -151,7 +154,7 @@ export function settingRow(def: SettingDef, draft: OptionsDraft, correcting?: Se
   }
 }
 // Share the same draft and reset behavior on General. Search and Modified still list each setting once under Appearance.
-const onOptionsPage = (def: SettingDef, pageId: string) => def.page === pageId || (pageId === 'textEditor.queryHints.general'
+export const onOptionsPage = (def: SettingDef, pageId: string) => def.page === pageId || (pageId === 'textEditor.queryHints.general'
   && (def.key === 'textEditor.queryHints.appearance.align' || def.key === 'textEditor.queryHints.appearance.maxGap'))
 
 /**
@@ -210,11 +213,11 @@ export const themePreferenceChanged = (a: ThemePreference, b: ThemePreference): 
 /**
  * The theme draft once the stored preference changes from `base` to `stored` while Options is open (Create Custom Theme
  * selects its starter; View ▸ Theme in the main window changes it too): a field the user has not changed here follows the
- * store, so OK does not put the old theme back; a field the user changed keeps the user's choice.
+ * store, so OK does not put the old theme back. An explicit mode choice supersedes only the draft mode.
  */
-export function followTheme(draft: ThemePreference, base: ThemePreference, stored: ThemePreference): ThemePreference {
+export function followTheme(draft: ThemePreference, base: ThemePreference, stored: ThemePreference, modeChosen = false): ThemePreference {
   const follow = <K extends 'mode' | 'darkTheme' | 'lightTheme'>(key: K): ThemePreference[K] => draft[key] === base[key] ? stored[key] : draft[key]
-  const next = { ...draft, mode: follow('mode'), darkTheme: follow('darkTheme'), lightTheme: follow('lightTheme') }
+  const next = { ...draft, mode: modeChosen ? stored.mode : follow('mode'), darkTheme: follow('darkTheme'), lightTheme: follow('lightTheme') }
   return themePreferenceChanged(next, draft) ? next : draft
 }
 export function themePatchFrom(stored: ThemePreference, draft: ThemePreference): ThemePreferencePatch | undefined {

@@ -618,14 +618,14 @@ export const commandCatalog = {
     title: 'Group by Schema', category: 'Object Explorer', icon: 'symbol-namespace', keywords: ['schema', 'group', 'folders', 'tree'], toggled: 'explorerGroupBySchema',
     menus: [{ menu: 'explorer.tools', group: '1_tools', order: 4, mnemonic: 'g' }]
   },
-  // Object Explorer ★ Pinned Objects (per server target) & Connection Folders.
+  // Object Explorer Pinned Objects (per server target) & Connection Folders.
   'explorer.pinObject': {
-    title: 'Pin to Server Favorites', category: 'Object Explorer', icon: 'pin', keywords: ['pin', 'favorite', 'star', 'bookmark', 'explorer'],
+    title: 'Pin Object', category: 'Object Explorer', icon: 'pin', keywords: ['pin', 'to', 'server', 'favorites', 'star', 'bookmark', 'explorer'],
     precondition: 'hasConnection', unavailableHint: 'Select an object in Object Explorer to pin.', providers: both,
     menus: [{ menu: 'explorer.context', group: '7_favorites', order: 1, mnemonic: 'i', when: 'explorerNodePinnable && !explorerNodePinned && !explorerServerLost && !explorerMultiSelected' }]
   },
   'explorer.unpinObject': {
-    title: 'Unpin from Server Favorites', category: 'Object Explorer', icon: 'pinned', keywords: ['unpin', 'favorite', 'star', 'remove', 'explorer'],
+    title: 'Unpin Object', category: 'Object Explorer', icon: 'pinned', keywords: ['unpin', 'from', 'server', 'favorites', 'star', 'remove', 'explorer'],
     precondition: 'hasConnection', unavailableHint: 'Select a pinned object in Object Explorer.', providers: both,
     menus: [{ menu: 'explorer.context', group: '7_favorites', order: 1, mnemonic: 'i', when: 'explorerNodePinnable && explorerNodePinned && !explorerServerLost && !explorerMultiSelected' }]
   },
@@ -2671,13 +2671,13 @@ export const commandCatalog = {
     providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
     title: 'Disable SSIS Executable', category: 'Integration Services', icon: 'circle-slash', palette: false,
     precondition: 'ssisStudioEnabled && ssisSolutionOpen',
-    menus: [{ menu: 'ssisCanvas.context', group: '1_edit', order: 2, title: 'Disable', mnemonic: 'b', when: "(ssisCanvasTargetKind == 'task' || ssisCanvasTargetKind == 'container') && !ssisCanvasNodeDisabled && !ssisCanvasIsDataFlow" }]
+    menus: [{ menu: 'ssisCanvas.context', group: '1_edit', order: 2, title: 'Disable', mnemonic: 'b', when: "(ssisCanvasTargetKind == 'task' || ssisCanvasTargetKind == 'container' || ssisCanvasTargetKind == 'constraint') && !ssisCanvasNodeDisabled && !ssisCanvasIsDataFlow" }]
   },
   'ssisCanvas.enable': {
     providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
     title: 'Enable SSIS Executable', category: 'Integration Services', icon: 'play', palette: false,
     precondition: 'ssisStudioEnabled && ssisSolutionOpen',
-    menus: [{ menu: 'ssisCanvas.context', group: '1_edit', order: 3, title: 'Enable', mnemonic: 'e', when: "(ssisCanvasTargetKind == 'task' || ssisCanvasTargetKind == 'container') && ssisCanvasNodeDisabled && !ssisCanvasIsDataFlow" }]
+    menus: [{ menu: 'ssisCanvas.context', group: '1_edit', order: 3, title: 'Enable', mnemonic: 'e', when: "(ssisCanvasTargetKind == 'task' || ssisCanvasTargetKind == 'container' || ssisCanvasTargetKind == 'constraint') && ssisCanvasNodeDisabled && !ssisCanvasIsDataFlow" }]
   },
   'ssisCanvas.collapseContainer': {
     providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
@@ -2708,18 +2708,21 @@ export const commandCatalog = {
     providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
     title: 'Set Constraint to Success', category: 'Integration Services', icon: 'pass', palette: false,
     precondition: 'ssisStudioEnabled && ssisSolutionOpen',
+    toggled: "ssisCanvasConstraintValue == 'Success'",
     menus: [{ menu: 'ssisCanvas.context', group: '1_constraint', order: 1, title: 'Success', mnemonic: 's', when: "ssisCanvasTargetKind == 'constraint' && !ssisCanvasIsDataFlow" }]
   },
   'ssisCanvas.constraintFailure': {
     providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
     title: 'Set Constraint to Failure', category: 'Integration Services', icon: 'error', palette: false,
     precondition: 'ssisStudioEnabled && ssisSolutionOpen',
+    toggled: "ssisCanvasConstraintValue == 'Failure'",
     menus: [{ menu: 'ssisCanvas.context', group: '1_constraint', order: 2, title: 'Failure', mnemonic: 'f', when: "ssisCanvasTargetKind == 'constraint' && !ssisCanvasIsDataFlow" }]
   },
   'ssisCanvas.constraintCompletion': {
     providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
     title: 'Set Constraint to Completion', category: 'Integration Services', icon: 'info', palette: false,
     precondition: 'ssisStudioEnabled && ssisSolutionOpen',
+    toggled: "ssisCanvasConstraintValue == 'Completion'",
     menus: [{ menu: 'ssisCanvas.context', group: '1_constraint', order: 3, title: 'Completion', mnemonic: 'o', when: "ssisCanvasTargetKind == 'constraint' && !ssisCanvasIsDataFlow" }]
   },
   'ssisCanvas.constraintLogicalOr': {
@@ -2752,9 +2755,9 @@ export const commandCatalog = {
   },
   'ssisCanvas.openWinFormsEditor': {
     providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
-    title: 'Open Native SSIS Editor (WinForms)…', category: 'Integration Services', icon: 'ssis-host', palette: false,
+    title: 'Open Windows SSIS Editor…', category: 'Integration Services', icon: 'ssis-host', palette: false,
     precondition: 'ssisStudioEnabled && ssisSolutionOpen',
-    menus: [{ menu: 'ssisCanvas.context', group: '0_editor', order: 3, title: 'Open Native SSIS Editor (WinForms)…', mnemonic: 'w', when: "ssisCanvasTargetKind == 'task' && !ssisCanvasMultiSelected && !ssisCanvasIsDataFlow" }]
+    menus: [{ menu: 'ssisCanvas.context', group: '0_editor', order: 3, title: 'Open Windows SSIS Editor…', mnemonic: 'w', when: "ssisCanvasTargetKind == 'task' && !ssisCanvasMultiSelected && !ssisCanvasIsDataFlow" }]
   },
   'ssisCanvas.openProperties': {
     providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,

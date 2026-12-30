@@ -500,7 +500,7 @@ export default function ExpressionEditorModal({
 
         {/* 3-Column Double-Click-to-Insert Reference Picker */}
         <div className="ssis-expr-picker-bar">
-          <SearchField className="ssis-picker-search" label="Filter variables, functions, and type casts" placeholder="Filter variables, functions, and type casts…" value={pickerQuery} onChange={setPickerQuery} />
+          <SearchField className="ssis-picker-search" label="Filter variables, functions, and type casts" placeholder="Filter variables, functions, and type casts" value={pickerQuery} onChange={setPickerQuery} />
           <div className="ssis-fn-cat-chips" role="tablist" aria-label="Function categories">
             {(['All', 'NULL', 'String', 'Date/Time', 'Math'] as const).map(cat => <button
               key={cat}

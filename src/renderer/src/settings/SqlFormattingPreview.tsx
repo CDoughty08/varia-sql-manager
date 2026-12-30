@@ -26,6 +26,10 @@ import StateChipPopover from '../kit/StateChipPopover'
 export type PreviewSourceMode = 'tsqlSample' | 'bqSample' | 'currentEditor' | 'custom'
 export type PreviewViewMode = 'formatted' | 'diff'
 
+const previewSources: Record<PreviewSourceMode, string> = {
+  tsqlSample: 'T-SQL Sample', bqSample: 'BigQuery Sample', currentEditor: 'Current Editor SQL', custom: 'Paste Custom SQL'
+}
+
 export const PREVIEW_MAX_LINES = 500
 export const PREVIEW_MAX_CHARS = 32_768
 
@@ -678,7 +682,7 @@ export default function SqlFormattingPreview({
 
   const reportTone = aborted || (report && (!report.verified || !report.idempotent))
     ? 'error'
-    : badgeCount > 0 ? 'warning' : 'success'
+    : badgeCount > 0 ? 'warning' : report ? 'success' : 'info'
 
   const selectSource = (mode: PreviewSourceMode) => {
     setSourceMode(mode)
@@ -715,17 +719,17 @@ export default function SqlFormattingPreview({
           <select
             className="ui-field sql-fmt-compact-select"
             aria-label="Preview SQL source"
+            title={previewSources[sourceMode]}
             value={sourceMode}
             onChange={event => selectSource(event.target.value as PreviewSourceMode)}
           >
-            <option value="tsqlSample">T-SQL Sample</option>
-            <option value="bqSample">BigQuery Sample</option>
-            <option value="currentEditor" disabled={!hasCurrentEditorOption}>Current Editor SQL</option>
-            <option value="custom">Paste Custom SQL</option>
+            {Object.entries(previewSources).map(([mode, label]) =>
+              <option key={mode} value={mode} disabled={mode === 'currentEditor' && !hasCurrentEditorOption}>{label}</option>
+            )}
           </select>
           <Segmented id={viewId} label="Preview view mode" value={viewMode} onChange={value => setViewMode(value as typeof viewMode)}
             segments={[{ value: 'formatted', label: 'Formatted' }, { value: 'diff', label: 'Diff' }]} />
-          <span className="sql-fmt-report-slot"><StateChipPopover
+          <StateChipPopover
             open={reportOpen}
             onOpenChange={setReportOpen}
             autoFocusOnKeyboard
@@ -735,11 +739,12 @@ export default function SqlFormattingPreview({
             dismissOnModal={false}
             triggerClassName="chip sql-fmt-report-chip"
             triggerAriaLabel={`Formatting ${reportLabel}`}
+            triggerTitle={`Formatting ${reportLabel}`}
             triggerDataAttributes={{ 'data-sql-fmt-report-trigger': 'true' }}
             triggerContent={
               <>
-                <Icon name={aborted ? 'error' : badgeCount > 0 ? 'warning' : 'verified'} />
-                <span>{reportLabel}</span>
+                <Icon name={reportTone === 'success' ? 'verified' : reportTone} />
+                {badgeCount > 0 && <span>{badgeCount}</span>}
               </>
             }
             popoverClassName="sql-fmt-report-popover"
@@ -831,12 +836,12 @@ export default function SqlFormattingPreview({
               </div>
             )}
             {!report && !scopedLastRunReport && <p className="sql-fmt-report-empty">{isEmptyCurrentEditor ? 'Active editor is empty.' : 'Waiting for formatter preview result…'}</p>}
-          </StateChipPopover></span>
+          </StateChipPopover>
         </div>
         <div className="sql-fmt-preview-bar-group">
           <button
             type="button"
-            className="ui-button"
+            className="ui-button icon-button"
             data-control-variant="secondary"
             data-control-size="dense"
             disabled={!canCopy}
@@ -854,12 +859,12 @@ export default function SqlFormattingPreview({
             onClick={() => void handleCopy()}
           >
             <Icon name={copied ? 'check' : 'copy'} />
-            <span>{copied ? 'Copied' : 'Copy'}</span>
+            <span className="visually-hidden">{copied ? 'Copied' : 'Copy'}</span>
           </button>
           {onApplyToEditor && (
             <button
               type="button"
-              className="ui-button"
+              className="ui-button sql-fmt-apply"
               data-control-variant="secondary"
               data-control-size="dense"
               disabled={!canApplyToEditor}

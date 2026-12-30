@@ -1029,8 +1029,11 @@ function endPreview(): void {
 
 /** A choice ends the preview only once it has applied, so the chrome never flashes the previous theme in between. */
 async function chooseTheme(value: unknown): Promise<ThemeState> {
-  previewSeq++
-  try { return await appearance.setPreference(value) } finally { endPreview() }
+  const seq = ++previewSeq
+  try { return await appearance.setPreference(value) } finally {
+    // Options may already be previewing a pending palette in the new mode while the preference finishes saving.
+    if (seq === previewSeq) endPreview()
+  }
 }
 
 /** Native chrome, the renderer, and the menu follow every published theme state; nothing reloads. */

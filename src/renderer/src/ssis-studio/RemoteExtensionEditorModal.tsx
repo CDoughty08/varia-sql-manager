@@ -468,9 +468,9 @@ export default function RemoteExtensionEditorModal({
     : data.remoteWinFormsModes[0]
   const canOpenTier2WinForms = Boolean(preferredWinFormsMode && onOpenNativeWinForms)
   const tier2WinFormsTooltip = preferredWinFormsMode === 'embedded-stream'
-    ? `Stream native WinForms UI from ${data.targetLabel} (User-Session)`
+    ? `Stream the Windows SSIS editor from ${data.targetLabel} (User-Session)`
     : preferredWinFormsMode === 'rdp-remoteapp'
-      ? `Launch native WinForms UI via Windows Server RDS RemoteApp on ${data.targetLabel}`
+      ? `Launch the Windows SSIS editor via Windows Server RDS RemoteApp on ${data.targetLabel}`
       : 'Requires User-Session mode or Windows Server RDS RemoteApp'
 
   const isBusy = busy || saving
@@ -501,7 +501,7 @@ export default function RemoteExtensionEditorModal({
           {inspect.usesAceCodeEditor && <span className="options-badge">Ace.CodeEditor in Monaco</span>}
           {inspect.creationName && <code className="ssis-ext-creation">{inspect.creationName}</code>}
         </div>
-        <SearchField className="ssis-ext-banner-search" label="Filter extension properties" placeholder="Filter properties…" value={filterText} onChange={setFilterText} inputRef={setFilterInputEl} />
+        <SearchField className="ssis-ext-banner-search" label="Filter extension properties" placeholder="Filter properties" value={filterText} onChange={setFilterText} inputRef={setFilterInputEl} />
       </div>
 
       <div className="ssis-rhosts-tabs" role="tablist" aria-label="Extension property tabs">
@@ -684,7 +684,7 @@ export default function RemoteExtensionEditorModal({
             onClick={requestOpenWinForms}
           >
             <Icon name="window" />
-            <span>Open Native WinForms Editor…</span>
+            <span>Open Windows SSIS Editor…</span>
           </button>
           <span className="ssis-ext-tier2-note">{tier2WinFormsTooltip}</span>
         </div>}
@@ -703,8 +703,8 @@ export default function RemoteExtensionEditorModal({
           <button type="button" className="ui-button" data-control-variant="secondary" disabled={isBusy} onClick={requestClose}>Close</button>
         </>}
         confirm={pendingAction ? {
-          message: `${pendingAction === 'winforms' ? 'Opening the native editor' : 'Closing'} discards ${dirtyNames.size} unsaved ${dirtyNames.size === 1 ? 'change' : 'changes'}.`,
-          discardLabel: pendingAction === 'winforms' ? 'Discard & Open WinForms' : 'Discard & Close',
+          message: `${pendingAction === 'winforms' ? 'Opening the Windows SSIS editor' : 'Closing'} discards ${dirtyNames.size} unsaved ${dirtyNames.size === 1 ? 'change' : 'changes'}.`,
+          discardLabel: pendingAction === 'winforms' ? 'Discard & Open' : 'Discard & Close',
           onKeep: () => setPendingAction(null),
           onDiscard: confirmPendingAction
         } : undefined}

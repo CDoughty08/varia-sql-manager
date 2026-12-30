@@ -53,14 +53,14 @@ export const dialogWindowKinds = {
   ssisEditor: { title: 'SSIS Editor', width: 1060, height: 760, minWidth: 720, minHeight: 520, resizable: true, maximizable: true },
   ssisExpression: { title: 'SSIS Expression Editor', width: 960, height: 700, minWidth: 680, minHeight: 500, resizable: true, maximizable: true },
   ssisConnection: { title: 'Connection Manager', width: 760, height: 680, minWidth: 580, minHeight: 480, resizable: true, maximizable: true },
-  ssisNewProject: { title: 'New SSIS Project', width: 640, height: 540, minWidth: 520, minHeight: 440, resizable: true, maximizable: false },
+  ssisNewProject: { title: 'New SSIS Project', width: 640, height: 590, minWidth: 520, minHeight: 440, resizable: true, maximizable: false },
   ssisVault: { title: 'Saved SSIS Project Passwords', width: 640, height: 480, minWidth: 480, minHeight: 380, resizable: true, maximizable: false },
   ssisUnlock: { title: 'Unlock Encrypted SSIS Project', width: 520, height: 340, minWidth: 440, minHeight: 300, resizable: false, maximizable: false },
   ssisDeploy: { title: 'Deploy SSIS Project', width: 820, height: 640, minWidth: 620, minHeight: 460, resizable: true, maximizable: true },
   ssisImport: { title: 'Import SSIS Project', width: 820, height: 640, minWidth: 620, minHeight: 460, resizable: true, maximizable: true },
   ssisRemoteHosts: { title: 'SSIS Remote Execution Hosts', width: 920, height: 680, minWidth: 680, minHeight: 500, resizable: true, maximizable: true },
   ssisRemoteExtEditor: { title: 'SSIS Custom Extension Editor', width: 1060, height: 740, minWidth: 740, minHeight: 520, resizable: true, maximizable: true },
-  ssisRemoteWinForms: { title: 'Remote WinForms Editor', width: 1040, height: 740, minWidth: 680, minHeight: 500, resizable: true, maximizable: true },
+  ssisRemoteWinForms: { title: 'Remote Windows SSIS Editor', width: 1040, height: 740, minWidth: 680, minHeight: 500, resizable: true, maximizable: true },
   ssisPlugins: { title: 'SSIS Cross-Platform Plugins', width: 960, height: 680, minWidth: 680, minHeight: 500, resizable: true, maximizable: true }
 } as const satisfies Record<string, { readonly title: string; readonly width: number; readonly height: number; readonly minWidth: number; readonly minHeight: number; readonly resizable: boolean; readonly maximizable: boolean }>
 export type DialogWindowKind = keyof typeof dialogWindowKinds

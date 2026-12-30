@@ -1047,7 +1047,7 @@ try {
   await page.keyboard.press('Control+C')
   await expect.poll(clipboard).toBe(tsv(Array.from({ length: dragged + 1 }, (_, row) => [w1(row)[0]])))
   // Ctrl+click on column headers selects them side by side; on row headers, whole rows.
-  await header('id').click()
+  await header('id').click({ position: { x: 10, y: 10 } })
   await header('created').click({ modifiers: ['Control'] })
   await page.keyboard.press('Control+C')
   await expect.poll(clipboard).toBe(tsv(Array.from({ length: 400 }, (_, row) => [w1(row)[0], w1(row)[2]])))
@@ -1475,9 +1475,9 @@ try {
   await page.keyboard.press('Control+Shift+C')
   await expect.poll(clipboard).toBe(localTsv([['Name', 'Type', 'Rows', 'Note'], ['Orders', 'table', '1,200', null], ['customers', 'view', '80', 'tab here'], ['Order Lines', 'table', '9000', 'a,"b"']]))
   // Rows sorts by value (80, 1,200, 9000), then descending; the header says so and the selection follows its rows.
-  // From the grid's menu: a short column's header is too narrow to show its sort button, as in a results grid.
+  // The test grid overlays the dock. Keep the pointer clear of the divider through the middle of Rows.
   const localSort = async (column, item, of = local) => {
-    await gridCell(of, 0, column).click({ button: 'right' })
+    await gridCell(of, 0, column).click({ button: 'right', position: { x: 10, y: 10 } })
     await page.getByRole('menu', { name: 'Query output', exact: true }).getByRole('menuitem', { name: item, exact: true }).click()
   }
   await gridCell(local, 0, 0).click()
@@ -3144,6 +3144,17 @@ try {
     await cell(0, column).click({ button: 'right' })
     await outputMenu.getByRole('menuitem', { name: new RegExp(`^${name}`) }).click()
   }
+  // Even a short name and two-digit values leave room for both buttons at the first automatic width.
+  const numericHeader = header('id')
+  expect(await widthOf(numericHeader)).toBeGreaterThanOrEqual(64)
+  await numericHeader.hover()
+  await numericHeader.locator(gridPart.funnelButton).click()
+  await expect(funnel('id').getByRole('searchbox', { name: 'Search values', exact: true })).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(funnel('id')).toHaveCount(0)
+  await numericHeader.hover()
+  await sortButton('id').click()
+  await expect(numericHeader).toHaveAttribute('aria-sort', 'ascending')
   await header('clipped').hover()
   await sortButton('clipped').click()
   await expect(header('clipped')).toHaveAttribute('aria-sort', 'ascending')
@@ -3174,11 +3185,31 @@ try {
   await outputTab(/^Results/).click()
   await expect(header('clipped')).toHaveAttribute('aria-sort', 'descending')
   await expect.poll(active).toMatchObject({ row: 0, column: 0, selected: 'true', text: '1' })
-  // "id" is too narrow for the button: a click on it selects the column even where a wide header's button would be.
-  const narrowBox = await header('id').boundingBox()
+  // Drag id just below the threshold. Even a click where the funnel was now selects the whole column.
+  const resizeNumeric = async amount => {
+    const box = await numericHeader.boundingBox(), x = box.x + box.width - 1, y = box.y + box.height / 2
+    await page.mouse.move(x, y)
+    await expect(matching(grid(), gridPart.borderHover)).toHaveCount(1)
+    await page.mouse.down()
+    await page.mouse.move(x + amount, y, { steps: 5 })
+    await page.mouse.up()
+    await expect.poll(() => widthOf(numericHeader)).toBeCloseTo(box.width + amount, 0)
+  }
+  await resizeNumeric(63 - await widthOf(numericHeader))
+  await numericHeader.hover()
+  await expect(sortButton('id')).toBeHidden()
+  await expect(numericHeader.locator(gridPart.funnelButton)).toBeHidden()
+  const narrowBox = await numericHeader.boundingBox()
   await page.mouse.click(narrowBox.x + narrowBox.width - 12, narrowBox.y + narrowBox.height / 2)
   await expect(grid().locator(gridPart.selectedColumnHeader)).toHaveAttribute('aria-colindex', '2')
+  await expect(cell(1, 0)).toHaveAttribute('aria-selected', 'true')
   await expect(header('clipped')).toHaveAttribute('aria-sort', 'descending')
+  await numericHeader.click({ button: 'right' })
+  await expect(outputMenu.getByRole('menuitem', { name: 'Filter', exact: true })).toBeEnabled()
+  await outputMenu.getByRole('menuitem', { name: 'Sort Ascending', exact: true }).click()
+  await expect(numericHeader).toHaveAttribute('aria-sort', 'ascending')
+  await expect(cell(0, 0)).toHaveText('0')
+  expect(await widthOf(numericHeader)).toBe(63)
   // NULL sorts lowest; Shift+click adds "clipped" after "maybe", numbered on both buttons.
   await menuSort(1, 'Sort Ascending')
   await expect(header('maybe')).toHaveAttribute('aria-sort', 'ascending')
@@ -3194,23 +3225,13 @@ try {
   await expect(grid().locator(gridPart.sortedButton)).toHaveCount(0)
   await expect(cell(0, 0)).toHaveText('0')
   await expect(cell(5, 0)).toHaveText('5')
-  console.log('Results checks: header sort buttons sort ascending, descending and by a further key, narrow headers keep selecting, the menu sorts, Copy follows the order, and Clear Sort restores it.')
+  console.log('Results checks: id starts with a sort button and funnel, a manually narrowed header selects the column and keeps its menu, sort buttons add keys, Copy follows the order, and Clear Sort restores it.')
 
   // 14c2. A sort in progress, in a 1024-wide window as on CI's displays: the backend's op.progress shows in the toolbar's strip (phase, a rising percentage, Cancel),
   // as a ring with the percentage on the sorted column's button and a bar along the grid. Sorting and filtering wait: a
   // second click is refused, not queued. Cancel keeps the order the grid had and says so; the controls are live again.
   await resize(1024, 740)
   // Give a numeric header room for its right-aligned name and SQL type as well as the busy ring.
-  const numericHeader = header('id')
-  const resizeNumeric = async amount => {
-    const box = await numericHeader.boundingBox(), x = box.x + box.width - 1, y = box.y + box.height / 2
-    await page.mouse.move(x, y)
-    await expect(matching(grid(), gridPart.borderHover)).toHaveCount(1)
-    await page.mouse.down()
-    await page.mouse.move(x + amount, y, { steps: 5 })
-    await page.mouse.up()
-    await expect.poll(() => widthOf(numericHeader)).toBeCloseTo(box.width + amount, 0)
-  }
   await resizeNumeric(112)
   const holdSort = join(control, 'hold', 'results.view')
   await writeFile(holdSort, '')

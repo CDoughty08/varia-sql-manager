@@ -238,7 +238,7 @@ export function applyRemoteWinFormsEvent(
         virtualOriginX: event.virtualOriginX,
         virtualOriginY: event.virtualOriginY,
         hostDesktopVisibleWarning: event.hostDesktopVisibleWarning,
-        statusMessage: `Streaming native WinForms UI (${event.width}×${event.height} @ ${Math.round(event.dpiScale * 100)}% DPI)`
+        statusMessage: `Streaming the Windows SSIS editor (${event.width}×${event.height} @ ${Math.round(event.dpiScale * 100)}% DPI)`
       }
     case 'winforms.frame': {
       const nextRevision = current.tilesRevision + 1
@@ -286,15 +286,15 @@ export function applyRemoteWinFormsEvent(
         remoteAppAlias: event.remoteAppAlias,
         rdpExpiresAtUtc: event.expiresAtUtc,
         rdpClientCommand: event.clientCommand,
-        statusMessage: `Launched native RDS RemoteApp (${event.remoteAppAlias}) on ${event.rdpHost}:${event.rdpPort}.`
+        statusMessage: `Launched RDS RemoteApp (${event.remoteAppAlias}) on ${event.rdpHost}:${event.rdpPort}.`
       }
     case 'winforms.sessionClosed':
       return {
         ...current,
         status: event.error ? 'error' : 'completed',
         statusMessage: event.changed
-          ? 'Changes saved from native WinForms editor.'
-          : event.message ?? (event.cancelled ? 'Native WinForms editor was canceled.' : 'Native WinForms session finished.'),
+          ? 'Changes saved from the Windows SSIS editor.'
+          : event.message ?? (event.cancelled ? 'The Windows SSIS editor was canceled.' : 'The Windows SSIS editor session finished.'),
         ...(event.error ? { errorMessage: event.error } : {})
       }
   }
@@ -315,7 +315,7 @@ function isPrintableTextKey(event: KeyboardEvent<HTMLCanvasElement>, platform: s
 }
 
 /**
- * Tier 2 Remote WinForms Escape Hatch Modal (`RemoteWinFormsModal`):
+ * Tier 2 remote Windows SSIS editor Modal (`RemoteWinFormsModal`):
  * - Tier 2A (`embedded-stream`): CSP-compliant `createImageBitmap(new Blob(...))` `<canvas>` player,
  *   explicit interactive-host desktop visibility warning banner, explicit copy/paste clipboard bar,
  *   pointer/wheel/keyboard forwarding, and debounced ResizeObserver viewport sync.
@@ -697,7 +697,7 @@ export default function RemoteWinFormsModal({
             ? 'Completed'
             : 'Error'
 
-  const title = pageTitle('Remote WinForms Editor', session.targetName)
+  const title = pageTitle('Remote Windows SSIS Editor', session.targetName)
   return <DialogWindow
     kind="ssisRemoteWinForms"
     title={title}
@@ -715,7 +715,7 @@ export default function RemoteWinFormsModal({
         id="ssis-rwf-title"
         title={title}
         icon="window"
-        closeLabel="Close Remote WinForms Editor"
+        closeLabel="Close Remote Windows SSIS Editor"
         disabled={cancelling}
         onClose={() => { void handleCancelAndClose() }}
       />
@@ -734,7 +734,7 @@ export default function RemoteWinFormsModal({
             {session.frameCount} {session.frameCount === 1 ? 'frame' : 'frames'}
           </span>}
         </div>
-        {session.availableModes.length > 1 && onSwitchMode && <Segmented id={modeId} label="Remote WinForms transport mode" manual value={session.mode} busy={cancelling} onChange={next => onSwitchMode(next as typeof session.mode)}
+        {session.availableModes.length > 1 && onSwitchMode && <Segmented id={modeId} label="Remote Windows SSIS editor transport mode" manual value={session.mode} busy={cancelling} onChange={next => onSwitchMode(next as typeof session.mode)}
           segments={session.availableModes.map(mode => ({ value: mode, label: mode === 'embedded-stream' ? 'Embedded Stream' : 'RDS RemoteApp' }))} />}
       </div>
 
@@ -793,7 +793,7 @@ export default function RemoteWinFormsModal({
             ref={canvasRef}
             className="ssis-rwf-canvas"
             tabIndex={0}
-            aria-label={`Remote WinForms surface for ${session.targetName}`}
+            aria-label={`Remote Windows SSIS editor for ${session.targetName}`}
             data-testid="ssis-rwf-canvas"
             data-takes-keys={session.status === 'streaming' ? '' : undefined}
             onMouseMove={handleCanvasMouseMove}
@@ -806,7 +806,7 @@ export default function RemoteWinFormsModal({
           />
           {session.status === 'connecting' && <div className="ssis-rwf-overlay">
             <Icon name="loading" spin />
-            <span>Opening native WinForms editor on {session.targetLabel}…</span>
+            <span>Opening the Windows SSIS editor on {session.targetLabel}…</span>
           </div>}
         </div>
       </> : <div className="connection-scroll ssis-modal-body ssis-rwf-remoteapp-body" data-testid="ssis-rwf-remoteapp-panel">
@@ -846,7 +846,7 @@ export default function RemoteWinFormsModal({
             <span>
               Hardened temporary <code>.rdp</code> posture: Drives, Printers, Clipboard, COM ports, and Smart Cards
               redirection are forced OFF (<code>0600</code> inside a <code>0700</code> temp folder, unlinked automatically
-              on exit or within 30 s). Click <strong>OK</strong> or <strong>Cancel</strong> inside the native RemoteApp
+              on exit or within 30 s). Click <strong>OK</strong> or <strong>Cancel</strong> inside the RemoteApp
               dialog to return updated package XML over mTLS HTTP/2.
             </span>
           </div>
@@ -861,7 +861,7 @@ export default function RemoteWinFormsModal({
       <DialogFooter
         leading={<span className="ssis-rwf-footer-note">
           {session.mode === 'embedded-stream'
-            ? 'Click OK or Cancel inside the streamed WinForms dialog to save or discard changes.'
+            ? 'Click OK or Cancel inside the streamed Windows SSIS editor to save or discard changes.'
             : 'Mutated .dtsx XML streams back over mTLS HTTP/2 with sensitive buffers zeroed.'}
         </span>}
         trailing={<>

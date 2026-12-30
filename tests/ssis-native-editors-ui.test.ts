@@ -231,7 +231,7 @@ describe('P1-04 & P1-06: SsisEditorModal Escape guard, target keying, and dirty 
     expect(nameInputB.value).toBe('Task B')
 
     // Filtering in Properties Grid search input must NOT mark the modal dirty
-    const filterInput = host.querySelector<HTMLInputElement>('input[aria-label="Search properties"]')!
+    const filterInput = host.querySelector<HTMLInputElement>('input[aria-label="Filter properties"]')!
     act(() => { setInputValue(filterInput, 'Transaction') })
     expect(host.textContent).not.toContain('Unsaved')
   })
@@ -406,7 +406,7 @@ describe('A For Loop in the property grid', () => {
     const { host } = mount(createElement(GenericPropertyGrid, { mode: 'executable', executable: makeExec({ kind: 'ForLoop', creationName: 'STOCK:FORLOOP', isContainer: true }), packageId: 'pkg-1', onApply, onCancel: vi.fn() }))
     const apply = () => act(() => [...host.querySelectorAll('button')].find(item => item.textContent?.includes('Apply Changes'))!.click())
     const field = () => host.querySelector<HTMLInputElement>('input[aria-label="EvalExpression"]')
-    act(() => setInputValue(host.querySelector<HTMLInputElement>('input[aria-label="Search properties"]')!, 'Description'))
+    act(() => setInputValue(host.querySelector<HTMLInputElement>('input[aria-label="Filter properties"]')!, 'Description'))
     expect(field()).toBeNull()
     for (let press = 0; press < 2; press++) {
       ;(document.activeElement as HTMLElement | null)?.blur()
@@ -653,7 +653,7 @@ describe('P2-01 & P2-19: GenericPropertyGrid search, normalization, inline valid
     expect(host.querySelector<HTMLSelectElement>('select[aria-label="TransactionOption"]')?.value).toBe('2')
 
     // Search matches General values & Property Expressions
-    const search = host.querySelector<HTMLInputElement>('input[aria-label="Search properties"]')!
+    const search = host.querySelector<HTMLInputElement>('input[aria-label="Filter properties"]')!
     act(() => { setInputValue(search, 'DynamicQuery') })
     expect(host.textContent).toContain('@[User::DynamicQuery]')
     expect(host.querySelector('input[aria-label="Name"]')).toBeNull()

@@ -14,6 +14,7 @@ export interface MouseViewProps {
   onChange(next: ShortcutFile): void
   readonly platform: Platform
   readonly search: string
+  onClearFilters(): void
   /** Opens another Options page (a linked setting's); without it the page is named, not linked. */
   onOpenPage?(page: string): void
   /**
@@ -70,12 +71,14 @@ function Details({ row }: { row: GestureRow }) {
  * may use on this platform (and Off for a behaviour), fixed gestures locked with their reason, and the query editor's
  * multi-cursor setting linked to its page. Edits change only the draft's `gestures`; OK saves them.
  */
-export default function MouseView({ draft, onChange, platform, search, onOpenPage, multiCursorModifier }: MouseViewProps): JSX.Element {
+export default function MouseView({ draft, onChange, platform, search, onClearFilters, onOpenPage, multiCursorModifier }: MouseViewProps): JSX.Element {
   const { settings } = useWorkbench()
   const saved = useServiceSelector(settings, snapshot => snapshot.values['textEditor.multiCursorModifier'])
   const modifier = multiCursorModifier ?? saved
   const rows = useMemo(() => gestureRows(draft, platform, search, { multiCursorModifier: modifier }), [draft, platform, search, modifier])
-  if (!rows.length) return <p className="mouse-empty" role="status">No gestures match.</p>
+  if (!rows.length) return <p className="mouse-empty">
+    <span role="status">No gestures match.</span> <button type="button" className="shortcuts-link" onClick={onClearFilters}>Clear filters</button>
+  </p>
   const pick = (row: GestureRow, token: string | undefined) => {
     if (!isGestureId(row.id)) return
     const option = token === undefined ? undefined : row.options.find(entry => entry.token === token)

@@ -137,6 +137,7 @@ export class TestEditor {
   hasTextFocus(): boolean { return this.textFocus }
   updateOptions(options: Record<string, unknown>): void { this.options.push(options) }
   getModel(): editor.ITextModel | null { return this.model }
+  getTopForLineNumber(line: number): number { return 16 + (line - 1) * 20 }
   /** Like Monaco, keeps the text focus from one model to the next and loses it with none. */
   setModel(model: editor.ITextModel | null): void { this.model = model; this.selection = null; this.viewState = null; if (!model) this.textFocus = false }
   getSelection() {

@@ -38,8 +38,10 @@ import {
   projectByIdInWorkspaces,
   sharedScriptsForSolution,
   solutionForPackage,
-  solutionForProject
+  solutionForProject,
+  solutionDisplayName
 } from '../services/workspace-collection'
+import TrustBanner from '../TrustBanner'
 import type { SsisCanvasTarget } from '../../menus/targets'
 import { useMenuTarget } from '../../menus/useMenuTarget'
 import type { Camera } from '../../plans/geometry'
@@ -117,10 +119,12 @@ import type {
   SsisSharedScriptIndexEntry
 } from '../../../../shared/ssis-studio/scripts'
 import { useDesignerWidth } from './useDesignerWidth'
+import { useCanvasReveal } from './useCanvasReveal'
 import { minimapToggleProps, useMinimapFits } from './useMinimapFits'
 import Minimap, { type MinimapCameraSource } from './Minimap'
 import { componentNameProblem } from './name-problem'
 import type { SsisCanvasEngine } from './SsisCanvasEngine'
+import { getLoadedCanvasEngine, loadCanvasEngine, type SsisCanvasEngineClass } from './canvas-engine-loader'
 import type { DataFlowTaskSession } from './PackageDesignerSessionStore'
 import { dataFlowPlace, toolboxFits, toolboxHasRoom, toolboxToggleProps, type DataFlowPlace } from './package-designer-session-types'
 import type { ControlFlowScene, Point } from './ControlFlowGraph'
@@ -154,7 +158,8 @@ const emptyControlFlowScene: ControlFlowScene = {
   constraints: [],
   constraintById: new Map(),
   bounds: { x: 0, y: 0, width: 0, height: 0 },
-  shifts: new Map()
+  shifts: new Map(),
+  wrappedScopes: new Set()
 }
 
 const DF_TOOLBOX_BOUNDS: SplitSizeBounds = {
@@ -227,10 +232,12 @@ export default function DataFlowView({
   heatMapMetrics: heatMapMetricsProp,
   portabilityTiers: portabilityTiersProp,
   runActive = false,
+  startingNewRun = false,
   focusComponentId,
   focusComponentSeq,
   focusOpenEditor = false,
   onDirtyStateChange,
+  onDataFlowSaved,
   flushDirtySessionsRef,
   externalReloadSeq = 0,
   onRunPackage,
@@ -256,7 +263,7 @@ export default function DataFlowView({
   const workspaceTrustedGlobal = ownerSolution.trusted
   const hostSupported = ownerSolution.hostState.supported
   const solutionId = ownerSolution.solutionId
-  const pathRowCounts = useServiceSelector(ssisStudio, s => s.executionsByPackage[packageGraph.packageId]?.pathRowCounts)
+  const pathRowCounts = useServiceSelector(ssisStudio, s => startingNewRun ? undefined : s.executionsByPackage[packageGraph.packageId]?.pathRowCounts)
   const attachedViewersSlice = useServiceSelector(ssisStudio, s => s.attachedViewersByPackage[packageGraph.packageId])
   const perfSnapshot = useServiceSelector(ssisStudio, s => s.perfByPackage[packageGraph.packageId] ?? null)
   const heatMapEnabled = useServiceSelector(ssisStudio, s => s.heatMapEnabledByPackage[packageGraph.packageId] === true)
@@ -306,7 +313,7 @@ export default function DataFlowView({
   // P1-48: Check per-project trust matching PackageDesignerTab.
   const workspaceTrusted = ownerProject ? ownerProject.trusted : workspaceTrustedGlobal
   const attachedViewers = useMemo(() => attachedViewersSlice ?? [], [attachedViewersSlice])
-  const heatMapMetrics = heatMapMetricsProp ?? (heatMapEnabled && perfSnapshot ? perfSnapshot.heatMapByNodeId : undefined)
+  const heatMapMetrics = heatMapMetricsProp ?? (heatMapEnabled && perfSnapshot && (!startingNewRun || perfSnapshot.source === 'ssisdb') ? perfSnapshot.heatMapByNodeId : undefined)
   const portabilityTiers = portabilityTiersProp ?? portabilityNodeTiers
 
   const [loading, setLoading] = useState(false)
@@ -418,7 +425,7 @@ export default function DataFlowView({
   const [promoteScriptComp, setPromoteScriptComp] = useState<SsisDataFlowComponentDto | null>(null)
   const [availableScriptVariables, setAvailableScriptVariables] = useState<readonly SsisScriptVariableOption[]>([])
   const initialTierByCompRef = useRef<Map<string, SsisScriptTier>>(new Map())
-  const workspaceSolutionName = useServiceSelector(ssisStudio, s => s.workspace.name)
+  const workspaceSolutionName = useServiceSelector(ssisStudio, s => solutionDisplayName(s.workspace))
 
   // Explicit user-triggered Metadata Refresh drawer state (NEVER auto-runs on package/task open!)
   const [refreshOpen, setRefreshOpen] = useState(false)
@@ -495,6 +502,7 @@ export default function DataFlowView({
   const hostRef = useRef<HTMLDivElement>(null)
   const engineRef = useRef<SsisCanvasEngine | undefined>(undefined)
   const [engineReadyTick, setEngineReadyTick] = useState(0)
+  const reveal = useCanvasReveal(hostRef, active, dataFlowTasks.length > 0, loading)
   const pendingZoomToFitRef = useRef(false)
   /** Set by a read of the package file until its diagram, which follows `from`, is on the canvas. */
   const pendingFitIfLostRef = useRef<{ readonly from: DataFlowScene } | null>(null)
@@ -1283,6 +1291,7 @@ export default function DataFlowView({
         }
         liveSess.tracesByLineageId = liveHist.current.tracesByLineageId ?? {}
         liveSess.diagnostics = liveHist.current.diagnostics ?? []
+        onDataFlowSaved?.(targetTaskId, updated.dataFlow.taskRefId || liveSess.taskMeta.taskRefId, updated.dataFlow.components.length)
         if (targetTaskId === currentSessionTaskIdRef.current) {
           setModel(liveHist.current)
           pruneSelectionForModelRef.current(liveHist.current)
@@ -2112,7 +2121,8 @@ export default function DataFlowView({
         paths: [],
         pathById: new Map(),
         nonErrorOutCountBySource: new Map(),
-        bounds: { x: 0, y: 0, width: 0, height: 0 }
+        bounds: { x: 0, y: 0, width: 0, height: 0 },
+        wrapped: false
       }
     }
     return buildDataFlowScene(model.components, model.paths, model.layout, diagnostics)
@@ -2772,8 +2782,10 @@ export default function DataFlowView({
   // Path A WebGL budget: release hidden Data Flow sub-tab WebGL context immediately on inactive, rehydrate on active.
   useEffect(() => {
     engineRef.current?.setActive?.(active)
-    if (active) engineRef.current?.syncSurface?.()
-  }, [active])
+    if (!active) return
+    engineRef.current?.syncSurface?.()
+    if (engineRef.current && !engineRef.current.canDraw()) reveal.show()
+  }, [active, reveal])
 
   const latestRef = useRef({
     scene,
@@ -2946,13 +2958,16 @@ export default function DataFlowView({
   // P0-15: Mount PixiJS SsisCanvasEngine ONCE on permanent hostRef (survives task switches & errors without detached blank canvas!).
   const hasTasks = dataFlowTasks.length > 0
   const minimapHasRoom = useMinimapFits(hostRef, hasTasks)
+  /** Whether the engine has the diagram, not the empty scene it starts with or the one shown before. */
+  const engineLoadedRef = useRef(false)
   useEffect(() => {
     const element = hostRef.current
     if (!element || !hasTasks) return
     let disposed = false
     setFailed(false)
+    reveal.hold()
 
-    void import('./SsisCanvasEngine').then(({ SsisCanvasEngine }) => {
+    const mountEngine = (EngineClass: SsisCanvasEngineClass) => {
       if (disposed) return
       const cur = latestRef.current
       const activeSessCam = currentSessionTaskIdRef.current
@@ -2960,7 +2975,7 @@ export default function DataFlowView({
         : undefined
       const vp = historyRef.current?.current.layout.viewport
       const initialCamera = activeSessCam ?? (vp ? { x: vp.x, y: vp.y, scale: vp.zoom } : undefined)
-      engineRef.current = new SsisCanvasEngine({
+      engineRef.current = new EngineClass({
         root: element,
         scene: emptyControlFlowScene,
         dataFlow: {
@@ -3033,12 +3048,24 @@ export default function DataFlowView({
           fitIfLost(latestRef.current.scene)
           setEngineReadyTick(t => t + 1)
         },
-        onFailed: () => { if (!disposed) setFailed(true) }
+        onDrawn: () => { if (engineLoadedRef.current) reveal.drawn() },
+        onFailed: () => fail()
       })
+      if (!engineRef.current.canDraw()) reveal.show()
       setEngineReadyTick(t => t + 1)
-    }).catch(() => {
-      if (!disposed) setFailed(true)
-    })
+    }
+
+    const fail = () => {
+      if (disposed) return
+      reveal.show()
+      setFailed(true)
+    }
+    const cached = getLoadedCanvasEngine()
+    if (cached) {
+      try { mountEngine(cached) } catch { fail() }
+    } else {
+      void loadCanvasEngine().then(mountEngine).catch(fail)
+    }
 
     return () => {
       disposed = true
@@ -3074,18 +3101,25 @@ export default function DataFlowView({
       eng.zoomToFit(false)
     }
     fitIfLost(scene)
-    const reveal = pendingRevealRef.current
-    if (eng && eng.isReady() && reveal) {
-      const items = reveal.ids.flatMap(id => scene.componentById.get(id) ?? [])
+    const pendingReveal = pendingRevealRef.current
+    if (eng && eng.isReady() && pendingReveal) {
+      const items = pendingReveal.ids.flatMap(id => scene.componentById.get(id) ?? [])
       if (items.length > 0) {
         pendingRevealRef.current = null
-        const line = reveal.pathId ? scene.pathById.get(reveal.pathId) : undefined
+        const line = pendingReveal.pathId ? scene.pathById.get(pendingReveal.pathId) : undefined
         const now = [eng.getCamera(), eng.getViewportSize(), measureCanvasOverlays(hostRef.current)] as const
         const next = line ? computeRevealLineCamera(items, line.samples, pathPillRoom(scene)[scene.paths.indexOf(line)]!, ...now) : computeRevealItemsCamera(items, ...now)
         if (next) eng.setCamera(next, true)
       }
     }
   }, [scene, selectedComponents, selectedPaths, activeTrace, activeLineageId, interactionMode, pathRowCounts, resolveComponentIcon, attachedViewerPathIds, heatMapMetrics, portabilityTiers, renamingCompId, fitIfLost])
+
+  useEffect(() => {
+    engineLoadedRef.current = !loading && !!model
+    if (loadError || (engineLoadedRef.current && engineRef.current?.canDraw() === false)) reveal.show()
+    // Back to a diagram that is on the canvas already, nothing else asks for the drawing that shows it.
+    else if (engineLoadedRef.current) engineRef.current?.redraw()
+  }, [loading, loadError, model, reveal])
 
   // P0-14: Consume each focusComponentSeq strictly ONCE after both comp and an initialized engineRef exist.
   useEffect(() => {
@@ -3618,20 +3652,12 @@ export default function DataFlowView({
         </button>
       </div>
 
-      {!workspaceTrusted && <div className="ssis-cm-trust-note" role="alert">
-        <Icon name="lock" />
-        <span>
-          Metadata Refresh never auto-runs and is blocked in Restricted Mode. Trust the folder to run live SQL Server (<code>sp_describe_first_result_set</code>), Flat File inference, or Windows SSIS Host metadata inspection.
-        </span>
-        <button
-          type="button"
-          className="ui-button primary"
-          onClick={() => { void ssisStudio.trustWorkspace(packageGraph.projectId) }}
-        >
-          <Icon name="workspace-trusted" />
-          <span>Trust Folder</span>
-        </button>
-      </div>}
+      {!workspaceTrusted && <TrustBanner
+        role="alert"
+        folderLabel={ownerProject?.name ?? workspaceSolutionName}
+        message={<>Metadata Refresh never auto-runs and is blocked in Restricted Mode. Trust the folder to run live SQL Server (<code>sp_describe_first_result_set</code>), Flat File inference, or Windows SSIS Host metadata inspection.</>}
+        onTrust={() => { void ssisStudio.trustWorkspace(packageGraph.projectId) }}
+      />}
 
       <div className="ssis-df-refresh-grid">
         <label className="ssis-df-field">
@@ -3871,7 +3897,7 @@ export default function DataFlowView({
                   </button>
                 </> : <button type="button" className="ui-button primary" onClick={() => openComponentEditor(selectedSingleComp.id)}>
                   <Icon name="edit" />
-                  <span>Edit</span>
+                  <span>Edit…</span>
                 </button>}
                 <button
                   type="button"

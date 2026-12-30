@@ -74,6 +74,12 @@ describe('SearchField', () => {
     expect(mount('or', { disabled: true }).clear()).toBeNull()
   })
 
+  it('writes search and filter placeholders without trailing dots', () => {
+    const dotted = tsx.flatMap(({ name, text }) => [...text.matchAll(/<SearchField\b(?:(?!\/>)[\s\S])*/g)]
+      .filter(([use]) => /\bplaceholder="[^"]*(?:…|\.{3})"/.test(use)).map(() => name))
+    expect(dotted).toEqual([])
+  })
+
   it('is the only search input, so every search box has its height, ring and clear button', () => {
     expect(tsx.filter(({ text }) => /<input\b(?:(?!\/>)[\s\S])*?type="search"/.test(text)).map(({ name }) => name)).toEqual(['kit/SearchField.tsx'])
     const rules = stylesheetRules(), value = (selector: string, property: string) => rules.find(rule => rule.selector === selector)?.declarations.find(item => item.property === property)?.value

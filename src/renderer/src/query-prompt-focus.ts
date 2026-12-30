@@ -43,7 +43,7 @@ function inEditorOverlay(host: HTMLElement, active: Element, peekAnchor?: Elemen
 /** Whether its window's focused element is this query's (as `focusIsWith`), whether or not the user is in that window. Not
  *  its group's tab strip: arrowing through the tabs onto a waiting query stays in the strip (Ctrl+Tab, Go to Query and
  *  Show focus the query itself). Its own tab counts with `onTab`: the run asked about started while the query was in view,
- *  so the user, whose click on the tab left focus there, pressed Execute since. */
+ *  for example when the user reached its tab with the keyboard and clicked Execute. */
 function focusedInQuery(host: HTMLElement, tabId: string, onTab: boolean, peekAnchor?: Element): boolean {
   const active = host.ownerDocument.activeElement
   if (!isElement(active) || active === host.ownerDocument.body) return false

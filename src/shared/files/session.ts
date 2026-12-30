@@ -99,6 +99,18 @@ export interface MultiTargetSessionEntry {
   readonly lastServer?: string
 }
 
+/** One-based model coordinates only. Never persist a selection, editor contributions or visible text here. */
+export interface QueryPosition {
+  readonly line: number
+  readonly column: number
+  readonly firstLine: number
+}
+export interface QueryPositions {
+  readonly position?: QueryPosition
+  /** The GoogleSQL pane of a split Cross-Engine query. */
+  readonly secondaryPosition?: QueryPosition
+}
+
 /**
  * One tab as the page asks main to keep it. `name` is what the tab shows; `baseName` is the name it would show without
  * the user's rename (absent when not renamed). `text` is absent only for a clean tab with a file, which reopens from its
@@ -109,7 +121,7 @@ export interface MultiTargetSessionEntry {
  * key its jobs are recorded under (docs/bigquery.md, Re-attaching to jobs), so the restored tab re-attaches to them. A SQL Server Agent
  * document (AG-6g) keeps its state as `text`, with its connection target, and never a file, provider or job key.
  */
-export interface SessionDocumentWrite {
+export interface SessionDocumentWrite extends QueryPositions {
   readonly name: string
   readonly baseName?: string
   readonly kind: KeptDocumentKind
@@ -165,7 +177,7 @@ export interface SessionWrite {
 export interface ReloadPins { readonly session: SessionWrite; readonly recoveryIds: readonly (string | null)[] }
 
 /** A kept tab reopened: its text (read again from its file when it was clean), and its file when that still opens. */
-export interface RestoredDocument {
+export interface RestoredDocument extends QueryPositions {
   readonly name: string
   readonly baseName?: string
   readonly kind: KeptDocumentKind

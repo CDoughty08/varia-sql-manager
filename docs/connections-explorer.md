@@ -36,18 +36,17 @@ password in both versions, remove it in each one. Treat both copies as private w
   servers**. Commands act on the server right-clicked, not the selected row or active query. Only server roots are
   pinned, not databases.
 
-## Pinned objects (`★ Pinned`)
+## Pinned objects
 
-- Right-click any pinnable database object in Object Explorer (databases, tables, views, stored procedures, functions,
-  triggers, sequences, synonyms, external tables, datasets, BigQuery routines, Agent jobs, and more) and choose **Pin
-  to Server Favorites** to add it to a collapsible **`★ Pinned (N)`** folder directly under that server root.
-- Pins are keyed to a durable, connection-free server target identity rather than an ephemeral session ID, so they
-  persist across disconnects, reconnects, and app restarts (up to **64** pinned objects per server).
-- Pinned rows support native object actions (click, double-click, expand, context menu, and drag-to-editor), inline
-  **Unpin**, **Unpin from Server Favorites**, drag-to-reorder within `★ Pinned`, and **Clear Pinned Objects** on the
-  `★ Pinned` folder menu. If expanding a pinned object returns not-found (for example an offline database or restricted
-  metadata visibility), the pin is kept and marked `(missing)` with an explicit **Remove missing pin** action rather than
-  being deleted automatically. Expanding or collapsing `★ Pinned` keeps sticky server headers in sync as you scroll.
+- Right-click an object in Object Explorer and choose **Pin Object**. The **Pinned** folder appears under the server
+  with a pin icon and the item count on the right. You can pin databases, tables, views, stored procedures, functions,
+  triggers, sequences, synonyms, external tables, datasets, BigQuery routines, Agent jobs and more.
+- Each server keeps up to **64** pins across disconnects, reconnects and app restarts. Open, expand or drag a pinned
+  object into the editor as usual. Drag within **Pinned** to change the order.
+- Click the pin on a row or choose **Unpin Object** from its menu. Choose **Clear Pinned Objects** on the folder to
+  remove all pins for that server. Searching the command palette for **Server Favorites** finds both pin and unpin.
+- If an object cannot be found, for example because its database is offline or metadata access is restricted,
+  its pin stays in the list with a `(missing)` mark. Choose **Remove missing pin** to remove it.
 
 ## Connection folders
 

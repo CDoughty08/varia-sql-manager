@@ -403,7 +403,7 @@ export default function ImportSsisdbModal({
           </div>}
 
           {catalogEntries.length > 0 && <div className="ssis-deploy-catalog-head">
-            <SearchField className="ssis-deploy-catalog-search" label="Filter SSISDB folders and projects" placeholder="Filter SSISDB folders and projects…" value={catalogSearch} onChange={setCatalogSearch} disabled={importing} autoComplete="off" spellCheck={false} />
+            <SearchField className="ssis-deploy-catalog-search" label="Filter SSISDB folders and projects" placeholder="Filter SSISDB folders and projects" value={catalogSearch} onChange={setCatalogSearch} disabled={importing} autoComplete="off" spellCheck={false} />
             <span className="ssis-deploy-catalog-meta">
               {catalogSearch.trim()
                 ? `${filteredCatalogEntries.length} of ${catalogEntries.length} ${catalogEntries.length === 1 ? 'project' : 'projects'}`
@@ -431,7 +431,7 @@ export default function ImportSsisdbModal({
                 disabled={busy}
                 onClick={() => { setSelectedFolder(entry.folderName); setSelectedProject(entry.projectName); setError('') }}
               >
-                <Icon name="ssis-package" />
+                <Icon name="ssis-project" />
                 <span className="ssis-import-catalog-path">/SSISDB/{entry.folderName}/{entry.projectName}</span>
                 <span className="ssis-pill neutral">LSN {entry.revisionLsn}</span>
                 <span className="ssis-pill info">{entry.packageCount} {entry.packageCount === 1 ? 'pkg' : 'pkgs'}</span>

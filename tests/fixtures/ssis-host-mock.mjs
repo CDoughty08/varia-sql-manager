@@ -196,7 +196,7 @@ function handleRequest(id, envelope) {
           dpiScale: 1,
           virtualOriginX: 0,
           virtualOriginY: 0,
-          hostDesktopVisibleWarning: 'The native WinForms dialog is currently visible on the interactive Windows host desktop.'
+          hostDesktopVisibleWarning: 'The Windows SSIS editor is currently visible on the interactive Windows host desktop.'
         })
         send(FrameKind.EVENT, id, 0, {
           type: 'winforms.frame',

@@ -23,7 +23,7 @@ default. While off, pinned tabs still reopen, and a close asks about unsaved cha
   before eligible targets reconnect.
 - Queries reopen with output hidden. Showing it again uses your last [output position and sizes](editor-groups.md#in-the-editor).
   The session keeps no output preferences, results or Plan History document. Restoring a query never reopens a
-  closed Query editor panel or takes the foreground from Object Explorer. The query shown after a start has the keyboard,
+  closed Query Editor panel or takes the foreground from Object Explorer. The query shown after a start has the keyboard,
   unless you pressed a key or clicked before it was ready, or its panel is closed.
 - If the renderer crashes while reopening tabs (at startup or after Reload Window), Reload in the crash dialog retries
   the same checkpoint, unsaved text included.
@@ -32,13 +32,16 @@ default. While off, pinned tabs still reopen, and a close asks about unsaved cha
 
 - Every text tab (queries, and XML, JSON and plan values opened from results) in strip order, with which are pinned
   (first in their group) and which is active.
+- Each query returns to its caret line and column and first visible line when you first view it, including both
+  panes of a split Cross-Engine query. Selections are cleared. If the file is shorter, the position stays within
+  the new text. Near the session size limit, keeping tabs takes priority over keeping positions.
 - The editor groups of the kept tabs (docs/editor-groups.md, *Persistence*): splits, sizes, each group's
   shown tab, requested pinned and unpinned stack heights, and open OS query popout windows (`windows` in
   `EditorGroupsLayout`, each with its full Dockview split tree, `tabRows`, active group, and zoom-independent screen DIP
   bounds; legacy floating groups in a pre-upgrade session fold into the grid on load). All-popped-out layouts (0 groups
   in the main window) restore cleanly, and a saved OS query window whose display is disconnected docks its tabs directly
   into the main window. A single docked group is kept when its stack heights differ from the default one row.
-- Untitled or unsaved tabs keep their text and unsaved state. A file-backed query recovered after deleting all its text still needs saving. A clean tab with a file keeps only the path and rereads it
+- Untitled or unsaved tabs keep their text and unsaved state. A file-backed query recovered after deleting all its text still needs saving. A clean tab keeps the file path and rereads the text
   (a missing file is named in a notice). An unsaved tab whose file is gone reopens with its text, without the file.
 - A kept buffer with a file carries the disk fingerprint it was based on; with external-change detection on, saving asks
   before replacing newer disk contents. Recover Unsaved Documents uses the same check for AutoRecover copies. Older copies
@@ -178,13 +181,14 @@ need an explicit connection choice.
 
 ## Rename Tab
 
-- `document.rename`, **Rename Tab…**: tab menu (`documentTab.context`), palette, F2 on a focused tab, or double-click a
-  tab. Enter or leaving the box keeps the name; Escape keeps the old one.
-  After either key, focus returns to where it was before (the editor, from the palette); after F2 or a double-click, to the tab.
+- To rename a query, double-click its tab or choose **Rename Tab…** (`document.rename`) from its menu or the palette.
+  F2 works when the tab has keyboard focus. A single click puts the caret in the editor.
+  Enter or leaving the box keeps the name. Escape keeps the old one. After either key, focus returns to the tab if
+  you used F2 or a double-click, or to the previous control if you used the palette.
 - Names are trimmed, each run of control characters becomes a space, at most 128 characters (`tabNameChars`). An empty name, or the tab's
   default name, removes the rename.
-- The custom name is used wherever the tab is named (tab, close and session prompts, Save As). The tooltip has the file's
-  path (or an untitled tab's own name). Saving keeps the rename; the saved file's name becomes the fallback.
+- The custom name also appears in close and session prompts and in Save As. Point to a renamed tab to see its full name
+  above the file path or an untitled query's original name. Saving keeps the rename and makes the file name the fallback.
 - Save As suggests `<custom name>.<extension>`, in Documents for an untitled tab and beside the file for a saved one.
 
 ## Tests

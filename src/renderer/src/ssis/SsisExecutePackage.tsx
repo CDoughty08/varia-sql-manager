@@ -170,7 +170,7 @@ function ParametersTab({ state, model, service, regular, invalid, reference, rev
   if (regular.length === 0) return <EmptyState icon="symbol-parameter" title="No parameters" detail="This package and its project declare no regular parameters." />
   return <div className="ssis-exec-panel" ref={root}>
     <div className="ssis-exec-toolbar" style={{ '--ssis-exec-count': `${formatCount(regular.length).length}ch` } as CSSProperties}>
-      <SearchField className="ssis-exec-search" placeholder="Filter parameters…" label="Filter parameters" spellCheck={false} value={search} onChange={setSearch} />
+      <SearchField className="ssis-exec-search" placeholder="Filter parameters" label="Filter parameters" spellCheck={false} value={search} onChange={setSearch} />
       <Chip label="Overridden only" count={overrideCount} pressed={overriddenOnly} onToggle={() => setOverriddenOnly(!overriddenOnly)} />
       <button type="button" className="ssis-tool" disabled={state.executing || (overrideCount === 0 && regularPendingSecretKeys.length === 0)} onClick={resetRegular}><Icon name="discard" />Reset overrides</button>
     </div>

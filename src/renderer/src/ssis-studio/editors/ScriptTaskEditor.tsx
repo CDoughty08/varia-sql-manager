@@ -624,7 +624,7 @@ export default function ScriptTaskEditor({
         <Icon name="info" />
         <span>
           Visual Basic (.vb) scripts are preserved losslessly on save and deploy; inline Roslyn editing requires C#.
-          {onOpenWinForms ? ' Use Open Native WinForms… on Windows to edit VB.NET code.' : ''}
+          {onOpenWinForms ? ' Use Open Windows SSIS Editor… on Windows to edit VB.NET code.' : ''}
         </span>
       </div>}
 
@@ -849,7 +849,7 @@ export default function ScriptTaskEditor({
               <span className="ssis-pill accent">{config.readOnlyVariables.length} selected</span>
             </div>
             <div className="ssis-script-ed-var-search">
-              <SearchField label="Filter ReadOnlyVariables" placeholder="Filter package & project variables…" value={roFilter} onChange={setRoFilter} data-ssis-non-dirty="true" />
+              <SearchField label="Filter ReadOnlyVariables" placeholder="Filter package & project variables" value={roFilter} onChange={setRoFilter} data-ssis-non-dirty="true" />
             </div>
             {config.readOnlyVariables.length > 0 && <div className="ssis-script-ed-var-chips">
               {config.readOnlyVariables.map(name => <span key={name} className="ssis-script-ed-var-chip">
@@ -917,7 +917,7 @@ export default function ScriptTaskEditor({
               <span className="ssis-pill warn">{config.readWriteVariables.length} selected</span>
             </div>
             <div className="ssis-script-ed-var-search">
-              <SearchField label="Filter ReadWriteVariables" placeholder="Filter writable User:: variables…" value={rwFilter} onChange={setRwFilter} data-ssis-non-dirty="true" />
+              <SearchField label="Filter ReadWriteVariables" placeholder="Filter writable User:: variables" value={rwFilter} onChange={setRwFilter} data-ssis-non-dirty="true" />
             </div>
             {config.readWriteVariables.length > 0 && <div className="ssis-script-ed-var-chips">
               {config.readWriteVariables.map(name => <span key={name} className="ssis-script-ed-var-chip is-rw">
@@ -1101,11 +1101,11 @@ export default function ScriptTaskEditor({
         className="ui-button"
         data-control-variant="secondary"
         disabled={!!winFormsDisabledReason}
-        title={winFormsDisabledReason ?? 'Open native Windows SSIS WinForms editor (IDtsTaskUI)'}
+        title={winFormsDisabledReason ?? 'Open the Windows SSIS editor (IDtsTaskUI)'}
         onClick={onOpenWinForms}
       >
         <Icon name="ssis-host" />
-        <span>Open Native WinForms…</span>
+        <span>Open Windows SSIS Editor…</span>
       </button>}
       <div className="ssis-ed-spacer" />
       <button type="button" className="ui-button" data-control-variant="secondary" disabled={linkingBusy || actionBusy} onClick={() => { void handleApplyOnly() }}>

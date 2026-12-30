@@ -1606,7 +1606,9 @@ describe('P1-26, P2-02, P2-04, P2-08: Interactive SchemaPropagationDrawer, Colum
         }))
       })
       // Switch to Warnings filter (safe-1 is still selected but now hidden!)
-      const warnBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Warnings (1)'))!
+      const filters = [...host.querySelectorAll<HTMLButtonElement>('[aria-label="Filter propagation changes by severity"] [role="radio"]')]
+      expect(filters.map(button => button.textContent)).toEqual(['All 2', 'Safe 1', 'Warnings 1', 'Breaking 0'])
+      const warnBtn = filters.find(button => button.textContent === 'Warnings 1')!
       act(() => { warnBtn.click() })
       expect(host.textContent).toContain('1 selected change is hidden by the active severity filter')
 
@@ -1883,8 +1885,8 @@ describe('P0-02, P0-13, P0-14, P0-15, P1-03, P1-05, P1-07, P1-10, P1-19, P1-23, 
     // P1-19: Memoized SsisPerfImportModal callbacks
     expect(pkgSrc).toContain('onListCatalog={handleListPerfCatalog}')
 
-    // P1-23: Dedicated startingAtMs + launchAbortedRef
-    expect(pkgSrc).toContain('startingAtMs')
+    // P1-23: Dedicated startingRun + launchAbortedRef
+    expect(pkgSrc).toContain('startingRun')
     expect(pkgSrc).toContain('launchAbortedRef')
 
     // P1-30: Narrow useServiceSelector slices instead of coarse useServiceSnapshot(ssisStudio)

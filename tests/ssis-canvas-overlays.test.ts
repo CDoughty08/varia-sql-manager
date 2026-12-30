@@ -472,7 +472,7 @@ describe('designer layout rules', () => {
     // Name, bar and the actions that fold; what is not listed never does.
     for (const [file, bar, folding] of [
       ['ExecutionOutputLog', 'ssis-exec-log-toolbar', ['Expand all groups', 'Collapse all groups', 'Copy visible execution output', 'Clear execution output']],
-      ['ProblemsPanel', 'ssis-problems-toolbar', ['Re-lint', "'Validate'}", 'Clear live validation results']],
+      ['ProblemsPanel', 'ssis-problems-toolbar', ["'Validate'}", 'Re-lint', 'Clear live validation results']],
       ['ExecutionTimelineDock', 'ssis-gantt-summary', ['aria-label="Critical Path"', 'aria-label="Heat Map"', 'aria-label="Import SSISDB Run"', 'aria-label="Clear performance telemetry"']],
       ['DataViewerPanel', 'ssis-dv-bar', ['>Next Buffer<', '>Detach<', 'Find in Data Viewer"', '>Transpose<', "'Export'}"]]
     ] as const) {
@@ -480,7 +480,7 @@ describe('designer layout rules', () => {
       const body = source.slice(from, source.indexOf('\n    </div>', from))
       expect(body.slice(0, body.indexOf('>')), bar).toContain('role="toolbar"')
       expect(body, bar).toContain('<ToolbarOverflow />')
-      const buttons = body.split('<button').slice(1).filter(button => button.includes('{...overflowItem}'))
+      const buttons = body.split('<button').slice(1).filter(button => /\{\.\.\.overflow(Main)?Item\}/.test(button))
       expect(buttons.length, bar).toBe(folding.length)
       for (const [index, text] of folding.entries()) expect(buttons[index], text).toContain(text)
     }
@@ -588,12 +588,14 @@ describe('designer layout rules', () => {
 
   it('takes the labels of the Run Bar before it folds a button, Run Selected, Stop and the target last', () => {
     const source = readFileSync('src/renderer/src/ssis-studio/RunBar.tsx', 'utf8')
-    const step = (label: string) => Number(new RegExp(`overflowLabel\\((\\d)\\)[^>]*>(?:<ReservedLabel text=")?${label}`).exec(source)?.[1])
+    const step = (label: string) => Number(new RegExp(`overflowLabel\\((\\d)\\)[^>]*>(?:<ReservedLabel text=)?(?:"|(?=\{))?${label}`).exec(source)?.[1])
     expect(['Import SSISDB', 'Problems', 'Output', 'Target:'].map(step)).toEqual([1, 1, 1, 1])
     expect(['Pause at Start', 'Heat Map', 'Timeline'].map(step)).toEqual([2, 2, 2])
     expect(['Run Selected', 'Stop', '\\{targetDisplayLabel', '\\{portabilityBadge.label'].map(step)).toEqual([3, 3, 3, 4])
-    // Also where the badge has no count to stand in for its label (100% Native): its dot stays.
-    expect(source).toContain('<span {...overflowLabel(4)} className="ssis-port-badge-label">')
+    // Also where the badge has no count to stand in for its label (100% Native): its dot stays, and its width stays stable while checking.
+    expect(source).toContain('<span {...overflowLabel(4)} className="ssis-port-badge-label"><ReservedLabel text={portabilityBadge.label} options={[\'Portability\', \'Checking…\', \'100% Native\']} /></span>')
+    expect(source).toContain('<span className="ssis-port-badge-glyph" aria-hidden="true">')
+    expect(css).toMatch(/\.ssis-port-badge-glyph\s*\{[^}]*width:\s*16px;[^}]*height:\s*16px;/s)
     // No button folds while it, or one that stays, still has its label, and none looks like another without it.
     const labeled = source.slice(source.indexOf('aria-label="Local SSIS execution controls"'), source.indexOf('<ToolbarOverflow />')).split('<button').slice(1).filter(part => part.includes('{...overflowItem}'))
     expect(labeled).toHaveLength(8)
@@ -603,6 +605,28 @@ describe('designer layout rules', () => {
     // A button without its label still says what it does.
     for (const button of source.split('<button').slice(1).map(part => part.slice(0, part.indexOf('</button>'))).filter(part => part.includes('overflowLabel('))) expect(button).toContain('aria-label=')
     expect(css).toMatch(/\.ssis-port-target-label\[data-overflowed\] \+ \.ssis-port-target-label-compact,\s*\.ssis-port-badge-label\[data-overflowed\] \+ \.ssis-port-badge-compact-count \{ display: inline; \}/)
+  })
+
+  it('draws a canceled execution output group in neutral foreground to match Run Bar and canvas, keeping warning log lines amber', () => {
+    expect(rule('.ssis-exec-group.is-cancelled')).toContain('border-left: 2px solid var(--varia-descriptionForeground);')
+    expect(rule('.ssis-exec-group-status.is-cancelled')).toContain('color: var(--varia-descriptionForeground);')
+    expect(rule('.ssis-exec-log-row.is-warning')).toContain('border-left-color: var(--varia-warningForeground);')
+  })
+
+  it('gives the validation chip the room of its longest text, or of its icon where that does not fit, whatever it says', () => {
+    expect(rule('.ssis-problem-status')).toContain('flex: 1 0 auto;')
+    expect(rule('.ssis-problem-status')).toContain('min-width: 28px;')
+    expect(rule('.ssis-problem-status-room')).toContain('visibility: hidden;')
+    expect(rule('.state-chip-trigger.ssis-problem-status-chip')).toContain('min-width: 28px;')
+    expect(rule('.ssis-problems-toolbar:not(:has(> .ssis-bar-choice:not([data-overflowed]))) > .ssis-exec-search-box')).toContain('min-width: calc(96px - 28px - 6px);')
+    expect(rule('.ssis-problem-status:has(> .ssis-problem-status-room[data-overflowed]) .ssis-problem-status-text')).toContain('display: none;')
+  })
+
+  it('reserves extra height for the Data Flow toolbar when Data Viewers and Output are open', () => {
+    const designer = readFileSync('src/renderer/src/ssis-studio/canvas/PackageDesignerTab.tsx', 'utf8')
+    expect(designer).toContain('export const SSIS_DATA_FLOW_MIN_BODY_HEIGHT = 260')
+    expect(designer).toContain('minPrimaryBesidePanes(designerMetrics.height, bottomDockOverhead, SSIS_DATA_FLOW_MIN_BODY_HEIGHT, SSIS_DESIGNER_MIN_BODY_HEIGHT, bottomDockSpecs)')
+    expect(designer).toContain('useFlexPanes(designerMetrics.height, bottomDockOverhead, bottomDockMinPrimaryHeight, bottomDockSpecs)')
   })
 
   it('leaves a gap between the state and Heat Map badges of a box, and puts them side by side in a low one', () => {

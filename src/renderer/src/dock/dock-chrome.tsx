@@ -63,8 +63,7 @@ export interface DockShellProps<
   readonly paneIds: readonly TPaneId[]
   readonly paneTitles: Readonly<Record<TPaneId, string>>
   readonly canPopOut: (id: string) => id is TPopoutPaneId
-  readonly emptyActionLabel: string
-  readonly emptyActionPane: TPaneId
+  readonly emptyActionPanes: readonly TPaneId[]
   readonly layoutManagerTitle: string
   readonly layoutManagerPlaceholder: string
   readonly hidden?: boolean
@@ -87,6 +86,7 @@ export interface DockShellProps<
       showing: (id: TPaneId) => boolean
       selected: (id: TPaneId) => boolean
       location: (id: TPaneId) => PaneLocation
+      hasOuterTab: (id: TPaneId) => boolean
       recordOf: (id: string) => DockPopoutRecord<TPopoutPaneId> | undefined
     }
   ) => void
@@ -102,8 +102,7 @@ export interface PaneHosts {
 export interface PaneShellContextValue {
   readonly workspace: WorkspaceId
   readonly paneTitles: Readonly<Record<string, string>>
-  readonly emptyActionLabel: string
-  readonly emptyActionPane: string
+  readonly emptyActionPanes: readonly string[]
   close(id: string): void
   reveal(id: string): void
 }
@@ -141,7 +140,7 @@ export function EmptyWorkspace() {
   const shell = useContext(PaneShellContext)!, restored = useContext(RestoredContext)
   if (!restored) return null
   return <EmptyState className="dock-empty" icon="layout" title="All panels are closed" detail="Open a panel from the Window menu."
-    actions={[{ label: shell.emptyActionLabel, run: () => shell.reveal(shell.emptyActionPane) }]} />
+    actions={shell.emptyActionPanes.map(id => ({ label: 'Open ' + shell.paneTitles[id], run: () => shell.reveal(id) }))} />
 }
 
 export function PaneTab(props: IDockviewPanelHeaderProps) {

@@ -58,7 +58,7 @@ describe('OptionsDialog & PropertyGrid fixes (H25, M18, M24, P13b)', () => {
     await settings.load()
     settings.openDialog(page)
     let themeState = {
-      revision: 0,
+      revision: 0, modeChoiceId: 0,
       preference: { ...defaultThemePreference, mode: 'dark' } as ThemePreference,
       active: options.activeTheme ?? resolveBuiltin('dark'),
       fallback: false, themes: options.themes ?? [], problems: [], problemsOmitted: 0, noticeId: 0
@@ -66,7 +66,10 @@ describe('OptionsDialog & PropertyGrid fixes (H25, M18, M24, P13b)', () => {
     const themeListeners = new Set<() => void>()
     const theme = { subscribe: (listener: () => void) => { themeListeners.add(listener); return () => { themeListeners.delete(listener) } }, getSnapshot: () => themeState, preview: vi.fn(), endPreview: vi.fn(), receive: vi.fn() }
     /** The stored preference changing behind the dialog, as the main process's theme state does. */
-    const storeTheme = (patch: Partial<ThemePreference>) => { themeState = { ...themeState, revision: themeState.revision + 1, preference: { ...themeState.preference, ...patch } }; for (const listener of [...themeListeners]) listener() }
+    const storeTheme = (patch: Partial<ThemePreference>, modeChoiceId = themeState.modeChoiceId) => {
+      themeState = { ...themeState, modeChoiceId, revision: themeState.revision + 1, preference: { ...themeState.preference, ...patch } }
+      for (const listener of [...themeListeners]) listener()
+    }
     const shortcuts = options.shortcuts ?? createFakeShortcutsService()
     const workbench = {
       settings,
@@ -87,7 +90,7 @@ describe('OptionsDialog & PropertyGrid fixes (H25, M18, M24, P13b)', () => {
         })
       }))
     })
-    return { settings, updateSettings, shortcuts, storeTheme }
+    return { settings, updateSettings, shortcuts, storeTheme, theme }
   }
 
   function setInputValue(input: HTMLInputElement, value: string) {
@@ -228,6 +231,33 @@ describe('OptionsDialog & PropertyGrid fixes (H25, M18, M24, P13b)', () => {
     commands.dispose()
   })
 
+  it('never marks a clean theme draft as modified while the main window changes the mode', async () => {
+    const { storeTheme } = await mountOptions('environment.general')
+    const changes: MutationRecord[] = []
+    const observer = new MutationObserver(records => changes.push(...records))
+    observer.observe(treeItem('environment.general'), { attributes: true, attributeFilter: ['data-modified'] })
+    try {
+      await act(async () => { storeTheme({ mode: 'light' }) })
+      expect(host.querySelector('.options-theme-card[aria-checked="true"] strong')?.textContent).toBe('Light')
+      expect(footerButton('Apply')!.disabled).toBe(true)
+      expect([...changes, ...observer.takeRecords()].length).toBe(0)
+    } finally { observer.disconnect() }
+  })
+
+  it('clears the discard question and restores focus once a theme change elsewhere matches the draft', async () => {
+    const { storeTheme } = await mountOptions('environment.general')
+    const card = (name: string) => [...host.querySelectorAll<HTMLButtonElement>('.options-theme-card')].find(item => item.querySelector('strong')?.textContent === name)!
+    await act(async () => { card('Light').click() })
+    await act(async () => { footerButton('Cancel')!.focus(); footerButton('Cancel')!.click() })
+    expect(host.querySelector('.dialog-footer-message')?.textContent).toContain('1 unsaved change')
+    await act(async () => { storeTheme({ mode: 'light' }) })
+    expect(host.querySelector('.dialog-footer-message')).toBeNull()
+    expect(document.activeElement).toBe(footerButton('Cancel'))
+    await act(async () => { card('Dark').click() })
+    expect(footerButton('Apply')!.disabled).toBe(false)
+    expect(host.querySelector('.dialog-footer-message')).toBeNull()
+  })
+
   it('previews what the theme draft selects after it follows a stored change', async () => {
     const summary = (id: string, type: 'dark' | 'light'): ThemeSummary => ({ id, name: id, source: 'builtin', types: [type], usable: true, errors: 0, warnings: 0 })
     const { storeTheme } = await mountOptions('environment.general', { themes: [summary('varia-dark', 'dark'), summary('varia-light', 'light'), summary('custom-light', 'light')] })
@@ -252,6 +282,78 @@ describe('OptionsDialog & PropertyGrid fixes (H25, M18, M24, P13b)', () => {
     }
   })
 
+  it('retires an in-flight preview on a repeated menu choice and lets the next edit survive theme refreshes', async () => {
+    const { storeTheme, theme } = await mountOptions('environment.general')
+    const card = (name: string) => [...host.querySelectorAll<HTMLButtonElement>('.options-theme-card')].find(item => item.querySelector('strong')?.textContent === name)!
+    const late = deferred<{ ok: true; value: ResolvedTheme }>()
+    const previewTheme = vi.fn(async (target: { id: string } | null) => target ? late.promise : { ok: true, value: null })
+    const before = Object.getOwnPropertyDescriptor(window, 'varia')
+    Object.defineProperty(window, 'varia', { configurable: true, value: { previewTheme } })
+    try {
+      await act(async () => { card('Light').click() })
+      expect(previewTheme).toHaveBeenLastCalledWith({ id: 'varia-light', type: 'light' })
+      await act(async () => { storeTheme({ mode: 'dark' }, 1) })
+      expect(card('Dark').getAttribute('aria-checked')).toBe('true')
+      expect(footerButton('Apply')!.disabled).toBe(true)
+      expect(previewTheme).toHaveBeenLastCalledWith(null)
+      await act(async () => { late.resolve({ ok: true, value: resolveBuiltin('light') }) })
+      expect(theme.preview).not.toHaveBeenCalled()
+
+      await act(async () => { card('Light').click() })
+      await act(async () => { storeTheme({}) })
+      expect(card('Light').getAttribute('aria-checked')).toBe('true')
+      expect(footerButton('Apply')!.disabled).toBe(false)
+      await act(async () => { storeTheme({ mode: 'system' }, 2) })
+      expect(card('Follow System').getAttribute('aria-checked')).toBe('true')
+      expect(footerButton('Apply')!.disabled).toBe(true)
+    } finally {
+      if (before) Object.defineProperty(window, 'varia', before); else delete (window as { varia?: unknown }).varia
+    }
+  })
+
+  it.each([
+    { action: 'Apply', palettes: true, mode: 'dark' },
+    { action: 'Apply', palettes: false, mode: 'dark' },
+    { action: 'OK', palettes: true, mode: 'system' }
+  ] as const)('honors a later $mode choice during $action while saving settings (pending palettes $palettes)', async ({ action, palettes, mode }) => {
+    const resume = deferred<void>()
+    const summary = (id: string, type: 'dark' | 'light'): ThemeSummary => ({ id, name: id, source: 'user', types: [type], usable: true, errors: 0, warnings: 0 })
+    const { settings, theme, updateSettings, storeTheme } = await mountOptions('environment.general', {
+      themes: [summary('varia-dark', 'dark'), summary('varia-light', 'light'), summary('night', 'dark'), summary('day', 'light')],
+      updateSettings: async patch => {
+        await resume.promise
+        return { ok: true, value: { revision: 2, values: { ...defaultSettings, ...patch } as SettingsValues } }
+      }
+    })
+    const setThemePreference = vi.fn(async (patch: Partial<ThemePreference>) => {
+      storeTheme(patch)
+      return { ok: true, value: theme.getSnapshot() }
+    })
+    const before = Object.getOwnPropertyDescriptor(window, 'varia')
+    Object.defineProperty(window, 'varia', { configurable: true, value: { setThemePreference } })
+    try {
+      const palette = () => host.querySelector<HTMLSelectElement>('#options-color-theme')!
+      if (palettes) await choose(palette(), 'night')
+      const light = [...host.querySelectorAll<HTMLButtonElement>('.options-theme-card')].find(card => card.querySelector('strong')?.textContent === 'Light')!
+      await act(async () => { light.click() })
+      if (palettes) await choose(palette(), 'day')
+      await act(async () => { setInputValue(host.querySelector<HTMLInputElement>('input[data-setting="environment.recentFiles.count"]')!, '12') })
+      await act(async () => { footerButton(action)!.click() })
+      expect(updateSettings).toHaveBeenCalledWith({ 'environment.recentFiles.count': 12 })
+      expect(setThemePreference).not.toHaveBeenCalled()
+      await act(async () => { storeTheme({ mode }, 1) })
+      await act(async () => { resume.resolve() })
+      if (palettes) expect(setThemePreference).toHaveBeenCalledExactlyOnceWith({ darkTheme: 'night', lightTheme: 'day' })
+      else expect(setThemePreference).not.toHaveBeenCalled()
+      expect(theme.getSnapshot().preference.mode).toBe(mode)
+      expect(settings.getStoredSnapshot()['environment.recentFiles.count']).toBe(12)
+      expect(settings.dialog.getSnapshot().open).toBe(action === 'Apply')
+      if (action === 'Apply') expect(footerButton('Apply')!.disabled).toBe(true)
+    } finally {
+      if (before) Object.defineProperty(window, 'varia', before); else delete (window as { varia?: unknown }).varia
+    }
+  })
+
   it('keeps the theme Create Custom Theme selected when Apply follows an unapplied Mode change', async () => {
     const dark: ThemeSummary = { id: 'varia-dark', name: 'Varia Dark', source: 'builtin', types: ['dark'], usable: true, errors: 0, warnings: 0 }
     const light: ThemeSummary = { id: 'varia-light', name: 'Varia Light', source: 'builtin', types: ['light'], usable: true, errors: 0, warnings: 0 }
@@ -269,7 +371,7 @@ describe('OptionsDialog & PropertyGrid fixes (H25, M18, M24, P13b)', () => {
       const apply = [...host.querySelectorAll<HTMLButtonElement>('button')].find(item => item.textContent?.trim() === 'Apply')!
       await act(async () => { apply.click() })
       // Only the Mode the user changed is saved: the old dark theme is not written back over the new one.
-      expect(setThemePreference).toHaveBeenCalledExactlyOnceWith({ mode: 'light' })
+      expect(setThemePreference).toHaveBeenCalledExactlyOnceWith({ mode: 'light', expectedModeChoiceId: 0 })
     } finally {
       if (before) Object.defineProperty(window, 'varia', before); else delete (window as { varia?: unknown }).varia
     }
@@ -294,7 +396,7 @@ describe('OptionsDialog & PropertyGrid fixes (H25, M18, M24, P13b)', () => {
     expect(Boolean(proxyInput.compareDocumentPosition(resetBtn) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true)
 
     // Modified Settings view: Revert button is also keyboard-focusable (no tabIndex=-1).
-    const modifiedBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find(btn => btn.textContent?.startsWith('Modified ('))!
+    const modifiedBtn = host.querySelector<HTMLButtonElement>('.options-modified-pill')!
     await act(async () => { modifiedBtn.click() })
     const revertBtn = host.querySelector<HTMLButtonElement>('button[aria-label^="Revert "]')!
     expect(revertBtn).not.toBeNull()
@@ -388,6 +490,19 @@ describe('OptionsDialog & PropertyGrid fixes (H25, M18, M24, P13b)', () => {
     expect([hint.getAttribute('aria-invalid'), panelProblem(), !!card.querySelector('.options-hint-contrast')]).toEqual([null, undefined, true])
   })
 
+  it('marks both Query Hints pages that share alignment but counts the edited row just once', async () => {
+    await mountOptions('textEditor.queryHints.general')
+    const key = 'textEditor.queryHints.appearance.maxGap'
+    const gap = host.querySelector<HTMLInputElement>(`input[data-setting="${key}"]`)!
+    await act(async () => { setInputValue(gap, '23') })
+    for (const page of ['general', 'appearance']) expect(treeItem('textEditor.queryHints.' + page).hasAttribute('data-modified'), page).toBe(true)
+    const modified = host.querySelector<HTMLButtonElement>('.options-modified-pill')!
+    expect(modified.textContent?.match(/\d+/g)).toEqual(['1'])
+    await act(async () => { modified.click() })
+    expect(host.querySelectorAll(`input[data-setting="${key}"]`)).toHaveLength(1)
+    expect(host.querySelector('[data-page="textEditor.queryHints.general"]')).toBeNull()
+  })
+
   it('keeps the mark of a wrong value when another page is reset or its hints change, until the value itself is reset', async () => {
     await mountOptions('environment.autoRecover')
     const keep = () => host.querySelector<HTMLInputElement>('input[data-setting="environment.autoRecover.keepDays"]')!
@@ -423,7 +538,7 @@ describe('OptionsDialog & PropertyGrid fixes (H25, M18, M24, P13b)', () => {
     expect(row.querySelector('mark')?.textContent).toBe('Color')
     // The row is a flex box with a gap: its icon and its title are its only items.
     expect([...row.childNodes].map(node => node.textContent)).toEqual(['', 'Fonts and Colors'])
-    expect(stylesheetRules().some(rule => rule.selector === '.varia-split-main.options-page' && rule.declarations.some(item => item.property === 'scrollbar-gutter' && item.value === 'stable'))).toBe(true)
+    expect(stylesheetRules().some(rule => rule.selector === '.options-page' && rule.declarations.some(item => item.property === 'scrollbar-gutter' && item.value === 'stable'))).toBe(true)
   })
 
   it('describes the SQL formatting rule under the pointer in the bottom panel, and the page again once the pointer leaves', async () => {
@@ -478,13 +593,34 @@ describe('OptionsDialog & PropertyGrid fixes (H25, M18, M24, P13b)', () => {
     expect(has('.ssis-rhost-path-input', 'min-width', '0')).toBe(true)
   })
 
+  it('follows a menu choice with keyboard focus only when a theme mode card has focus', async () => {
+    const { storeTheme } = await mountOptions('environment.general')
+    const [dark, light, system] = host.querySelectorAll<HTMLButtonElement>('.options-theme-card')
+    const focusDark = vi.spyOn(dark, 'focus')
+    const focusWindow = vi.spyOn(window, 'focus').mockImplementation(() => {})
+    await act(async () => { light.focus(); light.click() })
+    expect(document.activeElement).toBe(light)
+    await act(async () => { storeTheme({ mode: 'dark' }, 1) })
+    expect(document.activeElement).toBe(dark)
+    expect(dark.tabIndex).toBe(0)
+    expect(dark.getAttribute('aria-checked')).toBe('true')
+    expect(focusDark).toHaveBeenCalledExactlyOnceWith({ preventScroll: true })
+
+    const count = host.querySelector<HTMLInputElement>('input[data-setting="environment.recentFiles.count"]')!
+    await act(async () => { count.focus() })
+    await act(async () => { storeTheme({ mode: 'system' }, 2) })
+    expect(system.getAttribute('aria-checked')).toBe('true')
+    expect(document.activeElement).toBe(count)
+    expect(focusWindow).not.toHaveBeenCalled()
+  })
+
   it('moves through the color theme cards with the arrow keys, from one tab stop', async () => {
     await mountOptions('environment.general')
     const cards = () => [...host.querySelectorAll<HTMLButtonElement>(`[role="radiogroup"][aria-label="Color theme mode"] [role="radio"]`)]
     const key = (key: string) => act(async () => { document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })) })
     const at = () => [cards().findIndex(card => card.getAttribute('aria-checked') === 'true'), cards().findIndex(card => card.tabIndex === 0), cards().indexOf(document.activeElement as HTMLButtonElement)]
     expect(cards().filter(card => card.tabIndex === 0)).toHaveLength(1)
-    cards()[0].focus()
+    await act(async () => { cards()[0].focus() })
     await key('ArrowRight')
     expect(at()).toEqual([1, 1, 1])
     await key('ArrowUp')
@@ -614,7 +750,7 @@ describe('OptionsDialog & PropertyGrid fixes (H25, M18, M24, P13b)', () => {
       'textEditor.editorTabAndStatusBar', 'textEditor.monacoAdvanced', 'textEditor.queryHints.inline', 'textEditor.queryHints.trace', 'textEditor.queryHints.appearance']) {
       await mountOptions(page)
       // The settings' own rows are found by their labels, each on one page.
-      const shown = ['.options-category', '.options-label', '.ssis-rhost-field > span', '.options-hint-pickers label', '.options-hint-selector > label', '.options-hint-selector > button', '.options-hint-reset', '.options-theme-card strong', '.tab-studio-preview-card strong', '.tab-studio-sec-actions button', '.tab-style-card-title',
+      const shown = ['.options-category', '.options-label', '.options-hint-pickers label', '.options-hint-selector > label', '.options-hint-selector > button', '.options-hint-reset', '.options-theme-card strong', '.tab-studio-preview-card strong', '.tab-studio-sec-actions button', '.tab-style-card-title',
         '.options-monaco-preview-toggle', '.shortcuts-toolbar > button', '.shortcuts-toolbar .chip > span:first-of-type', '.shortcuts-toolbar > label', '.shortcuts-scheme :is(button, label)'].flatMap(name => [...host.querySelectorAll('.options-page ' + name)])
         .filter(item => !item.closest('.options-form-row')?.querySelector('[data-setting]'))
         .map(item => (item.firstChild?.nodeType === 3 ? item.firstChild.textContent! : item.textContent!).replace(/ \($|:$/, '').trim())
@@ -773,6 +909,79 @@ describe('OptionsDialog & PropertyGrid fixes (H25, M18, M24, P13b)', () => {
     expect(treeItem('textEditor.transactSql.general').getAttribute('aria-selected')).toBe('true')
     expect(host.querySelector('.options-title')?.textContent).toBe('General')
     expect(host.querySelector('.options-crumb')?.textContent).toContain('Transact-SQL')
+  })
+
+  it('keeps the description beside the navigation and below the scrolling page when visiting Shortcuts', async () => {
+    await mountOptions('environment.fontsAndColors')
+    const panel = () => host.querySelector('.options-body > .varia-split-main > .options-page + .options-description')
+    expect(panel()).not.toBeNull()
+    await act(async () => { treeItem('environment.shortcuts').click() })
+    expect(host.querySelector('.options-description')).toBeNull()
+    await act(async () => { treeItem('environment.general').click() })
+    expect(panel()).not.toBeNull()
+  })
+
+  it.each(['environment.general', 'textEditor.queryHints.appearance'])('opens %s with a neutral prompt until a setting is pointed at', async page => {
+    await mountOptions(page)
+    const prompt = () => host.querySelector('.options-description p')?.textContent
+    expect(prompt()).toMatch(/^Point at a setting/)
+    const row = host.querySelector<HTMLElement>('.options-form-row')!
+    await act(async () => { row.dispatchEvent(new PointerEvent('pointerover', { bubbles: true })) })
+    expect(host.querySelector('.options-description strong')?.textContent).toBe(row.querySelector('.options-label')?.textContent)
+    await act(async () => { row.dispatchEvent(new PointerEvent('pointerout', { bubbles: true, relatedTarget: host })) })
+    expect(prompt()).toMatch(/^Point at a setting/)
+  })
+
+  it('describes the theme cards and palette after a regular row by pointer and keyboard', async () => {
+    const themes: ThemeSummary[] = [{ id: 'varia-dark', name: 'Varia Dark', source: 'builtin', types: ['dark'], usable: true, errors: 0, warnings: 0 }]
+    await mountOptions('environment.general', { themes })
+    const title = () => host.querySelector('.options-description strong')?.textContent
+    const text = () => host.querySelector('.options-description p')?.textContent
+    const field = host.querySelector<HTMLElement>('.options-form-row [data-setting]')!
+    const row = field.closest('.options-form-row')!
+    const card = host.querySelector<HTMLElement>('.options-theme-card[aria-checked="true"]')!
+    const palette = host.querySelector<HTMLSelectElement>('#options-color-theme')!
+    expect(palette.selectedOptions[0].textContent).toBe('Varia Dark')
+    expect(text()).toMatch(/^Point at a setting/)
+    const point = (target: Element) => act(async () => { target.dispatchEvent(new PointerEvent('pointerover', { bubbles: true })) })
+    for (const control of [card, palette]) {
+      await point(row)
+      expect(title()).toBe(row.querySelector('.options-label')!.textContent)
+      await point(control)
+      expect(title()).toBe('Color theme')
+      expect(text()).toContain('Apply or OK')
+      await act(async () => { field.focus() })
+      expect(title()).toBe(row.querySelector('.options-label')!.textContent)
+      await act(async () => { control.focus() })
+      expect(title()).toBe('Color theme')
+    }
+    await act(async () => { setInputValue(host.querySelector<HTMLInputElement>('[data-options-search]')!, 'word wrap') })
+    expect(title()).not.toBe('Color theme')
+  })
+
+  it('returns to the palette or theme card after dismissing a failed theme save', async () => {
+    const dark: ThemeSummary = { id: 'varia-dark', name: 'Varia Dark', source: 'builtin', types: ['dark'], usable: true, errors: 0, warnings: 0 }
+    await mountOptions('environment.general', { themes: [dark, { ...dark, id: 'night', name: 'Night', source: 'user' }] })
+    const setThemePreference = vi.fn(async () => ({ ok: false, error: 'The theme could not be saved.' }))
+    const before = Object.getOwnPropertyDescriptor(window, 'varia')
+    Object.defineProperty(window, 'varia', { configurable: true, value: { setThemePreference } })
+    try {
+      const palette = host.querySelector<HTMLSelectElement>('#options-color-theme')!
+      await act(async () => { palette.focus() })
+      await choose(palette, 'night')
+      const card = host.querySelector<HTMLButtonElement>('.options-theme-card[aria-checked="true"]')!
+      for (const control of [palette, card]) {
+        await act(async () => { control.focus() })
+        await act(async () => { footerButton('Apply')!.focus(); footerButton('Apply')!.click() })
+        expect(setThemePreference).toHaveBeenLastCalledWith({ darkTheme: 'night' })
+        expect(host.querySelector('[role="alert"]')?.textContent).toContain('The theme could not be saved.')
+        const dismiss = host.querySelector<HTMLButtonElement>('button[aria-label="Dismiss error"]')!
+        await act(async () => { dismiss.focus(); dismiss.click() })
+        expect(document.activeElement).toBe(control)
+      }
+    } finally {
+      if (before) Object.defineProperty(window, 'varia', before); else delete (window as { varia?: unknown }).varia
+    }
   })
 
   it('keeps the description panel mounted during searches and empty Modified views with a hint (UI-225)', async () => {

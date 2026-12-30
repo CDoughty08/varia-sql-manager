@@ -252,8 +252,8 @@ describe('the property grid editor', () => {
 
   it('says when the settings of an item are not listed', () => {
     const note = (executable: SsisExecutableDto, nativeEditor = false) => unlistedSettingsNote({ executable, descriptors: buildExecutablePropertyDescriptors(executable), nativeEditor })
-    expect(note(task('Ftp'), true)).toMatch(/not its own settings.*native SSIS editor/)
-    expect(note(task('Ftp'))).not.toMatch(/native/)
+    expect(note(task('Ftp'), true)).toMatch(/not its own settings.*Windows SSIS editor/)
+    expect(note(task('Ftp'))).not.toMatch(/Windows SSIS editor/)
     expect(note(task('SendMail', undefined, { hasProtectedObjectData: true }))).toMatch(/encrypted/)
     for (const exec of [task('SendMail'), task('Sequence', undefined, { isContainer: true }), task('ScriptTask')]) expect(note(exec)).toBeNull()
     const componentNote = (item: SsisDataFlowComponentDto) => unlistedSettingsNote({ component: item, descriptors: buildDataFlowComponentPropertyDescriptors(item) })

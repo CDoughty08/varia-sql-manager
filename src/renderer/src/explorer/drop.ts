@@ -7,7 +7,7 @@ import type { Disposable } from '../core/types'
 export const explorerDragType = 'application/x-varia-explorer'
 /** A server row being moved among the servers: the tree alone accepts it, so the query editor and other apps ignore it. */
 export const explorerServerDragType = 'application/x-varia-explorer-server'
-/** A pinned object row being reordered inside its server's `★ Pinned (N)` folder. */
+/** A pinned object row being reordered inside its server's Pinned folder. */
 export const explorerPinDragType = 'application/x-varia-explorer-pin'
 /** A Connection Folder header being reordered in Object Explorer. */
 export const explorerFolderDragType = 'application/x-varia-explorer-folder'

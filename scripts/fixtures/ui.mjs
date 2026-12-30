@@ -867,7 +867,7 @@ export function queryHintOptions(window) {
     button: name => dialog.getByRole('button', { name, exact: true }),
     preset: dialog.getByRole('combobox', { name: 'Visibility preset', exact: true }),
     preview: dialog.getByRole('table', { name: 'Preset preview', exact: true }),
-    modified: dialog.getByRole('button', { name: /^Modified \(/ }),
+    modified: dialog.getByRole('group', { name: 'Filter options', exact: true }).getByRole('button', { name: /^Modified \d+$/ }),
     search: dialog.getByRole('searchbox', { name: 'Search Options', exact: true }),
     conflict: dialog.getByRole('alert').filter({ hasText: 'Settings changed elsewhere' })
   }
@@ -983,8 +983,7 @@ export async function editorWordPoint(scope, word) {
 
 // Panes: the dock's panels, each with a tab in its group's header
 
-const paneTitles = { explorer: 'Object Explorer', editor: 'Query editor' }
-const paneMenuTitles = { explorer: 'Object Explorer', editor: 'Query Editor' }
+const paneTitles = { explorer: 'Object Explorer', editor: 'Query Editor' }
 const paneMoves = { left: 'Dock Left', right: 'Dock Right', top: 'Dock Top', bottom: 'Dock Bottom', close: 'Close', window: 'Move into New Window', main: 'Move Back into Main Window' }
 export const pane = (page, id) => page.locator(`[data-pane="${id}"][data-pane-workspace="sql"]`)
 export const paneTab = (page, id) => page.locator(`[data-pane-tab="${id}"][data-pane-workspace="sql"]`)
@@ -1076,6 +1075,51 @@ export const widestGap = toolbar => toolbar.evaluate(bar => {
   const boxes = [...bar.children].map(item => item.getBoundingClientRect()).filter(box => box.width)
   return Math.max(0, ...boxes.slice(1).map((box, index) => Math.round(box.left - boxes[index].right)))
 })
+/** What is wrong with Find in Solution's two rows at each width: anything out of view, covered or cut, too little room for the text, or results that move with the count. */
+export const searchDockFaults = (dock, widths) => dock.evaluate((pane, sizes) => {
+  const faults = []
+  const before = pane.getAttribute('style')
+  const bar = pane.querySelector('.ssis-search-toolbar'), row = pane.querySelector('.ssis-search-categories')
+  const input = pane.querySelector('.ssis-search-input input'), count = pane.querySelector('.ssis-search-stats')
+  for (const width of sizes) {
+    pane.style.cssText = `width: ${width}px; min-width: ${width}px`
+    const fault = text => faults.push(`${width} px: ${text}`)
+    for (const [name, box] of [['toolbar', bar], ['filters', row]]) {
+      if (box.scrollWidth > box.clientWidth) fault(`${name} ${box.scrollWidth} wide in ${box.clientWidth}`)
+      const items = [...box.querySelectorAll('button, select, input')].map(item => [item.getAttribute('aria-label') || item.textContent, item.getBoundingClientRect()])
+      items.forEach(([label, a], index) => {
+        if (a.width < 20) fault(`${label} is ${a.width} wide`)
+        for (const [other, b] of items.slice(index + 1)) if (Math.min(a.right, b.right) - Math.max(a.left, b.left) > 1 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 1) fault(`${label} covers ${other}`)
+      })
+    }
+    const style = getComputedStyle(input), room = input.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)
+    if (room < (width < 400 ? 100 : 40)) fault(`${room} px for the text`)
+    if (!count) { fault('no count'); continue }
+    if (count.clientWidth < 40 || count.scrollWidth > count.clientWidth + 1) fault(`count ${count.scrollWidth} wide in ${count.clientWidth}`)
+    // A result adds the count and, in Find All References, the symbol, however long that is.
+    const added = [...row.querySelectorAll('.ssis-pill'), count], symbol = added.length > 1 ? added[0].querySelector('span:last-child').firstChild : undefined
+    const text = symbol?.nodeValue
+    if (symbol) symbol.nodeValue = '$Project::WarehouseServerNameThatIsLongEnoughToBeCutAnywhere'
+    const height = row.offsetHeight
+    if (count.scrollWidth > count.clientWidth + 1) fault('count cut beside a long symbol')
+    for (const item of added) item.style.display = 'none'
+    if (row.offsetHeight !== height) fault(`filters ${row.offsetHeight} high without a result, ${height} with one`)
+    for (const item of added) item.style.removeProperty('display')
+    if (symbol) symbol.nodeValue = text
+  }
+  if (before === null) pane.removeAttribute('style')
+  else pane.setAttribute('style', before)
+  return faults
+}, widths)
+/** The categories of Find in Solution whose whole names do not show at a width. */
+export const shortSearchCategories = (dock, width) => dock.evaluate((pane, size) => {
+  const before = pane.getAttribute('style')
+  pane.style.cssText = `width: ${size}px; min-width: ${size}px`
+  const short = [...pane.querySelectorAll('.ssis-search-cat-pill')].filter(pill => !pill.querySelector('.ssis-search-cat-label').offsetWidth).map(pill => pill.getAttribute('aria-label'))
+  if (before === null) pane.removeAttribute('style')
+  else pane.setAttribute('style', before)
+  return short
+}, width)
 export const ssisPaneTab = (page, id) => page.locator(`[data-pane-tab="${id}"][data-pane-workspace="ssis"]`)
 export const ssisClosePaneButton = (page, id) => page.locator('[data-pane-tab][data-pane-workspace="ssis"]').getByRole('button', { name: 'Close ' + ssisPaneTitles[id], exact: true })
 export const ssisPaneMenuButton = (page, id) => page.getByRole('button', { name: ssisPaneTitles[id] + ' panel menu', exact: true }).and(page.locator('[data-pane-workspace="ssis"]'))
@@ -1097,7 +1141,7 @@ export const movePane = async (page, id, where) => {
   const button = paneMenuButton(page, id)
   await expect(button).toBeVisible()
   await button.click()
-  const name = where.startsWith('tab:') ? 'Tab with ' + paneMenuTitles[where.slice(4)] : paneMoves[where]
+  const name = where.startsWith('tab:') ? 'Tab with ' + paneTitles[where.slice(4)] : paneMoves[where]
   if (!name) throw new Error('No panel move ' + where)
   const item = page.getByRole('menu').getByRole('menuitem', { name, exact: true })
   await expect(item).toBeVisible()
@@ -1617,6 +1661,7 @@ export const objectDialogSessionsToggle = dialog => dialog.getByRole('button', {
 /** An object dialog's page tabs, where the dialog is narrow ("Select a page" is then a tablist), and the page it shows. */
 export const objectDialogTabs = dialog => dialog.getByRole('tablist', { name: 'Select a page', exact: true }).getByRole('tab')
 export const objectDialogPage = dialog => dialog.locator(part.objectDialogPage)
+export const objectDialogBody = dialog => dialog.locator('.object-dialog-body')
 /** Where a one-page object dialog's parts are, top and height: its page's captions, notes and table cells, then the Connection and Progress line, its texts, and the footer. */
 export const objectDialogPlaces = dialog => dialog.evaluate(form => [form, ...form.querySelectorAll(':is(.object-dialog-page, .object-dialog-side) :is(.object-dialog-caption, .object-dialog-note, th, td, dt, dd), .object-dialog-side, .dialog-footer')]
   .map(element => { const { top, height } = element.getBoundingClientRect(); return [/^T[DH]$/.test(element.tagName) ? element.tagName : element.className || element.textContent, Math.round(top * 10) / 10, Math.round(height * 10) / 10].join(' ') }))

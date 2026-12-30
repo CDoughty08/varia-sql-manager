@@ -304,10 +304,10 @@ export default function SchemaPropagationDrawer({
 
     <div className="ssis-prop-toolbar">
       <Segmented id={filterId} label="Filter propagation changes by severity" scroll value={severityFilter} segments={[
-        { value: 'all', label: `All (${plan.totalCount})` },
-        { value: 'safe', label: `Safe (${plan.safeCount})` },
-        { value: 'warning', label: `Warnings (${plan.warningCount})` },
-        { value: 'breaking', label: `Breaking (${plan.breakingCount})` }
+        { value: 'all', label: `All ${plan.totalCount}` },
+        { value: 'safe', label: `Safe ${plan.safeCount}` },
+        { value: 'warning', label: `Warnings ${plan.warningCount}` },
+        { value: 'breaking', label: `Breaking ${plan.breakingCount}` }
       ]} onChange={next => { setSeverityFilter(next as typeof severityFilter); setConfirmHiddenApply(false) }} />
 
       <div className="ssis-prop-bulk-actions">

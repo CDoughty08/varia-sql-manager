@@ -168,7 +168,7 @@ const Toolbox = memo(function Toolbox({
     </div>
 
     <div className="ssis-toolbox-search-row">
-      <SearchField label="Filter SSIS Toolbox" placeholder="Filter tasks, library & extensions…" value={query} onChange={setQuery} />
+      <SearchField label="Filter SSIS Toolbox" placeholder="Filter tasks, library & extensions" value={query} onChange={setQuery} />
     </div>
 
     <div className="ssis-toolbox-scroll" role="list" aria-label="Control Flow tasks and containers">
@@ -251,7 +251,7 @@ const Toolbox = memo(function Toolbox({
                 <span className="ssis-toolbox-copy">
                   <span className="ssis-toolbox-ext-head">
                     <span className="ssis-toolbox-name">{script.name}</span>
-                    <span className="ssis-toolbox-vendor-badge">Linked</span>
+                    <span className="ssis-toolbox-vendor-badge">Shared</span>
                   </span>
                   <span className="ssis-toolbox-desc">{script.usageSummary}</span>
                 </span>

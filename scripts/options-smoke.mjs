@@ -173,8 +173,12 @@ try {
   await options.keyboard.press('Home')
   await expect(node('Environment')).toBeFocused()
   await expect(heading()).toHaveText('Environment › General')
-  // Shortcuts (SSMS's Keyboard) is a page of its own layout: no notes, no description pane, no Reset to Defaults.
+  // The description panel belongs to the page. The navigation keeps its height on Shortcuts, which has no panel.
+  await node('Fonts and Colors').click()
+  const treeHeight = () => tree().evaluate(element => element.getBoundingClientRect().height)
+  const withPanel = await treeHeight()
   await node('Shortcuts').click()
+  expect(await treeHeight()).toBe(withPanel)
   await expect(dialog().getByRole('heading', { name: 'Keyboard and mouse shortcuts', exact: true })).toBeVisible()
   await expect(shortcutsTable(dialog())).toBeVisible()
   expect(await controlShape(searchFieldOf(shortcutsSearch(dialog())))).toEqual(standardControl)
@@ -189,7 +193,12 @@ try {
   const copiedCommand = (await application.evaluate(({ clipboard }) => clipboard.readText())).split('\t')[0]
   expect((await firstCommand.getByRole('gridcell').first().innerText()).startsWith(copiedCommand)).toBe(true)
   await expect(optionsDescription(dialog())).toHaveCount(0)
+  await dialog().getByRole('radio', { name: 'Keyboard', exact: true }).click()
+  await dialog().getByRole('button', { name: /^Unbound/ }).click()
   await dialog().getByRole('radio', { name: 'Mouse', exact: true }).click()
+  await expect(shortcutsSearch(dialog())).toHaveValue(/^@unbound\s*$/)
+  await dialog().getByRole('button', { name: 'Clear filters', exact: true }).click()
+  await expect(shortcutsSearch(dialog())).toBeFocused()
   expect(await controlShape(dialog().getByRole('combobox', { name: /: modifier$/ }).first())).toEqual(denseControl)
   // The Mouse view scrolls in one place: its rows' hidden texts do not stretch the page around it into a second, blank one.
   expect(await dialog().getByRole('combobox', { name: /: modifier$/ }).first().evaluate(element => {
@@ -218,6 +227,19 @@ try {
   await expect(shortcutsSheet(dialog(), /is already used$/)).toBeVisible()
   await options.keyboard.press('Escape')
   await expect(dialog().getByRole('button', { name: 'Assign', exact: true })).toBeFocused()
+  // A two-part shortcut can switch to the editor scope without losing the recorded keys or moving the table.
+  const shortcutScope = dialog().getByLabel('Use new shortcut in:', { exact: true })
+  await dialog().getByLabel('Press shortcut keys', { exact: true }).focus()
+  await options.keyboard.press('ControlOrMeta+k')
+  await options.keyboard.press('ControlOrMeta+j')
+  await expect(dialog().getByRole('button', { name: 'Assign', exact: true })).toBeDisabled()
+  const useEditor = dialog().getByRole('button', { name: 'Use in SQL Query Editor' })
+  await expect(useEditor).toBeVisible()
+  expect([await tableHeight(), await captureTop()]).toEqual([resting, captureAt])
+  await useEditor.click()
+  await expect(shortcutScope).toHaveValue('queryEditor')
+  await expect(shortcutScope).toBeFocused()
+  await expect(dialog().getByRole('button', { name: 'Assign', exact: true })).toBeEnabled()
   // A page opens at its top, wherever the page before it was scrolled.
   await showPage('Text Editor', 'Query Hints', 'Inline')
   await optionsPage(dialog()).evaluate(element => { element.scrollTop = element.scrollHeight })
@@ -234,6 +256,23 @@ try {
   await expect(optionsDescription(dialog())).toContainText('Size')
   const fontPreview = dialog().getByLabel('Editor font size preview', { exact: true }).locator('pre')
   await expect(fontPreview).toHaveCSS('font-size', '13px')
+  // The editor's forced palette follows the system canvas, even with the opposite app theme selected.
+  for (const colorScheme of ['light', 'dark']) {
+    await page.emulateMedia({ forcedColors: 'active', colorScheme })
+    await options.emulateMedia({ forcedColors: 'active', colorScheme })
+    const dark = colorScheme === 'dark'
+    for (const [text, color] of [
+      ['SELECT TOP', dark ? 'rgb(86, 156, 214)' : 'rgb(0, 0, 255)'],
+      [';', dark ? 'rgb(255, 255, 0)' : 'rgb(0, 0, 0)'],
+      ['AND', 'rgb(119, 136, 153)'], ['>=', 'rgb(119, 136, 153)']
+    ]) {
+      const token = fontPreview.getByText(text, { exact: true })
+      await expect(token).toHaveCSS('forced-color-adjust', 'none')
+      await expect(token).toHaveCSS('color', color)
+    }
+  }
+  await page.emulateMedia({ forcedColors: null, colorScheme: null })
+  await options.emulateMedia({ forcedColors: null, colorScheme: null })
   await field('Size').fill('16')
   await expect(fontPreview).toHaveCSS('font-size', '16px')
   await field('Size').fill('13')
@@ -257,8 +296,11 @@ try {
   await optionsFrame.evaluate((frame, size) => frame.setContentSize(...size), usualSize)
   await expect.poll(() => options.evaluate(() => innerWidth)).toBe(usualSize[0])
   const sections = dialog().getByRole('group', { name: 'Monaco Advanced sections', exact: true })
+  const chipWidths = () => sections.getByRole('button').evaluateAll(chips => chips.map(chip => chip.getBoundingClientRect().width))
+  const beforeSelection = await chipWidths()
   await sections.getByRole('button', { name: /^Minimap & Scrolling/ }).click()
   await expect(field('Show minimap')).toBeVisible()
+  expect(await chipWidths()).toEqual(beforeSelection)
   await expect(field('Highlight matching selections')).toHaveCount(0)
   await expect(dialog().getByText('Shows a miniature overview of the script beside the vertical scrollbar.', { exact: true })).toBeVisible()
   await field('Show minimap').check()
@@ -527,6 +569,21 @@ try {
   await expect(tabStudioGroups(dialog()).first()).toHaveAttribute('data-tab-style', 'abCombined')
   await expect(tabStudioTabIcon(dialog()).first()).toBeVisible()
   await expect(tabStudioTabEnvironment(dialog()).first()).toBeVisible()
+  const opacity = dialog().getByRole('slider', { name: 'Inactive tab opacity', exact: true })
+  const savedOpacity = await opacity.inputValue()
+  const sliders = tabStudio(dialog()).getByRole('slider')
+  await expect(sliders).toHaveCount(4)
+  for (const slider of await sliders.all()) {
+    await expect(slider).toHaveCSS('padding-left', '0px')
+    await expect(slider).toHaveCSS('padding-right', '0px')
+  }
+  await opacity.press('End')
+  await expect(opacity).toHaveValue('100')
+  await expect(opacity).toHaveCSS('--tab-range-fill', '100%')
+  await opacity.press('Home')
+  await expect(opacity).toHaveValue('45')
+  await expect(opacity).toHaveCSS('--tab-range-fill', '0%')
+  await opacity.fill(savedOpacity)
   await tabStyleCard(dialog(), 'bottomBar').click()
   await expect(tabStudioGroups(dialog()).first()).toHaveAttribute('data-tab-style', 'bottomBar')
   await tabStyleCard(dialog(), 'abCombined').click()
@@ -550,11 +607,11 @@ try {
   await expect(splitter).toHaveAttribute('aria-valuenow', '224')
   const outlineSwitch = optionsSection(dialog(), 'Execution plan').getByRole('switch', { name: 'Show outline', exact: true })
   // Modified counts only edits not saved yet: none on opening, the edit until Apply saves it.
-  const modifiedPill = dialog().getByRole('button', { name: /^Modified \(/ })
-  await expect(modifiedPill).toHaveText('Modified (0)')
+  const modifiedPill = dialog().getByRole('group', { name: 'Filter options', exact: true }).getByRole('button', { name: /^Modified \d+$/ })
+  await expect(modifiedPill).toHaveText('Modified 0')
   await outlineSwitch.uncheck()
   await expect(dialog()).toContainText('1 setting pending')
-  await expect(modifiedPill).toHaveText('Modified (1)')
+  await expect(modifiedPill).toHaveText('Modified 1')
   await modifiedPill.click()
   await expect(heading()).toHaveText('Modified Settings')
   await expect(dialog().getByRole('switch', { name: 'Show outline', exact: true })).toBeVisible()
@@ -564,7 +621,7 @@ try {
   await expect(dialog()).toBeVisible()
   await expect(applyButton).toBeDisabled()
   await expect(dialog()).toContainText('Changes applied')
-  await expect(modifiedPill).toHaveText('Modified (0)')
+  await expect(modifiedPill).toHaveText('Modified 0')
   await expect(dialog()).toContainText('No unsaved changes.')
   await modifiedPill.click()
   await showPage('Query Results', 'SQL Server', 'Results to Grid')
@@ -618,19 +675,71 @@ try {
   await page.keyboard.insertText('select id from dbo.Orders where status = 1;')
   await expect.poll(editorText).toBe('select id from dbo.Orders where status = 1;')
   await openOptions()
+  const sizeWindow = async (target, width, height) => {
+    const handle = await application.browserWindow(target)
+    try {
+      await handle.evaluate((win, [w, h]) => win.setContentSize(w, h), [width, height])
+      await expect.poll(() => target.evaluate(() => [innerWidth, innerHeight])).toEqual([width, height])
+    } finally { await handle.dispose() }
+  }
+  await sizeWindow(options, 960, 700)
   await showPage('Text Editor', 'SQL Formatting')
   const studioPreview = dialog().getByRole('region', { name: 'SQL formatting live preview', exact: true })
   const previewOutput = dialog().getByRole('region', { name: 'SQL formatting live preview output', exact: true })
   await expect(previewOutput).toContainText('SELECT')
+  const sourcePicker = studioPreview.getByRole('combobox', { name: 'Preview SQL source', exact: true })
+  const reportButton = studioPreview.getByRole('button', { name: /^Formatting Report/ })
+  const copyPreview = studioPreview.getByRole('button', { name: 'Copy', exact: true })
+  const studioApply = studioPreview.getByRole('button', { name: 'Apply to query', exact: true })
+  const checkPreviewBar = async () => {
+    const pane = await studioPreview.boundingBox()
+    const controls = [sourcePicker, studioPreview.getByRole('radiogroup', { name: 'Preview view mode' }), reportButton, copyPreview, studioApply]
+    const boxes = await Promise.all(controls.map(control => control.boundingBox()))
+    // Measure a copy with the same icon and font so a four-digit answer cannot shift the picker and view controls.
+    expect(await reportButton.evaluate(button => {
+      const copy = button.cloneNode(false)
+      copy.style.cssText = 'position: absolute; visibility: hidden; width: max-content'
+      copy.append(button.firstElementChild.cloneNode(true))
+      button.after(copy)
+      try {
+        const clear = copy.getBoundingClientRect().width
+        const count = document.createElement('span')
+        count.textContent = '1024'
+        copy.append(count)
+        return copy.getBoundingClientRect().width - clear
+      } finally { copy.remove() }
+    })).toBe(0)
+    const middle = boxes[0].y + boxes[0].height / 2
+    let previousRight = pane.x
+    for (const box of boxes) {
+      expect(Math.abs(box.y + box.height / 2 - middle)).toBeLessThan(1)
+      expect(box.x).toBeGreaterThanOrEqual(previousRight)
+      previousRight = box.x + box.width
+      expect(previousRight).toBeLessThanOrEqual(pane.x + pane.width)
+    }
+  }
+  // Before any interaction, the rules and the sample's first SELECT are both above the description pane.
+  for (const width of [960, 1200]) {
+    if (width !== 960) await sizeWindow(options, width, 700)
+    await checkPreviewBar()
+    expect(await optionsPage(dialog()).evaluate(page => page.scrollTop)).toBe(0)
+    await expect(formattingRule(dialog(), 'Max line width')).toBeInViewport({ ratio: 1 })
+    await expect(previewOutput.getByText(/^\s*SELECT\b/).first()).toBeInViewport()
+  }
+  await sizeWindow(options, 960, 700)
+  await dialog().getByRole('searchbox', { name: 'Search formatting rules' }).fill('Keyword case')
   const kwCase = dialog().getByRole('combobox', { name: 'Keyword case', exact: true })
+  await kwCase.focus()
+  await expect(optionsDescription(dialog()).locator('strong')).toHaveText('Keyword case')
   await kwCase.selectOption('lower')
   await expect(previewOutput).toContainText('select')
   await expect(previewOutput).not.toContainText('SELECT')
+  await expect(kwCase).toBeInViewport({ ratio: 1 })
+  await expect(previewOutput.getByText(/^\s*select\b/).first()).toBeInViewport()
   await kwCase.selectOption('upper')
   await expect(previewOutput).toContainText('SELECT')
-  await studioPreview.getByRole('combobox', { name: 'Preview SQL source', exact: true }).selectOption('currentEditor')
+  await sourcePicker.selectOption('currentEditor')
   await expect(previewOutput).toContainText('SELECT id FROM dbo.Orders WHERE status = 1;')
-  const studioApply = studioPreview.getByRole('button', { name: 'Apply to query', exact: true })
   await expect(studioApply).toBeEnabled()
   await studioApply.click()
   await expect.poll(editorText).toBe('SELECT id FROM dbo.Orders WHERE status = 1;')
@@ -639,13 +748,12 @@ try {
   await expect(confirmRewrite).toBeChecked()
   const rewriteToggle = dialog().getByRole('group', { name: 'Rule classes in this profile', exact: true }).getByRole('switch', { name: /Rewrite/ })
   await rewriteToggle.check()
-  await dialog().getByRole('radio', { name: /^Show All \(/ }).click()
+  await dialog().getByRole('radio', { name: /^Show All \d+$/ }).click()
   await dialog().getByRole('searchbox', { name: 'Search formatting rules', exact: true }).fill('WHERE anchor')
   await dialog().getByRole('combobox', { name: 'WHERE anchor', exact: true }).selectOption('1=1')
   await expect(previewOutput).toContainText('WHERE 1 = 1 AND status = 1;')
   await expect(studioApply).toBeEnabled()
   await expect(dialog().getByRole('button', { name: 'Apply', exact: true })).toBeEnabled()
-  const reportButton = studioPreview.getByRole('button', { name: /^Formatting Report/ })
   const reportDialog = dialog().getByRole('dialog', { name: 'Formatting Report', exact: true })
   await reportButton.press('Enter')
   await expect(reportDialog).toBeFocused()
@@ -659,6 +767,7 @@ try {
   await expect(reportDialog).toBeVisible()
   await options.keyboard.press('Tab')
   await expect(reportDialog).toHaveCount(0)
+  await expect(copyPreview).toBeFocused()
   await options.keyboard.press('Tab')
   await expect(studioApply).toBeFocused()
   await options.keyboard.press('Enter')
@@ -738,16 +847,10 @@ try {
     el.labels[0].firstElementChild.getBoundingClientRect().right <= el.getBoundingClientRect().left))).toBe(true)
 
   // The rail consumes part of the content area. Verify both layouts with real native sizes.
-  const sizeWindow = async (target, width, height) => {
-    const handle = await application.browserWindow(target)
-    try {
-      await handle.evaluate((win, [w, h]) => win.setContentSize(w, h), [width, height])
-      await expect.poll(() => target.evaluate(() => [innerWidth, innerHeight])).toEqual([width, height])
-    } finally { await handle.dispose() }
-  }
   for (const width of [800, 960]) {
     await sizeWindow(options, width, 600)
     await checkRule(commaRule)
+    await checkPreviewBar()
     const list = await ruleList.boundingBox(), preview = await studioPreview.boundingBox()
     expect(preview.y >= list.y + list.height).toBe(width === 800)
     for (const name of ['Diff', 'Formatted']) {

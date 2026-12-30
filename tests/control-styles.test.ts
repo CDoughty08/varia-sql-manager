@@ -2,7 +2,7 @@ import { globSync, readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { outcomeChartColor, outcomePattern } from '../src/renderer/src/agent/JobHistory'
 import { deadlockSystemColors } from '../src/renderer/src/deadlocks/DeadlockCanvas'
-import { deltaEOK, hexColor } from '../src/shared/theme/color'
+import { contrast, deltaEOK, hexColor } from '../src/shared/theme/color'
 import { spaceScale } from '../src/shared/theme/metrics'
 import { resolveBuiltin } from '../src/shared/theme/resolve'
 import { compare, computed, selectorAlternatives, selectorParts, selectorPath, specificity, withNegations } from './fixtures/css-cascade'
@@ -289,6 +289,18 @@ describe('shared control styles', () => {
   })
   it('frames New Login\'s Search, Add and Remove like the same buttons on its other pages', () => {
     expect(value('.securables-actions button, .new-login-inline button', 'border-color')).toBe('var(--varia-button-border)')
+  })
+  it('aligns Agent select text with text boxes including Chromium’s 4px native inset', () => {
+    expect(value('.property-input', 'padding')).toBe('0 var(--varia-space-2)')
+    expect(value(':where(.agent-step-edit, .agent-schedule-editor) select.property-input', 'padding-inline-start')).toBe('var(--varia-space-1)')
+    for (const group of [
+      '.inspector-pane-flow .property-field-control > select, .inspector-pane-flow select.property-input',
+      '.inspector-pane-flow .agent-job-notify > select',
+      '.agent-job-schedules-main .property-field-control > select, .agent-job-schedules-main select.property-input'
+    ]) {
+      expect(value(group, 'border-inline'), group).toBe('var(--varia-space-0) solid transparent')
+      expect(value(group, 'padding-inline-start'), group).toBe('3px')
+    }
   })
   it('draws every read-only field alike, apart from the fields that take typing', () => {
     const readOnly = ':is(.new-login-page, .server-file-picker, .create-catalog-dialog) input[readonly], .property-input[readonly], .property-value.restore-to'
@@ -845,7 +857,10 @@ describe('shared control styles', () => {
     const styled = base.filter(({ selector }) => cards.some(card => selector.includes(card)) && !/tab-style-card-(?:top|sub)/.test(selector))
     expect(styled.map(({ selector }) => selector)).toEqual([cards.join(', '), `button:is(${cards.join(', ')}):hover:not(:disabled)`])
     expect(value(cards.join(', '), 'box-shadow')).toBe('inset 0 0 0 1px var(--varia-chip-activeBorder)')
-    for (const { declarations } of styled) expect(declarations).toContainEqual({ property: 'background', value: 'var(--varia-chip-activeBackground)' })
+    for (const { declarations } of styled) {
+      expect(declarations).toContainEqual({ property: 'background', value: 'var(--varia-chip-activeBackground)' })
+      expect(declarations).toContainEqual({ property: 'transition', value: 'none' })
+    }
   })
 
   it('lets no current-line highlight add to the tint of an added or removed line', () => {
@@ -1308,6 +1323,38 @@ describe('forced colors', () => {
     expect(having('.cross-engine-switch-btn', 'border-color', 'CanvasText')).toBe(true)
   })
 
+  it('keeps informational and success popovers neutral and reserves colored frames and glows for alerts', () => {
+    const frame = (tone: string, caller?: string) => ['.state-chip-popover', `[data-tone="${tone}"]`, ...caller ? [caller] : []]
+    const shadow = 'var(--varia-shadow-popover) var(--varia-widget-shadow)'
+    // The first four are the BigQuery toolbar, the last is Query Store status when it is read-write.
+    for (const surface of [
+      frame('info', '.bigquery-session-popover'), frame('info', '.bigquery-params-popover'),
+      frame('info', '.bigquery-hygiene-popover'), frame('info', '.bigquery-spend-popover'), frame('success')
+    ]) {
+      const panel = computed(surface)
+      expect([panel.get('border-color'), panel.get('box-shadow')]).toEqual(['1px solid var(--varia-editorWidget-border)', shadow])
+      expect([panel.get('background-color'), panel.get('color')]).toEqual(['var(--varia-editorWidget-background)', 'var(--varia-editorWidget-foreground)'])
+    }
+    for (const [tone, caller, token] of [['warning', '.bigquery-hygiene-popover', 'Warning'], ['error', '.bigquery-params-popover', 'Error']]) {
+      const panel = computed(frame(tone, caller))
+      expect(panel.get('border-color')).toBe(`var(--varia-notifications${token}-border)`)
+      expect(panel.get('box-shadow')).toBe(`var(--varia-shadow-glow) var(--varia-notifications${token}-glow), ${shadow}`)
+    }
+    for (const token of ['Info', 'Success', 'Warning', 'Error']) {
+      const panel = frame(token.toLowerCase())
+      expect(computed(panel, true).get('border-color')).toBe('CanvasText')
+      expect(computed(['.state-chip-popover-icon'], false, [panel]).get('color')).toBe(`var(--varia-notifications${token}Icon-foreground)`)
+    }
+  })
+  it('keeps popover text, changed session markers and status icons readable on the widget surface in both themes', () => {
+    for (const type of ['light', 'dark'] as const) {
+      const { colors } = resolveBuiltin(type), background = hexColor(colors['editorWidget.background'])
+      for (const text of ['editorWidget.foreground', 'descriptionForeground'] as const)
+        expect(contrast(hexColor(colors[text]), background), `${type} ${text}`).toBeGreaterThanOrEqual(4.5)
+      for (const icon of ['chip.activeForeground', 'notificationsInfoIcon.foreground', 'notificationsSuccessIcon.foreground', 'notificationsWarningIcon.foreground', 'notificationsErrorIcon.foreground'] as const)
+        expect(contrast(hexColor(colors[icon]), background), `${type} ${icon}`).toBeGreaterThanOrEqual(3)
+    }
+  })
   it('keeps the day\'s BigQuery total on one line, and the cost hygiene badge, its icons and its popover in one tone', () => {
     expect([value('.bigquery-spend-total', 'flex'), value('.bigquery-spend-total', 'white-space')]).toEqual(['none', 'nowrap'])
     expect(value('.bigquery-hygiene-trigger[data-tone="warning"] > .bigquery-hygiene-badge', 'border-color')).toBe(value('.state-chip-popover[data-tone="warning"]', 'border-color'))

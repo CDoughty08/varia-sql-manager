@@ -300,6 +300,38 @@ describe('appearance service', () => {
     const revision = chosen.revision
     expect((await appearance.setPreference({ darkTheme: 'dual' })).revision).toBe(revision)
   })
+  it('publishes every explicit mode choice, including repeats, without saving a choice marker or treating palette changes as mode commands', async () => {
+    const { appearance, published } = await service()
+    await appearance.scan()
+    const first = await appearance.setPreference({ mode: 'dark' })
+    const repeat = await appearance.setPreference({ mode: 'dark' })
+    expect(published).toEqual([first, repeat])
+    expect(repeat.modeChoiceId).not.toBe(first.modeChoiceId)
+    expect(repeat.preference).toEqual(first.preference)
+    expect(await readdir(directory)).toEqual([])
+    const palette = await appearance.setPreference({ mode: 'light', lightTheme: 'varia-light' })
+    expect(palette.modeChoiceId).toBe(repeat.modeChoiceId)
+    expect((await appearance.reload()).modeChoiceId).toBe(repeat.modeChoiceId)
+    expect(JSON.parse(await readFile(join(directory, 'appearance.json'), 'utf8'))).toEqual(palette.preference)
+  })
+  it('checks the guarded mode inside the queue and saves only the palettes after an intervening menu choice', async () => {
+    await themeFiles({ 'day.json': theme({ type: 'light' }), 'night.json': theme() })
+    const { appearance } = await service()
+    const expectedModeChoiceId = appearance.state.modeChoiceId
+    // Queue all three writes before the renderer can learn that Dark was selected again.
+    const selected = appearance.setPreference({ mode: 'dark' })
+    const empty = appearance.setPreference({ mode: 'light', expectedModeChoiceId })
+    const palettes = { darkTheme: 'night', lightTheme: 'day' }
+    const applied = appearance.setPreference({ mode: 'light', expectedModeChoiceId, ...palettes })
+    expect(await empty).toBe(await selected)
+    const saved = await applied
+    expect(saved.preference).toEqual({ version: 1, mode: 'dark', ...palettes })
+    expect(JSON.parse(await readFile(join(directory, 'appearance.json'), 'utf8'))).toEqual(saved.preference)
+    const current = await appearance.setPreference({ mode: 'system', expectedModeChoiceId: saved.modeChoiceId })
+    expect(current.preference).toEqual({ version: 1, mode: 'system', ...palettes })
+    expect(current.modeChoiceId).toBe(saved.modeChoiceId)
+    expect(JSON.parse(await readFile(join(directory, 'appearance.json'), 'utf8'))).toEqual(current.preference)
+  })
   it('switches mode, drives themeSource, and follows the OS only in System mode', async () => {
     const { appearance, nativeTheme } = await service(true)
     expect((await appearance.setPreference({ mode: 'light' })).active.id).toBe('varia-light')

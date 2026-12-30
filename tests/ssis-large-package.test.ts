@@ -31,12 +31,15 @@ vi.mock('../src/renderer/src/ssis-studio/canvas/SsisCanvasEngine', () => {
       queueMicrotask(() => { opts.onInitialized?.() })
     }
     isReady() { return true }
+    canDraw() { return true }
+    colors() {}
     getCamera() { return { x: 0, y: 0, scale: 1 } }
     getViewportSize() { return { width: 960, height: 600 } }
     setCamera() {}
     zoomToFit() {}
     update() {}
     updateDataFlow() {}
+    redraw() {}
     setRunActive() {}
     setColors() {}
     setSurface() {}

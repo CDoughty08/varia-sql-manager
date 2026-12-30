@@ -92,8 +92,10 @@ describe('RemoteWinFormsModal interactive fixes (P0-17)', () => {
         onClose
       }))
 
+      expect(host.querySelector('#ssis-rwf-title')?.textContent).toBe('Remote Windows SSIS Editor - Vendor Task')
+      expect(host.querySelector('[aria-label="Close Remote Windows SSIS Editor"]')).not.toBeNull()
+
       // 1. Canvas omits React width/height attributes
-      expect(host.querySelector('#ssis-rwf-title')?.textContent).toContain('Remote WinForms Editor - Vendor Task')
       const canvas = host.querySelector<HTMLCanvasElement>('[data-testid="ssis-rwf-canvas"]')!
       expect(canvas.hasAttribute('width')).toBe(false)
       expect(canvas.hasAttribute('height')).toBe(false)
@@ -416,6 +418,8 @@ describe('RemoteHostsModal fixes (P2-01 & P2-19)', () => {
       onRemove,
       onClose
     }))
+
+    expect([...host.querySelectorAll('[role="tab"]')].map(tab => tab.textContent)).toEqual(['Paired Hosts 0', 'Pair New Host'])
 
     // 1. Clicking Refresh when onRefresh rejects displays error banner cleanly
     const refreshBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Refresh'))!

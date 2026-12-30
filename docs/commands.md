@@ -368,8 +368,8 @@ keys it uses are listed below.
 | Move Down | `explorer.moveServerDown` | Alt+Down (`explorerFocus && !textInputFocus`) | Alt+Down (`explorerFocus && !textInputFocus`) | ⌥↓ (`explorerFocus && !textInputFocus`) | Always | Object Explorer context menu › Move Down |
 | Collapse All | `explorer.collapseAll` | — | — | — | `hasConnection` | Object Explorer header › More actions › Collapse All |
 | Group by Schema | `explorer.groupBySchema` | — | — | — | Always; checked when `explorerGroupBySchema` | Object Explorer header › More actions › Group by Schema |
-| Pin to Server Favorites | `explorer.pinObject` | — | — | — | `hasConnection` | Object Explorer context menu › Pin to Server Favorites |
-| Unpin from Server Favorites | `explorer.unpinObject` | — | — | — | `hasConnection` | Object Explorer context menu › Unpin from Server Favorites |
+| Pin Object | `explorer.pinObject` | — | — | — | `hasConnection` | Object Explorer context menu › Pin Object |
+| Unpin Object | `explorer.unpinObject` | — | — | — | `hasConnection` | Object Explorer context menu › Unpin Object |
 | Clear Pinned Objects | `explorer.clearPinnedObjects` | — | — | — | `hasConnection` | Object Explorer context menu › Clear Pinned Objects |
 | Group Connections by Folder | `explorer.groupConnectionsByFolder` | — | — | — | Always; checked when `explorerGroupConnectionsByFolder` | Object Explorer header › More actions › Group Connections by Folder |
 | Connect Folder (not in the palette) | `explorer.connectFolder` | — | — | — | `backendReady` | Object Explorer context menu › Connect Folder |
@@ -628,14 +628,14 @@ keys it uses are listed below.
 | Expand SSIS Container (not in the palette) | `ssisCanvas.expandContainer` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Expand Container |
 | Open Event Handlers (not in the palette) | `ssisCanvas.openEventHandlers` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Event Handlers (OnError)… |
 | Auto-Arrange SSIS Canvas | `ssisCanvas.autoLayout` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Auto-Arrange |
-| Set Constraint to Success (not in the palette) | `ssisCanvas.constraintSuccess` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Success |
-| Set Constraint to Failure (not in the palette) | `ssisCanvas.constraintFailure` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Failure |
-| Set Constraint to Completion (not in the palette) | `ssisCanvas.constraintCompletion` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Completion |
+| Set Constraint to Success (not in the palette) | `ssisCanvas.constraintSuccess` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen`; checked when `ssisCanvasConstraintValue == 'Success'` | SSIS Control Flow canvas context menu › Success |
+| Set Constraint to Failure (not in the palette) | `ssisCanvas.constraintFailure` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen`; checked when `ssisCanvasConstraintValue == 'Failure'` | SSIS Control Flow canvas context menu › Failure |
+| Set Constraint to Completion (not in the palette) | `ssisCanvas.constraintCompletion` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen`; checked when `ssisCanvasConstraintValue == 'Completion'` | SSIS Control Flow canvas context menu › Completion |
 | Switch Constraint to Logical OR (not in the palette) | `ssisCanvas.constraintLogicalOr` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Switch to Logical OR |
 | Switch Constraint to Logical AND (not in the palette) | `ssisCanvas.constraintLogicalAnd` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Switch to Logical AND |
 | Edit Script… | `ssisCanvas.editScript` | F7 (`ssisCanvasFocus && !textInputFocus`) | F7 (`ssisCanvasFocus && !textInputFocus`) | F7 (`ssisCanvasFocus && !textInputFocus`) | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Edit Script… |
 | Edit SSIS Item… (not in the palette) | `ssisCanvas.edit` | Enter (`ssisCanvasSurfaceFocus && !textInputFocus`) | Enter (`ssisCanvasSurfaceFocus && !textInputFocus`) | ↩ (`ssisCanvasSurfaceFocus && !textInputFocus`) | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Edit… |
-| Open Native SSIS Editor (WinForms)… (not in the palette) | `ssisCanvas.openWinFormsEditor` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Open Native SSIS Editor (WinForms)… |
+| Open Windows SSIS Editor… (not in the palette) | `ssisCanvas.openWinFormsEditor` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Open Windows SSIS Editor… |
 | Properties (not in the palette) | `ssisCanvas.openProperties` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Properties |
 | Find in SSIS Solution… | `ssis.findInSolution` | Ctrl+Shift+F | Ctrl+Shift+F | ⇧⌘F | `ssisStudioEnabled && ssisSolutionOpen` | — |
 | Find All SSIS References | `ssis.findAllReferences` | Shift+F12 | Shift+F12 | ⇧F12 | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Find All References; SSIS Solution Explorer context menu › Find All References |
@@ -1199,8 +1199,8 @@ Right-click an Object Explorer node (which selects it) or the empty area below t
 | `6_state` | **U**nlock… | `explorer.unlock` | `explorerActionUnlock != '' && explorerNode != 'background' && !explorerMultiSelected` |
 | `7_edit` | Rena**m**e | `explorer.rename` | `explorerActionRename != '' && explorerNode != 'background' && !explorerMultiSelected` |
 | `7_edit` | D**e**lete | `explorer.delete` | `explorerActionDelete != '' && explorerNode != 'background' && !explorerMultiSelected` |
-| `7_favorites` | P**i**n to Server Favorites | `explorer.pinObject` | `explorerNodePinnable && !explorerNodePinned && !explorerServerLost && !explorerMultiSelected` |
-| `7_favorites` | Unp**i**n from Server Favorites | `explorer.unpinObject` | `explorerNodePinnable && explorerNodePinned && !explorerServerLost && !explorerMultiSelected` |
+| `7_favorites` | P**i**n Object | `explorer.pinObject` | `explorerNodePinnable && !explorerNodePinned && !explorerServerLost && !explorerMultiSelected` |
+| `7_favorites` | Unp**i**n Object | `explorer.unpinObject` | `explorerNodePinnable && explorerNodePinned && !explorerServerLost && !explorerMultiSelected` |
 | `7_favorites` | **C**lear Pinned Objects | `explorer.clearPinnedObjects` | `explorerPinnedFolder && !explorerServerLost && !explorerMultiSelected` |
 | `7_multi` | **R**efresh Selected | `explorer.refreshSelected` | `explorerNode == 'server' && !explorerServerLost && explorerMultiSelected` |
 | `7_multi` | **C**lear Selection | `explorer.clearMultiSelect` | `explorerNode == 'server' && !explorerServerLost && explorerMultiSelected` |
@@ -1628,14 +1628,14 @@ Right-click a task, container, component, precedence constraint, path, or empty 
 | --- | --- | --- | --- |
 | `0_editor` | Edit **S**cript… | `ssisCanvas.editScript` | `ssisCanvasTargetKind == 'task' && ssisCanvasTargetIsScript && !ssisCanvasMultiSelected` |
 | `0_editor` | Ed**i**t… | `ssisCanvas.edit` | `(ssisCanvasTargetKind == 'task' \|\| ssisCanvasTargetKind == 'container' \|\| (ssisCanvasTargetKind == 'constraint' && !ssisCanvasIsDataFlow)) && !ssisCanvasMultiSelected` |
-| `0_editor` | Open Native SSIS Editor (**W**inForms)… | `ssisCanvas.openWinFormsEditor` | `ssisCanvasTargetKind == 'task' && !ssisCanvasMultiSelected && !ssisCanvasIsDataFlow` |
+| `0_editor` | Open **W**indows SSIS Editor… | `ssisCanvas.openWinFormsEditor` | `ssisCanvasTargetKind == 'task' && !ssisCanvasMultiSelected && !ssisCanvasIsDataFlow` |
 | `0_editor` | Attach Data **V**iewer | `ssisCanvas.attachDataViewer` | `ssisCanvasTargetKind == 'constraint' && ssisCanvasIsDataFlow` |
 | `1_constraint` | **S**uccess | `ssisCanvas.constraintSuccess` | `ssisCanvasTargetKind == 'constraint' && !ssisCanvasIsDataFlow` |
 | `1_constraint` | **F**ailure | `ssisCanvas.constraintFailure` | `ssisCanvasTargetKind == 'constraint' && !ssisCanvasIsDataFlow` |
 | `1_constraint` | C**o**mpletion | `ssisCanvas.constraintCompletion` | `ssisCanvasTargetKind == 'constraint' && !ssisCanvasIsDataFlow` |
 | `1_edit` | **R**ename | `ssisCanvas.rename` | `(ssisCanvasTargetKind == 'task' \|\| ssisCanvasTargetKind == 'container') && !ssisCanvasMultiSelected` |
-| `1_edit` | Disa**b**le | `ssisCanvas.disable` | `(ssisCanvasTargetKind == 'task' \|\| ssisCanvasTargetKind == 'container') && !ssisCanvasNodeDisabled && !ssisCanvasIsDataFlow` |
-| `1_edit` | **E**nable | `ssisCanvas.enable` | `(ssisCanvasTargetKind == 'task' \|\| ssisCanvasTargetKind == 'container') && ssisCanvasNodeDisabled && !ssisCanvasIsDataFlow` |
+| `1_edit` | Disa**b**le | `ssisCanvas.disable` | `(ssisCanvasTargetKind == 'task' \|\| ssisCanvasTargetKind == 'container' \|\| ssisCanvasTargetKind == 'constraint') && !ssisCanvasNodeDisabled && !ssisCanvasIsDataFlow` |
+| `1_edit` | **E**nable | `ssisCanvas.enable` | `(ssisCanvasTargetKind == 'task' \|\| ssisCanvasTargetKind == 'container' \|\| ssisCanvasTargetKind == 'constraint') && ssisCanvasNodeDisabled && !ssisCanvasIsDataFlow` |
 | `1_edit` | **C**ollapse Container | `ssisCanvas.collapseContainer` | `ssisCanvasTargetKind == 'container' && !ssisCanvasContainerCollapsed && !ssisCanvasIsDataFlow` |
 | `1_edit` | E**x**pand Container | `ssisCanvas.expandContainer` | `ssisCanvasTargetKind == 'container' && ssisCanvasContainerCollapsed && !ssisCanvasIsDataFlow` |
 | `2_logic` | Switch to Lo**g**ical OR | `ssisCanvas.constraintLogicalOr` | `ssisCanvasTargetKind == 'constraint' && !ssisCanvasConstraintOr && !ssisCanvasIsDataFlow` |
@@ -2097,9 +2097,9 @@ use focus keys, and context-menu items may also use the target keys of their own
 | `explorerServerLinux` | boolean | target | The menu is for a node on SQL Server on Linux. |
 | `explorerProvider` | `''`, `'sqlserver'`, `'bigquery'` | target | The engine of the server the Object Explorer node the menu is for is on: 'sqlserver' or 'bigquery', or '' for the empty area. Items whose `providers` lack it are left out. |
 | `explorerBigQueryProjectRole` | `''`, `'billing'`, `'starred'`, `'session'` | target | The role of the BigQuery project node the menu is for: 'billing', 'starred', or 'session' (shown for this session only), or '' for any other node. |
-| `explorerNodePinnable` | boolean | target | The menu is for a live Object Explorer object that can be pinned to Server Favorites. |
-| `explorerNodePinned` | boolean | target | The menu is for an Object Explorer object that is currently pinned to Server Favorites. |
-| `explorerPinnedFolder` | boolean | target | The menu is for the synthetic ★ Pinned (N) folder under a connected server. |
+| `explorerNodePinnable` | boolean | target | The menu is for a live Object Explorer object that can be pinned on this server. |
+| `explorerNodePinned` | boolean | target | The menu is for an Object Explorer object pinned on this server. |
+| `explorerPinnedFolder` | boolean | target | The menu is for the Pinned folder under a connected server. |
 | `explorerConnectionFolder` | boolean | target | The menu is for a Connection Folder group header in Object Explorer. |
 | `outputView` | `'grid'`, `'messages'`, `'live'`, `''` | target | The Query Output view the menu is for: a results grid, the messages, or a grid with its own source: a live view's (an Activity Monitor pane) or a local table's (a Peek list). |
 | `outputGridTransposable` | boolean | target | The menu is for a results grid that can be drawn transposed: a query's rows or a pivot, not a comparison or a plan set. |
@@ -2129,7 +2129,7 @@ use focus keys, and context-menu items may also use the target keys of their own
 | `ssisCanvasMultiSelected` | boolean | target | Multiple nodes are selected in the SSIS Studio canvas when the context menu opens. |
 | `ssisCanvasNodeDisabled` | boolean | target | The SSIS Studio canvas node or constraint the context menu is for is disabled. |
 | `ssisCanvasContainerCollapsed` | boolean | target | The SSIS Studio container the context menu is for is currently collapsed. |
-| `ssisCanvasConstraintValue` | `''`, `'Success'`, `'Failure'`, `'Completion'` | target | The outcome value of the SSIS precedence constraint the context menu is for ('Success', 'Failure', or 'Completion'), or ''. |
+| `ssisCanvasConstraintValue` | `''`, `'Success'`, `'Failure'`, `'Completion'` | state | The outcome value of the SSIS precedence constraint the context menu is for ('Success', 'Failure', or 'Completion'), or ''. |
 | `ssisCanvasConstraintOr` | boolean | target | The SSIS precedence constraint the context menu is for uses Logical OR (LogicalAnd is false). |
 | `ssisCanvasIsDataFlow` | boolean | target | The SSIS Studio canvas the context menu opened on is a Data Flow designer canvas rather than Control Flow or Event Handlers. |
 | `ssisCanvasTargetIsScript` | boolean | target | The SSIS Studio canvas node the context menu is for is a Script Task or Data Flow Script Component. |

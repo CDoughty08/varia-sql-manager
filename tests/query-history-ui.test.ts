@@ -646,6 +646,27 @@ describe('QueryHistoryPanel and QueryHistoryService', () => {
     expect(api.get).toHaveBeenCalledTimes(2)
   })
 
+  it('checks exactly the active status chip and separately checks Pinned in place of its pin', async () => {
+    const fixture = workbenchFixture()
+    cleanups.push(fixture.dispose)
+    Object.assign(fixture.api, { queryHistory: createFakeHistoryApi().api })
+    const { container } = await mountPanel(fixture)
+    const filters = container.querySelector('[aria-label="Query History filters"]')!
+    const statuses = [...filters.querySelectorAll<HTMLButtonElement>('[aria-label="Filter by status"] button')]
+    const pinned = [...filters.querySelectorAll('button')].find(button => button.textContent === 'Pinned')!
+    const checked = () => [...filters.querySelectorAll('[data-icon="check"]')].map(icon => icon.closest('button')?.textContent)
+    expect(statuses.map(button => button.textContent)).toEqual(['Any Status', 'Succeeded', 'Failed', 'Canceled', 'Left running'])
+    expect(checked()).toEqual(['Any Status'])
+    expect(pinned.querySelector('[data-icon="pin"]')).not.toBeNull()
+    await act(async () => { pinned.click() })
+    expect(pinned.querySelector('[data-icon="pin"]')).toBeNull()
+    for (const chip of [...statuses.slice(1), statuses[0]]) {
+      await act(async () => { chip.click() })
+      expect(statuses.filter(button => button.getAttribute('aria-pressed') === 'true')).toEqual([chip])
+      expect(checked()).toEqual([chip.textContent, 'Pinned'])
+    }
+  })
+
   it('groups entries by date, filters by provider/status/pinned/search, and shows Session only indicator when memory-only', async () => {
     const fixture = workbenchFixture()
     cleanups.push(fixture.dispose)
@@ -661,7 +682,12 @@ describe('QueryHistoryPanel and QueryHistoryService', () => {
     if (bqRes.ok && bqRes.value) await fake.api.togglePin(bqRes.value.id, true)
 
     const { container } = await mountPanel(fixture)
-    await vi.waitFor(() => expect(container.textContent).toContain('Session only (no OS encryption)'))
+    const header = container.querySelector('header.document-header')!
+    expect(header.querySelector('h1.document-title')?.textContent).toBe('Query History')
+    const status = header.querySelector('.scroll-strip[role="group"][aria-label="Query History status"]')!
+    await vi.waitFor(() => expect(status.textContent).toContain('Session only (no OS encryption)'))
+    expect(status.textContent).toContain(`${(3).toLocaleString()} / ${(1000).toLocaleString()} ·`)
+    expect(status.textContent).toContain(`${(1).toLocaleString()} pinned`)
     expect(container.textContent).toContain('Today')
     expect(container.textContent).toContain('Yesterday')
     expect(container.textContent).toContain('Older')
@@ -771,7 +797,9 @@ describe('QueryHistoryPanel and QueryHistoryService', () => {
 
     const { container } = await mountPanel(fixture)
     await vi.waitFor(() => expect(container.querySelectorAll('[role="option"]')).toHaveLength(2))
-    expect(container.textContent).toContain('Encrypted')
+    expect(container.querySelector('header [aria-label="Query History status"]')?.textContent).toContain('Encrypted')
+    const actions = container.querySelector('header [role="group"][aria-label="Query History actions"]')!
+    expect([...actions.querySelectorAll('button')].map(button => button.textContent?.trim())).toEqual(['Pause Recording', 'Refresh', 'Clear History'])
 
     // Copy SQL
     const copyBtn = [...container.querySelectorAll('button')].find(btn => btn.textContent?.includes('Copy SQL'))!
@@ -799,10 +827,10 @@ describe('QueryHistoryPanel and QueryHistoryService', () => {
     expect(fixture.documents.getText(activeTab.id)).toContain('SELECT')
 
     // Pause Recording & verify toggle updates setting
-    const pauseBtn = [...container.querySelectorAll('button')].find(btn => btn.textContent?.includes('Pause Recording'))!
+    const pauseBtn = [...actions.querySelectorAll('button')].find(btn => btn.textContent?.includes('Pause Recording'))!
     await act(async () => { pauseBtn.click(); await Promise.resolve() })
     expect(fixture.settings.get('environment.queryHistory.enabled')).toBe(false)
-    expect(container.textContent).toContain('Resume Recording')
+    expect(actions.textContent).toContain('Resume Recording')
 
     // Pin top entry, then Clear History -> Keep Pinned preserves only the pinned one
     const pinBtn = [...container.querySelectorAll<HTMLButtonElement>('.qh-detail-toolbar button')].find(btn => btn.textContent?.trim() === 'Pin')!

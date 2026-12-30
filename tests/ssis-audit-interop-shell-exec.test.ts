@@ -1001,9 +1001,12 @@ describe('PR 4 audit regressions — interop, shell, execution, performance & UI
       droppedCount: 0,
       onClear: vi.fn()
     }))
-    // Tab badges reflect buffered entries (1 error, 1 warning), not stale counters (99, 77)
-    expect(host.textContent).toContain('Errors (1)')
-    expect(host.textContent).toContain('Warnings (1)')
+    // The filters show the buffered counts even when the backend counters are stale.
+    const labels = [...host.querySelectorAll('[role="radiogroup"][aria-label="Output event filters"] [role="radio"]')].map(item => item.textContent)
+    const one = new Intl.NumberFormat().format(1)
+    expect(labels).toContain(`Errors ${one}`)
+    expect(labels).toContain(`Warnings ${one}`)
+    expect([...host.querySelectorAll('select[aria-label="Output event filters"] option')].map(item => item.textContent)).toEqual(labels)
 
     // ExecutionTimelineDock renders ALL warnings and resets collapsedKeys on run switch
     const snap1: SsisPerfSnapshot = {
@@ -1142,7 +1145,11 @@ describe('PR 4 audit regressions — interop, shell, execution, performance & UI
       canJumpToDiagnostic: item => !!item.nodeId,
       onJumpToDiagnostic: vi.fn()
     }))
-    expect(probMounted.host.textContent).toContain('Package changed since last live COM validation')
+    const staleChip = probMounted.host.querySelector<HTMLButtonElement>('.ssis-problem-status-chip')
+    expect(staleChip?.textContent).toBe('Out of date')
+    act(() => { staleChip?.click() })
+    expect(document.querySelector('.ssis-problem-status-popover')?.textContent).toContain('Package changed since last live COM validation')
+    act(() => { staleChip?.click() })
     const listItems = [...probMounted.host.querySelectorAll('[role="listitem"]')]
     expect(listItems[0]!.tagName).toBe('BUTTON') // jumpable
     expect(listItems[1]!.tagName).toBe('DIV') // non-jumpable

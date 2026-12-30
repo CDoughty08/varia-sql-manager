@@ -81,6 +81,10 @@ try {
 
   const controls = page.getByRole('toolbar', { name: 'Query Store controls', exact: true })
   await expect(controls).toBeVisible()
+  const path = controls.getByRole('navigation', { name: 'Location', exact: true })
+  const title = controls.getByRole('heading', { level: 1, name: 'Query Store', exact: true })
+  await expect(path.getByRole('listitem')).toHaveText([server, 'AppData'])
+  await expect(title).toHaveCSS('font-size', '15px')
   await expect(controls.getByLabel('Query Store view', { exact: true })).toHaveValue('regressed')
   await expect(page.getByRole('region', { name: 'Ranked queries', exact: true })).toBeVisible()
   await expect(page.getByRole('grid', { name: /^Query Store ranked queries/ })).toBeVisible()
@@ -194,6 +198,22 @@ try {
   const rankedPane = page.getByRole('region', { name: 'Ranked queries', exact: true })
   for (const width of [1024, 1152, 1280, 1440, 1600]) {
     await resizeContent(app, page, width, 960)
+    // A long path keeps both steps and the title on the same row as the filters.
+    await expect(title).toBeInViewport({ ratio: 1 })
+    for (const label of [server, 'AppData']) {
+      const step = path.getByTitle(label)
+      await expect(step).toBeInViewport({ ratio: 1 })
+      expect(await step.evaluate(item => {
+        const text = item.firstElementChild, start = document.createRange()
+        start.setStart(text.firstChild, 0)
+        start.setEnd(text.firstChild, 3)
+        return start.getBoundingClientRect().right <= text.getBoundingClientRect().right + 1
+      })).toBe(true)
+    }
+    await expect.poll(() => controls.evaluate(bar => {
+      const metric = name => parseFloat(getComputedStyle(bar).getPropertyValue(name))
+      return bar.offsetHeight - metric('--varia-control') - 2 * metric('--varia-space-2')
+    })).toBe(0)
     const offsets = []
     for (const [view, last] of [['overview', viewList], ['regressed', controls.getByLabel('Statistic', { exact: true })], ['tracked', rankedPane.getByRole('button', { name: 'Find', exact: true })]]) {
       await viewList.selectOption(view)
@@ -210,12 +230,34 @@ try {
   }
 
   // Exercise the same overflow affordance with mixed filters and actions at the minimum window size.
-  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1024, 700))
-  await controls.getByLabel('Query Store view', { exact: true }).selectOption('tracked')
-  // Status and Refresh stay in view; Tracked Queries search box and Find stay visible in the list header.
+  await resizeContent(app, page, 1024, 700)
   const pinned = [controls.getByRole('button', { name: /^Query Store status/ }), controls.getByRole('button', { name: 'Refresh', exact: true })]
+  await viewList.selectOption('regressed')
+  await viewList.focus()
+  for (const label of ['Time window', 'Metric', 'Statistic']) {
+    const filter = controls.getByLabel(label, { exact: true })
+    await page.keyboard.press('Tab')
+    await expect(filter).toBeFocused()
+    await expect(filter).toBeInViewport({ ratio: 1 })
+    for (const control of pinned) await expect(control).toBeInViewport({ ratio: 1 })
+  }
+  await viewList.selectOption('tracked')
+  // Status and Refresh stay in view; Tracked Queries search box and Find stay visible in the list header.
   for (const control of pinned) await expect(control).toBeInViewport({ ratio: 1 })
   await expect(rankedPane.getByRole('button', { name: 'Find', exact: true })).toBeInViewport({ ratio: 1 })
+  // In a split, the status can give up its words, but both actions and the path to the filters must stay usable.
+  const maxWidth = await controls.evaluate(bar => bar.parentElement.style.maxWidth)
+  try {
+    await controls.evaluate(bar => { bar.parentElement.style.maxWidth = '240px' })
+    const more = controls.getByRole('button', { name: 'Scroll Query Store controls right' })
+    await expect(more).toBeEnabled()
+    for (const control of [...pinned, more]) await expect(control).toBeInViewport({ ratio: 1 })
+    await expect(pinned[0]).toHaveAttribute('title', 'Read Write')
+    await more.click()
+    await expect(controls.getByRole('button', { name: 'Scroll Query Store controls left' })).toBeEnabled()
+  } finally {
+    await controls.evaluate((bar, width) => { bar.parentElement.style.maxWidth = width }, maxWidth)
+  }
   const right = planActions.getByRole('button', { name: /Scroll .* right$/ })
   const left = planActions.getByRole('button', { name: /Scroll .* left$/ })
   await expect(right).toBeEnabled()

@@ -12,6 +12,7 @@ import {
 import { focusToReturn, returnFocusTo } from '../core/focus'
 import { useOptionalWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
+import EmptyState from '../kit/EmptyState'
 import Segmented from '../kit/Segmented'
 import DialogFooter from '../kit/DialogFooter'
 import TabLabel from '../kit/TabLabel'
@@ -275,7 +276,7 @@ export default function RemoteHostsModal({
           onClick={() => { setView('list'); setLocalError('') }}
         >
           <Icon name="server" />
-          <TabLabel text={`Paired Hosts (${snapshot.hosts.length})`} />
+          <TabLabel text={`Paired Hosts ${snapshot.hosts.length}`} />
         </button>
         <button
           type="button"
@@ -303,17 +304,12 @@ export default function RemoteHostsModal({
         {localNotice && <div className="ssis-rhost-banner is-ok" role="status"><Icon name="pass" /><span>{localNotice}</span></div>}
 
         {view === 'list' ? <>
-          {snapshot.hosts.length === 0 ? <div className="ssis-vault-empty">
-            <Icon name="remote" />
-            <div>
-              <strong>No paired remote Windows hosts</strong>
-              <span>Pair a Windows workstation or server running Varia.SsisRemoteHost to execute, validate, refresh metadata, and inspect custom SSIS extensions from any OS.</span>
-            </div>
-            <button type="button" className="ui-button primary" onClick={() => setView('pair')}>
-              <Icon name="add" />
-              <span>Pair New Host</span>
-            </button>
-          </div> : <div className="ssis-rhosts-list" role="list" aria-label="Paired remote execution hosts">
+          {snapshot.hosts.length === 0 ? <EmptyState
+            icon="remote"
+            title="No paired remote Windows hosts"
+            detail="Pair a Windows workstation or server running Varia.SsisRemoteHost to execute, validate, refresh metadata, and inspect custom SSIS extensions from any OS."
+            actions={[{ label: 'Pair New Host', primary: true, run: () => setView('pair') }]}
+          /> : <div className="ssis-rhosts-list" role="list" aria-label="Paired remote execution hosts">
             {snapshot.hosts.map(item => {
               const st = statusMeta(item.status)
               const testing = activeHostAction?.hostId === item.id && activeHostAction.op === 'test'
@@ -351,7 +347,7 @@ export default function RemoteHostsModal({
                     {item.capabilities.installedOleDbProviders.length} OLE DB drivers
                   </span>}
                   {item.capabilities && item.capabilities.remoteWinFormsModes.length > 0 && <span className="ssis-rhosts-cap-pill">
-                    WinForms Interactive
+                    Windows SSIS editor
                   </span>}
                 </div>
 
@@ -479,9 +475,10 @@ export default function RemoteHostsModal({
             </button>
           </div>
 
-          <label className="ssis-rhost-field">
-            <span>Display Label (optional)</span>
+          <div className="ssis-form-field">
+            <label htmlFor="ssis-pair-label">Display Label (optional)</label>
             <input
+              id="ssis-pair-label"
               type="text"
               className="ui-field"
               placeholder="WIN-ETL-01 (SQL 2025)"
@@ -489,16 +486,16 @@ export default function RemoteHostsModal({
               disabled={isBusy}
               onChange={e => setLabel(e.target.value)}
             />
-          </label>
+          </div>
 
           <div className="ssis-rhosts-pair-mode-toggle">
             <Segmented id="ssis-pair-mode" label="Pairing details" value={manualMode ? 'manual' : 'uri'} onChange={value => setManualMode(value === 'manual')}
               segments={[{ value: 'uri', label: 'Paste Pairing URI' }, { value: 'manual', label: 'Enter Fields Manually' }]} />
           </div>
 
-          {!manualMode ? <div className="ssis-rhost-field">
+          {!manualMode ? <div className="ssis-form-field">
             <label htmlFor="ssis-pair-uri">Single-Use Pairing URI (from Windows host Tools › Options › Remote Execution Host)</label>
-            <div className="ssis-rhost-secret-row">
+            <div className="ssis-password-row">
               <input
                 id="ssis-pair-uri"
                 type={showPairingUri ? 'text' : 'password'}
@@ -512,9 +509,8 @@ export default function RemoteHostsModal({
               />
               <button
                 type="button"
-                className="ui-button"
+                className="ui-button ssis-password-toggle"
                 data-control-variant="secondary"
-                data-control-size="dense"
                 disabled={isBusy}
                 aria-pressed={showPairingUri}
                 onClick={() => setShowPairingUri(v => !v)}
@@ -531,49 +527,49 @@ export default function RemoteHostsModal({
               <span>{parsedUriPreview.error}</span>
             </div>)}
           </div> : <div className="ssis-rhost-policy-grid">
-            <label className="ssis-rhost-field">
-              <span>Host / IP</span>
-              <input type="text" className="ui-field" placeholder="127.0.0.1" value={host} disabled={isBusy} onChange={e => setHost(e.target.value)} />
-            </label>
-            <label className="ssis-rhost-field">
-              <span>Port</span>
-              <input type="number" className="ui-field" min={1} max={65535} step={1} value={port} disabled={isBusy} aria-invalid={manualPortInvalid} onChange={e => setPort(e.target.value)} />
+            <div className="ssis-form-field">
+              <label htmlFor="ssis-pair-host">Host / IP</label>
+              <input id="ssis-pair-host" type="text" className="ui-field" placeholder="127.0.0.1" value={host} disabled={isBusy} onChange={e => setHost(e.target.value)} />
+            </div>
+            <div className="ssis-form-field">
+              <label htmlFor="ssis-pair-port">Port</label>
+              <input id="ssis-pair-port" type="number" className="ui-field" min={1} max={65535} step={1} value={port} disabled={isBusy} aria-invalid={manualPortInvalid} onChange={e => setPort(e.target.value)} />
               {manualPortInvalid && <span className="ssis-rhosts-uri-preview is-err" role="alert">Port must be an integer between 1 and 65535.</span>}
-            </label>
-            <label className="ssis-rhost-field ssis-rhost-field-wide">
-              <span>Server SHA-256 Fingerprint (64 hex chars)</span>
-              <input type="text" className="ui-field" autoComplete="off" spellCheck={false} placeholder="SHA-256 fingerprint" value={fingerprint} disabled={isBusy} onChange={e => setFingerprint(e.target.value)} />
-            </label>
-            <label className="ssis-rhost-field ssis-rhost-field-wide">
-              <span>Single-Use Pairing Token</span>
-              <input type="password" className="ui-field" autoComplete="off" spellCheck={false} placeholder="Paste single-use token" value={token} disabled={isBusy} onChange={e => setToken(e.target.value)} />
-            </label>
+            </div>
+            <div className="ssis-form-field ssis-rhost-field-wide">
+              <label htmlFor="ssis-pair-fp">Server SHA-256 Fingerprint (64 hex chars)</label>
+              <input id="ssis-pair-fp" type="text" className="ui-field" autoComplete="off" spellCheck={false} placeholder="SHA-256 fingerprint" value={fingerprint} disabled={isBusy} onChange={e => setFingerprint(e.target.value)} />
+            </div>
+            <div className="ssis-form-field ssis-rhost-field-wide">
+              <label htmlFor="ssis-pair-token">Single-Use Pairing Token</label>
+              <input id="ssis-pair-token" type="password" className="ui-field" autoComplete="off" spellCheck={false} placeholder="Paste single-use token" value={token} disabled={isBusy} onChange={e => setToken(e.target.value)} />
+            </div>
           </div>}
 
           {transport === 'ssh-tunnel' && <div className="ssis-rhosts-ssh-box">
             <h5>Hardened OS-ssh Tunnel Settings</h5>
             <div className="ssis-rhost-policy-grid">
-              <label className="ssis-rhost-field">
-                <span>SSH Host / Bastion</span>
-                <input type="text" className="ui-field" placeholder="win-etl-01.corp.local" value={sshHost} disabled={isBusy} onChange={e => setSshHost(e.target.value)} />
-              </label>
-              <label className="ssis-rhost-field">
-                <span>SSH Port</span>
-                <input type="number" className="ui-field" min={1} max={65535} step={1} value={sshPort} disabled={isBusy} aria-invalid={sshPortInvalid} onChange={e => setSshPort(e.target.value)} />
+              <div className="ssis-form-field">
+                <label htmlFor="ssis-pair-ssh-host">SSH Host / Bastion</label>
+                <input id="ssis-pair-ssh-host" type="text" className="ui-field" placeholder="win-etl-01.corp.local" value={sshHost} disabled={isBusy} onChange={e => setSshHost(e.target.value)} />
+              </div>
+              <div className="ssis-form-field">
+                <label htmlFor="ssis-pair-ssh-port">SSH Port</label>
+                <input id="ssis-pair-ssh-port" type="number" className="ui-field" min={1} max={65535} step={1} value={sshPort} disabled={isBusy} aria-invalid={sshPortInvalid} onChange={e => setSshPort(e.target.value)} />
                 {sshPortInvalid && <span className="ssis-rhosts-uri-preview is-err" role="alert">SSH port must be an integer between 1 and 65535.</span>}
-              </label>
-              <label className="ssis-rhost-field">
-                <span>SSH Username</span>
-                <input type="text" className="ui-field" placeholder="etl-admin" value={sshUser} disabled={isBusy} onChange={e => setSshUser(e.target.value)} />
-              </label>
-              <label className="ssis-rhost-field">
-                <span>Identity File (optional, IdentitiesOnly=yes)</span>
-                <input type="text" className="ui-field" placeholder="~/.ssh/id_ed25519" value={sshIdentityFile} disabled={isBusy} onChange={e => setSshIdentityFile(e.target.value)} />
-              </label>
-              <label className="ssis-rhost-field ssis-rhost-field-wide">
-                <span>Known Hosts File (optional, StrictHostKeyChecking=yes)</span>
-                <input type="text" className="ui-field" placeholder="~/.ssh/known_hosts" value={sshKnownHostsFile} disabled={isBusy} onChange={e => setSshKnownHostsFile(e.target.value)} />
-              </label>
+              </div>
+              <div className="ssis-form-field">
+                <label htmlFor="ssis-pair-ssh-user">SSH Username</label>
+                <input id="ssis-pair-ssh-user" type="text" className="ui-field" placeholder="etl-admin" value={sshUser} disabled={isBusy} onChange={e => setSshUser(e.target.value)} />
+              </div>
+              <div className="ssis-form-field">
+                <label htmlFor="ssis-pair-ssh-identity">Identity File (optional, IdentitiesOnly=yes)</label>
+                <input id="ssis-pair-ssh-identity" type="text" className="ui-field" placeholder="~/.ssh/id_ed25519" value={sshIdentityFile} disabled={isBusy} onChange={e => setSshIdentityFile(e.target.value)} />
+              </div>
+              <div className="ssis-form-field ssis-rhost-field-wide">
+                <label htmlFor="ssis-pair-ssh-known-hosts">Known Hosts File (optional, StrictHostKeyChecking=yes)</label>
+                <input id="ssis-pair-ssh-known-hosts" type="text" className="ui-field" placeholder="~/.ssh/known_hosts" value={sshKnownHostsFile} disabled={isBusy} onChange={e => setSshKnownHostsFile(e.target.value)} />
+              </div>
             </div>
           </div>}
         </div>}

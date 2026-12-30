@@ -227,7 +227,7 @@ export function unlistedSettingsNote(item: {
   if (descriptors.some(({ category }) => category === 'Task Properties' || category === 'Component Properties' || category === 'Input & Output Properties')) return null
   if (executable) {
     if (executable.isContainer || resolveExecutableEditorRoute(executable).isNativeEditor) return null
-    const native = item.nativeEditor ? ' The native SSIS editor below edits them on Windows.' : ''
+    const native = item.nativeEditor ? ' The Windows SSIS editor below edits them on Windows.' : ''
     return executable.hasProtectedObjectData
       ? `The settings of this task are encrypted in the package, so only its common properties are listed.${native}`
       : `Only the common properties of this task are listed, not its own settings.${native}`

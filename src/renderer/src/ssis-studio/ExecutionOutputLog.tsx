@@ -759,7 +759,7 @@ export default function ExecutionOutputLog({
   }, [entries])
   const more = (shown: number, total: number, noun: string) => total > shown ? `${shown.toLocaleString()} buffered ${noun} (${total.toLocaleString()} total observed)` : undefined
   // Each has room for the count of a full log, so the bar and what folds in it stay the same while the log fills.
-  const counted = (value: OutputFilter, name: string, count: number, title?: string) => ({ value, title, label: `${name} (${count.toLocaleString()})`, widest: `${name} (${fullLogCount})` })
+  const counted = (value: OutputFilter, name: string, count: number, title?: string) => ({ value, title, label: `${name} ${count.toLocaleString()}`, widest: `${name} ${fullLogCount}` })
   const filters = [
     counted('all', 'All', entries.length),
     counted('error', 'Errors', bufferedCounts.errors, more(bufferedCounts.errors, errorCount, 'errors')),
@@ -992,7 +992,7 @@ export default function ExecutionOutputLog({
 
       <div className="ssis-bar-spacer" />
 
-      <SearchField className="ssis-exec-search-box" label="Filter execution output" placeholder="Filter events…" value={search} onChange={setSearch} />
+      <SearchField className="ssis-exec-search-box" label="Filter execution output" placeholder="Filter events" value={search} onChange={setSearch} />
 
       <button
         type="button"
@@ -1068,7 +1068,7 @@ export default function ExecutionOutputLog({
         : status === 'idle'
           ? <EmptyState icon="output" title="No output yet" detail="Run the package or selected tasks to see their messages and row counts here." />
           // Also after Clear, so neither says that the run had no events.
-          : <EmptyState icon="output" title={ssisRunIsOver(status) ? 'No messages to show' : 'Waiting for events…'} detail={summary} /> : viewMode === 'grouped' ? <div className="ssis-exec-groups" data-testid="ssis-exec-grouped-list">
+          : <EmptyState icon="output" title={ssisRunIsOver(status) ? 'No messages to show' : status === 'starting' ? 'Starting the package…' : 'Waiting for events…'} detail={summary} /> : viewMode === 'grouped' ? <div className="ssis-exec-groups" data-testid="ssis-exec-grouped-list">
         {(() => {
           let totalExpandedRows = 0
           const expandedFlags = groups.map(group => {

@@ -1,12 +1,12 @@
 // Calm Pro native Flat File Source & Flat File Destination Editor (PR 3C-1).
 // Source: Connection Manager, Retain Nulls, FileNameColumnName, output columns.
 // Destination: Connection Manager, Overwrite Data, Header text, Input -> External Column Mapping.
+import { useMemo } from 'react'
 import type { SsisConnectionManagerView } from '../../../../shared/ssis-studio/connections'
 import type { SsisDataFlowColumnDto, SsisDataFlowComponentDto } from '../../../../shared/ssis-studio/dataflow'
 import {
   applyFlatFileDestinationConfig,
   applyFlatFileSourceConfig,
-  formatDfConnectionManagerId,
   isCanonicalLineageId,
   parseFlatFileDestinationConfig,
   parseFlatFileSourceConfig,
@@ -15,6 +15,7 @@ import {
   type FlatFileSourceConfig
 } from '../../../../shared/ssis-studio/editor-codecs'
 import Icon from '../../Icon'
+import DfConnectionSelect from './DfConnectionSelect'
 import ObjectNameField, { useObjectNameCheck, type SsisNameProblem } from './ObjectNameField'
 import { useItemState, useRegisterSsisEditorApply } from './editor-apply-context'
 
@@ -37,6 +38,7 @@ export default function FlatFileEditor(props: FlatFileEditorProps) {
 
 function FlatFileSourceForm({ component, connections, nameProblem, onApply, onCancel }: FlatFileEditorProps) {
   const [config, setConfig] = useItemState<FlatFileSourceConfig>(() => parseFlatFileSourceConfig(component))
+  const stored = useMemo(() => parseFlatFileSourceConfig(component), [component])
   const nameCheck = useObjectNameCheck(config.name, nameProblem)
   const buildUpdated = () => applyFlatFileSourceConfig(component, config)
   const handleSave = (): boolean => {
@@ -45,8 +47,7 @@ function FlatFileSourceForm({ component, connections, nameProblem, onApply, onCa
     return true
   }
   useRegisterSsisEditorApply(handleSave, buildUpdated)
-  const ffConns = connections.filter(c => c.kind === 'flatfile' || c.kind === 'file')
-  const pickerConns = ffConns.length > 0 ? ffConns : connections
+  const pickerConns = connections.filter(c => c.kind === 'flatfile' || c.kind === 'file')
 
   return <div className="ssis-ed-shell">
     <div className="ssis-ed-body">
@@ -55,29 +56,15 @@ function FlatFileSourceForm({ component, connections, nameProblem, onApply, onCa
           <ObjectNameField label="Source Name" ariaLabel="Flat File Source Name" value={config.name} check={nameCheck} onChange={name => setConfig(prev => ({ ...prev, name }))} />
           <label className="ssis-ed-field">
             <span className="ssis-ed-label">Flat File Connection Manager</span>
-            <select
-              className="ui-field"
-              aria-label="Flat File Source Connection Manager"
-              value={config.connectionManagerRef}
-              onChange={e => {
-                const ref = e.target.value
-                const matched = pickerConns.find(c => `${c.scope === 'project' ? 'Project' : 'Package'}.ConnectionManagers[${c.name}]` === ref)
-                setConfig(prev => ({
-                  ...prev,
-                  connectionManagerRef: ref,
-                  connectionManagerId: matched ? formatDfConnectionManagerId(matched) : undefined
-                }))
-              }}
-            >
-              <option value="">(Select Flat File Connection Manager)</option>
-              {pickerConns.map(c => {
-                const ref = `${c.scope === 'project' ? 'Project' : 'Package'}.ConnectionManagers[${c.name}]`
-                return <option key={c.id} value={ref}>{c.name} ({c.scope})</option>
-              })}
-              {config.connectionManagerRef && !pickerConns.some(c => `${c.scope === 'project' ? 'Project' : 'Package'}.ConnectionManagers[${c.name}]` === config.connectionManagerRef) && (
-                <option value={config.connectionManagerRef}>{config.connectionManagerRef}</option>
-              )}
-            </select>
+            <DfConnectionSelect
+              ariaLabel="Flat File Source Connection Manager"
+              emptyText={pickerConns.length > 0 ? '(Select Flat File Connection Manager)' : '(No Flat File connection managers)'}
+              connections={connections}
+              offered={pickerConns}
+              stored={stored}
+              value={config}
+              onChange={next => setConfig(prev => ({ ...prev, ...next }))}
+            />
           </label>
         </div>
 
@@ -150,6 +137,7 @@ function FlatFileSourceForm({ component, connections, nameProblem, onApply, onCa
 
 function FlatFileDestinationForm({ component, upstreamColumns, connections, nameProblem, onApply, onCancel, onDirtyChange }: FlatFileEditorProps) {
   const [config, setConfig] = useItemState<FlatFileDestinationConfig>(() => parseFlatFileDestinationConfig(component))
+  const stored = useMemo(() => parseFlatFileDestinationConfig(component), [component])
   const nameCheck = useObjectNameCheck(config.name, nameProblem)
   const buildUpdated = () => applyFlatFileDestinationConfig(component, config)
   const handleSave = (): boolean => {
@@ -158,8 +146,7 @@ function FlatFileDestinationForm({ component, upstreamColumns, connections, name
     return true
   }
   useRegisterSsisEditorApply(handleSave, buildUpdated)
-  const ffConns = connections.filter(c => c.kind === 'flatfile' || c.kind === 'file')
-  const pickerConns = ffConns.length > 0 ? ffConns : connections
+  const pickerConns = connections.filter(c => c.kind === 'flatfile' || c.kind === 'file')
 
   const addMapping = () => {
     onDirtyChange?.(true)
@@ -194,29 +181,15 @@ function FlatFileDestinationForm({ component, upstreamColumns, connections, name
           <ObjectNameField label="Destination Name" ariaLabel="Flat File Destination Name" value={config.name} check={nameCheck} onChange={name => setConfig(prev => ({ ...prev, name }))} />
           <label className="ssis-ed-field">
             <span className="ssis-ed-label">Flat File Connection Manager</span>
-            <select
-              className="ui-field"
-              aria-label="Flat File Destination Connection Manager"
-              value={config.connectionManagerRef}
-              onChange={e => {
-                const ref = e.target.value
-                const matched = pickerConns.find(c => `${c.scope === 'project' ? 'Project' : 'Package'}.ConnectionManagers[${c.name}]` === ref)
-                setConfig(prev => ({
-                  ...prev,
-                  connectionManagerRef: ref,
-                  connectionManagerId: matched ? formatDfConnectionManagerId(matched) : undefined
-                }))
-              }}
-            >
-              <option value="">(Select Flat File Connection Manager)</option>
-              {pickerConns.map(c => {
-                const ref = `${c.scope === 'project' ? 'Project' : 'Package'}.ConnectionManagers[${c.name}]`
-                return <option key={c.id} value={ref}>{c.name} ({c.scope})</option>
-              })}
-              {config.connectionManagerRef && !pickerConns.some(c => `${c.scope === 'project' ? 'Project' : 'Package'}.ConnectionManagers[${c.name}]` === config.connectionManagerRef) && (
-                <option value={config.connectionManagerRef}>{config.connectionManagerRef}</option>
-              )}
-            </select>
+            <DfConnectionSelect
+              ariaLabel="Flat File Destination Connection Manager"
+              emptyText={pickerConns.length > 0 ? '(Select Flat File Connection Manager)' : '(No Flat File connection managers)'}
+              connections={connections}
+              offered={pickerConns}
+              stored={stored}
+              value={config}
+              onChange={next => setConfig(prev => ({ ...prev, ...next }))}
+            />
           </label>
         </div>
 

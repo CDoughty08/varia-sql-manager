@@ -574,6 +574,20 @@ describe('command palette', () => {
     expect(history.ids).toEqual(['file.new'])
     expect(sources).toEqual(['workbench.showCommands keybinding focus grid', 'file.new palette focus grid'])
   })
+  it('finds Pin Object and Unpin Object by their former Server Favorites names', async () => {
+    const { key, quickInput, view, row } = palette()
+    await key('workbench.showCommands')
+    const pin = { id: 'explorer.pinObject', label: 'Object Explorer: Pin Object' }
+    const unpin = { id: 'explorer.unpinObject', label: 'Object Explorer: Unpin Object' }
+    expect(row('Object Explorer: Clear Pinned Objects')?.item.id).toBe('explorer.clearPinnedObjects')
+    quickInput.filter('>Pin to Server Favorites')
+    expect(view().rows[0]?.item).toMatchObject(pin)
+    quickInput.filter('>Unpin from Server Favorites')
+    expect(view().rows[0]?.item).toMatchObject(unpin)
+    quickInput.filter('>Server Favorites')
+    expect(row(pin.label)?.item.id).toBe(pin.id)
+    expect(row(unpin.label)?.item.id).toBe(unpin.id)
+  })
   it('titles Select Top Rows in the palette with the Options value, and in custom menus too', async () => {
     const { key, quickInput, menus, api, connect, explorer } = palette({ settings: { 'objectExplorer.selectTopRows': 50 } })
     await key('workbench.showCommands')

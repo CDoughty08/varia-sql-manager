@@ -282,7 +282,7 @@ describe('SsisPropertyGrid', () => {
     expect(labels).toEqual(sorted)
   })
 
-  it('filters with Search properties, Modified chip, and Expressions (fx) chip with accurate counts', () => {
+  it('filters with Filter properties, Modified chip, and Expressions (fx) chip with accurate counts', () => {
     const { host } = mount(createElement(SsisPropertyGrid, {
       descriptors: sampleDescriptors(),
       targetKey: 't1',
@@ -315,7 +315,7 @@ describe('SsisPropertyGrid', () => {
 
     // Back to All and search by XML key / expression / label
     act(() => { allChip.click() })
-    const search = host.querySelector<HTMLInputElement>('input[aria-label="Search properties"]')!
+    const search = host.querySelector<HTMLInputElement>('input[aria-label="Filter properties"]')!
     act(() => { setFieldValue(search, 'MSDTC') })
     expect(host.querySelectorAll('.ssis-props-row')).toHaveLength(0)
 
@@ -694,7 +694,7 @@ describe('GenericPropertyGrid modal wrapper', () => {
     act(() => { addBtn.click() })
 
     // WinForms escape hatch works
-    const wfBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('WinForms'))!
+    const wfBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('Open Windows SSIS Editor'))!
     act(() => { wfBtn.click() })
     expect(onOpenWinForms).toHaveBeenCalledTimes(1)
 

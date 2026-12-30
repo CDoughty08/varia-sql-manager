@@ -23,7 +23,7 @@ import { agentSchedulesTabName } from '../src/shared/actions/agent-schedule'
 import { logViewerTabName } from '../src/shared/agent/history'
 import { jobActivityTabName } from '../src/shared/agent/jobs'
 import { agentOverviewTabName } from '../src/shared/agent/overview'
-import { tabNameParts } from '../src/renderer/src/editor-groups/SqlDocumentTab'
+import { tabNameParts, tabTooltip } from '../src/renderer/src/editor-groups/SqlDocumentTab'
 import { queryStoreTitle } from '../src/renderer/src/query-store/QueryStoreService'
 import { jobHistoryTabName } from '../src/shared/bigquery/history-catalog'
 import { commandDescriptor } from '../src/shared/commands/catalog'
@@ -39,7 +39,7 @@ vi.mock('../src/renderer/src/ssis-studio/canvas/SsisCanvasEngine', () => ({
   SsisCanvasEngine: class {
     zoom = diffEngine.zoom; resetZoom = diffEngine.resetZoom; zoomToFit = diffEngine.zoomToFit
     constructor(options: { onCameraChanged: NonNullable<typeof diffEngine.camera>; overlays?: () => unknown }) { diffEngine.camera = options.onCameraChanged; diffEngine.overlays = options.overlays }
-    update() {} updateDataFlow() {} setRunActive() {} colors() {} dispose() {}
+    update() {} updateDataFlow() {} redraw() {} setRunActive() {} colors() {} dispose() {}
   }
 }))
 
@@ -169,6 +169,22 @@ const tabButtons = (text: string) => buttonsOf(text).filter(button => button.inc
 const sharedTab = /className=(?:"[^"]*\bpage-tab\b|\{`(?:ssis-sub-tab|ssis-dock-tab)(?![\w-]))/
 
 describe('tabs', () => {
+  it('shows the full custom name above an untitled query’s original name and state', () => {
+    const tab = { id: 'q', database: 'master', dirty: true, savedVersionId: null, name: 'SQLQuery4.sql' }
+    const name = 'Monthly revenue by region and customer segment.sql'
+    expect(tabTooltip({ ...tab, name, baseName: tab.name })).toBe(`${name}\nSQLQuery4.sql (unsaved changes)`)
+    expect(tabTooltip(tab)).toBe('SQLQuery4.sql (unsaved changes)')
+    expect(tabTooltip({ ...tab, baseName: tab.name })).toBe('SQLQuery4.sql (unsaved changes)')
+  })
+  it('keeps a saved query’s path, status and last server without repeating its file name or path', () => {
+    const file = { id: 'f', name: 'orders.sql', path: 'C:/q/orders.sql', readOnly: true, encoding: 'utf8' as const }
+    const tab = { id: 'q', database: 'master', dirty: true, savedVersionId: 1, name: file.name, file, lastServer: 'sql01' }
+    const details = 'C:/q/orders.sql (read-only) (unsaved changes)\nLast connected to sql01'
+    expect(tabTooltip({ ...tab, name: 'Orders report', baseName: file.name })).toBe(`Orders report\n${details}`)
+    expect(tabTooltip(tab)).toBe(details)
+    expect(tabTooltip({ ...tab, baseName: file.name })).toBe(details)
+    expect(tabTooltip({ ...tab, name: file.path, baseName: file.name })).toBe(details)
+  })
   it('are one of the two shared styles in every file', () => {
     // Tabs of another kind: a result's own, the workspace switch, and rows of more than four filters.
     const own = ['grid/ResultsTabs.tsx', 'results/CompareNotice.tsx', 'ssis-studio/ExpressionEditorModal.tsx', 'ssis-studio/PortabilityDrawer.tsx', 'ssis-studio/WorkspaceSwitcher.tsx']
@@ -278,7 +294,6 @@ describe('a choice of one', () => {
       'designer/TableDesigner.tsx', // icons only
       'help/Samples.tsx', // a guide's sample
       'help/SsisGuideVisuals.tsx', // a guide's sample
-      'history/QueryHistoryPanel.tsx', // five statuses
       'ssis-studio/RemoteHostsModal.tsx', // cards with a description
       'ssis-studio/canvas/ControlFlowCanvasView.tsx', // icons only
       'ssis-studio/canvas/DataFlowView.tsx', // icons only
@@ -336,6 +351,8 @@ describe('a choice of one', () => {
     const chip = host.querySelector<HTMLButtonElement>('.bigquery-session-chip')!
     act(() => { chip.focus(); chip.click() })
     const popover = document.querySelector<HTMLElement>('.bigquery-session-popover')!
+    expect([popover.classList.contains('state-chip-popover'), popover.dataset.tone, popover.getAttribute('aria-label')]).toEqual([true, 'info', 'Tab session'])
+    expect([chip.getAttribute('aria-haspopup'), chip.getAttribute('aria-controls')]).toEqual(['dialog', popover.id])
     expect(document.activeElement).toBe(options(popover)[0])
     press('Tab')
     expect(document.activeElement?.textContent).toBe('Close')
@@ -353,7 +370,12 @@ describe('a choice of one', () => {
       element.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }))
     })
     const shown = () => document.querySelector<HTMLElement>('.bigquery-session-popover')!, closeButton = () => [...shown().querySelectorAll('button')].find(button => button.textContent === 'Close')!
+    const pressOutside = (surface: HTMLElement) => act(() => { surface.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 })) })
     document.body.append(query); query.focus()
+    click(chip)
+    expect(shown()).not.toBeNull()
+    pressOutside(host)
+    expect([shown(), document.activeElement]).toEqual([null, query])
     for (const pressed of [() => options(shown())[1]!, closeButton]) {
       click(chip); click(shown().querySelector('.bigquery-session-key')!); click(pressed())
       expect([shown(), document.activeElement]).toEqual([null, query])
@@ -363,7 +385,25 @@ describe('a choice of one', () => {
     expect(shown().contains(document.activeElement)).toBe(true)
     click(closeButton())
     expect([shown(), document.activeElement]).toEqual([null, chip])
+    press('ArrowDown')
+    expect(document.activeElement).toBe(options(shown())[0])
+    press('Escape')
+    expect([shown(), document.activeElement]).toEqual([null, chip])
+    click(chip)
+    act(() => { window.dispatchEvent(new Event('blur')) })
+    expect(shown()).toBeNull()
     query.remove()
+    // The current mode is the second segment in Fresh each run. Keyboard entry skips the first.
+    const fresh = { ...workbench, settings: store({ values: { 'queryExecution.bigQuery.queryMode': 'fresh' } }) }
+    const freshHost = mount(createElement(WorkbenchProvider, { workbench: fresh as never, children: createElement(BigQuerySessionChip, { tabId: 't' }) }))
+    const freshChip = freshHost.querySelector<HTMLButtonElement>('.bigquery-session-chip')!
+    act(() => { freshChip.focus(); freshChip.click() })
+    expect([shown().getAttribute('aria-label'), document.activeElement]).toEqual(['Fresh each run', options(shown())[1]])
+    act(() => { document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true })) })
+    expect(document.activeElement).toBe(closeButton())
+    // A press on blank toolbar space takes no focus. Return the dialog's focus to the trigger.
+    pressOutside(freshHost)
+    expect([shown(), document.activeElement]).toEqual([null, freshChip])
   })
   it('keeps the BigQuery session popover inside a short window, where its list of temp tables scrolls and takes the keyboard', () => {
     const store = <T,>(value: T) => ({ subscribe: () => () => {}, getSnapshot: () => value })
@@ -416,8 +456,15 @@ describe('a choice of one', () => {
       act(() => { chip.click() })
       expect(popover().contains(document.activeElement)).toBe(true)
       expect(focus.mock.calls.at(-1)).toEqual([])
+      chip.getBoundingClientRect = () => new DOMRect(window.innerWidth - 120, 350, 120, 24)
+      tall(402)
+      expect(parseFloat(popover().style.top) + parseFloat(popover().style.maxHeight)).toBe(346)
+      expect(parseFloat(popover().style.left)).toBeLessThan(window.innerWidth - 120)
+      act(() => { [...popover().querySelectorAll('button')].find(button => button.textContent === 'Reset Project and Dataset')!.click() })
+      expect(workbench.commands.execute).toHaveBeenCalledWith('query.resetBigQuerySessionDefaults', expect.objectContaining({ tabId: 't' }), 'toolbar')
+      expect([popover(), document.activeElement]).toEqual([null, chip])
     } finally { Object.defineProperty(window, 'innerHeight', { configurable: true, value: height }); vi.restoreAllMocks() }
-    expect([declared('.bigquery-session-temps .bigquery-session-value', 'overflow-y'), declared('.bigquery-session-popover', 'overflow')]).toEqual(['auto', 'hidden auto'])
+    expect([declared('.bigquery-session-temps .bigquery-session-value', 'overflow-y'), declared('.state-chip-popover.bigquery-session-popover', 'overflow')]).toEqual(['auto', 'hidden auto'])
     // The ring of the list stands beside its names, which keep their place.
     expect(['margin-inline', 'padding-inline'].map(property => declared('.bigquery-session-temps[data-scrolls] .bigquery-session-value', property))).toEqual(['calc(-1 * var(--varia-space-1))', 'var(--varia-space-1)'])
   })
@@ -532,8 +579,14 @@ describe('empty states', () => {
 })
 
 describe('header verbs', () => {
+  const pages = ['deadlocks/RecentDeadlocksDocument.tsx', 'query-store/QueryStoreDocument.tsx', 'history/QueryHistoryPanel.tsx']
+
+  it('share the document title and action layout across Deadlocks, Query History and Query Store', () => {
+    expect(without(pages, /<Document(?:Frame|Header)\b/)).toEqual([])
+  })
+
   it('draw Refresh the same way in every page header', () => {
-    expect(without(['deadlocks/RecentDeadlocksDocument.tsx', 'query-store/QueryStoreDocument.tsx', 'history/QueryHistoryPanel.tsx'], /className="document-verb"[^<]*<Icon name="refresh" \/>\s*<span(?: className="document-verb-label")?>Refresh<\/span>/)).toEqual([])
+    expect(without(pages, /className="document-verb"[^<]*<Icon name="refresh" \/>\s*<span(?: className="document-verb-label")?>Refresh<\/span>/)).toEqual([])
   })
 
   it.each(['.qh-header-actions', '.qs-toolbar'])('keep their names when a narrow %s shows only their icons', bar => {

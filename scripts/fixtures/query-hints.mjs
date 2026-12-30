@@ -988,6 +988,35 @@ async function checkRunHints(page, mod, languageCalls, provider, connectionId) {
   const openHistory = async (label, sql, name) => {
     await shows(label).click()
     const history = queryHintHistory(page)
+    await expect(history.getByRole('heading', { level: 1, name: 'Query History', exact: true })).toHaveCSS('font-size', '15px')
+    const status = history.getByRole('group', { name: 'Query History status', exact: true })
+    const actions = history.getByRole('group', { name: 'Query History actions', exact: true })
+    // Constrain just the document, as in a narrow split. No part of a count should be skipped between arrow steps.
+    const before = await history.evaluate(panel => panel.style.maxWidth)
+    try {
+      for (const width of [240, 160]) {
+        await history.evaluate((panel, width) => { panel.style.maxWidth = `${width}px` }, width)
+        for (const verb of ['Pause Recording', 'Refresh', 'Clear History']) {
+          await expect(actions.getByRole('button', { name: verb, exact: true })).toBeInViewport({ ratio: 1 })
+        }
+        const right = status.getByRole('button', { name: 'Scroll Query History status right' })
+        await expect(right).toBeEnabled()
+        const position = () => status.evaluate(row => {
+          const view = [...row.children].find(child => getComputedStyle(child).overflowX === 'auto')
+          return { offset: view.scrollLeft, width: view.clientWidth }
+        })
+        const left = status.getByRole('button', { name: 'Scroll Query History status left' })
+        const start = await position()
+        await right.click()
+        const end = await position()
+        expect(end.offset).toBeGreaterThan(start.offset)
+        expect(end.offset).toBeLessThanOrEqual(start.offset + start.width - 32)
+        await left.click()
+        await expect(left).toBeDisabled()
+      }
+    } finally {
+      await history.evaluate((panel, width) => { panel.style.maxWidth = width }, before)
+    }
     await expect(history.getByRole('button', { name: 'Show all entries' })).toBeVisible()
     const entries = history.getByRole('listbox', { name: 'Query history entries', exact: true })
     const selected = entries.getByRole('option', { selected: true })

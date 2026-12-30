@@ -6,7 +6,7 @@ import type {
   SsisExecutionStatus,
   SsisNodeExecutionStatus
 } from '../../../shared/ssis-studio/execution'
-import type { SsisDiagnosticItem } from '../../../shared/ssis-studio/diagnostics'
+import { countMergedDiagnostics, mergeSsisDiagnostics, type SsisDiagnosticItem } from '../../../shared/ssis-studio/diagnostics'
 import { formatPerfDuration, ssisPerfLimits, type SsisPerfSnapshot } from '../../../shared/ssis-studio/perf'
 import {
   SSIS_TARGET_AUTO_ID,
@@ -56,6 +56,8 @@ export interface RunBarProps {
   readonly status: SsisExecutionStatus
   readonly startedAtMs?: number
   readonly elapsedMs?: number
+  /** The duration that the runner reports, where the time shown also has the start of the runner in it. */
+  readonly engineMs?: number
   readonly selectedCount: number
   readonly selectedLabel?: string
   readonly pauseAtStart: boolean
@@ -165,6 +167,7 @@ export default function RunBar({
   status,
   startedAtMs,
   elapsedMs,
+  engineMs,
   selectedCount,
   selectedLabel,
   pauseAtStart,
@@ -349,6 +352,10 @@ export default function RunBar({
     ? Math.max(0, liveNow - startedAtMs)
     : (elapsedMs ?? 0)
   const shownElapsed = formatRunTime(shownElapsedMs, !isActive && status !== 'idle' && elapsedMs !== undefined)
+  // The Timeline beside it gives what the runner reports.
+  const elapsedTitle = isActive || engineMs === undefined || elapsedMs === undefined || formatPerfDuration(engineMs) === shownElapsed
+    ? undefined
+    : `${shownElapsed} in all, with starting the runner. The runner reports ${formatPerfDuration(engineMs)}, as the Timeline shows.`
   const chip = runStatusChip(status)
 
   const runBlocked = isActive || !!disabledReason
@@ -560,10 +567,12 @@ export default function RunBar({
         data-testid="ssis-portability-badge-btn"
         onClick={onTogglePortability}
       >
-        {effectivePortabilityLoading && !effectivePortabilityReport
-          ? <Icon name="loading" spin />
-          : <span className={`ssis-port-dot is-${portabilityBadge.tone}`} aria-hidden="true" />}
-        <span {...overflowLabel(4)} className="ssis-port-badge-label">{portabilityBadge.label}</span>
+        <span className="ssis-port-badge-glyph" aria-hidden="true">
+          {effectivePortabilityLoading && !effectivePortabilityReport
+            ? <Icon name="loading" spin />
+            : <span className={`ssis-port-dot is-${portabilityBadge.tone}`} />}
+        </span>
+        <span {...overflowLabel(4)} className="ssis-port-badge-label"><ReservedLabel text={portabilityBadge.label} options={['Portability', 'Checking…', '100% Native']} /></span>
         {portabilityBadge.compactCount && <span className="ssis-port-badge-compact-count">{portabilityBadge.compactCount}</span>}
       </button>}
 
@@ -714,6 +723,7 @@ export default function RunBar({
       {...overflowFigure}
       className="ssis-run-timer"
       aria-label="Execution elapsed time"
+      title={elapsedTitle}
       data-testid="ssis-run-elapsed"
     >
       <Icon name="watch" />
@@ -862,22 +872,10 @@ export function ExecutionOutputDock({
     else setInternalTab(tab)
   }
 
-  const problemCounts = useMemo(() => {
-    let errors = 0
-    let warnings = 0
-    let total = 0
-    for (const d of validationDiagnostics) {
-      total++
-      if (d.severity === 'error') errors++
-      else if (d.severity === 'warning') warnings++
-    }
-    for (const d of linterDiagnostics) {
-      total++
-      if (d.severity === 'error') errors++
-      else if (d.severity === 'warning') warnings++
-    }
-    return { total, errors, warnings }
-  }, [linterDiagnostics, validationDiagnostics])
+  const problemCounts = useMemo(
+    () => countMergedDiagnostics(mergeSsisDiagnostics(validationDiagnostics, linterDiagnostics, packageName)),
+    [linterDiagnostics, validationDiagnostics, packageName]
+  )
 
   if (!open) return null
 
@@ -963,6 +961,7 @@ export function ExecutionOutputDock({
 
     {currentTab === 'timeline' ? <ExecutionTimelineDock
       snapshot={perfSnapshot}
+      starting={status === 'starting'}
       selectedNodeId={selectedNodeId}
       heatMapEnabled={heatMapEnabled}
       onToggleHeatMap={onToggleHeatMap}

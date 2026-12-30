@@ -92,6 +92,13 @@ function useTabPresentation() {
   return useMemo(() => tabEmphasisPresentation(read()), [settings, key])
 }
 
+// Dockview selects on press. Only a completed click on the same query tab, including its outer padding,
+// should give the editor the keyboard. Dropping a pointer drag back on its source can also fire click.
+function queryTabAt(target: EventTarget | null) {
+  if (!isElement(target) || target.closest('.tab-close, .tab-pin, .tab-rename')) return
+  return target.closest('.dv-tab')?.querySelector<HTMLElement>('[data-tab-id][data-query]')?.dataset.tabId
+}
+
 /** Shared Dockview editor surface rendered inside Main Window (`windowId === undefined`) and every OS popout window. */
 export function WorkbenchEditorPane({ controller, adapter, windowId, localStatus, onPaneVersion }: {
   readonly controller: EditorAreaController
@@ -137,6 +144,28 @@ export function WorkbenchEditorPane({ controller, adapter, windowId, localStatus
     if (isElement(event.target) && event.target.closest('.tab-close, .tab-pin, .tab-rename')) return
     controller.activateWindow(windowId, event.target)
   }, [controller, windowId])
+  useEffect(() => {
+    const api = apiRef.current
+    if (!api || !rootElement || adapter.workspace !== 'sql') return
+    let pressed: string | undefined
+    const cancel = () => { pressed = undefined }
+    const down = (event: PointerEvent) => { pressed = event.button === 0 ? queryTabAt(event.target) : undefined }
+    const click = (event: MouseEvent) => {
+      const id = pressed
+      cancel()
+      if (id && event.button === 0 && event.detail > 0 && queryTabAt(event.target) === id && api.activePanel?.id === id) paneContext.focusShown()
+    }
+    const drag = api.onWillDragPanel(cancel)
+    rootElement.addEventListener('pointerdown', down, true)
+    rootElement.addEventListener('pointercancel', cancel, true)
+    rootElement.addEventListener('click', click)
+    return () => {
+      drag.dispose()
+      rootElement.removeEventListener('pointerdown', down, true)
+      rootElement.removeEventListener('pointercancel', cancel, true)
+      rootElement.removeEventListener('click', click)
+    }
+  }, [rootElement, paneContext, adapter.workspace])
   useLayoutEffect(() => {
     const groups = root.current?.querySelector<HTMLElement>('.editor-groups')
     if (!groups) return

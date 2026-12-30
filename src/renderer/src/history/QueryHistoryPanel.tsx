@@ -8,6 +8,8 @@ import { observeResize, windowOf } from '../core/windows'
 import { markWhenItFits, ownDiffEditor, updateDiffLayout } from '../diff/own-diff-editor'
 import { editorFontFamily } from '../fonts'
 import Icon from '../Icon'
+import { Chip, ChipGroup } from '../kit/Chip'
+import { DocumentHeader } from '../kit/DocumentFrame'
 import ScrollStrip from '../kit/ScrollStrip'
 import EmptyState from '../kit/EmptyState'
 import { formatClock, formatDateClock } from '../kit/format'
@@ -460,10 +462,10 @@ export default function QueryHistoryPanel({ documentId }: { readonly documentId:
   const rovingTargetId = state.selectedId ?? state.entries[0]?.id
 
   return <section className="qh-panel" data-query-history={documentId} aria-label="Local Query History">
-    <header className="qh-header">
-      <div className="qh-header-left">
-        <Icon name="history" />
-        <h2 className="qh-title">Query History</h2>
+    <DocumentHeader
+      id={`query-history-${documentId}`}
+      title="Query History"
+      state={<ScrollStrip className="qh-header-left" label="Query History status" role="group" overlapSteps>
         <span
           className="status-pill"
           data-tone="neutral"
@@ -505,8 +507,8 @@ export default function QueryHistoryPanel({ documentId }: { readonly documentId:
             <span>Paused</span>
           </span>
         )}
-      </div>
-      <div className="qh-header-actions">
+      </ScrollStrip>}
+      tools={<div className="qh-header-actions">
         <button
           type="button"
           className="document-verb"
@@ -569,8 +571,8 @@ export default function QueryHistoryPanel({ documentId }: { readonly documentId:
             </button>
           </div>
         </StateChipPopover>
-      </div>
-    </header>
+      </div>}
+    />
 
     <ScrollStrip className="qh-filters" label="Query History filters">
       <SearchField
@@ -578,7 +580,7 @@ export default function QueryHistoryPanel({ documentId }: { readonly documentId:
         inputRef={searchInputRef}
         data-query-history-search=""
         label="Filter query history"
-        placeholder="Filter SQL, server, database…"
+        placeholder="Filter SQL, server, database"
         value={searchInput}
         onChange={handleSearchChange}
       />
@@ -594,23 +596,14 @@ export default function QueryHistoryPanel({ documentId }: { readonly documentId:
         <option value="bigquery">BigQuery</option>
       </select>
 
-      <div className="chip-group dense" role="group" aria-label="Filter by status">
-        <button type="button" className="chip" aria-pressed={!state.filters.status} onClick={() => toggleStatus(undefined)}>Any Status</button>
-        <button type="button" className="chip" aria-pressed={state.filters.status === 'succeeded'} onClick={() => toggleStatus('succeeded')}>Succeeded</button>
-        <button type="button" className="chip" aria-pressed={state.filters.status === 'failed'} onClick={() => toggleStatus('failed')}>Failed</button>
-        <button type="button" className="chip" aria-pressed={state.filters.status === 'cancelled'} onClick={() => toggleStatus('cancelled')}>Canceled</button>
-        <button type="button" className="chip" aria-pressed={state.filters.status === 'detached'} onClick={() => toggleStatus('detached')}>Left running</button>
-      </div>
-
-      <button
-        type="button"
-        className="chip"
-        aria-pressed={state.filters.pinnedOnly}
-        onClick={() => queryHistory.setFilter({ pinnedOnly: !state.filters.pinnedOnly })}
-      >
-        <Icon name={state.filters.pinnedOnly ? 'pinned' : 'pin'} />
-        <span>Pinned</span>
-      </button>
+      <ChipGroup label="Filter by status" dense>
+        <Chip label="Any Status" pressed={!state.filters.status} onToggle={() => toggleStatus(undefined)} />
+        <Chip label="Succeeded" pressed={state.filters.status === 'succeeded'} onToggle={() => toggleStatus('succeeded')} />
+        <Chip label="Failed" pressed={state.filters.status === 'failed'} onToggle={() => toggleStatus('failed')} />
+        <Chip label="Canceled" pressed={state.filters.status === 'cancelled'} onToggle={() => toggleStatus('cancelled')} />
+        <Chip label="Left running" pressed={state.filters.status === 'detached'} onToggle={() => toggleStatus('detached')} />
+      </ChipGroup>
+      <Chip label="Pinned" icon="pin" pressed={state.filters.pinnedOnly} onToggle={() => queryHistory.setFilter({ pinnedOnly: !state.filters.pinnedOnly })} />
 
       <select
         className="qh-filter-select"

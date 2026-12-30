@@ -1184,10 +1184,10 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     whether another program changed the file). In the renderer every such save goes through `saveUnlessChanged`; a new
     editor of a package adds its version to `SsisDocumentService.checkExternalChanges` and reloads on
     `onDidReloadPackage`. An Overwrite answer covers only the versions editors held when it was given, so every load
-    reports its version to `PackageChangeGuard.give`. The native Windows editors, whose package main holds, save only
+    reports its version to `PackageChangeGuard.give`. The Windows SSIS editors, whose package main holds, save only
     through `savePackageXml` (`src/main/ssis-studio/package-xml-save.ts`), which asks the same question; the renderer
     opens them through `nativeEditor`, so their answers count for the package's other editors too. The check on focus
-    leaves out a package whose save (or native editor) is still running and comes back to it when that ends.
+    leaves out a package whose save (or Windows SSIS editor) is still running and comes back to it when that ends.
   - **A shared-script link locks its package.** `PackageLinkLock` (`ssisStudio.packageLinks`) is the one owner of that state,
     from the link's first save until the canvas has the result. A new way to change a package asks `refuse` first, and work
     that reads or writes its file runs through `after`, or through `track` when the link itself needs it. Work given to
@@ -1212,8 +1212,8 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     keys trust strictly by exact canonical `realpath` (never inherited by parent or external sibling folders) and honors
     `profilePathsRefused(smokeProfile)`. Main asks before it trusts a folder (`askTrustFolder`) and trusts exactly the
     folder it named, so no renderer call or stray click trusts one alone. Newly opened workspaces default to Restricted
-    Mode, blocking script builds, Test Connection, Metadata Refresh, `.ispac` build/deploy, local runs, and WinForms
-    editors. `SsisProjectVault` (`ssis-project-passwords.json`, 0600, atomic, quarantined if corrupt) reuses
+    Mode, blocking script builds, Test Connection, Metadata Refresh, `.ispac` build/deploy, local runs, and the
+    Windows SSIS editor. `SsisProjectVault` (`ssis-project-passwords.json`, 0600, atomic, quarantined if corrupt) reuses
     `SecretCipher` (async `safeStorage`, honoring `VARIA_TEST_SAFE_STORAGE` and `smokeProfile` lock) with an
     authenticated SHA-256 `sealCheck` (`timingSafeEqual`) inside the ciphertext; decrypted `Project.params` / connection
     secrets never reach the renderer (write-only `ssisStudio.setSecret` and `SensitiveMethods` / `sensitiveResponse`

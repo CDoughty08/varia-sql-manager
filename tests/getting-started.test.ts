@@ -233,6 +233,7 @@ describe('SSIS Studio visual user guide and SSDT compatibility matrix', () => {
 
       const treeHtml = render(enabled, createElement(SsisCleanGitTreeVisual))
       expect(treeHtml).toContain('SalesEtl.sln')
+      expect(treeHtml).toContain('data-icon="ssis-project"')
       expect(treeHtml).toContain('SalesDW/OrdersLoad.dtsx')
       expect(treeHtml).toContain('shared-scripts/AuditLogger/')
       expect(treeHtml).toContain('blueprints/StagingLoad/')
@@ -242,6 +243,8 @@ describe('SSIS Studio visual user guide and SSDT compatibility matrix', () => {
       const trustOffHtml = render(disabled, createElement(SsisTrustModeVisual))
       expect(trustOnHtml).toContain('Restricted Mode: ContosoEtl')
       expect(trustOnHtml).toContain('Git Diff (except Local File)')
+      expect(trustOnHtml).toContain('Git Diff in Local File mode')
+      expect(trustOnHtml).toContain('the Windows SSIS editor')
       expect(trustOnHtml).toContain('Blocked until trusted')
       expect(trustOnHtml).toContain('Enable SSIS Studio workspace setting (On)')
       expect(trustOffHtml).toContain('Enable SSIS Studio workspace setting (Off)')
