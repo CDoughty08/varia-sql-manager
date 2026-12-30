@@ -578,8 +578,14 @@ describe('empty states', () => {
 })
 
 describe('header verbs', () => {
+  const pages = ['deadlocks/RecentDeadlocksDocument.tsx', 'query-store/QueryStoreDocument.tsx', 'history/QueryHistoryPanel.tsx']
+
+  it('share the document title and action layout across Deadlocks, Query History and Query Store', () => {
+    expect(without(pages, /<Document(?:Frame|Header)\b/)).toEqual([])
+  })
+
   it('draw Refresh the same way in every page header', () => {
-    expect(without(['deadlocks/RecentDeadlocksDocument.tsx', 'query-store/QueryStoreDocument.tsx', 'history/QueryHistoryPanel.tsx'], /className="document-verb"[^<]*<Icon name="refresh" \/>\s*<span(?: className="document-verb-label")?>Refresh<\/span>/)).toEqual([])
+    expect(without(pages, /className="document-verb"[^<]*<Icon name="refresh" \/>\s*<span(?: className="document-verb-label")?>Refresh<\/span>/)).toEqual([])
   })
 
   it.each(['.qh-header-actions', '.qs-toolbar'])('keep their names when a narrow %s shows only their icons', bar => {
