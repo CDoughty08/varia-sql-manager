@@ -196,6 +196,7 @@
 - **A running job was yellow in the run history charts:** It now has the accent color with stripes, for SSIS runs too.
 - **Labels stood far from their fields on a wide window:** The label column of properties pages no longer grows beyond 220 pixels.
 - **Tabs and facts moved as counts arrived:** In Table Properties, Peek and the SQL Server Agent pages, tabs keep room for their counts from the start. Table Properties lists Columns and Indexes & Keys last, with a dash until they are counted.
+- On **Storage & Layout** in Peek and Table Properties, Vitals keeps the extra details and leaves the storage chart and repeated facts to the tab.
 - **Focus on Cancel after closing the connection details question:** When you cancel **Use selected connection details?** in Connect, the focus goes back to **Connect** instead of **Cancel**.
 - **Typing did nothing after a saved password was refused:** The focus now goes to the empty Password field, also when Connect opens because a reconnect was refused.
 - **The refused password was reported twice in Connect:** The sentence now shows once, under the Password field. On the other tabs it shows above the buttons.

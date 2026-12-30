@@ -552,6 +552,38 @@ describe('Table Properties unified inspector helpers and view', () => {
     const invalid = addPropertyRow(edited, 'new-empty')
     expect([...tableProblemTabs(tableErrors(rich, invalid))]).toEqual(['extendedProperties'])
   })
+  it.each([true, false])('keeps Vitals open=%s at its saved width and omits repeated storage facts only on Storage & Layout', async open => {
+    const fixture = opened(tableModel({ general: { ...tableModel().general, modified: '2026-02-02T00:00:00.000', replicated: true } }))
+    await settled()
+    const { inspector, tableProperties, id } = fixture
+    inspector.setVitals('full', { open, width: 310 })
+    const saved = inspector.vitals.getSnapshot()
+    const page = mount(fixture)
+    const rail = () => page.querySelector<HTMLElement>('aside[aria-label="Vitals"]')
+    const original = rail()
+    const labels = (root: Element) => [...root.querySelectorAll('dt')].map(item => item.textContent)
+    for (const tab of ['overview', 'storage', 'overview'] as const) {
+      act(() => { tableProperties.selectTab(id, tab) })
+      expect(inspector.vitals.getSnapshot()).toBe(saved)
+      expect(page.querySelector('.inspector-vitals-toggle')?.getAttribute('aria-pressed')).toBe(String(open))
+      expect(rail()).toBe(original)
+      if (tab === 'storage') {
+        const storage = page.querySelector('.table-inspector-storage')!
+        expect(storage.querySelector('.ratio-bar')).not.toBeNull()
+        expect(labels(storage)).toEqual(expect.arrayContaining(['Filegroup', 'Data compression']))
+      }
+      if (!open) {
+        expect(rail()).toBeNull()
+        continue
+      }
+      const vitals = rail()!
+      expect(vitals.style.width).toBe('310px')
+      expect(vitals.querySelectorAll('.ratio-bar')).toHaveLength(tab === 'storage' ? 0 : 1)
+      expect(labels(vitals)).toEqual(['Schema', ...tab === 'storage' ? [] : ['Filegroup', 'Compression'], 'Lock escalation', 'Change tracking', 'Created', 'Last modified'])
+      expect(vitals.querySelector('[aria-label="Active capabilities"]')?.textContent).toContain('Replicated')
+    }
+  })
+
   it('renders unified ObjectInspectorFrame with canonical tabs, Hero KPIs, Vitals rail, and natural-height grids without a 12-row cap', async () => {
     const manyPermissions = Array.from({ length: 20 }, (_, index) => ({
       principal: `user_${index}`, principalType: 'SQL_USER', permission: 'SELECT', state: 'GRANT', grantor: 'dbo'
