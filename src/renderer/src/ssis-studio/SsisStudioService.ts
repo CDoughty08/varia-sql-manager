@@ -188,7 +188,8 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     this.dirtyPanelsCtrl = new SsisDirtyAndPanelsController(
       host,
       () => this.searchLibCtrl.closeSearchDock(),
-      () => this.diagDiffCtrl.closeSemanticDiff()
+      () => this.diagDiffCtrl.closeSemanticDiff(),
+      packageId => this.executionCtrl.packageRuns.confirmPackageRunClose(packageId)
     )
     this.dirtyCloseGuard = this.dirtyPanelsCtrl.dirtyCloseGuard
 
@@ -490,9 +491,15 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
   refreshProject(projectId: string) { return this.connPkgCtrl.refreshProject(projectId) }
   createPackage(input: SsisCreatePackageInput) { return this.connPkgCtrl.createPackage(input) }
   addExistingPackage(projectId: string) { return this.connPkgCtrl.addExistingPackage(projectId) }
-  renamePackage(input: SsisRenamePackageInput) { return this.connPkgCtrl.renamePackage(input) }
+  canChangePackageIdentity(packageId: string) { return this.executionCtrl.packageRuns.canChangePackageIdentity(packageId) }
+  renamePackage(input: SsisRenamePackageInput) {
+    return this.executionCtrl.packageRuns.changePackageIdentity(input.packageId, undefined, () => this.connPkgCtrl.renamePackage(input))
+  }
   duplicatePackage(input: SsisDuplicatePackageInput) { return this.connPkgCtrl.duplicatePackage(input) }
-  deletePackage(projectId: string, packageId: string, packageName: string) { return this.packageLinks.after(packageId, () => this.connPkgCtrl.deletePackage(projectId, packageId, packageName)) }
+  deletePackage(projectId: string, packageId: string, packageName: string) {
+    return this.executionCtrl.packageRuns.changePackageIdentity(packageId, false, () =>
+      this.packageLinks.after(packageId, () => this.connPkgCtrl.deletePackage(projectId, packageId, packageName)))
+  }
   setEntryPointPackage(projectId: string, packageId: string, packageName?: string) { return this.connPkgCtrl.setEntryPointPackage(projectId, packageId, packageName) }
   resolveConnectionView(projectId: string, connectionSummaryId: string) { return this.connPkgCtrl.resolveConnectionView(projectId, connectionSummaryId) }
   openConnectionsTab() { this.connPkgCtrl.openConnectionsTab() }
@@ -535,7 +542,8 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
   useLongRuns(longRuns: Pick<LongRunService, 'begin'>): Disposable { return this.executionCtrl.useLongRuns(longRuns) }
   startLocalExecution(input: SsisStartExecutionInput, packageName: string, requestedAtMs?: number) { return this.executionCtrl.startLocalExecution(input, packageName, requestedAtMs) }
   resumeLocalExecution(runId: string) { return this.executionCtrl.resumeLocalExecution(runId) }
-  stopLocalExecution(runId: string) { return this.executionCtrl.stopLocalExecution(runId) }
+  stopPackageRun(packageId: string, runId: string) { return this.executionCtrl.packageRuns.stopPackageRun(packageId, runId) }
+  stopLocalExecution(runId: string) { return this.executionCtrl.packageRuns.stopLocalExecution(runId) }
   toggleAttachedDataViewer(packageId: string, spec: SsisDataViewerAttachSpec) { return this.executionCtrl.toggleAttachedDataViewer(packageId, spec) }
   detachAttachedDataViewer(packageId: string, pathId: string) { return this.executionCtrl.detachAttachedDataViewer(packageId, pathId) }
   controlDataViewer(input: SsisDataViewerControlInput) { return this.executionCtrl.controlDataViewer(input) }

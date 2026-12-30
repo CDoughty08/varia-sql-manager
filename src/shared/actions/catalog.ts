@@ -6,6 +6,7 @@
 import { kindSpecs, nodeKinds, nodeStatuses, serverEngines, type FolderId, type NodeKind, type NodeStatus, type NodeSubtype, type ServerEngine } from '../explorer/catalog.ts'
 import type { DatabaseRuntime } from '../explorer/status.ts'
 import type { IconId } from '../icons.ts'
+import { pageTitle } from '../page-title.ts'
 import type { ScriptDestination } from '../scripting/catalog.ts'
 import { compatibilityLevels, databaseOptionDefs, ownerNotOn, scopedConfigurationDefs, type DatabaseOptionDef } from './database.ts'
 import type { LongRunKind } from '../long-runs.ts'
@@ -1015,7 +1016,7 @@ export type ModalDialogId = { readonly [D in DialogId]: typeof dialogSpecData[D]
 export type DocumentDialogId = Exclude<DialogId, ModalDialogId>
 export const isModalDialog = (dialog: DialogId): dialog is ModalDialogId => dialogSpecs[dialog].surface === 'modal'
 /** A dialog's title bar: its title, and for 'withName' dialogs the object as Object Explorer shows it. */
-export const dialogTitle = (dialog: DialogId, label: string): string => dialogSpecs[dialog].titleFormat === 'withName' ? `${dialogSpecs[dialog].title} - ${label}` : dialogSpecs[dialog].title
+export const dialogTitle = (dialog: DialogId, label: string): string => dialogSpecs[dialog].titleFormat === 'withName' ? pageTitle(dialogSpecs[dialog].title, label) : dialogSpecs[dialog].title
 /** The Script button's destinations, as SSMS words them; delivery is Script As's (deliverScript). */
 export const scriptActionTitles: { readonly [D in ScriptDestination]: string } = {
   newQuery: 'Script Action to New Query Window', file: 'Script Action to File', clipboard: 'Script Action to Clipboard'

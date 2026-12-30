@@ -1,3 +1,4 @@
+import { useSyncExternalStore } from 'react'
 import type {
   SsisConnectionSummary,
   SsisLayoutNode,
@@ -5,9 +6,12 @@ import type {
   SsisProjectSummary,
   SsisScriptNode
 } from '../../../../shared/ssis-studio/contracts'
+import { ssisRunStatusLabels } from '../../../../shared/ssis-studio/execution'
 import type { IconId } from '../../../../shared/icons'
+import { useOptionalWorkbench } from '../../core/WorkbenchContext'
 import Icon from '../../Icon'
 import { useRowMenuTarget } from './row-menu-target'
+import { activePackageRun } from './solution-tree-model'
 
 export { SharedScriptsSection, BlueprintsSection } from './SolutionLibraryRows'
 
@@ -117,6 +121,20 @@ function ProjectFolderRow({
   </div>
 }
 
+const noopSubscribe = () => () => {}
+
+/** Use the empty expander slot. Log and timeline updates need not redraw the tree. */
+function PackageRunMark({ packageId }: { readonly packageId: string }) {
+  const studio = useOptionalWorkbench()?.ssisStudio
+  const read = () => activePackageRun(studio?.getSnapshot?.().executionsByPackage?.[packageId])?.status
+  const status = useSyncExternalStore(studio?.subscribe ?? noopSubscribe, read, read)
+  if (!status) return <span className="ssis-tree-tw" aria-hidden="true" />
+  const label = ssisRunStatusLabels[status]
+  return <span className="ssis-tree-tw is-active-run" title={label}>
+    <Icon name={status === 'paused' ? 'debug-pause' : 'loading'} spin={status !== 'paused'} label={label} />
+  </span>
+}
+
 export function StandalonePackageRow({
   pkg,
   rootId,
@@ -155,7 +173,7 @@ export function StandalonePackageRow({
     onDoubleClick={() => onOpenPackage?.({ id: pkg.id, name: pkg.name })}
   >
     <TreeIndent depth={baseDepth} />
-    <span className="ssis-tree-tw" aria-hidden="true" />
+    <PackageRunMark packageId={pkg.id} />
     <span className="ssis-tree-ico" aria-hidden="true"><Icon name="ssis-package" /></span>
     <span className="ssis-tree-lbl">{pkg.name}</span>
     {dirty && <UnsavedDot />}
@@ -414,7 +432,7 @@ export function ProjectTreeGroup({
             onDoubleClick={() => onOpenPackage?.({ id: pkg.id, name: pkg.name, projectId: project.id })}
           >
             <TreeIndent depth={baseDepth + 2} />
-            <span className="ssis-tree-tw" aria-hidden="true" />
+            <PackageRunMark packageId={pkg.id} />
             <span className="ssis-tree-ico" aria-hidden="true"><Icon name="ssis-package" /></span>
             <span className="ssis-tree-lbl">{pkg.name}</span>
             {isPkgDirty && <UnsavedDot />}

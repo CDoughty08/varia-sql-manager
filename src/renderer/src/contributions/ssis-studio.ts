@@ -5,6 +5,7 @@ import type { QuickInputService } from '../quickinput/QuickInputService'
 import { getSsisCanvasController, triggerSsisDataViewerFind } from '../ssis-studio/canvas/canvas-registry'
 import type { SsisDocumentService } from '../ssis-studio/SsisDocumentService'
 import type { SsisStudioService } from '../ssis-studio/SsisStudioService'
+import { activePackageRun } from '../ssis-studio/explorer/solution-tree-model'
 import { solutionIcon } from '../ssis-studio/solution-icon'
 import { activeWorkspacesFromSnapshot, allProjectsOf, librariesAvailable, sharedScriptForNodeKey, sharedScriptOpenRequest } from '../ssis-studio/services/workspace-collection'
 
@@ -85,6 +86,10 @@ export function ssisStudioContribution({
   readonly ssisDocuments?: SsisDocumentService
   readonly quickInput?: Pick<QuickInputService, 'show'>
 }): Disposable {
+  const canChangePackage = (args?: CommandArgs) => {
+    const target = ssisExplorerOf(args)
+    return !!target?.projectId && !!target.packageId && ssisStudio.canChangePackageIdentity(target.packageId)
+  }
   const registrations = [
     commands.register('ssisStudio.openSolution', { run: () => ssisStudio.openSolution('add').then(() => {}) }),
     commands.register('ssisStudio.newProject', {
@@ -371,7 +376,19 @@ export function ssisStudioContribution({
         if (pkg) ssisStudio.requestOpenPackageVariables(project!.id, pkg.id, pkg.name)
       }
     }),
+    commands.register('ssisStudio.stopPackage', {
+      when: args => {
+        const target = ssisExplorerOf(args)
+        if (target?.nodeKind !== 'package' || !target.packageId || !target.packageRunId) return false
+        return activePackageRun(ssisStudio.getSnapshot().executionsByPackage[target.packageId])?.runId === target.packageRunId
+      },
+      run: async args => {
+        const target = ssisExplorerOf(args)
+        if (target?.packageId && target.packageRunId) await ssisStudio.stopPackageRun(target.packageId, target.packageRunId)
+      }
+    }),
     commands.register('ssisStudio.renamePackage', {
+      when: canChangePackage,
       run: args => {
         const target = ssisExplorerOf(args)
         if (!target?.projectId || !target.packageId) return
@@ -387,6 +404,7 @@ export function ssisStudioContribution({
       }
     }),
     commands.register('ssisStudio.deletePackage', {
+      when: canChangePackage,
       run: args => {
         const target = ssisExplorerOf(args)
         if (!target?.projectId || !target.packageId) return

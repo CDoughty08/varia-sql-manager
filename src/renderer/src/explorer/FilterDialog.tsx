@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { dateFilterOps, filterPropertyLabels, textFilterOps, type FilterProperty } from '../../../shared/explorer/catalog.ts'
 import { displayText } from '../../../shared/explorer/refs.ts'
+import { pageTitle } from '../../../shared/page-title'
 import { maxIdentifierLength } from '../../../shared/sql/identifiers.ts'
 import { findInWindows, returnFocusTo } from '../core/focus'
 import { useWorkbench } from '../core/WorkbenchContext'
@@ -56,7 +57,7 @@ export default function FilterDialog({ folderId }: { readonly folderId: number }
     // Text and date fields submit the form themselves; a closed list does not.
     else if (event.key === 'Enter' && event.target instanceof HTMLSelectElement) { event.preventDefault(); apply() }
   }
-  const title = `Filter Settings – ${displayText(node?.label ?? 'Folder')}`
+  const title = pageTitle('Filter Settings', displayText(node?.label ?? 'Folder'))
   return <div className="modal-backdrop"><form ref={form} className="connection-modal filter-dialog" role="dialog" aria-modal="true" aria-labelledby="filter-title" noValidate tabIndex={-1}
     onSubmit={event => { event.preventDefault(); apply() }} onKeyDown={keyDown}>
     <div className="connection-heading"><h2 id="filter-title">{title}</h2><button type="button" className="icon-button" aria-label="Close filter settings" onClick={() => close()}><Icon name="close" /></button></div>

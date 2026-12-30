@@ -455,8 +455,9 @@ internal sealed class SqlServerMultiRunner(
         var descriptorCapNoted = false;
         var raisedBefore = 0;
 
-        SqlInfoMessageEventHandler onInfo = (_, e) =>
+        SqlInfoMessageEventHandler onInfo = (sender, e) =>
         {
+            if (sender is SqlConnection source) ActionService.StatementStop.NoteMessage(source);
             foreach (SqlError error in e.Errors)
             {
                 if (error.Class <= 10)
@@ -586,22 +587,21 @@ internal sealed class SqlServerMultiRunner(
                         command.CommandText = batch.Sql;
                         command.CommandTimeout = 0;
                         var statementStop = new ActionService.StatementStop(command, token);
-                        connection.InfoMessage += statementStop.OnMessage;
-                        using var stop = token.UnsafeRegister(static state => ((ActionService.StatementStop)state!).FromOtherThread(), statementStop);
-                        command.StatementCompleted += (_, e) =>
-                        {
-                            if (e.RecordCount >= 0)
-                            {
-                                target.Messages.Add(
-                                    e.RecordCount == 1 ? "(1 row affected)" : "(" + e.RecordCount + " rows affected)",
-                                    MessageKind.Info, targetKey: targetKey, dialect: dialect);
-                            }
-                        };
-
+                        statementStop.Attach(connection);
                         SqlDataReader? reader = null;
                         var cutShort = false;
                         try
                         {
+                            using var stop = token.UnsafeRegister(static state => ((ActionService.StatementStop)state!).FromOtherThread(), statementStop);
+                            command.StatementCompleted += (_, e) =>
+                            {
+                                if (e.RecordCount >= 0)
+                                {
+                                    target.Messages.Add(
+                                        e.RecordCount == 1 ? "(1 row affected)" : "(" + e.RecordCount + " rows affected)",
+                                        MessageKind.Info, targetKey: targetKey, dialect: dialect);
+                                }
+                            };
                             token.ThrowIfCancellationRequested();
                             reader = await command.ExecuteReaderAsync(CommandBehavior.SequentialAccess, CancellationToken.None).ConfigureAwait(false);
                             var unread = true;
@@ -841,7 +841,7 @@ internal sealed class SqlServerMultiRunner(
                         finally
                         {
                             if (reader is not null) await reader.DisposeAsync().ConfigureAwait(false);
-                            connection.InfoMessage -= statementStop.OnMessage;
+                            statementStop.Detach(connection);
                         }
 
                         var batchFailed = Raised() != raisedBefore;
@@ -1249,7 +1249,8 @@ internal sealed class SqlServerMultiRunner(
             // Clean up connection and release ephemeral slot on every non-handoff exit (including unexpected exceptions).
             if (!transferredToPhase2)
             {
-                if (connection is not null && !string.IsNullOrEmpty(connection.Database))
+                var pendingAbandoned = connection is not null && ConnectionFailures.HasPendingAbandonedOpen(connection);
+                if (connection is not null && !pendingAbandoned && !string.IsNullOrEmpty(connection.Database))
                     endedDatabase = connection.Database;
                 try
                 {
@@ -1259,13 +1260,13 @@ internal sealed class SqlServerMultiRunner(
                         {
                             await RollbackAndDisposeAsync(connection, onInfo, !commitInDoubt ? sets : [], target.Events).ConfigureAwait(false);
                         }
-                        else
+                        else if (!pendingAbandoned)
                         {
                             try
                             {
                                 connection.FireInfoMessageEventOnUserErrors = false;
                                 connection.InfoMessage -= onInfo;
-                                await connection.DisposeAsync().ConfigureAwait(false);
+                                await ConnectionFailures.DisposeIfNotAbandonedAsync(connection).ConfigureAwait(false);
                             }
                             catch (Exception)
                             {
@@ -1509,6 +1510,7 @@ internal sealed class SqlServerMultiRunner(
     {
         try
         {
+            if (ConnectionFailures.HasPendingAbandonedOpen(connection)) return;
             connection.FireInfoMessageEventOnUserErrors = false;
             if (onInfo is not null) connection.InfoMessage -= onInfo;
             if (connection.State == ConnectionState.Open)
@@ -1542,7 +1544,7 @@ internal sealed class SqlServerMultiRunner(
         {
             try
             {
-                await connection.DisposeAsync().ConfigureAwait(false);
+                await ConnectionFailures.DisposeIfNotAbandonedAsync(connection).ConfigureAwait(false);
             }
             catch (Exception)
             {

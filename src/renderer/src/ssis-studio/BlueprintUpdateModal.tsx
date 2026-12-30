@@ -19,6 +19,7 @@ import type { SsisSemanticDiffItemDto, SsisSemanticDiffPropertyDto } from '../..
 import { formatDfConnectionManagerId } from '../../../shared/ssis-studio/editor-codecs'
 import type { SsisExecutableDto } from '../../../shared/ssis-studio/graph'
 import { focusToReturn, returnFocusTo } from '../core/focus'
+import DialogFooter from '../kit/DialogFooter'
 import { isBackdropPress } from '../kit/backdrop'
 import { useOptionalWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
@@ -1143,12 +1144,13 @@ export default function BlueprintUpdateModal({
           </div>
         </div>
 
-        <div className="ssis-bp-footer ssis-bp-update-footer">
-          <span className="ssis-bp-update-footer-note">
+        <DialogFooter
+          wrap
+          status={<span className="ssis-bp-update-footer-note">
             <Icon name="info" />
             <span>Opt-in only — packages are never overwritten automatically.</span>
-          </span>
-          <div className="ssis-bp-update-footer-actions">
+          </span>}
+          trailing={<>
             <button
               type="button"
               className="ui-button"
@@ -1184,8 +1186,8 @@ export default function BlueprintUpdateModal({
             >
               Close
             </button>
-          </div>
-        </div>
+          </>}
+        />
       </div>
     </div>
   )

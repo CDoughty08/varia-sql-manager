@@ -819,6 +819,11 @@ describe('PR 8D Opt-in Blueprint Update Check, Semantic Diff Preview & Re-apply'
     expect(host.textContent).toContain('Sales_Log Metrics')
     expect(host.textContent).toContain('EXEC dbo.AuditStart @v = 2, @strict = 1')
 
+    // The status shares the wrapping action bar with both long Re-apply buttons.
+    const footer = host.querySelector('.dialog-footer.is-wrap')!
+    expect(footer.querySelector('.ssis-bp-update-footer-note')).toBeTruthy()
+    expect(footer.querySelectorAll('button')).toHaveLength(3)
+
     // Explicit click on Re-apply Selected Blueprint invokes onReapply
     const applyBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Re-apply Selected Blueprint'))!
     expect(applyBtn).toBeTruthy()
@@ -1356,7 +1361,8 @@ describe('PR 8D Opt-in Blueprint Update Check, Semantic Diff Preview & Re-apply'
       onInstantiate: onInstantiateMissing,
       onClose: vi.fn()
     }))
-    const instSubmitBtn = missingHost.querySelector<HTMLButtonElement>('button[type="submit"]')!
+    const instSubmitBtn = missingHost.querySelector<HTMLButtonElement>('.connection-footer.dialog-footer button[type="submit"]')!
+    expect(instSubmitBtn.textContent).toContain('Insert Blueprint')
     expect(instSubmitBtn.disabled).toBe(false)
     await act(async () => {
       missingHost.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
@@ -1373,7 +1379,7 @@ describe('PR 8D Opt-in Blueprint Update Check, Semantic Diff Preview & Re-apply'
       onSave,
       onClose: vi.fn()
     }))
-    const saveSubmitBtn = saveHost.querySelector<HTMLButtonElement>('button[type="submit"]')!
+    const saveSubmitBtn = saveHost.querySelector<HTMLButtonElement>('.connection-footer.dialog-footer button[type="submit"]')!
     expect(saveSubmitBtn.disabled).toBe(false)
     await act(async () => {
       saveHost.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))

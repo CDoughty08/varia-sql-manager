@@ -1620,6 +1620,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       costPrompts.dispose()
       multiExecutePrompts.dispose()
       safetyPrompts.dispose()
+      unsavedReview.dispose()
       void recovery.flush()
     },
     attachWindow: (target, scope = 'sql', popoutKind) => {

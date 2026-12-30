@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
 import { focusToReturn, returnFocusTo } from '../core/focus'
+import DialogFooter from '../kit/DialogFooter'
 import { isBackdropPress } from '../kit/backdrop'
 import Icon from '../Icon'
 import { trapFocus } from '../trap-focus'
@@ -150,15 +151,14 @@ export default function PackageNameModal({
           </span>
         </div>
       </div>
-      <div className="connection-footer dialog-footer">
-        <span />
+      <DialogFooter trailing={<>
         <button type="submit" className="ui-button primary" disabled={busy}>
           {mode === 'create' ? 'Create Package' : 'Rename Package'}
         </button>
         <button type="button" className="ui-button" data-control-variant="secondary" disabled={busy} onClick={onClose}>
           Cancel
         </button>
-      </div>
+      </>} />
     </form>
   </div>
 }

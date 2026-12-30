@@ -1328,9 +1328,10 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     whole run in main and in the renderer (`closedViewerRuns`, the one place that says so there), and `detachActiveDataViewers`
     first detaches each of them in the runner, so that none stays paused unseen; it never hides the run's status, log, Timeline
     or completion. Viewers closed while a start has no run id yet are closed once it has one. Only a run whose package is gone,
-    or that `stopActiveExecutions` stopped, is ignored (`tombstonedRunPackages`), but for the completion of one whose entry still
-    shows it as going, since the package can stay open (SSIS Studio turned off, or a close that failed). Without that completion
-    the entry ends as canceled once main says the run stopped or is no longer there; a failed stop leaves it as it was.
+    or one stopped through `stopActiveExecutions` or `stopPackageRun`, is ignored (`tombstonedRunPackages`). A completion
+    can still end a run that the package shows as active if SSIS Studio was turned off or a close failed. Without a completion
+    the entry ends as canceled once main reports the run stopped or gone. The single-package Stop drains queued output first
+    and leaves event delivery intact on failure so the user can retry.
     A viewer that a failure or Stop cuts short ends with a `released` status and its final counts, never `detached`, which is only the
     user's Detach; main compares those counts with the rows it delivered, and does so once more for every viewer as a run ends.
   - **Solution Search, Multi-Server Env Matrix & Offline Linter / On-Demand Validate.** `SsisSolutionSearchEngine` maintains

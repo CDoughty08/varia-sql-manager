@@ -264,12 +264,45 @@ const tidy = (node: DockTree): DockTree | undefined => typeof node === 'string' 
  * nothing, so every pane then keeps its size.
  */
 export function holdDockSizes(api: DockviewApi, ids: readonly string[]): (wanted?: WantedSize) => void {
-  if (api.hasMaximizedGroup()) return () => {}
+  return captureSizes(api, ids).restore
+}
+
+/** A returned pane can have room along one axis only. Keep a divider the user moves on that
+ * axis while the other still has to wait for a larger window. A host resize sets a new baseline. */
+export function holdReturnSizes(api: DockviewApi) {
+  const { before, own, restore } = captureSizes(api, [])
+  const measure = () => new Map(docked(api).map(group => [group, sizeOf(group)]))
+  let last = measure(), width = api.width, height = api.height
+  function resized(visible: boolean) {
+    const next = measure()
+    let changed = false
+    if (visible && width === api.width && height === api.height && !api.hasMaximizedGroup()) {
+      for (const [group, size] of next) {
+        const id = group.id, old = last.get(group), kept = before.get(id)
+        if (!old || !kept) continue
+        const across = size.width !== old.width, down = size.height !== old.height
+        if (!across && !down) continue
+        if (across) own.set(id, heldWidth(api, group) ?? size.width)
+        before.set(id, { width: across ? size.width : kept.width, height: down ? size.height : kept.height })
+        changed = true
+      }
+    }
+    last = next
+    width = api.width
+    height = api.height
+    return changed
+  }
+  return { restore, resized }
+}
+
+function captureSizes(api: DockviewApi, ids: readonly string[]) {
+  const maximized = api.hasMaximizedGroup()
   const now = () => { const groups = new Map(docked(api).map(group => [group.id, group])); return { groups, nesting: nestingOf(api, groups) } }
   const held = now(), nested = JSON.stringify(held.nesting), before = new Map([...held.groups].map(([id, group]) => [id, sizeOf(group)]))
   const stay = new Set([...held.groups.values()].filter(group => group.panels.some(panel => !ids.includes(panel.id))).map(group => group.id))
   const fitted = heldWidths.get(api)?.total === api.width, own = new Map([...held.groups].map(([id, group]) => [id, heldWidth(api, group) ?? group.api.width]))
-  return wanted => {
+  function restore(wanted?: WantedSize) {
+    if (maximized) return
     const { groups, nesting } = now(), tree = tidy(nesting), unmoved = !wanted && JSON.stringify(nesting) === nested
     if (tree === undefined || !stay.size) return
     const panes = new Map([...groups].map(([id, group]) => [id, { minimum: { width: group.minimumWidth, height: group.minimumHeight }, ...unmoved || stay.has(id) ? { size: before.get(id), own: own.get(id) } : {}, wanted }]))
@@ -283,6 +316,7 @@ export function holdDockSizes(api: DockviewApi, ids: readonly string[]): (wanted
       return [id, { own: Math.max(width, usual ?? 0), base: width, now: width }]
     })) })
   }
+  return { restore, before, own }
 }
 
 /** Outer lines first. Dockview settles a resize at the far end of a line, so setting all but its last leaves that one right too. */

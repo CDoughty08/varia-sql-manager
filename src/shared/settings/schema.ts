@@ -46,7 +46,7 @@ export const settingsStateSchema = z.object({ revision: z.number().int().min(0),
 
 /** A value a newer version stored under a key this one does not know: kept verbatim so a downgrade never deletes it. */
 export type UnknownSettingValue = boolean | number | string
-/** What `<userData>/WorkbenchProfile-v2/settings.json` holds: the values that differ from their defaults, and unknown keys, sorted by key. */
+/** What `<userData>/WorkbenchProfile-v2/settings.json` holds: saved overrides and unknown keys, sorted by key. */
 export interface StoredSettings { readonly version: 1; readonly values: Readonly<Record<string, unknown>> }
 export interface ParsedSettings {
   readonly overrides: Partial<Record<SettingKey, unknown>>
@@ -80,7 +80,7 @@ const keepUnknown = (key: string, value: unknown): value is UnknownSettingValue 
 
 /**
  * The settings in a stored file, or undefined when its top level is not `{ version: 1, values: {...} }`. Only own
- * properties are read, so `__proto__` is just an unknown key. Overrides equal to their default are dropped, and renamed
+ * properties are read, so `__proto__` is just an unknown key. Redundant defaults are normally dropped, and renamed
  * keys carry to their new ones (`renamedSettings`).
  */
 export function parseStoredSettings(value: unknown): ParsedSettings | undefined {
@@ -94,7 +94,8 @@ export function parseStoredSettings(value: unknown): ParsedSettings | undefined 
     if (clamp && def.type === 'integer' && typeof raw === 'number' && Number.isInteger(raw) && raw >= clamp.previousMin && raw < def.min) raw = def.min
     const parsed = valueSchema(def).safeParse(raw)
     if (!parsed.success) invalidKeys.push(key)
-    else if (parsed.data !== defaultSettings[key]) overrides[key] = parsed.data
+    // A saved 2 px tab indicator was an explicit override before the default changed. Keep it on unrelated saves.
+    else if (parsed.data !== defaultSettings[key] || key === 'textEditor.editorTab.indicatorThicknessPx') overrides[key] = parsed.data
   }
   for (const [old, keys] of Object.entries(renamedSettings)) {
     if (!Object.hasOwn(source, old)) continue

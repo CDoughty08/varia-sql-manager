@@ -6,6 +6,7 @@
 
 - **Connect** keeps the list steady as it fills, shows more of each server name and makes room for SQL Server Authentication. A progress icon marks an ongoing sign-in or test. Password actions stay in place, invalid values have an error icon and failure details sit below the message.
 - **Connection colors** mark a custom selection with a check in Connect and in SSIS Studio’s Solution Color & Alias dialog.
+- **Closing a running package tab** in SSIS Studio now asks whether to stop the package, keep it running or cancel. You can see which packages are running and stop them from Solution Explorer, even with their tabs closed.
 - **Close All But This stays in its editor group:** With the editor split, it closed the tabs of every group and of separate query windows. It now closes only the tabs beside the one you clicked, as Close to the Right does. Close All still closes everything.
 
 ### Fixes
@@ -35,6 +36,7 @@
 - **Resource names cut off in the deadlock Lock Matrix:** Long names now wrap.
 - **Uneven bars in the Log File Viewer:** The bar above the logs and the one above the entries now have the same height.
 - **Controls of different heights:** The Pivot panel, the column filter, the plan outline and the Script button of dialogs now have controls of the standard height.
+- The active query tab now has a 2 px underline by default, with space above it for the environment tag and session ID. Varia keeps your saved thickness.
 - **Empty check boxes and radio buttons** now match the fill and border of nearby text fields. In Dark, a gray box could look disabled.
 - **Varia freezing when Object Explorer moves to its own window:** With thousands of objects loaded in the tree, Move into New Window stopped every Varia window for 10 seconds or more. The window now opens at once, however many objects are loaded.
 - **Pinned** shows one pin icon and the object count on the right. **Pin Object** and **Unpin Object** still appear when you search the command palette for “Server Favorites”.
@@ -105,9 +107,11 @@
 - **Start, Stop and Restart SQL Server Agent** use a smaller confirmation dialog. The buttons stay in place as the steps and any error appear.
 - **SQL Server Agent feedback** – Agent Overview shows its refresh interval beside the service state. Job Activity Monitor keeps the Suspend and Restore results clear of notifications. Create several offers a retry only for unfinished jobs, Script explains which fields need attention, and restored drafts say whether the object already exists.
 - **Plans of several statements opening too small to read:** In a pane too short for the whole batch, a plan now opens on the selected statement at a size where its operators have names. A plan comparison opens on the selected pair in both plans. It shows the whole batch again when you make the pane larger. Fit batch still shows the whole batch at any size.
+- **Panels missing after restart.** Moving a panel back to a hidden workspace now keeps it docked there, even if you quit before switching back.
 - **Menus and window layouts.** The editor menu opened with Shift+F10 shows every command when the window has room. High contrast distinguishes the open menu and unavailable shortcuts. The Window layouts dialog now uses the menu's wording.
 - **Status bar and results.** The status bar counts multiple cursors and hides text controls on plan and deadlock graphs. Update messages, insert mode, disconnecting and result tab selection move fewer neighbouring controls. Dividers, panel headings and footers line up more closely.
 - **Notifications.** Changing Query History recording replaces the previous notice. A successful backend restart shows a warning and lists only actual losses. The bell's hover area fits its icon and the count of waiting notifications has a border.
+- **SSIS Studio dialogs** now use the same footer spacing, background and button height as SQL Workbench. Discard prompts still highlight the warning and focus Keep Editing.
 - **Plan differences with no operator selected:** The Differences pane showed a table of unavailable values. It now asks you to select an operator, and the statement's table is still below.
 - **SSIS Variables** keeps its title and count in narrow docks and beside Overview. Hover over a shortened package name to see it in full.
 - **SSIS package designer** aligns the Event Handlers bar with the toolbox and keeps Save next to its icon. The Data Flow toolbar drops an unused divider, Column Lineage counts components, and script editor labels line up with Execution Tier.
@@ -117,6 +121,7 @@
 - **Unsaved changes in open SSIS editors lost on close:** Closing a package, closing its solution or quitting Varia dropped what was typed in an open task, precedence constraint or Data Flow component editor. Each now asks first: Save applies the changes to the package, Don't Save discards them, and Cancel brings the editor window forward. The same question comes before the package is validated, run, renamed or moved to another window, before its script is opened, promoted or detached, and before another task takes the editor's place. An editor you type in while **Apply & Edit Script…** is still opening its script stays open. So does the editor of a component whose Data Flow Task you delete.
 - **Unsaved package changes lost on Rename:** Renaming an open package in Solution Explorer closed it and dropped its unsaved changes. It now asks about them first, and Cancel leaves the package and its name as they were.
 - **SSIS Studio** keeps the Favorite and color controls in place as you use them. Output and Problems use the same filter controls, and Data Viewers show the buffered row count on each tab.
+- **Saving in SSIS Studio** highlights the package Save button when you have changes. Save Data Flow keeps its narrower scope, and Properties shows the shortcut without repeating Save for the active package. Unsaved package and Data Flow badges are neutral, and the Save and tab dots use the same theme color.
 - **Saving a package without its open editor:** Save wrote the package as it was before the changes typed in an open SSIS editor. It now applies them first and closes the editor.
 - **An SSIS editor undoing changes made beside it:** Applying a task, constraint or component editor put back every setting as it was when the editor opened. It now writes only what you changed in it, so a new name from the canvas or an edit in the Properties pane stays.
 - **Expressions lost with the editor they belong to:** Saving or closing a package while the Expression Editor was open from a task editor dropped the typed expression. The package is no longer saved without it: the Expression Editor comes forward so that you can apply or cancel it. Closing the package asks first.
@@ -198,6 +203,7 @@
 - **New Property in Table Properties said "Enter a name." at once:** It now says so only when you leave the name empty or press Apply or Script.
 - **Fields with an error lost their red border under the pointer:** The border now stays red.
 - **Windows at the wrong text size and place with the view zoomed:** Options, Connect and the other dialog windows, and panels and queries in their own window, now open at the zoom of the main window. A dialog window no longer grows, shrinks or moves each time you open it, also with display scaling. Where a zoom makes it too large for its place, it moves in from the edge of the screen, so its buttons stay in view. Object Explorer in its own window no longer gets taller at every restart.
+- **Tab and dialog titles** use a spaced hyphen between the page and its target. SSIS Studio shows the project once on two-line tabs. Git Diff and Recent Deadlocks now have the same names on their commands, tabs and pages.
 - **Disconnect did not name the multi-server tabs that use the server:** The question now lists them under the server's own query tabs and says that they stay open.
 - **File names were cut off in Restore and New Database:** A field too narrow for its path now shows the end, so you can tell the files apart in Restore As, in the folder and device fields, and in New Database. In Select backup devices, a long folder is shortened and the file name stays whole. In New Database, the name columns are wider.
 - **New Database and Restore moved the form while you used them:** Progress now shows beside the title, and messages show under the form. Restore's questions open under the Restore or Stop button. They no longer push the form down.

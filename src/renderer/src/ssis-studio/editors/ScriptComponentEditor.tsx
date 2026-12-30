@@ -41,6 +41,7 @@ import ScriptReferencesEditor from './ScriptReferencesEditor'
 import type { SsisEditScriptRequest, SsisScriptVariableOption } from './SsisEditorModal'
 import { uniqueName } from './unique-name'
 import ObjectNameField, { useObjectNameCheck, type SsisNameProblem } from './ObjectNameField'
+import DialogFooter from '../../kit/DialogFooter'
 import Segmented from '../../kit/Segmented'
 import TabLabel from '../../kit/TabLabel'
 import { SsisEditorItemVersionContext, useItemState, useRegisterSsisEditorApply } from './editor-apply-context'
@@ -1274,7 +1275,7 @@ export default function ScriptComponentEditor({
       </div>}
     </div>
 
-    <div className="ssis-ed-footer">
+    <DialogFooter className="ssis-ed-footer" wrap>
       {onPromoteScript && !isLinked && <button
         type="button"
         className="ui-button"
@@ -1288,7 +1289,7 @@ export default function ScriptComponentEditor({
         <Icon name="link-external" />
         <span>Promote to Shared…</span>
       </button>}
-      <div className="ssis-ed-spacer" />
+      <span className="dialog-footer-spacer" />
       <button type="button" className="ui-button" data-control-variant="secondary" disabled={linkingBusy || actionBusy} onClick={() => { void handleApplyOnly() }}>
         <Icon name={action === 'apply' ? 'loading' : 'check'} />
         <span>Apply</span>
@@ -1308,6 +1309,6 @@ export default function ScriptComponentEditor({
       <button type="button" className="ui-button" data-control-variant="secondary" data-while-linking onClick={onCancel}>
         Cancel
       </button>
-    </div>
+    </DialogFooter>
   </div>
 }

@@ -7,8 +7,7 @@ import {
   type SsisDataViewerExportResult,
   type SsisResumeExecutionResult,
   type SsisStartExecutionInput,
-  type SsisStartExecutionResult,
-  type SsisStopExecutionResult
+  type SsisStartExecutionResult
 } from '../../../../shared/ssis-studio/execution'
 import {
   buildSsisDbPerfSnapshot,
@@ -28,6 +27,7 @@ import type {
 import type { Disposable } from '../../core/types'
 import type { LongRunService } from '../../services/long-runs'
 import type { SsisExecutionEventReducer } from './execution-reducer'
+import { SsisPackageRunGuard } from './package-run-guard'
 import { isExecutionActive, unwrap, type SsisPackageExecutionState, type SsisServiceHost } from './types'
 import { activeWorkspacesFromSnapshot, projectByIdInWorkspaces } from './workspace-collection'
 
@@ -43,6 +43,7 @@ export interface ExecutionScopeFilter {
  */
 export class SsisExecutionController {
   private longRunsService: Pick<LongRunService, 'begin'> | undefined
+  readonly packageRuns: SsisPackageRunGuard
   private readonly activeLocalLongRuns = new Map<string, Disposable>()
   readonly portabilityGenByPackage = new Map<string, number>()
   /** How often each package's viewers were closed, so that a start can tell whether they were while it had no run id yet. */
@@ -51,7 +52,9 @@ export class SsisExecutionController {
   constructor(
     private readonly host: SsisServiceHost,
     private readonly reducer: SsisExecutionEventReducer
-  ) {}
+  ) {
+    this.packageRuns = new SsisPackageRunGuard(host, reducer, packageId => this.packageDisplayName(packageId))
+  }
 
   useLongRuns(longRuns: Pick<LongRunService, 'begin'>): Disposable {
     this.longRunsService = longRuns
@@ -167,26 +170,20 @@ export class SsisExecutionController {
       this.scrubDataViewers(pkgId)
       this.releaseLocalLongRun(exec.runId)
       if (this.host.api.ssisStudio?.stopExecution) {
-        stopCalls.push(this.host.api.ssisStudio.stopExecution({ runId: exec.runId }).then(result => {
+        stopCalls.push(this.packageRuns.stopLocalExecution(exec.runId).then(result => {
           // Main no longer finds a run that has ended by itself.
-          if (result.ok && (result.value.stopped || !result.value.found)) this.settleStoppedRun(pkgId, exec.runId)
+          if (result.stopped || !result.found) this.packageRuns.settleStoppedRun(pkgId, exec.runId)
         }))
       }
     }
     if (stopCalls.length > 0) await Promise.allSettled(stopCalls)
   }
 
-  /**
-   * Ends a stopped run whose own completion has not come, as its package can stay open: Varia only turned SSIS Studio off, or
-   * closing the solution failed. A stop that failed is no proof that the run ended, so that run goes on until it completes.
-   */
-  private settleStoppedRun(packageId: string, runId: string): void {
-    if (this.host.isDisposed()) return
-    const settled = this.reducer.cancelStoppedRun(this.host.getSnapshot(), packageId, runId)
-    if (settled) this.host.patch({ executionsByPackage: settled.executionsByPackage, perfByPackage: settled.perfByPackage })
+  startLocalExecution(input: SsisStartExecutionInput, packageName: string, requestedAtMs = Date.now()): Promise<SsisStartExecutionResult> {
+    return this.packageRuns.start(input.packageId, () => this.launch(input, packageName, requestedAtMs))
   }
 
-  async startLocalExecution(input: SsisStartExecutionInput, packageName: string, requestedAtMs = Date.now()): Promise<SsisStartExecutionResult> {
+  private async launch(input: SsisStartExecutionInput, packageName: string, requestedAtMs: number): Promise<SsisStartExecutionResult> {
     const ssis = this.host.api.ssisStudio
     if (!ssis?.startExecution) {
       return {
@@ -262,12 +259,6 @@ export class SsisExecutionController {
     const ssis = this.host.api.ssisStudio
     if (!ssis?.resumeExecution) return { runId, resumed: false, found: false }
     return unwrap(await ssis.resumeExecution({ runId }))
-  }
-
-  async stopLocalExecution(runId: string): Promise<SsisStopExecutionResult> {
-    const ssis = this.host.api.ssisStudio
-    if (!ssis?.stopExecution) return { runId, stopped: false, found: false }
-    return unwrap(await ssis.stopExecution({ runId }))
   }
 
   toggleAttachedDataViewer(packageId: string, spec: SsisDataViewerAttachSpec): boolean {

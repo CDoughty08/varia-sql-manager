@@ -204,6 +204,15 @@ describe('SSIS Studio Solution Explorer context menus and strict schemas', () =>
     ])
   })
 
+  it('offers Stop only on package rows with a run, including standalone packages', () => {
+    const target = { kind: 'ssisExplorer', nodeKind: 'package', rootId: 'solo', packageId: 'pkg-1' } as const
+    expect(buildContextIds(target)).not.toContain('ssisStudio.stopPackage')
+    const active = { ...target, packageRunId: 'run-1' }
+    expect(buildContextIds(active)).toContain('ssisStudio.stopPackage')
+    expect(buildContextIds({ ...active, projectId: 'proj-z' })).toContain('ssisStudio.stopPackage')
+    expect(buildContextIds({ ...active, nodeKind: 'folder' })).not.toContain('ssisStudio.stopPackage')
+  })
+
   it('exposes sibling folder, package, connection, and param context menus', () => {
     const connFolderIds = buildContextIds({
       kind: 'ssisExplorer',

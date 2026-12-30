@@ -3566,7 +3566,7 @@ export default function PackageDesignerTab({
       <strong className="ssis-sel-title" title={`${selectedSingleExec.objectName} (${toolboxItemForKind(selectedSingleExec.kind).label})`}>{selectedSingleExec.objectName}</strong>
       <span className="ssis-sel-kind" {...overflowText}>{toolboxItemForKind(selectedSingleExec.kind).label}</span>
       {selectedSingleExec.kind === 'ScriptTask' ? <>
-        <button type="button" className="ui-button primary" onClick={() => editScriptOf(selectedSingleExec.id)}>
+        <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => editScriptOf(selectedSingleExec.id)}>
           <Icon name="ssis-script" />
           <span>Edit Script…</span>
         </button>
@@ -3574,7 +3574,7 @@ export default function PackageDesignerTab({
           <Icon name="edit" />
           <span>Configure…</span>
         </button>
-      </> : <button type="button" className="ui-button primary" onClick={() => openExecutableEditor(selectedSingleExec.id, { forceModal: true })}>
+      </> : <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => openExecutableEditor(selectedSingleExec.id, { forceModal: true })}>
         <Icon name="edit" />
         <span>Edit…</span>
       </button>}
@@ -3641,7 +3641,7 @@ export default function PackageDesignerTab({
       <span className={`ssis-pill ${selectedSingleConstraint.evalOp === 'Expression' ? 'neutral' : selectedSingleConstraint.value === 'Failure' ? 'warn' : selectedSingleConstraint.value === 'Completion' ? 'info' : 'ok'}`}>
         {constraintOutcomeText(selectedSingleConstraint)}
       </span>
-      <button type="button" className="ui-button primary" onClick={() => openConstraintEditor(selectedSingleConstraint.id)}>
+      <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => openConstraintEditor(selectedSingleConstraint.id)}>
         <Icon name="edit" />
         <span>Edit…</span>
       </button>
@@ -3822,7 +3822,7 @@ export default function PackageDesignerTab({
         className={`ui-button${anyLogicalDirty ? ' primary' : ''}`}
         data-control-variant={anyLogicalDirty ? undefined : 'secondary'}
         disabled={saving || !anyLogicalDirty}
-        title="Save logical changes to canonical .dtsx (Ctrl+S)"
+        title="Save logical changes to .dtsx, including all changed Data Flows"
         onClick={() => { void saveOpenEditorsAndPackage() }}
       >
         <Icon name="save" />

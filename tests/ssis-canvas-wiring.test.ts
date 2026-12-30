@@ -158,6 +158,7 @@ async function mountDesigner(designer: 'Control Flow' | 'Data Flow', graph = nig
   const properties = new SsisPropertiesStore(), columnLineage = new ColumnLineageStore()
   const menus = new Map<Element, (element: Element, from: Element) => MenuTarget | null>()
   const workbench = {
+    keybindings: { subscribe, getRevision: () => 0, lookup: () => undefined, lookupWorkbench: () => undefined },
     platform: 'win32', commands: { execute: vi.fn() }, notifications: { notify: vi.fn(), dismissByKey: vi.fn(), dropActions: vi.fn() }, theme: constant({ active: { type: 'dark', colors: new Proxy({}, { get: () => '#888888' }) } }),
     connections: constant([]), settings: constant({ values: {} }), gestures: { ...constant({}), onGesture: subscribe, matches: () => false }, menuTargets: { register: (element: Element, provider: (element: Element, from: Element) => MenuTarget | null) => { menus.set(element, provider) } },
     ssisPanes: { ...constant({}), location: () => 'grid' }, ssisEditorGroups: constant({ groups: [] }), panes: { location: () => 'grid' }, menus: { menuFor: constant(null) }, ssisDocuments: { ...constant({ documents: [] }), properties, columnLineage, packages: more.sessions, variables: { get: () => more.variables } },
@@ -554,11 +555,28 @@ describe('a container of the Control Flow', () => {
     expect(notifications.dismissByKey).toHaveBeenLastCalledWith(key, { silent: true })
   })
 
+  it.each(['Control Flow', 'Data Flow'] as const)('keeps Edit and Edit Script secondary on the %s selection bar', async designer => {
+    const script = task('script', 'Print', 'ScriptTask')
+    const { host, engine } = await mountDesigner(designer, { ...nightly, executables: [nightly.executables[0]!, script] }, 2, {
+      studio: { loadDataFlow: async () => ({ ...flow, components: [flow.components[0]!, component('script', 'ScriptComponent')] }) }
+    })
+    for (const [id, label] of [['a', 'Edit…'], ['script', 'Edit Script…']] as const) {
+      act(() => {
+        if (designer === 'Control Flow') engine.options.onSelectNodes(new Set([id]))
+        else engine.options.dataFlow!.onSelectComponents(new Set([id]))
+      })
+      const edit = [...host.querySelectorAll<HTMLButtonElement>('.ssis-selection-hud button')].find(button => button.textContent === label)!
+      expect([edit.dataset.controlVariant, edit.classList.contains('primary')]).toEqual(['secondary', false])
+    }
+  })
+
   it('names what a constraint with only an expression waits for in the selection bar', async () => {
     const byExpression = { ...graph, precedenceConstraints: [{ ...graph.precedenceConstraints[0]!, evalOp: 'Expression', expression: '@[User::Go]' }, graph.precedenceConstraints[1]!] } as SsisPackageGraphDto
     const { host, engine } = await mountDesigner('Control Flow', byExpression, 3)
     const pill = async (id: string) => { await act(async () => { engine.options.onSelectConstraint(id) }); return host.querySelector('.ssis-canvas-hud-top .ssis-pill')?.textContent }
     expect([await pill('One'), await pill('Two')]).toEqual(['Expression', 'Success'])
+    const edit = [...host.querySelectorAll<HTMLButtonElement>('.ssis-selection-hud button')].find(button => button.textContent === 'Edit…')!
+    expect([edit.dataset.controlVariant, edit.classList.contains('primary')]).toEqual(['secondary', false])
   })
 
   it.each([
@@ -2792,21 +2810,35 @@ describe('an open editor with changes', () => {
   const savedFlow = () => vi.fn(async (input: { readonly taskId: string; readonly components: readonly { readonly id: string; readonly name: string }[] }) => ({ dataFlow: { ...flowOf(input.taskId), components: input.components.map(item => savedComponent(item)) } }))
 
   it('counts as an unsaved package, whose Save applies it', async () => {
-    const guard = asking(), savePackageGraph = savedPackage()
+    let finish!: () => void
+    const pending = new Promise<void>(resolve => { finish = resolve }), guard = asking()
+    const savePackageGraph = vi.fn(async (input: { readonly executables: readonly SsisExecutableDto[] }) => {
+      await pending
+      return { ...nightly, executables: input.executables }
+    })
     const { host, properties } = await mountDesigner('Control Flow', nightly, 2, { bind: guard.bind, studio: { ...guard.studio, savePackageGraph } })
     const save = () => host.querySelector<HTMLButtonElement>('button[title^="Save logical changes"]')!
     const isDirty = () => properties.liveSource(liveSourceKeyForPackage(packageId))!.isDirty()
+    const primary = () => [...host.querySelectorAll('.ssis-designer-bar button.primary, .ssis-run-package.primary')].map(button => button.textContent).sort()
+    expect(save().title).toContain('all changed Data Flows')
+    expect(primary()).toEqual(['Run Package'])
     await edit(host, 'b')
     expect(save().disabled).toBe(true)
     expect(isDirty()).toBe(false)
     await type('Prepare Again')
     expect(save().disabled).toBe(false)
+    expect(primary()).toEqual(['Run Package', 'Save'])
+    expect(host.querySelector('.ssis-designer-bar .ssis-pill.neutral')?.textContent).toBe('Unsaved .dtsx')
     expect(isDirty()).toBe(true)
     await act(async () => { save().click() })
+    expect([save().disabled, save().textContent, save().classList.contains('primary')]).toEqual([true, 'Saving…', true])
+    expect(host.querySelector('.ssis-designer-bar .ssis-pill.neutral')?.textContent).toBe('Unsaved .dtsx')
+    await act(async () => finish())
     expect(guard.asked).toEqual([])
     expect(savePackageGraph.mock.calls[0]![0].executables.map(item => item.objectName)).toEqual(['Child', 'Prepare Again'])
     expect(editors()).toEqual([])
     expect(save().disabled).toBe(true)
+    expect(primary()).toEqual(['Run Package'])
   })
 
   it.each([
@@ -3016,6 +3048,8 @@ describe('an open editor with changes', () => {
     }
     const save = () => host.querySelector<HTMLButtonElement>('button[title^="Save Data Flow pipeline"]')!
     expect(engine.items[0]!.id).toBe('A-a')
+    expect([save().disabled, save().dataset.controlVariant]).toEqual([true, 'secondary'])
+    expect(save().title).not.toContain('Ctrl+S')
     // A change of its own in C, which Save Data Flow elsewhere leaves alone.
     await show('C')
     await edit(host, 'C-a')
@@ -3028,6 +3062,8 @@ describe('an open editor with changes', () => {
     await type('Changed in A')
     await show('B')
     expect(save().disabled).toBe(false)
+    expect([save().dataset.controlVariant, save().classList.contains('primary')]).toEqual(['secondary', false])
+    expect(host.querySelector('.ssis-clean-git-status .ssis-pill.neutral')?.textContent).toBe('Unsaved Data Flow')
     await act(async () => { save().click() })
     await vi.waitFor(() => expect(guard.ids()).toEqual([`df:${packageId}:C`]))
     expect(saveDataFlow.mock.calls.map(([input]) => [input.taskId, input.components[0]!.name])).toEqual([['A', 'Changed in A'], ['B', 'B-a']])
@@ -3184,7 +3220,7 @@ describe('an open editor with changes', () => {
         pick.dispatchEvent(new Event('change', { bubbles: true }))
       })
     } else await type('Sorted')
-    await act(async () => { host.querySelector<HTMLButtonElement>('button[title^="Save "][title*="(Ctrl+S)"]')!.click() })
+    await act(async () => { host.querySelector<HTMLButtonElement>(inFlow ? 'button[title^="Save Data Flow pipeline"]' : 'button[title^="Save logical changes"]')!.click() })
     expect(editors()).toEqual([])
     const saved = inFlow ? saveDataFlow.mock.lastCall![0].components[0] : savePackageGraph.mock.lastCall![0]
     if (kind === 'constraint') expect((saved as unknown as SsisPackageGraphDto).precedenceConstraints[0]).toMatchObject({ value: 'Failure', evalOp: 'ExpressionOrConstraint' })
@@ -3351,7 +3387,7 @@ describe('an open editor with changes', () => {
       if (inFlow) properties.liveSource(liveSourceKeyForDataFlow(packageId, flowId))!.apply({ kind: 'dfComponent', packageId, taskId: flowId, componentId: id, componentName: id }, 'dfComp:name', 'Renamed')
       else properties.liveSource(liveSourceKeyForPackage(packageId))!.apply({ kind: 'executable', packageId, executableId: id, executableName: 'Prepare' }, 'exec:objectName', 'Renamed')
     })
-    const save = () => act(async () => { host.querySelector<HTMLButtonElement>('button[title^="Save "][title*="(Ctrl+S)"]')!.click() })
+    const save = () => act(async () => { host.querySelector<HTMLButtonElement>(inFlow ? 'button[title^="Save Data Flow pipeline"]' : 'button[title^="Save logical changes"]')!.click() })
     await save()
     const names = () => inFlow ? saveDataFlow.mock.lastCall![0].components.map(item => item.name) : savePackageGraph.mock.lastCall![0].executables.map(item => item.objectName)
     expect(names()).toContain('Renamed')
@@ -3483,7 +3519,7 @@ describe('an open editor with changes', () => {
     fails = false
     await act(async () => { await guard.dirty.dirtyCloseGuard.saveDocument(guard.ids().find(id => id.startsWith('ssis-editor:'))!) })
     expect(editors()).toEqual([])
-    await act(async () => { host.querySelector<HTMLButtonElement>('button[title^="Save "][title*="(Ctrl+S)"]')!.click() })
+    await act(async () => { host.querySelector<HTMLButtonElement>(inFlow ? 'button[title^="Save Data Flow pipeline"]' : 'button[title^="Save logical changes"]')!.click() })
     const saved = inFlow ? saveDataFlow.mock.lastCall![0].components[0] : savePackageGraph.mock.lastCall![0].executables[1]
     expect(saved).toMatchObject({ [inFlow ? 'name' : 'objectName']: name, description: 'From the pane' })
   })

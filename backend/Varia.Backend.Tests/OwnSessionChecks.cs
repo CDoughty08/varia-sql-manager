@@ -70,6 +70,20 @@ internal static class OwnSessionChecks
         var ended = SpinWait.SpinUntil(() => service.FindingLeftovers == 0, 30_000);
         check(looked == 1 && ended && server.Sessions.Count == 2, $"the session of a login that is never answered is not looked for without end: {looked}, {service.FindingLeftovers}");
         silent.TrySetResult();
+
+        // ISsisHost.SsisActionConnection is unpooled and must still record its SPID in ownSessions while open (#1774).
+        var ssisHost = (Varia.Backend.Ssis.ISsisHost)service;
+        var ssisSpid = 0;
+        var recordedWhileOpen = false;
+        await using (var ssisAction = ssisHost.SsisActionConnection(id, "SSISDB"))
+        {
+            await ssisHost.OpenAsync(ssisAction, CancellationToken.None);
+            ssisSpid = ssisAction.ServerProcessId;
+            recordedWhileOpen = ssisSpid > 0 && host.OwnSessions(id).Contains(ssisSpid);
+        }
+        var removedAfterClose = ssisSpid > 0 && !host.OwnSessions(id).Contains(ssisSpid);
+        check(recordedWhileOpen && removedAfterClose,
+            $"ISsisHost.SsisActionConnection records its SPID as Varia's own while open and removes it on close (spid={ssisSpid}, open={recordedWhileOpen}, removed={removedAfterClose})");
     }
 
     /// <summary>Enough of TDS 7.4 for SqlClient to log in without encryption: each login gets the next session id, in its answer's packet
