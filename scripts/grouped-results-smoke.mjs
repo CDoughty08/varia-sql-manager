@@ -1,6 +1,6 @@
 // Grouped results drawn as tabs (queryResults.grid.layout = tabs, the default) against the fake backend's synthetic result
-// sets: the results toolbar's Tabs toggle, a row of result tabs with one grid mounted, a result's view tabs once it has a
-// Pivot, each view keeping its selection across switches, Find Next selecting the tab that holds the match, closing from
+// sets: the results toolbar's Tabs toggle, a row of result tabs with one grid mounted, a steady view row for filters and
+// Pivots, each view keeping its selection across switches, Find Next selecting the tab that holds the match, closing from
 // the tabs with the focus moving on, a row of more tabs than fit scrolling to the selected one, the overflow picker and
 // Go to Result…, Next and Previous Result, the Messages strip opening beside the two rows of tabs, and Stacked again from
 // the palette.
@@ -12,7 +12,7 @@ import { dragStrip, enlargeOutput, sizeOutput, stripSize, stripValues } from './
 import { resizeContent } from './fixtures/window-resize.mjs'
 import {
   anyResultGrid, backendReady, cellPreview, cellPreviewPinned, documentTabId, editorGroupForDocument, newQueryInGroupButton, captionFits, comparisonTools, connectDialogWindow, searchPlaceholderFit, runSummaryShown, fitsAcross, memoryBreakdown, memoryIndicator, moreResultsTools, activeDocument, moveQueryToWindow, nameCut, namedResultGrid, dockQueryPopoutBack, hideOutput, outputPane, outputPosition, outputSash, resultsToolbarFit, resultsToolsMenu, resultTabsFold, resultToggle, columnProfile, gridCell, messagesSash, messagesStrip, messagesStripShows, outputStatus, part, pivotFieldsHeight, pivotPanel, pivotSource, quickInputActive, resultGrid, resultsOverflow, resultsPicker, resultsPickerFilter,
-  resultsPickerOption, resultsSearchCount, resultsToolbar, resultTab, resultTabPanel, resultTabs, submitConnect, tabClose, toolbarButton, viewTab, viewTabs, outputView, editorTextbox } from './fixtures/ui.mjs'
+  resultsPickerOption, resultsSearchCount, resultsToolbar, resultTab, resultTabPanel, resultTabs, submitConnect, tabClose, toolbarButton, viewTab, viewTabs, outputView, editorTextbox, dockPanelSash } from './fixtures/ui.mjs'
 
 await mkdir('artifacts', { recursive: true })
 const profile = await mkdtemp(resolve('artifacts', 'grouped-results-profile-'))
@@ -31,6 +31,7 @@ const textbox = () => editorTextbox(page)
 const status = () => outputStatus(page)
 const menu = id => application.evaluate(({ Menu }, itemId) => Menu.getApplicationMenu().getMenuItemById(itemId).click(), id)
 const show = name => resultsToolbar(page).getByRole('button', { name, exact: true })
+const foldedCount = scope => outputPane(scope).getByRole('button', { name: /^Go to Result, [\d,]+ results?$/ })
 async function run(sql) {
   await textbox().focus()
   await page.keyboard.press('Control+A')
@@ -44,6 +45,39 @@ async function toggleFromPalette() {
   await page.keyboard.type('results as tabs')
   await expect(quickInputActive(page)).toContainText('Query: Results as Tabs')
   await page.keyboard.press('Enter')
+}
+
+// The first filter and the last removal leave the result tabs, the count and the grid header where they were.
+async function checkFilterRow() {
+  const tab = resultTab(page, 'Result 1'), grid = resultGrid(page, 'Result 1')
+  const row = viewTabs(page).locator('xpath=..')
+  const count = row.getByText(/^(?:2 of )?3 rows$/)
+  const save = row.getByRole('button', { name: 'Save Result 1 As…', exact: true })
+  const filters = row.getByRole('group', { name: 'Filters of Result 1', exact: true })
+  const positions = () => Promise.all([tab, count, grid.getByRole('columnheader').first(), save].map(async element => {
+    const { x, y } = await element.boundingBox()
+    return { x, y }
+  }))
+  await expect(viewTab(page, 'Table')).toHaveAttribute('aria-selected', 'true')
+  await expect(count).toHaveText('3 rows')
+  await expect(save).toBeInViewport({ ratio: 1 })
+  await expect(gridCell(grid, 0, 0)).toHaveText('0')
+  const before = await positions()
+  expect(before[1].y).toBeGreaterThan(before[0].y)
+  expect(before[1].y).toBeLessThan(before[2].y)
+  await gridCell(grid, 0, 0).click()
+  await gridCell(grid, 0, 0).click({ button: 'right' })
+  await page.getByRole('menu', { name: 'Query output', exact: true }).getByRole('menuitem', { name: 'Filter', exact: true }).click()
+  await page.getByRole('menu', { name: 'Filter', exact: true }).getByRole('menuitem', { name: 'Exclude Selected Values', exact: true }).click()
+  await expect(count).toHaveText('2 of 3 rows')
+  await expect(gridCell(grid, 0, 0)).toHaveText('1')
+  await expect.poll(positions).toEqual(before)
+  await filters.getByRole('button', { name: /^Remove filter / }).press('Enter')
+  await expect(filters).toHaveCount(0)
+  await expect(viewTab(page, 'Table')).toBeFocused()
+  await expect(count).toHaveText('3 rows')
+  await expect(gridCell(grid, 0, 0)).toHaveText('0')
+  await expect.poll(positions).toEqual(before)
 }
 
 try {
@@ -67,6 +101,7 @@ try {
   await expect(resultTabs(page)).toHaveCount(1)
   await expect(anyResultGrid(page)).toHaveCount(1)
   await expect(show('Results as Tabs')).toHaveAttribute('aria-pressed', 'true')
+  const oneBar = (await resultsToolbarFit(page)).rows
   // Three tabs fit: no overflow button.
   await expect(resultsOverflow(page)).toHaveCount(0)
   await show('Results as Tabs').click()
@@ -93,12 +128,11 @@ try {
   await expect(outputPane(page).locator(part.resultStack)).toHaveCount(0)
   await expect(resultTabs(page).getByRole('tab')).toHaveText(['Result 1', 'Result 2', 'Result 3'])
   await expect(resultTab(page, 'Result 1')).toHaveAttribute('aria-selected', 'true')
-  // Smart 2-Bar: solo Table with no Pivot or filters hides the redundant view bar and labels the panel by its result tab.
-  await expect(viewTabs(page)).toHaveCount(0)
+  await expect(viewTabs(page).getByRole('tab')).toHaveText(['Table'])
   // One grid is mounted: the selected view's, in the panel its active tab names.
   await expect(anyResultGrid(page)).toHaveCount(1)
   await expect(resultGrid(resultTabPanel(page), 'Result 1', 'table')).toHaveCount(1)
-  await expect(resultTabPanel(page)).toHaveAttribute('aria-labelledby', await resultTab(page, 'Result 1').getAttribute('id'))
+  await expect(resultTabPanel(page)).toHaveAttribute('aria-labelledby', await viewTab(page, 'Table').getAttribute('id'))
   // The hover fills the inactive tab, including the area behind Close. Neither label paints over its tab.
   const inactiveTab = resultTab(page, 'Result 2'), selectedTab = resultTab(page, 'Result 1')
   const tabFill = tab => tab.evaluate(button => getComputedStyle(button.parentElement).backgroundColor)
@@ -164,7 +198,7 @@ try {
   await expect(anyResultGrid(page)).toHaveCount(1)
   await pivoting.getByRole('button', { name: 'Close Pivot', exact: true }).click()
   await resultTab(page, 'Result 3').click()
-  await expect(viewTabs(page)).toHaveCount(0)
+  await expect(viewTabs(page).getByRole('tab')).toHaveText(['Table'])
   await resultTab(page, 'Result 1').click()
   await expect(viewTab(page, 'Pivot of Result 1')).toHaveAttribute('aria-selected', 'true')
   await viewTab(page, 'Table').click()
@@ -178,12 +212,12 @@ try {
   await menu('theme.mode.dark')
   console.log('Grouped results checks: a Pivot is a view tab beside its Table, and a result\'s tab returns to the view it showed last.')
 
-  // 5. Closing from the tabs: the Pivot's close selects its Table, collapses the view bar and focuses Result 1's tab;
+  // 5. Closing from the tabs: the Pivot's close selects and focuses its Table;
   // a result's close selects the next tab and focuses it.
   await expect(tabClose(page, 'Result 1')).toHaveAttribute('title', 'Close Result 1 and its Pivot')
   await tabClose(page, 'Pivot of Result 1').click()
-  await expect(viewTabs(page)).toHaveCount(0)
-  await expect(resultTab(page, 'Result 1')).toBeFocused()
+  await expect(viewTabs(page).getByRole('tab')).toHaveText(['Table'])
+  await expect(viewTab(page, 'Table')).toBeFocused()
   await tabClose(page, 'Result 1').click()
   await expect(resultTabs(page).getByRole('tab')).toHaveText(['Result 2', 'Result 3'])
   await expect(resultTab(page, 'Result 2')).toHaveAttribute('aria-selected', 'true')
@@ -191,7 +225,11 @@ try {
   await expect(anyResultGrid(page)).toHaveCount(1)
   console.log('Grouped results checks: closing from the tabs selects the Table after its Pivot, else the next result, and the focus follows.')
 
-  // 6. More result tabs than the row fits: End reaches the last, which scrolls into view and takes a click; Home goes back.
+  // 6. The same view row beneath one result and beneath a strip that overflows.
+  await run('-- varia-fake: sets=N1*3')
+  await expect(resultTabs(page).getByRole('tab')).toHaveCount(1)
+  await checkFilterRow()
+  // End reaches the last tab, which scrolls into view and takes a click; Home goes back.
   await run(`-- varia-fake: sets=${Array(30).fill('N1*3').join(',')}`)
   await expect(resultTabs(page).getByRole('tab')).toHaveCount(30)
   await resultTab(page, 'Result 1').click()
@@ -209,10 +247,7 @@ try {
   // row picked and puts the focus on its tab, scrolled into view. Escape gives the focus back to the button.
   await expect(resultsOverflow(page)).toBeVisible()
   await expect(resultsOverflow(page)).toHaveText(/^\+\d+$/)
-  // Leave at least 8px between the overflow button and the row count in the compact bar.
-  const spaceBeforeFacts = await resultsOverflow(page).evaluate(button =>
-    button.nextElementSibling.getBoundingClientRect().left - button.getBoundingClientRect().right)
-  expect(spaceBeforeFacts).toBeGreaterThanOrEqual(8)
+  await checkFilterRow()
   const hiddenCount = Number((await resultsOverflow(page).textContent()).slice(1))
   expect(hiddenCount).toBeGreaterThan(0)
   expect(hiddenCount).toBeLessThan(30)
@@ -434,7 +469,7 @@ try {
   await expect(longTab).toHaveText(name128)
   await expect(longTab).toHaveAttribute('title', `${name128} · Result 1`)
   expect(await nameCut(longTab)).toBe(true)
-  // The tab stops at its widest and the next tab still shows beside it; the inline facts give way inside the pane.
+  // The tab stops at its widest and the next tab still shows beside it. The details have their own row.
   await expect(resultTab(page, 'Result 2')).toBeVisible()
   expect(await fitsAcross(resultTabs(page).locator('xpath=..'))).toBe(true)
   expect((await resultsToolbarFit(page)).fits).toBe(true)
@@ -456,18 +491,55 @@ try {
   expect(await nameCut(resultToggle(page, `${name128}, Result 1`))).toBe(true)
   await toggleFromPalette()
   await expect(resultTabs(page)).toHaveCount(1)
-  // A short pane: the rows of tabs fold (PR 14) and the toolbar stays one row; the grid's header and first row show whole.
-  const tall = (await resultsToolbarFit(page)).rows
-  await sizeOutput(page, 120)
-  await expect.poll(() => resultTabsFold(page)).not.toBe('')
-  expect((await resultsToolbarFit(page)).rows).toBe(tall)
+  // The tabs can fold away under a two-row toolbar, leaving a count to reach both results.
+  // The native window can stop at 1024px. Use the dock divider for the remaining distance.
+  const resizePane = async target => {
+    const { x, y, width, height } = await dockPanelSash(page).boundingBox()
+    const delta = (await outputPane(page).boundingBox()).width - target
+    await page.mouse.move(x + width / 2, y + height / 2)
+    await page.mouse.down()
+    await page.mouse.move(x + width / 2 + delta, y + height / 2, { steps: 6 })
+    await page.mouse.up()
+  }
+  const originalWidth = (await outputPane(page).boundingBox()).width
+  await resizePane(579)
+  await expect.poll(async () => (await outputPane(page).boundingBox()).width).toBeLessThan(730)
+  await expect.poll(() => resultsToolbarFit(page)).toMatchObject({ fits: true, rows: 2 * oneBar })
+  await expect(foldedCount(page)).toHaveCount(0)
+  await sizeOutput(page, 120 + oneBar)
+  await expect.poll(() => resultTabsFold(page)).toBe('none')
+  await expect.poll(() => resultsToolbarFit(page)).toMatchObject({ fits: true, rows: 2 * oneBar })
   const inPanel = locator => locator.evaluate(element => { const box = element.getBoundingClientRect(), panel = element.closest('[role="tabpanel"]').getBoundingClientRect(); return box.height > 0 && box.top >= panel.top - 0.5 && box.bottom <= panel.bottom + 0.5 })
   await expect.poll(() => inPanel(anyResultGrid(page).getByRole('columnheader').first())).toBe(true)
   await expect.poll(() => inPanel(gridCell(anyResultGrid(page), 0, 0))).toBe(true)
+  const count = foldedCount(page)
+  await expect(count).toHaveText('2')
+  await expect(count).toHaveAttribute('title', /Go to Result.*(?:Shift|⇧).*O/i)
+  await expect(count).toBeInViewport({ ratio: 1 })
+  await count.press('Enter')
+  await expect(resultsPickerFilter(page)).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(count).toBeFocused()
+  await count.click()
+  await resultsPickerOption(page, 'Result 2, Table').click()
+  await expect(resultGrid(page, 'Result 2')).toBeFocused()
+  await outputView(page, 'Messages').click()
+  await outputView(page, /^Results\b/).click()
+  await expect(resultGrid(page, 'Result 2')).toBeVisible()
+  await expect(resultsPicker(page)).toHaveCount(0)
+  // With room for just one row of tabs, the selected result is visible again.
+  await sizeOutput(page, 138 + 2 * oneBar)
+  await expect.poll(() => resultTabsFold(page)).toBe('one')
+  await expect(resultTab(page, 'Result 2')).toHaveAttribute('aria-selected', 'true')
+  await expect(count).toHaveCount(0)
   // The Pivot builder at the output's default height (262 px): a Pivot built and then a build refused leave its fields their
   // room (the note and the reason are among them), the reason in view, and Build Pivot whole.
   expect(await sizeOutput(page, 420)).toBeGreaterThanOrEqual(400)
   await run('-- varia-fake: sets=W1*400')
+  await sizeOutput(page, 120)
+  await expect.poll(() => resultTabsFold(page)).toBe('none')
+  await expect(count).toHaveCount(0)
+  await sizeOutput(page, 420)
   await moreResultsTools(page).click()
   await resultsToolsMenu(page).getByRole('menuitem', { name: 'Pivot Results…', exact: true }).click()
   const builder = pivotPanel(page)
@@ -476,7 +548,16 @@ try {
     const box = button.getBoundingClientRect(), panel = button.closest('aside').getBoundingClientRect()
     return box.height > 0 && box.top >= panel.top - 0.5 && box.bottom <= panel.bottom + 0.5
   })
+  // At minimum height the two toolbar rows leave less room than the drawer header and footer together.
+  await sizeOutput(page, 120)
+  await expect.poll(() => resultsToolbarFit(page)).toMatchObject({ fits: true, rows: 2 * oneBar })
+  await builder.getByRole('button', { name: 'Build Pivot', exact: true }).scrollIntoViewIfNeeded()
+  await expect.poll(buildWhole).toBe(true)
   await build()
+  await sizeOutput(page, 420)
+  await resizePane(originalWidth)
+  await resizeContent(application, page, 1100, 900)
+  await expect.poll(() => resultsToolbarFit(page)).toMatchObject({ fits: true, rows: oneBar })
   await expect(viewTabs(page).getByRole('tab')).toHaveCount(2)
   await sizeOutput(page, 262)
   await builder.getByRole('combobox', { name: 'Column group', exact: true }).selectOption({ label: 'key' })
@@ -501,7 +582,7 @@ try {
   await expect.poll(buildWhole).toBe(true)
   await builder.getByRole('button', { name: 'Close Pivot', exact: true }).click()
   expect(await sizeOutput(page, 420)).toBeGreaterThanOrEqual(400)
-  console.log('Grouped results checks: a narrow pane folds the results toolbar with ⋯ holding every tool, a 128-character name is cut in its tab, caption and picker row without pushing anything out, the search field keeps its whole placeholder, a short pane keeps the toolbar one row and Build Pivot whole, and a refused build leaves the Pivot builder its fields.')
+  console.log('Grouped results checks: a narrow pane folds the results toolbar with ⋯ holding every tool, a 128-character name is cut in its tab, caption and picker row without pushing anything out, the search field keeps its whole placeholder, a short pane keeps the result picker and Build Pivot, and a refused build leaves the Pivot builder its fields.')
 
   // 10. Popped out, Results shows the same names, and its toolbar folds to the popout's width, its ⋯ opening there.
   const popout = await moveQueryToWindow(application, activeDocument(page))
@@ -535,6 +616,15 @@ try {
     await expect.poll(async () => (await resultsToolbarFit(popout)).fits).toBe(true)
   }
   await popoutWidth(900)
+  // Measure the content, including any difference between the window width and the pane below the editor.
+  const windowFrame = 900 - await measuredWidth()
+  for (const width of [730, 729]) {
+    await popoutWidth(width + windowFrame)
+    await expect.poll(measuredWidth).toBe(width)
+    await expect.poll(() => resultsToolbarFit(popout)).toMatchObject({ fits: true, rows: width === 730 ? oneBar : 2 * oneBar })
+    await expect(viewTabs(popout)).toBeVisible()
+  }
+  await popoutWidth(900)
   await outputPosition(popout).click()
   await expect(outputSash(popout)).toHaveAttribute('aria-orientation', 'vertical')
   // The toolbar reaches the divider, but both pixels to either side still take a drag.
@@ -545,16 +635,16 @@ try {
     return box.width === 1 && box.right === sash.nextElementSibling.getBoundingClientRect().left &&
       [-1.5, 2.5].every(dx => document.elementFromPoint(box.left + dx, y) === sash)
   })).toBe(true)
-  // A non-round split can produce a 399.98px CSS box that offsetWidth reports as 400.
+  // A non-round split can produce a 729.98px CSS box that offsetWidth reports as 730.
   // Use exactly 1,000px for the two surfaces and measure CSS widths at the actual container breakpoints.
   const available = () => outputSash(popout).evaluate(sash => sash.parentElement.clientWidth - sash.offsetWidth)
   const wideWindow = 900 + 1000 - await available()
   await popoutWidth(wideWindow)
   await expect.poll(available).toBe(1000)
-  await checkWidth(600)
-  await expect.poll(async () => (await resultsToolbarFit(popout)).fold).toMatch(/^export layout/)
+  await checkWidth(579)
+  await expect.poll(() => resultsToolbarFit(popout)).toMatchObject({ fits: true, rows: 2 * oneBar })
   // The outcome outlasts every tool that folds.
-  expect((await runSummaryShown(popout)).join(' ')).toMatch(/^Completed/)
+  await expect.poll(async () => (await runSummaryShown(popout)).join(' ')).toMatch(/^Completed · [\d,]+ rows?/)
   expect((await resultsToolbarFit(popout)).fits).toBe(true)
   expect(await searchPlaceholderFit(popout)).toMatchObject({ fits: true })
   // The summary keeps its room, so the Show group is whole only in a wider pane, and
@@ -677,11 +767,11 @@ try {
   await toggle('Cell Preview Panel')
   await expect(cellPreview(popout)).toHaveCount(0)
   console.log('Folded Results panels keep a usable grid, return focus on Escape and preserve a pinned cell across widths.')
-  await checkWidth(400)
-  await expect.poll(() => resultsToolbarFit(popout)).toMatchObject({ fits: true, rows: tall })
+  await checkWidth(730)
+  await expect.poll(() => resultsToolbarFit(popout)).toMatchObject({ fits: true, rows: oneBar })
   await expect(moreResultsTools(popout)).toBeInViewport({ ratio: 1 })
-  await checkWidth(399)
-  await expect.poll(async () => (await resultsToolbarFit(popout)).rows).toBeGreaterThan(tall)
+  await checkWidth(729)
+  await expect.poll(() => resultsToolbarFit(popout)).toMatchObject({ fits: true, rows: 2 * oneBar })
   // With the tools on their own row, how the run ended stays in the first, between the views and the output's buttons.
   await expect.poll(async () => (await runSummaryShown(popout)).join(' ')).toMatch(/^Completed/)
   const [statusBox, viewBox, toolsBox] = await Promise.all([outputStatus(popout), outputView(popout, 'Messages'), outputPosition(popout)].map(element => element.boundingBox()))
@@ -689,7 +779,7 @@ try {
   expect(statusBox.x + statusBox.width).toBeLessThanOrEqual(toolsBox.x)
   expect(statusBox.y).toBeLessThan(viewBox.y + viewBox.height)
   await checkWidth(240)
-  await expect.poll(async () => (await resultsToolbarFit(popout)).rows).toBeGreaterThan(tall)
+  await expect.poll(() => resultsToolbarFit(popout)).toMatchObject({ fits: true, rows: 2 * oneBar })
   const narrowTools = resultsToolbar(popout)
   await narrowTools.getByRole('button', { name: 'Columns', exact: true }).click()
   const narrowFind = narrowTools.getByRole('textbox', { name: 'Search column names', exact: true })
@@ -720,6 +810,13 @@ try {
   await expect(outputSash(popout)).toHaveAttribute('aria-orientation', 'horizontal')
   await expect(outputPosition(popout)).toHaveAccessibleName(/below/i)
   await sizeOutput(popout, 120)
+  await expect.poll(() => resultTabsFold(popout)).toBe('none')
+  await expect(foldedCount(popout)).toBeInViewport({ ratio: 1 })
+  await foldedCount(popout).click()
+  await expect(resultsPickerFilter(popout)).toBeFocused()
+  await expect(resultsPicker(page)).toHaveCount(0)
+  await popout.keyboard.press('Escape')
+  await expect(foldedCount(popout)).toBeFocused()
   await popoutWidth(wideWindow)
   await expect(outputSash(popout)).toHaveAttribute('aria-orientation', 'vertical')
   await expect.poll(measuredWidth).toBe(240)
@@ -764,6 +861,10 @@ try {
   await expect(second).toBeVisible()
   await expect(outputPane(first).locator(part.resultStack)).toBeVisible()
   await expect(resultTabs(second)).toBeVisible()
+  for (const group of [first, second]) {
+    await expect.poll(async () => (await outputPane(group).boundingBox()).width).toBeLessThan(730)
+    await expect.poll(() => resultsToolbarFit(group)).toMatchObject({ fits: true, rows: 2 * oneBar })
+  }
   await expect(selectedOnly(first)).toHaveAttribute('aria-pressed', 'true')
   await expect(columnProfile(second)).toHaveCount(0)
   await moreResultsTools(first).click()
@@ -884,6 +985,18 @@ try {
   await messagesSash(second).press('End')
   await stripValues(second)
   await expect(resultTab(second, 'Result 2')).toBeInViewport({ ratio: 1 })
+  // Only this half of the split has folded tabs. Pick the next result without leaving the keyboard.
+  await messagesStrip(second).click()
+  await sizeOutput(second, 180)
+  await expect.poll(() => resultTabsFold(second)).toBe('none')
+  await expect(foldedCount(first)).toHaveCount(0)
+  await expect(foldedCount(second)).toHaveText('2')
+  await foldedCount(second).press('Enter')
+  await expect(resultsPickerFilter(page)).toBeFocused()
+  await resultsPickerFilter(page).press('ArrowDown')
+  await expect(resultsPickerOption(page, 'Result 2, Table')).toHaveAttribute('aria-selected', 'true')
+  await page.keyboard.press('Enter')
+  await expect(resultGrid(second, 'Result 2')).toBeFocused()
   await editorTextbox(first).focus()
   const own = await moveQueryToWindow(application, activeDocument(page))
   own.on('pageerror', error => failures.push(error.message))

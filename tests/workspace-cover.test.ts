@@ -93,7 +93,7 @@ describe('what a workspace opens in the page\'s body', () => {
     }).map(file => file.replaceAll('\\', '/')).sort()
     expect(drawn).toEqual([
       // Drawn inside the workspace, which covers them with it.
-      ...['dock/DockShell.tsx', 'editor-groups/WorkbenchEditorArea.tsx', 'live/LiveChart.tsx', 'results/MessagesView.tsx'],
+      ...['dock/DockShell.tsx', 'editor-groups/WorkbenchEditorArea.tsx', 'grid/ResultsTabs.tsx', 'live/LiveChart.tsx', 'results/MessagesView.tsx'],
       // Shared by both workspaces: toasts, menus and the quick input (a key closes them first), a server dragged by the pointer, the hosts of modal dialogs and dialog windows.
       ...['App.tsx', 'editor-groups/ServerDropLayer.tsx', 'kit/ModalPortal.tsx', 'menus/MenuLayer.tsx', 'popouts/DialogWindow.tsx', 'quickinput/QuickInput.tsx'],
       // The status bar's, which it shows for their workspace only, or for both.

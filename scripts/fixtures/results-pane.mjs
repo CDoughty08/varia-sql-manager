@@ -103,7 +103,7 @@ export async function sizeResultStack(scope, height) {
 
 /** Request the extent along the split axis. The editor and output minima can limit it. */
 export async function sizeOutput(scope, target) {
-  // The separator anchors drags at integer CSS pixels. One pixel distinguishes the 399 and 400 px folds.
+  // The separator anchors drags at integer CSS pixels. One pixel distinguishes the 729 and 730 px layouts.
   const axis = await outputSash(scope).getAttribute('aria-orientation') === 'vertical' ? 'offsetWidth' : 'offsetHeight'
   const extent = () => outputPane(scope).evaluate((element, axis) => element[axis], axis)
   let current = await extent()
