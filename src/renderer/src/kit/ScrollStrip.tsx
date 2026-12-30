@@ -11,6 +11,8 @@ interface ScrollStripProps {
   /** Controls after the scrolling ones, always in view. */
   readonly end?: ReactNode
   readonly role?: 'toolbar' | 'group'
+  /** A narrow strip with readable text must not skip any of it between steps. */
+  readonly overlapSteps?: boolean
   /**
    * Where the scroll arrows go: around the controls, or both at the end of the strip, so one whose content grows once it is
    * shown never moves its controls, nor its arrows when something joins `end`. `between` puts both before `end`, so neither
@@ -23,7 +25,7 @@ interface ScrollStripProps {
 }
 
 /** A single row of mixed controls. Keep the original inputs, popovers and tab order intact at any width. */
-export default function ScrollStrip({ label, className, children, end, role = 'toolbar', arrows = 'around', chosen }: ScrollStripProps) {
+export default function ScrollStrip({ label, className, children, end, role = 'toolbar', arrows = 'around', chosen, overlapSteps }: ScrollStripProps) {
   const strip = useRef<HTMLDivElement>(null)
   const viewport = useRef<HTMLDivElement>(null)
   const content = useRef<HTMLDivElement>(null)
@@ -84,7 +86,7 @@ export default function ScrollStrip({ label, className, children, end, role = 't
       onClick={() => {
         if (blocked) return
         const view = viewport.current!
-        view.scrollLeft += stepScrollDelta(view.clientWidth, direction)
+        view.scrollLeft += overlapSteps ? direction * Math.ceil(view.clientWidth / 2) : stepScrollDelta(view.clientWidth, direction)
       }}>
       <Icon name={left ? 'chevron-left' : 'chevron-right'} />
     </button>

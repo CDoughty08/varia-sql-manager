@@ -533,7 +533,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
 
   // Delegations: Execution, Data Viewers, Perf & Portability
   useLongRuns(longRuns: Pick<LongRunService, 'begin'>): Disposable { return this.executionCtrl.useLongRuns(longRuns) }
-  startLocalExecution(input: SsisStartExecutionInput, packageName: string) { return this.executionCtrl.startLocalExecution(input, packageName) }
+  startLocalExecution(input: SsisStartExecutionInput, packageName: string, requestedAtMs?: number) { return this.executionCtrl.startLocalExecution(input, packageName, requestedAtMs) }
   resumeLocalExecution(runId: string) { return this.executionCtrl.resumeLocalExecution(runId) }
   stopLocalExecution(runId: string) { return this.executionCtrl.stopLocalExecution(runId) }
   toggleAttachedDataViewer(packageId: string, spec: SsisDataViewerAttachSpec) { return this.executionCtrl.toggleAttachedDataViewer(packageId, spec) }

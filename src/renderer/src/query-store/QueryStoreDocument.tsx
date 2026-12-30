@@ -19,6 +19,7 @@ import type { LocalTableData } from '../../../shared/results/local-table'
 import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
 import { LocalGrid } from '../grid/LocalGrid'
 import Icon from '../Icon'
+import { DocumentHeader } from '../kit/DocumentFrame'
 import ScrollStrip from '../kit/ScrollStrip'
 import EmptyState from '../kit/EmptyState'
 import InlineError from '../kit/InlineError'
@@ -248,6 +249,7 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
     )
   }
 
+  const modeTone = doc.disconnected ? 'info' : stateTone(doc.options?.actualState)
   const modeLabel = doc.disconnected ? 'Disconnected' : queryStoreStateLabel(doc.options?.actualState) ?? (doc.loadingOverview ? 'Loading…' : 'Unknown')
   const isProd = queryStore.isProduction(documentId)
   const needsRefresh = doc.awaitingPlanRefresh ? 'Refresh plan details before scripting or modifying this plan.' : undefined
@@ -290,17 +292,19 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
   return (
     <div ref={attach} className="qs-root document-frame" data-query-store={documentId} {...heldFocus}>
       {/* Single-row zero-shift toolbar */}
-      <ScrollStrip className="qs-toolbar" label="Query Store controls" arrows="between" end={<>
+      <ScrollStrip className="qs-toolbar" label="Query Store controls" arrows="between" overlapSteps end={<>
         <StateChipPopover
           open={statusPopoverOpen}
           onOpenChange={setStatusPopoverOpen}
-          tone={doc.disconnected ? 'info' : stateTone(doc.options?.actualState)}
+          tone={modeTone}
           placement="below"
           align="end"
           triggerAriaLabel={`Query Store status: ${modeLabel}`}
+          triggerTitle={modeLabel}
           triggerContent={
             <StatusPill
-              tone={doc.disconnected ? 'neutral' : doc.options?.actualState === 2 ? 'success' : doc.options?.actualState === 1 ? 'warning' : doc.options?.actualState === 3 ? 'critical' : 'neutral'}
+              tone={modeTone === 'error' ? 'critical' : modeTone === 'info' ? 'neutral' : modeTone}
+              icon={modeTone === 'info' ? 'info' : undefined}
               label={modeLabel}
               size="small"
             />
@@ -309,8 +313,8 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
         >
           <div className="qs-status-popover">
             <strong>{queryStoreSource(doc.serverLabel, doc.database)}</strong>
-            <p>Mode: {doc.options?.actualStateDesc ?? modeLabel}</p>
-            {doc.options && (
+            <p>Mode: {doc.disconnected ? modeLabel : doc.options?.actualStateDesc ?? modeLabel}</p>
+            {!doc.disconnected && doc.options && (
               <p>Storage: {doc.options.currentStorageSizeMb.toLocaleString()} / {doc.options.maxStorageSizeMb.toLocaleString()} MB</p>
             )}
             {doc.capabilities && !doc.capabilities.supportsWaitStats && (
@@ -331,14 +335,12 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
           <span className="document-verb-label">Refresh</span>
         </button>
       </>}>
-        <div className="qs-toolbar-group">
+        <div className="qs-toolbar-group" onFocus={event => {
+          // Chromium may leave a partly visible select clipped when Tab moves to it.
+          if (event.target.matches(':focus-visible')) event.target.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+        }}>
           {/* First, so a narrow pane that scrolls the controls still opens on the server they act on. */}
-          <span className="qs-db-badge" title={`${doc.serverLabel} / ${doc.database}`}>
-            <Icon name="database" />
-            <span>{doc.serverLabel}</span>
-            <span aria-hidden="true">/</span>
-            <span>{doc.database}</span>
-          </span>
+          <DocumentHeader id={documentId} title="Query Store" crumbs={[{ label: doc.serverLabel }, { label: doc.database }]} />
 
           <label className="qs-control">
             <span className="qs-control-label">View</span>

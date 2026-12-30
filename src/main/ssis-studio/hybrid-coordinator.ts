@@ -693,7 +693,7 @@ export class HybridExecutionCoordinator implements ISsisExecutionProvider {
     options?: SsisHostRequestOptions
   ): Promise<SsisHostMethods['ssisHost.winforms.open']['result']> {
     if (!this.remoteProvider.openWinForms) {
-      throw new Error(`${this.remoteProvider.label} does not support embedded WinForms streaming.`)
+      throw new Error(`${this.remoteProvider.label} does not support streaming the Windows SSIS editor.`)
     }
     return this.withRemoteStagedPayload(
       params,

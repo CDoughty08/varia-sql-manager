@@ -171,6 +171,22 @@ describe('SSIS toolbar overflow', () => {
     expect(choice.hasAttribute('data-overflowed')).toBe(false)
   })
 
+  it('turns a row of choices into its list before it folds the main button', () => {
+    const bar = toolbar(600, '<span data-overflow-choice style="width: 340px"><button aria-selected="true">All</button></span><select></select><button data-overflow-item="main">Validate</button><button data-overflow-item>Clear</button>')
+    const choice = bar.querySelector('[data-overflow-choice]')!, list = bar.querySelector('select')!
+    Object.defineProperty(list, 'style', { get: () => choice.hasAttribute('data-overflowed') ? {} : { display: 'none' } })
+    expect(fitToolbar(bar)).toEqual([])
+    bar.dataset.width = '480'
+    expect(fitToolbar(bar).map(item => item.textContent)).toEqual(['Clear'])
+    expect(choice.hasAttribute('data-overflowed')).toBe(false)
+    // The row alone would fit here, without the main button.
+    for (const width of ['400', '240']) {
+      bar.dataset.width = width
+      expect(fitToolbar(bar).map(item => item.textContent), width).not.toContain('Validate')
+      expect(choice.hasAttribute('data-overflowed')).toBe(true)
+    }
+  })
+
   it('never folds unmarked content', () => {
     const bar = toolbar(100, '<select></select><input><button>Save</button>')
     expect(fitToolbar(bar)).toEqual([])

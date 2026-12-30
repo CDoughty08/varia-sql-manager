@@ -297,6 +297,19 @@ try {
   const sixParams = queryBar(page).getByRole('button', { name: /^Parameters \(6\)/ })
   await expect(sixParams).toBeVisible()
   await expectTarget()
+  const sessionChip = queryBar(page).getByRole('button', { name: /^Session(?:$|:)/ })
+  const sessionDialog = page.getByRole('dialog', { name: 'Tab session', exact: true })
+  const frame = panel => panel.evaluate(element => {
+    const style = getComputedStyle(element)
+    return [style.borderTopColor, style.boxShadow]
+  })
+  await sessionChip.press('ArrowDown')
+  await expect(sessionDialog).toBeInViewport({ ratio: 1 })
+  await expect(sessionDialog.getByRole('radio', { name: 'Session', exact: true })).toBeFocused()
+  const plainFrame = await frame(sessionDialog)
+  await page.keyboard.press('Escape')
+  await expect(sessionDialog).toHaveCount(0)
+  await expect(sessionChip).toBeFocused()
   await sixParams.click()
   for (const letter of 'abcde') await paramsDialog.getByLabel('Value for @' + letter, { exact: true }).fill('abc')
   await page.keyboard.press('Escape')
@@ -393,6 +406,8 @@ try {
   const regionInput = paramsDialog.getByLabel('Value for @region', { exact: true })
   await expect(regionInput).toHaveAttribute('aria-invalid', 'true')
   await expect(regionInput).toBeFocused()
+  await expect(paramsDialog).toHaveAttribute('data-tone', 'error')
+  expect(await frame(paramsDialog)).not.toEqual(plainFrame)
   await page.keyboard.press('Escape')
   await expect(paramsDialog).toHaveCount(0)
 
@@ -407,6 +422,8 @@ try {
   await page.keyboard.type('us-east1')
   await expect(regionInput).toHaveValue('us-east1')
   await expect(regionInput).not.toHaveAttribute('aria-invalid', 'true')
+  await expect(paramsDialog).toHaveAttribute('data-tone', 'info')
+  await expect.poll(() => frame(paramsDialog)).toEqual(plainFrame)
   await paramsDialog.getByRole('button', { name: 'Close', exact: true }).click()
   await expect(paramsDialog).toHaveCount(0)
 

@@ -23,6 +23,8 @@ import ToolbarOverflow, { overflowFigure, overflowItem } from './ToolbarOverflow
 
 export interface ExecutionTimelineDockProps {
   readonly snapshot: SsisPerfSnapshot | null
+  /** The package is starting, so no task can have run yet. */
+  readonly starting?: boolean
   readonly selectedNodeId?: string | null
   readonly heatMapEnabled?: boolean
   readonly onToggleHeatMap?: () => void
@@ -282,6 +284,7 @@ function statusChip({ source, status }: SsisPerfSnapshot): Omit<RunStatusChip, '
 export default function ExecutionTimelineDock({
   snapshot,
   selectedNodeId,
+  starting = false,
   heatMapEnabled = false,
   onToggleHeatMap,
   onOpenImportSsisDb,
@@ -328,12 +331,12 @@ export default function ExecutionTimelineDock({
 
   if (!snapshot) {
     return <div className="ssis-gantt-dock" role="region" aria-label="Execution Timeline">
-      <EmptyState
+      {starting ? <EmptyState icon="graph" title="Starting the package…" detail="Tasks appear here as they start." /> : <EmptyState
         icon="graph"
         title="No timeline yet"
         detail="Run this package, or import a past run from SSISDB, to see when each task ran and for how long."
         actions={onOpenImportSsisDb ? [{ label: 'Import SSISDB Run', run: onOpenImportSsisDb }] : []}
-      />
+      />}
     </div>
   }
 
@@ -513,7 +516,7 @@ export default function ExecutionTimelineDock({
 
     {rowComputed.length === 0 ? <EmptyState
       icon="graph"
-      title={criticalOnly ? 'Nothing on the critical path' : isLive ? 'Waiting for the first task…' : 'No tasks in this run'}
+      title={criticalOnly ? 'Nothing on the critical path' : isLive ? starting ? 'Starting the package…' : 'Waiting for the first task…' : 'No tasks in this run'}
       detail={criticalOnly ? 'Turn off Critical Path to see every task.' : isLive ? 'Tasks appear here as they start.' : 'The run recorded no task times.'}
     /> : <div className="ssis-gantt-rows" role="tree" aria-label="Execution timeline hierarchy">
       {rowComputed.map(({ row, rowIsRunning, maxEndMs, totalDurationMs }) => {

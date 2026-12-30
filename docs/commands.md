@@ -628,14 +628,14 @@ keys it uses are listed below.
 | Expand SSIS Container (not in the palette) | `ssisCanvas.expandContainer` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Expand Container |
 | Open Event Handlers (not in the palette) | `ssisCanvas.openEventHandlers` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Event Handlers (OnError)… |
 | Auto-Arrange SSIS Canvas | `ssisCanvas.autoLayout` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Auto-Arrange |
-| Set Constraint to Success (not in the palette) | `ssisCanvas.constraintSuccess` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Success |
-| Set Constraint to Failure (not in the palette) | `ssisCanvas.constraintFailure` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Failure |
-| Set Constraint to Completion (not in the palette) | `ssisCanvas.constraintCompletion` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Completion |
+| Set Constraint to Success (not in the palette) | `ssisCanvas.constraintSuccess` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen`; checked when `ssisCanvasConstraintValue == 'Success'` | SSIS Control Flow canvas context menu › Success |
+| Set Constraint to Failure (not in the palette) | `ssisCanvas.constraintFailure` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen`; checked when `ssisCanvasConstraintValue == 'Failure'` | SSIS Control Flow canvas context menu › Failure |
+| Set Constraint to Completion (not in the palette) | `ssisCanvas.constraintCompletion` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen`; checked when `ssisCanvasConstraintValue == 'Completion'` | SSIS Control Flow canvas context menu › Completion |
 | Switch Constraint to Logical OR (not in the palette) | `ssisCanvas.constraintLogicalOr` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Switch to Logical OR |
 | Switch Constraint to Logical AND (not in the palette) | `ssisCanvas.constraintLogicalAnd` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Switch to Logical AND |
 | Edit Script… | `ssisCanvas.editScript` | F7 (`ssisCanvasFocus && !textInputFocus`) | F7 (`ssisCanvasFocus && !textInputFocus`) | F7 (`ssisCanvasFocus && !textInputFocus`) | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Edit Script… |
 | Edit SSIS Item… (not in the palette) | `ssisCanvas.edit` | Enter (`ssisCanvasSurfaceFocus && !textInputFocus`) | Enter (`ssisCanvasSurfaceFocus && !textInputFocus`) | ↩ (`ssisCanvasSurfaceFocus && !textInputFocus`) | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Edit… |
-| Open Native SSIS Editor (WinForms)… (not in the palette) | `ssisCanvas.openWinFormsEditor` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Open Native SSIS Editor (WinForms)… |
+| Open Windows SSIS Editor… (not in the palette) | `ssisCanvas.openWinFormsEditor` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Open Windows SSIS Editor… |
 | Properties (not in the palette) | `ssisCanvas.openProperties` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Properties |
 | Find in SSIS Solution… | `ssis.findInSolution` | Ctrl+Shift+F | Ctrl+Shift+F | ⇧⌘F | `ssisStudioEnabled && ssisSolutionOpen` | — |
 | Find All SSIS References | `ssis.findAllReferences` | Shift+F12 | Shift+F12 | ⇧F12 | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Find All References; SSIS Solution Explorer context menu › Find All References |
@@ -1628,14 +1628,14 @@ Right-click a task, container, component, precedence constraint, path, or empty 
 | --- | --- | --- | --- |
 | `0_editor` | Edit **S**cript… | `ssisCanvas.editScript` | `ssisCanvasTargetKind == 'task' && ssisCanvasTargetIsScript && !ssisCanvasMultiSelected` |
 | `0_editor` | Ed**i**t… | `ssisCanvas.edit` | `(ssisCanvasTargetKind == 'task' \|\| ssisCanvasTargetKind == 'container' \|\| (ssisCanvasTargetKind == 'constraint' && !ssisCanvasIsDataFlow)) && !ssisCanvasMultiSelected` |
-| `0_editor` | Open Native SSIS Editor (**W**inForms)… | `ssisCanvas.openWinFormsEditor` | `ssisCanvasTargetKind == 'task' && !ssisCanvasMultiSelected && !ssisCanvasIsDataFlow` |
+| `0_editor` | Open **W**indows SSIS Editor… | `ssisCanvas.openWinFormsEditor` | `ssisCanvasTargetKind == 'task' && !ssisCanvasMultiSelected && !ssisCanvasIsDataFlow` |
 | `0_editor` | Attach Data **V**iewer | `ssisCanvas.attachDataViewer` | `ssisCanvasTargetKind == 'constraint' && ssisCanvasIsDataFlow` |
 | `1_constraint` | **S**uccess | `ssisCanvas.constraintSuccess` | `ssisCanvasTargetKind == 'constraint' && !ssisCanvasIsDataFlow` |
 | `1_constraint` | **F**ailure | `ssisCanvas.constraintFailure` | `ssisCanvasTargetKind == 'constraint' && !ssisCanvasIsDataFlow` |
 | `1_constraint` | C**o**mpletion | `ssisCanvas.constraintCompletion` | `ssisCanvasTargetKind == 'constraint' && !ssisCanvasIsDataFlow` |
 | `1_edit` | **R**ename | `ssisCanvas.rename` | `(ssisCanvasTargetKind == 'task' \|\| ssisCanvasTargetKind == 'container') && !ssisCanvasMultiSelected` |
-| `1_edit` | Disa**b**le | `ssisCanvas.disable` | `(ssisCanvasTargetKind == 'task' \|\| ssisCanvasTargetKind == 'container') && !ssisCanvasNodeDisabled && !ssisCanvasIsDataFlow` |
-| `1_edit` | **E**nable | `ssisCanvas.enable` | `(ssisCanvasTargetKind == 'task' \|\| ssisCanvasTargetKind == 'container') && ssisCanvasNodeDisabled && !ssisCanvasIsDataFlow` |
+| `1_edit` | Disa**b**le | `ssisCanvas.disable` | `(ssisCanvasTargetKind == 'task' \|\| ssisCanvasTargetKind == 'container' \|\| ssisCanvasTargetKind == 'constraint') && !ssisCanvasNodeDisabled && !ssisCanvasIsDataFlow` |
+| `1_edit` | **E**nable | `ssisCanvas.enable` | `(ssisCanvasTargetKind == 'task' \|\| ssisCanvasTargetKind == 'container' \|\| ssisCanvasTargetKind == 'constraint') && ssisCanvasNodeDisabled && !ssisCanvasIsDataFlow` |
 | `1_edit` | **C**ollapse Container | `ssisCanvas.collapseContainer` | `ssisCanvasTargetKind == 'container' && !ssisCanvasContainerCollapsed && !ssisCanvasIsDataFlow` |
 | `1_edit` | E**x**pand Container | `ssisCanvas.expandContainer` | `ssisCanvasTargetKind == 'container' && ssisCanvasContainerCollapsed && !ssisCanvasIsDataFlow` |
 | `2_logic` | Switch to Lo**g**ical OR | `ssisCanvas.constraintLogicalOr` | `ssisCanvasTargetKind == 'constraint' && !ssisCanvasConstraintOr && !ssisCanvasIsDataFlow` |
@@ -2129,7 +2129,7 @@ use focus keys, and context-menu items may also use the target keys of their own
 | `ssisCanvasMultiSelected` | boolean | target | Multiple nodes are selected in the SSIS Studio canvas when the context menu opens. |
 | `ssisCanvasNodeDisabled` | boolean | target | The SSIS Studio canvas node or constraint the context menu is for is disabled. |
 | `ssisCanvasContainerCollapsed` | boolean | target | The SSIS Studio container the context menu is for is currently collapsed. |
-| `ssisCanvasConstraintValue` | `''`, `'Success'`, `'Failure'`, `'Completion'` | target | The outcome value of the SSIS precedence constraint the context menu is for ('Success', 'Failure', or 'Completion'), or ''. |
+| `ssisCanvasConstraintValue` | `''`, `'Success'`, `'Failure'`, `'Completion'` | state | The outcome value of the SSIS precedence constraint the context menu is for ('Success', 'Failure', or 'Completion'), or ''. |
 | `ssisCanvasConstraintOr` | boolean | target | The SSIS precedence constraint the context menu is for uses Logical OR (LogicalAnd is false). |
 | `ssisCanvasIsDataFlow` | boolean | target | The SSIS Studio canvas the context menu opened on is a Data Flow designer canvas rather than Control Flow or Event Handlers. |
 | `ssisCanvasTargetIsScript` | boolean | target | The SSIS Studio canvas node the context menu is for is a Script Task or Data Flow Script Component. |

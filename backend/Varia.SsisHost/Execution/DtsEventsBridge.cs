@@ -253,6 +253,8 @@ internal sealed class DtsEventsBridge : IDynamicMethodBridge
     private readonly int maxSpans;
     private readonly ConcurrentDictionary<string, ConcurrentStack<ActiveSpanStart>> activeSpans = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, bool> failedNodes = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>The nodes with a reason in the log as an error, so that Varia's own lines about the failure are not further errors.</summary>
+    private readonly ConcurrentDictionary<string, bool> reportedNodes = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, long> cumulativePipelineRows = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, ConcurrentDictionary<string, long>> taskPathRows = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> suppressedTapComponents = new(StringComparer.OrdinalIgnoreCase);
@@ -518,6 +520,10 @@ internal sealed class DtsEventsBridge : IDynamicMethodBridge
         var startedAtMs = ToElapsedMsSinceRunStart(Stopwatch.GetTimestamp());
         // Clear any prior failure flag for this node so a subsequent succeeding loop iteration is not marked failed.
         ClearFailed(id, refId, name);
+        foreach (var known in new[] { id, refId, name })
+        {
+            if (!string.IsNullOrWhiteSpace(known)) reportedNodes.TryRemove(known!.Trim(), out _);
+        }
         var nodeId = Clip(key!.Trim(), ExecutionEventBatcher.MaxSourceChars);
         var parentNodeId = !string.IsNullOrWhiteSpace(parentId)
             ? Clip(parentId!.Trim(), ExecutionEventBatcher.MaxSourceChars)
@@ -618,7 +624,7 @@ internal sealed class DtsEventsBridge : IDynamicMethodBridge
                 : "succeeded";
 
         batcher.EnqueueLog(
-            status == "failed" ? "error" : "info",
+            status == "failed" && !IsReported(id, refId, name) ? "error" : "info",
             name ?? key!,
             $"Finished '{name ?? key}' ({status}, {durationMs} ms).");
 
@@ -683,7 +689,9 @@ internal sealed class DtsEventsBridge : IDynamicMethodBridge
             durationMs = endedAtMs - startedAtMs;
         }
         batcher.EnqueueNodeStatus(id, refId, name, "failed", durationMs, startedAtMs, endedAtMs, active?.ParentNodeId, active?.Kind);
-        batcher.EnqueueLog("error", name ?? id ?? "Task", $"Task '{name ?? id ?? "Task"}' failed.");
+        var reported = IsReported(id, refId, name);
+        MarkReported(key);
+        batcher.EnqueueLog(reported ? "info" : "error", name ?? id ?? "Task", $"Task '{name ?? id ?? "Task"}' failed.");
     }
 
     private void HandleError(object?[] args)
@@ -706,6 +714,7 @@ internal sealed class DtsEventsBridge : IDynamicMethodBridge
             if (!string.IsNullOrWhiteSpace(subComp) && !string.Equals(subComp, sourceName, StringComparison.OrdinalIgnoreCase))
                 sourceName = $"{sourceName} ({subComp})";
             MarkFailed(id, refId, name ?? args[0]?.ToString());
+            MarkReported(id ?? refId ?? name ?? args[0]?.ToString());
         }
         else if (args.Length == 3)
         {
@@ -713,12 +722,14 @@ internal sealed class DtsEventsBridge : IDynamicMethodBridge
             code = TryToInt64(args[1]);
             description = args[2]?.ToString() ?? string.Empty;
             MarkFailed(null, null, sourceName);
+            MarkReported(sourceName);
         }
         else
         {
             sourceName = args.Length > 0 ? (args[0]?.ToString() ?? "SSIS") : "SSIS";
             description = args.Length > 1 ? (args[1]?.ToString() ?? string.Empty) : "Execution error.";
             MarkFailed(null, null, sourceName);
+            MarkReported(sourceName);
         }
 
         batcher.EnqueueLog("error", sourceName, string.IsNullOrWhiteSpace(description) ? "Execution error." : description, code);
@@ -913,6 +924,19 @@ internal sealed class DtsEventsBridge : IDynamicMethodBridge
         if (!string.IsNullOrWhiteSpace(id)) failedNodes[id!.Trim()] = true;
         if (!string.IsNullOrWhiteSpace(refId)) failedNodes[refId!.Trim()] = true;
         if (!string.IsNullOrWhiteSpace(name)) failedNodes[name!.Trim()] = true;
+    }
+
+    /// <summary>By name only where nothing better is known: two tasks in different containers can have one name.</summary>
+    private void MarkReported(string? key)
+    {
+        if (!string.IsNullOrWhiteSpace(key)) reportedNodes[key!.Trim()] = true;
+    }
+
+    private bool IsReported(string? id, string? refId, string? name)
+    {
+        return (!string.IsNullOrWhiteSpace(id) && reportedNodes.ContainsKey(id!.Trim()))
+            || (!string.IsNullOrWhiteSpace(refId) && reportedNodes.ContainsKey(refId!.Trim()))
+            || (!string.IsNullOrWhiteSpace(name) && reportedNodes.ContainsKey(name!.Trim()));
     }
 
     private void ClearFailed(string? id, string? refId, string? name)

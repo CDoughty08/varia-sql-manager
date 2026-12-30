@@ -135,7 +135,7 @@ public sealed class ExecutePackageTaskRunner : ISsisTaskRunner
         var childResult = await childExecutor.ExecutePackageAsync(childPackage, childOptions, cancellationToken).ConfigureAwait(false);
         return childResult.Succeeded
             ? SsisTaskExecutionOutcome.Success()
-            : SsisTaskExecutionOutcome.Failure($"Child package '{childPackage.ObjectName}' failed: {childResult.Message}");
+            : SsisTaskExecutionOutcome.Failure($"Child package '{childPackage.ObjectName}' failed: {childResult.Message}") with { ErrorLogged = childResult.ErrorCount > 0 };
     }
 
     private static string? GetPropertyOverride(SsisTaskExecutionContext context, string propertyName) =>

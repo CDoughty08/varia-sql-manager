@@ -1088,8 +1088,8 @@ public sealed class RpcModeHandler : IDisposable
 
             var ok = errorCount == 0;
             var summaryMessage = ok
-                ? $"Local .NET validation succeeded for '{pkg.ObjectName}' ({warningCount} warning(s), {infoCount} info)."
-                : $"Local .NET validation failed for '{pkg.ObjectName}' with {errorCount} error(s) and {warningCount} warning(s).";
+                ? $"Local .NET validation succeeded for '{pkg.ObjectName}' ({warningCount} {(warningCount == 1 ? "warning" : "warnings")}, {infoCount} info)."
+                : $"Local .NET validation failed for '{pkg.ObjectName}' with {errorCount} {(errorCount == 1 ? "error" : "errors")} and {warningCount} {(warningCount == 1 ? "warning" : "warnings")}.";
 
             return Task.FromResult<object>(new Dictionary<string, object?>(StringComparer.Ordinal)
             {

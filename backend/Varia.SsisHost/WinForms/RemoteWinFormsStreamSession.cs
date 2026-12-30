@@ -62,7 +62,7 @@ internal sealed class WindowsInteractiveDesktopProbe : IInteractiveDesktopProbe
                 isSession0: true,
                 isLocked: false,
                 desktopName: null,
-                reason: "Remote WinForms streaming cannot run in Session 0 (Windows Service). Switch the remote host to User-Session mode or use Windows Server RDS RemoteApp.");
+                reason: "The remote Windows SSIS editor cannot be streamed in Session 0 (Windows Service). Switch the remote host to User-Session mode or use Windows Server RDS RemoteApp.");
         }
 
         if (!Environment.UserInteractive)
@@ -95,7 +95,7 @@ internal sealed class WindowsInteractiveDesktopProbe : IInteractiveDesktopProbe
                 isSession0: false,
                 isLocked: true,
                 desktopName: null,
-                reason: "The Windows host desktop is currently locked. Unlock the interactive host session before streaming native WinForms UI.");
+                reason: "The Windows host desktop is currently locked. Unlock the interactive host session before streaming the Windows SSIS editor.");
         }
 
         var hDesktop = OpenInputDesktop(0, false, DesktopReadObjects);
@@ -2061,7 +2061,7 @@ internal sealed class Win32RemoteWinFormsInputInjector : IRemoteWinFormsInputInj
 internal sealed class RemoteWinFormsStreamSession : IDisposable
 {
     public const string HostDesktopVisibilityWarning =
-        "The native WinForms dialog is currently visible on the interactive Windows host desktop.";
+        "The Windows SSIS editor is currently visible on the interactive Windows host desktop.";
 
     private readonly string sessionId;
     private readonly WinFormsModalTracker modalTracker;
@@ -2125,7 +2125,7 @@ internal sealed class RemoteWinFormsStreamSession : IDisposable
         {
             throw new RequestException(
                 "WINFORMS_DESKTOP_UNAVAILABLE",
-                status.Reason ?? "Interactive Windows desktop is unavailable for remote WinForms streaming.");
+                status.Reason ?? "Interactive Windows desktop is unavailable for the remote Windows SSIS editor.");
         }
         return status;
     }

@@ -534,7 +534,10 @@ static class SsisRunnerChecks
             targetBand = "16.0",
         });
         var valOkOut = valOkRes.GetProperty("result");
+        var valOkMsg = valOkOut.GetProperty("message").GetString() ?? string.Empty;
         check(valOkOut.GetProperty("ok").GetBoolean(), $"ssisHost.exec.validate succeeds for portable package (got: {valOkOut.GetRawText()})");
+        check(!valOkMsg.Contains("warning(s)", StringComparison.Ordinal) && !valOkMsg.Contains("error(s)", StringComparison.Ordinal),
+            $"UI-262: validation success message uses real plurals (got: {valOkMsg})");
 
         var winOnlyXml = BuildWindowsOnlyPackageXml();
         var (valFailRes, _) = SendAndRead(clientToServer, reader, 17, "ssisHost.exec.validate", new
@@ -545,8 +548,11 @@ static class SsisRunnerChecks
             targetBand = "16.0",
         });
         var valFail = valFailRes.GetProperty("result");
+        var valFailMsg = valFail.GetProperty("message").GetString() ?? string.Empty;
         check(!valFail.GetProperty("ok").GetBoolean() && valFail.GetProperty("errorCount").GetInt32() > 0,
             "ssisHost.exec.validate reports error blockers for Windows-only Excel/ACE package");
+        check(!valFailMsg.Contains("warning(s)", StringComparison.Ordinal) && !valFailMsg.Contains("error(s)", StringComparison.Ordinal),
+            $"UI-262: validation failure message uses real plurals (got: {valFailMsg})");
         // The Problems panel jumps by where a finding is: a portability rule and a lint rule name a connection alike.
         var valPlaces = valFail.GetProperty("diagnostics").EnumerateArray()
             .Select(d => (Object: d.TryGetProperty("objectName", out var o) ? o.GetString() : null, Surface: d.TryGetProperty("surface", out var p) ? p.GetString() : null)).ToList();

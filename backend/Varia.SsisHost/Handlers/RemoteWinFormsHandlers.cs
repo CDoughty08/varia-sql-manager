@@ -50,7 +50,7 @@ internal sealed class WinFormsInputHandler : ISsisHostHandler
         if (kind != "mouseMove" && kind != "mouseDown" && kind != "mouseUp" && kind != "doubleClick" && kind != "mouseWheel"
             && kind != "keyDown" && kind != "keyUp" && kind != "textInput")
         {
-            throw new RequestException("INVALID_PARAMS", "Unsupported WinForms input kind.");
+            throw new RequestException("INVALID_PARAMS", "Unsupported input kind for the Windows SSIS editor.");
         }
 
         var x = ReadOptionalDouble(parameters, "x", 0.0, -32768.0, 32768.0);

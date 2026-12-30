@@ -33,6 +33,8 @@ const REVEAL_MARGIN = 16
 const FIT_MARGIN = 8
 /** Below this the data flow canvas draws no path labels, and names can hardly be read. */
 export const MIN_READABLE_SCALE = 0.35
+/** Lowest zoom scale Fit to view and manual zoom-out accept so very large diagrams can still fit inside the viewport. */
+export const MIN_FIT_SCALE = 0.05
 
 /** Whether a canvas has room for the minimap beside its zoom buttons; styles.css hides it in a smaller one. */
 export const minimapFits = ({ width, height }: Size) => width >= 440 && height >= 320
@@ -58,7 +60,7 @@ interface Insets { readonly top: number; readonly right?: number; readonly botto
 
 function fitWithin(bounds: Rect, width: number, height: number, { top, right = 0, bottom = 0 }: Insets): Camera {
   const roomX = width - right, roomY = height - top - bottom
-  const scale = Math.max(0.2, Math.min(1, fit(bounds, Math.max(120, roomX), Math.max(120, roomY)).scale))
+  const scale = Math.max(MIN_FIT_SCALE, Math.min(1, fit(bounds, Math.max(120, roomX), Math.max(120, roomY)).scale))
   return {
     scale,
     x: Math.round((roomX - bounds.width * scale) / 2 - bounds.x * scale),
@@ -107,7 +109,7 @@ function clearOfNav(camera: Camera, content: Rect, viewport: Size, overlays: Can
   for (const right of [0, minimap?.width ?? 0]) for (const left of [0, nav.width]) for (const bottom of [0, nav.height, minimap?.height ?? 0]) {
     const roomX = width - left - right, roomY = height - top - bottom
     const scale = Math.min(camera.scale, scaleWithin(content, roomX, roomY))
-    if (scale < Math.max(0.2, camera.scale * LEAST_CLEAR_SHARE)) continue
+    if (scale < Math.max(MIN_FIT_SCALE, camera.scale * LEAST_CLEAR_SHARE)) continue
     const next = {
       scale,
       x: Math.round(left + (roomX - content.width * scale) / 2 - content.x * scale),
