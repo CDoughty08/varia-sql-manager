@@ -66,12 +66,6 @@ export function SsisExplorerPane({ recent }: { readonly recent: readonly SsisRec
   />
 }
 
-/** A tab above the pane has its Close already. */
-function useOuterTab(pane: 'variables' | 'search'): boolean {
-  const { ssisPanes } = useWorkbench()
-  return useServiceSelector(ssisPanes, () => ssisPanes.hasOuterTab?.(pane) ?? false)
-}
-
 export function SsisVariablesPane({
   mounted,
   onRequestClose
@@ -87,7 +81,6 @@ export function SsisVariablesPane({
     return doc?.kind === 'package' && doc.packageId && doc.packageId !== target?.packageId ? doc.name : undefined
   })
   const visible = useServiceSelector(ssisPanes, panes => panes.variables)
-  const hasOuterTab = useOuterTab('variables')
   const packageInFront = usePanePackagePlace('variables', target?.packageId) === 'front'
   const loadVariables = useCallback((projId: string | undefined, pkgId: string) => ssisStudio.getPackageVariables(projId, pkgId), [ssisStudio])
   const saveVariables = useCallback((input: Parameters<typeof ssisStudio.savePackageVariables>[0]) => ssisStudio.savePackageVariables(input), [ssisStudio])
@@ -103,9 +96,9 @@ export function SsisVariablesPane({
           <strong className="ssis-dock-title">Package Variables</strong>
         </div>
         <div className="ssis-toolbar-grow" />
-        {!hasOuterTab && <button type="button" className="ui-button icon-button" title="Close Variables dock" aria-label="Close Variables" onClick={onRequestClose}>
+        <button type="button" className="ui-button icon-button" title="Close Variables dock" aria-label="Close Variables" onClick={onRequestClose}>
           <Icon name="close" />
-        </button>}
+        </button>
         <PaneMenuButton workspace="ssis" pane="variables" />
       </div>
       <EmptyState className="ssis-variables-empty" icon="ssis-expression" title="No package selected" detail="Open an SSIS package to view and edit its variables." />
@@ -124,13 +117,12 @@ export function SsisVariablesPane({
     saveVariables={saveVariables}
     evaluateExpression={evaluateExpression}
     onConfirmDirtyReload={confirmDirtyReload}
-    onClose={hasOuterTab ? undefined : onRequestClose}
+    onClose={onRequestClose}
   /></>
 }
 
 export function SsisSearchPane({ onRequestClose }: { readonly onRequestClose: () => void }) {
   const { ssisStudio } = useWorkbench()
-  const hasOuterTab = useOuterTab('search')
   const searchMode = useServiceSelector(ssisStudio, s => s.searchMode)
   const searchQuery = useServiceSelector(ssisStudio, s => s.searchQuery)
   const searchCategories = useServiceSelector(ssisStudio, s => s.searchCategories)
@@ -178,6 +170,6 @@ export function SsisSearchPane({ onRequestClose }: { readonly onRequestClose: ()
     onLoadSkippedProjects={() => { void ssisStudio.loadSkippedProjects() }}
     onNavigate={match => ssisStudio.navigateToSearchTarget(match.target, match)}
     onFindReferencesForSymbol={(symbol, kind) => { void ssisStudio.runFindAllReferences(symbol, kind) }}
-    onClose={hasOuterTab ? undefined : onRequestClose}
+    onClose={onRequestClose}
   />
 }

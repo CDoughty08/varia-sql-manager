@@ -703,7 +703,7 @@ describe('DockShell shared outer dock', () => {
 
     act(() => { handleRef.current?.reveal('variables') })
     act(() => { handleRef.current?.moveToWindow('variables') })
-    // Its window always draws a tab with its name and Close, which tells the pane to show none of its own.
+    // Its window always draws a tab with its name and Close, for Properties and Column Lineage to show none of their own.
     expect(f.ssisPanes.hasOuterTab('variables')).toBe(true)
     expect(handleRef.current?.location('variables')).toBe('window')
     expect(childDoc.querySelector('button[aria-label="Move back into main window"] [data-icon]')?.getAttribute('data-icon')).toBe('window-return')

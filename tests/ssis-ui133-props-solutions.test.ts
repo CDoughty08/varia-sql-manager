@@ -609,7 +609,7 @@ describe('Batch 12: SSIS Studio properties, variables, parameters, solutions, se
     expect(closeLineage).toHaveBeenCalledTimes(1)
   })
 
-  it('UI-305: Variables and Find in Solution leave Close to the tab above them, in the main window and in one of their own', () => {
+  it('UI-305: Variables and Find in Solution keep Close on their toolbar under a tab, so its other buttons stay where they are', () => {
     const ssisPanes = new SsisPaneService()
     const workbench = {
       ssisStudio: store(initialSsisStudioSnapshot()), ssisPanes,
@@ -624,8 +624,7 @@ describe('Batch 12: SSIS Studio properties, variables, parameters, solutions, se
     const closes = () => [...host.querySelectorAll('[aria-label^="Close"]')].map(button => button.getAttribute('aria-label'))
     expect(closes()).toEqual(['Close Variables', 'Close SSIS Solution Search'])
     act(() => { ssisPanes.setOuterTabs({ solutionExplorer: false, editor: false, variables: true, search: true, properties: false, columnLineage: false }) })
-    expect(closes()).toEqual([])
-    expect(host.querySelectorAll('.pane-menu')).toHaveLength(2)
+    expect(closes()).toEqual(['Close Variables', 'Close SSIS Solution Search'])
   })
 
   it('UI-302: a package, a project and a solution have one icon each, also in Open Favorite Solution', async () => {

@@ -132,7 +132,7 @@
 - **Find in Solution in a small window or a side pane:** The search box, the categories and the lists stay in view without a scroll bar. Where space is tight, labels get shorter or become icons, and pointing at one shows its full name.
 - **Search counts moving the results:** Searching again no longer wraps the counts onto a second row.
 - **Properties beside Column Lineage** no longer repeats its title and Close button, and the list of objects keeps its width when another tab comes to the front.
-- **Two Close buttons on a pane in its own window:** Properties, Column Lineage, Variables and Find in Solution now show one.
+- **Two Close buttons on a pane in its own window:** Properties and Column Lineage now show one.
 - **Setting a secret in Project.params** puts the cursor in the field, and back on the button when you are done. If the value is refused, the cursor stays in the field.
 - **SSISDB Override Preview in Project.params** is wider and scrolls into view when you choose an environment. Point at a cut-off value to read it all.
 - **Environment Matrix** keeps its toolbar and the More actions button in view in a small window.

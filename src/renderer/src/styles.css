@@ -10529,32 +10529,32 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 }
 /* Each row stays whole on one line: the categories give up their icons, then use shorter words, then only icons, each as late as the
    lists of solutions and projects beside them allow. Each control keeps its full name. */
-@container ssis-search (width < 830px) {
+@container ssis-search (width < 910px) {
   .ssis-search-cat-pill > [data-icon] { display: none; }
 }
-@container ssis-search (640px <= width < 960px) {
+@container ssis-search (650px <= width < 1050px) {
   .ssis-search-categories:has(.ssis-compact-select) > .ssis-search-cat-pill > [data-icon] { display: none; }
 }
-@container ssis-search (640px <= width < 1130px) {
+@container ssis-search (650px <= width < 1230px) {
   .ssis-search-categories:has(.ssis-compact-select + .ssis-compact-select) > .ssis-search-cat-pill > [data-icon] { display: none; }
 }
-@container ssis-search (640px <= width < 720px) {
+@container ssis-search (650px <= width < 740px) {
   .ssis-search-categories:has(.ssis-compact-select) .ssis-search-cat-label { display: none; }
   .ssis-search-categories:has(.ssis-compact-select) .ssis-search-cat-short { display: inline; }
 }
-@container ssis-search (640px <= width < 880px) {
+@container ssis-search (650px <= width < 880px) {
   .ssis-search-categories:has(.ssis-compact-select + .ssis-compact-select) .ssis-search-cat-label { display: none; }
   .ssis-search-categories:has(.ssis-compact-select + .ssis-compact-select) .ssis-search-cat-short { display: inline; }
 }
-@container ssis-search (width < 760px) {
+@container ssis-search (width < 790px) {
   .ssis-search-stats > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .ssis-search-stats::after { content: attr(data-short) / ''; }
 }
-@container ssis-search (width < 820px) {
+@container ssis-search (width < 900px) {
   .ssis-search-categories:has(.ssis-compact-select) > .ssis-search-cat-pill ~ .ssis-search-stats > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .ssis-search-categories:has(.ssis-compact-select) > .ssis-search-cat-pill ~ .ssis-search-stats::after { content: attr(data-short) / ''; }
 }
-@container ssis-search (width < 960px) {
+@container ssis-search (width < 1060px) {
   .ssis-search-categories:has(.ssis-compact-select + .ssis-compact-select) > .ssis-search-cat-pill ~ .ssis-search-stats > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .ssis-search-categories:has(.ssis-compact-select + .ssis-compact-select) > .ssis-search-cat-pill ~ .ssis-search-stats::after { content: attr(data-short) / ''; }
 }
@@ -10569,12 +10569,16 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
   .ssis-search-flag { width: 20px; min-width: 20px; }
   .ssis-search-toolbar > .ssis-dock-window-buttons { gap: 0; }
 }
-@container ssis-search (width < 640px) {
+@container ssis-search (width < 650px) {
   .ssis-search-kind-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .ssis-search-cat-pill { width: 24px; padding: 0; justify-content: center; }
   .ssis-search-cat-pill > [data-icon] { display: block; }
   .ssis-search-cat-label { display: none; }
   .ssis-search-categories .ssis-compact-select { width: clamp(56px, 15.5cqw - 6px, 110px); padding-inline: var(--varia-space-1); }
+}
+/* The count's longest text has its room here too. */
+@container ssis-search (width < 432px) {
+  .ssis-search-categories { gap: 2px; }
 }
 /* In a side pane the search field has a row of its own, and so have the lists and the count. Both rows are there before a search
    too, and the count has a fixed place, so no result moves the list below. */

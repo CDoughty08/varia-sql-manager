@@ -9,7 +9,6 @@ import { resolveBuiltin } from '../src/shared/theme/resolve'
 import { connectionAccent } from '../src/shared/theme/connection-colors'
 import { stylesheetRules } from './fixtures/css-rules'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
-import { SsisPaneService } from '../src/renderer/src/services/panes'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import SolutionExplorerPane, { type SolutionExplorerProps } from '../src/renderer/src/ssis-studio/explorer/SolutionExplorerPane'
 import {
@@ -858,7 +857,7 @@ describe('PR 7 — Multi-Solution Renderer, Explorer, Tab Coloring & Favorites',
     document.body.append(host)
     const root = createRoot(host)
     cleanups.push(() => act(() => root.unmount()))
-    await act(async () => { root.render(createElement(WorkbenchProvider, { workbench: { ssisStudio: service, ssisPanes: new SsisPaneService(), menus: { menuFor: { subscribe: () => () => {}, getSnapshot: () => null } }, menuTargets: { register: () => () => {} } } as unknown as Workbench, children: createElement(SsisSearchPane, { onRequestClose: () => {} }) })) })
+    await act(async () => { root.render(createElement(WorkbenchProvider, { workbench: { ssisStudio: service, menus: { menuFor: { subscribe: () => () => {}, getSnapshot: () => null } }, menuTargets: { register: () => () => {} } } as unknown as Workbench, children: createElement(SsisSearchPane, { onRequestClose: () => {} }) })) })
     await act(async () => { await service.runSolutionSearch({ query: 'select' }) })
     expect(host.textContent).toContain('Skipped 1 locked project: Payroll.')
     expect(host.textContent).toContain('Skipped 1 unloaded project: SalesEtl')
@@ -918,7 +917,7 @@ describe('PR 7 — Multi-Solution Renderer, Explorer, Tab Coloring & Favorites',
     document.body.append(host)
     const root = createRoot(host)
     cleanups.push(() => act(() => root.unmount()))
-    await act(async () => { root.render(createElement(WorkbenchProvider, { workbench: { ssisStudio: service, ssisPanes: new SsisPaneService(), menus: { menuFor: { subscribe: () => () => {}, getSnapshot: () => null } }, menuTargets: { register: () => () => {} } } as unknown as Workbench, children: createElement(SsisSearchPane, { onRequestClose: () => {} }) })) })
+    await act(async () => { root.render(createElement(WorkbenchProvider, { workbench: { ssisStudio: service, menus: { menuFor: { subscribe: () => () => {}, getSnapshot: () => null } }, menuTargets: { register: () => () => {} } } as unknown as Workbench, children: createElement(SsisSearchPane, { onRequestClose: () => {} }) })) })
     await act(async () => { await service.runSolutionSearch({ query: 'select' }) })
 
     const load = () => host.querySelector<HTMLButtonElement>('button[aria-label^="Load "]')!

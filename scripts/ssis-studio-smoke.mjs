@@ -2161,7 +2161,7 @@ try {
     await expect(page.getByRole('region', { name: 'Package Variables — CrossPlatformDemo.dtsx', exact: true })).toBeVisible({ timeout: 10_000 })
   }
 
-  await page.getByRole('button', { name: 'Close Variables', exact: true }).click()
+  await page.getByRole('region', { name: 'Package Variables — CrossPlatformDemo.dtsx', exact: true }).getByRole('button', { name: 'Close Variables', exact: true }).click()
   await expect(ssisPane(page, 'variables')).toBeHidden({ timeout: 10_000 })
   await propsRegionPopout.getByRole('button', { name: 'Close Properties', exact: true }).click()
   await expect(propsRegionPopout).toBeHidden({ timeout: 10_000 })
