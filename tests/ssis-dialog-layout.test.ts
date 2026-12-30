@@ -160,7 +160,7 @@ const sampleVault: SsisVaultListResult = {
 }
 
 describe('PR 3C-4 SSIS Studio dialog alignment, baseline & layout invariants', () => {
-  it('enforces fixed 22px label rows, compact 20px fx buttons, uniform 30px controls, and flex-column scaling in styles.css', () => {
+  it('keeps standard dialog footers alongside 22px label rows, compact 20px fx buttons and 30px form controls', () => {
     const rules = stylesheetRules().filter(rule => rule.at.length === 0)
     const declMap = (selector: string) => {
       const found = new Map<string, string>()
@@ -212,14 +212,30 @@ describe('PR 3C-4 SSIS Studio dialog alignment, baseline & layout invariants', (
     expect(declMap('.ssis-script-ed-fields .ssis-ed-inline-add').get('padding-top')).toBe('0')
     expect(declMap('.ssis-script-ed-mode-grid.is-three .ssis-script-ed-mode-card-head').get('min-height')).toBe('20px')
 
-    // Uniform 30px height on form controls & action buttons
+    // The same actions as SQL Workbench, including the warning fill when the question replaces them.
+    expect(declMap(':root').get('--varia-control')).toBe('26px')
+    expect(declMap('.ui-button').get('--ui-control-height')).toBe('var(--varia-control)')
+    expect(declMap('.ui-button').get('min-height')).toBe('var(--ui-control-height)')
+    expect(declMap('.connection-footer').get('padding')).toBe('var(--varia-space-2) var(--varia-space-4)')
+    expect(declMap('.connection-footer').has('background')).toBe(false)
+    expect(declMap('.dialog-footer.is-wrap').get('flex-wrap')).toBe('wrap')
+    for (const note of ['.ssis-bp-update-footer-note', '.ssis-port-mig-hint', '.ssis-rwf-footer-note']) {
+      const status = declMap(`.dialog-footer > ${note}`)
+      expect(status.get('min-width'), note).toBe('min(100%, 24ch)')
+      expect(status.get('overflow-wrap'), note).toBe('anywhere')
+    }
+    expect(declMap('.ssis-ext-modal .dialog-footer > .options-staged').get('min-width')).toBe('max-content')
+    expect(declMap('.dialog-footer.is-confirming').get('background')).toBe('var(--varia-statusPill-warningBackground)')
+    expect(declMap('.dialog-footer.is-confirming').get('color')).toBe('var(--varia-statusPill-warningForeground)')
+    const overrides = rules.filter(rule => rule.selector.includes('.ssis-')
+      && /\.(?:dialog-footer|connection-footer|ssis-ed-footer)(?![\w-])/.test(rule.selector)
+      && rule.declarations.some(d => /^(?:padding|background|border-top|height|min-height)/.test(d.property)))
+    expect(overrides.map(rule => rule.selector)).toEqual([])
+
+    // The larger buttons and fields in the form are independent of the footer.
     for (const sel of [
       '.ssis-ed-field > .ui-field:not(textarea)',
       '.ssis-ed-workbench-btn',
-      '.ssis-ed-footer > .ui-button',
-      '.ssis-expr-footer > .ui-button',
-      '.ssis-modal > .dialog-footer button',
-      '.ssis-deploy-footer button',
       '.ssis-ed-table .ui-field'
     ]) {
       const decls = declMap(sel)
@@ -257,6 +273,7 @@ describe('PR 3C-4 SSIS Studio dialog alignment, baseline & layout invariants', (
       onOpenInSqlWorkbench: vi.fn(async () => {})
     }))
 
+    expect(host.querySelectorAll('.connection-footer.dialog-footer')).toHaveLength(1)
     expect(host.querySelector('.ssis-ed-grid-4')).toBeNull()
     expect(host.querySelector('.ssis-ed-checks-col')).toBeNull()
     const grid3 = host.querySelector('.ssis-ed-grid-3')
@@ -275,7 +292,7 @@ describe('PR 3C-4 SSIS Studio dialog alignment, baseline & layout invariants', (
     expect(host.querySelector('td.ssis-ed-actions-cell .ssis-ed-row-actions')).not.toBeNull()
   })
 
-  it('renders all remaining 13 SSIS Studio dialogs cleanly with horizontal option strips, valid table cells, and uniform ui-button footers', () => {
+  it('renders SSIS dialogs and editor actions in a single shared footer with standard buttons', () => {
     const cases: readonly { readonly name: string; readonly el: ReturnType<typeof createElement> }[] = [
       {
         name: 'DerivedColumnEditor',
@@ -359,10 +376,11 @@ describe('PR 3C-4 SSIS Studio dialog alignment, baseline & layout invariants', (
       const host = mount(item.el)
       expect(host.querySelector('.ssis-ed-checks-col'), `${item.name} must not use lopsided .ssis-ed-checks-col`).toBeNull()
       expect(host.querySelector('td.ssis-ed-row-actions'), `${item.name} must wrap row actions inside td.ssis-ed-actions-cell`).toBeNull()
-      const footerButtons = host.querySelectorAll('.ssis-ed-footer button, .dialog-footer button, .ssis-deploy-footer button')
+      expect(host.querySelectorAll('.connection-footer.dialog-footer'), item.name).toHaveLength(1)
+      const footerButtons = host.querySelectorAll('.dialog-footer button')
       expect(footerButtons.length, `${item.name} footer buttons`).toBeGreaterThanOrEqual(2)
       for (const btn of footerButtons) {
-        expect(btn.classList.contains('ui-button'), `${item.name} footer button "${btn.textContent}" uses ui-button`).toBe(true)
+        expect(btn.matches('.ui-button:not([data-control-size="dense"])'), `${item.name} standard footer button "${btn.textContent}"`).toBe(true)
       }
     }
   })

@@ -313,7 +313,8 @@ export class SsisHostExecutionClient {
   private readonly stopGraceMs: number
   private readonly activeByRunId = new Map<string, ActiveRunEntry>()
   private readonly activeByPackageId = new Map<string, ActiveRunEntry>()
-  private readonly startingPackages = new Set<string>()
+  private readonly startingPackages = new Map<string, symbol>()
+  private resetEpoch = 0
 
   constructor(private readonly deps: SsisHostExecutionClientDeps = {}) {
     this.inlineThresholdBytes = deps.inlineThresholdBytes ?? DEFAULT_INLINE_THRESHOLD_BYTES
@@ -354,14 +355,23 @@ export class SsisHostExecutionClient {
       throw new Error(`Package "${params.packageName}" is already running locally. Stop the active run first.`)
     }
 
+    const epoch = this.resetEpoch
+    const startToken = Symbol('start')
     // Reserve synchronously before awaiting host.probe so concurrent start() calls for the same package cannot race.
-    this.startingPackages.add(params.packageId)
+    this.startingPackages.set(params.packageId, startToken)
     try {
       // Probe installed ManagedDTS bands cleanly before launching execution.
       let probeResult: SsisHostProbeResult
       try {
         probeResult = await host.probe(params.targetBand)
       } catch (error) {
+        if (this.resetEpoch !== epoch) {
+          return {
+            supported: false,
+            reason: 'host-unavailable',
+            message: 'SSIS execution was canceled because the workbench was reset or closed.'
+          }
+        }
         if (error && typeof error === 'object' && 'code' in error && (error as { code?: unknown }).code === 'SSIS_HOST_BAND_BUSY') {
           throw error
         }
@@ -370,6 +380,14 @@ export class SsisHostExecutionClient {
           supported: false,
           reason: 'host-unavailable',
           message: detail
+        }
+      }
+
+      if (this.resetEpoch !== epoch) {
+        return {
+          supported: false,
+          reason: 'host-unavailable',
+          message: 'SSIS execution was canceled because the workbench was reset or closed.'
         }
       }
 
@@ -422,7 +440,7 @@ export class SsisHostExecutionClient {
       this.activeByPackageId.set(params.packageId, entry)
 
       // Launch execution in the background so `start()` returns immediately and events stream live over IPC.
-      void this.driveRun(host, entry, params, effectiveBand, pauseAtStart, resolveDone)
+      void this.driveRun(host, entry, params, effectiveBand, pauseAtStart, epoch, resolveDone)
 
       return {
         supported: true,
@@ -434,7 +452,9 @@ export class SsisHostExecutionClient {
         pauseAtStart
       }
     } finally {
-      this.startingPackages.delete(params.packageId)
+      if (this.startingPackages.get(params.packageId) === startToken) {
+        this.startingPackages.delete(params.packageId)
+      }
     }
   }
 
@@ -512,10 +532,10 @@ export class SsisHostExecutionClient {
   }
 
   async reset(): Promise<void> {
+    this.resetEpoch++
+    this.startingPackages.clear()
     const runIds = [...this.activeByRunId.keys()]
-    for (const runId of runIds) {
-      await this.stop(runId).catch(() => {})
-    }
+    await Promise.allSettled(runIds.map(runId => this.stop(runId)))
   }
 
   private async driveRun(
@@ -524,6 +544,7 @@ export class SsisHostExecutionClient {
     params: HostExecutionStartParams,
     effectiveBand: SsisHostTargetBand,
     pauseAtStart: boolean,
+    epoch: number,
     resolveDone: () => void
   ): Promise<void> {
     const isProject = params.kind === 'project'
@@ -540,8 +561,8 @@ export class SsisHostExecutionClient {
         const staged = await host.stageSnapshot(payloadBytes, { kind: isProject ? 'project' : 'package', targetBand: effectiveBand })
         pinnedGeneration = staged.generation
         entry.generation = staged.generation
-        // If stop() was invoked while chunked staging was in flight, abort the stage and exit without launching execution.
-        if (entry.stopping) {
+        // If stop() or reset() was invoked while chunked staging was in flight, abort the stage and exit without launching execution.
+        if (entry.stopping || this.resetEpoch !== epoch) {
           await host.abortStage?.(staged.stageId, { generation: staged.generation }).catch(() => {})
           this.emit({
             type: 'completed',
@@ -574,7 +595,7 @@ export class SsisHostExecutionClient {
           ...(viewerParams ? { dataViewers: viewerParams } : {})
         }
       } else {
-        if (entry.stopping) {
+        if (entry.stopping || this.resetEpoch !== epoch) {
           this.emit({
             type: 'completed',
             runId: entry.snapshot.runId,
@@ -612,8 +633,8 @@ export class SsisHostExecutionClient {
         onSent: (id, gen) => {
           entry.requestId = id
           entry.generation = gen
-          // If stop() raced with framing before onSent fired, immediately deliver CANCEL + stopExecution.
-          if (entry.stopping) {
+          // If stop() or reset() raced with framing before onSent fired, immediately deliver CANCEL + stopExecution.
+          if (entry.stopping || this.resetEpoch !== epoch) {
             host.cancel(gen, id, cancelReasons.user)
             void host.stopExecution({ runId: entry.snapshot.runId }, { generation: gen }).catch(() => {})
           }
@@ -621,7 +642,7 @@ export class SsisHostExecutionClient {
         onEvent: raw => this.handleHostEvent(entry, raw)
       })
 
-      const finalStatus = entry.stopping || result.status === 'cancelled'
+      const finalStatus = entry.stopping || this.resetEpoch !== epoch || result.status === 'cancelled'
         ? 'cancelled'
         : result.status === 'succeeded'
           ? 'succeeded'
@@ -658,7 +679,7 @@ export class SsisHostExecutionClient {
       const code = error && typeof error === 'object' && 'code' in error && typeof (error as { code?: unknown }).code === 'string'
         ? (error as { code: string }).code
         : undefined
-      const cancelled = entry.stopping || code === 'CANCELLED'
+      const cancelled = entry.stopping || this.resetEpoch !== epoch || code === 'CANCELLED'
       const message = cancelled
         ? 'Local SSIS execution was canceled.'
         : error instanceof Error && error.message

@@ -32,7 +32,7 @@ internal static class TxnObserverSql
         INNER JOIN sys.dm_exec_connections c ON c.session_id = s.session_id
         LEFT JOIN sys.dm_tran_session_transactions st ON st.session_id = s.session_id AND st.is_user_transaction = 1
         LEFT JOIN sys.dm_tran_active_transactions at ON at.transaction_id = st.transaction_id
-        WHERE s.session_id = @spid AND c.connection_id = @client
+        WHERE s.session_id = @spid AND ISNULL(c.parent_connection_id, c.connection_id) = @client
         ORDER BY at.transaction_begin_time ASC;
         END;
         """;

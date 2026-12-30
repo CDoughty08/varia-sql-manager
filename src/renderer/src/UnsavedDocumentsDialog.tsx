@@ -1,4 +1,4 @@
-import { useEffect, useState, type KeyboardEvent } from 'react'
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { focusToReturn, focusWindowOf, returnFocusTo } from './core/focus'
 import { useWorkbench } from './core/WorkbenchContext'
@@ -21,6 +21,20 @@ export default function UnsavedDocumentsDialog({ documents }: { readonly documen
   const [before] = useState(() => focusToReturn())
   const [unselected, setUnselected] = useState<ReadonlySet<string>>(() => new Set())
   const chosen = documents.filter(item => !unselected.has(item.id))
+  const mountedRef = useRef(false)
+  const documentsRef = useRef(documents)
+  documentsRef.current = documents
+
+  useEffect(() => {
+    mountedRef.current = true
+    // Defer via microtask so React StrictMode's synchronous effect replay does not cancel an active prompt.
+    return () => {
+      mountedRef.current = false
+      queueMicrotask(() => {
+        if (!mountedRef.current && unsavedReview.getSnapshot() === documentsRef.current) unsavedReview.answer(undefined)
+      })
+    }
+  }, [unsavedReview])
 
   useEffect(() => {
     focusWindowOf(page)

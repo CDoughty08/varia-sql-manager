@@ -9,6 +9,7 @@ export type IndicatorColorMode = typeof indicatorColorModeValues[number]
 
 export const indicatorThicknessValues = ['1.5', '2', '2.5', '3', '3.5', '4'] as const
 export type IndicatorThicknessPx = typeof indicatorThicknessValues[number]
+export const defaultIndicatorThicknessPx = '2' satisfies IndicatorThicknessPx
 
 export const unfocusedSplitEmphasisValues = ['muted', 'minimal', 'matchActive'] as const
 export type UnfocusedSplitEmphasis = typeof unfocusedSplitEmphasisValues[number]
@@ -42,7 +43,7 @@ export const tabStyleSpecs: Readonly<Record<ActiveTabEmphasis, TabStyleSpec>> = 
     description: 'Bottom indicator bar + soft accent wash + side hairlines + muted inactive top stripes.',
     isDefault: true,
     span2: true,
-    barH: '2.5',
+    barH: defaultIndicatorThicknessPx,
     washPct: 13,
     framePct: 36,
     inactiveOp: defaultInactiveTabOpacity,
@@ -197,7 +198,7 @@ export function tabEmphasisPresentation(input: TabEmphasisInput): {
   const customColor = sanitizeTabHexColor(input.indicatorCustomColor)
   const thicknessPx: IndicatorThicknessPx = indicatorThicknessValues.includes(input.indicatorThicknessPx as IndicatorThicknessPx)
     ? input.indicatorThicknessPx as IndicatorThicknessPx
-    : '2.5'
+    : defaultIndicatorThicknessPx
   const washPct = clampInt(input.activeWashOpacity, 0, 30, 13)
   const framePct = clampInt(input.activeFrameOpacity, 0, 80, 36)
   const inactiveOp = clampInt(input.inactiveTabOpacity, 45, 100, defaultInactiveTabOpacity)

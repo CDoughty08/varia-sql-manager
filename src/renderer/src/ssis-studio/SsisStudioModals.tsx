@@ -4,7 +4,10 @@ import { registerExpressionEditorHook, type SsisExpressionEditorOwner, type Ssis
 import type { SsisEvaluateExpressionInput } from '../../../shared/ssis-studio/expressions'
 import type { SsisWinFormsActiveSession } from '../../../shared/ssis-studio/winforms'
 import { focusToReturn, returnFocusTo } from '../core/focus'
+import DialogFooter from '../kit/DialogFooter'
 import { isBackdropPress } from '../kit/backdrop'
+import ModalPortal from '../kit/ModalPortal'
+import { SnapshotStore } from '../core/store'
 import { windows } from '../core/windows'
 import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
@@ -91,6 +94,8 @@ export function WinFormsOverlayPortal({
   return targetBody ? createPortal(overlay, targetBody) : overlay
 }
 
+const defaultSsisWorkspace = new SnapshotStore<{ readonly active: 'sql' | 'ssis' }>({ active: 'ssis' })
+
 /**
  * Hosts all SSIS Studio modal dialogs and OS DialogWindows (Unlock, Vault, New Project, Package Name,
  * Delete Confirmation, Connection Manager Editor, Expression Editor, WinForms Overlay, Deploy, Import SSISDB,
@@ -98,6 +103,8 @@ export function WinFormsOverlayPortal({
  */
 export default function SsisStudioModals({ liveConnections }: SsisStudioModalsProps) {
   const { ssisStudio, ssisDocuments, workspace: workbenchWorkspace, operations, longRuns } = useWorkbench()
+  const activeWorkspace = useServiceSelector(workbenchWorkspace ?? defaultSsisWorkspace, s => s.active)
+  const inSsisWorkspace = activeWorkspace === 'ssis'
   const workspaces = useServiceSelector(ssisStudio, activeWorkspacesFromSnapshot)
   const workspace = useServiceSelector(ssisStudio, s => s.workspace)
   const busy = useServiceSelector(ssisStudio, s => s.busy)
@@ -153,6 +160,25 @@ export default function SsisStudioModals({ liveConnections }: SsisStudioModalsPr
   }, [showExpression])
 
   useEffect(() => {
+    if (!workbenchWorkspace) return
+    let previous = workbenchWorkspace.getSnapshot().active
+    return workbenchWorkspace.subscribe(() => {
+      const active = workbenchWorkspace.getSnapshot().active
+      if (previous === 'ssis' && active !== 'ssis') {
+        const current = ssisStudio.getSnapshot()
+        if (current.solutionAppearanceModal) ssisStudio.closeSolutionAppearanceModal()
+        if (current.packageNameModal) ssisStudio.closePackageNameModal()
+        if (current.deleteConfirmModal) ssisStudio.closeDeleteConfirmModal()
+        if (current.unlockModalProjectId) ssisStudio.closeUnlockModal()
+        if (current.vaultModalOpen) ssisStudio.closeVaultModal()
+        if (current.newProjectModalOpen) ssisStudio.closeNewProjectModal()
+        if (current.blueprintUpdateModalOpen) ssisStudio.closeBlueprintUpdateModal()
+      }
+      previous = active
+    })
+  }, [workbenchWorkspace, ssisStudio])
+
+  useEffect(() => {
     let seq = 0
     const raise = () => {
       const current = exprModalStateRef.current
@@ -194,7 +220,7 @@ export default function SsisStudioModals({ liveConnections }: SsisStudioModalsPr
     ?? (workspace.kind === 'solution' ? workspace : workspaces.find(w => w.kind === 'solution'))
 
   return <>
-    {solutionAppearanceModal && <SolutionAppearanceDialog
+    {inSsisWorkspace && solutionAppearanceModal && <ModalPortal><SolutionAppearanceDialog
       key={`${solutionAppearanceModal.solutionId ?? ''}:${solutionAppearanceModal.recentId ?? ''}`}
       target={solutionAppearanceModal}
       busy={busy}
@@ -210,8 +236,8 @@ export default function SsisStudioModals({ liveConnections }: SsisStudioModalsPr
         ssisStudio.closeSolutionAppearanceModal()
       }}
       onClose={() => ssisStudio.closeSolutionAppearanceModal()}
-    />}
-    {unlockProject && <UnlockModal
+    /></ModalPortal>}
+    {inSsisWorkspace && unlockProject && <ModalPortal><UnlockModal
       key={unlockProject.id}
       project={unlockProject}
       otherLockedCount={otherLockedCount}
@@ -227,15 +253,15 @@ export default function SsisStudioModals({ liveConnections }: SsisStudioModalsPr
       }}
       onUnloadInstead={() => ssisStudio.unloadProject(unlockProject.id)}
       onClose={() => ssisStudio.closeUnlockModal()}
-    />}
-    {vaultModalOpen && <VaultModal
+    /></ModalPortal>}
+    {inSsisWorkspace && vaultModalOpen && <ModalPortal><VaultModal
       vault={vault}
       busy={busy}
       onForget={entryId => ssisStudio.forgetProjectPassword(entryId)}
       onForgetAll={() => ssisStudio.clearVault()}
       onClose={() => ssisStudio.closeVaultModal()}
-    />}
-    {newProjectModalOpen && <NewProjectModal
+    /></ModalPortal>}
+    {inSsisWorkspace && newProjectModalOpen && <ModalPortal><NewProjectModal
       initialMode={newProjectMode}
       canAddToSolution={newProjectTargetSolution?.kind === 'solution'}
       openSolutionName={newProjectTargetSolution?.kind === 'solution' ? solutionDisplayName(newProjectTargetSolution) : undefined}
@@ -249,8 +275,8 @@ export default function SsisStudioModals({ liveConnections }: SsisStudioModalsPr
         })
       }}
       onClose={() => ssisStudio.closeNewProjectModal()}
-    />}
-    {packageNameModal && <PackageNameModal
+    /></ModalPortal>}
+    {inSsisWorkspace && packageNameModal && <ModalPortal><PackageNameModal
       open
       mode={packageNameModal.mode}
       projectName={projectByIdInWorkspaces(workspaces, packageNameModal.projectId)?.name ?? 'Project'}
@@ -270,14 +296,14 @@ export default function SsisStudioModals({ liveConnections }: SsisStudioModalsPr
       }}
       onNameChange={() => { if (ssisStudio.getSnapshot().error) ssisStudio.clearError() }}
       onClose={() => ssisStudio.closePackageNameModal()}
-    />}
-    {deleteConfirmModal && <DeleteConfirmModal
+    /></ModalPortal>}
+    {inSsisWorkspace && deleteConfirmModal && <ModalPortal><DeleteConfirmModal
       kind={deleteConfirmModal.kind}
       name={deleteConfirmModal.name}
       busy={busy}
       onCancel={() => ssisStudio.closeDeleteConfirmModal()}
       onConfirm={() => { void ssisStudio.confirmDeleteModal() }}
-    />}
+    /></ModalPortal>}
     {connectionEditor && (() => {
       const editor = connectionEditor
       const ownerSol = solutionForProject(workspaces, editor.projectId)
@@ -373,14 +399,14 @@ export default function SsisStudioModals({ liveConnections }: SsisStudioModalsPr
       onCancelRequest={reqId => ssisStudio.cancelRequest(reqId)}
       onClose={() => ssisStudio.closeImportModal()}
     />}
-    {blueprintUpdateModalOpen && <BlueprintUpdateModal
+    {inSsisWorkspace && blueprintUpdateModalOpen && <ModalPortal><BlueprintUpdateModal
       initialFilter={blueprintUpdateFilter ?? undefined}
       connectionsByProject={connectionsByProject}
       onCheckUpdates={input => ssisStudio.checkBlueprintUpdates(input)}
       onPreviewReapply={input => ssisStudio.previewBlueprintReapply(input)}
       onReapply={input => ssisStudio.reapplyBlueprint(input)}
       onClose={() => ssisStudio.closeBlueprintUpdateModal()}
-    />}
+    /></ModalPortal>}
     {remoteHostsModalOpen && <RemoteHostsModal
       snapshot={remoteHosts}
       busy={busy}
@@ -483,15 +509,14 @@ export function DeleteConfirmModal({ kind, name, busy, onCancel, onConfirm }: {
               : <>Delete blueprint <strong>{name}</strong> from the solution? This permanently removes its files. Packages it was inserted into keep their tasks.</>}
         </p>
       </div>
-      <div className="connection-footer dialog-footer">
-        <span />
+      <DialogFooter trailing={<>
         <button type="button" className="ui-button ssis-cm-danger-btn" disabled={busy} onClick={onConfirm}>
           Delete
         </button>
         <button ref={cancelRef} type="button" className="ui-button" data-control-variant="secondary" disabled={busy} onClick={onCancel}>
           Cancel
         </button>
-      </div>
+      </>} />
     </div>
   </div>
 }

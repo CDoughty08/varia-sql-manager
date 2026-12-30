@@ -343,6 +343,7 @@ export const part = {
   stepFlowOk: '.agent-step-ok',
   stepFlowBad: '.agent-step-bad',
   ssisPage: '.ssis-page',
+  ssisEditorBody: '.ssis-ed-body',
   // Stand-ins: page code gives a probe element these classes to read what the stylesheet gives that surface (a menu's
   // entrance, a selected tree row, the current dialog page, an open menu-bar button) without opening one.
   menu: '.menu',
@@ -1614,7 +1615,7 @@ export const explorerSearchTypes = page => page.locator(part.explorerSearch).get
 export const explorerSearchPopover = (page, name) => page.locator(part.explorerSearch).getByRole('dialog', { name, exact: true })
 export const explorerSearchCheck = (page, name) => page.locator(part.explorerSearch).getByRole('checkbox', { name, exact: true })
 /** View Dependencies' dialog (Object Dependencies) for an object, its tree, and a node by its name (its type or why it is a leaf follows a comma). */
-export const dependenciesDialog = (page, name) => page.getByRole('dialog', { name: `Object Dependencies – ${name}`, exact: true })
+export const dependenciesDialog = (page, name) => page.getByRole('dialog', { name: `Object Dependencies - ${name}`, exact: true })
 export const dependenciesTree = dialog => dialog.getByRole('tree', { name: 'Dependencies', exact: true })
 export const dependencyNode = (dialog, name) => dependenciesTree(dialog).getByRole('treeitem', { name: new RegExp('^' + escaped(name) + '(,|$)') })
 /** A hit's name marked as an approximate (Fuzzy Match) match. */
@@ -2113,21 +2114,48 @@ export const deadlockNodes = page => page.getByRole('listbox', { name: 'Deadlock
 export const deadlockInspector = page => page.getByRole('complementary', { name: 'Deadlock inspector', exact: true })
 export const deadlockEvents = page => page.getByRole('listbox', { name: 'Deadlock events', exact: true })
 
+/** Workbench and SSIS actions share the same spacing and control height. A discard question changes the colors. */
+export async function expectDialogFooter(dialog, { confirming = false } = {}) {
+  const footer = dialog.locator('.dialog-footer').filter({ visible: true })
+  await expect(footer).toHaveCount(1)
+  const layout = await footer.evaluate((bar, warning) => {
+    const style = getComputedStyle(bar)
+    const pixels = name => parseFloat(style.getPropertyValue(name))
+    const gap = pixels('--varia-space-2'), inset = pixels('--varia-space-4')
+    let colors = style.backgroundColor === 'rgba(0, 0, 0, 0)'
+    if (warning) {
+      const sample = bar.appendChild(document.createElement('span'))
+      sample.hidden = true
+      sample.style.backgroundColor = 'var(--varia-statusPill-warningBackground)'
+      sample.style.color = 'var(--varia-statusPill-warningForeground)'
+      const expected = getComputedStyle(sample)
+      colors = style.backgroundColor === expected.backgroundColor && style.color === expected.color
+      sample.remove()
+    }
+    return {
+      height: bar.offsetHeight, colors,
+      spacing: parseFloat(style.columnGap) === gap && parseFloat(style.paddingTop) === gap && parseFloat(style.paddingBottom) === gap
+        && parseFloat(style.paddingLeft) === inset && parseFloat(style.paddingRight) === inset,
+      actions: [...bar.querySelectorAll('button')].map(button => button.offsetHeight === pixels('--varia-control'))
+    }
+  }, confirming)
+  expect(layout).toMatchObject({ colors: true, spacing: true })
+  expect(layout.actions.length).toBeGreaterThan(0)
+  expect(layout.actions).not.toContain(false)
+  return layout.height
+}
+
 /** Inline dialogs share the Options title height and action density at either workbench density. */
 export async function expectDialogSpacing(dialog) {
   const layout = await dialog.evaluate(root => {
     const pixels = name => parseFloat(getComputedStyle(root).getPropertyValue(name))
     const heading = root.querySelector('.connection-heading')
     const close = heading.querySelector('button')
-    const footer = root.querySelector('.dialog-footer')
     return {
       heading: heading.offsetHeight === pixels('--varia-header'),
-      close: close.offsetWidth === pixels('--varia-control') && close.offsetHeight === close.offsetWidth,
-      inset: parseFloat(getComputedStyle(footer).paddingRight) === pixels('--varia-space-4'),
-      actions: [...footer.querySelectorAll('button')].map(button => button.offsetHeight === pixels('--varia-control'))
+      close: close.offsetWidth === pixels('--varia-control') && close.offsetHeight === close.offsetWidth
     }
   })
-  expect(layout).toMatchObject({ heading: true, close: true, inset: true })
-  expect(layout.actions.length).toBeGreaterThan(0)
-  expect(layout.actions).not.toContain(false)
+  expect(layout).toEqual({ heading: true, close: true })
+  await expectDialogFooter(dialog)
 }

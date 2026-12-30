@@ -3,6 +3,7 @@ import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent 
 import { createPortal } from 'react-dom'
 import { ssisStudioLimits, type SsisProtectionLevel } from '../../../../shared/ssis-studio/contracts'
 import { focusToReturn, returnFocusTo } from '../../core/focus'
+import DialogFooter from '../../kit/DialogFooter'
 import { isBackdropPress } from '../../kit/backdrop'
 import Icon from '../../Icon'
 import { trapFocus } from '../../trap-focus'
@@ -195,8 +196,7 @@ export default function SsisProjectPasswordModal({
         </label>
         {displayError && <p className="connect-error" role="alert">{displayError}</p>}
       </div>
-      <div className="connection-footer dialog-footer">
-        <span />
+      <DialogFooter trailing={<>
         <button type="submit" className="ui-button primary" disabled={busy}>
           <Icon name="lock" />
           <span>{busy ? 'Encrypting…' : 'Encrypt & Save'}</span>
@@ -204,7 +204,7 @@ export default function SsisProjectPasswordModal({
         <button type="button" className="ui-button" data-control-variant="secondary" disabled={busy} onClick={handleClose}>
           Cancel
         </button>
-      </div>
+      </>} />
     </form>
   </div>, portalHost)
 }

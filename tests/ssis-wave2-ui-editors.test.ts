@@ -1810,6 +1810,7 @@ describe('Wave 2 Modals, Drawers & Views (C-05, C-06, H-07, H-23..H-29, M-06, M-
     }))
     const input = host.querySelector<HTMLInputElement>('#ssis-ext-prop-Endpoint')!
     act(() => { setFieldValue(input, 'https://b.example') })
+    expect(host.querySelector('.dialog-footer.is-wrap > .options-staged')).toBeTruthy()
     const closeBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.trim() === 'Close')!
     act(() => { closeBtn.click() })
     const footers = host.querySelectorAll<HTMLElement>('.dialog-footer')

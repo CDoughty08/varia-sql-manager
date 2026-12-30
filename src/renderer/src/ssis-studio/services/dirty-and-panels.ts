@@ -29,7 +29,7 @@ import type {
 import type { Disposable } from '../../core/types'
 import type { SsisDirtyCloseGuard, SsisDirtyDocument } from '../../services/files'
 import { isPackageDesignerDirtyDoc, isPackageDirtyDoc, saveOneByOne, ssisEditorPackageId, ssisEditorsWithChanges, waitForLink, type SsisEditorKind } from './changed-files'
-import { confirmDirtyBySelector, type LinkedIn } from './dirty-questions'
+import { confirmDirtyBySelector, type DirtyConfirmationOptions, type LinkedIn } from './dirty-questions'
 import { unwrap, type RegisterDirtyDocumentOptions, type SsisOpenPackageRef, type SsisServiceHost } from './types'
 
 /**
@@ -44,6 +44,7 @@ export class SsisDirtyAndPanelsController {
   private hasPackageTab: ((packageId: string) => boolean) | null = null
   /** What opens once the question about a package's unsaved properties is answered: the latest request for it. */
   private readonly openingPackages = new Map<string, () => void>()
+  private readonly closingPackages = new Set<string>()
   private readonly discardListeners = new Set<(docId: string) => void>()
 
   readonly dirtyCloseGuard: SsisDirtyCloseGuard = {
@@ -77,7 +78,8 @@ export class SsisDirtyAndPanelsController {
   constructor(
     private readonly host: SsisServiceHost,
     private readonly closeSearchDock: () => void,
-    private readonly closeSemanticDiff: () => void
+    private readonly closeSemanticDiff: () => void,
+    private readonly confirmRunClose?: (packageId: string) => Promise<boolean> | undefined
   ) {}
 
   registerPanelCloseHandler(handler: (panelId: string) => Promise<boolean> | boolean): Disposable {
@@ -176,7 +178,7 @@ export class SsisDirtyAndPanelsController {
     return true
   }
 
-  private confirmDirtyBySelector(selectDocs: () => readonly SsisDirtyDocument[], linkedIn: LinkedIn, options?: { readonly commitDiscard?: boolean }): Promise<boolean> {
+  private confirmDirtyBySelector(selectDocs: () => readonly SsisDirtyDocument[], linkedIn: LinkedIn, options?: DirtyConfirmationOptions): Promise<boolean> {
     return confirmDirtyBySelector(this.host, this.dirtyCloseGuard, id => this.discardDirtyDocument(id), selectDocs, linkedIn, options)
   }
 
@@ -395,15 +397,19 @@ export class SsisDirtyAndPanelsController {
   }
 
   async confirmPackageDirty(packageId: string): Promise<boolean> {
+    if (this.closingPackages.has(packageId)) return false
+    this.closingPackages.add(packageId)
     try {
       const ok = await this.confirmDirtyBySelector(
         () => this.host.getSnapshot().dirtyDocuments.filter(doc => isPackageDesignerDirtyDoc(doc.id, packageId)),
-        packageId
+        packageId, { confirmClose: () => this.confirmRunClose?.(packageId) }
       )
       return ok && !this.host.isDisposed()
     } catch (error) {
       this.host.patch({ error: error instanceof Error ? error.message : 'Could not close package.' })
       return false
+    } finally {
+      this.closingPackages.delete(packageId)
     }
   }
 

@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { SsisScriptKind } from '../../../shared/ssis-studio/scripts'
 import { focusToReturn, returnFocusTo } from '../core/focus'
+import DialogFooter from '../kit/DialogFooter'
 import { isBackdropPress } from '../kit/backdrop'
 import { useOptionalWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
@@ -290,8 +291,7 @@ export default function PromoteSharedScriptModal({
         </div>
       </div>
 
-      <div className="ssis-ed-footer">
-        <div className="ssis-ed-spacer" />
+      <DialogFooter trailing={<>
         <button type="submit" className="ui-button primary" disabled={busy || !!validationError}>
           <Icon name={busy ? 'loading' : 'link-external'} />
           <span>{busy ? 'Promoting…' : 'Promote & Link Script'}</span>
@@ -299,7 +299,7 @@ export default function PromoteSharedScriptModal({
         <button type="button" className="ui-button" data-control-variant="secondary" disabled={busy} onClick={close}>
           Cancel
         </button>
-      </div>
+      </>} />
     </form>
   </div>
 }

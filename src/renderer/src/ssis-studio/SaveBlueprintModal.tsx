@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { ssisBlueprintLimits, type SsisBlueprintKind } from '../../../shared/ssis-studio/blueprints'
 import { focusToReturn, returnFocusTo } from '../core/focus'
+import DialogFooter from '../kit/DialogFooter'
 import { isBackdropPress } from '../kit/backdrop'
 import Icon from '../Icon'
 import { trapFocus } from '../trap-focus'
@@ -228,7 +229,7 @@ export default function SaveBlueprintModal({
         </div>}
       </div>
 
-      <div className="ssis-bp-footer">
+      <DialogFooter trailing={<>
         <button
           type="submit"
           className="ui-button primary"
@@ -240,7 +241,7 @@ export default function SaveBlueprintModal({
         <button type="button" className="ui-button" data-control-variant="secondary" disabled={busy} onClick={close}>
           Cancel
         </button>
-      </div>
+      </>} />
     </form>
   </div>
 }

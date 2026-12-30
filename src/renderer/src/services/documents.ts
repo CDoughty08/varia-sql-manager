@@ -82,6 +82,7 @@ interface DocumentEntry {
   secondaryModel?: editor.ITextModel
   secondarySubscription?: Disposable
   savedSecondaryVersionId?: number | null
+  savedCrossBaseline?: { readonly text: string; readonly eol: LineEnding }
   retiredSecondaryVersions: number
   viewState?: SavedView | null
   secondaryViewState?: SavedView | null
@@ -365,7 +366,7 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
     if ((document.activePane ?? 'primary') === pane) return
     this.replace(id, { activePane: pane })
   }
-  /** Switches a Cross-Engine tab between dual-dialect Split mode and canonical single-file `-- #Dialect` mode via undoable edits. */
+  /** Switches a Cross-Engine tab between dual-dialect Split mode and canonical single-file `-- #Dialect` mode without pushing a destructive wipe onto the undo stack. */
   setCrossView(id: string, view: 'split' | 'file'): CrossViewSwitchResult {
     const document = this.get(id), entry = this.entries.get(id)
     if (this.disposed || !document || !entry || document.multiMode !== 'cross') return { ok: false, reason: 'Not a Cross-Engine query tab.' }
@@ -378,9 +379,11 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
       const combined = serializeCrossEngineSql(entry.model.getValue(), entry.secondaryModel?.getValue() ?? '', eol === 'crlf' ? '\r\n' : '\n')
       this.disposeSecondaryModel(id, entry)
       entry.syncing = true
-      try { this.applyTextEdit(entry.model, combined, eol) }
+      try { this.replaceModelValue(entry.model, combined, eol) }
       finally { entry.syncing = false }
-      const savedVersionId = wasDirty ? null : entry.model.getAlternativeVersionId()
+      entry.edits++
+      const matchesSaved = !wasDirty || (entry.savedCrossBaseline !== undefined && entry.savedCrossBaseline.eol === eol && entry.model.getValue() === entry.savedCrossBaseline.text)
+      const savedVersionId = matchesSaved ? entry.model.getAlternativeVersionId() : null
       const dirty = this.isEntryDirty({ ...document, savedVersionId }, entry)
       this.replace(id, { crossView: 'file', activePane: 'primary', savedVersionId, dirty })
       this.notifyContentChanged(id)
@@ -391,11 +394,15 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
     const secondary = this.createSecondaryModel(id, parsed.bigquery, eol)
     entry.secondaryModel = secondary.model
     entry.secondarySubscription = secondary.subscription
-    entry.savedSecondaryVersionId = wasDirty ? null : secondary.model.getAlternativeVersionId()
     entry.syncing = true
-    try { this.applyTextEdit(entry.model, parsed.sqlserver, eol) }
+    try { this.replaceModelValue(entry.model, parsed.sqlserver, eol) }
     finally { entry.syncing = false }
-    const savedVersionId = wasDirty ? null : entry.model.getAlternativeVersionId()
+    entry.edits++
+    const savedParsed = entry.savedCrossBaseline && entry.savedCrossBaseline.eol === eol ? parseCrossEngineSql(entry.savedCrossBaseline.text) : undefined
+    const primaryMatchesSaved = !wasDirty || (!!savedParsed?.ok && parsed.sqlserver === savedParsed.sqlserver)
+    const secondaryMatchesSaved = !wasDirty || (!!savedParsed?.ok && parsed.bigquery === savedParsed.bigquery)
+    entry.savedSecondaryVersionId = secondaryMatchesSaved ? secondary.model.getAlternativeVersionId() : null
+    const savedVersionId = primaryMatchesSaved ? entry.model.getAlternativeVersionId() : null
     const dirty = this.isEntryDirty({ ...document, savedVersionId }, entry)
     this.replace(id, { crossView: 'split', activePane: 'primary', savedVersionId, dirty })
     if (this.secondaryFollower && this.getSnapshot().activeId === id) this.showModel(this.secondaryFollower, id, 'secondary')
@@ -879,9 +886,15 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
       multiMode: 'cross', multiTargets: targets, crossView, activePane: 'primary'
     }
     const subscription = model.onDidChangeContent(() => this.handleModelContentChange(id, model))
+    const actualEol: LineEnding = model.getEOL() === '\r\n' ? 'crlf' : 'lf'
+    const savedCrossBaseline = dirty ? undefined : {
+      text: secondary ? serializeCrossEngineSql(model.getValue(), secondary.model.getValue(), actualEol === 'crlf' ? '\r\n' : '\n') : model.getValue(),
+      eol: actualEol
+    }
     this.entries.set(id, {
       model, subscription,
       ...secondary ? { secondaryModel: secondary.model, secondarySubscription: secondary.subscription, savedSecondaryVersionId: dirty ? null : secondary.model.getAlternativeVersionId() } : {},
+      ...savedCrossBaseline ? { savedCrossBaseline } : {},
       retiredSecondaryVersions: 0, viewState, ...secondaryViewState ? { secondaryViewState } : {}, edits: model.getVersionId() + (secondary?.model.getVersionId() ?? 0)
     })
     this.insertDocument(document)
@@ -982,6 +995,16 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
   /** Whether a large value is still being appended to the document: its text is not all there yet. */
   isFilling(id: string): boolean { return !!this.entries.get(id)?.fill }
   private isEntryDirty(document: QueryDocument, entry: DocumentEntry): boolean {
+    if (document.multiMode === 'cross' && entry.savedCrossBaseline
+      && (document.savedVersionId === null || (!!entry.secondaryModel && (entry.savedSecondaryVersionId === null || entry.savedSecondaryVersionId === undefined)))) {
+      if (!document.file && entry.model.getValueLength() === 0 && (entry.secondaryModel?.getValueLength() ?? 0) === 0) return false
+      const eol: LineEnding = entry.model.getEOL() === '\r\n' ? 'crlf' : 'lf'
+      if (eol !== entry.savedCrossBaseline.eol) return true
+      const current = entry.secondaryModel
+        ? serializeCrossEngineSql(entry.model.getValue(), entry.secondaryModel.getValue(), eol === 'crlf' ? '\r\n' : '\n')
+        : entry.model.getValue()
+      return current !== entry.savedCrossBaseline.text
+    }
     const primaryDirty = document.savedVersionId === null
       ? !!document.file || entry.model.getValueLength() > 0 || (entry.secondaryModel?.getValueLength() ?? 0) > 0
       : entry.model.getAlternativeVersionId() !== document.savedVersionId
@@ -1339,6 +1362,13 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
     try { await action() }
     finally { if (!this.disposed) this.changed({ ...this.getSnapshot(), busy: false }) }
   }
+  /** Replaces `model`'s buffer cleanly without pushing a structural view switch onto the undo stack, preserving EOL. */
+  private replaceModelValue(model: editor.ITextModel, text: string, eol: LineEnding): void {
+    const sequence = eol === 'crlf' ? '\r\n' : '\n'
+    const next = text.replace(/\r\n|\r|\n/g, sequence)
+    model.setValue(next)
+    if (model.getEOL() !== sequence) model.setEOL(eol === 'crlf' ? 1 : 0)
+  }
   /** Replaces `model`'s text with one minimal undoable edit (`pushEditOperations` with explicit undo stops, never `setValue`). */
   private applyTextEdit(model: editor.ITextModel, text: string, eol: LineEnding): void {
     const sequence = eol === 'crlf' ? '\r\n' : '\n'
@@ -1372,6 +1402,7 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
         } finally { entry.syncing = false }
         entry.edits++
         entry.savedSecondaryVersionId = entry.secondaryModel.getAlternativeVersionId()
+        entry.savedCrossBaseline = { text: serializeCrossEngineSql(model.getValue(), entry.secondaryModel.getValue(), eol === 'crlf' ? '\r\n' : '\n'), eol }
         this.replace(id, { file, ...this.named(id, file.name), savedVersionId: model.getAlternativeVersionId(), dirty: false })
         this.notifyContentChanged(id)
         return
@@ -1381,17 +1412,20 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
       try { this.applyTextEdit(model, text, eol) }
       finally { entry.syncing = false }
       entry.edits++
+      entry.savedCrossBaseline = { text: model.getValue(), eol }
       this.replace(id, { file, ...this.named(id, file.name), crossView: 'file', activePane: 'primary', savedVersionId: model.getAlternativeVersionId(), dirty: false })
       this.notifyContentChanged(id)
       return
     }
     this.applyTextEdit(model, text, eol)
+    if (document.multiMode === 'cross') entry.savedCrossBaseline = { text: model.getValue(), eol }
     this.replace(id, { file, ...this.named(id, file.name), savedVersionId: model.getAlternativeVersionId(), dirty: false })
   }
   /** The document's file was deleted outside: it has unsaved changes until Save writes the file again. */
   markUnsaved(id: string): void {
     const entry = this.entries.get(id)
     if (entry?.secondaryModel) entry.savedSecondaryVersionId = null
+    if (entry) entry.savedCrossBaseline = undefined
     this.replace(id, { savedVersionId: null, dirty: true })
   }
   async save(id: string, saveAs = false): Promise<boolean> {
@@ -1405,6 +1439,7 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
     model.pushStackElement()
     entry.secondaryModel?.pushStackElement()
     const secondaryModel = entry.secondaryModel, crossView = document.crossView
+    const savedEol: LineEnding = model.getEOL() === '\r\n' ? 'crlf' : 'lf'
     const content = this.getText(id), savedVersionId = model.getAlternativeVersionId(), savedSecondaryVersionId = secondaryModel?.getAlternativeVersionId() ?? null
     const kind = isCustomKind(document.kind) ? undefined : document.kind
     const result = await this.api.saveSqlFile({ fileId: document.file?.id, name: document.name, content, saveAs, ...kind ? { kind } : {} })
@@ -1414,6 +1449,7 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
     entry.secondaryModel?.pushStackElement()
     const sameView = this.get(id)?.crossView === crossView && entry.secondaryModel === secondaryModel
     if (entry.secondaryModel) entry.savedSecondaryVersionId = sameView ? savedSecondaryVersionId : null
+    if (document.multiMode === 'cross') entry.savedCrossBaseline = sameView ? { text: content, eol: savedEol } : undefined
     const nextSavedVersionId = sameView ? savedVersionId : null
     const dirty = !sameView || model.getAlternativeVersionId() !== savedVersionId || (!!entry.secondaryModel && entry.secondaryModel.getAlternativeVersionId() !== savedSecondaryVersionId)
     this.replace(id, { file: result.value, ...this.named(id, result.value.name), savedVersionId: nextSavedVersionId, dirty })

@@ -1235,11 +1235,14 @@ describe('UI-002: SsisEditorModal unsaved close guard across package close, solu
     expect(seenDirtySnapshots.flat().some(entry => entry.startsWith('ssis-editor:pkg-1:exec:exec-b'))).toBe(false)
     expect(studio.getSnapshot().dirtyDocuments).toEqual([])
 
-    // Edit a valid field in Properties Grid -> dirtyDocName should be "Task B — Properties" (no duplicated "Task B").
+    const header = mounted.container.querySelector('.ssis-editor-header')!
+    expect(header.querySelector('h2')?.textContent).toBe('Properties - Task B')
+    expect(header.textContent?.match(/Task B/g)).toHaveLength(1)
+    // The dirty name uses the same title.
     act(() => {
       setInputValue(mounted.container.querySelector<HTMLInputElement>('input[aria-label="Name"]')!, 'Task B Edited')
     })
-    expect(studio.getSnapshot().dirtyDocuments[0]?.name).toBe('Task B — Properties')
+    expect(studio.getSnapshot().dirtyDocuments[0]?.name).toBe('Properties - Task B')
 
     // Type an invalid integer into a numeric property (e.g. MaximumErrorCount) -> close-guard Save must abort & raise window.
     const maxErrInput = mounted.container.querySelector<HTMLInputElement>('input[aria-label="MaximumErrorCount"]')!

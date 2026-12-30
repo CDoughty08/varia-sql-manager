@@ -214,7 +214,8 @@ describe('tabs', () => {
       .toEqual(['flex', 'auto', '1px solid var(--varia-panel-border)', undefined, 'var(--varia-panelTitle-background)'])
   })
   it('of a server\'s page shorten the page\'s words before the server', () => {
-    expect(tabNameParts({ kind: 'queryStore', name: queryStoreTitle('server-b', 'AppData') })).toEqual(['Query Store', ' - AppData · server-b'])
+    expect(tabNameParts({ kind: 'queryStore', name: queryStoreTitle('server-b', 'AppData') })).toEqual(['Query Store', ' - AppData - server-b'])
+    expect(tabNameParts({ kind: 'queryStore', name: queryStoreTitle('West: prod', 'Sales - Q4') })).toEqual(['Query Store', ' - Sales - Q4 - West: prod'])
     expect(tabNameParts({ kind: 'activityMonitor', name: 'Activity Monitor - a - b' })).toEqual(['Activity Monitor', ' - a - b'])
     expect(tabNameParts({ kind: 'agentOverview', name: agentOverviewTabName('server-b') })).toEqual(['Agent Overview', ' - server-b'])
     expect(tabNameParts({ kind: 'agentJobActivity', name: jobActivityTabName('server-b') })).toEqual(['Job Activity Monitor', ' - server-b'])

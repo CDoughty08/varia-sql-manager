@@ -420,6 +420,14 @@ internal static class ActivityMemoryChecks
             && abortedRows[0][4] is SessionActions.OversizedPlanText { Utf8Bytes: > 128 }
             && abortedTooLarge.State == "tooLarge" && abortedTooLarge.Error is null && abortedTooLarge.PlanXml is null,
             "ReadSequentialPlanRowAsync swallows SqlException from Cancel() and reader.DisposeAsync() on oversized abort so SessionPlanAsync still returns state='tooLarge'");
+
+        var disposedReader = new FakeSequentialPlanReader(
+            ActivityPlanSql.Live.Columns,
+            [0, DateTime.UtcNow, sqlConnGuid, "SalesDb", new string('x', 100_000)]);
+        var (disposedRows, disposedAborted) = await SessionActions.ReadSequentialPlanRowAsync(
+            disposedReader, ActivityPlanSql.Live.Columns, 128, () => throw new ObjectDisposedException("SqlCommand"), CancellationToken.None).ConfigureAwait(false);
+        check(disposedAborted && disposedReader.Disposed && disposedRows.Count == 1 && disposedRows[0][4] is SessionActions.OversizedPlanText { Utf8Bytes: > 128 },
+            "ReadSequentialPlanRowAsync swallows ObjectDisposedException from Cancel() on oversized abort");
     }
 
     private static async Task BufferPoolOfflineAsync(Action<bool, string> check)

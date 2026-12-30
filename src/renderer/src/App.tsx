@@ -64,7 +64,7 @@ import { acceptInteractiveConnection, interactiveConnectChangedMessage } from '.
 import type { ReconnectFailure } from './services/startup-reconnect'
 import { focusWhenDrawn } from './core/modal'
 import { trackWorkspacePlaces } from './core/workspace-places'
-import { guardModals } from './core/modal-guard'
+import { guardModals, syncModalInert } from './core/modal-guard'
 import { nextFrame } from './core/frame'
 import { watchModals, windows } from './core/windows'
 import { connectionEdge, statusBarAppearance } from './status-bar-appearance'
@@ -476,6 +476,7 @@ export default function App() {
   useEffect(() => {
     if (prevWorkspaceRef.current === activeWorkspace) return
     prevWorkspaceRef.current = activeWorkspace
+    syncModalInert(document)
     const activeLayer = activeWorkspace === 'ssis' ? ssisLayerRef.current : sqlLayerRef.current
     if (!activeLayer) return
     // A prompt's notice (Show) asked for its query's prompt, not the focus remembered here.

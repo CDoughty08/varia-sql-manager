@@ -470,7 +470,8 @@ internal sealed class SsisDeployService
         }
 
         var catalogDb = Options.CatalogDatabase;
-        await using var connection = host.SsisActionConnection(args.ConnectionId, catalogDb);
+        await using var lease = ConnectionFailures.Lease(host.SsisActionConnection(args.ConnectionId, catalogDb));
+        var connection = lease.Connection;
         try
         {
             await host.OpenAsync(connection, token);
@@ -606,7 +607,8 @@ internal sealed class SsisDeployService
                 }
 
                 var catalogDb = Options.CatalogDatabase;
-                await using var connection = host.SsisActionConnection(args.ConnectionId, catalogDb);
+                await using var lease = ConnectionFailures.Lease(host.SsisActionConnection(args.ConnectionId, catalogDb));
+                var connection = lease.Connection;
                 try
                 {
                     await host.OpenAsync(connection, token);

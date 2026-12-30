@@ -31,8 +31,9 @@ internal sealed partial class SqlService
             var read = await parser.WaitAsync(token);
             if (read is null || !Current()) return unavailable;
             DescribeOutputResult result;
-            await using (var connection = Owned(CreateConnection(id, request.Database, stateful: true), id))
+            await using (var lease = ConnectionFailures.Lease(Owned(CreateConnection(id, request.Database, stateful: true), id)))
             {
+                var connection = lease.Connection;
                 if (!Current()) return unavailable;
                 await Open(connection, token);
                 if (!Current() || connection.Database != request.Database) return unavailable;

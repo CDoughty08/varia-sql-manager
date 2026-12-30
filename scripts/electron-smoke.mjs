@@ -623,6 +623,8 @@ try {
     const box = element => element?.getBoundingClientRect()
     const inside = (inner, outer) => !!inner && !!outer && inner.width > 0 && inner.left >= outer.left - 0.5 && inner.right <= outer.right + 0.5 && inner.top >= outer.top - 0.5 && inner.bottom <= outer.bottom + 0.5
     const bounds = box(tab), select = box(tab.querySelector(part.tabSelect)), title = box(tab.querySelector(part.tabTitle)), name = box(tab.querySelector(part.tabName)), metadata = box(tab.querySelector(part.tabMetadata)), sid = box(tab.querySelector(part.tabSid))
+    // The second row is centered between the title and the top of the default underline.
+    const underline = parseFloat(getComputedStyle(tab.querySelector(part.tabSelect)).getPropertyValue('--tab-bar-h'))
     const pin = box(tab.querySelector('button[aria-label^="Pin "], button[aria-label^="Unpin "]')), close = box(tab.querySelector('button[aria-label^="Close "]'))
     return {
       cellWidth: bounds.width,
@@ -630,7 +632,7 @@ try {
       nameVisible: inside(name, select) && name.bottom <= metadata.top + 0.5,
       nameUnclipped: !!name && tab.querySelector(part.tabName).scrollWidth <= tab.querySelector(part.tabName).clientWidth + 0.5,
       sidVisible: inside(sid, select),
-      chipsCentered: Math.abs((metadata.top - title.bottom) - (bounds.bottom - metadata.bottom)) < 0.5,
+      chipsCentered: underline === 2 && metadata.height === 16 && Math.abs((metadata.top - title.bottom) - (bounds.bottom - underline - metadata.bottom)) < 0.5,
       actionsVisible: inside(pin, bounds) && inside(close, bounds) && sid.right <= pin.left + 0.5 && pin.right <= close.left + 0.5
     }
   }, part)

@@ -982,6 +982,112 @@ internal static class ConnectionPrincipalChecks
                 && secondResult.Status == "failed" && Volatile.Read(ref openCalls) == 2 && secondConnection is not null && !ReferenceEquals(firstConnection, secondConnection),
                 $"cancelled initial QuerySession open removes the abandoned session, defers disposal until Open() finishes, and lets the next execute open a fresh session (status={firstResult.Status}, sessions={sessionCountAfterCancel}, pending={pendingAfterCancel}, disposed={firstDisposed}, secondStatus={secondResult.Status}, opens={Volatile.Read(ref openCalls)})");
         }
+
+        // UnpooledConnectionLease, ActualPlanCapture.CloseAsync, SqlServerMultiRunner.RollbackAndDisposeAsync, and
+        // isolated query.estimatedPlan must all skip concurrent DisposeAsync while an abandoned unpooled Open() is in flight (#1745).
+        {
+            var normalConn = new SqlConnection("Data Source=offline;Pooling=false");
+            await using (var lease = ConnectionFailures.Lease(normalConn))
+            {
+                check(ReferenceEquals(lease.Connection, normalConn) && normalConn.ConnectionString.Length > 0,
+                    "UnpooledConnectionLease exposes its connection before disposal");
+            }
+            check(normalConn.ConnectionString.Length == 0,
+                "UnpooledConnectionLease disposes its connection when no abandoned open is pending");
+        }
+
+        using (var entered = new ManualResetEventSlim())
+        using (var release = new ManualResetEventSlim())
+        using (var cts = new CancellationTokenSource())
+        {
+            var leasedConn = new SqlConnection("Data Source=offline;Pooling=false");
+            await using (var lease = ConnectionFailures.Lease(leasedConn))
+            {
+                var opening = ConnectionFailures.OpenUnpooledAsync(lease.Connection, cts.Token, syncOpen: _ => { entered.Set(); release.Wait(15000); });
+                check(entered.Wait(15000), "leased unpooled open enters synchronous Open()");
+                cts.Cancel();
+                try { await opening.WaitAsync(TimeSpan.FromSeconds(5)); }
+                catch (OperationCanceledException) { }
+            }
+            var deferredBeforeRelease = ConnectionFailures.HasPendingAbandonedOpen(leasedConn) && leasedConn.ConnectionString.Length > 0;
+            release.Set();
+            var disposedAfterRelease = SpinWait.SpinUntil(() => leasedConn.ConnectionString.Length == 0 && !ConnectionFailures.HasPendingAbandonedOpen(leasedConn), 15000);
+            check(deferredBeforeRelease && disposedAfterRelease,
+                $"UnpooledConnectionLease skips concurrent disposal on abandoned open and lets continuation dispose (deferred={deferredBeforeRelease}, disposed={disposedAfterRelease})");
+        }
+
+        using (var entered = new ManualResetEventSlim())
+        using (var release = new ManualResetEventSlim())
+        using (var cts = new CancellationTokenSource())
+        {
+            var observer = new SqlConnection("Data Source=offline;Pooling=false");
+            var capture = new Varia.Backend.Plans.ActualPlanCapture(observer, databaseScoped: false);
+            var opening = ConnectionFailures.OpenUnpooledAsync(observer, cts.Token, syncOpen: _ => { entered.Set(); release.Wait(15000); });
+            check(entered.Wait(15000), "ActualPlanCapture observer enters synchronous Open()");
+            cts.Cancel();
+            try { await opening.WaitAsync(TimeSpan.FromSeconds(5)); }
+            catch (OperationCanceledException) { }
+            var notice = await capture.CloseAsync(CancellationToken.None);
+            var deferredBeforeRelease = ConnectionFailures.HasPendingAbandonedOpen(observer) && observer.ConnectionString.Length > 0;
+            release.Set();
+            var disposedAfterRelease = SpinWait.SpinUntil(() => observer.ConnectionString.Length == 0 && !ConnectionFailures.HasPendingAbandonedOpen(observer), 15000);
+            check(notice is null && deferredBeforeRelease && disposedAfterRelease,
+                $"ActualPlanCapture.CloseAsync skips concurrent DisposeAsync while observer open is abandoned (notice={notice ?? "null"}, deferred={deferredBeforeRelease}, disposed={disposedAfterRelease})");
+        }
+
+        using (var entered = new ManualResetEventSlim())
+        using (var release = new ManualResetEventSlim())
+        using (var cts = new CancellationTokenSource())
+        {
+            var multiConn = new SqlConnection("Data Source=offline;Pooling=false");
+            var opening = ConnectionFailures.OpenUnpooledAsync(multiConn, cts.Token, syncOpen: _ => { entered.Set(); release.Wait(15000); });
+            check(entered.Wait(15000), "MultiRunner unpooled open enters synchronous Open()");
+            cts.Cancel();
+            try { await opening.WaitAsync(TimeSpan.FromSeconds(5)); }
+            catch (OperationCanceledException) { }
+            using var events = new Varia.Backend.Results.QueryEventSink(null);
+            await Varia.Backend.MultiQuery.SqlServerMultiRunner.RollbackAndDisposeAsync(multiConn, null, [], events, CancellationToken.None);
+            var deferredBeforeRelease = ConnectionFailures.HasPendingAbandonedOpen(multiConn) && multiConn.ConnectionString.Length > 0;
+            release.Set();
+            var disposedAfterRelease = SpinWait.SpinUntil(() => multiConn.ConnectionString.Length == 0 && !ConnectionFailures.HasPendingAbandonedOpen(multiConn), 15000);
+            check(deferredBeforeRelease && disposedAfterRelease,
+                $"SqlServerMultiRunner.RollbackAndDisposeAsync skips concurrent disposal on abandoned open (deferred={deferredBeforeRelease}, disposed={disposedAfterRelease})");
+        }
+
+        using (var sql = new SqlService())
+        using (var entered = new ManualResetEventSlim())
+        using (var release = new ManualResetEventSlim())
+        {
+            var id = sql.Register("Data Source=offline;Integrated Security=true", ServerProfile.Fallback("16.00.1000"), "master");
+            SqlConnection? estConn = null;
+            sql.OpenConnection = (conn, cancel) =>
+            {
+                estConn = conn;
+                return ConnectionFailures.OpenUnpooledAsync(conn, cancel, syncOpen: _ => { entered.Set(); release.Wait(15000); });
+            };
+            using var ctx = new RequestContext(1, "plans.estimate", RequestLane.Query, 0);
+            var args = JsonSerializer.SerializeToElement(
+                new EstimatedPlanArgs(
+                    ConnectionId: id,
+                    SessionId: Guid.NewGuid().ToString(),
+                    RequestId: Guid.NewGuid().ToString(),
+                    Database: "master",
+                    Sql: "SELECT 1;",
+                    StartLine: 1,
+                    Mode: "isolated"),
+                HostChecks.Json);
+            var run = sql.DispatchAsync("plans.estimate", args, HostChecks.Json, ctx);
+            check(entered.Wait(15000), "isolated plans.estimate enters synchronous unpooled Open()");
+            ctx.Cancel(CancelReason.User);
+            var cancelled = false;
+            try { await run.WaitAsync(TimeSpan.FromSeconds(5)); }
+            catch (RequestException ex) when (ex.Code == "CANCELLED") { cancelled = true; }
+            var deferredBeforeRelease = estConn is not null && ConnectionFailures.HasPendingAbandonedOpen(estConn) && estConn.ConnectionString.Length > 0;
+            release.Set();
+            var disposedAfterRelease = estConn is not null && SpinWait.SpinUntil(() => estConn.ConnectionString.Length == 0 && !ConnectionFailures.HasPendingAbandonedOpen(estConn), 15000);
+            check(cancelled && deferredBeforeRelease && disposedAfterRelease,
+                $"isolated plans.estimate defers disposal while abandoned unpooled Open() is in flight (cancelled={cancelled}, deferred={deferredBeforeRelease}, disposed={disposedAfterRelease})");
+        }
     }
 
     private static async Task ChangePasswordChecksAsync(Action<bool, string> check)

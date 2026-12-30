@@ -102,24 +102,34 @@ describe('Wave 2a: Dual-model DocumentService & Cross-Engine lifecycle', () => {
     }))
     expect(f.documents.get(doc.id)?.dirty).toBe(false)
 
-    // Split -> File uses pushEditOperations + undo stops (TestModel has no setValue), accumulates retiredSecondaryVersions, keeps revision strictly monotonic.
+    // Split -> File replaces buffer via setValue (never pushing a destructive wipe onto undo stack), accumulates retiredSecondaryVersions, and bumps revision + edits.
     const pushEditsSpy = vi.spyOn(primary as unknown as TestModel, 'pushEditOperations')
-    const pushStackSpy = vi.spyOn(primary as unknown as TestModel, 'pushStackElement')
+    const setValueSpy = vi.spyOn(primary as unknown as TestModel, 'setValue')
+    const beforeFileEdits = f.documents.editRevision(doc.id)
     expect(f.documents.setCrossView(doc.id, 'file')).toEqual({ ok: true })
-    expect(pushEditsSpy).toHaveBeenCalledTimes(1)
-    expect(pushStackSpy).toHaveBeenCalledTimes(2)
+    expect(pushEditsSpy).not.toHaveBeenCalled()
+    expect(setValueSpy).toHaveBeenCalledTimes(1)
+    expect(f.documents.editRevision(doc.id)).toBe(beforeFileEdits + 1)
     expect(f.documents.get(doc.id)?.crossView).toBe('file')
     expect(f.documents.getSecondaryModel(doc.id)).toBeUndefined()
     const afterFileRev = f.documents.revision(doc.id)
     expect(afterFileRev).toBeGreaterThan(afterSecEditRev)
     expect(primary.getValue()).toBe(serializeCrossEngineSql('SELECT 1', 'SELECT 20'))
+    // Ctrl+Z immediately after Split -> File must NOT revert to T-SQL-only or delete GoogleSQL.
+    ;(primary as unknown as TestModel).undo()
+    expect(primary.getValue()).toBe(serializeCrossEngineSql('SELECT 1', 'SELECT 20'))
 
-    // File -> Split recreates secondary model; existing onDidChangeContent listener still fires on secondary edits!
+    // File -> Split recreates secondary model, bumps edits, and existing onDidChangeContent listener still fires on secondary edits!
+    const beforeSplitEdits = f.documents.editRevision(doc.id)
     expect(f.documents.setCrossView(doc.id, 'split')).toEqual({ ok: true })
+    expect(f.documents.editRevision(doc.id)).toBe(beforeSplitEdits + 1)
     const newSecondary = f.documents.getSecondaryModel(doc.id) as unknown as TestModel
     expect(newSecondary.getValue()).toBe('SELECT 20')
     const afterSplitRev = f.documents.revision(doc.id)
     expect(afterSplitRev).toBeGreaterThan(afterFileRev)
+    // Ctrl+Z immediately after File -> Split must NOT dump the combined -- #Dialect text into primary.
+    ;(primary as unknown as TestModel).undo()
+    expect(primary.getValue()).toBe('SELECT 1')
 
     contentEvents.mockClear()
     newSecondary.edit('SELECT 30')

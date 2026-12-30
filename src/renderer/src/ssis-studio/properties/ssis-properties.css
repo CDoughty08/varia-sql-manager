@@ -832,6 +832,16 @@
   color: var(--varia-descriptionForeground);
 }
 
+.ssis-props-footer-live {
+  min-width: 0;
+  display: flex;
+}
+
+.ssis-props-footer-key {
+  flex: none;
+  white-space: pre;
+}
+
 .ssis-props-footer-text {
   min-width: 0;
   overflow: hidden;
@@ -847,6 +857,7 @@
 }
 
 .ssis-props-footer-btn {
+  flex: none;
   height: 20px;
   padding: 0 var(--varia-space-2);
   font-size: var(--varia-size-xs);

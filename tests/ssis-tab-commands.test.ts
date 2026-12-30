@@ -79,7 +79,8 @@ describe('PR 4 — SSIS WorkbenchEditorArea, unified tab commands, shortcuts & m
     cleanups.push(fx.dispose)
     fx.workspace.switchTo('ssis')
     const overview = fx.ssisDocuments.openOverview('sol-1', 'Overview')
-    const diff = fx.ssisDocuments.openSemanticDiff({ name: 'Semantic Git Diff', initialMode: 'localFile' })
+    const diff = fx.ssisDocuments.openSemanticDiff({ initialMode: 'localFile' })
+    expect(diff.name).toBe('Git Diff')
     const wb = {
       ...fx,
       theme: {

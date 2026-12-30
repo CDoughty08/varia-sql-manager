@@ -1718,6 +1718,18 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     // The text's version and scope as sent, read before the gate: an edit while it waits must not make the run's error
     // locations point into the edited text.
     const revision = this.documents.revision(tabId)
+    const capturedConnectionId = connection.id
+    const capturedGeneration = connection.generation
+    const capturedEnvironment = connection.environment
+    const capturedDatabase = document.database
+    const capturedReadOnlyLock = !!document.readOnlyLock
+    const hasRunContextDrifted = (): boolean => {
+      const liveDoc = this.documents.get(tabId)
+      if (!liveDoc || liveDoc.multiMode || liveDoc.connectionId !== capturedConnectionId) return true
+      if (liveDoc.database !== capturedDatabase || !!liveDoc.readOnlyLock !== capturedReadOnlyLock) return true
+      const liveConn = this.getConnection(capturedConnectionId)
+      return !isLiveConnection(liveConn) || liveConn.generation !== capturedGeneration || liveConn.environment !== capturedEnvironment
+    }
     const activeModel = this.documents.getModel(tabId)
     const sqlScope = activeModel && (typeof activeModel.getValueLength !== 'function' || sql.length === activeModel.getValueLength()) && sql === activeModel.getValue()
       ? 'document' as const
@@ -1751,15 +1763,17 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
       }
       if (lens && !lens.current()) { this.stopGated(tabId, queryId); return }
       if (!safetyResult.allowed) {
+        const drifted = hasRunContextDrifted()
         this.stopGated(tabId, queryId)
-        if (!cte && safetyResult.blocked?.length) {
+        if (!drifted && !cte && safetyResult.blocked?.length) {
           const revealed = withUser() && this.documents.revealLine(tabId, safetyResult.blocked[0]!.startLine, revision, bigQuery ? 'bigquery' : 'sqlserver')
           this.setReadOnlyBlocked(tabId, safetyResult.blocked, safetyResult.summary ?? 'Blocked in Read-Only mode.', revealed)
-        } else if (lens && safetyResult.unverified) {
+        } else if (!drifted && lens && safetyResult.unverified) {
           this.notify?.('Varia could not verify statement safety. The statement was not run.')
         }
         return
       }
+      if (hasRunContextDrifted()) { this.stopGated(tabId, queryId); return }
       this.gated.delete(tabId)
     }
     // BigQuery dry-runs first (free) and may ask (docs/bigquery.md, Cost). Declined or cancelled, the tab is as it was.
@@ -1784,7 +1798,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
         if (this.gated.get(tabId)?.queryId === queryId) this.gated.delete(tabId)
         return
       }
-      if (!run || lens && (!lens.current() || !approved?.current())) { this.stopGated(tabId, queryId); return }
+      if (!run || hasRunContextDrifted() || lens && (!lens.current() || !approved?.current())) { this.stopGated(tabId, queryId); return }
       this.gated.delete(tabId)
     }
     // Snapshot, result and query.started listeners may cancel before the first IPC send.
@@ -1836,9 +1850,9 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
         if (state?.running?.queryId === queryId && !state.running.jobId) this.update(tabId, { ...state, running: { ...state.running, jobId: job.jobId, jobProject: job.project } })
         reported.set(job.jobId, { jobId: job.jobId, project: job.project, ...job.location ? { location: job.location } : {}, state: job.state, transaction: job.transaction, createdAt: reported.get(job.jobId)?.createdAt ?? this.now() }) } } : {} })
       this.events.emit({ type: 'query.started', tabId, queryId, ...attach && origin !== 'jobHistory' ? { passive: true } : {} })
-      const target = !bigQuery ? { database: document.database } : /^\w{1,1024}$/.test(document.database) ? { dataset: document.database } : { noDefaultDataset: true as const }
+      const target = !bigQuery ? { database: capturedDatabase } : /^\w{1,1024}$/.test(capturedDatabase) ? { dataset: capturedDatabase } : { noDefaultDataset: true as const }
       // A BigQuery error names a column too, so a selection's first column maps it back to the editor.
-      const readOnly = !!cte || !!this.documents.get(tabId)?.readOnlyLock
+      const readOnly = !!cte || capturedReadOnlyLock
       const allowDeclareInReadOnly = readOnly && !cte && this.settings()['queryExecution.safety.allowDeclareInReadOnly']
       const observation = observer?.dispatch(tabId, queryId, fresh)
       if (lens && (!lens.current() || bigQuery && !approved?.current() || (lens.request.session === 'fresh') !== fresh))
@@ -1855,6 +1869,10 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
           code = 'CANCELLED'
           throw new Error('Statement canceled before execution.')
         }
+      }
+      if (!attach && !preview && hasRunContextDrifted()) {
+        code = 'CANCELLED'
+        throw new Error('The query context changed before execution.')
       }
       submitted = true
       if (bigQuery && !attach && !preview && !fresh && !this.namesChanged.has(tabId) && mayChangeSessionNames(sql)) {

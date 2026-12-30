@@ -10,7 +10,7 @@ All, whose key Varia takes where the browser engine would select the text of the
 "Available when" is the condition under which menus, the toolbar, and the keyboard can run the command; the context
 keys it uses are listed below.
 
-## Commands (710)
+## Commands (711)
 
 ### File
 
@@ -590,6 +590,7 @@ keys it uses are listed below.
 | Open Connection Managers Tab (not in the palette) | `ssisStudio.openConnectionManagers` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Solution Explorer context menu › Open Connection Managers Tab |
 | Open SSIS Package (not in the palette) | `ssisStudio.openPackage` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Solution Explorer context menu › Open |
 | Open SSIS Package Variables (not in the palette) | `ssisStudio.openPackageVariables` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Solution Explorer context menu › Variables |
+| Stop SSIS Package (not in the palette) | `ssisStudio.stopPackage` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Solution Explorer context menu › Stop |
 | Rename SSIS Package… (not in the palette) | `ssisStudio.renamePackage` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Solution Explorer context menu › Rename… |
 | Duplicate SSIS Package (not in the palette) | `ssisStudio.duplicatePackage` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Solution Explorer context menu › Duplicate |
 | Delete SSIS Package… (not in the palette) | `ssisStudio.deletePackage` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Solution Explorer context menu › Delete… |
@@ -649,7 +650,7 @@ keys it uses are listed below.
 | Promote to Shared Script… (not in the palette) | `ssisCanvas.promoteScriptToShared` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Promote to Shared Script… |
 | Attach Data Viewer to Path | `ssisCanvas.attachDataViewer` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Attach Data Viewer |
 | Find in Live Data Viewer | `ssisDataViewer.find` | Ctrl+F (`outputGridFocus`) | Ctrl+F (`outputGridFocus`) | ⌘F (`outputGridFocus`) | `ssisStudioEnabled && ssisSolutionOpen` | — |
-| Compare with Git HEAD / Branch / PR… | `ssisStudio.compareGitDiff` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Solution Explorer context menu › Compare with Git HEAD / Branch / PR… |
+| Git Diff… | `ssisStudio.compareGitDiff` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Solution Explorer context menu › Git Diff… |
 | Check for Blueprint Updates… | `ssisStudio.checkBlueprintUpdates` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Solution Explorer context menu › Check for Blueprint Updates… |
 
 ### Tools
@@ -1579,7 +1580,7 @@ Right-click the Integration Services Operations grid (a right-click outside the 
 
 #### SSIS Solution Explorer context menu (`ssisExplorer.context`)
 
-Right-click a solution, project, or item in SSIS Studio's Solution Explorer, or press Shift+F10 or the context-menu key in the tree. Items act on that node: Load Project, Unload Project, Unlock Project, Set as Startup Project, Trust Folder, Revoke Folder Trust, Add New SSIS Project, Manage Saved Passwords, Close Solution, and Properties (on projects, packages, and connection managers).
+Right-click a solution, project, or item in SSIS Studio's Solution Explorer, or press Shift+F10 or the context-menu key in the tree. Items act on that node: Load Project, Unload Project, Unlock Project, Set as Startup Project, Trust Folder, Revoke Folder Trust, Add New SSIS Project, Manage Saved Passwords, Close Solution, Stop (on a running package, even with its tab closed), and Properties (on projects, packages, and connection managers).
 
 | Group | Item | Command | Shown |
 | --- | --- | --- | --- |
@@ -1596,6 +1597,7 @@ Right-click a solution, project, or item in SSIS Studio's Solution Explorer, or 
 | `1_connections` | **O**pen Connection Managers Tab | `ssisStudio.openConnectionManagers` | `ssisNodeKind == 'folder' && ssisFolderKind == 'connections'` |
 | `1_package` | **O**pen | `ssisStudio.openPackage` | `ssisNodeKind == 'package'` |
 | `1_package` | **V**ariables | `ssisStudio.openPackageVariables` | `ssisNodeKind == 'package'` |
+| `1_package` | **S**top | `ssisStudio.stopPackage` | `ssisNodeKind == 'package' && ssisPackageHasRun` |
 | `1_packages` | **N**ew SSIS Package… | `ssisStudio.newPackage` | `ssisNodeKind == 'folder' && ssisFolderKind == 'packages'` |
 | `1_packages` | **A**dd Existing Package… | `ssisStudio.addExistingPackage` | `ssisNodeKind == 'folder' && ssisFolderKind == 'packages'` |
 | `1_packages` | **I**mport from SSISDB / .ispac… | `ssisStudio.importSsisdb` | `ssisNodeKind == 'folder' && ssisFolderKind == 'packages'` |
@@ -1614,7 +1616,7 @@ Right-click a solution, project, or item in SSIS Studio's Solution Explorer, or 
 | `3_entry` | Set as **E**ntry Point | `ssisStudio.setEntryPointPackage` | `ssisNodeKind == 'package' && ssisPackageHasProject && !ssisPackageEntryPoint` |
 | `3_refs` | **F**ind All References | `ssis.findAllReferences` | `ssisNodeKind == 'connection' \|\| (ssisNodeKind == 'script' && ssisProjectState != '')` |
 | `4_blueprints` | Check for **B**lueprint Updates… | `ssisStudio.checkBlueprintUpdates` | `ssisNodeKind == 'solution' \|\| ssisNodeKind == 'project' \|\| ssisNodeKind == 'package' \|\| ssisNodeKind == 'blueprint' \|\| (ssisNodeKind == 'folder' && ssisFolderKind == 'blueprints')` |
-| `4_diff` | Compare with **G**it HEAD / Branch / PR… | `ssisStudio.compareGitDiff` | `ssisNodeKind == 'solution' \|\| ssisNodeKind == 'project' \|\| (ssisNodeKind == 'folder' && ssisFolderKind == 'packages') \|\| ssisNodeKind == 'package' \|\| ssisNodeKind == 'param' \|\| ssisNodeKind == 'script'` |
+| `4_diff` | **G**it Diff… | `ssisStudio.compareGitDiff` | `ssisNodeKind == 'solution' \|\| ssisNodeKind == 'project' \|\| (ssisNodeKind == 'folder' && ssisFolderKind == 'packages') \|\| ssisNodeKind == 'package' \|\| ssisNodeKind == 'param' \|\| ssisNodeKind == 'script'` |
 | `5_security` | **R**evoke Folder Trust | `ssisStudio.revokeTrust` | `(ssisNodeKind == 'solution' \|\| ssisNodeKind == 'project') && ssisProjectTrusted` |
 | `5_security` | **T**rust Folder | `ssisStudio.trustFolder` | `(ssisNodeKind == 'solution' \|\| ssisNodeKind == 'project') && !ssisProjectTrusted` |
 | `5_security` | **M**anage Saved Passwords… | `ssisStudio.manageVault` | `ssisNodeKind == 'solution' \|\| ssisNodeKind == 'project'` |
@@ -1877,7 +1879,7 @@ Right-click the cell preview panel beside the results, or press Shift+F10 or the
 | `1_dock` | **M**ove to Right | `output.moveCellPreviewRight` | `resultsCellPreviewLeft` |
 | `z_close` | **C**lose Cell Preview | `output.closeCellPreview` | Always |
 
-## Context keys (262)
+## Context keys (263)
 
 `static` keys never change while Varia runs, `state` keys follow the open queries and connections, `focus` keys follow
 keyboard focus, and `target` keys describe what a context menu was opened for. "Available when" conditions use only
@@ -2126,6 +2128,7 @@ use focus keys, and context-menu items may also use the target keys of their own
 | `ssisFolderKind` | `''`, `'packages'`, `'connections'`, `'scripts'`, `'layouts'`, `'sharedScripts'`, `'blueprints'` | target | The kind of SSIS Studio Solution Explorer folder the context menu is for ('packages', 'connections', 'scripts', 'layouts', 'sharedScripts', or 'blueprints'), or '' for non-folder nodes. |
 | `ssisFolderExpanded` | boolean | target | The SSIS Studio Solution Explorer folder node the context menu is for is currently expanded. |
 | `ssisPackageEntryPoint` | boolean | target | The SSIS package node the context menu is for is marked as the project entry point. |
+| `ssisPackageHasRun` | boolean | target | The SSIS package whose menu was opened has a starting, running or paused execution. |
 | `ssisPackageHasProject` | boolean | target | The SSIS package node the context menu is for belongs to a loaded project (not a standalone package). |
 | `ssisProjectState` | `''`, `'loaded'`, `'unloaded'`, `'locked'`, `'error'` | target | The load state of the SSIS project node the context menu is for ('loaded', 'unloaded', 'locked', or 'error'), or '' for non-project nodes. |
 | `ssisProjectStartup` | boolean | target | The SSIS project node the context menu is for is the solution startup project. |

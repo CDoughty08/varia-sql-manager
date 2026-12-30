@@ -115,6 +115,7 @@ try {
   await expect(page.getByRole('tree', { name: 'Object Explorer', exact: true })).toContainText('server-a')
 
   await runPaletteCommand(page, 'View Recent Deadlocks', 'View Recent Deadlocks…')
+  await expect(activeDocument(page)).toHaveAttribute('aria-label', 'Recent Deadlocks - server-a')
   await expect(deadlockEvents(page)).toBeVisible()
   await expect(deadlockEvents(page).getByRole('option').first()).toContainText('SPID 54')
   // Opened from the palette, the page takes the focus, on its list once the events are read.
@@ -151,7 +152,7 @@ try {
   await expect(zoom).not.toHaveText(fitted)
   const manual = await zoom.textContent()
   // The shorter live toolbar fits at more widths. Force a split narrow enough for its scroll arrows.
-  const region = page.getByRole('region', { name: 'Deadlock Graph Viewer', exact: true })
+  const region = page.getByRole('region', { name: 'Recent Deadlocks', exact: true })
   await region.evaluate(el => { el.style.maxWidth = '520px' })
   const right = toolbar.getByRole('button', { name: 'Scroll Deadlock graph controls right' })
   await expect(right).toBeEnabled()
