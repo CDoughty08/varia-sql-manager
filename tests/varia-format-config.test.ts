@@ -977,4 +977,3 @@ describe('SqlFormatTrustStore & hardened .varia-format.json loader', () => {
     }
   })
 })
-

@@ -198,7 +198,7 @@ interface ActiveTier2Session {
 
 interface InFlightOpen {
   readonly packageId: string
-  readonly sessionId?: string
+  readonly sessionIds: Set<string>
   readonly epoch: number
   aborted: boolean
   registeredActive: boolean
@@ -375,7 +375,7 @@ export class RemoteWinFormsClient {
   async open(input: SsisRemoteWinFormsOpenInput): Promise<SsisRemoteWinFormsOpenResult> {
     const inFlight: InFlightOpen = {
       packageId: input.packageId,
-      sessionId: input.sessionId,
+      sessionIds: new Set(input.sessionId ? [input.sessionId] : []),
       epoch: this.cleanupEpoch,
       aborted: false,
       registeredActive: false,
@@ -549,6 +549,7 @@ export class RemoteWinFormsClient {
     this.assertOpenActive(inFlight)
 
     const sessionId = input.sessionId ?? randomUUID()
+    inFlight.sessionIds.add(sessionId)
     const xmlBytes = Buffer.from(packageXml, 'utf8')
     const entry: ActiveTier2Session = {
       sessionId,
@@ -682,7 +683,9 @@ export class RemoteWinFormsClient {
       throw error
     } finally {
       xmlBytes.fill(0)
-      this.activeSessions.delete(sessionId)
+      if (this.activeSessions.get(sessionId) === entry) {
+        this.activeSessions.delete(sessionId)
+      }
     }
   }
 
@@ -708,6 +711,8 @@ export class RemoteWinFormsClient {
     let tempRdp: HardenedTempRdpHandle | undefined
     let graceTimer: ReturnType<typeof setTimeout> | undefined
     let allocatedSessionId = input.sessionId ?? randomUUID()
+    let activeEntry: ActiveTier2Session | undefined
+    inFlight.sessionIds.add(allocatedSessionId)
     let closedEmitted = false
 
     const emitSessionClosedOnce = (payload: {
@@ -740,6 +745,7 @@ export class RemoteWinFormsClient {
         ...(input.componentName ? { componentName: input.componentName } : {})
       })
       allocatedSessionId = allocated.sessionId
+      inFlight.sessionIds.add(allocated.sessionId)
       this.assertOpenActive(inFlight)
 
       const rdpContent = buildSanitizedRdpFile({
@@ -790,7 +796,7 @@ export class RemoteWinFormsClient {
         try { rdpProc.kill?.() } catch { /* ignore */ }
         this.assertOpenActive(inFlight)
       }
-      const activeEntry: ActiveTier2Session = {
+      activeEntry = {
         sessionId: allocated.sessionId,
         packageId: input.packageId,
         mode: 'rdp-remoteapp',
@@ -907,14 +913,18 @@ export class RemoteWinFormsClient {
         this.pendingRdpCleanups.delete(tempRdp.cleanup)
         await tempRdp.cleanup()
       }
-      this.activeSessions.delete(allocatedSessionId)
-      if (input.sessionId) this.activeSessions.delete(input.sessionId)
+      if (activeEntry && this.activeSessions.get(allocatedSessionId) === activeEntry) {
+        this.activeSessions.delete(allocatedSessionId)
+      }
+      if (activeEntry && input.sessionId && this.activeSessions.get(input.sessionId) === activeEntry) {
+        this.activeSessions.delete(input.sessionId)
+      }
     }
   }
 
   async sendInput(input: SsisRemoteWinFormsInputCommand): Promise<SsisRemoteWinFormsInputResult> {
     const active = this.activeSessions.get(input.sessionId)
-    if (!active || active.mode !== 'embedded-stream' || !active.provider?.sendWinFormsInput) {
+    if (!active || active.cancelled || active.mode !== 'embedded-stream' || !active.provider?.sendWinFormsInput) {
       return { accepted: false, active: false }
     }
     return active.provider.sendWinFormsInput(input, active.generation !== undefined ? { generation: active.generation } : {})
@@ -922,7 +932,7 @@ export class RemoteWinFormsClient {
 
   async clipboard(input: SsisRemoteWinFormsClipboardInput): Promise<SsisRemoteWinFormsClipboardResult> {
     const active = this.activeSessions.get(input.sessionId)
-    if (!active || active.mode !== 'embedded-stream' || !active.provider?.winFormsClipboard) {
+    if (!active || active.cancelled || active.mode !== 'embedded-stream' || !active.provider?.winFormsClipboard) {
       return { ok: false, active: false, action: input.action }
     }
     return active.provider.winFormsClipboard(input, active.generation !== undefined ? { generation: active.generation } : {})
@@ -930,7 +940,7 @@ export class RemoteWinFormsClient {
 
   async resize(input: SsisRemoteWinFormsResizeInput): Promise<SsisRemoteWinFormsResizeResult> {
     const active = this.activeSessions.get(input.sessionId)
-    if (!active || active.mode !== 'embedded-stream' || !active.provider?.resizeWinForms) {
+    if (!active || active.cancelled || active.mode !== 'embedded-stream' || !active.provider?.resizeWinForms) {
       return { resized: false, active: false, width: input.width, height: input.height }
     }
     return active.provider.resizeWinForms(input, active.generation !== undefined ? { generation: active.generation } : {})
@@ -939,7 +949,7 @@ export class RemoteWinFormsClient {
   async cancel(sessionId: string): Promise<{ readonly cancelled: boolean }> {
     let cancelledInFlight = false
     for (const op of this.inFlightOpens) {
-      if (op.sessionId === sessionId) {
+      if (op.sessionIds.has(sessionId)) {
         op.aborted = true
         try { op.abortController.abort() } catch { /* ignore */ }
         cancelledInFlight = true
@@ -1008,7 +1018,9 @@ export class RemoteWinFormsClient {
     }
     for (const timer of this.graceTimers) clearTimeout(timer)
     this.graceTimers.clear()
-    for (const active of new Set(this.activeSessions.values())) {
+    const activeEntries = [...new Set(this.activeSessions.values())]
+    this.activeSessions.clear()
+    for (const active of activeEntries) {
       active.cancelled = true
       try { active.abortController?.abort() } catch { /* ignore */ }
       try { active.rdpProcess?.kill?.() } catch { /* ignore */ }

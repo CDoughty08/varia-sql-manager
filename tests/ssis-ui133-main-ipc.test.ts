@@ -143,12 +143,7 @@ async function mintCaAndLeaves(caCn: string) {
       fingerprintSha256: signed.fingerprintSha256
     }
   }
-  const signCsrSpki = (cn: string, csrPem: string) => {
-    // Parse SPKI directly by generating a fresh leaf if CSR extraction isn't needed for handshake in renew test.
-    void csrPem
-    return mintLeaf(cn)
-  }
-  return { caCertPem: ca.certPem, mintLeaf, signCsrSpki }
+  return { caCertPem: ca.certPem, mintLeaf }
 }
 
 function deferred<T = void>() {
@@ -685,6 +680,172 @@ describe('UI-524 (#1752): RemoteHostRegistry async operations vs removeHost() co
     const persisted = JSON.parse(await readFile(storePath, 'utf8')) as { hosts: unknown[] }
     expect(persisted.hosts).toEqual([])
   })
+
+  it('openRpcStream() tears down the stream and rejects when removeHost() runs during HTTP/2 header wait', async () => {
+    const dir = await makeTempDir('varia-rh-stream-race-')
+    const storePath = join(dir, 'ssis-remote-hosts.json')
+    const pki = await mintCaAndLeaves('Varia Stream Race CA')
+    const serverLeaf = pki.mintLeaf('server')
+    const clientLeaf = pki.mintLeaf('client')
+
+    const sessionEntered = deferred<void>()
+    const sessionRelease = deferred<void>()
+    const streamClosedOnServer = deferred<void>()
+
+    const h2Server = trackServer(createSecureServer({
+      key: serverLeaf.keyPem,
+      cert: serverLeaf.certPem,
+      ca: pki.caCertPem,
+      minVersion: 'TLSv1.3',
+      maxVersion: 'TLSv1.3',
+      requestCert: true,
+      rejectUnauthorized: true
+    }))
+
+    h2Server.on('stream', (stream, headers) => {
+      const path = String(headers[':path'] ?? '')
+      if (path.startsWith('/v2/session')) {
+        stream.once('close', () => streamClosedOnServer.resolve())
+        sessionEntered.resolve()
+        void sessionRelease.promise.then(() => {
+          stream.respond({ ':status': 200, 'content-type': 'application/x-varia-protocol-v2' })
+        })
+        return
+      }
+      stream.respond({ ':status': 404 })
+      stream.end()
+    })
+
+    await new Promise<void>(resolve => h2Server.listen(0, '127.0.0.1', resolve))
+    const port = (h2Server.address() as { port: number }).port
+
+    const cipher = makeTestCipher()
+    const encryptedKey = (await cipher.encrypt(clientLeaf.keyPem)).toString('base64')
+    const { writeFile } = await import('node:fs/promises')
+    await writeFile(storePath, JSON.stringify({
+      version: 1,
+      hosts: [{
+        id: 'host-stream-race',
+        label: 'StreamHost',
+        host: '127.0.0.1',
+        port,
+        transport: 'mtls',
+        serverFingerprintSha256: serverLeaf.fingerprintSha256,
+        clientCertPem: clientLeaf.certPem,
+        caCertPem: pki.caCertPem,
+        encryptedPrivateKeyBase64: encryptedKey,
+        clientThumbprintSha256: clientLeaf.fingerprintSha256,
+        pairedAtUtc: new Date().toISOString(),
+        certExpiresAtUtc: new Date(Date.now() + 86_400_000 * 60).toISOString(),
+        status: 'connected'
+      }]
+    }), 'utf8')
+
+    const registry = new RemoteHostRegistry({ filePath: storePath, cipher })
+    await registry.load()
+
+    const openPromise = registry.openRpcStream('host-stream-race', '16.0')
+    await sessionEntered.promise
+    expect(await registry.removeHost('host-stream-race')).toBe(true)
+    sessionRelease.resolve()
+
+    await expect(openPromise).rejects.toThrow(/removed/i)
+    await streamClosedOnServer.promise
+  })
+
+  it('decryptCredentials() never pairs a concurrently renewed clientCertPem with the older decrypted private key', async () => {
+    const dir = await makeTempDir('varia-rh-certkey-pair-')
+    const storePath = join(dir, 'ssis-remote-hosts.json')
+    const pki = await mintCaAndLeaves('Varia CertKey Pair CA')
+    const serverLeaf = pki.mintLeaf('server')
+    const oldLeaf = pki.mintLeaf('client-old')
+    const newLeaf = pki.mintLeaf('client-new')
+
+    const decryptEntered = deferred<void>()
+    const decryptGate = deferred<{ text: string; reEncrypt: boolean }>()
+    let decryptCount = 0
+
+    const h2Server = trackServer(createSecureServer({
+      key: serverLeaf.keyPem,
+      cert: serverLeaf.certPem,
+      ca: pki.caCertPem,
+      minVersion: 'TLSv1.3',
+      maxVersion: 'TLSv1.3',
+      requestCert: true,
+      rejectUnauthorized: true
+    }))
+    h2Server.on('stream', (stream, headers) => {
+      if (String(headers[':path'] ?? '') === '/v2/renew') {
+        stream.on('data', () => {})
+        stream.on('end', () => {
+          stream.respond({ ':status': 200, 'content-type': 'application/json' })
+          stream.end(JSON.stringify({
+            ok: true,
+            clientCertPem: newLeaf.certPem,
+            caCertPem: pki.caCertPem,
+            thumbprintSha256: newLeaf.fingerprintSha256,
+            expiresAtUtc: new Date(Date.now() + 86_400_000 * 180).toISOString()
+          }))
+        })
+        return
+      }
+      stream.respond({ ':status': 404 })
+      stream.end()
+    })
+    await new Promise<void>(resolve => h2Server.listen(0, '127.0.0.1', resolve))
+    const port = (h2Server.address() as { port: number }).port
+
+    const cipher = makeTestCipher({
+      decrypt: async buf => {
+        decryptCount++
+        const raw = buf.toString('utf8')
+        const plain = raw.startsWith('enc:') ? raw.slice(4) : raw
+        if (decryptCount === 1) {
+          decryptEntered.resolve()
+          return decryptGate.promise
+        }
+        return { text: plain, reEncrypt: false }
+      }
+    })
+
+    const encryptedOldKey = (await cipher.encrypt(oldLeaf.keyPem)).toString('base64')
+    const { writeFile } = await import('node:fs/promises')
+    await writeFile(storePath, JSON.stringify({
+      version: 1,
+      hosts: [{
+        id: 'host-cert-race',
+        label: 'CertHost',
+        host: '127.0.0.1',
+        port,
+        transport: 'mtls',
+        serverFingerprintSha256: serverLeaf.fingerprintSha256,
+        clientCertPem: oldLeaf.certPem,
+        caCertPem: pki.caCertPem,
+        encryptedPrivateKeyBase64: encryptedOldKey,
+        clientThumbprintSha256: oldLeaf.fingerprintSha256,
+        pairedAtUtc: new Date().toISOString(),
+        certExpiresAtUtc: new Date(Date.now() + 86_400_000 * 60).toISOString(),
+        status: 'connected'
+      }]
+    }), 'utf8')
+
+    const registry = new RemoteHostRegistry({ filePath: storePath, cipher })
+    await registry.load()
+
+    const slowDecrypt = registry.decryptCredentials('host-cert-race')
+    await decryptEntered.promise
+
+    // Complete renewCertificate() while slowDecrypt is suspended inside cipher.decrypt().
+    const renewedView = await registry.renewCertificate('host-cert-race')
+    expect(renewedView.clientThumbprintSha256).toBe(newLeaf.fingerprintSha256)
+
+    decryptGate.resolve({ text: oldLeaf.keyPem, reEncrypt: false })
+    const result = await slowDecrypt
+    // Returned cert MUST match the decrypted oldLeaf.keyPem, never the renewed newLeaf.certPem!
+    expect(result.clientKeyPem).toBe(oldLeaf.keyPem)
+    expect(result.record.clientCertPem).toBe(oldLeaf.certPem)
+    expect(result.record.clientThumbprintSha256).toBe(oldLeaf.fingerprintSha256)
+  })
 })
 
 describe('UI-525 (#1753): SsisHostExecutionClient.reset() and RemoteWinFormsClient.cleanupAll() invalidate in-flight async setups', () => {
@@ -1114,5 +1275,165 @@ describe('UI-525 (#1753): SsisHostExecutionClient.reset() and RemoteWinFormsClie
     const resB = await openB
     expect(resB.supported).toBe(true)
     expect(openedTargets).toEqual(['TaskB'])
+  })
+
+  it('RemoteWinFormsClient.cancel(allocatedSessionId) aborts an in-flight Tier 2B open during writeHardenedTempRdpFile before spawnRdpClient', async () => {
+    const tempRoot = await makeTempDir('varia-rdp-cancel-alloc-')
+    const allocatedId = 'sess_alloc_cancel_0123456789'
+    const createGate = deferred<{
+      sessionId: string
+      expiresAtUtc: string
+      rdpHost: string
+      rdpPort: number
+      remoteAppAlias: string
+      pipeName: string
+    }>()
+    const createStarted = deferred<void>()
+    const awaitRemoteAppSession = vi.fn()
+    const spawnRdpClient = vi.fn<() => RdpProcessLike>()
+
+    const { client } = makeWinFormsClientFixture({
+      modes: ['rdp-remoteapp'],
+      tempRootDir: tempRoot,
+      createRemoteAppSession: () => {
+        createStarted.resolve()
+        return createGate.promise
+      },
+      awaitRemoteAppSession: awaitRemoteAppSession as never,
+      spawnRdpClient: spawnRdpClient as never
+    })
+
+    // Omit input.sessionId so only server-allocated sessionId identifies the Tier 2B session.
+    const openPromise = client.open({
+      packageId: 'pkg-rdp-cancel',
+      targetKind: 'task',
+      taskName: 'Execute SQL',
+      mode: 'rdp-remoteapp',
+      targetId: 'remote:host-wf'
+    })
+    await createStarted.promise
+
+    createGate.resolve({
+      sessionId: allocatedId,
+      expiresAtUtc: new Date(Date.now() + 60_000).toISOString(),
+      rdpHost: 'win-rds-01.corp.local',
+      rdpPort: 3389,
+      remoteAppAlias: 'VariaWinForms',
+      pipeName: 'Varia.SsisRemoteHost.RemoteWinForms'
+    })
+    // Flush microtasks so openTier2BRemoteApp records allocatedId on inFlight.sessionIds and enters writeHardenedTempRdpFile (libuv async I/O).
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(client.activeSessionCount).toBe(0)
+
+    const cancelRes = await client.cancel(allocatedId)
+    expect(cancelRes).toEqual({ cancelled: true })
+
+    await expect(openPromise).rejects.toThrow(/canceled/i)
+    expect(spawnRdpClient).not.toHaveBeenCalled()
+    expect(awaitRemoteAppSession).not.toHaveBeenCalled()
+    expect(client.activeSessionCount).toBe(0)
+    expect(await readdir(tempRoot)).toEqual([])
+  })
+
+  it('RemoteWinFormsClient.cleanupAll() clears activeSessionCount immediately and blocks sendInput/clipboard/resize while Tier 2A RPC is still unwinding', async () => {
+    const rpcGate = deferred<{ changed: boolean; cancelled: boolean; dialogResult: string }>()
+    const rpcSent = deferred<void>()
+    const sendWinFormsInput = vi.fn(async () => ({ accepted: true, active: true }))
+    const winFormsClipboard = vi.fn(async () => ({ ok: true, active: true, action: 'get' as const }))
+    const resizeWinForms = vi.fn(async () => ({ resized: true, active: true, width: 800, height: 600 }))
+    const cancelProvider = vi.fn()
+
+    const provider: ISsisExecutionProvider = {
+      targetId: 'remote:host-wf-unwind',
+      kind: 'remoteWindows',
+      label: 'Remote WinHost',
+      shortLabel: 'WinHost',
+      supported: true,
+      getCapabilities: async () => ({
+        targetId: 'remote:host-wf-unwind',
+        kind: 'remoteWindows',
+        os: 'win32',
+        arch: 'x64',
+        installedProviders: ['OLEDB'],
+        supportsWindowsAuth: true,
+        supportsMsdtc: true,
+        supportsUnixOdbc: false,
+        remoteWinFormsModes: ['embedded-stream'],
+        latencyMs: 5
+      }),
+      openWinForms: async (_params, opts) => {
+        opts?.onSent?.(42, 7)
+        rpcSent.resolve()
+        return rpcGate.promise
+      },
+      sendWinFormsInput: sendWinFormsInput as never,
+      winFormsClipboard: winFormsClipboard as never,
+      resizeWinForms: resizeWinForms as never,
+      cancel: cancelProvider,
+      runExecution: vi.fn() as never,
+      resumeExecution: vi.fn() as never,
+      stopExecution: vi.fn() as never,
+      validatePackage: vi.fn() as never
+    }
+    const router = new SsisExecutionRouter()
+    router.register(provider)
+
+    const client = new RemoteWinFormsClient({
+      session: {
+        resolvePackageTarget: packageId => ({
+          packageId,
+          packageName: 'Pkg.dtsx',
+          canonicalRoot: '/tmp/ws',
+          canonicalPath: '/tmp/ws/Pkg.dtsx',
+          targetServerVersion: 'SQLServer2022'
+        }) as never,
+        invokeBackend: (async () => ({
+          packageName: 'Pkg.dtsx',
+          protectionLevel: '0',
+          cleanGitMode: false,
+          packageXml: '<DTS:Executable DTS:ProtectionLevel="0" />',
+          fileSha256: '0'.repeat(64)
+        })) as never,
+        updatePackageMetadata: vi.fn() as never
+      },
+      trust: { isTrusted: async () => true },
+      router,
+      registry: {
+        createRemoteAppSession: vi.fn() as never,
+        awaitRemoteAppSession: vi.fn() as never,
+        getProfileView: () => undefined
+      }
+    })
+
+    const sid = 'sess-unwind-2a'
+    const openPromise = client.open({
+      sessionId: sid,
+      packageId: 'pkg-unwind',
+      targetKind: 'task',
+      taskName: 'TaskUnwind',
+      mode: 'embedded-stream',
+      targetId: 'remote:host-wf-unwind'
+    })
+    await rpcSent.promise
+    expect(client.activeSessionCount).toBe(1)
+
+    // cleanupAll() runs while openWinForms RPC is STILL unsettled.
+    await client.cleanupAll()
+    expect(cancelProvider).toHaveBeenCalledWith(7, 42, 4)
+    expect(client.activeSessionCount).toBe(0)
+
+    // Input/clipboard/resize must NOT be forwarded to the provider while the cancelled RPC unwinds.
+    expect(await client.sendInput({ sessionId: sid, kind: 'mouseMove', x: 10, y: 20 })).toEqual({ accepted: false, active: false })
+    expect(await client.clipboard({ sessionId: sid, action: 'get' })).toEqual({ ok: false, active: false, action: 'get' })
+    expect(await client.resize({ sessionId: sid, width: 900, height: 600 })).toEqual({ resized: false, active: false, width: 900, height: 600 })
+    expect(sendWinFormsInput).not.toHaveBeenCalled()
+    expect(winFormsClipboard).not.toHaveBeenCalled()
+    expect(resizeWinForms).not.toHaveBeenCalled()
+
+    // Unwind the old RPC cleanly.
+    rpcGate.resolve({ changed: false, cancelled: true, dialogResult: 'Cancel' })
+    await expect(openPromise).rejects.toThrow(/canceled/i)
+    expect(client.activeSessionCount).toBe(0)
   })
 })

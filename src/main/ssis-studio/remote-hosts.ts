@@ -651,7 +651,19 @@ export class RemoteHostRegistry {
     if (!afterDecrypt || this.hostEpoch(hostId) !== epoch) {
       throw new Error(`Remote SSIS host '${hostId}' was removed while unlocking credentials.`)
     }
-    let finalRecord = afterDecrypt
+    const keepMatchedCert = (latest: StoredRemoteHostRecord, expectedEncryptedKey: string, fallback: StoredRemoteHostRecord): StoredRemoteHostRecord => (
+      latest.encryptedPrivateKeyBase64 === expectedEncryptedKey
+        ? latest
+        : {
+          ...latest,
+          clientCertPem: fallback.clientCertPem,
+          caCertPem: fallback.caCertPem,
+          encryptedPrivateKeyBase64: fallback.encryptedPrivateKeyBase64,
+          clientThumbprintSha256: fallback.clientThumbprintSha256,
+          certExpiresAtUtc: fallback.certExpiresAtUtc
+        }
+    )
+    let finalRecord = keepMatchedCert(afterDecrypt, rec.encryptedPrivateKeyBase64, rec)
     if (reEncrypt) {
       const updatedBuf = await this.cipher.encrypt(clientKeyPem)
       const current = this.records.get(hostId)
@@ -659,14 +671,15 @@ export class RemoteHostRegistry {
         throw new Error(`Remote SSIS host '${hostId}' was removed while unlocking credentials.`)
       }
       if (current.encryptedPrivateKeyBase64 === rec.encryptedPrivateKeyBase64) {
-        finalRecord = { ...current, encryptedPrivateKeyBase64: updatedBuf.toString('base64') }
+        const reEncryptedBase64 = updatedBuf.toString('base64')
+        finalRecord = { ...current, encryptedPrivateKeyBase64: reEncryptedBase64 }
         this.records.set(hostId, finalRecord)
         await this.persist()
         const afterPersist = this.records.get(hostId)
         if (!afterPersist || this.hostEpoch(hostId) !== epoch) {
           throw new Error(`Remote SSIS host '${hostId}' was removed while unlocking credentials.`)
         }
-        finalRecord = afterPersist
+        finalRecord = keepMatchedCert(afterPersist, reEncryptedBase64, finalRecord)
       }
     }
     return { record: finalRecord, clientKeyPem }
@@ -1143,6 +1156,12 @@ export class RemoteHostRegistry {
       session.once('error', onSessionError)
       session.once('close', onSessionClose)
     })
+
+    if (!this.records.has(hostId) || this.hostEpoch(hostId) !== epoch) {
+      try { stream.destroy() } catch { /* ignore */ }
+      await cleanup().catch(() => {})
+      throw new Error(`Remote SSIS host '${hostId}' was removed while opening remote session.`)
+    }
 
     return { session, stream, cleanup }
   }
