@@ -560,6 +560,79 @@ describe('SsisEnvironmentEditor & SsisParameterBindings UI behavior', () => {
 
   const catalogNames = ['constructor', 'toString', '__proto__', 'ApiKey']
 
+  async function addBooleanVariable(value: 'True' | 'False') {
+    const view = await openEditor('environment')
+    const { container, open } = view
+    open('Add Variable')
+    const form = container.querySelector<HTMLFormElement>('form[aria-label="Add environment variable"]')!
+    const select = (field: string) => form.querySelector<HTMLSelectElement>('select[id$="-var-' + field + '"]')!
+    const change = (field: string, next: string) => act(() => {
+      const control = select(field)
+      control.value = next
+      control.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    const toggle = () => act(() => { form.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click() })
+    const create = () => button(form, 'Create Variable')
+    act(() => { setInputValue(form.querySelector<HTMLInputElement>('input[id$="-var-name"]')!, 'EnableLoad') })
+    change('type', 'Boolean')
+    expect(select('value').value).toBe('')
+    expect(create().disabled).toBe(true)
+    expect(view.fixture.ssisProperties.scriptText(view.documentId)).not.toContain('create_environment_variable')
+    change('value', value)
+    toggle()
+    const password = form.querySelector<HTMLInputElement>('input[id$="-var-value"]')!
+    expect(password.type).toBe('password')
+    return { ...view, form, password, toggle, create, choice: () => select('value').value, chooseValue: (next: string) => change('value', next) }
+  }
+
+  it.each(['True', 'False'] as const)('preserves an unchanged Boolean %s through Sensitive in the list and create action', async value => {
+    const { fixture, documentId, toggle, create, choice } = await addBooleanVariable(value)
+    expect(fixture.ssisProperties.get(documentId)?.catalogEditor?.envDraft?.newValue).toBe('')
+    toggle()
+    const shown = choice()
+    await act(async () => { create().click(); await settled() })
+    expect(fixture.api.executeSsis).toHaveBeenCalledTimes(1)
+    expect({ shown, action: fixture.api.executeSsis.mock.calls[0][0].action }).toMatchObject({
+      shown: value,
+      action: { verb: 'createEnvironmentVariable', variableName: 'EnableLoad', dataType: 'Boolean', sensitive: false, value }
+    })
+  })
+
+  it.each(['edit', 'clear', 'retype'])('requires a fresh public Boolean choice after a sensitive %s', async operation => {
+    const { fixture, documentId, form, password, toggle, create, choice, chooseValue } = await addBooleanVariable('True')
+    const secret = '  fALse  '
+    act(() => { setInputValue(password, operation === 'edit' ? secret : '') })
+    if (operation === 'retype') act(() => { setInputValue(password, 'True') })
+    const editor = () => fixture.ssisProperties.get(documentId)?.catalogEditor
+    expect(editor()?.envDraft?.newValue).toBe('')
+    expect(JSON.stringify(editor())).not.toContain(secret)
+    expect(fixture.ssisProperties.scriptText(documentId)).not.toContain(secret)
+    toggle()
+    expect(choice()).toBe('')
+    expect(form.textContent).not.toContain(secret)
+    expect(JSON.stringify(editor())).not.toContain(secret)
+    expect(fixture.ssisProperties.scriptText(documentId)).not.toContain('create_environment_variable')
+    expect(create().disabled).toBe(true)
+    await act(async () => { form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); await settled() })
+    expect(fixture.api.executeSsis).not.toHaveBeenCalled()
+    chooseValue('True')
+    await act(async () => { create().click(); await settled() })
+    expect(fixture.api.executeSsis).toHaveBeenCalledTimes(1)
+    expect(fixture.api.executeSsis.mock.calls[0][0].action).toMatchObject({
+      verb: 'createEnvironmentVariable', variableName: 'EnableLoad', dataType: 'Boolean', sensitive: false, value: 'True'
+    })
+  })
+
+  it('forgets the previous Boolean choice when leaving a sensitive form', async () => {
+    const { container, remount } = await addBooleanVariable('True')
+    remount()
+    const form = container.querySelector<HTMLFormElement>('form[aria-label="Add environment variable"]')!
+    expect(form.querySelector<HTMLInputElement>('input[type="password"]')!.value).toBe('')
+    act(() => { form.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click() })
+    expect(form.querySelector<HTMLSelectElement>('select[id$="-var-value"]')!.value).toBe('')
+    expect(button(form, 'Create Variable').disabled).toBe(true)
+  })
+
   const sensitiveForm = async (adding: boolean) => {
     const variables = ['Token', 'Other'].map(name => ({ name, type: 'String' as const, sensitive: true }))
     const view = await openEditor('environment', { ...environment, variables })

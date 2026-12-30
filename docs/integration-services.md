@@ -281,7 +281,9 @@ unquoted `<sensitive value>` placeholders and never echoes sensitive values:
 - In **Environment Properties › Variables**, double-click a row or press Enter to edit its value. Sensitive values use a
   write-only password field. Right-click the row or press Shift+F10 to edit its value, change its description or sensitivity,
   or delete it after confirmation. Closing a row action returns focus to the variable. The four variable buttons and column
-  headings stay visible as you scroll. Use **Add Variable** to create a variable. When you leave the tab, Add Variable and Edit Value
+  headings stay visible as you scroll. Use **Add Variable** to create a variable. For a Boolean, choose **True** or **False**.
+  Turning **Sensitive** on and off keeps that choice until you edit the masked value or leave the tab. After either,
+  choose the public value again if you turn **Sensitive** off. When you leave the tab, Add Variable and Edit Value
   keep the form but clear sensitive values. Enter the value again when you return. For a sensitive String, you can also
   select **Use an empty string** to save a blank value. Leaving the tab clears that choice too.
   During a write, open the progress indicator
