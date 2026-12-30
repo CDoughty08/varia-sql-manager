@@ -259,6 +259,7 @@ export interface SsisStudioSnapshot {
   readonly blueprintUpdateFilter: SsisBlueprintCheckUpdatesInput | null
   readonly packageReloadSeqByPackage: Readonly<Record<string, number>>
   readonly winFormsSession: SsisWinFormsActiveSession | null
+  readonly winFormsSessions?: readonly SsisWinFormsActiveSession[]
   readonly executionsByPackage: Readonly<Record<string, SsisPackageExecutionState>>
   readonly perfByPackage: Readonly<Record<string, SsisPerfSnapshot>>
   readonly heatMapEnabledByPackage: Readonly<Record<string, boolean>>
@@ -473,6 +474,7 @@ export function initialSsisStudioSnapshot(platform?: string): SsisStudioSnapshot
     blueprintUpdateFilter: null,
     packageReloadSeqByPackage: {},
     winFormsSession: null,
+    winFormsSessions: [],
     executionsByPackage: {},
     perfByPackage: {},
     heatMapEnabledByPackage: {},

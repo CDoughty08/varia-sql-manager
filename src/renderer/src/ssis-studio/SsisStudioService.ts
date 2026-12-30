@@ -33,7 +33,11 @@ import type {
 } from '../../../shared/ssis-studio/scripts'
 import type { SsisFindReferencesInput, SsisSearchCategory, SsisSearchJumpTarget, SsisSolutionSearchInput, SsisSolutionSearchMatch, SsisSymbolKind } from '../../../shared/ssis-studio/search'
 import type { SsisBlueprintCheckUpdatesInput, SsisBlueprintDeleteInput, SsisBlueprintInstantiateInput, SsisBlueprintPreviewReapplyInput, SsisBlueprintReapplyInput, SsisBlueprintSaveInput, SsisInsertSharedScriptInput } from '../../../shared/ssis-studio/blueprints'
-import type { SsisOpenWinFormsInput } from '../../../shared/ssis-studio/winforms'
+import {
+  normalizeWinFormsSessions,
+  type SsisOpenWinFormsInput,
+  type SsisWinFormsStatePayload
+} from '../../../shared/ssis-studio/winforms'
 import { SnapshotStore } from '../core/store'
 import type { Disposable, ExternalStore, WorkbenchEvent } from '../core/types'
 import type { SsisDirtyCloseGuard, SsisDirtyDocument } from '../services/files'
@@ -209,7 +213,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
         applyWorkspace: next => this.applyWorkspace(next, { onlyBumpOnNewSolution: true }),
         patch: update => this.patch(update),
         onRecent: recent => this.patch({ recent }),
-        onWinForms: winFormsSession => this.patch({ winFormsSession }),
+        onWinForms: payload => { this.winFormsEventReceived = true; this.applyWinFormsState(payload) },
         onExecutionEvent: event => this.execBatcher.enqueue(event),
         onExecutionTargets: targets => this.executionCtrl.applyExecutionTargets(targets),
         onRemoteHosts: remoteHosts => this.patch({ remoteHosts })
@@ -312,9 +316,19 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       if (ws.ok && !this.workspaceEverOpened) this.applyWorkspace(ws.value, { preserveRestoreSeq: true })
       if (recent.ok) this.patch({ recent: recent.value })
       if (vault.ok) this.patch({ vault: vault.value })
-      if (wf.ok) this.patch({ winFormsSession: wf.value })
+      if (wf.ok && !this.winFormsEventReceived) this.applyWinFormsState(wf.value)
       if (execs.ok && execs.value.length > 0) this.patch(this.execReducer.hydrateActiveExecutions(this.getSnapshot(), execs.value))
     } catch { /* Initial hydration is best-effort. */ }
+  }
+
+  private winFormsEventReceived = false
+
+  private applyWinFormsState(payload: SsisWinFormsStatePayload): void {
+    const sessions = normalizeWinFormsSessions(payload)
+    this.patch({
+      winFormsSessions: sessions,
+      winFormsSession: sessions.length > 0 ? sessions[sessions.length - 1]! : null
+    })
   }
 
   private async runBusy<T>(action: () => Promise<T>): Promise<T | undefined> {
@@ -641,8 +655,8 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     while (this.packageLinks.runs(input.packageId)) await this.packageLinks.whenFree(input.packageId)
     return this.remotePluginsCtrl.openWinFormsEditor(input)
   }
-  bringWinFormsToFront() { return this.remotePluginsCtrl.bringWinFormsToFront() }
-  forceCloseWinFormsHost() { return this.remotePluginsCtrl.forceCloseWinFormsHost() }
+  bringWinFormsToFront(sessionId?: string) { return this.remotePluginsCtrl.bringWinFormsToFront(sessionId) }
+  forceCloseWinFormsHost(sessionId?: string) { return this.remotePluginsCtrl.forceCloseWinFormsHost(sessionId) }
   openRemoteHostsModal() { this.remotePluginsCtrl.openRemoteHostsModal() }
   closeRemoteHostsModal() { this.remotePluginsCtrl.closeRemoteHostsModal() }
   refreshRemoteHosts() { return this.remotePluginsCtrl.refreshRemoteHosts() }

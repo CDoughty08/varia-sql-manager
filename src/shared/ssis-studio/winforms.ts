@@ -3,11 +3,15 @@ import { z } from 'zod'
 import type { SsisHostTargetBandView } from './contracts.ts'
 import type { SsisOutsideChange } from './package-files.ts'
 
+import type { SsisExecutionTargetsSnapshot } from './portability.ts'
+import type { SsisRemoteHostsSnapshot } from './remote-hosts.ts'
+
 export const ssisWinFormsTargetKinds = ['task', 'component'] as const
 export type SsisWinFormsTargetKind = typeof ssisWinFormsTargetKinds[number]
 
 export const ssisWinFormsLimits = {
   maxIdChars: 260,
+  maxSessionIdChars: 64,
   maxRefIdChars: 4096,
   maxNameChars: 260,
   maxTypeLabelChars: 260,
@@ -25,6 +29,41 @@ export interface SsisWinFormsActiveSession {
   readonly targetBand: SsisHostTargetBandView
   readonly startedAt: string
   readonly state: 'opening' | 'open' | 'saving' | 'closing'
+}
+
+export type SsisWinFormsStatePayload =
+  | SsisWinFormsActiveSession
+  | readonly SsisWinFormsActiveSession[]
+  | null
+
+/** Normalizes single-session or multi-session WinForms state payloads into a readonly array. */
+export function normalizeWinFormsSessions(
+  value: SsisWinFormsStatePayload | undefined
+): readonly SsisWinFormsActiveSession[] {
+  if (!value) return []
+  return Array.isArray(value) ? value : [value as SsisWinFormsActiveSession]
+}
+
+/** Whether at least one paired Remote Windows execution target/host currently advertises WinForms capability. */
+export function hasRemoteWinFormsSupport(
+  executionTargets: SsisExecutionTargetsSnapshot | null | undefined,
+  remoteHosts: SsisRemoteHostsSnapshot | null | undefined
+): boolean {
+  if (executionTargets?.targets.some(t =>
+    (t.kind === 'remoteWindows' || t.kind === 'hybridSplit')
+    && t.available
+    && (t.capabilities.remoteWinFormsModes?.length ?? 0) > 0
+  )) {
+    return true
+  }
+  if (remoteHosts?.hosts.some(h =>
+    h.status !== 'revoked'
+    && h.status !== 'offline'
+    && (h.capabilities?.remoteWinFormsModes?.length ?? 0) > 0
+  )) {
+    return true
+  }
+  return false
 }
 
 export interface SsisOpenWinFormsInput {
@@ -68,6 +107,10 @@ export interface SsisWinFormsForceCloseResult {
   readonly closed: boolean
   readonly hadActiveSession: boolean
 }
+
+export const ssisWinFormsSessionActionSchema = z.object({
+  sessionId: z.string().min(1).max(ssisWinFormsLimits.maxSessionIdChars).optional()
+}).strict().optional()
 
 export const ssisOpenWinFormsSchema = z.object({
   packageId: z.string().min(1).max(ssisWinFormsLimits.maxIdChars),

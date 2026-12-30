@@ -345,13 +345,34 @@ describe('Windows WinForms Host Orchestration (Node mock sidecar)', () => {
     expect(minimalCoordinator.activeSession).toBeNull()
   })
 
-  it('never calls BrowserWindow.setEnabled(false) anywhere in WinForms host orchestration', () => {
+  it('never calls BrowserWindow.setEnabled(false) or BrowserWindow.blur() in WinForms orchestration, and Win32WindowFocus avoids Z-order scrambling APIs', () => {
     for (const file of ['src/main/ssis-host/winforms-modal.ts', 'src/main/ssis-studio/winforms.ts', 'src/main/index.ts']) {
       const codeOnly = readFileSync(file, 'utf8')
         .replace(/\/\*[\s\S]*?\*\//g, '')
         .replace(/\/\/.*$/gm, '')
       expect(codeOnly, file).not.toMatch(/\.setEnabled\s*\(\s*false\s*\)/)
     }
+    const winFormsModalCode = readFileSync('src/main/ssis-host/winforms-modal.ts', 'utf8')
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/\/\/.*$/gm, '')
+    expect(winFormsModalCode).not.toContain('yieldFocus')
+    expect(winFormsModalCode).not.toMatch(/\.blur\s*\(/)
+
+    const indexSrc = readFileSync('src/main/index.ts', 'utf8')
+    const wfStart = indexSrc.indexOf('const winFormsCoordinator = new WinFormsModalCoordinator(')
+    const wfEnd = indexSrc.indexOf('const ssisExecutionRouter =', wfStart)
+    const wfBlock = indexSrc.slice(wfStart, wfEnd)
+    expect(wfBlock).not.toMatch(/\.blur\s*\(/)
+    expect(wfBlock).toContain('allowSetForegroundWindow')
+    expect(wfBlock).toContain('captureFocusOwner')
+
+    const win32FocusCode = readFileSync('backend/Varia.SsisHost/WinForms/Win32WindowFocus.cs', 'utf8')
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/\/\/.*$/gm, '')
+    expect(win32FocusCode).not.toContain('SwitchToThisWindow')
+    expect(win32FocusCode).not.toContain('AttachThreadInput')
+    expect(win32FocusCode).not.toContain('HwndTopMost')
+    expect(win32FocusCode).toContain('AllowSetForegroundWindow')
   })
 
   it('validates ssisOpenWinFormsSchema strictly and rejects unknown keys or missing component identifiers', () => {
@@ -390,13 +411,14 @@ describe('Windows WinForms Host Orchestration (Node mock sidecar)', () => {
     expect(new SsisUntrustedWorkspaceError().code).toBe('SSIS_UNTRUSTED_WORKSPACE')
   })
 
-  it('prevents concurrent open() TOCTOU race while host.probe() is in flight', async () => {
+  it('emits opening synchronously before host.probe() and prevents same-package TOCTOU race while probe is in flight', async () => {
     let resolveProbe!: (value: Awaited<ReturnType<SsisHostSupervisor['probe']>>) => void
     const probePromise = new Promise<Awaited<ReturnType<SsisHostSupervisor['probe']>>>(resolve => {
       resolveProbe = resolve
     })
     const probeSpy = vi.fn(() => probePromise)
     const openSpy = vi.fn(async () => ({ changed: false, cancelled: true, dialogResult: 'Cancel' }))
+    const observedStates: string[] = []
 
     const coordinator = new WinFormsModalCoordinator({
       host: {
@@ -406,6 +428,9 @@ describe('Windows WinForms Host Orchestration (Node mock sidecar)', () => {
         openWinForms: openSpy,
         bringWinFormsToFront: vi.fn(),
         stop: vi.fn()
+      },
+      onSessionsChanged: list => {
+        observedStates.push(list.map(s => `${s.packageId}:${s.state}`).join(','))
       }
     })
 
@@ -422,8 +447,11 @@ describe('Windows WinForms Host Orchestration (Node mock sidecar)', () => {
     }
 
     const firstOpen = coordinator.open(baseParams)
-    // Second open() starts immediately while firstOpen is still awaiting host.probe()!
-    await expect(coordinator.open(baseParams)).rejects.toThrow('Another Windows SSIS editor is already open')
+    // 'opening' is emitted synchronously BEFORE host.probe() settles!
+    expect(observedStates).toEqual(['pkg-race:opening'])
+    expect(coordinator.activeSession?.state).toBe('opening')
+    // Second open() on the SAME package fails immediately while firstOpen is still awaiting host.probe()!
+    await expect(coordinator.open(baseParams)).rejects.toThrow('A Windows SSIS editor is already open for "Race.dtsx"')
     expect(probeSpy).toHaveBeenCalledTimes(1)
 
     resolveProbe({
@@ -774,19 +802,21 @@ describe('Windows WinForms Host Orchestration (Node mock sidecar)', () => {
     expect(remoteCalls).toEqual([{ targetId: 'remote:healthy-rds', mode: 'auto' }])
   })
 
-  it('keeps state in opening until winforms.windowReady arrives, forwards ownerBounds, and yields Electron focus before open and bringToFront', async () => {
+  it('keeps state in opening until winforms.windowReady, grants AllowSetForegroundWindow(pid), and restores focus only when foreground at close', async () => {
     const sessions: (SsisWinFormsActiveSession | null)[] = []
     let capturedOpenParams: Record<string, unknown> | undefined
     let capturedOnEvent: ((event: unknown, bytes: number) => void) | undefined
     let resolveOpenDispatched!: () => void
     const openDispatched = new Promise<void>(resolve => { resolveOpenDispatched = resolve })
-    let resolveOpen!: (val: { changed: boolean; cancelled: boolean; dialogResult: string }) => void
-    const yieldFocus = vi.fn()
+    let resolveOpen!: (val: { changed: boolean; cancelled: boolean; dialogResult: string; wasForegroundAtClose?: boolean }) => void
+    const allowSetForegroundWindow = vi.fn()
+    const restoreFocus = vi.fn()
     const bringSpy = vi.fn(async () => ({ focused: true, active: true, hasWindow: true }))
 
     const coordinator = new WinFormsModalCoordinator({
       host: {
         supported: true,
+        pid: 4242,
         probe: async () => ({
           supported: true,
           arch: 'x64',
@@ -807,7 +837,8 @@ describe('Windows WinForms Host Orchestration (Node mock sidecar)', () => {
       },
       onSessionChanged: s => sessions.push(s),
       getOwnerBounds: () => ({ x: 120.4, y: 80.6, width: 1280, height: 820 }),
-      yieldFocus
+      allowSetForegroundWindow,
+      captureFocusOwner: () => restoreFocus
     })
 
     const openPromise = coordinator.open({
@@ -822,26 +853,353 @@ describe('Windows WinForms Host Orchestration (Node mock sidecar)', () => {
       applyUpdatedXml: async () => ({})
     })
 
-    // Wait deterministically for probe -> openWinForms dispatch; session MUST remain in 'opening' until winforms.windowReady arrives.
     await openDispatched
     expect(capturedOpenParams?.ownerBounds).toEqual({ x: 120, y: 81, width: 1280, height: 820 })
+    expect(capturedOpenParams?.packageId).toBe('pkg-focus')
     expect(coordinator.activeSession?.state).toBe('opening')
-    expect(yieldFocus).toHaveBeenCalledTimes(1)
+    expect(allowSetForegroundWindow).toHaveBeenCalledTimes(1)
+    expect(allowSetForegroundWindow).toHaveBeenCalledWith(4242)
 
-    // Emit winforms.windowReady -> transitions to 'open' without blurring again (avoids racing with WinForms BringToFront).
     capturedOnEvent!({ type: 'winforms.windowReady', sessionId: coordinator.activeSession!.sessionId }, 32)
     expect(coordinator.activeSession?.state).toBe('open')
-    expect(yieldFocus).toHaveBeenCalledTimes(1)
 
-    // Calling bringToFront yields Electron focus BEFORE invoking host.bringWinFormsToFront.
+    // Calling bringToFront grants AllowSetForegroundWindow(pid) BEFORE invoking host.bringWinFormsToFront.
     const btf = await coordinator.bringToFront()
     expect(btf).toEqual({ focused: true, active: true, hasWindow: true })
-    expect(yieldFocus).toHaveBeenCalledTimes(2)
+    expect(allowSetForegroundWindow).toHaveBeenCalledTimes(2)
     expect(bringSpy).toHaveBeenCalledTimes(1)
 
-    resolveOpen({ changed: false, cancelled: true, dialogResult: 'Cancel' })
+    // Dialog was foreground at close -> restores focus to invoking BrowserWindow!
+    resolveOpen({ changed: false, cancelled: true, dialogResult: 'Cancel', wasForegroundAtClose: true })
     const outcome = await openPromise
     expect(outcome).toMatchObject({ supported: true, changed: false, cancelled: true })
+    expect(restoreFocus).toHaveBeenCalledTimes(1)
     expect(sessions.map(s => s?.state ?? null)).toEqual(['opening', 'open', null])
+
+    // When another app was foreground at close (wasForegroundAtClose: false), Varia MUST NOT steal focus!
+    restoreFocus.mockClear()
+    const open2 = coordinator.open({
+      packageId: 'pkg-focus',
+      packageName: 'FocusPkg.dtsx',
+      targetKind: 'task',
+      targetName: 'Execute SQL Task',
+      targetTypeLabel: 'Execute SQL Task',
+      targetBand: '17.0',
+      taskName: 'Execute SQL Task',
+      packageXml: '<DTS:Executable />',
+      applyUpdatedXml: async () => ({})
+    })
+    await Promise.resolve()
+    await Promise.resolve()
+    await Promise.resolve()
+    resolveOpen({ changed: false, cancelled: true, dialogResult: 'Cancel', wasForegroundAtClose: false })
+    await open2
+    expect(restoreFocus).not.toHaveBeenCalled()
+  })
+
+  it('Option C: opens native WinForms editors concurrently across distinct packages, blocks same package, and cancels one session without disturbing others', async () => {
+    const resolvers = new Map<string, {
+      readonly resolve: (val: { changed: boolean; cancelled: boolean; dialogResult: string; updatedXml?: string }) => void
+      readonly reject: (err: Error) => void
+      readonly reqId: number
+    }>()
+    let nextReqId = 10
+    const cancelSpy = vi.fn((_gen: number, reqId: number) => {
+      for (const [, entry] of resolvers) {
+        if (entry.reqId === reqId) entry.reject(new Error('Cancelled by user'))
+      }
+    })
+    const restartSpy = vi.fn(async () => {})
+    const bringSpy = vi.fn(async (params?: { sessionId?: string }) => ({
+      focused: !!params?.sessionId,
+      active: true,
+      hasWindow: true
+    }))
+
+    const snapshots: readonly (readonly SsisWinFormsActiveSession[])[] = []
+    const coordinator = new WinFormsModalCoordinator({
+      host: {
+        supported: true,
+        pid: 9001,
+        probe: async () => ({
+          supported: true,
+          arch: 'x64',
+          runtime: '.NET Framework 4.8',
+          dpapiAvailable: true,
+          staReady: true,
+          bands: [{ band: '16.0', sqlVersion: '2022', installed: true }]
+        }),
+        stageSnapshot: vi.fn(),
+        openWinForms: (params, options) => new Promise((resolve, reject) => {
+          const reqId = nextReqId++
+          options?.onSent?.(reqId, 1)
+          options?.onEvent?.({ type: 'winforms.windowReady', sessionId: params.sessionId }, 16)
+          resolvers.set(params.sessionId!, { resolve, reject, reqId })
+        }),
+        bringWinFormsToFront: bringSpy,
+        cancel: cancelSpy,
+        restart: restartSpy,
+        stop: vi.fn()
+      },
+      onSessionsChanged: list => { (snapshots as (readonly SsisWinFormsActiveSession[])[]).push(list) },
+      perSessionCloseGraceMs: 200
+    })
+
+    const applyA = vi.fn(async () => ({ executableCount: 2 }))
+    const applyB = vi.fn(async () => ({ executableCount: 4 }))
+
+    const openA = coordinator.open({
+      packageId: 'pkg-a',
+      packageName: 'Alpha.dtsx',
+      targetKind: 'task',
+      targetName: 'Task A',
+      targetTypeLabel: 'Execute SQL Task',
+      targetBand: '16.0',
+      taskName: 'Task A',
+      packageXml: '<DTS:Executable />',
+      applyUpdatedXml: applyA
+    })
+    const openB = coordinator.open({
+      packageId: 'pkg-b',
+      packageName: 'Beta.dtsx',
+      targetKind: 'component',
+      targetName: 'OLE DB Source',
+      targetTypeLabel: 'OLE DB Source',
+      targetBand: '16.0',
+      taskName: 'Data Flow Task',
+      componentId: '101',
+      componentName: 'OLE DB Source',
+      packageXml: '<DTS:Executable />',
+      applyUpdatedXml: applyB
+    })
+
+    await vi.waitFor(() => expect(resolvers.size).toBe(2))
+    expect(coordinator.activeSessions).toHaveLength(2)
+    const [sessionA, sessionB] = coordinator.activeSessions
+
+    // Second open on pkg-a is blocked cleanly while pkg-b stays open!
+    await expect(coordinator.open({
+      packageId: 'pkg-a',
+      packageName: 'Alpha.dtsx',
+      targetKind: 'task',
+      targetName: 'Another Task',
+      targetTypeLabel: 'Script Task',
+      targetBand: '16.0',
+      taskName: 'Another Task',
+      packageXml: '<DTS:Executable />',
+      applyUpdatedXml: vi.fn()
+    })).rejects.toThrow('A Windows SSIS editor is already open for "Alpha.dtsx"')
+
+    // Targeted bringToFront routes to exact sessionId.
+    await coordinator.bringToFront(sessionA!.sessionId)
+    expect(bringSpy).toHaveBeenLastCalledWith({ sessionId: sessionA!.sessionId }, { generation: 1 })
+    await coordinator.bringToFront(sessionB!.sessionId)
+    expect(bringSpy).toHaveBeenLastCalledWith({ sessionId: sessionB!.sessionId }, { generation: 1 })
+
+    // Per-session forceClose on sessionA cancels ONLY sessionA without restarting host or disturbing sessionB!
+    const closeARes = await coordinator.forceClose(sessionA!.sessionId)
+    expect(closeARes).toEqual({ closed: true, hadActiveSession: true })
+    expect(cancelSpy).toHaveBeenCalledTimes(1)
+    expect(restartSpy).not.toHaveBeenCalled()
+    expect(await openA).toMatchObject({ supported: true, changed: false, cancelled: true, forced: true })
+    expect(coordinator.activeSessions.map(s => s.packageId)).toEqual(['pkg-b'])
+
+    // Session B completes with OK and applies XML cleanly.
+    resolvers.get(sessionB!.sessionId)!.resolve({
+      changed: true,
+      cancelled: false,
+      dialogResult: 'OK',
+      updatedXml: '<DTS:Executable><!-- edited --></DTS:Executable>'
+    })
+    expect(await openB).toMatchObject({ supported: true, changed: true, cancelled: false, executableCount: 4 })
+    expect(applyA).not.toHaveBeenCalled()
+    expect(applyB).toHaveBeenCalledTimes(1)
+    expect(coordinator.activeSessions).toEqual([])
+
+    // Concurrent OK resolution arriving while single-session forceClose(sessionId) is in flight MUST NOT apply XML or steal focus!
+    const raceResolvers = new Map<string, {
+      readonly resolve: (val: { changed: boolean; cancelled: boolean; dialogResult: string; updatedXml?: string; wasForegroundAtClose?: boolean }) => void
+      readonly reqId: number
+    }>()
+    let raceReqId = 50
+    const restoreFocusRace = vi.fn()
+    const applyRaceA = vi.fn(async () => ({ executableCount: 9 }))
+    const applyRaceB = vi.fn(async () => ({ executableCount: 5 }))
+    const raceCoord = new WinFormsModalCoordinator({
+      host: {
+        supported: true,
+        pid: 9002,
+        probe: async () => ({
+          supported: true,
+          arch: 'x64',
+          runtime: '.NET Framework 4.8',
+          dpapiAvailable: true,
+          staReady: true,
+          bands: [{ band: '16.0', sqlVersion: '2022', installed: true }]
+        }),
+        stageSnapshot: vi.fn(),
+        openWinForms: (params, options) => new Promise(resolve => {
+          const reqId = raceReqId++
+          options?.onSent?.(reqId, 1)
+          options?.onEvent?.({ type: 'winforms.windowReady', sessionId: params.sessionId }, 16)
+          raceResolvers.set(params.sessionId!, { resolve, reqId })
+        }),
+        bringWinFormsToFront: vi.fn(),
+        cancel: (_gen, reqId) => {
+          // Simulate host resolving with changed: true + wasForegroundAtClose: true right as CANCEL arrives!
+          for (const [, entry] of raceResolvers) {
+            if (entry.reqId === reqId) {
+              entry.resolve({
+                changed: true,
+                cancelled: false,
+                dialogResult: 'OK',
+                wasForegroundAtClose: true,
+                updatedXml: '<DTS:Executable><!-- raced-edit --></DTS:Executable>'
+              })
+            }
+          }
+        },
+        restart: vi.fn(async () => {}),
+        stop: vi.fn()
+      },
+      captureFocusOwner: () => restoreFocusRace,
+      perSessionCloseGraceMs: 200
+    })
+
+    const rOpenA = raceCoord.open({
+      packageId: 'pkg-race-a',
+      packageName: 'RaceA.dtsx',
+      targetKind: 'task',
+      targetName: 'Task A',
+      targetTypeLabel: 'Execute SQL Task',
+      targetBand: '16.0',
+      taskName: 'Task A',
+      packageXml: '<DTS:Executable />',
+      applyUpdatedXml: applyRaceA
+    })
+    const rOpenB = raceCoord.open({
+      packageId: 'pkg-race-b',
+      packageName: 'RaceB.dtsx',
+      targetKind: 'task',
+      targetName: 'Task B',
+      targetTypeLabel: 'Execute SQL Task',
+      targetBand: '16.0',
+      taskName: 'Task B',
+      packageXml: '<DTS:Executable />',
+      applyUpdatedXml: applyRaceB
+    })
+    await vi.waitFor(() => expect(raceResolvers.size).toBe(2))
+    const [rSessA, rSessB] = raceCoord.activeSessions
+    await raceCoord.forceClose(rSessA!.sessionId)
+    expect(await rOpenA).toEqual({
+      supported: true,
+      changed: false,
+      cancelled: true,
+      forced: true,
+      dialogResult: 'ForceClosed'
+    })
+    expect(applyRaceA).not.toHaveBeenCalled()
+    expect(restoreFocusRace).not.toHaveBeenCalled()
+    expect(raceCoord.activeSessions.map(s => s.packageId)).toEqual(['pkg-race-b'])
+
+    raceResolvers.get(rSessB!.sessionId)!.resolve({ changed: false, cancelled: true, dialogResult: 'Cancel' })
+    await rOpenB
+  })
+
+  it('emits opening BEFORE readPackageXml() in SsisWinFormsService and caches SsisHostSupervisor.probe() per host generation', async () => {
+    const timeline: string[] = []
+    let resolveReadXml!: (value: { packageName: string; protectionLevel: string; cleanGitMode: boolean; packageXml: string }) => void
+    const readXmlPromise = new Promise<{ packageName: string; protectionLevel: string; cleanGitMode: boolean; packageXml: string }>(resolve => {
+      resolveReadXml = resolve
+    })
+
+    const coordinator = new WinFormsModalCoordinator({
+      host: {
+        supported: true,
+        probe: async () => {
+          timeline.push('probe')
+          return {
+            supported: true,
+            arch: 'x64',
+            runtime: 'mock',
+            dpapiAvailable: true,
+            staReady: true,
+            bands: [{ band: '16.0', sqlVersion: '2022', installed: true }]
+          }
+        },
+        stageSnapshot: vi.fn(),
+        openWinForms: async () => {
+          timeline.push('openWinForms')
+          return { changed: false, cancelled: true, dialogResult: 'Cancel' }
+        },
+        bringWinFormsToFront: vi.fn(),
+        stop: vi.fn()
+      },
+      onSessionsChanged: list => {
+        if (list.length === 1 && list[0]!.state === 'opening' && !timeline.includes('opening')) {
+          timeline.push('opening')
+        }
+      }
+    })
+
+    const service = new SsisWinFormsService({
+      session: {
+        resolvePackageTarget: () => ({
+          packageId: 'pkg-early',
+          canonicalRoot: 'C:\\trusted',
+          canonicalPath: 'C:\\trusted\\Early.dtsx',
+          relativePath: 'Early.dtsx',
+          targetServerVersion: 'SQLServer2022'
+        }),
+        invokeBackend: (async (method: string) => {
+          if (method === 'ssisStudio.readPackageXml') {
+            timeline.push('readPackageXml:start')
+            return readXmlPromise
+          }
+          throw new Error(`Unexpected method ${method}`)
+        }) as never,
+        updatePackageMetadata: vi.fn()
+      },
+      trust: { isTrusted: async () => true },
+      coordinator,
+      hostSupported: () => true
+    })
+
+    const pending = service.open({
+      packageId: 'pkg-early',
+      targetKind: 'task',
+      taskName: 'SQL Task',
+      targetTypeLabel: 'Execute SQL Task'
+    })
+
+    await vi.waitFor(() => expect(timeline).toContain('readPackageXml:start'))
+    // 'opening' MUST arrive before BOTH probe and readPackageXml!
+    expect(timeline.indexOf('opening')).toBe(0)
+    expect(timeline.indexOf('probe')).toBeGreaterThan(timeline.indexOf('opening'))
+    expect(timeline.indexOf('readPackageXml:start')).toBeGreaterThan(timeline.indexOf('opening'))
+
+    resolveReadXml({ packageName: 'Early', protectionLevel: 'DontSaveSensitive', cleanGitMode: true, packageXml: '<DTS:Executable />' })
+    await pending
+
+    // Verify SsisHostSupervisor.probe() caches per live generation and invalidates on band switch & restart!
+    const sup = track(new SsisHostSupervisor(mockSpec('ok'), { platform: 'win32' }))
+    const reqSpy = vi.spyOn(sup, 'request')
+    const p1 = await sup.probe('16.0')
+    const p2 = await sup.probe('16.0')
+    const p3 = await sup.probe()
+    expect(p1).toEqual(p2)
+    expect(p1).toEqual(p3)
+    expect(reqSpy).toHaveBeenCalledTimes(1)
+
+    // Band switch invalidates cache and sends fresh probe on generation 2.
+    await sup.probe('17.0')
+    expect(reqSpy).toHaveBeenCalledTimes(2)
+    await sup.probe('17.0')
+    expect(reqSpy).toHaveBeenCalledTimes(2)
+
+    // Restart invalidates cache cleanly.
+    await sup.restart()
+    await sup.probe('17.0')
+    expect(reqSpy).toHaveBeenCalledTimes(3)
   })
 })
