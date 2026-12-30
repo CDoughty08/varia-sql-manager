@@ -8,7 +8,7 @@ import {
 
 export const sqlPaneIds = ['explorer', 'editor'] as const
 export const sqlPopoutPaneIds = ['explorer'] as const
-export const sqlPaneTitles = { explorer: 'Object Explorer', editor: 'Query editor' }
+export const sqlPaneTitles = { explorer: 'Object Explorer', editor: 'Query Editor' }
 export type SqlWorkspaceLayout = GenericWorkspaceLayout<typeof sqlPopoutPaneIds[number]>
 export type SqlLayoutState = GenericLayoutState<SqlWorkspaceLayout, 4>
 

@@ -983,8 +983,7 @@ export async function editorWordPoint(scope, word) {
 
 // Panes: the dock's panels, each with a tab in its group's header
 
-const paneTitles = { explorer: 'Object Explorer', editor: 'Query editor' }
-const paneMenuTitles = { explorer: 'Object Explorer', editor: 'Query Editor' }
+const paneTitles = { explorer: 'Object Explorer', editor: 'Query Editor' }
 const paneMoves = { left: 'Dock Left', right: 'Dock Right', top: 'Dock Top', bottom: 'Dock Bottom', close: 'Close', window: 'Move into New Window', main: 'Move Back into Main Window' }
 export const pane = (page, id) => page.locator(`[data-pane="${id}"][data-pane-workspace="sql"]`)
 export const paneTab = (page, id) => page.locator(`[data-pane-tab="${id}"][data-pane-workspace="sql"]`)
@@ -1097,7 +1096,7 @@ export const movePane = async (page, id, where) => {
   const button = paneMenuButton(page, id)
   await expect(button).toBeVisible()
   await button.click()
-  const name = where.startsWith('tab:') ? 'Tab with ' + paneMenuTitles[where.slice(4)] : paneMoves[where]
+  const name = where.startsWith('tab:') ? 'Tab with ' + paneTitles[where.slice(4)] : paneMoves[where]
   if (!name) throw new Error('No panel move ' + where)
   const item = page.getByRole('menu').getByRole('menuitem', { name, exact: true })
   await expect(item).toBeVisible()

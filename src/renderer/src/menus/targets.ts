@@ -7,7 +7,7 @@ import { isBigQueryPropertyKind } from '../../../shared/bigquery/objects'
 import { isPeekKind } from '../../../shared/explorer/peek.ts'
 import { isDependencyKind } from '../../../shared/explorer/dependencies.ts'
 import { searchHitNames, type ObjectSearchHit } from '../../../shared/explorer/search.ts'
-import type { PaneId } from '../../../shared/layouts'
+import { paneTitles, type PaneId } from '../../../shared/layouts'
 import type { SsisPaneId } from '../../../shared/ssis-studio/layouts'
 import type { WorkspaceId } from '../../../shared/workspace'
 import { explorerNodeProvider } from '../../../shared/providers'
@@ -254,7 +254,7 @@ export const menuForTarget: Readonly<Record<MenuTarget['kind'], ContextMenuId>> 
 }
 /** Each context menu's accessible name. */
 export const contextMenuLabels: Readonly<Record<ContextMenuId, string>> = {
-  'editor.context': 'Query editor', 'explorer.context': 'Object Explorer', 'explorer.tools': 'Object Explorer menu', 'tableDesigner.context': 'Table Designer', 'documentTab.context': 'Query tab', 'output.context': 'Query output',
+  'editor.context': paneTitles.editor, 'explorer.context': paneTitles.explorer, 'explorer.tools': 'Object Explorer menu', 'tableDesigner.context': 'Table Designer', 'documentTab.context': 'Query tab', 'output.context': 'Query output',
   'dockTab.context': 'Panel tab', 'input.context': 'Text field', 'ssis.operation.context': 'Integration Services Operations', 'ssisExplorer.context': 'SSIS Solution Explorer', 'ssisCanvas.context': 'SSIS Control Flow canvas', 'bigquery.jobs.context': 'Job History',
   'search.hit.context': 'Search result', 'output.tools': 'More results tools', 'peek.properties.context': 'Peek properties',
   'plan.outline.context': 'Plan outline', 'plan.properties.context': 'Plan properties', 'agent.jobs.context': 'Job Activity Monitor', 'agent.steps.context': 'Step actions', 'output.profile.context': 'Column profile', 'output.preview.context': 'Cell preview'

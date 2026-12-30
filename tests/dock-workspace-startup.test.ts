@@ -83,7 +83,7 @@ describe('SQL workspace layout startup', () => {
     expect(f.panes.getSnapshot().editor).toBe(true)
   })
 
-  it('focuses the active document when revealing Query editor, even with multiple nested focus targets', async () => {
+  it('focuses the active document when revealing Query Editor, even with multiple nested focus targets', async () => {
     const { f, host, handleRef } = mountWorkspace(null)
     await flushMicrotasks()
     f.documents.create('A.sql', 'SELECT 1', 'master')
@@ -129,7 +129,7 @@ describe('SQL workspace layout startup', () => {
     expect(host.querySelectorAll('[data-pane]')).toHaveLength(2)
   })
 
-  it('leaves an empty dock empty until a user asks for the editor', async () => {
+  it.each(['editor', 'explorer'] as const)('restores only the chosen %s panel from the empty dock', async id => {
     const empty = editorOnly()
     empty.grid.root.data = []
     empty.panels = {}
@@ -139,8 +139,11 @@ describe('SQL workspace layout startup', () => {
     expect(handleRef.current?.location('editor')).toBe('closed')
     expect(handleRef.current?.location('explorer')).toBe('closed')
     expect(host.textContent).toContain('All panels are closed')
-    act(() => handleRef.current!.reveal('editor'))
-    expect(handleRef.current?.location('editor')).toBe('grid')
+    expect(button('Open Query Editor')).toBeDefined()
+    expect(button('Open Object Explorer')).toBeDefined()
+    act(() => button('Open ' + paneTitles[id])!.click())
+    expect(handleRef.current?.location(id)).toBe('grid')
+    expect(handleRef.current?.location(id === 'editor' ? 'explorer' : 'editor')).toBe('closed')
   })
 
   it('mounts the two defaults on a fresh profile and supports both reset paths', async () => {
