@@ -427,10 +427,9 @@ export default function DataViewerPanel({
         </span>}
 
         {activeLive && <span {...overflowText} className="ssis-dv-metrics" data-testid="ssis-dv-metrics">
-          {activeLive.rows.length.toLocaleString()} shown / {activeLive.totalRowsSeen.toLocaleString()} seen · {activeLive.columns.length} cols
+          {activeLive.columns.length} {activeLive.columns.length === 1 ? 'col' : 'cols'}
         </span>}
 
-        {/* The counts grow into this space or give way, so the buttons stay where they are while rows arrive. */}
         <div className="ssis-bar-spacer" />
         <span {...overflowLabel(2)} className="ssis-bar-sep" aria-hidden="true" />
 

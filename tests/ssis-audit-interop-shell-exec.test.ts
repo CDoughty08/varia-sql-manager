@@ -1001,10 +1001,12 @@ describe('PR 4 audit regressions — interop, shell, execution, performance & UI
       droppedCount: 0,
       onClear: vi.fn()
     }))
-    // Tab badges reflect buffered entries (1 error, 1 warning), not stale counters (99, 77)
-    const tabLabels = [...host.querySelectorAll('[role="tab"]')].map(tab => tab.textContent)
-    expect(tabLabels).toContain('Errors 1')
-    expect(tabLabels).toContain('Warnings 1')
+    // The filters show the buffered counts even when the backend counters are stale.
+    const labels = [...host.querySelectorAll('[role="radiogroup"][aria-label="Output event filters"] [role="radio"]')].map(item => item.textContent)
+    const one = new Intl.NumberFormat().format(1)
+    expect(labels).toContain(`Errors ${one}`)
+    expect(labels).toContain(`Warnings ${one}`)
+    expect([...host.querySelectorAll('select[aria-label="Output event filters"] option')].map(item => item.textContent)).toEqual(labels)
 
     // ExecutionTimelineDock renders ALL warnings and resets collapsedKeys on run switch
     const snap1: SsisPerfSnapshot = {
@@ -1030,7 +1032,13 @@ describe('PR 4 audit regressions — interop, shell, execution, performance & UI
       dataFlowPaths: [],
       heatMapByNodeId: {}
     }
-    const tl = mount(createElement(ExecutionTimelineDock, { snapshot: snap1 }))
+    expect(host.querySelector('.ssis-exec-filter-btn')).toBeNull()
+    const tl = mount(createElement(ExecutionTimelineDock, { snapshot: snap1, onToggleHeatMap: vi.fn(), heatMapEnabled: true, onOpenImportSsisDb: vi.fn() }))
+    const critical = tl.host.querySelector<HTMLButtonElement>('[aria-label="Critical Path"]')!
+    act(() => critical.click())
+    expect(critical.getAttribute('aria-pressed')).toBe('true')
+    expect([...tl.host.querySelectorAll('.ssis-exec-filter-btn.is-active')].map(el => el.getAttribute('aria-label'))).toEqual(['Critical Path', 'Heat Map'])
+    expect(tl.host.querySelector('.ssis-exec-filter-btn[aria-label="Import SSISDB Run"]')).not.toBeNull()
     expect(tl.host.textContent).toContain('Warning alpha')
     expect(tl.host.textContent).toContain('Warning beta')
   })
@@ -1254,6 +1262,9 @@ describe('PR 4 audit regressions — interop, shell, execution, performance & UI
 
   it('P1-02, P1-03, P1-06, P2-07, P2-31, P2-32: static contract checks for CSS specificity, Shell keys, App interop & shell undo', () => {
     const css = readFileSync(resolve('src/renderer/src/styles.css'), 'utf8')
+    expect(css).toContain('.segmented-option[aria-checked="true"]:hover:not(:disabled)')
+    expect(css).not.toContain('.ssis-exec-filter-group')
+    // Timeline still uses its own buttons for Critical Path and Heat Map.
     expect(css).toContain('button.ssis-exec-filter-btn.is-active:hover:not(:disabled)')
     expect(css).not.toContain('.ssis-shared-script-row .ssis-inline-pill.is-hover-only { display: none; }')
     expect(css).toContain('.ssis-vault-confirm-all')

@@ -102,6 +102,7 @@ export function formatHostOriginBadge(origin: string): string {
 }
 
 const countRows = (rows: number) => `${rows.toLocaleString()} ${rows === 1 ? 'row' : 'rows'}`
+const fullLogCount = ssisExecutionLimits.maxLogEntries.toLocaleString()
 
 /** An entry's row count, unless its message says it already, in whatever way the host groups digits. */
 export function logEntryRows({ rows, message }: SsisExecutionLogEntry): string | undefined {
@@ -670,7 +671,7 @@ export default function ExecutionOutputLog({
   onCopyText,
   onClear
 }: ExecutionOutputLogProps) {
-  const modeId = useId()
+  const modeId = useId(), filterId = useId()
   const [viewMode, setViewMode] = useState<OutputViewMode>(defaultViewMode)
   const [filter, setFilter] = useState<OutputFilter>('all')
   const [search, setSearch] = useState('')
@@ -740,7 +741,7 @@ export default function ExecutionOutputLog({
     setSearchOverrides({})
   }, [search])
 
-  // Derive tab counts directly from buffered entries so counts always match rows displayed on click,
+  // Derive filter counts directly from buffered entries so counts always match rows displayed on click,
   // even after Clear or 2,000-entry ring buffer eviction.
   const bufferedCounts = useMemo(() => {
     let errors = 0
@@ -758,7 +759,7 @@ export default function ExecutionOutputLog({
   }, [entries])
   const more = (shown: number, total: number, noun: string) => total > shown ? `${shown.toLocaleString()} buffered ${noun} (${total.toLocaleString()} total observed)` : undefined
   // Each has room for the count of a full log, so the bar and what folds in it stay the same while the log fills.
-  const counted = (value: OutputFilter, name: string, count: number, title?: string) => ({ value, title, label: `${name} ${count}`, widest: `${name} ${ssisExecutionLimits.maxLogEntries}` })
+  const counted = (value: OutputFilter, name: string, count: number, title?: string) => ({ value, title, label: `${name} ${count.toLocaleString()}`, widest: `${name} ${fullLogCount}` })
   const filters = [
     counted('all', 'All', entries.length),
     counted('error', 'Errors', bufferedCounts.errors, more(bufferedCounts.errors, errorCount, 'errors')),
@@ -766,6 +767,7 @@ export default function ExecutionOutputLog({
     counted('info', 'Info', bufferedCounts.info),
     counted('rows', 'Row Counts', bufferedCounts.rows)
   ]
+  const chooseFilter = (next: string) => setFilter(next as OutputFilter)
 
   // Stage 1: O(entries) grouping decoupled from live perfSnapshot & nodeStatuses ticks.
   const baseGrouped = useMemo(
@@ -984,20 +986,8 @@ export default function ExecutionOutputLog({
 
       <span {...overflowLabel(1)} className="ssis-bar-sep" aria-hidden="true" />
 
-      <BarChoice label="Output event filters" value={filter} options={filters} onChange={next => setFilter(next as OutputFilter)}>
-        <div className="ssis-exec-filter-group" role="tablist" aria-label="Output event filters">
-          {filters.map(({ value, label, widest, title }) => <button
-            key={value}
-            type="button"
-            role="tab"
-            aria-selected={filter === value}
-            className={`ssis-exec-filter-btn${filter === value ? ' is-active' : ''}`}
-            title={title}
-            onClick={() => setFilter(value)}
-          >
-            <ReservedLabel text={label} options={[widest]} />
-          </button>)}
-        </div>
+      <BarChoice label="Output event filters" value={filter} options={filters} onChange={chooseFilter}>
+        <Segmented id={filterId} label="Output event filters" value={filter} onChange={chooseFilter} segments={filters} />
       </BarChoice>
 
       <div className="ssis-bar-spacer" />
@@ -1094,10 +1084,9 @@ export default function ExecutionOutputLog({
             const entriesHeightPx = expanded ? group.entries.length * VIRTUAL_ROW_HEIGHT_PX : 0
             cursorY = entriesTopPx + entriesHeightPx
             const meta = groupStatusMeta(group.status)
-            const filteredSubset = group.entries.length < group.totalEntryCount
-            const eventCountText = filteredSubset
-              ? `${group.entries.length}/${group.totalEntryCount} ${group.totalEntryCount === 1 ? 'event' : 'events'}`
-              : `${group.entries.length} ${group.entries.length === 1 ? 'event' : 'events'}`
+            const subset = group.entries.length < group.totalEntryCount ? `${group.entries.length.toLocaleString()}/` : ''
+            const eventCountText = `${subset}${group.totalEntryCount.toLocaleString()} ${group.totalEntryCount === 1 ? 'event' : 'events'}`
+            const runs = group.executionCount?.toLocaleString()
             const canJump = !!(onJumpToNode && group.jumpTarget)
 
             return <div
@@ -1135,14 +1124,14 @@ export default function ExecutionOutputLog({
                     {group.rowsProcessed !== undefined && <span className="ssis-exec-group-pill is-rows" title="Rows processed">
                       {countRows(group.rowsProcessed)}
                     </span>}
-                    {group.executionCount !== undefined && <span className="ssis-exec-group-pill is-iter" title={`${group.executionCount} loop iterations`}>
-                      {group.executionCount} runs
+                    {runs !== undefined && <span className="ssis-exec-group-pill is-iter" title={`${runs} loop iterations`}>
+                      {runs} runs
                     </span>}
                     {group.errorCount > 0 && <span className="ssis-exec-group-pill is-err">
-                      {group.errorCount} err
+                      {group.errorCount.toLocaleString()} err
                     </span>}
                     {group.warningCount > 0 && <span className="ssis-exec-group-pill is-warn">
-                      {group.warningCount} warn
+                      {group.warningCount.toLocaleString()} warn
                     </span>}
                     <span className="ssis-exec-group-pill is-count">{eventCountText}</span>
                   </span>

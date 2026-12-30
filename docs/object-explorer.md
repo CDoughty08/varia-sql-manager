@@ -301,8 +301,8 @@ Inserts is what dragging the node into a query or Copy Name produces; names are 
 | `rule` | Rule | `schemaObject` | `law` | Rule | Yes | `[schema].[name]` |
 | `default` | Default | `schemaObject` | `symbol-constant` | Default | Yes | `[schema].[name]` |
 | `securityPolicy` | Security Policy | `schemaObject` | `shield` | SecurityPolicy | Yes | `[schema].[name]` |
-| `column` | Column | `child` | `symbol-field`; `primaryKey` → `key`; `foreignKey` → `references`; `computed` → `symbol-operator` | Column | No | `[name]` |
-| `key` | Key | `child` | `key`; `unique` → `symbol-key`; `foreign` → `references` | Index; `foreign` → ForeignKey | Yes | `[name]` |
+| `column` | Column | `child` | `symbol-field`; `primaryKey` → `key`; `foreignKey` → `key-arrow`; `computed` → `symbol-operator` | Column | No | `[name]` |
+| `key` | Key | `child` | `key`; `unique` → `symbol-key`; `foreign` → `key-arrow` | Index; `foreign` → ForeignKey | Yes | `[name]` |
 | `constraint` | Constraint | `child` | `pass`; `default` → `symbol-constant`; `edge` → `link` | Check; `default` → DefaultConstraint; `edge` → EdgeConstraint | Yes | `[name]` |
 | `trigger` | Trigger | `child` | `zap` | Trigger | Yes | `[name]` |
 | `index` | Index | `child` | `list-ordered`; `clusteredColumnstore` → `layers`; `nonclusteredColumnstore` → `layers` | Index | Yes | `[name]` |
@@ -435,7 +435,8 @@ out, the address of a named connection or the domain, then the version and login
 the full name. Connect's list of connections cuts names the same way. While a server is disconnected, its state takes the
 place of the version and login ("corp.contoso.com · Disconnected").
 
-Servers scrolled out of view stay as bands at the top and bottom edge. A band is filled only when its server is selected.
+Servers scrolled out of view stay as bands at the top and bottom edges. Each band keeps its server's indentation
+within a connection folder. A band is filled only when its server is selected.
 One line, in the connection's color if it has one, lies between two servers and above each of them. While several servers
 are picked for a multi-server query, a check box takes the place of each server's icon and the selection bar lies over
 the footer, so no row moves ([Multi-server queries](multi-server-query.md)).

@@ -8,7 +8,7 @@ import type { Disposable } from '../core/types'
  * `character`, the 1-based UTF-16 index Monaco calls the column. Only numbers and the line ending: no query text.
  */
 export interface EditorSelection { readonly uri: string; readonly startLine: number; readonly endLine: number; readonly length?: number }
-export interface EditorStatus { readonly line: number; readonly column: number; readonly character: number; readonly eol: LineEnding; readonly documentLength?: number; readonly selection?: EditorSelection }
+export interface EditorStatus { readonly line: number; readonly column: number; readonly character: number; readonly eol: LineEnding; readonly cursors?: number; readonly documentLength?: number; readonly selection?: EditorSelection }
 export type EditorStatusSnapshot = EditorStatus | null
 
 /**
@@ -30,8 +30,8 @@ export function displayColumn(lineText: string, column: number, tabSize: number)
   return visible + 1
 }
 
-type StatusEditor = Pick<editor.ICodeEditor, 'getModel' | 'getPosition' | 'onDidChangeCursorPosition' | 'onDidChangeModel' | 'onDidChangeModelContent' | 'onDidChangeModelOptions' | 'getSelection' | 'onDidChangeCursorSelection'>
-const same = (a: EditorStatusSnapshot, b: EditorStatusSnapshot) => a === b || (!!a && !!b && a.line === b.line && a.column === b.column && a.character === b.character && a.eol === b.eol && a.documentLength === b.documentLength && a.selection?.uri === b.selection?.uri && a.selection?.startLine === b.selection?.startLine && a.selection?.endLine === b.selection?.endLine && a.selection?.length === b.selection?.length)
+type StatusEditor = Pick<editor.ICodeEditor, 'getModel' | 'getPosition' | 'onDidChangeCursorPosition' | 'onDidChangeModel' | 'onDidChangeModelContent' | 'onDidChangeModelOptions' | 'getSelection' | 'getSelections' | 'onDidChangeCursorSelection'>
+const same = (a: EditorStatusSnapshot, b: EditorStatusSnapshot) => a === b || (!!a && !!b && a.line === b.line && a.column === b.column && a.character === b.character && a.eol === b.eol && a.cursors === b.cursors && a.documentLength === b.documentLength && a.selection?.uri === b.selection?.uri && a.selection?.startLine === b.selection?.startLine && a.selection?.endLine === b.selection?.endLine && a.selection?.length === b.selection?.length)
 
 /** The lines `instance` has selected, for its model; undefined with only a caret. A selection that ends before a line leaves it out. */
 function selectedLines(instance: Pick<StatusEditor, 'getModel' | 'getSelection'>): EditorSelection | undefined {
@@ -84,12 +84,13 @@ export class EditorStatusService extends SnapshotStore<EditorStatusSnapshot> imp
     if (!model || !position) return null
     const column = displayColumn(model.getLineContent(position.lineNumber), position.column, model.getOptions().tabSize)
     const documentLength = typeof model.getValueLength === 'function' ? model.getValueLength() : undefined
+    const cursors = this.editor?.getSelections?.()?.length ?? 1
     const selected = this.editor?.getSelection()
     const selectionLength = selected && !selected.isEmpty() && typeof model.getValueLengthInRange === 'function' ? model.getValueLengthInRange(selected) : undefined
     const lines = this.editor && selectedLines(this.editor)
     const selection = lines && { ...lines, ...selectionLength !== undefined ? { length: selectionLength } : {} }
     return { line: position.lineNumber, column, character: position.column, eol: model.getEOL() === '\r\n' ? 'crlf' : 'lf',
-      ...documentLength !== undefined ? { documentLength } : {}, ...selection ? { selection } : {} }
+      ...cursors > 1 ? { cursors } : {}, ...documentLength !== undefined ? { documentLength } : {}, ...selection ? { selection } : {} }
   }
   dispose(): void {
     this.disposed = true

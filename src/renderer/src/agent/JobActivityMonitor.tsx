@@ -154,7 +154,7 @@ function LastRunDrawer({ connectionId, connectionGeneration, expanded, lastRun, 
   readonly onOpenHistory: () => void
   readonly onHide: () => void
 }) {
-  const { agentRuns, commands, documents, notifications } = useWorkbench()
+  const { agentRuns, commands, documents, notifications, starts } = useWorkbench()
   const [latest, setLatest] = useState<DrawerPreview>()
   const [shown, setShown] = useState<DrawerPreview>()
   const [candidate, setCandidate] = useState(expanded.run)
@@ -197,6 +197,17 @@ function LastRunDrawer({ connectionId, connectionGeneration, expanded, lastRun, 
     releasePreview.current = release
     return () => { releasePreview.current = undefined; release() }
   }, [needsHistory, documentId, service, job, candidate, connectionId, retry])
+
+  // What View activity waits for may have ended: said by a sample of this job, or by the start's own end, which the grid sees well before the
+  // next history sample. That end counts only while no run is shown here; a run shown says itself that it has finished.
+  const pending = useServiceSelector(starts, () => !!connectionId && starts.pending(connectionId, job))
+  const ended = useServiceSelector(starts, () => connectionId ? starts.lastEnded(connectionId, job) : undefined)
+  const endedBefore = useRef(ended)
+  useEffect(() => {
+    const over = ended !== endedBefore.current && !run && !candidate
+    endedBefore.current = ended
+    if (current && !pending && (shown?.idle || over)) service.currentRunIdle(documentId)
+  }, [current, shown, pending, ended, run, candidate, service, documentId])
 
   // An explicit selection is an instance id. A sort, step retry or arriving outcome cannot change it.
   const rows = shown?.steps ?? noSteps

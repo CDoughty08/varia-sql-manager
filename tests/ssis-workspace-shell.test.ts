@@ -476,6 +476,8 @@ describe('Dual Dockview root preservation & PixiJS ticker pause', () => {
 
     const buttons = Array.from(host.querySelectorAll<HTMLButtonElement>('.ssis-start-card'))
     expect(buttons).toHaveLength(4)
+    for (const button of buttons) expect(button.querySelector('.ssis-start-card-icon.tone-accent')).not.toBeNull()
+    expect(host.querySelector('.ssis-pill.ok')?.textContent).toContain('No Visual Studio or VSTA required')
     act(() => { buttons[0].click(); buttons[1].click(); buttons[2].click(); buttons[3].click() })
     expect(onOpenSolution).toHaveBeenCalledTimes(1)
     expect(onNewProject).toHaveBeenCalledTimes(1)
@@ -732,6 +734,24 @@ describe('Dual Dockview root preservation & PixiJS ticker pause', () => {
     }
   })
 
+  it.each(['win32', 'linux'] as const)('leaves just the switcher border after the menu on %s', platform => {
+    const fixture = workbenchFixture({ platform })
+    const host = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(host)
+    try {
+      act(() => root.render(createElement(WorkbenchProvider, {
+        workbench: { ...fixture, platform } as unknown as Workbench,
+        children: createElement(TitleBar, { title: 'Query', switcher: createElement(WorkspaceSwitcher) })
+      })))
+      expect(host.querySelector('.title-bar-menus + .workspace-switcher')).not.toBeNull()
+      expect(host.querySelector('.title-bar-switcher-sep')).toBeNull()
+    } finally {
+      act(() => root.unmount())
+      host.remove()
+      fixture.dispose()
+    }
+  })
+
   it('renders WorkspaceSwitcher inside macOS TitleBar with caption truncation hook and supports keyboard tab switching', () => {
     const fixture = workbenchFixture({ platform: 'darwin' })
     const workbench = { ...fixture, platform: 'darwin' as const } as unknown as Workbench
@@ -756,6 +776,7 @@ describe('Dual Dockview root preservation & PixiJS ticker pause', () => {
       expect(header?.getAttribute('data-platform')).toBe('darwin')
       expect(host.querySelector('.title-bar-left')?.getAttribute('data-has-switcher')).toBe('true')
       expect(host.querySelector('.title-bar-caption')?.textContent).toContain('Very Long Server')
+      expect(host.querySelector('.title-bar-caption + .title-bar-switcher-sep + .workspace-switcher')).not.toBeNull()
 
       const tablist = host.querySelector<HTMLDivElement>('.workspace-switcher[role="tablist"]')
       const sqlTab = host.querySelector<HTMLButtonElement>('#workspace-tab-sql')

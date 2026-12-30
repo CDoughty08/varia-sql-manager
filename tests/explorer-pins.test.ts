@@ -207,6 +207,19 @@ describe('ExplorerPinsStore persistence & smoke guard', () => {
     return dir
   }
 
+  it('loads older foreign key icons without losing other pins or accepting unknown icons', async () => {
+    const file = join(await makeDir(), 'explorer-pins.json')
+    const column: ObjectRef = { kind: 'column', database: 'Sales', parent: { kind: 'table', schema: 'dbo', name: 'Orders' }, name: 'CustomerId' }
+    const pin = (ref: ObjectRef, label: string, icon: string) => ({ key: pinObjectPathKey(ref), ref, label, icon, pinnedAt: '2026-12-13T00:00:00.000Z' })
+    const table = pin(tableRef('Orders'), 'dbo.Orders', 'table')
+    const state = (icon: string) => ({ version: 1, byServer: { 'sqlserver:a|windows': [table, pin(column, 'CustomerId', icon)] } })
+    await writeFile(file, JSON.stringify(state('references')))
+    const loaded = await new ExplorerPinsStore(file).load()
+    expect(loaded.warning).toBeUndefined()
+    expect(loaded.state).toEqual(state('key-arrow'))
+    expect(explorerPinsStateSchema.safeParse(state('unknown-icon')).success).toBe(false)
+  })
+
   it('atomically saves and reloads pinned objects', async () => {
     const dir = await makeDir()
     const file = join(dir, 'explorer-pins.json')

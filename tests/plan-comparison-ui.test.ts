@@ -91,11 +91,38 @@ beforeEach(() => {
 })
 afterEach(async () => { await act(async () => root.unmount()); host.remove(); cache.dispose(); planHistory.dispose(); history.dispose(); vi.unstubAllGlobals(); vi.useRealTimers() })
 
+it('asks for two plans, then names each side without internal status codes or zero counts', async () => {
+  await render()
+  expect(host.querySelector('.empty-state-title')?.textContent).toBe('No comparison yet')
+  expect(host.querySelector('.empty-state-detail')?.textContent).toBe('Choose two plans to compare.')
+  expect(host.textContent).not.toContain('provenance')
+  await click('Compare selected plans')
+  const worker = MatchingWorker.instances[0]
+  await act(async () => worker.onmessage!({ data: { ok: true, pairs: [
+    { left: 'a:s', status: 'left-only', operators: [{ left: 'a:n', status: 'left-only' }] },
+    { right: 'b:s', status: 'right-only', operators: [] }
+  ] } }))
+  expect(host.querySelector('.comparison-counts')?.textContent).toBe('1 unmatched operator')
+  const options = [...host.querySelectorAll('.comparison-pair option')].map(option => option.textContent)
+  expect(options[0]).toContain('Left plan only')
+  expect(options[1]).toContain('Right plan only')
+  await click('Pairing list')
+  expect(host.querySelector('.comparison-pairing')?.textContent).toContain('Left plan only')
+  expect(host.querySelector('.comparison-pairing')?.textContent).toContain('1 entry')
+  const statement = host.querySelector<HTMLSelectElement>('[aria-label="Comparison statement pair"]')!
+  await act(async () => { statement.value = '1'; statement.dispatchEvent(new Event('change', { bubbles: true })) })
+  expect(host.querySelector('.comparison-pairing')?.textContent).toContain('No operators')
+  await act(async () => host.querySelector<HTMLButtonElement>('.comparison-input')!.click())
+  expect(host.querySelector('[aria-label="Left input details"]')?.textContent).toContain('a.sqlplan · revision 1')
+  expect(host.textContent).toContain('Unsaved edits included')
+  expect(host.textContent).not.toMatch(/left-only|right-only|provenance|capture outcome/i)
+})
+
 it('links only conservative counterparts and camera events, supports independent views, and releases matching/scopes on close', async () => {
   await render(); await click('Compare selected plans')
   const worker = MatchingWorker.instances[0]
   await act(async () => worker.complete())
-  expect(host.textContent).toContain('1 paired operators')
+  expect(host.textContent).toContain('1 paired operator')
   await act(async () => viewers.navigation[0]!.select!('a:n'))
   expect(viewers.navigation.map(n => n?.selected)).toEqual(['a:n', 'b:n'])
   const camera = { x: 20, y: -40, scale: 0.5 }
@@ -178,13 +205,13 @@ it('releases pending work when another tab takes over and rebuilds frozen inputs
     expect(host.querySelector('select')!.selectedOptions[0].textContent).toBe('Input unavailable')
     expect(Array.from(host.querySelectorAll('button')).find(b => b.textContent === 'Compare selected plans')!.disabled).toBe(true)
     await act(async () => old.complete())
-    expect(host.textContent).not.toContain('1 paired operators')
+    expect(host.textContent).not.toContain('1 paired operator')
     await act(async () => MatchingWorker.instances[1].complete())
-    expect(host.textContent).toContain('1 paired operators')
+    expect(host.textContent).toContain('1 paired operator')
     expect(parse.mock.calls.map(([xml]) => xml)).toEqual(['<a/>', '<b/>', '<a/>', '<b/>'])
     // A late change event for a source that is no longer available cannot clear a finished comparison.
     await act(async () => { host.querySelector('select')!.dispatchEvent(new Event('change', { bubbles: true })) })
-    expect(host.textContent).toContain('1 paired operators')
+    expect(host.textContent).toContain('1 paired operator')
   } finally { docState.documents = original }
 })
 
@@ -195,7 +222,7 @@ it('ignores a stale matching reply after swapping, and clears selection', async 
   expect(old.terminated).toBe(true)
   const current = MatchingWorker.instances[1]
   await act(async () => old.complete())
-  expect(host.textContent).not.toContain('1 paired operators')
+  expect(host.textContent).not.toContain('1 paired operator')
   await act(async () => current.complete())
   await act(async () => viewers.navigation[0]!.select!('b:n'))
   expect(viewers.navigation.map(n => n?.selected)).toEqual(['b:n', 'a:n'])
@@ -207,7 +234,7 @@ it('clears the other selection for an ambiguous operator instead of inventing a 
   ] }] } })
   await render(); await click('Compare selected plans')
   await act(async () => MatchingWorker.instances[0].complete())
-  expect(host.textContent).toContain('4 ambiguous entries')
+  expect(host.textContent).toContain('4 ambiguous operators')
   await act(async () => viewers.navigation[0]!.select!('a:n'))
   expect(viewers.navigation.map(n => n?.selected)).toEqual(['a:n', 'b:n'])
   await act(async () => viewers.navigation[0]!.select!('a:repeat1'))
@@ -433,7 +460,7 @@ it.each(['parser', 'worker'])('preserves a %s failure while hidden until the use
   await click('Compare selected plans')
   await act(async () => MatchingWorker.instances.at(-1)!.complete())
   expect(host.querySelector('[role="alert"]')).toBeNull()
-  expect(host.textContent).toContain('1 paired operators')
+  expect(host.textContent).toContain('1 paired operator')
 })
 
 it('keeps a matching failure through remount and swap, retrying only on Compare', async () => {
@@ -450,7 +477,7 @@ it('keeps a matching failure through remount and swap, retrying only on Compare'
   await click('Compare selected plans')
   await act(async () => MatchingWorker.instances[1].complete())
   expect(host.textContent).not.toContain('Previous matching failure')
-  expect(host.textContent).toContain('1 paired operators')
+  expect(host.textContent).toContain('1 paired operator')
 })
 
 it('asks for an operator while none is chosen, instead of a table with no values, and keeps the statements\' table', async () => {
@@ -477,9 +504,9 @@ it('keeps the inputs, the counts and the statement on one row, whose text does n
   expect(host.querySelectorAll('.comparison-controls:not(.comparison-pair)')).toHaveLength(1)
   expect(counts().textContent).toBe('Preparing comparison…')
   await act(async () => MatchingWorker.instances[0].complete())
-  expect(counts().textContent).toContain('1 paired operators')
+  expect(counts().textContent).toContain('1 paired operator')
   // What is zero is left out, so there is room for how each capture ended.
-  expect(counts().textContent).toBe('1 paired statements · 1 paired operators')
+  expect(counts().textContent).toBe('1 paired statement · 1 paired operator')
   expect(row().querySelectorAll('.comparison-input')).toHaveLength(2)
   expect(row().querySelector('[aria-label="Comparison statement pair"]')).not.toBeNull()
   expect(row().nextElementSibling!.className).toBe('comparison-viewers')

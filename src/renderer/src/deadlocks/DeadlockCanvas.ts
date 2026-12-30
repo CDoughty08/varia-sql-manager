@@ -58,10 +58,11 @@ export function deadlockCanvasColors(colors: Readonly<Record<string, string>>): 
   const surface = composite(hexColor(background), editorBg)
   const input = colors['input.background'] ?? background
   const hover = colors['list.hoverBackground'] ?? input
-  const cardFill = contrast(hexColor(input), surface) < 1.04 ? hover : input
+  const resourceFill = colors['tile.background'] ?? input
+  // Both card types have outlines even when zoomed out, so they can share the tile fill on Light.
+  const cardFill = contrast(hexColor(input), surface) < 1.04 ? resourceFill : input
   const card = opaqueHex(composite(hexColor(cardFill), surface))
   const headerBg = opaqueHex(composite(hexColor(colors['panelTitle.background'] ?? hover), surface))
-  const resourceFill = colors['tile.background'] ?? cardFill
   const resourceCard = opaqueHex(composite(hexColor(resourceFill), surface))
 
   const text = pick('foreground')

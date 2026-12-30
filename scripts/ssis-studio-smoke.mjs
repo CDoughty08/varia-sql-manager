@@ -674,10 +674,22 @@ try {
   await expect(trustTile.getByText('Restricted', { exact: true })).toBeVisible()
   await expect(overview.getByRole('button', { name: /Trust Folder/ })).toHaveCount(0)
   const salesCard = overview.locator('article').filter({ hasText: 'SalesEtl' }).first()
+  const favorite = overview.getByRole('button', { name: 'Favorite', exact: true })
+  const appearanceButton = overview.getByRole('button', { name: 'Color & Alias…', exact: true })
+  const appearanceLeft = (await appearanceButton.boundingBox()).x
+  await favorite.click()
+  await expect(favorite).toHaveAttribute('aria-pressed', 'true')
+  await expect(favorite).toBeEnabled()
+  expect((await appearanceButton.boundingBox()).x).toBe(appearanceLeft)
+  await favorite.click()
+  await expect(favorite).toHaveAttribute('aria-pressed', 'false')
+  await expect(favorite).toBeEnabled()
   // Zoomed in, the solution's name and the host give way in the status bar, not the notification bell after them.
   await resizeContent(application, page, 1024, 700)
   const zoom = level => application.evaluate(({ BrowserWindow }, level) => BrowserWindow.getAllWindows()[0].webContents.setZoomLevel(level), level)
   const restricted = statusBar(page).getByRole('button', { name: /Restricted Mode/ })
+  await expect(restricted).toHaveCSS('border-top-left-radius', '0px')
+  await expect(restricted).toHaveCSS('border-bottom-left-radius', '0px')
   const solutionPanel = page.getByRole('complementary', { name: 'Solution Explorer', exact: true })
   const solutionFilter = solutionPanel.getByRole('searchbox', { name: 'Filter solution items', exact: true }), solutionTools = solutionPanel.getByRole('toolbar', { name: 'Solution Explorer actions', exact: true })
   for (const [level, most] of [[2, 720], [4, 520], [5, 420]]) {
@@ -807,6 +819,7 @@ try {
     )
     return titles
   }).toEqual(['project-sensitive-aes256', 'SalesEtl'])
+  await expect(explorerTree.locator('[data-ssis-node-kind="project"]').first()).toHaveCSS('font-size', '13px')
   const salesPkgFolder = explorerTree.locator('[data-ssis-node-kind="folder"][data-ssis-folder-kind="packages"]').last()
   await expect(salesPkgFolder).toBeVisible()
   if ((await salesPkgFolder.getAttribute('aria-expanded')) !== 'true') {
@@ -1596,6 +1609,21 @@ try {
 
   const portSash = page.getByRole('separator', { name: 'Resize Portability Report', exact: true })
   const portBefore = await portabilityDrawer.boundingBox()
+  const reportTitle = portabilityDrawer.getByText('Portability Report', { exact: true })
+  const elapsedTime = portabilityDrawer.getByText(/^\d+ ms$/)
+  for (const label of [reportTitle, elapsedTime]) {
+    await expect(label).toBeVisible()
+    expect(await label.evaluate(el => {
+      const range = document.createRange()
+      range.selectNodeContents(el)
+      return new Set([...range.getClientRects()].map(rect => rect.top)).size
+    })).toBe(1)
+  }
+  if (portBefore.width >= 410) {
+    const tiers = portabilityDrawer.getByRole('tablist', { name: 'Filter findings by portability tier' }).getByRole('tab')
+    await expect(tiers).toHaveCount(5)
+    expect(await tiers.evaluateAll(items => new Set(items.map(node => node.getBoundingClientRect().top)).size)).toBe(1)
+  }
   await dragSash(portSash, -56, 0)
   await expect.poll(async () => (await portabilityDrawer.boundingBox())?.width ?? 0).toBeGreaterThanOrEqual(portBefore.width + 36)
   await portabilityDrawer.getByRole('button', { name: 'Close Portability Report', exact: true }).click()
@@ -1715,6 +1743,10 @@ try {
     for (const width of tab ? [500, 320, 240] : [320, 240]) {
       await host.evaluate((node, limit) => { node.style.width = limit + 'px' }, width)
       await expect.poll(async () => ({ bar: tab ?? 'Run Bar', width, ...await toolbarReach(bar) }), { timeout: 15_000 }).toEqual({ bar: tab ?? 'Run Bar', width, overflow: 0, covered: [] })
+      if (tab === 'Build & Execution Output' && width === 320) {
+        await expect(bar.getByRole('combobox', { name: 'Output event filters' })).toBeVisible()
+        await expect(bar.getByRole('radiogroup', { name: 'Output event filters' })).toBeHidden()
+      }
       if (tab) await expect.poll(async () => {
         const [panel, hide] = await Promise.all([dock.boundingBox(), dock.getByRole('button', { name: 'Hide Build & Execution Output', exact: true }).boundingBox()])
         return panel && hide ? Math.round(hide.x + hide.width - panel.x - panel.width) : Infinity
@@ -2239,6 +2271,11 @@ try {
   await contosoMenu.getByRole('menuitem', { name: 'Set Color and Alias…', exact: true }).click()
   const appearanceDialog = page.locator('[data-ssis-appearance-dialog]')
   await expect(appearanceDialog).toBeVisible({ timeout: 10_000 })
+  const appearanceBounds = () => Promise.all([appearanceDialog, ...['Red solution color', 'Save', 'Cancel'].map(name => appearanceDialog.getByRole('button', { name, exact: true }))].map(item => item.boundingBox()))
+  const defaultBounds = await appearanceBounds()
+  await appearanceDialog.getByLabel('Custom solution color', { exact: true }).fill('#d946ef')
+  await expect(appearanceDialog.getByText(/Custom \(#d946ef\)/)).toBeVisible()
+  expect(await appearanceBounds()).toEqual(defaultBounds)
   await appearanceDialog.locator('#ssis-solution-alias').fill('Finance Prod')
   await appearanceDialog.getByRole('button', { name: 'Red solution color', exact: true }).click()
   await appearanceDialog.getByRole('checkbox', { name: 'Save to Favorites' }).check()
@@ -2262,6 +2299,23 @@ try {
   await expect(favBand).toBeVisible({ timeout: 10_000 })
   await expect(favBand).toContainText('Finance Prod')
   await expect(favBand).toContainText('Ops Staging')
+  await page.mouse.move(0, 0)
+  const finance = favBand.getByRole('button', { name: 'Finance Prod (open)', exact: true })
+  const openDot = finance.getByTitle('Currently open')
+  await expect(openDot).toBeVisible()
+  const [dotBox, rowBox] = await Promise.all([openDot.boundingBox(), finance.locator('..').boundingBox()])
+  expect(rowBox.x + rowBox.width - dotBox.x - dotBox.width).toBeLessThanOrEqual(12)
+  await finance.hover()
+  await expect(openDot).toBeHidden()
+  await page.mouse.move(0, 0)
+  await finance.focus()
+  await expect(openDot).toBeHidden()
+  await page.keyboard.press('Tab')
+  const editFavorite = favBand.getByRole('button', { name: 'Set Color and Alias for Finance Prod' })
+  await expect(editFavorite).toBeFocused()
+  await expect(editFavorite.locator('..')).toHaveCSS('opacity', '1')
+  await page.keyboard.press('Tab')
+  await expect(favBand.getByRole('button', { name: 'Remove Finance Prod from Favorites' })).toBeFocused()
   const loadSalesAccentEl = loadSalesMultiTab.locator('[data-tab-accent]').first()
   const refreshOpsAccentEl = refreshOpsTab.locator('[data-tab-accent]').first()
   await expect(loadSalesAccentEl).toBeVisible({ timeout: 10_000 })

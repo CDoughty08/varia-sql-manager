@@ -155,6 +155,10 @@ describe('Object Explorer catalogue', () => {
     }
     for (const id of ['columns', 'keys', 'constraints', 'tableTriggers', 'indexes', 'statistics', 'parameters'] as const) expect(folderSpecs[id].filter, id).toBeUndefined()
   })
+  it('uses the same outline key for foreign key columns and constraints', () => {
+    expect(kindSpecs.column.variantIcons).toMatchObject({ primaryKey: 'key', foreignKey: 'key-arrow' })
+    expect(kindSpecs.key.subtypeIcons).toMatchObject({ foreign: 'key-arrow' })
+  })
   it('gives every kind a scope, an icon, its subtypes, and a way to appear', () => {
     const listed = new Set([...folderIds.flatMap(id => folderSpecs[id].rows ?? []), ...nodeKinds.flatMap(kind => kindSpecs[kind].rows ?? [])])
     const usedSubtypes = new Set<string>()

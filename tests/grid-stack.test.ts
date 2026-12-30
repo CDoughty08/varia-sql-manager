@@ -38,8 +38,6 @@ describe('stacked result sets', () => {
     // The caption, the header, three rows, the scroll bar, the selection summary bar and the border; and a set with a strip.
     expect(contentHeight(3, 15, false)).toBe(26 + 22 + 60 + 15 + 24 + 2)
     expect(contentHeight(3, 15, true)).toBe(26 + 22 + 60 + 15 + 24 + 2 + 25)
-    // A settled 0-row set omits SelectionSummaryBar (no cells to select) so the Messages strip still fits on errors.
-    expect(contentHeight(0, 0, false)).toBe(26 + 22 + 2)
     const small = contentHeight(3, 15, false), large = contentHeight(10_000, 15, false)
     // A 3-row set beside a large one: the small one fits its rows, the large one takes the rest of the pane.
     const pair = stackLayout(1000, 2, undefined, min, { content: [small, large] })
@@ -74,6 +72,18 @@ describe('stacked result sets', () => {
     expect(stackLayout(400, 2, undefined, min, { content: [large, large] }).heights).toEqual([198, 197])
     // Weights from a splitter drag win over the content, so a small set can be made taller.
     expect(stackLayout(1000, 2, [600, 395], min, { content: [small, large] }).heights).toEqual([600, 395])
+  })
+  it.each([0, 15])('keeps an empty set and a one-row set filtered to nothing clear of a %d px scrollbar', scrollbar => {
+    const content = [contentHeight(0, scrollbar, false), contentHeight(1, scrollbar, false)]
+    // The empty message can use the same room as one row and its summary. Neither set has cells to summarize.
+    const height = 26 + 22 + 20 + 24 + scrollbar + 2
+    for (const pane of [600, 100]) {
+      const stack = stackLayout(pane, 2, undefined, minGridHeight(scrollbar), { content })
+      expect(stack.heights).toEqual([height, height])
+      expect(stack.offsets).toEqual([0, height + gridLimits.splitter])
+    }
+    // A zero-row error shows its strip instead and still leaves space for Messages.
+    expect(contentHeight(0, scrollbar, true)).toBe(26 + 22 + scrollbar + 2 + gridLimits.stripHeight)
   })
   it('show a collapsed set as its caption alone and share its room between the others', () => {
     const collapsed = stackLayout(1000, 3, undefined, min, { collapsed: new Set([1]) })

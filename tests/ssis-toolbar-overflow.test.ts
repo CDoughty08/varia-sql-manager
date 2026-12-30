@@ -342,19 +342,23 @@ describe('SSIS toolbar overflow menu', () => {
     await unmount()
   })
 
-  it('moves focus from the chosen tab to the list that stands in for the row, and back', async () => {
+  it.each(['tab', 'radio'])('moves focus from the chosen %s to the list that stands in for the row, and back', async role => {
     const { createElement } = await import('react')
     const { default: BarChoice } = await import('../src/renderer/src/ssis-studio/BarChoice')
+    const { default: Segmented } = await import('../src/renderer/src/kit/Segmented')
     barWidth = 400
-    const { act, host, unmount } = await mount(() => createElement(BarChoice, { label: 'Output event filters', value: 'errors', options: [{ value: 'all', label: 'All' }, { value: 'errors', label: 'Errors' }], onChange: () => {} } as never,
-      createElement('button', { type: 'button', role: 'tab', 'aria-selected': false }, 'All'), createElement('button', { type: 'button', role: 'tab', 'aria-selected': true }, 'Errors')))
-    const tab = host.querySelector<HTMLButtonElement>('[aria-selected="true"]')!, list = host.querySelector('select')!
+    const choice = { label: 'Output event filters', value: 'errors', onChange: () => {} }
+    const options = [{ value: 'all', label: 'All' }, { value: 'errors', label: 'Errors' }]
+    const { act, host, unmount } = await mount(() => createElement(BarChoice, { ...choice, options, children: role === 'radio'
+      ? createElement(Segmented, { ...choice, id: 'filters', segments: options })
+      : options.map(option => createElement('button', { key: option.value, type: 'button', role, 'aria-selected': option.value === choice.value }, option.label)) }))
+    const chosen = host.querySelector<HTMLButtonElement>('[aria-selected="true"], [aria-checked="true"]')!, list = host.querySelector('select')!
     const resize = (width: number) => act(async () => { barWidth = width; host.querySelector('button')!.className = `w${width}` })
-    tab.focus()
+    chosen.focus()
     await resize(150)
     expect(document.activeElement).toBe(list)
     await resize(400)
-    expect(document.activeElement).toBe(tab)
+    expect(document.activeElement).toBe(chosen)
     await unmount()
   })
 

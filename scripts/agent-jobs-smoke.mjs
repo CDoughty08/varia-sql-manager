@@ -648,7 +648,13 @@ try {
   for (const name of wideNames) await expect(documentHeader(viewer()).getByRole('button', { name, exact: true })).toBeVisible()
   // The filters keep one row there, and the text filter is the widest box of the row.
   const filters = viewer().getByRole('toolbar', { name: 'History filters', exact: true })
-  const [textFilter, stepFilter] = [await searchFieldOf(filters.getByRole('searchbox', { name: 'Job, step or message contains', exact: true })).boundingBox(), await filters.getByRole('spinbutton', { name: 'Step', exact: true }).boundingBox()]
+  const logSearch = filters.getByRole('searchbox', { name: 'Job, step or message contains', exact: true })
+  const [textFilter, stepFilter] = [await searchFieldOf(logSearch).boundingBox(), await filters.getByRole('spinbutton', { name: 'Step', exact: true }).boundingBox()]
+  expect(await logSearch.evaluate(input => {
+    const context = input.ownerDocument.createElement('canvas').getContext('2d')
+    context.font = getComputedStyle(input).font
+    return context.measureText(input.placeholder).width <= input.clientWidth + 0.5
+  }), 'the narrow filter shows its full hint').toBe(true)
   expect(textFilter.y, 'the narrow filters stay on one row').toBe(stepFilter.y)
   expect(textFilter.width, 'the narrow text filter is wider than Step #').toBeGreaterThan(stepFilter.width)
   await resizeContent(app, page, ...fullSize)

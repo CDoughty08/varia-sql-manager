@@ -2091,12 +2091,12 @@ app.whenReady().then(async () => {
     showOpenDialog: opts => pageDialog(window => dialog.showOpenDialog(window, opts), { canceled: true, filePaths: [] })
   })
   handle('varia:layout-import', async () => {
-    const selection = await pageDialog(window => dialog.showOpenDialog(window, { title: 'Load workspace layout', filters: [{ name: 'Varia layout', extensions: ['json'] }], properties: ['openFile'] }), { canceled: true, filePaths: [] })
+    const selection = await pageDialog(window => dialog.showOpenDialog(window, { title: 'Load window layout', filters: [{ name: 'Varia layout', extensions: ['json'] }], properties: ['openFile'] }), { canceled: true, filePaths: [] })
     return selection.canceled || !selection.filePaths[0] ? null : layouts.import(selection.filePaths[0])
   })
   handle('varia:layout-export', async value => {
     const layout = parseWorkspaceLayout(value)
-    const selection = await pageDialog(window => dialog.showSaveDialog(window, { title: 'Save workspace layout', defaultPath: join(app.getPath('documents'), 'workspace.varia-layout.json'), filters: [{ name: 'Varia layout', extensions: ['json'] }], properties: ['showOverwriteConfirmation', 'createDirectory'] }), { canceled: true, filePath: '' })
+    const selection = await pageDialog(window => dialog.showSaveDialog(window, { title: 'Save window layout', defaultPath: join(app.getPath('documents'), 'workspace.varia-layout.json'), filters: [{ name: 'Varia layout', extensions: ['json'] }], properties: ['showOverwriteConfirmation', 'createDirectory'] }), { canceled: true, filePath: '' })
     if (selection.canceled || !selection.filePath) return false
     await layouts.export(selection.filePath, layout)
     return true

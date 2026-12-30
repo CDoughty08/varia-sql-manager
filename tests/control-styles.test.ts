@@ -17,6 +17,29 @@ const value = (selector: string, property: string) => base.filter(rule => rule.s
 const buttons = new Set([...globSync('src/renderer/src/**/*.tsx').map(file => readFileSync(file, 'utf8')).join('\n').matchAll(/<button\b(?:[^>]|=>)*?className=(?:"([^"]+)"|\{((?:[^{}]|\{[^{}]*\})+)\})/g)].flatMap(match => (match[1] ?? match[2]!).match(/[a-zA-Z][\w-]+/g) ?? []))
 
 describe('shared control styles', () => {
+  it('keeps the open or focused menu highlighted under the pointer and dims unavailable shortcuts in forced colours', () => {
+    for (const state of [['.active', '[aria-expanded="true"]'], ['[data-menubar-focused]'], [':focus-visible']]) {
+      const title = computed(['button', ...state, ':hover', ':not(:disabled)'], true, [['.title-bar-menus']])
+      expect([title.get('background-color'), title.get('color')], state.join('')).toEqual(['Highlight', 'HighlightText'])
+    }
+    expect(computed(['.menu-keybinding'], true, [['.menu-item', '[aria-disabled="true"]']]).get('color')).toBe('GrayText')
+  })
+  it('uses borders for thin separators at fractional scale and keeps the memory gap when editor facts are absent', () => {
+    for (const part of ['toolbar-divider', 'query-bar-sep', 'query-connection-divider', 'results-divider', 'results-search-sep',
+      'memory-status::before', 'title-bar-switcher-sep', 'ssis-bar-sep', 'ssis-hud-sep', 'ssis-toolbar-sep']) {
+      expect(value('.' + part, 'width'), part).toBe('0')
+      expect(value('.' + part, 'border-left'), part).toMatch(/^1px solid /)
+    }
+    expect(value('.editor-status:empty + .memory-status::before', 'visibility')).toBe('hidden')
+    expect(value('.title-bar-menus + .workspace-switcher', 'margin-left')).toBe('var(--varia-space-2)')
+  })
+  it('aligns the result panel headers with the tabs and pane footers with Object Explorer', () => {
+    expect(value('.profile-head', 'height')).toBe(value('.rt-results', 'height'))
+    expect(value('.explorer-footer', 'height')).toBe('calc(20px + 2 * var(--varia-space-1) + 1px)')
+    expect(value('.ssis-props-footer', 'height')).toBe('29px')
+    expect(value('.messages-strip-toggle', 'height')).toBe('28px')
+    expect(value('.messages-strip', 'border-top')).toMatch(/^1px solid /)
+  })
   it('keeps the label of an accent-filled button readable under the pointer', () => {
     // The shared button hover sets its own fill and text, so a rule that changes only the fill, or that loses to it, mixes the two.
     const generic = 'button:hover:not(:disabled)', filled = allRules.filter(({ selector, declarations }) => selector !== generic && declarations.some(({ property, value }) => /^background(?:-color)?$/.test(property) && value === 'var(--varia-button-hoverBackground)'))
@@ -171,10 +194,18 @@ describe('shared control styles', () => {
     const room = 'calc(2ch + 2 * var(--varia-space-1))'
     expect([value('.notification-bell-count', 'min-width'), value('.workspace-switch-count', 'min-width')]).toEqual([room, room])
     expect([value('.notification-bell-count', 'box-sizing'), value('.workspace-switch-count', 'display')]).toEqual(['border-box', 'inline-flex'])
+    const empty = '.notification-bell[aria-disabled="true"]'
+    expect(value(empty + ':hover', 'background')).toBe('transparent')
+    expect(value(empty + ':hover .codicon', 'background')).toBe('var(--varia-button-secondaryHoverBackground)')
+    expect([value(empty + ' .codicon', 'padding'), value(empty + ' .codicon', 'margin')]).toEqual(['var(--varia-space-1)', 'calc(-1 * var(--varia-space-1))'])
     // Hidden, not gone: `display: none` would give the room back.
     expect(rules.filter(({ selector }) => /\.workspace-switch-count\[data-empty\]|\.notification-bell-count:empty/.test(selector)).flatMap(({ declarations }) => declarations)).toEqual([{ property: 'visibility', value: 'hidden' }])
   })
 
+  it('frames queued notifications like the stack header', () => {
+    expect(value('.toast-more', 'border')).toBe('1px solid var(--varia-notifications-border)')
+    expect(value('.toast-more', 'border')).toBe(value('.toast-stack-header', 'border'))
+  })
   it('keeps an invalid field red at rest, under the pointer and inside its focus ring', () => {
     const red = 'var(--varia-errorForeground)', search = '.search-field:has(input.ui-field[aria-invalid="true"])', hover = '.search-field:hover:not(:focus-within, [data-disabled])'
     expect([value('.ui-field[aria-invalid="true"]', '--ui-field-border'), value(search, 'border-color')]).toEqual([red, red])
@@ -600,14 +631,23 @@ describe('shared control styles', () => {
     expect([value('.ssis-history-band', 'background'), value('.ssis-history-legend .ssis-history-key-band', 'background')]).toEqual(Array(2).fill('var(--varia-charts-succeeded)'))
   })
 
-  it('keeps the outcomes of a run history apart in both themes, and draws the unknown one hollow', () => {
-    // An unknown run shares Canceled's gray, as an outline.
-    const outcomes = (Object.keys(outcomeChartColor) as (keyof typeof outcomeChartColor)[]).filter(outcome => outcome !== 'unknown')
+  it('keeps the outcomes of a run history apart in both themes, draws running hatched in iris, and draws unknown hollow', () => {
+    // Running shares Succeeded's iris as a hatch/dashed pattern; Unknown shares Canceled's gray as an outline.
+    expect(outcomeChartColor.running).toBe('charts.succeeded')
+    const outcomes = (Object.keys(outcomeChartColor) as (keyof typeof outcomeChartColor)[]).filter(outcome => outcome !== 'unknown' && outcome !== 'running')
     for (const type of ['dark', 'light'] as const) {
       const { colors } = resolveBuiltin(type)
       for (const outcome of outcomes) for (const other of [...outcomes, 'unknown' as const].filter(item => item !== outcome && !(outcome === 'canceled' && item === 'unknown')))
         expect(deltaEOK(hexColor(colors[outcomeChartColor[outcome]]), hexColor(colors[outcomeChartColor[other]])), `${type} ${outcome} and ${other}`).toBeGreaterThanOrEqual(0.09)
     }
+    const runningRules = base.filter(({ selector }) => /history|agent-step-track/.test(selector) && selector.includes('[data-outcome="running"]') && !selector.includes('-card-status'))
+    expect(runningRules.map(({ selector }) => selector.split(' ')[0])).toEqual(['.ssis-history-legend', '.agent-job-history-legend'])
+    for (const { declarations } of runningRules) {
+      expect(declarations.find(({ property }) => property === 'background')?.value).toContain('var(--varia-charts-succeeded)')
+      expect(declarations.find(({ property }) => property === 'box-shadow')?.value).toContain('var(--varia-charts-succeeded)')
+    }
+    expect(value('.ssis-history-card-status[data-outcome="running"]', 'color')).toBe('var(--varia-statusPill-runningForeground)')
+    expect(value('.agent-job-history-card-status[data-outcome="running"]', 'color')).toBe('var(--varia-statusPill-runningForeground)')
     const unknown = base.find(({ selector }) => selector.startsWith('.agent-job-history-legend') && selector.includes('"unknown"'))!
     expect(unknown.selector).toContain('.agent-step-track > i[data-outcome="unknown"]')
     expect(unknown.declarations).toEqual([{ property: 'background', value: 'none' }, { property: 'box-shadow', value: 'inset 0 0 0 1px var(--varia-descriptionForeground)' }])
@@ -725,7 +765,12 @@ describe('shared control styles', () => {
   })
 
   it('shows a choice in SSIS Properties at once, without the fade of a hover', () => {
-    for (const selector of ['.ssis-props-sort-btn.is-active', '.ssis-props-row.is-focused']) expect(value(selector, 'transition'), selector).toBe('none')
+    const selected = base.find(rule => rule.selector.split(/,\s*/).includes('.ssis-props-sort-btn.is-active'))!.selector
+    expect(selected).toContain('.ssis-props-sort-btn.is-active:hover:not(:disabled)')
+    for (const selector of [selected, '.ssis-props-row.is-focused']) expect(value(selector, 'transition'), selector).toBe('none')
+    expect(['background', 'color', 'border-color'].map(property => value(selected, property))).toEqual([
+      'var(--varia-chip-activeBackground)', 'var(--varia-chip-activeForeground)', 'var(--varia-chip-activeBorder)'
+    ])
   })
 
   it('writes the headings of groups in one style, in sentence case', () => {
@@ -755,6 +800,17 @@ describe('shared control styles', () => {
     expect(value('details[open] > .ui-summary > .ui-summary-twisty', 'transform')).toBe('rotate(90deg)')
     // The text beside the chevron lays itself out: a folder's count at the far end.
     expect([value('.connect-folder-summary > .ui-summary-text', 'display'), value('.connect-folder-summary > .ui-summary-text', 'justify-content')]).toEqual(['flex', 'space-between'])
+  })
+
+  it('draws the same changed-operator bar inside either plan, clear of the sash and selection outline', () => {
+    const bars = allRules.filter(rule => rule.selector.includes('[data-comparison-change]'))
+    expect(bars.map(rule => rule.selector)).toEqual(['.comparison-viewers [data-comparison-change]::before'])
+    expect(bars.flatMap(rule => rule.declarations)).toEqual(expect.arrayContaining([
+      { property: 'content', value: "''" },
+      { property: 'position', value: 'absolute' },
+      { property: 'inset', value: '1px auto 1px 3px' },
+      { property: 'border-left', value: '3px solid var(--varia-warningForeground)' }
+    ]))
   })
 
   it('gives a plan comparison\'s inputs more of their row than the counts, and a narrow outline\'s operator count a line of its own', () => {
@@ -1018,6 +1074,7 @@ describe('forced colors', () => {
     const studio = base.filter(({ selector }) => selector.includes('button.ssis-sub-tab.is-active:hover'))
       .flatMap(({ selector }) => [...selector.matchAll(/button(\.ssis-[\w-]+\.is-\w+):hover/g)].map(match => match[1]))
     expect(studio.length).toBeGreaterThan(10)
+    expect(studio).toContain('.ssis-exec-filter-btn.is-active')
     expect([...selected, ...studio].filter(selector => !having(selector, 'background', 'Highlight') || !having(selector, 'forced-color-adjust', 'none'))).toEqual([])
     // The row's buttons lie over the end of its name and cover it with the row's fill, which they take from this property.
     expect(having('.ssis-tree-row.is-selected', '--ssis-row-background', 'Highlight')).toBe(true)

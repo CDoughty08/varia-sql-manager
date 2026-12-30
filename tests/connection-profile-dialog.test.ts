@@ -47,8 +47,9 @@ async function mount(initialAutoReconnect?: 'inherit' | 'on' | 'off', setup: {
     return { ok: true, value: { library, savedPasswords: setup.savedPasswords ?? [] } }
   })
   workbench.api.connect.mockImplementation(async (value, context) => { const options = value as ConnectionOptions; return { ok: true, value: { id: id(100), targetId: context!.targetId, server: options.server, database: options.database, generation: 1, serverVersion: '17', authentication: { principal: { provider: 'sqlserver', authentication: options.authentication, id: 'sid:fixture' } } } } })
+  const previewConnection = vi.fn<VariaApi['previewConnection']>(async options => ({ ok: true, value: { connectionString: `Server=${options.server};` } }))
   const original = Object.getOwnPropertyDescriptor(window, 'varia')
-  Object.defineProperty(window, 'varia', { configurable: true, value: { ...workbench.api, loadConnectionLibrary, saveConnectionProfile } })
+  Object.defineProperty(window, 'varia', { configurable: true, value: { ...workbench.api, loadConnectionLibrary, saveConnectionProfile, previewConnection } })
   const onConnected = vi.fn<ComponentProps<typeof ConnectDialog>['onConnected']>(async () => {}), onClose = vi.fn(), onAcceptRequest = vi.fn<NonNullable<ComponentProps<typeof ConnectDialog>['onAcceptRequest']>>()
   const theme = { ...workbench.theme, getSnapshot: () => workbench.theme.state, subscribe: () => () => {}, accent: (color?: string) => color }
   const renderer = { ...workbench, platform: 'win32', theme } as unknown as Workbench
@@ -1062,6 +1063,20 @@ describe('Save and Test Connection', () => {
     expect(view.saveConnectionProfile).not.toHaveBeenCalled()
     expect(view.host.querySelector('.connect-outcome')!.textContent!.split('Packet size must be between 512 and 32767.')).toHaveLength(2)
     await vi.waitFor(() => expect(document.activeElement?.id).toBe('advanced-packetSize'))
+  })
+
+  it('shows the connection string once the preview debounce expires', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    cleanups.push(() => vi.useRealTimers())
+    const view = await mount()
+    await act(async () => view.button('Connection String').click())
+    const preview = view.host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Connection string preview"]')!
+    await act(async () => { await vi.advanceTimersByTimeAsync(199) })
+    expect(window.varia.previewConnection).not.toHaveBeenCalled()
+    expect(preview.value).toBe('Preparing connection string…')
+    await act(async () => { await vi.advanceTimersByTimeAsync(1) })
+    expect(window.varia.previewConnection).toHaveBeenCalledTimes(1)
+    expect(preview.value).toBe('Server=localhost;')
   })
 
   it('warns when a pasted connection string has nothing to fill in', async () => {

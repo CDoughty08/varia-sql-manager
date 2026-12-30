@@ -292,15 +292,16 @@ function SsisFooterSegments() {
     {ssisWorkspaces.length > 1 && <span className="ssis-status-segment ssis-status-solution-count" data-ssis-solution-count={ssisWorkspaces.length}>
       {ssisWorkspaces.length} solutions
     </span>}
-    <ScriptingStatus /><IndexStatus /><AgentStartReviews /><AgentJobStatus />
+    <ScriptingStatus /><UpdateStatus /><IndexStatus /><AgentStartReviews /><AgentJobStatus />
     <span className="ssis-status-segment ssis-status-product">SSIS Studio</span>
-    <UpdateStatus />
   </>
 }
 
 function SqlFooterSegments({ active, queryStatusBar, queryStatus }: { readonly active: QueryTab; readonly queryStatusBar: boolean; readonly queryStatus: ReactNode }) {
   return <>
-    {!queryStatusBar && queryStatus}<ScriptingStatus /><IndexStatus />{active.id ? <EditorStatus tab={active} /> : <span className="editor-status" />}<DiscardStatus /><MemoryIndicator /><UpdateStatus /><AgentStartReviews /><AgentJobStatus />
+    {!queryStatusBar && queryStatus}<ScriptingStatus /><UpdateStatus /><IndexStatus />
+    {active.id ? <EditorStatus tab={active} /> : <span className="editor-status" />}
+    <DiscardStatus /><MemoryIndicator /><AgentStartReviews /><AgentJobStatus />
   </>
 }
 

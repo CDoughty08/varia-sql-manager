@@ -16,6 +16,7 @@ import { layoutDeadlockGraph } from './layout'
 
 export interface DeadlockViewerProps {
   readonly graph: DeadlockGraph
+  /** Copy Summary includes the full timestamp. The event list shows it beside the source. */
   readonly timestampUtc?: string
   readonly sourceLabel?: string
   readonly onOpenXml?: () => void
@@ -205,7 +206,6 @@ export default function DeadlockViewer({ graph, timestampUtc, sourceLabel, onOpe
         <span className="deadlock-toolbar-stat">{graph.processes.length} {graph.processes.length === 1 ? 'Process' : 'Processes'}</span>
         <span className="deadlock-toolbar-stat">{graph.resources.length} {graph.resources.length === 1 ? 'Resource' : 'Resources'}</span>
         {sourceLabel && <span className="deadlock-toolbar-stat">{sourceLabel}</span>}
-        {timestampUtc && <span className="deadlock-toolbar-stat" title={timestampUtc}>{timestampUtc.replace('T', ' ').replace('Z', ' UTC')}</span>}
       </div>
 
       <div className="deadlock-toolbar-actions">

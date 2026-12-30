@@ -88,6 +88,7 @@ export default function SolutionAppearanceDialog({
   }, [color])
 
   const previewTitle = trimmedAlias || target.name
+  const previewMeta = `${presetLabel} · Solution Explorer, tabs, status bar`
   const disabled = busy || saving
 
   const close = () => {
@@ -150,12 +151,12 @@ export default function SolutionAppearanceDialog({
       </div>
 
       <div className="connection-scroll">
-        <p className="field-note" id="ssis-appearance-target">
-          <strong>{target.name}</strong>
-          {target.displayLocation ? ` · ${target.displayLocation}` : ''}
-        </p>
-
         <div className="property-grid">
+          <p className="field-note" id="ssis-appearance-target">
+            <strong>{target.name}</strong>
+            {target.displayLocation ? ` · ${target.displayLocation}` : ''}
+          </p>
+
           <div className="property-row">
             <label htmlFor="ssis-solution-alias">Alias</label>
             <input
@@ -227,9 +228,7 @@ export default function SolutionAppearanceDialog({
           <span className="ssis-appearance-preview-dot" aria-hidden="true" />
           <div className="ssis-appearance-preview-copy">
             <span className="ssis-appearance-preview-name">{previewTitle}</span>
-            <span className="ssis-appearance-preview-meta">
-              {presetLabel} · Applied to Solution Explorer, document tabs, and status bar
-            </span>
+            <span className="ssis-appearance-preview-meta" title={previewMeta}>{previewMeta}</span>
           </div>
           {favorite && <Icon name="star-full" className="ssis-appearance-preview-star" label="Favorite" />}
         </div>

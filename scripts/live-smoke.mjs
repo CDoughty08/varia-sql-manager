@@ -390,11 +390,21 @@ try {
     const roomy = cut()
     box.style.width = `${box.getBoundingClientRect().width - 10}px`
     const result = [roomy, cut()]
+    // With less room than the suffix needs, its final digits still distinguish cluster nodes.
+    box.firstElementChild.textContent = 'PROD-SQLCLUSTER-EU'
+    const suffix = box.lastElementChild
+    suffix.textContent = '-WEST-01'
+    box.style.width = '4em'
+    const range = row.ownerDocument.createRange()
+    range.setStart(suffix.firstChild, 5)
+    range.setEnd(suffix.firstChild, 8)
+    const digits = range.getBoundingClientRect(), visible = suffix.getBoundingClientRect()
+    const keepsEnd = digits.width > 0 && digits.left >= visible.left - 0.5 && digits.right <= visible.right + 0.5
     name.replaceChildren(...kept)
     row.style.width = before
-    return result
+    return { result, keepsEnd }
   }, part)
-  expect(cuts).toEqual([[false, false], [true, false]])
+  expect(cuts).toEqual({ result: [[false, false], [true, false]], keepsEnd: true })
   const prod = environmentPill(statusServer, 'explorer')
   await expect(prod).toHaveText('PROD')
   expect([await shown(prod.locator(part.statusPillLabel), part.explorerRow), await shown(statusServer.locator(part.explorerDot), part.explorerRow)], layout).toEqual([true, true])

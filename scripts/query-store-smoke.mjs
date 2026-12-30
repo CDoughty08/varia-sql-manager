@@ -176,7 +176,7 @@ try {
   await expect(comparison.getByRole('combobox', { name: 'Left comparison input', exact: true })).toHaveValue('initial:0')
   await expect(comparison.getByRole('combobox', { name: 'Right comparison input', exact: true })).toHaveValue('initial:1')
   await expect(comparison).not.toContainText('Input unavailable')
-  await expect(comparison.getByRole('status').filter({ hasText: /paired statements/ })).toContainText(/[1-9]\d* paired operators/)
+  await expect(comparison.getByRole('status').filter({ hasText: /paired statements?\b/ })).toContainText(/[1-9]\d* paired operators?\b/)
   const leftView = comparison.getByRole('region', { name: 'Left plan view', exact: true })
   const rightView = comparison.getByRole('region', { name: 'Right plan view', exact: true })
   await expect(leftView).toBeVisible()

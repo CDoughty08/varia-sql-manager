@@ -32,7 +32,7 @@ In a narrow pane, use the arrows at either end of the filter, action or details 
   - **Diff with Active Tab:** Compares the selected history entry against the active SQL query tab in a read-only Monaco diff editor, in the layout you choose beside its title (**Side by side** or **Inline**) at any width.
   - **Pin / Unpin:** Protects important queries from ring-buffer eviction.
   - **Delete** and **Clear History** (with optional **Keep Pinned**).
-- **Pause / Resume Recording:** Temporarily pauses or resumes automatic capture without losing existing entries.
+- **Pause / Resume Recording** stops or resumes automatic capture without losing existing entries. The notification shows only the latest state.
 
 ## Security, encryption, and retention
 

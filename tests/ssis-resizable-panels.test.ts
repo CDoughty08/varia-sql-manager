@@ -965,6 +965,7 @@ describe('SQL Server Agent JobStepsFlow resizable side panel', () => {
     const fakeService = {
       history: { subscribe: () => () => {}, getSnapshot: () => historySnap, attach: () => {}, followNewest: () => {} },
       selectedStep: () => step1,
+      flowStep: () => step1,
       flowOverlayOf: () => 'targets',
       canStartAtStep: () => true,
       stepTypes: () => ['TSQL'],

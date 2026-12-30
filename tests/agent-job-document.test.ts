@@ -796,6 +796,21 @@ describe("the job document's Steps page", () => {
     expect(state.parse).toBeUndefined()
     expect(state.draft?.steps.steps.find(step => step.key === state.step)?.name).toBe('Notify')
   })
+  it('keeps a renamed step selected when a stale save takes the server\'s steps', async () => {
+    const { jobDocuments, answers, setModel } = opened(stepped())
+    const id = jobDocuments.openJob('c1', 'Nightly load')
+    await settled()
+    jobDocuments.selectStep(id, 's3')
+    // The draft gives it the name another step was saved under.
+    jobDocuments.updateStep(id, 's1', { name: 'First' })
+    jobDocuments.updateStep(id, 's3', { name: 'Extract' })
+    setModel({ ...stepped(), job: record({ version: 8 }) })
+    answers.push({ ok: true, value: { steps: [], messages: [], elapsedMs: 1, error: { code: 'STALE', message: 'stale', retryable: false } } })
+    expect(await jobDocuments.save(id)).toBe(false)
+    jobDocuments.chooseServer(id, 'steps', true)
+    jobDocuments.reloadKeep(id)
+    expect(jobDocuments.selectedStep(id)).toMatchObject({ key: 's3', name: 'Notify' })
+  })
   it('moves the selected step with Alt+Up and Alt+Down in the Steps section, not in a field or the step\'s editor (AG-10)', async () => {
     const { jobDocuments, commands } = opened(stepped())
     const id = jobDocuments.openJob('c1', 'Nightly load')
@@ -1168,7 +1183,8 @@ describe("the job document's step command models", () => {
     const id2 = jobDocuments.openJob('c1', 'Nightly load', 'steps', 'Load')
     jobDocuments.openJob('c1', 'Nightly load') // plain reopen clears pending step before load finishes
     await settled()
-    expect(jobDocuments.get(id2)?.step).toBeUndefined()
+    expect(jobDocuments.get(id2)).toMatchObject({ step: 's1' })
+    expect(jobDocuments.get(id2)?.stepPicked).toBeUndefined()
   })
 })
 
