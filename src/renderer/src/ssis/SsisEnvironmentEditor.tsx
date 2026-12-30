@@ -226,7 +226,11 @@ export default function SsisEnvironmentEditor({ documentId, model, label, table,
 
   // Non-secret drafts persist in SsisPropertiesService across tab switches; sensitive values stay strictly local.
   // Only the active Add or Edit form can supply a secret. Undefined means missing, '' is an explicit choice.
-  const [variableSecret, setVariableSecret] = useState<string>()
+  // Only a public selection can be restored. Any password edit (even clearing
+  // and retyping the same text) discards it together with the previous input.
+  const [secretInput, setSecretInput] = useState<{ value?: string; publicBoolean?: 'True' | 'False' }>({})
+  const variableSecret = secretInput.value
+  const setVariableSecret = (value: string | undefined) => setSecretInput({ value })
   const [secretCloneValues, setSecretCloneValues] = useState<ReadonlyMap<string, string>>(() => new Map())
   const setCloneValue = (name: string, value: string) => {
     setSecretCloneValues(previous => {
@@ -390,7 +394,7 @@ export default function SsisEnvironmentEditor({ documentId, model, label, table,
   // Build current preview action for the live Script drawer.
   const preview = useMemo((): { readonly action?: SsisAction; readonly skipped?: readonly string[] } => {
     if (panel.kind === 'addVar' && newName.trim().length > 0) {
-      const effectiveValue = newType === 'Boolean' && !newSensitive ? normalizeBool(newValue) : newValue
+      if (newType === 'Boolean' && !newSensitive && !newValue) return {}
       return {
         action: {
           verb: 'createEnvironmentVariable',
@@ -399,7 +403,7 @@ export default function SsisEnvironmentEditor({ documentId, model, label, table,
           variableName: newName.trim(),
           dataType: newType,
           sensitive: newSensitive,
-          value: effectiveValue,
+          value: newValue,
           ...newDescription.trim() ? { description: newDescription.trim() } : {}
         }
       }
@@ -512,8 +516,7 @@ export default function SsisEnvironmentEditor({ documentId, model, label, table,
     : missingSensitiveClone.length > 0 ? `Enter values for ${variables(missingSensitiveClone.length, 'sensitive ')} or mark them Skip before cloning.`
     : `${variables(includedCloneCount)} will be copied${skippedSensitiveClone.length > 0 ? `; ${variables(skippedSensitiveClone.length, 'sensitive ')} will be skipped` : ''}.`
 
-  // A list of True and False holds no other text, whatever was typed before it.
-  const newProblem = newType === 'Boolean' && !newSensitive ? undefined : ssisValueProblem(newType, newValue)
+  const newProblem = ssisValueProblem(newType, newValue)
   const editProblem = !panelVar || (panelVar.type === 'Boolean' && !panelVar.sensitive) ? undefined : ssisValueProblem(panelVar.type, editValue)
 
   const submitAction = async (action: SsisAction | undefined, title: string) => {
@@ -648,12 +651,13 @@ export default function SsisEnvironmentEditor({ documentId, model, label, table,
         <select id={`${documentId}-var-type`} className="property-input" value={newType}
           onChange={event => {
             const next = event.target.value as SsisEnvironmentVariableDataType
-            if (variableSecret === '') setVariableSecret(undefined)
+            if (newSensitive) setVariableSecret(variableSecret || undefined)
             patchDraft(prev => ({
               ...prev,
               newType: next,
-              // Keep the list's default False out of a blank draft. It is not a supplied secret.
-              ...next === 'Boolean' && !prev.newSensitive && prev.newValue !== '' ? { newValue: normalizeBool(prev.newValue) } : {}
+              ...next === 'Boolean' && !prev.newSensitive
+                ? { newValue: ssisValueProblem(next, prev.newValue) ? '' : normalizeBool(prev.newValue) }
+                : {}
             }))
           }}>
           {ssisEnvironmentVariableDataTypes.map(type => <option key={type} value={type}>{type}</option>)}
@@ -662,7 +666,8 @@ export default function SsisEnvironmentEditor({ documentId, model, label, table,
       <div className="ssis-references-field">
         <label htmlFor={`${documentId}-var-value`}>Value</label>
         {newType === 'Boolean' && !newSensitive
-          ? <select id={`${documentId}-var-value`} className="property-input" value={normalizeBool(newValue)} onChange={event => setNewValue(event.target.value)}>
+          ? <select id={`${documentId}-var-value`} className="property-input" required value={newValue} onChange={event => setNewValue(event.target.value)}>
+              <option value="" disabled>Choose True or False</option>
               <option value="True">True</option>
               <option value="False">False</option>
             </select>
@@ -678,11 +683,14 @@ export default function SsisEnvironmentEditor({ documentId, model, label, table,
           <input type="checkbox" checked={newSensitive} onChange={event => {
             const nextSensitive = event.target.checked
             if (nextSensitive) {
-              setVariableSecret(draft.newValue || undefined)
+              setSecretInput({
+                value: draft.newValue || undefined,
+                publicBoolean: newType === 'Boolean' && (draft.newValue === 'True' || draft.newValue === 'False') ? draft.newValue : undefined
+              })
               patchDraft(prev => ({ ...prev, newSensitive: true, newValue: '' }))
             } else {
               setVariableSecret(undefined)
-              patchDraft({ newSensitive: false, newValue: '' })
+              patchDraft({ newSensitive: false, newValue: newType === 'Boolean' ? secretInput.publicBoolean ?? '' : '' })
             }
           }} />
           <span>Encrypt value in SSISDB (write-only; never read back or echoed in scripts)</span>
