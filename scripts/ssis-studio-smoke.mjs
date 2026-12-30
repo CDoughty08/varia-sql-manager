@@ -2236,14 +2236,28 @@ try {
   // Same for the docked Properties pane opened through the Window menu: opening and clicking inside it keeps
   // LoadSales inspected instead of switching to CrossPlatformDemo.
   if (process.platform === 'darwin') {
+    if (await ssisPane(page, 'properties').isVisible()) {
+      await nativeLayout('ssisWindow.properties')
+      await expect(ssisPane(page, 'properties')).toBeHidden()
+    }
     await nativeLayout('ssisWindow.properties')
   } else {
     await menubar(page).getByRole('menuitem', { name: 'Window', exact: true }).click()
     const winMenuPopout = openMenus(page).first()
     await expect(winMenuPopout).toBeVisible()
     const propertiesItem = winMenuPopout.getByRole('menuitemcheckbox', { name: 'Properties', exact: true })
-    await expect(propertiesItem).toHaveAttribute('aria-checked', 'false')
-    await propertiesItem.click()
+    if (await propertiesItem.getAttribute('aria-checked') === 'true') {
+      await propertiesItem.click()
+      await expect(ssisPane(page, 'properties')).toBeHidden()
+      await menubar(page).getByRole('menuitem', { name: 'Window', exact: true }).click()
+      const reopenMenu = openMenus(page).first()
+      await expect(reopenMenu).toBeVisible()
+      const reopenItem = reopenMenu.getByRole('menuitemcheckbox', { name: 'Properties', exact: true })
+      await expect(reopenItem).toHaveAttribute('aria-checked', 'false')
+      await reopenItem.click()
+    } else {
+      await propertiesItem.click()
+    }
   }
   const propsRegionPopout = ssisPane(page, 'properties')
   await expect(propsRegionPopout).toBeVisible({ timeout: 10_000 })
