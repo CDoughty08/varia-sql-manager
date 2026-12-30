@@ -285,7 +285,9 @@ export const part = {
   // Property sheets in documents (src/renderer/src/kit/PropertyField.tsx & FactGrid.tsx)
   propertyField: '.property-field',
   propertyFact: '.fact-grid-row',
+  inspectorTabDigit: '.inspector-tab-idx',
   inspectorTabLabel: '.inspector-tab-label',
+  inspectorTabNumber: '.inspector-tab-count > :first-child',
   fieldHint: '.field-hint',
   /** The frame's scrolling content under the header and fact line. */
   documentContent: '.document-content',
@@ -1854,6 +1856,38 @@ export const inspectorTabs = frame => frame.getByRole('tablist', { name: 'Object
 export const inspectorTab = (frame, name) => inspectorTabs(frame).getByRole('tab', { name: new RegExp(`^${escaped(name)}(?:\\s|\\(|$)`) })
 export const inspectorTabLabels = frame => inspectorTabs(frame).getByRole('tab').locator(part.inspectorTabLabel)
 export const inspectorPanel = frame => frame.getByRole('tabpanel')
+/** The digit precedes the label in the DOM even when CSS puts it after the count. Measure the painted order. */
+export async function expectPeekColumnsShortcut(card, count, accessibleName) {
+  const tab = inspectorTab(card, 'Columns')
+  await expect(tab).toHaveAccessibleName(accessibleName)
+  await expect(tab).toHaveAttribute('title', process.platform === 'darwin' ? 'Columns · ⌘4' : 'Columns · Ctrl+4')
+  await card.press('4')
+  await expect(inspectorTab(card, 'Overview')).toHaveAttribute('aria-selected', 'true')
+  await card.press('ControlOrMeta+4')
+  await expect(tab).toHaveAttribute('aria-selected', 'true')
+  const digit = tab.locator(part.inspectorTabDigit), label = tab.locator(part.inspectorTabLabel), number = tab.locator(part.inspectorTabNumber)
+  await expect(digit).toHaveText('4')
+  await expect(digit).toHaveCSS('opacity', '1')
+  await expect(label).toHaveText('Columns')
+  await expect(number).toHaveText(String(count))
+  for (const item of [digit, label, number]) await expect(item).toBeInViewport({ ratio: 1 })
+  const [key, name, total] = await Promise.all([digit, label, number].map(item => item.boundingBox()))
+  expect(key.x + key.width).toBeLessThanOrEqual(name.x)
+  expect(name.x + name.width).toBeLessThanOrEqual(total.x)
+  // Measure the placeholder, a three-digit count and a truncated list without changing the fixture's data.
+  const widths = await number.evaluate(element => {
+    const text = element.firstChild, tab = element.closest('[role="tab"]'), saved = text.nodeValue
+    try {
+      return ['', '100', '1,024+', saved].map(value => {
+        text.nodeValue = value
+        return tab.getBoundingClientRect().width
+      })
+    } finally {
+      text.nodeValue = saved
+    }
+  })
+  expect(new Set(widths).size).toBe(1)
+}
 /** Measures balanced 3-column step card geometry (44px type badge + aligned ✓ and ✗ columns) in Chromium. */
 export const stepCardFlowGeometry = listbox => listbox.getByRole('option').evaluateAll((cards, selectors) => cards.map(card => {
   const type = card.querySelector(selectors.type)?.getBoundingClientRect()

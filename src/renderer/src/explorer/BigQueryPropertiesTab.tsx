@@ -746,6 +746,7 @@ export function BigQueryInspectorBody({
     state,
     tools,
     surface,
+    leadingShortcuts: true,
     kpis,
     banner,
     tabs,

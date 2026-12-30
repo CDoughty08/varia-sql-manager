@@ -649,6 +649,7 @@ export function PeekBody({
     state,
     tools,
     surface: resolvedSurface,
+    leadingShortcuts: true,
     kpis,
     tabs,
     activeTab: open.tab,

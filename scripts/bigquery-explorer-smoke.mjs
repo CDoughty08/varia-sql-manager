@@ -13,7 +13,7 @@ import { startBigQueryRest } from './fixtures/bigquery-rest.mjs'
 import { databaseLook } from './fixtures/saved-index.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
 import { chooseExplorerMenuItem, expandExplorerPath, explorerMenuItems, explorerRow } from './fixtures/explorer-tree.mjs'
-import { backendReady, connectDialogWindow, documentFrame, editorText, editorTextbox, explorerSearchBox, explorerSearchHits, explorerSearchIndexLine, gridCell, objectSearchBox, objectSearchHits, objectSearchIndexLines, outputStatus, part, placesDuring, queryStatus, quickInput, resultGrid, serverTypeChoice, submitConnect, toolbarButton } from './fixtures/ui.mjs'
+import { backendReady, connectDialogWindow, documentFrame, editorText, editorTextbox, expectPeekColumnsShortcut, explorerSearchBox, explorerSearchHits, explorerSearchIndexLine, gridCell, objectSearchBox, objectSearchHits, objectSearchIndexLines, outputStatus, part, peekCard, placesDuring, queryStatus, quickInput, resultGrid, serverTypeChoice, submitConnect, toolbarButton } from './fixtures/ui.mjs'
 
 await mkdir(resolve('artifacts', 'review-screenshots', 'pr-4'), { recursive: true })
 const profile = await mkdtemp(resolve('artifacts', 'bigquery-explorer-profile-'))
@@ -90,8 +90,17 @@ try {
   await explorerRow(page, ...datasetPath, 'Tables', 'orders', 'Columns', 'address', 'city')
   console.log('BigQuery Explorer checks: a table\'s Columns come from its schema and a STRUCT expands to its fields.')
 
-  // Preview Rows: a new query tab with the SELECT it stands for, filled from tabledata.list, with no job.
+  // Peek counts the three top-level columns, keeping the shortcut digit on the other side of the label.
   const tableRow = [...datasetPath, 'Tables', 'orders']
+  await (await explorerRow(page, ...tableRow)).locator(part.explorerRowText).first().click()
+  await page.keyboard.press('Space')
+  const card = peekCard(page, 'orders')
+  await expect(card).toBeFocused()
+  await expectPeekColumnsShortcut(card, 3, 'Columns (3 columns)')
+  await page.keyboard.press('Escape')
+  await expect(card).toBeHidden()
+
+  // Preview Rows: a new query tab with the SELECT it stands for, filled from tabledata.list, with no job.
   await chooseExplorerMenuItem(page, tableRow, 'Preview Rows')
   await expect.poll(queryText, { timeout: 30000 }).toContain('LIMIT 1000')
   const preview = resultGrid(page, 'Result 1')

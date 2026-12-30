@@ -244,7 +244,10 @@ bidirectional-text characters are removed from names, and the window chrome only
   (`errorSurfaceText`, `warningSurfaceText`, `successText`). `tests/states-kit.test.ts` checks the components' markup and words, and that a placeholder waits
   `--varia-motion-delay` (300 ms) before it appears.
 - Filter and search boxes omit trailing dots. **Filter** narrows the list in place. **Find** moves through matches.
-  A filter or tab with a count puts it after the label, as in **Modified 2**. The shared `Chip` shows a check when selected
+  A filter or tab with a count puts it after the label, as in **Modified 2**. On Peek tabs, put the boxed shortcut
+  digit first and the plain item count last, as in `[4] Columns 13`. The label separates the two numbers so the
+  shortcut cannot be mistaken for part of the count. Reserve the space while counts load and shortcuts are hidden.
+  The shared `Chip` shows a check when selected
   so it can be identified without color.
 - Controls that repeat between pages come from the same kit: `SearchField` for a search or filter box (magnifier, clear
   button, Escape clears before it closes anything; in a flex row its class says how it grows), `Segmented` for a choice of

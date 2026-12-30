@@ -92,6 +92,8 @@ export interface ObjectInspectorFrameViewProps {
   readonly onScriptResize?: (size: number) => void
   /** Shows `1`–`9` tab shortcut cues on `surface="full"` while the platform modifier key is held and this frame holds focus. */
   readonly modHeld?: boolean
+  /** In Peek, the label separates the shortcut digit from the trailing count, even on promotion to a full tab. */
+  readonly leadingShortcuts?: boolean
   /** Marks this frame as a registered `Ctrl+1`–`9` inspector scope (`data-object-inspector`); enabled automatically by connected `ObjectInspectorFrame`. */
   readonly shortcutScope?: boolean
   readonly platform?: Platform
@@ -484,9 +486,10 @@ export function ObjectInspectorFrameView(props: ObjectInspectorFrameViewProps) {
               aria-selected={selected} aria-controls={`${id}-panel`}
               tabIndex={tab.id === rovingId ? 0 : -1} disabled={tab.disabled} title={tooltip}
               onClick={() => { if (!tab.disabled && tab.id !== currentId) onSelectTab(tab.id) }}>
-              {/* The key's digit and the problem mark share the tab's trailing padding, so neither moves the tabs as it comes and goes. */}
+              {props.leadingShortcuts && digit !== undefined && <span className="inspector-tab-idx" aria-hidden="true">{digit}</span>}
+              {/* Property sheets share the trailing space between the digit and the problem mark. Peek leaves it for the mark. */}
               <span className="inspector-tab-mark" data-problem={tab.problem} aria-hidden="true">
-                {digit !== undefined && <span className="inspector-tab-idx">{digit}</span>}
+                {!props.leadingShortcuts && digit !== undefined && <span className="inspector-tab-idx">{digit}</span>}
                 {tab.problem && <Icon name={tab.problem} />}
               </span>
               <span className="inspector-tab-label tab-label" data-label={tab.title}>{tab.title}</span>
