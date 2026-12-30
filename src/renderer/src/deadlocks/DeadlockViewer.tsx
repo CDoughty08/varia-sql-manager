@@ -29,6 +29,20 @@ function formatProcessTitle(proc: DeadlockProcess): string {
   return proc.spid !== undefined ? `SPID ${proc.spid}` : proc.id
 }
 
+/** Structural identity check so re-parsed copies of the same deadlock graph do not reset canvas zoom/pan. */
+function sameDeadlockGraph(a: DeadlockGraph, b: DeadlockGraph): boolean {
+  if (a === b) return true
+  if (
+    a.truncated !== b.truncated
+    || a.processes.length !== b.processes.length
+    || a.resources.length !== b.resources.length
+    || a.edges.length !== b.edges.length
+    || a.victimIds.length !== b.victimIds.length
+    || a.notices.length !== b.notices.length
+  ) return false
+  return JSON.stringify(a) === JSON.stringify(b)
+}
+
 /** The victim's one badge, wherever a process is named; the graph draws its twin. */
 const VictimPill = () => <StatusPill tone="critical" size="small" icon="error" label="VICTIM" />
 const SurvivorPill = () => <StatusPill tone="info" size="small" icon={null} label="SURVIVOR" />
@@ -116,7 +130,11 @@ export default function DeadlockViewer({ graph, timestampUtc, sourceLabel, onOpe
   }, [webglFailed, isEmpty, zoomStore])
 
   useEffect(() => {
-    if (!canvasRef.current || mountedGraphRef.current === graph) return
+    if (!canvasRef.current) return
+    if (mountedGraphRef.current && sameDeadlockGraph(mountedGraphRef.current, graph)) {
+      mountedGraphRef.current = graph
+      return
+    }
     mountedGraphRef.current = graph
     const current = canvasSelectedRef.current
     const preserved = current && (graph.processes.some(p => p.id === current) || graph.resources.some(r => r.id === current))

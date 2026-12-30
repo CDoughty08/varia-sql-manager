@@ -45,6 +45,8 @@ export function focusAgentObject(kind: AgentObjectKind, id: string): void {
   ;(root?.querySelector<HTMLElement>(`${target}:not(:disabled)`) ?? root?.querySelector<HTMLElement>('.document-nav-item[tabindex="0"], .inspector-tab[tabindex="0"]'))?.focus()
 }
 
+export const secretClearedOnTabSwitchNote = 'Password cleared when switching tabs — enter it again to save.'
+
 export type AgentObjectDocumentPhase = 'loading' | 'loadFailed' | 'ready' | 'saving'
 export interface AgentObjectDocumentState<Model, Draft> {
   readonly id: string
@@ -59,6 +61,8 @@ export interface AgentObjectDocumentState<Model, Draft> {
   readonly secrets: SecretFacts
   /** Moves each time the slot is emptied while the document stays open, so the password fields remount empty. */
   readonly secretEpoch: number
+  /** True after an unsaved password/confirmation was cleared on tab switch, until the user enters a password again or resets. */
+  readonly secretClearedOnSwitch?: true
   /** Moves with every draft change, a read included: which draft the Script preview shows. */
   readonly revision: number
   /** Moves only with the person's edits: what the close prompt compares. */
@@ -136,6 +140,7 @@ export abstract class AgentObjectDocumentService<Model, Draft, Field extends str
   private readonly saving = new Map<string, Promise<boolean>>()
   private readonly targetBindings: CustomDocumentTargets
   private readonly slot = new SecretSlot()
+  private activeId: string | undefined
   private disposed = false
 
   protected abstract readonly dialog: 'agentProxy' | 'credential'
@@ -167,8 +172,9 @@ export abstract class AgentObjectDocumentService<Model, Draft, Field extends str
     this.newId = options.newId ?? (() => crypto.randomUUID())
     this.timers = options.timers ?? browserTimers
     this.feedback = new DocumentFeedback(options.notices)
+    this.activeId = options.documents.getSnapshot().activeId
     this.registration = options.documents.registerProvider(this)
-    const changed = () => { try { this.connectionsChanged(); this.readRestored() } catch (failure) { onUnexpectedError(failure) } }
+    const changed = () => { try { this.connectionsChanged(); this.readRestored(); this.activeDocumentChanged() } catch (failure) { onUnexpectedError(failure) } }
     this.unsubscribe = [options.connections.subscribe(changed), options.documents.subscribe(changed)]
   }
 
@@ -221,8 +227,25 @@ export abstract class AgentObjectDocumentService<Model, Draft, Field extends str
     if (!state || state.phase === 'saving' || this.disposed) return
     const secrets = this.slot.set(id, field, value)
     const current = state.secrets
-    if (current.secret === secrets.secret && current.matches === secrets.matches && current.wellFormed === secrets.wellFormed && current.tooLong === secrets.tooLong) return
-    this.patch(id, { secrets, edits: state.edits + 1, touched: true })
+    const same = current.secret === secrets.secret && current.matches === secrets.matches && current.wellFormed === secrets.wellFormed && current.tooLong === secrets.tooLong
+    const clearNotice = !!state.secretClearedOnSwitch && value.length > 0
+    if (same && !clearNotice) return
+    this.patch(id, {
+      ...same ? {} : { secrets, edits: state.edits + 1, touched: true },
+      ...clearNotice ? { secretClearedOnSwitch: undefined } : {}
+    })
+    if (!same) this.afterDraft(id)
+  }
+  /** Clears unsaved password and confirmation (including the staged secret) when switching away from the tab, preserving unrelated edits. */
+  clearSecretOnTabSwitch(id: string): void {
+    const state = this.get(id)
+    if (!state || this.disposed) return
+    const hadSecret = this.slot.holds(id, 'secret') || this.slot.holds(id, 'confirm')
+      || state.secrets.secret !== emptySecretFacts.secret
+      || state.secrets.matches !== emptySecretFacts.matches
+    if (!hadSecret) return
+    this.emptySlot(id)
+    this.patch(id, { secretClearedOnSwitch: true })
     this.afterDraft(id)
   }
   problems(id: string) {
@@ -313,7 +336,7 @@ export abstract class AgentObjectDocumentService<Model, Draft, Field extends str
     }
     // A read that replaces the draft (Reload) ends a reopened document's wait for its first read too.
     this.rereadOn.delete(id)
-    this.patch(id, { phase: 'ready', model, draft: this.initialDraft(model, current), revision: current.revision + 1, changes: 0, touched: undefined, seen: undefined, error: undefined, unread: undefined, restored: undefined, script: { state: 'idle', message: noScriptNotice }, scriptRevision: undefined })
+    this.patch(id, { phase: 'ready', model, draft: this.initialDraft(model, current), revision: current.revision + 1, changes: 0, touched: undefined, seen: undefined, secretClearedOnSwitch: undefined, error: undefined, unread: undefined, restored: undefined, script: { state: 'idle', message: noScriptNotice }, scriptRevision: undefined })
     if (notice) this.feedback.say(id, namedNotice(this.noticeName(state), notice))
     this.options.documents.setDirty(id, false)
     this.schedulePreview(id, 0)
@@ -343,6 +366,7 @@ export abstract class AgentObjectDocumentService<Model, Draft, Field extends str
     if (!this.canSave(id)) { this.patch(id, { seen: { ...state.seen, saveTried: true } }); return false }
     const built = this.buildSave(state.model, state.draft)
     if (!built) return true
+    if (built.secret && !this.slot.holds(id, 'secret')) { this.patch(id, { seen: { ...state.seen, saveTried: true } }); return false }
     const connectionId = this.connectionOf(id)!
     const requestId = this.begin(id, 'save'), request = this.requests.get(id)
     this.patch(id, { phase: 'saving', error: undefined })
@@ -404,10 +428,15 @@ export abstract class AgentObjectDocumentService<Model, Draft, Field extends str
   private emptySlot(id: string): void {
     const state = this.get(id)
     if (!state) return
+    const had = this.slot.holds(id, 'secret') || this.slot.holds(id, 'confirm')
     this.slot.clear(id)
     const seen = forgetFields(state.seen, ['secret', 'confirm'])
-    if (seen !== state.seen) this.patch(id, { seen })
-    if (state.secrets !== emptySecretFacts || this.slot.holdsSecrets) this.patch(id, { secrets: emptySecretFacts, secretEpoch: state.secretEpoch + 1 })
+    const patch: Partial<AgentObjectDocumentState<Model, Draft>> = {
+      ...seen !== state.seen ? { seen } : {},
+      ...state.secretClearedOnSwitch ? { secretClearedOnSwitch: undefined } : {},
+      ...had || state.secrets !== emptySecretFacts ? { secrets: emptySecretFacts, secretEpoch: state.secretEpoch + 1 } : {}
+    }
+    if (Object.keys(patch).length > 0) this.patch(id, patch)
   }
 
   // --- Script ----------------------------------------------------------------------------------------------------------
@@ -613,6 +642,13 @@ export abstract class AgentObjectDocumentService<Model, Draft, Field extends str
   }
   private async call<T>(send: () => Promise<ApiResult<T>>): Promise<ApiResult<T>> {
     try { return await send() } catch (failure) { return { ok: false, error: failure instanceof Error ? failure.message : 'The request failed.' } }
+  }
+  private activeDocumentChanged(): void {
+    const nextActive = this.options.documents.getSnapshot().activeId
+    if (nextActive === this.activeId) return
+    const previous = this.activeId
+    this.activeId = nextActive
+    if (previous) this.clearSecretOnTabSwitch(previous)
   }
   private connectionsChanged(): void {
     for (const state of Object.values(this.getSnapshot().documents)) {

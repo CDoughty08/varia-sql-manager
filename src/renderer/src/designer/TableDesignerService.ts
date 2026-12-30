@@ -72,10 +72,14 @@ export interface DesignerState {
   readonly propertiesVisible: boolean
   readonly identityExpanded: boolean
   readonly order: 'categorized' | 'alphabetical'
+  /** Column grid share of the designer vertical split (persisted across tab switches). */
+  readonly split: number
   readonly prompt?: DesignerPrompt
   readonly scripting: boolean
   /** Reopened from hot exit or AutoRecover; follows its target on reconnect and refreshes database metadata in place. */
   readonly restored?: boolean
+  /** Set when refreshing database metadata for a restored designer failed; cleared on Retry or disconnect. */
+  readonly restoreFailed?: boolean
 }
 export interface DesignerSnapshot { readonly designers: Readonly<Record<string, DesignerState>> }
 
@@ -161,7 +165,7 @@ export class TableDesignerService extends SnapshotStore<DesignerSnapshot> implem
     this.targetBindings.bind(document.id, connection.id)
     const state: DesignerState = {
       id: document.id, server: connection.server, database, folderNodeId: node.id, phase: 'loading', name, schema, ...owner.kind === 'schema' ? { folderSchema: owner.name } : {}, nameChosen: false, rows: [], primaryKey: [], selected: [],
-      current: { row: 0, column: 'name' }, revision: 0, dirty: false, propertiesVisible: false, identityExpanded: true, order: 'categorized', scripting: false
+      current: { row: 0, column: 'name' }, revision: 0, dirty: false, propertiesVisible: false, identityExpanded: true, order: 'categorized', split: 0.55, scripting: false
     }
     this.put(state)
     void this.describe(document.id)
@@ -336,6 +340,20 @@ export class TableDesignerService extends SnapshotStore<DesignerSnapshot> implem
   toggleProperties(id: string): void { const state = this.get(id); if (state) this.patch(id, { propertiesVisible: !state.propertiesVisible }) }
   toggleIdentity(id: string): void { const state = this.get(id); if (state) this.patch(id, { identityExpanded: !state.identityExpanded }) }
   setOrder(id: string, order: DesignerState['order']): void { if (this.get(id)) this.patch(id, { order }) }
+  setSplit(id: string, ratio: number): void {
+    const state = this.get(id)
+    if (!state || !Number.isFinite(ratio)) return
+    const split = Math.min(0.85, Math.max(0.15, ratio))
+    if (state.split !== split) this.patch(id, { split })
+  }
+  /** Retries refreshing database metadata for a restored designer after a transient failure. */
+  retryRestoredRefresh(id: string): void {
+    const state = this.get(id), connectionId = this.connectionOf(id)
+    if (!state?.restored || state.phase !== 'ready' || !connectionId || !this.live(id) || this.requests.has(id)) return
+    this.rereadOn.set(id, connectionId)
+    this.patch(id, { restoreFailed: undefined, error: undefined })
+    void this.refreshRestoredModel(id, connectionId)
+  }
   dismissError(id: string): void { if (this.get(id)?.error) this.patch(id, { error: undefined }) }
 
   // --- The design --------------------------------------------------------------------------------------------------------
@@ -478,7 +496,13 @@ export class TableDesignerService extends SnapshotStore<DesignerSnapshot> implem
     if (!state || prompt?.kind !== 'script') return
     this.patch(id, { prompt: undefined })
     this.options.focus?.(id)
-    if (save) await this.options.files.saveCopy(`${state.name}.sql`, prompt.text)
+    if (!save) return
+    try {
+      await this.options.files.saveCopy(`${state.name}.sql`, prompt.text)
+    } catch (failure) {
+      const message = failure instanceof Error ? failure.message : 'The change script could not be saved.'
+      this.patch(id, { error: message }, { context: designerStrings.scriptingContext })
+    }
   }
   /** Choose Name's OK (with the name) or Cancel (undefined). A name that is not a sysname keeps the dialog open. */
   answerName(id: string, value: string | undefined): void {
@@ -536,8 +560,10 @@ export class TableDesignerService extends SnapshotStore<DesignerSnapshot> implem
     this.targetBindings.bindTarget(id, targetId)
     this.rereadOn.delete(id)
     if (state.server !== connection.server) {
-      this.patch(id, { server: connection.server, notice: keptDesignerText.restored(connection.server) })
+      this.patch(id, { server: connection.server, notice: keptDesignerText.restored(connection.server), restoreFailed: undefined })
       this.caption(id)
+    } else if (state.restoreFailed) {
+      this.patch(id, { restoreFailed: undefined })
     }
     return true
   }
@@ -610,6 +636,7 @@ export class TableDesignerService extends SnapshotStore<DesignerSnapshot> implem
       propertiesVisible: decoded.propertiesVisible ?? false,
       identityExpanded: decoded.identityExpanded ?? true,
       order: decoded.order ?? 'categorized',
+      split: 0.55,
       scripting: false,
       restored: true
     }
@@ -678,17 +705,17 @@ export class TableDesignerService extends SnapshotStore<DesignerSnapshot> implem
     this.options.documents.setDirty(id, true)
   }
   /** `report` is what Copy details adds to a failed request's error. */
-  private patch(id: string, patch: Partial<DesignerState>, report?: ToastInput['report']): void {
+  private patch(id: string, patch: Partial<DesignerState>, report?: ToastInput['report'], actions?: ToastInput['actions']): void {
     const state = this.get(id)
     if (!state || this.disposed) return
     const next = { ...state, ...patch } as DesignerState & Record<string, unknown>
     for (const key of Object.keys(patch)) if (next[key] === undefined) delete next[key]
     this.put(next)
-    if ('error' in patch) this.noticeError(state, next, report)
+    if ('error' in patch) this.noticeError(state, next, report, actions)
   }
   /** An error shows as a notification, over the grid rather than above it, for as long as it stands. It always names its table:
    *  it stays when the person moves to another tab, and several can wait. */
-  private noticeError(before: DesignerState, now: DesignerState, report?: ToastInput['report']): void {
+  private noticeError(before: DesignerState, now: DesignerState, report?: ToastInput['report'], actions?: ToastInput['actions']): void {
     const key = designerNoticeKey(now.id)
     // The page says itself why it has no design to show.
     if (now.error === undefined || now.phase === 'loadFailed') {
@@ -699,7 +726,7 @@ export class TableDesignerService extends SnapshotStore<DesignerSnapshot> implem
     const stopped = now.error === designerStrings.stopped
     this.options.notices.notify({
       severity: stopped || now.error === designerStrings.stoppedUnknown ? 'warning' : 'error', key, autoHide: stopped,
-      message: `${designerTableLabel(now.schema, now.name, 'Unnamed table')}: ${now.error}`, ...report ? { report } : {}, onDismiss: () => this.dismissError(now.id)
+      message: `${designerTableLabel(now.schema, now.name, 'Unnamed table')}: ${now.error}`, ...report ? { report } : {}, ...actions ? { actions } : {}, onDismiss: () => this.dismissError(now.id)
     })
   }
   private put(state: DesignerState): void {
@@ -769,22 +796,37 @@ export class TableDesignerService extends SnapshotStore<DesignerSnapshot> implem
   /** Refreshes cached database metadata once a restored designer's target connects, keeping every unsaved edit intact. */
   private async refreshRestoredModel(id: string, connectionId: string): Promise<void> {
     const state = this.get(id)
-    if (!state || state.phase !== 'ready' || !this.live(id)) return
+    if (!state || state.phase !== 'ready' || !this.live(id)) {
+      if (this.rereadOn.get(id) === connectionId) this.rereadOn.delete(id)
+      return
+    }
     const requestId = this.begin(id, 'describe')
     const result = await this.call(() => this.options.api.describeObject({ connectionId, requestId, dialog: 'tableDesigner', target: { kind: 'database', name: state.database } }))
-    if (!this.end(id, requestId)) return
+    if (!this.end(id, requestId)) {
+      if (this.rereadOn.get(id) === connectionId) this.rereadOn.delete(id)
+      return
+    }
     const current = this.get(id)
-    if (!current || current.phase !== 'ready') return
+    if (!current || current.phase !== 'ready') {
+      if (this.rereadOn.get(id) === connectionId) this.rereadOn.delete(id)
+      return
+    }
     const model = result.ok ? result.value.tableDesigner : undefined
     if (!model) {
-      this.patch(id, { error: (result.ok ? result.value.error?.message : error(result)) ?? designerStrings.loadFailed }, failureReport(result, designerStrings.readingContext))
+      this.rereadOn.delete(id)
+      this.patch(
+        id,
+        { restoreFailed: true, error: (result.ok ? result.value.error?.message : error(result)) ?? designerStrings.loadFailed },
+        failureReport(result, designerStrings.readingContext),
+        [{ label: 'Retry', run: () => this.retryRestoredRefresh(id) }]
+      )
       return
     }
     const bandChanged = current.model?.band !== model.band
     const rows = bandChanged
       ? current.rows.map(row => row.name === '' && row.typeText === '' ? row : { ...row, ...this.typed(row.typeText, model.band) })
       : current.rows
-    this.patch(id, { model, rows, restored: undefined, error: undefined, notice: undefined })
+    this.patch(id, { model, rows, restored: undefined, restoreFailed: undefined, error: undefined, notice: undefined })
     this.options.notices.notify({ severity: 'info', key: designerNoticeKey(id), message: keptDesignerText.reconnected(designerTableLabel(current.schema, current.name)) })
     this.rereadOn.delete(id)
   }
@@ -793,12 +835,14 @@ export class TableDesignerService extends SnapshotStore<DesignerSnapshot> implem
     for (const state of Object.values(this.getSnapshot().designers)) {
       if (this.live(state.id)) {
         const connectionId = this.connectionOf(state.id)
-        if (state.restored && state.phase === 'ready' && connectionId && !this.requests.has(state.id) && this.rereadOn.get(state.id) !== connectionId) {
+        if (state.restored && !state.restoreFailed && state.phase === 'ready' && connectionId && !this.requests.has(state.id) && this.rereadOn.get(state.id) !== connectionId) {
           this.rereadOn.set(state.id, connectionId)
           void this.refreshRestoredModel(state.id, connectionId)
         }
         continue
       }
+      this.rereadOn.delete(state.id)
+      if (state.restoreFailed) this.patch(state.id, { restoreFailed: undefined })
       const request = this.requests.get(state.id)
       if (request && !request.dropped) {
         request.dropped = true
@@ -806,7 +850,7 @@ export class TableDesignerService extends SnapshotStore<DesignerSnapshot> implem
         this.cancel([request.id])
         if (request.kind === 'save') this.patch(state.id, { phase: 'ready', error: unknownOutcomeMessage })
         else if (request.kind === 'describe' && !state.restored) this.patch(state.id, { phase: 'loadFailed', error: designerStrings.disconnected })
-        else this.patch(state.id, { scripting: false })
+        else if (request.kind === 'script') this.patch(state.id, { scripting: false })
       }
     }
     this.publishContext()

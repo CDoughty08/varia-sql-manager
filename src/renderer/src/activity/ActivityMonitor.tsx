@@ -117,7 +117,17 @@ export default function ActivityMonitor({ documentId }: { readonly documentId: s
   }, [activity, documentId, liveFacts])
   // The way the last Tab went, for the focus it puts under the Details flyout: that one focus, and never a click's.
   const tabbed = useRef<-1 | 0 | 1>(0)
-  if (!state || !handle || !snapshot) return null
+  if (!state) return null
+  if (!handle || !snapshot) {
+    const server = connection?.displayName || connection?.server || state.server
+    const savedFacts = activity.serverFacts?.(documentId) ?? []
+    const headerFacts = liveFacts.length > 0 ? liveFacts : savedFacts.length > 0 ? savedFacts : state.server ? [{ label: 'Server', value: state.server }] : []
+    return <DocumentFrame id={`activity-${documentId}`} title="Activity Monitor" crumbs={[{ label: server, title: connection ? `${connection.server} · ${connection.serverVersion}` : state.server }]}
+      verbs={verbs} facts={headerFacts} attributes={{ 'data-activity-monitor': documentId, 'data-activity-disconnected': '' }}
+      body={<div className="document-body activity-layout"><div className="document-content"><InlineError className="activity-banner" role="status" copy={false} icon="debug-disconnect"
+        message="The server was disconnected. Reconnect to it to continue monitoring."
+        actions={[{ label: 'Reconnect…', run: () => void workbench.commands.execute('connection.reconnect', { keepFocus: true }, 'toolbar') }]} /></div></div>} />
+  }
   const shown = probeSettings(state).flatMap(({ probe, paused }) => paused ? [] : [probe])
   const keyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     // A dialog or popover opened from here is outside the page, though its keys bubble here.

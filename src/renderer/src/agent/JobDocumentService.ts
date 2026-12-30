@@ -325,7 +325,8 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
   private readonly timers: Timers
   private readonly registration: Disposable
   private readonly unsubscribe: (() => void)[]
-  private readonly requests = new Map<string, { readonly id: string; readonly kind: 'describe' | 'save' | 'copy'; readonly connectionId?: string; dropped: boolean }>()
+  private readonly requests = new Map<string, { readonly id: string; readonly kind: 'describe' | 'save' | 'copy' | 'enable'; readonly connectionId?: string; dropped: boolean }>()
+  private readonly enableAborts = new Map<string, AbortController>()
   /** The Schedules section's reads (shared schedules, one schedule's jobs), apart from the document's own so neither drops the other. */
   private readonly scheduleReads = new Map<string, Set<string>>()
   /** Bumped whenever the Schedules section's reads start over, so a read that answers after it is dropped. */
@@ -1957,6 +1958,8 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     this.scheduleReads.delete(id)
     this.scheduleGenerations.delete(id)
     this.targetBindings.forget(id)
+    this.enableAborts.get(id)?.abort()
+    this.enableAborts.delete(id)
     const request = this.requests.get(id), preview = this.previews.get(id)
     this.cancel([request?.id, preview].filter((value): value is string => !!value))
     this.requests.delete(id)
@@ -1972,6 +1975,8 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
   dispose(): void {
     if (this.disposed) return
     this.disposed = true
+    for (const controller of this.enableAborts.values()) controller.abort()
+    this.enableAborts.clear()
     this.targetBindings.clear()
     this.cancel([...this.requests.values()].map(request => request.id).concat([...this.previews.values()]))
     for (const timer of this.previewTimers.values()) this.timers.clearTimeout(timer)
@@ -2457,28 +2462,44 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     const state = this.get(id), connectionId = this.connectionOf(id)
     const disabled = state?.several?.table.rows.filter(row => row.result?.state === 'created' && !row.result.enabled) ?? []
     if (!state?.several || state.several.phase !== 'done' || state.several.enabling || !disabled.length || !connectionId || !this.live(id)) return
+    this.enableAborts.get(id)?.abort()
+    const controller = new AbortController()
+    this.enableAborts.set(id, controller)
+    const { signal } = controller
+    const active = () => !signal.aborted && !this.disposed && this.connectionOf(id) === connectionId && this.live(id) && !!this.get(id)?.several
     this.patchSeveral(id, { enabling: true })
-    const listed = await this.call(() => this.options.api.describeObject({ connectionId, requestId: this.newId(), dialog: 'agentJob', target: { kind: 'agent' } }))
-    const jobs = listed.ok && !listed.value.error ? listed.value.agentJobDocument : undefined
-    const failure = !listed.ok ? listed.error : listed.value.error?.message
-    let enabled = 0
-    for (const row of disabled) {
-      if (!this.get(id)?.several) return
-      const name = row.result?.state === 'created' ? row.result.name : ''
-      const at = jobs?.jobs?.findIndex(item => item === name) ?? -1
-      const jobId = at >= 0 ? jobs?.jobIds?.[at] : undefined
-      let error = failure ?? (jobId ? undefined : 'The job is no longer listed.')
-      if (jobId) {
-        const result = await this.call(() => this.options.api.executeObjectAction({ action: 'enable', connectionId, requestId: this.newId(), target: { kind: 'agentJob', name }, agentIdentity: { jobId } }))
-        error = !result.ok ? result.error : result.value.error?.message
+    try {
+      const listRequestId = this.begin(id, 'enable')
+      const listed = await this.call(() => this.options.api.describeObject({ connectionId, requestId: listRequestId, dialog: 'agentJob', target: { kind: 'agent' } }))
+      if (!this.end(id, listRequestId) || !active()) return
+      const jobs = listed.ok && !listed.value.error ? listed.value.agentJobDocument : undefined
+      const failure = !listed.ok ? listed.error : listed.value.error?.message
+      let enabled = 0
+      for (const row of disabled) {
+        if (!active()) return
+        const name = row.result?.state === 'created' ? row.result.name : ''
+        const at = jobs?.jobs?.findIndex(item => item === name) ?? -1
+        const jobId = at >= 0 ? jobs?.jobIds?.[at] : undefined
+        let error = failure ?? (jobId ? undefined : 'The job is no longer listed.')
+        if (jobId) {
+          const enableRequestId = this.begin(id, 'enable')
+          const result = await this.call(() => this.options.api.executeObjectAction({ action: 'enable', connectionId, requestId: enableRequestId, target: { kind: 'agentJob', name }, agentIdentity: { jobId } }))
+          if (!this.end(id, enableRequestId) || !active()) return
+          error = !result.ok ? result.error : result.value.error?.message
+        }
+        const table = this.get(id)?.several?.table
+        if (!table) return
+        if (!error) enabled++
+        const result: SeveralResult = { state: 'created', name, enabled: !error, ...error ? { enableError: error } : {} }
+        this.patchSeveral(id, { table: { ...table, rows: table.rows.map(item => item.key === row.key ? { ...item, result } : item) } })
       }
-      if (!error) enabled++
-      const result: SeveralResult = { state: 'created', name, enabled: !error, ...error ? { enableError: error } : {} }
-      const table = this.get(id)!.several!.table
-      this.patchSeveral(id, { table: { ...table, rows: table.rows.map(item => item.key === row.key ? { ...item, result } : item) } })
+      if (!active()) return
+      this.patchSeveral(id, { enabling: undefined })
+      if (enabled) this.feedback.say(id, namedNotice(this.noticeName(id), createSeveralText.enabled(enabled)))
+    } finally {
+      if (this.enableAborts.get(id) === controller) this.enableAborts.delete(id)
+      if (!this.disposed && this.get(id)?.several?.enabling) this.patchSeveral(id, { enabling: undefined })
     }
-    this.patchSeveral(id, { enabling: undefined })
-    if (enabled) this.feedback.say(id, namedNotice(this.noticeName(id), createSeveralText.enabled(enabled)))
   }
   /** A row's job name as it would be created (the grey name when none was typed), for the details, the review and the results. */
   severalRowName(id: string, key: string): string {
@@ -2543,7 +2564,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     const connectionId = this.connectionOf(id)
     return this.targetBindings.matchesConnection(id, connectionId) && this.options.connections.getSnapshot().some(connection => connection.id === connectionId && !connection.lost && (!connection.lifecycle || connection.lifecycle.state === 'connected'))
   }
-  private begin(id: string, kind: 'describe' | 'save' | 'copy'): string {
+  private begin(id: string, kind: 'describe' | 'save' | 'copy' | 'enable'): string {
     const requestId = this.newId()
     this.requests.set(id, { id: requestId, kind, connectionId: this.connectionOf(id), dropped: false })
     return requestId
@@ -2564,6 +2585,11 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
         this.patch(state.id, { verb: undefined })
       }
       if (this.live(state.id)) continue
+      const enableAbort = this.enableAborts.get(state.id)
+      if (enableAbort) {
+        enableAbort.abort()
+        this.enableAborts.delete(state.id)
+      }
       // The header's view stays open: its owner's connectionId() pauses it while the connection is lost and resumes it after a reconnect.
       const request = this.requests.get(state.id), preview = this.previews.get(state.id)
       if (preview) { this.previews.delete(state.id); this.cancel([preview]) }
@@ -2577,6 +2603,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
       this.requests.delete(state.id)
       this.cancel([request.id])
       if (request.kind === 'save') this.patch(state.id, { phase: 'ready', error: fallback('CONNECTION_LOST', jobDocumentText.lost) })
+      else if (request.kind === 'enable') this.patchSeveral(state.id, { enabling: undefined })
       else this.patch(state.id, { phase: state.model ? state.draft ? 'ready' : 'choosing' : 'loadFailed', copying: undefined, like: undefined, promotePending: undefined, error: fallback('CONNECTION_LOST', jobDocumentText.disconnected) })
     }
   }

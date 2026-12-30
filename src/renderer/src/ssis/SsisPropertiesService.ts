@@ -4,7 +4,7 @@ import { displayText, refKey, type ObjectRef } from '../../../shared/explorer/re
 import type { ErrorCode } from '../../../shared/ipc/wire/protocol'
 import type { ActionStep } from '../../../shared/actions/schema.ts'
 import type { ScriptDestination } from '../../../shared/scripting/catalog.ts'
-import { catalogDatabase, isSsisDocumentKind, ssisDocumentName, ssisDocumentSpecs, ssisLimits, type SsisDocumentKind } from '../../../shared/ssis/catalog.ts'
+import { catalogDatabase, isSsisDocumentKind, ssisDocumentName, ssisDocumentSpecs, ssisLimits, type SsisDocumentKind, type SsisEnvironmentVariableDataType } from '../../../shared/ssis/catalog.ts'
 import { buildSsisCatalogActionScript } from '../../../shared/ssis/environment-script.ts'
 import type { SsisAction, SsisEnvironmentModel, SsisExecuteResult, SsisFolderModel, SsisPackageModel, SsisProjectModel } from '../../../shared/ssis/schema.ts'
 import { alreadyReferenced, referenceName, referenceTree, sameChoice, type ReferenceChoice } from './references'
@@ -55,6 +55,61 @@ export interface SsisPropertiesState {
 export type CatalogEditorPanelIntent = 'newFolder' | 'newEnvironment' | 'cloneEnv' | 'editBinding'
 export type ExplorerRefreshVerb = 'createFolder' | 'createEnvironment' | 'deleteEnvironment' | 'cloneEnvironment'
 
+export type SsisEnvPanel =
+  | { readonly kind: 'none' }
+  | { readonly kind: 'addVar' }
+  | { readonly kind: 'editValue' | 'editProperty' | 'deleteVar'; readonly variableName: string; readonly type: string; readonly sensitive: boolean }
+  | { readonly kind: 'cloneEnv' }
+  | { readonly kind: 'deleteEnv' }
+
+/** Non-secret draft of one variable row in Clone Environment (sensitive values stay in local component state only). */
+export interface SsisCloneVarDraft {
+  readonly name: string
+  readonly dataType: SsisEnvironmentVariableDataType
+  readonly sensitive: boolean
+  readonly description?: string
+  readonly include: boolean
+  readonly skipSensitive: boolean
+  /** Non-sensitive value only; always empty for sensitive variables so secrets never persist in service state. */
+  readonly value: string
+}
+
+/** Non-secret Environment Properties editor drafts kept across tab switches (secrets stay local to the mounted view). */
+export interface SsisEnvironmentDraft {
+  readonly selectedName?: string
+  readonly panel: SsisEnvPanel
+  readonly opened: number
+  readonly newName: string
+  readonly newType: SsisEnvironmentVariableDataType
+  readonly newValue: string
+  readonly newSensitive: boolean
+  readonly newDescription: string
+  readonly editValue: string
+  readonly editPropName: 'Description' | 'Sensitive'
+  readonly editPropValue: string
+  readonly cloneFolder: string
+  readonly cloneName: string
+  readonly cloneDescription: string
+  readonly cloneVars: readonly SsisCloneVarDraft[]
+}
+
+export const idleEnvironmentDraft: SsisEnvironmentDraft = {
+  panel: { kind: 'none' },
+  opened: 0,
+  newName: '',
+  newType: 'String',
+  newValue: '',
+  newSensitive: false,
+  newDescription: '',
+  editValue: '',
+  editPropName: 'Description',
+  editPropValue: '',
+  cloneFolder: '',
+  cloneName: '',
+  cloneDescription: '',
+  cloneVars: []
+}
+
 export interface CatalogWriteNotice {
   readonly tone: 'success' | 'error'
   readonly text: string
@@ -70,6 +125,7 @@ export interface CatalogWriteEditor {
   readonly scriptAction?: SsisAction
   readonly skippedSensitiveNames?: readonly string[]
   readonly scriptNotice?: string
+  readonly envDraft?: SsisEnvironmentDraft
 }
 export const idleCatalogEditor: CatalogWriteEditor = {}
 export interface SsisPropertiesSnapshot { readonly documents: Readonly<Record<string, SsisPropertiesState>> }
@@ -343,11 +399,28 @@ export class SsisPropertiesService extends SnapshotStore<SsisPropertiesSnapshot>
     const state = this.get(id)
     if (state) this.patch(id, { catalogEditor: change(state.catalogEditor ?? idleCatalogEditor) })
   }
+  private scrubScriptPreviewAction(action: SsisAction | undefined): SsisAction | undefined {
+    if (!action) return undefined
+    if ((action.verb === 'createEnvironmentVariable' || action.verb === 'setEnvironmentVariableValue') && action.sensitive) {
+      return action.value === '' ? action : { ...action, value: '' }
+    }
+    if (action.verb === 'setObjectParameterValue' && action.sensitive && action.valueType === 'V') {
+      return action.value === '' ? action : { ...action, value: '' }
+    }
+    if (action.verb === 'cloneEnvironment' && action.variables.some(item => item.sensitive && item.value !== '')) {
+      return {
+        ...action,
+        variables: action.variables.map(item => item.sensitive && item.value !== '' ? { ...item, value: '' } : item)
+      }
+    }
+    return action
+  }
   setScriptPreview(id: string, action: SsisAction | undefined, skippedSensitiveNames?: readonly string[]): void {
+    const scrubbed = this.scrubScriptPreviewAction(action)
     const prev = this.get(id)?.catalogEditor ?? idleCatalogEditor
     const nextSkipped = skippedSensitiveNames?.length ? skippedSensitiveNames : undefined
-    const sameAction = (prev.scriptAction === undefined && action === undefined)
-      || (prev.scriptAction !== undefined && action !== undefined && JSON.stringify(prev.scriptAction) === JSON.stringify(action))
+    const sameAction = (prev.scriptAction === undefined && scrubbed === undefined)
+      || (prev.scriptAction !== undefined && scrubbed !== undefined && JSON.stringify(prev.scriptAction) === JSON.stringify(scrubbed))
     const sameSkipped = (prev.skippedSensitiveNames === undefined && nextSkipped === undefined)
       || (prev.skippedSensitiveNames !== undefined && nextSkipped !== undefined
         && prev.skippedSensitiveNames.length === nextSkipped.length
@@ -355,10 +428,25 @@ export class SsisPropertiesService extends SnapshotStore<SsisPropertiesSnapshot>
     if (sameAction && sameSkipped) return
     this.editCatalog(id, editor => ({
       ...editor,
-      ...action ? { scriptAction: action } : { scriptAction: undefined },
+      ...scrubbed ? { scriptAction: scrubbed } : { scriptAction: undefined },
       ...nextSkipped ? { skippedSensitiveNames: nextSkipped } : { skippedSensitiveNames: undefined },
       scriptNotice: undefined
     }))
+  }
+  /** Updates non-secret Environment Variable / Clone Environment form drafts so they persist across tab switches. */
+  updateEnvironmentDraft(id: string, change: (draft: SsisEnvironmentDraft) => SsisEnvironmentDraft): void {
+    const current = this.get(id)?.catalogEditor?.envDraft ?? idleEnvironmentDraft
+    const next = change(current)
+    if (next === current) return
+    const sanitized: SsisEnvironmentDraft = {
+      ...next,
+      newValue: next.newSensitive ? '' : next.newValue,
+      editValue: next.panel.kind === 'editValue' && next.panel.sensitive ? '' : next.editValue,
+      cloneVars: next.cloneVars.some(item => item.sensitive && item.value !== '')
+        ? next.cloneVars.map(item => item.sensitive && item.value !== '' ? { ...item, value: '' } : item)
+        : next.cloneVars
+    }
+    this.editCatalog(id, editor => ({ ...editor, envDraft: sanitized }))
   }
   dismissCatalogNotice(id: string): void {
     this.editCatalog(id, editor => ({ ...editor, notice: undefined }))
