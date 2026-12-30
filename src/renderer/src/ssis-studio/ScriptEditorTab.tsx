@@ -76,6 +76,16 @@ const SCRIPT_INSPECTOR_BOUNDS: SplitSizeBounds = {
 
 export const SCRIPT_INSPECTOR_DOCK_MIN_WIDTH = 280 + SCRIPT_FILES_BOUNDS.minSize + SCRIPT_INSPECTOR_BOUNDS.minSize
 
+/** What the toolbar says about the script's code. */
+export function scriptCheckText(analyzing: boolean, errors: number, warnings: number): string {
+  if (analyzing) return 'Roslyn: analyzing…'
+  const shown = (count: number) => count > 99 ? '99+' : String(count)
+  if (errors > 0) return `Roslyn: ${shown(errors)} ${errors === 1 ? 'error' : 'errors'}${warnings > 0 ? `, ${shown(warnings)} warn` : ''}`
+  return warnings > 0 ? `Roslyn: 0 errors, ${shown(warnings)} ${warnings === 1 ? 'warning' : 'warnings'}` : 'Roslyn: 0 errors'
+}
+/** The widest of those texts. */
+export const widestScriptChecks: readonly string[] = [scriptCheckText(false, 100, 100), scriptCheckText(false, 0, 100)]
+
 export type ScriptEditorApi = Pick<
   SsisStudioApi,
   | 'updateScriptDocument'
@@ -320,13 +330,14 @@ export default function ScriptEditorTab({
   }, [addNugetOpen])
 
   useEffect(() => {
-    if (!addLibOpen) return
-    if (!loadingLibs && availableLibs.length > 0) {
-      addLibSelectRef.current?.focus()
-    } else {
-      addLibCancelBtnRef.current?.focus()
-    }
-  }, [addLibOpen, loadingLibs, availableLibs.length])
+    if (addLibOpen) addLibCancelBtnRef.current?.focus()
+  }, [addLibOpen])
+
+  // The list takes the focus when it comes, unless the user has left the form meanwhile.
+  useEffect(() => {
+    const cancel = addLibCancelBtnRef.current
+    if (addLibOpen && !loadingLibs && cancel && cancel.ownerDocument.activeElement === cancel) addLibSelectRef.current?.focus()
+  }, [addLibOpen, loadingLibs])
 
   const [building, setBuilding] = useState(false)
   const [cursorPos, setCursorPos] = useState<{ line: number; column: number }>({ line: 1, column: 1 })
@@ -477,11 +488,12 @@ export default function ScriptEditorTab({
 
   const inspectorNarrow = splitWidth !== undefined && splitWidth < SCRIPT_INSPECTOR_DOCK_MIN_WIDTH
   useEffect(() => {
-    if (!inspectorNarrow && inspectorOverlayOpen) {
+    // A hidden tab has no width, which says nothing about its room.
+    if (splitWidth !== undefined && !inspectorNarrow && inspectorOverlayOpen) {
       setInspectorOpen(true)
       setInspectorOverlayOpen(false)
     }
-  }, [inspectorNarrow, inspectorOverlayOpen, setInspectorOpen])
+  }, [splitWidth, inspectorNarrow, inspectorOverlayOpen, setInspectorOpen])
   const inspectorDocked = inspectorOpen && !inspectorNarrow
   const inspectorOverlay = inspectorNarrow && inspectorOverlayOpen
   const inspectorShown = inspectorDocked || inspectorOverlay
@@ -1699,17 +1711,13 @@ export default function ScriptEditorTab({
           <Icon name="warning" />
           <span>Restricted Mode</span>
         </span>}
-        <span className={`ssis-pill ${errorCount > 0 ? 'error' : warningCount > 0 ? 'warn' : 'ok'}`} role="status">
-          <Icon name={errorCount > 0 ? 'error' : warningCount > 0 ? 'warning' : 'pass'} />
-          <span>
-            {diagnosticsLoading
-              ? 'Roslyn: analyzing…'
-              : errorCount > 0
-                ? `Roslyn: ${errorCount} ${errorCount === 1 ? 'error' : 'errors'}${warningCount > 0 ? `, ${warningCount} warn` : ''}`
-                : warningCount > 0
-                  ? `Roslyn: 0 errors, ${warningCount} ${warningCount === 1 ? 'warning' : 'warnings'}`
-                  : 'Roslyn: 0 errors'}
+        {/* The room of its widest text, so typing never moves a button or wraps the bar. */}
+        <span className="reserved-label ssis-script-check">
+          <span className={`ssis-pill ${errorCount > 0 ? 'error' : warningCount > 0 ? 'warn' : 'ok'}`} role="status">
+            <Icon name={errorCount > 0 ? 'error' : warningCount > 0 ? 'warning' : 'pass'} />
+            <span>{scriptCheckText(diagnosticsLoading, errorCount, warningCount)}</span>
           </span>
+          {widestScriptChecks.map(text => <span key={text} className="ssis-pill" aria-hidden="true" data-reserve={text}><Icon name="pass" /></span>)}
         </span>
       </div>
 

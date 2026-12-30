@@ -72,15 +72,15 @@ export class SsisExecutionEventReducer {
   readonly closedViewerRuns = new Set<string>()
   /** Runs that are gone from Varia or that it stopped: none of their events count, except the end of one still shown as going. */
   readonly tombstonedRunPackages = new Set<string>()
-  /** Click-time start timestamps for runs currently launching, so the run timer never jumps backward when `started` arrives. */
-  private readonly pendingStarts = new Map<string, { readonly token: number; readonly startedAtMs: number }>()
+  /** When the runs that are launching were asked for, so the Run Bar's clock goes on from there when `started` comes before the reply. */
+  private readonly pendingStarts = new Map<string, { readonly token: number; readonly requestedAtMs: number }>()
   private nextPendingStartToken = 1
 
   constructor(private readonly callbacks: ExecutionReducerCallbacks) {}
 
-  rememberPendingStart(packageId: string, startedAtMs: number): number {
+  rememberPendingStart(packageId: string, requestedAtMs: number): number {
     const token = this.nextPendingStartToken++
-    this.pendingStarts.set(packageId, { token, startedAtMs })
+    this.pendingStarts.set(packageId, { token, requestedAtMs })
     return token
   }
 
@@ -89,7 +89,7 @@ export class SsisExecutionEventReducer {
     if (!entry) return undefined
     if (token !== undefined && entry.token !== token) return undefined
     this.pendingStarts.delete(packageId)
-    return entry.startedAtMs
+    return entry.requestedAtMs
   }
 
   clearPendingStart(packageId: string, token: number): void {
@@ -154,6 +154,11 @@ export class SsisExecutionEventReducer {
     }
     this.livePerfRunsByPackage.set(packageId, created)
     return created
+  }
+
+  /** Sets the run's zero to now, as the engine's clock starts here. Once a task has reported, the clock is running. */
+  private startEngineClock(tracker: LivePerfRunTracker, nowMs: number): void {
+    if (tracker.totalSpanCount === 0) tracker.startedAtMs = nowMs
   }
 
   buildLiveSnapshotFromTracker(
@@ -250,14 +255,15 @@ export class SsisExecutionEventReducer {
 
       const curMap = getExecMap()
       const prev = curMap[event.packageId]
-      const isExistingRun = Boolean(prev && prev.runId === event.runId)
-      const base: SsisPackageExecutionState = isExistingRun ? prev! : {
+      const requestedAtMs = prev?.runId === event.runId || event.type === 'completed' ? undefined : this.consumePendingStart(event.packageId)
+      const base: SsisPackageExecutionState = prev && prev.runId === event.runId ? prev : {
         runId: event.runId,
         packageId: event.packageId,
         packageName: event.type === 'started' ? event.packageName : (prev?.packageName ?? ''),
         scope: event.type === 'started' || event.type === 'paused' ? event.scope : (prev?.scope ?? 'package'),
         status: 'running',
-        startedAtMs: (event.type !== 'completed' ? this.consumePendingStart(event.packageId) : undefined) ?? Date.now(),
+        startedAtMs: Date.now(),
+        ...(requestedAtMs !== undefined ? { requestedAtMs } : {}),
         nodeStatuses: {},
         pathRowCounts: {},
         logs: [],
@@ -276,8 +282,8 @@ export class SsisExecutionEventReducer {
             skippedMap[id] = 'skipped'
             skippedMap[id.toLowerCase()] = 'skipped'
           }
-          next = { ...base, packageName: event.packageName, scope: event.scope, targetBand: event.targetBand, ...(event.targetKind ? { targetKind: event.targetKind } : {}), status: 'running', ssisHostPid: event.ssisHostPid, nodeStatuses: skippedMap }
-          this.ensureLivePerfTracker(event.packageId, event.runId, event.packageName, next.startedAtMs, 'running')
+          next = { ...base, packageName: event.packageName, scope: event.scope, targetBand: event.targetBand, ...(event.targetKind ? { targetKind: event.targetKind } : {}), status: 'running', startedAtMs: Date.now(), requestedAtMs: base.requestedAtMs ?? base.startedAtMs, ssisHostPid: event.ssisHostPid, nodeStatuses: skippedMap }
+          this.startEngineClock(this.ensureLivePerfTracker(event.packageId, event.runId, event.packageName, next.startedAtMs, 'running'), next.startedAtMs)
           dirtyPerfPackages.add(event.packageId)
           break
         }
@@ -299,7 +305,8 @@ export class SsisExecutionEventReducer {
         }
         case 'resumed': {
           next = { ...base, status: 'running', ssisHostPid: event.ssisHostPid, pauseMessage: undefined }
-          this.ensureLivePerfTracker(event.packageId, event.runId, next.packageName, next.startedAtMs, 'running')
+          // The engine starts only when a pause at start is over.
+          this.startEngineClock(this.ensureLivePerfTracker(event.packageId, event.runId, next.packageName, next.startedAtMs, 'running'), Date.now())
           dirtyPerfPackages.add(event.packageId)
           break
         }

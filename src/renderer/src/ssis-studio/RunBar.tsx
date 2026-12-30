@@ -56,6 +56,8 @@ export interface RunBarProps {
   readonly status: SsisExecutionStatus
   readonly startedAtMs?: number
   readonly elapsedMs?: number
+  /** The engine's own duration, where the time shown also has the start of the runner in it. */
+  readonly engineMs?: number
   readonly selectedCount: number
   readonly selectedLabel?: string
   readonly pauseAtStart: boolean
@@ -165,6 +167,7 @@ export default function RunBar({
   status,
   startedAtMs,
   elapsedMs,
+  engineMs,
   selectedCount,
   selectedLabel,
   pauseAtStart,
@@ -349,6 +352,10 @@ export default function RunBar({
     ? Math.max(0, liveNow - startedAtMs)
     : (elapsedMs ?? 0)
   const shownElapsed = formatRunTime(shownElapsedMs, !isActive && status !== 'idle' && elapsedMs !== undefined)
+  // The Timeline beside it gives the engine's own duration.
+  const elapsedTitle = isActive || engineMs === undefined || elapsedMs === undefined || formatPerfDuration(engineMs) === shownElapsed
+    ? undefined
+    : `${shownElapsed} in all, with starting the runner. The package itself ran for ${formatPerfDuration(engineMs)}, as the Timeline shows.`
   const chip = runStatusChip(status)
 
   const runBlocked = isActive || !!disabledReason
@@ -716,6 +723,7 @@ export default function RunBar({
       {...overflowFigure}
       className="ssis-run-timer"
       aria-label="Execution elapsed time"
+      title={elapsedTitle}
       data-testid="ssis-run-elapsed"
     >
       <Icon name="watch" />

@@ -23,7 +23,7 @@ import { SplitSash } from '../../kit/ResizableSplit'
 import TabLabel from '../../kit/TabLabel'
 import type { SplitSizeBounds } from '../../kit/resizable-split'
 import CanvasBindingDrawer from '../layout/CanvasBindingDrawer'
-import { useFlexPanes } from '../layout/useFlexPanes'
+import { minPrimaryBesidePanes, useFlexPanes } from '../layout/useFlexPanes'
 import Icon from '../../Icon'
 import type { CanvasCamera } from './canvas-overlays'
 import { isBigQueryConnection, isLiveConnection } from '../../services/connection-availability'
@@ -35,6 +35,7 @@ import {
   solutionForPackage,
   solutionForProject
 } from '../services/workspace-collection'
+import { runBarClock } from '../services/types'
 import { collectPerfFallbackCandidates, findControlFlowExecutableMatchByCandidates } from '../services/ssisdb-bridge'
 import {
   CONTAINER_HEADER_HEIGHT,
@@ -451,8 +452,10 @@ export default function PackageDesignerTab({
   const [promoteScriptExec, setPromoteScriptExec] = useState<SsisExecutableDto | null>(null)
   const workspaceSolutionName = useServiceSelector(ssisStudio, s => s.workspace.name)
   const [execActionBusy, setExecActionBusy] = useState(false)
+  /** From the click on, so that the canvases know before anything of the run shows. */
   const [startingExecution, setStartingExecution] = useState(false)
-  const [startingAtMs, setStartingAtMs] = useState<number | null>(null)
+  /** A run that has no answer yet: when it began, once every question before it was answered, and the run it takes the place of. */
+  const [startingRun, setStartingRun] = useState<{ readonly requestedAtMs: number; readonly previousRunId: string | undefined } | null>(null)
   const startingExecutionRef = useRef(false)
   const launchAbortedRef = useRef(false)
 
@@ -2537,8 +2540,6 @@ export default function PackageDesignerTab({
     }
     launchAbortedRef.current = false
     startingExecutionRef.current = true
-    const clickStartedAtMs = Date.now()
-    setStartingAtMs(clickStartedAtMs)
     setStartingExecution(true)
     let started = false
     try {
@@ -2566,6 +2567,8 @@ export default function PackageDesignerTab({
       }
 
       if (launchAbortedRef.current) return
+      const requestedAtMs = Date.now()
+      setStartingRun({ requestedAtMs, previousRunId: ssisStudio.getSnapshot().executionsByPackage[packageId]?.runId })
       if (activeDockTab !== 'timeline') setActiveDockTab('output')
       if (!outputOpen) cfCanvasHandleRef.current?.revealNextRunningTask()
       setOutputOpen(true)
@@ -2575,7 +2578,7 @@ export default function PackageDesignerTab({
         ...(targetExecutableId ? { targetExecutableId } : {}),
         ...(selectedExecutableIds ? { selectedExecutableIds } : {}),
         pauseAtStart
-      }, graphMeta.packageName || packageName, clickStartedAtMs)
+      }, graphMeta.packageName || packageName, requestedAtMs)
       if (launchAbortedRef.current) {
         if (res.supported && res.runId) {
           void ssisStudio.stopLocalExecution(res.runId).catch(() => {})
@@ -2596,7 +2599,7 @@ export default function PackageDesignerTab({
       launchAbortedRef.current = false
       if (mountedRef.current) {
         setStartingExecution(false)
-        setStartingAtMs(null)
+        setStartingRun(null)
       }
     }
   }, [model, graphMeta, projectTrusted, confirmOpenEditorsThenSavePackage, selectedNodes, ssisStudio, packageId, packageName, pauseAtStart, activeDockTab, outputOpen])
@@ -3420,8 +3423,11 @@ export default function PackageDesignerTab({
   ]), [dataViewerOpen, outputOpen, connTrayCollapsed])
   // Each open, non-collapsed bottom ResizableDock mounts a horizontal .varia-sash (5 px height, -2 px vertical margin = 1 px layout height).
   const bottomDockSashOverhead = (dataViewerOpen ? 1 : 0) + (outputOpen ? 1 : 0) + (connTrayCollapsed ? 0 : 1)
-  const bottomDockMinPrimaryHeight = subTab === 'dataFlow' ? SSIS_DATA_FLOW_MIN_BODY_HEIGHT : SSIS_DESIGNER_MIN_BODY_HEIGHT
-  const bottomDocks = useFlexPanes(designerMetrics.height, designerMetrics.headersHeight + bottomDockSashOverhead, bottomDockMinPrimaryHeight, bottomDockSpecs)
+  const bottomDockOverhead = designerMetrics.headersHeight + bottomDockSashOverhead
+  const bottomDockMinPrimaryHeight = subTab === 'dataFlow'
+    ? minPrimaryBesidePanes(designerMetrics.height, bottomDockOverhead, SSIS_DATA_FLOW_MIN_BODY_HEIGHT, SSIS_DESIGNER_MIN_BODY_HEIGHT, bottomDockSpecs)
+    : SSIS_DESIGNER_MIN_BODY_HEIGHT
+  const bottomDocks = useFlexPanes(designerMetrics.height, bottomDockOverhead, bottomDockMinPrimaryHeight, bottomDockSpecs)
 
   const toolboxRoom = toolboxHasRoom(bodyWidth === undefined ? undefined : bodyWidth - (portabilityOpen ? PORTABILITY_BOUNDS.minSize : 0))
   const toolboxShown = toolboxRoom && (showToolbox ?? toolboxFits(bodyWidth))
@@ -3618,8 +3624,12 @@ export default function PackageDesignerTab({
 
   void revisionTick
 
-  const isStartingNewRun = startingExecution && (execStatus === 'idle' || execStatus === 'succeeded' || execStatus === 'failed' || execStatus === 'cancelled')
+  // A short run can end before the reply to its start is here.
+  const isStartingNewRun = startingRun !== null && execState?.runId === startingRun.previousRunId && (execStatus === 'idle' || execStatus === 'succeeded' || execStatus === 'failed' || execStatus === 'cancelled')
   const effectiveExecStatus = isStartingNewRun ? 'starting' : execStatus
+  /** The run that the bar, the canvases and the docks show: none while a new one is starting. */
+  const shownExec = isStartingNewRun ? undefined : execState
+  const runClock = shownExec && runBarClock(shownExec)
   const anyLogicalDirty = isLogicalDirty || dataFlowDirty || hasDirtyOpenEditor
 
   return <div
@@ -3776,15 +3786,16 @@ export default function PackageDesignerTab({
     <RunBar
       active={active}
       status={effectiveExecStatus}
-      startedAtMs={isStartingNewRun ? (startingAtMs ?? undefined) : execState?.startedAtMs}
-      elapsedMs={isStartingNewRun ? undefined : execState?.elapsedMs}
+      startedAtMs={isStartingNewRun ? startingRun?.requestedAtMs : runClock?.startedAtMs}
+      elapsedMs={runClock?.elapsedMs}
+      engineMs={runClock?.engineMs}
       selectedCount={subTab === 'controlFlow' ? selectedNodes.size : 0}
       selectedLabel={subTab === 'controlFlow' && selectedSingleExec ? selectedSingleExec.objectName : undefined}
       pauseAtStart={pauseAtStart}
       outputOpen={outputOpen}
       activeDockTab={activeDockTab}
-      errorCount={execState?.errorCount ?? 0}
-      warningCount={execState?.warningCount ?? 0}
+      errorCount={shownExec?.errorCount ?? 0}
+      warningCount={shownExec?.warningCount ?? 0}
       problemErrorCount={problemSummary.errors}
       problemWarningCount={problemSummary.warnings}
       problemInfoCount={problemSummary.infos}
@@ -3883,7 +3894,7 @@ export default function PackageDesignerTab({
             fileReads={fileReads}
             selectedNodes={selectedNodes}
             selectedConstraints={selectedConstraints}
-            nodeExecutionStatuses={execState?.nodeStatuses}
+            nodeExecutionStatuses={shownExec?.nodeStatuses}
             runActive={runActive}
             heatMapMetrics={activeHeatMapMetrics}
             portabilityTiers={portabilityEntry?.report?.nodeTiers}
@@ -3991,6 +4002,7 @@ export default function PackageDesignerTab({
             heatMapMetrics: activeHeatMapMetrics,
             portabilityTiers: portabilityEntry?.report?.nodeTiers,
             runActive,
+            startingNewRun: isStartingNewRun,
             focusComponentId: dfFocusTarget?.componentId ?? null,
             focusComponentSeq: dfFocusTarget?.seq ?? 0,
             focusOpenEditor: dfFocusTarget?.openEditor ?? false,
@@ -4153,16 +4165,16 @@ export default function PackageDesignerTab({
       onSelectTab={setActiveDockTab}
       status={effectiveExecStatus}
       packageName={graphMeta.packageName || packageName}
-      ssisHostPid={isStartingNewRun ? undefined : execState?.ssisHostPid}
-      scriptProxyPid={isStartingNewRun ? undefined : execState?.scriptProxyPid}
-      entries={isStartingNewRun ? [] : (execState?.logs ?? [])}
-      nodeStatuses={isStartingNewRun ? undefined : execState?.nodeStatuses}
+      ssisHostPid={shownExec?.ssisHostPid}
+      scriptProxyPid={shownExec?.scriptProxyPid}
+      entries={shownExec?.logs ?? []}
+      nodeStatuses={shownExec?.nodeStatuses}
       knownNodes={knownOutputNodes}
-      errorCount={isStartingNewRun ? 0 : (execState?.errorCount ?? 0)}
-      warningCount={isStartingNewRun ? 0 : (execState?.warningCount ?? 0)}
-      droppedCount={isStartingNewRun ? 0 : (execState?.droppedCount ?? 0)}
-      trimmedCount={isStartingNewRun ? undefined : execState?.trimmedCount}
-      summary={isStartingNewRun ? undefined : execState?.summary}
+      errorCount={shownExec?.errorCount ?? 0}
+      warningCount={shownExec?.warningCount ?? 0}
+      droppedCount={shownExec?.droppedCount ?? 0}
+      trimmedCount={shownExec?.trimmedCount}
+      summary={shownExec?.summary}
       linterDiagnostics={linterDiagnostics}
       validationDiagnostics={validationDiagnostics}
       linting={diagState?.linting ?? false}
@@ -4172,6 +4184,7 @@ export default function PackageDesignerTab({
       validationStatus={diagState?.validationStatus ?? 'idle'}
       validationMode={diagState?.validationMode}
       validationElapsedMs={diagState?.validationElapsedMs}
+      validationStale={diagState?.validationStale}
       lintConfigLoaded={diagState?.lintConfigLoaded ?? false}
       diagnosticsTruncated={(diagState?.lintTruncated ?? false) || (diagState?.validationTruncated ?? false)}
       validateDisabledReason={validateDisabledReason}

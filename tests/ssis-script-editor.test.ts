@@ -14,7 +14,7 @@ import { registerSsisStudioIpc } from '../src/main/ssis-studio/ipc'
 import { SsisStudioSessionService } from '../src/main/ssis-studio/session'
 import { SsisWorkspaceRegistry } from '../src/main/ssis-workspace-registry'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
-import ScriptEditorTab, { type ScriptEditorApi } from '../src/renderer/src/ssis-studio/ScriptEditorTab'
+import ScriptEditorTab, { scriptCheckText, widestScriptChecks, type ScriptEditorApi } from '../src/renderer/src/ssis-studio/ScriptEditorTab'
 import ScriptBindingInspector from '../src/renderer/src/ssis-studio/ScriptBindingInspector'
 import { SsisStudioService } from '../src/renderer/src/ssis-studio/SsisStudioService'
 import { heavyTimeout } from './fixtures/work-meter'
@@ -2272,6 +2272,18 @@ describe('ScriptEditorTab Wave 2 sidebar (+ File, + NuGet + Verify, + Lib), head
     expect(container.querySelector('.ssis-script-inline-card')).toBeNull()
     expect(document.activeElement).toBe(addLibBtn)
 
+    // The list takes the focus from Cancel when it comes, but not from where the user went meanwhile.
+    for (const stays of [false, true]) {
+      let answerLibs!: (value: typeof libsRes) => void
+      ;(api.listSolutionCSharpLibraries as ReturnType<typeof vi.fn>).mockImplementationOnce(() => new Promise(resolve => { answerLibs = resolve }))
+      await act(async () => { addLibBtn.click() })
+      if (stays) addNugetBtn.focus()
+      await act(async () => { answerLibs(libsRes) })
+      const select = container.querySelector<HTMLSelectElement>('select[aria-label="Shared C# library"]')!
+      expect(document.activeElement).toBe(stays ? addNugetBtn : select)
+      await act(async () => { select.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
+    }
+
     // 5. Switching from + NuGet (with draft text) to + Lib clears the stale NuGet draft, and Escape while busy does not close the form.
     await act(async () => { addNugetBtn.click() })
     await act(async () => { setInputVal(container!.querySelector<HTMLInputElement>('input[aria-label="NuGet package ID"]')!, 'CsvHelper') })
@@ -2340,6 +2352,12 @@ describe('ScriptEditorTab Wave 2 sidebar (+ File, + NuGet + Verify, + Lib), head
     const reserved = [...saveBtn.querySelectorAll<HTMLElement>('.reserved-label [data-reserve]')].map(el => el.dataset.reserve)
     expect(reserved).toContain('Save*')
     expect(reserved).toContain('Saving…')
+
+    // The status keeps the room of its widest text, so its place in the wrapping bar is the same for every other one.
+    const room = [...container.querySelectorAll<HTMLElement>('.ssis-script-check > [data-reserve]')].map(el => el.dataset.reserve!)
+    expect(room).toEqual([...widestScriptChecks])
+    const widest = Math.max(...room.map(text => text.length))
+    for (const analyzing of [true, false]) for (const errors of [0, 1, 12, 5_000]) for (const warnings of [0, 1, 12, 5_000]) expect(scriptCheckText(analyzing, errors, warnings).length).toBeLessThanOrEqual(widest)
   })
 
   it('drops Binding Contract column below 680 px so file list stays readable, overlays on Bindings click, and returns at 680 px (UI-214)', async () => {
@@ -2449,6 +2467,15 @@ describe('ScriptEditorTab Wave 2 sidebar (+ File, + NuGet + Verify, + Lib), head
     await act(async () => { files.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })) })
     expect(slot.hasAttribute('hidden')).toBe(true)
     expect(bindingsBtn.getAttribute('aria-pressed')).toBe('false')
+
+    // A hidden tab has no width. The panel is still over the code when the tab shows again.
+    await act(async () => { bindingsBtn.click() })
+    splitClientWidth = 0
+    await act(async () => { for (const cb of resizeCallbacks) cb() })
+    splitClientWidth = 412
+    await act(async () => { for (const cb of resizeCallbacks) cb() })
+    expect(slot.classList.contains('is-overlay')).toBe(true)
+    await act(async () => { files.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })) })
 
     // Reopen and verify switching to another script (record.key change) resets the overlay cleanly.
     await act(async () => { bindingsBtn.click() })

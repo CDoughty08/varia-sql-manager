@@ -70,7 +70,7 @@ function diagnosticMergeKey(diag: SsisDiagnosticItem, packageName: string): stri
 }
 
 /**
- * Merges matching Validate and Linter findings (same code, target, and message) into one row carrying
+ * Merges matching Validate and Linter findings (same code, target, message, and node where both name one) into one row carrying
  * both source labels so badges and totals never double-count findings reported by both engines.
  */
 export function mergeSsisDiagnostics(
@@ -81,50 +81,40 @@ export function mergeSsisDiagnostics(
   const linterPool = new Map<string, SsisDiagnosticItem[]>()
   for (const item of linterDiagnostics) {
     const key = diagnosticMergeKey(item, packageName)
-    let list = linterPool.get(key)
-    if (!list) {
-      list = []
-      linterPool.set(key, list)
-    }
-    list.push(item)
+    const list = linterPool.get(key)
+    if (list) list.push(item)
+    else linterPool.set(key, [item])
   }
+  // Two tasks in different containers can have one name, so ids decide where both sides have them: every exact pair is
+  // made first, and what is left pairs only where a side has no id.
+  const partners = new Map<SsisDiagnosticItem, SsisDiagnosticItem>()
+  const pair = (matches: (v: SsisDiagnosticItem, l: SsisDiagnosticItem) => boolean) => {
+    for (const v of validationDiagnostics) {
+      if (partners.has(v)) continue
+      const candidates = linterPool.get(diagnosticMergeKey(v, packageName))
+      const at = candidates?.findIndex(l => matches(v, l)) ?? -1
+      if (at >= 0) partners.set(v, candidates!.splice(at, 1)[0]!)
+    }
+  }
+  pair((v, l) => v.nodeId === l.nodeId)
+  pair((v, l) => !v.nodeId || !l.nodeId)
 
   const merged: MergedSsisDiagnostic[] = []
   for (const v of validationDiagnostics) {
-    const key = diagnosticMergeKey(v, packageName)
-    const candidates = linterPool.get(key)
-    let matchIdx = -1
-    if (candidates && candidates.length > 0) {
-      if (v.nodeId) {
-        matchIdx = candidates.findIndex(c => c.nodeId === v.nodeId)
-      }
-      if (matchIdx < 0) matchIdx = 0
-    }
-    if (candidates && matchIdx >= 0) {
-      const [l] = candidates.splice(matchIdx, 1)
-      const severity = diagnosticSeverityRank(v.severity) <= diagnosticSeverityRank(l!.severity) ? v.severity : l!.severity
-      const combinedItem: SsisDiagnosticItem = {
-        ...l!,
-        ...v,
-        severity,
-        ...(v.nodeId ?? l!.nodeId ? { nodeId: v.nodeId ?? l!.nodeId } : {}),
-        ...(v.refId ?? l!.refId ? { refId: v.refId ?? l!.refId } : {}),
-        ...(v.objectName ?? l!.objectName ? { objectName: v.objectName ?? l!.objectName } : {}),
-        ...(v.surface ?? l!.surface ? { surface: v.surface ?? l!.surface } : {}),
-        ...(v.parentTaskId ?? l!.parentTaskId ? { parentTaskId: v.parentTaskId ?? l!.parentTaskId } : {}),
-        ...(l!.ruleTitle ?? v.ruleTitle ? { ruleTitle: l!.ruleTitle ?? v.ruleTitle } : {}),
-        ...(v.subComponent ?? l!.subComponent ? { subComponent: v.subComponent ?? l!.subComponent } : {})
-      }
-      merged.push({ item: combinedItem, severity, sources: ['validate', 'linter'] })
-    } else {
+    const l = partners.get(v)
+    if (!l) {
       merged.push({ item: v, severity: v.severity, sources: [v.source] })
+      continue
     }
+    const severity = diagnosticSeverityRank(v.severity) <= diagnosticSeverityRank(l.severity) ? v.severity : l.severity
+    // Validate's fields win where it has them.
+    const given = Object.fromEntries(Object.entries(v).filter(([, value]) => value !== undefined && value !== null)) as unknown as SsisDiagnosticItem
+    const ruleTitle = l.ruleTitle ?? v.ruleTitle
+    merged.push({ item: { ...l, ...given, severity, ...(ruleTitle ? { ruleTitle } : {}) }, severity, sources: ['validate', 'linter'] })
   }
 
   for (const remaining of linterPool.values()) {
-    for (const l of remaining) {
-      merged.push({ item: l, severity: l.severity, sources: [l.source] })
-    }
+    for (const l of remaining) merged.push({ item: l, severity: l.severity, sources: [l.source] })
   }
 
   return merged.sort((a, b) => {

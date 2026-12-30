@@ -18,7 +18,7 @@ import SearchField from '../kit/SearchField'
 import Segmented from '../kit/Segmented'
 import StateChipPopover, { type StateChipTone } from '../kit/StateChipPopover'
 import BarChoice from './BarChoice'
-import ToolbarOverflow, { overflowFigure, overflowItem, overflowLabel } from './ToolbarOverflow'
+import ToolbarOverflow, { overflowFigure, overflowItem, overflowLabel, overflowLastLabel } from './ToolbarOverflow'
 
 export type ProblemSeverityFilter = 'all' | SsisDiagnosticSeverity
 export type ProblemSourceFilter = 'all' | SsisDiagnosticSource
@@ -50,6 +50,32 @@ function severityIcon(severity: SsisDiagnosticSeverity): IconId {
   if (severity === 'error') return 'error'
   if (severity === 'warning') return 'warning'
   return 'info'
+}
+
+const toneIcon: Readonly<Record<StateChipTone, IconId>> = { error: 'error', warning: 'warning', success: 'pass', info: 'info' }
+
+/** The widest texts of the chip, which hold its room. */
+const widestChipTexts = ['Failed · 99+ errors', 'Valid · 99+ warnings', 'Not available']
+
+/** A validation result in a few words: its full sentence is in the chip's tooltip and popover. */
+export function validationChipText(status: ProblemsPanelProps['validationStatus'], diagnostics: readonly SsisDiagnosticItem[]): string {
+  const counted = (severity: SsisDiagnosticSeverity) => {
+    const count = diagnostics.filter(item => item.severity === severity).length
+    return count === 0 ? '' : ` · ${count > 99 ? '99+' : count} ${severity}${count === 1 ? '' : 's'}`
+  }
+  if (status === 'failed') return `Failed${counted('error')}`
+  if (status === 'succeeded') return `Valid${counted('warning')}`
+  if (status === 'cancelled') return 'Canceled'
+  return status === 'unsupported' ? 'Not available' : 'Validated'
+}
+
+function StatusNotes({ notes }: { readonly notes: readonly { readonly text: string; readonly tone: StateChipTone }[] }) {
+  return <div className="ssis-problem-status-popover">
+    {notes.map(note => <div key={note.text} className={`ssis-problem-status-popover-row is-${note.tone}`}>
+      <Icon name={toneIcon[note.tone]} />
+      <span>{note.text}</span>
+    </div>)}
+  </div>
 }
 
 export default function ProblemsPanel({
@@ -119,37 +145,33 @@ export default function ProblemsPanel({
   const chooseSeverity = (next: string) => setSeverityFilter(next as ProblemSeverityFilter)
   const chooseSource = (next: string) => setSourceFilter(next as ProblemSourceFilter)
 
-  const hasStaleNotice = validationStale && (validationDiagnostics.length > 0 || !!validationSummary)
-  const hasValidationChip = Boolean(validationSummary || hasStaleNotice || truncated)
-  const validationMeta = validationMode && validationElapsedMs !== undefined
-    ? ` (${validationMode} mode, ${validationElapsedMs} ms)`
+  const staleText = validationStale && (validationDiagnostics.length > 0 || !!validationSummary)
+    ? 'Package changed since last live COM validation — click Validate to refresh validation diagnostics.'
     : ''
-  const validationFullText = validationSummary
-    ? `${validationSummary}${validationMeta}`
-    : hasStaleNotice
-      ? 'Package changed since last live COM validation — click Validate to refresh validation diagnostics.'
-      : 'Diagnostic output reached the 2,000-item bound and was truncated.'
-  const validationChipTone: StateChipTone = validationStatus === 'failed'
-    ? 'error'
-    : (hasStaleNotice || truncated)
-      ? 'warning'
-      : validationStatus === 'succeeded'
-        ? 'success'
-        : 'info'
-  const validationChipIcon: IconId = validationChipTone === 'error'
-    ? 'error'
-    : validationChipTone === 'warning'
-      ? 'warning'
-      : validationChipTone === 'success'
-        ? 'pass'
-        : 'info'
-  const validationChipLabel = hasStaleNotice
-    ? 'Validation stale'
-    : validationSummary
-      ? `${validationSummary}${validationMeta}`
-      : '2,000-item limit reached'
+  const truncatedText = truncated ? 'Diagnostic output reached the 2,000-item bound and was truncated.' : ''
+  const resultText = validationSummary
+    ? `${validationSummary}${validationMode && validationElapsedMs !== undefined ? ` (${validationMode} mode, ${validationElapsedMs} ms)` : ''}`
+    : ''
+  const lintText = lintError ?? ''
+  const resultTone: StateChipTone = validationStatus === 'failed' ? 'error' : validationStatus === 'succeeded' ? 'success' : 'info'
+  const notices: readonly { readonly text: string; readonly tone: StateChipTone }[] = [
+    { text: resultText, tone: resultTone },
+    { text: staleText, tone: 'warning' as const },
+    { text: truncatedText, tone: 'warning' as const }
+  ].filter(notice => notice.text !== '')
+  const chipTone: StateChipTone = staleText ? 'warning' : resultText && (resultTone === 'error' || !truncated) ? resultTone : 'warning'
+  const chipLabel = staleText
+    ? 'Out of date'
+    : resultText
+      ? validationChipText(validationStatus, validationDiagnostics)
+      : 'List cut short'
 
   return <div className="ssis-problems-panel" role="region" aria-label={`Problems for ${packageName}`}>
+    {/* The chips only show these. One region each, so that a new one does not read out the others again. */}
+    <span className="visually-hidden" role="status">{resultText}</span>
+    <span className="visually-hidden" role="status">{staleText}</span>
+    <span className="visually-hidden" role="status">{truncatedText}</span>
+    <span className="visually-hidden" role="alert">{lintText}</span>
     <div className="ssis-problems-toolbar" role="toolbar" aria-label="Problems controls">
       <BarChoice label="Problem severity" value={severityFilter} options={severities} onChange={chooseSeverity}>
         <Segmented id={`${filterId}-severity`} label="Problem severity" value={severityFilter} onChange={chooseSeverity} segments={severities} />
@@ -163,61 +185,51 @@ export default function ProblemsPanel({
 
       <div className="ssis-bar-spacer" />
 
-      {lintError && <StateChipPopover
-        open={lintErrorOpen}
-        onOpenChange={setLintErrorOpen}
-        tone="error"
-        placement="above"
-        align="end"
-        triggerClassName="ssis-problem-status-chip"
-        triggerTitle={lintError}
-        triggerAriaLabel={`Linter error: ${lintError}`}
-        triggerContent={<>
-          <Icon name="error" />
-          <span {...overflowLabel(1)} className="ssis-problem-status-text">{lintError}</span>
-        </>}
-        popoverRole="alert"
-        popoverAriaLabel="Linter error details"
-      >
-        <div className="ssis-problem-status-popover">
-          <div className="ssis-problem-status-popover-row is-error">
-            <Icon name="error" />
-            <span>{lintError}</span>
-          </div>
-        </div>
-      </StateChipPopover>}
-
-      {hasValidationChip && <StateChipPopover
-        open={statusPopoverOpen}
-        onOpenChange={setStatusPopoverOpen}
-        tone={validationChipTone}
-        placement="above"
-        align="end"
-        triggerClassName="ssis-problem-status-chip"
-        triggerTitle={validationSummary ?? validationFullText}
-        triggerAriaLabel={`Validation result: ${validationFullText}`}
-        triggerContent={<>
-          <Icon name={validationChipIcon} />
-          <span {...overflowLabel(1)} className="ssis-problem-status-text" title={validationSummary ?? validationFullText}>{validationChipLabel}</span>
-        </>}
-        popoverRole="status"
-        popoverAriaLabel="Validation result details"
-      >
-        <div className="ssis-problem-status-popover">
-          {validationSummary && <div className={`ssis-problem-status-popover-row is-${validationStatus === 'failed' ? 'error' : validationStatus === 'succeeded' ? 'ok' : 'info'}`}>
-            <Icon name={validationStatus === 'failed' ? 'error' : validationStatus === 'succeeded' ? 'pass' : 'info'} />
-            <span>{validationSummary}{validationMeta}</span>
-          </div>}
-          {hasStaleNotice && <div className="ssis-problem-status-popover-row is-warning">
-            <Icon name="warning" />
-            <span>Package changed since last live COM validation — click Validate to refresh validation diagnostics.</span>
-          </div>}
-          {truncated && <div className="ssis-problem-status-popover-row is-warning">
-            <Icon name="warning" />
-            <span>Diagnostic output reached the 2,000-item bound and was truncated.</span>
-          </div>}
-        </div>
-      </StateChipPopover>}
+      {/* As wide with a result as without one, so nothing beside it moves when one comes. */}
+      <span className="ssis-problem-status">
+        <span className="ssis-problem-status-reserve" aria-hidden="true">
+          <span className="ssis-problem-status-room"><Icon name="error" /></span>
+          <span className="ssis-problem-status-room"><Icon name="pass" /><span {...overflowLastLabel}><ReservedLabel text="" options={widestChipTexts} /></span></span>
+        </span>
+        <span className="ssis-problem-status-chips">
+          {lintError && <StateChipPopover
+            open={lintErrorOpen}
+            onOpenChange={setLintErrorOpen}
+            tone="error"
+            placement="above"
+            align="end"
+            triggerClassName="ssis-problem-status-chip"
+            triggerTitle={lintError}
+            triggerAriaLabel={`Linter error: ${lintError}`}
+            triggerContent={<>
+              <Icon name="error" />
+              {notices.length === 0 && <span {...overflowLastLabel} className="ssis-problem-status-text">Linter error</span>}
+            </>}
+            popoverRole="region"
+            popoverAriaLabel="Linter error details"
+          >
+            <StatusNotes notes={[{ text: lintError, tone: 'error' }]} />
+          </StateChipPopover>}
+          {notices.length > 0 && <StateChipPopover
+            open={statusPopoverOpen}
+            onOpenChange={setStatusPopoverOpen}
+            tone={chipTone}
+            placement="above"
+            align="end"
+            triggerClassName="ssis-problem-status-chip"
+            triggerTitle={notices.map(notice => notice.text).join('\n')}
+            triggerAriaLabel={`Validation result: ${notices.map(notice => notice.text).join(' ')}`}
+            triggerContent={<>
+              <Icon name={toneIcon[chipTone]} />
+              <span {...overflowLastLabel} className="ssis-problem-status-text">{chipLabel}</span>
+            </>}
+            popoverRole="region"
+            popoverAriaLabel="Validation result details"
+          >
+            <StatusNotes notes={notices} />
+          </StateChipPopover>}
+        </span>
+      </span>
 
       {configLoaded && <span {...overflowFigure} className="ssis-pill neutral ssis-problem-config-pill" title="Custom .varia/linter.json rules active">
         linter.json
@@ -251,10 +263,11 @@ export default function ProblemsPanel({
         <ReservedLabel text={validating ? 'Validating…' : 'Validate'} options={['Validating…', 'Validate']} />
       </button>
 
-      {(validationDiagnostics.length > 0 || !!validationSummary) && onClearValidation && <button
+      {onClearValidation && <button
         type="button"
         {...overflowItem}
         className="ui-button icon-button"
+        disabled={validationDiagnostics.length === 0 && !validationSummary}
         title="Clear live validation results"
         aria-label="Clear live validation results"
         onClick={onClearValidation}

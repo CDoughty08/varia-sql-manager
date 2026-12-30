@@ -106,9 +106,8 @@ describe('PR 8C — ProblemsPanel interpolated Validate diagnostics & banner pol
     const chip = el.querySelector<HTMLButtonElement>('.ssis-problem-status-chip')
     expect(chip).not.toBeNull()
     expect(chip?.closest('.ssis-problems-toolbar')).not.toBeNull()
-    expect(chip?.textContent).toContain('Src Orders')
-    expect(chip?.textContent).toContain('(project mode, 84 ms)')
-    expect(chip?.getAttribute('title')).toBe(summary)
+    expect(chip?.textContent).toBe('Failed · 1 error')
+    expect(chip?.getAttribute('title')).toBe(`${summary} (project mode, 84 ms)`)
     act(() => { chip?.click() })
     const popover = document.querySelector('.ssis-problem-status-popover')
     expect(popover?.textContent).toContain(summary)
@@ -159,6 +158,44 @@ describe('PR 8C — ProblemsPanel interpolated Validate diagnostics & banner pol
     expect(onClear).toHaveBeenCalledTimes(1)
   })
 
+  it('never merges the findings of two tasks, and pairs the exact ones first', () => {
+    const finding = (source: 'validate' | 'linter', nodeId?: string): SsisDiagnosticItem => ({ code: 'SSIS004', severity: 'warning', source, message: 'Task missing logging.', objectName: 'Load', ...(nodeId ? { nodeId } : {}) })
+    const merge = (validate: (string | undefined)[], linter: (string | undefined)[]) =>
+      mergeSsisDiagnostics(validate.map(id => finding('validate', id)), linter.map(id => finding('linter', id)), 'Pkg').map(row => `${row.item.nodeId ?? '-'}: ${row.sources.join('+')}`).sort()
+    expect(merge(['a'], ['b'])).toEqual(['a: validate', 'b: linter'])
+    expect(merge(['a', 'b'], ['b'])).toEqual(['a: validate', 'b: validate+linter'])
+    // A finding without an id takes only what no exact pair needs.
+    expect(merge([undefined, 'b'], ['b', 'a'])).toEqual(['a: validate+linter', 'b: validate+linter'])
+  })
+
+  it('keeps the room of the validation chip, and says each new result, error and notice once', () => {
+    const host = document.body.appendChild(document.createElement('div')), root = createRoot(host)
+    const base = {
+      packageName: 'LoadSales', linterDiagnostics: [], validationDiagnostics: [], linting: false, validating: false, onRefreshLint: () => {}, onValidatePackage: () => {}, onClearValidation: () => {},
+      canJumpToDiagnostic: () => true, onJumpToDiagnostic: () => {}
+    }
+    const render = (more: object = {}) => act(() => root.render(createElement(ProblemsPanel, { ...base, ...more })))
+    const toolbar = () => [...host.querySelector('.ssis-problems-toolbar')!.children].map(item => item.className || item.tagName)
+    const live = () => [...host.querySelectorAll<HTMLElement>('.visually-hidden:is([role="status"], [role="alert"])')]
+    render()
+    const before = toolbar(), regions = live(), room = host.querySelector('.ssis-problem-status-reserve')!.innerHTML
+    expect(regions.map(item => item.textContent)).toEqual(['', '', '', ''])
+    const result = { validationSummary: "Local .NET validation succeeded for 'LoadSales'.", validationStatus: 'succeeded' }
+    render(result)
+    expect(toolbar()).toEqual(before)
+    expect(host.querySelector('.ssis-problem-status-reserve')!.innerHTML).toBe(room)
+    expect(live()).toEqual(regions)
+    expect(regions.map(item => item.textContent)).toEqual([result.validationSummary, '', '', ''])
+    render({ ...result, validationStale: true, truncated: true, lintError: 'The rules file is not valid.' })
+    expect(live()).toEqual(regions)
+    expect(regions.map(item => item.textContent)).toEqual([result.validationSummary, expect.stringContaining('Package changed'), expect.stringContaining('2,000'), 'The rules file is not valid.'])
+    // An open popover repeats none of it.
+    act(() => { host.querySelectorAll<HTMLButtonElement>('button.ssis-problem-status-chip').forEach(chip => chip.click()) })
+    expect([...document.querySelectorAll('[role="status"], [role="alert"]')].filter(item => !regions.includes(item as HTMLElement) && item.textContent)).toEqual([])
+    act(() => root.unmount())
+    host.remove()
+  })
+
   it('merges duplicate Validate and Linter findings into one row with both source labels and avoids doubling badge or toolbar counts', () => {
     const sharedLinter: SsisDiagnosticItem[] = [
       { code: 'SSIS004', severity: 'warning', source: 'linter', message: 'Task missing logging.', nodeId: 't-1', objectName: 'StageSales', surface: 'controlFlow' },
@@ -195,10 +232,9 @@ describe('PR 8C — ProblemsPanel interpolated Validate diagnostics & banner pol
     // Zero flow banners above the list; toolbar chip shows real plurals and keeps its clickable trigger while collapsing its label first.
     expect(el.querySelector('.ssis-problems-banners')).toBeNull()
     const chip = el.querySelector<HTMLButtonElement>('.ssis-problem-status-chip')!
-    expect(chip.textContent).toContain('3 warnings, 3 info')
-    expect(chip.textContent).not.toContain('warning(s)')
+    expect(chip.textContent).toBe('Valid · 3 warnings')
     expect(chip.hasAttribute('data-overflow-text')).toBe(false)
-    expect(chip.querySelector('.ssis-problem-status-text')?.getAttribute('data-overflow-label')).toBe('1')
+    expect(chip.querySelector('.ssis-problem-status-text')?.getAttribute('data-overflow-label')).toBe('last')
 
     // 6 merged rows (not 10), and the 4 shared rows display both Validate and Linter labels.
     const list = el.querySelector('.ssis-problems-list')

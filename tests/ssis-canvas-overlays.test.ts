@@ -613,11 +613,19 @@ describe('designer layout rules', () => {
     expect(rule('.ssis-exec-log-row.is-warning')).toContain('border-left-color: var(--varia-warningForeground);')
   })
 
+  it('keeps the validation chip and its room at their own width, without text where the filters need it', () => {
+    expect(rule('.ssis-problem-status')).toContain('flex: none;')
+    expect(rule('.ssis-problem-status > span')).toContain('grid-area: 1 / 1;')
+    expect(rule('.ssis-problem-status-reserve')).toContain('visibility: hidden;')
+    expect(rule('.ssis-problem-status-chip, .ssis-problem-status-room')).toContain('flex: none;')
+    expect(css).toMatch(/@container ssis-problems \(max-width: 560px\) \{ \.ssis-problem-status \[data-overflow-label\] \{ display: none; \} \}/)
+  })
+
   it('reserves extra height for the Data Flow toolbar when Data Viewers and Output are open', () => {
     const designer = readFileSync('src/renderer/src/ssis-studio/canvas/PackageDesignerTab.tsx', 'utf8')
     expect(designer).toContain('export const SSIS_DATA_FLOW_MIN_BODY_HEIGHT = 260')
-    expect(designer).toContain("const bottomDockMinPrimaryHeight = subTab === 'dataFlow' ? SSIS_DATA_FLOW_MIN_BODY_HEIGHT : SSIS_DESIGNER_MIN_BODY_HEIGHT")
-    expect(designer).toContain('useFlexPanes(designerMetrics.height, designerMetrics.headersHeight + bottomDockSashOverhead, bottomDockMinPrimaryHeight, bottomDockSpecs)')
+    expect(designer).toContain('minPrimaryBesidePanes(designerMetrics.height, bottomDockOverhead, SSIS_DATA_FLOW_MIN_BODY_HEIGHT, SSIS_DESIGNER_MIN_BODY_HEIGHT, bottomDockSpecs)')
+    expect(designer).toContain('useFlexPanes(designerMetrics.height, bottomDockOverhead, bottomDockMinPrimaryHeight, bottomDockSpecs)')
   })
 
   it('leaves a gap between the state and Heat Map badges of a box, and puts them side by side in a low one', () => {

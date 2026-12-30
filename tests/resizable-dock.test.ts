@@ -9,6 +9,7 @@ import {
   paneDragMax, saveSplitSize, splitOrientation, splitSizeKey,
   type FlexPaneSpec, type SplitBounds, type SplitSizeBounds
 } from '../src/renderer/src/kit/resizable-split'
+import { minPrimaryBesidePanes } from '../src/renderer/src/ssis-studio/layout/useFlexPanes'
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -827,5 +828,17 @@ describe('ResizableDock component', () => {
     expect(remainingBody).toBeGreaterThanOrEqual(260)
     // Subtracting the 34 px Data Flow toolbar still leaves at least 226 px for the diagram.
     expect(remainingBody - 34).toBeGreaterThanOrEqual(226)
+  })
+
+  it('gives the docks their own minimums before the Data Flow its extra height in a low window', () => {
+    const dock = (id: string, minSize: number, more: { readonly collapsed?: boolean; readonly collapsedSize?: number } = {}) => ({ id, open: true, size: 300, collapsed: false, collapsedSize: 0, storageKey: id, setSize: () => {}, bounds: { defaultSize: 300, minSize, maxSize: 760, minOtherSize: 160 }, ...more })
+    const panes = [dock('dataViewer', 160), dock('outputDock', 140), dock('connTray', 96, { collapsed: true, collapsedSize: 30 })]
+    const at = (height: number) => minPrimaryBesidePanes(height, 78, 260, 160, panes)
+    expect([740, 668, 600, 568, 400].map(at)).toEqual([260, 260, 192, 160, 160])
+    const height = 600, sizes = allocateFlexPanes(height, 78, at(height), panes.map(pane => ({ id: pane.id, desiredSize: pane.size, bounds: pane.bounds, collapsed: pane.collapsed, collapsedSize: pane.collapsedSize })))
+    expect([sizes.dataViewer.size, sizes.outputDock.size]).toEqual([160, 140])
+    // A closed dock needs no room, and before the first measurement nothing is known to be short.
+    expect(minPrimaryBesidePanes(600, 78, 260, 160, panes.map(pane => ({ ...pane, open: false })))).toBe(260)
+    expect(minPrimaryBesidePanes(undefined, 78, 260, 160, panes)).toBe(260)
   })
 })

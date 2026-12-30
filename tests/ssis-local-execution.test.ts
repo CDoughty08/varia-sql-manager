@@ -17,6 +17,7 @@ import { LongRunService } from '../src/renderer/src/services/long-runs'
 import { SsisStudioService } from '../src/renderer/src/ssis-studio/SsisStudioService'
 import AttachDebuggerBanner from '../src/renderer/src/ssis-studio/AttachDebuggerBanner'
 import RunBar, { ExecutionOutputDock, formatRunTime } from '../src/renderer/src/ssis-studio/RunBar'
+import { runBarClock } from '../src/renderer/src/ssis-studio/services/types'
 import ExecutionOutputLog, {
   buildExecutionOutputGroups,
   formatLogEntryForCopy,
@@ -1887,7 +1888,7 @@ describe('PR 8F — ExecutionOutputLog Grouped/Flat tree, Smart Auto-Expand, Jum
     expect(setTimeoutSpy.mock.calls.length).toBe(callsBefore)
   })
 
-  it('shows Starting the package… from the first moment and keeps click-time startedAtMs across started events (UI-151)', async () => {
+  it('shows Starting the package… from the first moment and counts the run from its request and its tasks from the engine clock (UI-151)', async () => {
     const startingDock = mountUi(createElement(ExecutionOutputDock, {
       open: true,
       activeTab: 'output',
@@ -1930,13 +1931,13 @@ describe('PR 8F — ExecutionOutputLog Grouped/Flat tree, Smart Auto-Expand, Jum
         ssisHostPid: 4242,
         skippedExecutableIds: []
       })
-      expect(studio1.getSnapshot().executionsByPackage['pkg-1']?.startedAtMs).toBe(clickTime1)
+      expect(studio1.getSnapshot().executionsByPackage['pkg-1']).toMatchObject({ requestedAtMs: clickTime1, startedAtMs: clickTime1 + 600 })
       resolveStart1({
         ok: true,
         value: { supported: true, runId: 'run-first', packageId: 'pkg-1', packageName: 'FirstRun', scope: 'package', targetBand: '16.0' }
       })
       await pending1
-      expect(studio1.getSnapshot().executionsByPackage['pkg-1']?.startedAtMs).toBe(clickTime1)
+      expect(studio1.getSnapshot().executionsByPackage['pkg-1']).toMatchObject({ requestedAtMs: clickTime1, startedAtMs: clickTime1 + 600 })
     } finally {
       nowSpy.mockRestore()
       studio1.dispose()
@@ -1958,7 +1959,7 @@ describe('PR 8F — ExecutionOutputLog Grouped/Flat tree, Smart Auto-Expand, Jum
     } as never)
     try {
       await studio2.startLocalExecution({ packageId: 'pkg-2', scope: 'package', pauseAtStart: false }, 'SecondRun', clickTime2)
-      expect(studio2.getSnapshot().executionsByPackage['pkg-2']?.startedAtMs).toBe(clickTime2)
+      expect(studio2.getSnapshot().executionsByPackage['pkg-2']).toMatchObject({ requestedAtMs: clickTime2, startedAtMs: clickTime2 + 650 })
       studio2.applyExecutionEvent({
         type: 'started',
         runId: 'run-second',
@@ -1969,10 +1970,83 @@ describe('PR 8F — ExecutionOutputLog Grouped/Flat tree, Smart Auto-Expand, Jum
         ssisHostPid: 4243,
         skippedExecutableIds: []
       })
-      expect(studio2.getSnapshot().executionsByPackage['pkg-2']?.startedAtMs).toBe(clickTime2)
+      expect(studio2.getSnapshot().executionsByPackage['pkg-2']).toMatchObject({ requestedAtMs: clickTime2, startedAtMs: clickTime2 + 650 })
     } finally {
       nowSpy2.mockRestore()
       studio2.dispose()
     }
+  })
+  describe('the clock of a run', () => {
+    const requested = 1_700_000_000_000
+    const at = (ms: number) => vi.spyOn(Date, 'now').mockReturnValue(requested + ms)
+    const ids = { runId: 'run', packageId: 'pkg' }
+    const started = { type: 'started', ...ids, packageName: 'Clock', scope: 'package', targetBand: '16.0', ssisHostPid: 1, skippedExecutableIds: [] } as const
+    const reply = { ok: true, value: { supported: true, ...ids, packageName: 'Clock', scope: 'package', targetBand: '16.0' } }
+    const studioWith = (startExecution: () => Promise<unknown>) => {
+      const none = () => () => {}
+      return new SsisStudioService({ ssisStudio: { onWorkspaceChanged: none, onRecentChanged: none, onExecutionEvent: none, startExecution } } as never)
+    }
+    const start = (studio: SsisStudioService) => studio.startLocalExecution({ packageId: 'pkg', scope: 'package', pauseAtStart: false }, 'Clock', requested)
+    const run = (studio: SsisStudioService) => studio.getSnapshot().executionsByPackage['pkg']
+    const bar = (exec: NonNullable<ReturnType<typeof run>>) => {
+      const clock = runBarClock(exec)
+      return mountUi(createElement(RunBar, {
+        status: exec.status, startedAtMs: clock.startedAtMs, elapsedMs: clock.elapsedMs, engineMs: clock.engineMs, selectedCount: 0, pauseAtStart: false, outputOpen: false, errorCount: 0, warningCount: 0,
+        problemErrorCount: 0, problemWarningCount: 0, onRunPackage: vi.fn(), onRunSelected: vi.fn(), onStop: vi.fn(), onTogglePauseAtStart: vi.fn(), onToggleOutput: vi.fn(), onToggleProblems: vi.fn(), onValidatePackage: vi.fn(), attachedViewerCount: 0
+      } as never)).querySelector<HTMLElement>('[data-testid="ssis-run-elapsed"]')!
+    }
+    afterEach(() => { vi.restoreAllMocks() })
+
+    it('ends no lower than it showed, and says what the package itself took', async () => {
+      const studio = studioWith(async () => reply)
+      at(400)
+      await start(studio)
+      at(1_000)
+      studio.applyExecutionEvent(started)
+      // The engine counts a task from its own start: 200 ms after the event is 200 ms into the run.
+      studio.applyExecutionEvent({ type: 'nodeStatus', ...ids, updates: [{ executableId: 'a', name: 'Load', status: 'running', startedAtMs: 0, nodeId: 'a', kind: 'Task' }] } as never)
+      at(1_200)
+      studio.flushPendingExecutionEvents()
+      studio.applyExecutionEvent({ type: 'rowCounts', ...ids, updates: [] })
+      studio.flushPendingExecutionEvents()
+      expect(studio.getSnapshot().perfByPackage['pkg']?.totalDurationMs).toBeLessThanOrEqual(200)
+      at(1_320)
+      studio.applyExecutionEvent({ type: 'completed', ...ids, status: 'succeeded', elapsedMs: 300, errorCount: 0, warningCount: 0, droppedEvents: 0, message: 'Done' })
+      expect(runBarClock(run(studio)!)).toEqual({ startedAtMs: requested, elapsedMs: 1_320, engineMs: 300 })
+      expect(studio.getSnapshot().perfByPackage['pkg']?.totalDurationMs).toBe(300)
+      const timer = bar(run(studio)!)
+      expect(timer.textContent).toContain('1.32')
+      expect(timer.title).toContain('The package itself ran for 300ms')
+      studio.dispose()
+    })
+
+    it('counts from its request too when it ends before the reply to its start', async () => {
+      let answer!: (value: unknown) => void
+      const studio = studioWith(() => new Promise(resolve => { answer = resolve }))
+      const pending = start(studio)
+      at(500)
+      studio.applyExecutionEvent(started)
+      at(700)
+      studio.applyExecutionEvent({ type: 'completed', ...ids, status: 'succeeded', elapsedMs: 200, errorCount: 0, warningCount: 0, droppedEvents: 0, message: 'Done' })
+      at(900)
+      answer(reply)
+      await pending
+      expect(run(studio)?.status).toBe('succeeded')
+      expect(runBarClock(run(studio)!)).toEqual({ startedAtMs: requested, elapsedMs: 700, engineMs: 200 })
+      studio.dispose()
+    })
+
+    it.each([
+      ['is refused', async () => ({ ok: true, value: { supported: false, reason: 'host-unavailable', message: 'No runner' } })],
+      ['fails', async () => ({ ok: false, error: { message: 'Backend lost' } })],
+      ['loses its backend', async () => { throw new Error('Backend lost') }]
+    ])('leaves nothing for the next run when a start %s', async (_name, startExecution) => {
+      const studio = studioWith(startExecution as () => Promise<unknown>)
+      await start(studio).catch(() => {})
+      at(60_000)
+      studio.applyExecutionEvent(started)
+      expect(runBarClock(run(studio)!).startedAtMs).toBe(requested + 60_000)
+      studio.dispose()
+    })
   })
 })

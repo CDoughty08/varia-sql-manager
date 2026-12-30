@@ -1143,7 +1143,7 @@ describe('PR 4 audit regressions — interop, shell, execution, performance & UI
       onJumpToDiagnostic: vi.fn()
     }))
     const staleChip = probMounted.host.querySelector<HTMLButtonElement>('.ssis-problem-status-chip')
-    expect(staleChip?.textContent).toContain('Validation stale')
+    expect(staleChip?.textContent).toBe('Out of date')
     act(() => { staleChip?.click() })
     expect(document.querySelector('.ssis-problem-status-popover')?.textContent).toContain('Package changed since last live COM validation')
     act(() => { staleChip?.click() })

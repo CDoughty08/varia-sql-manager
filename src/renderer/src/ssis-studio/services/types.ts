@@ -112,8 +112,12 @@ export interface SsisPackageExecutionState {
   readonly status: SsisExecutionStatus
   readonly targetBand?: SsisHostTargetBand
   readonly targetKind?: SsisExecutionTargetKind
+  /** When the runner said that the run started: zero on the engine's clock, which task times and `elapsedMs` count from. */
   readonly startedAtMs: number
+  /** When the run was asked for here, before its runner started: the Run Bar's clock counts from it. */
+  readonly requestedAtMs?: number
   readonly finishedAtMs?: number
+  /** The engine's own duration of the run. */
   readonly elapsedMs?: number
   readonly ssisHostPid?: number
   readonly scriptProxyPid?: number
@@ -127,6 +131,17 @@ export interface SsisPackageExecutionState {
   /** Older lines left out of `logs` to keep it within its limit. */
   readonly trimmedCount?: number
   readonly summary?: string
+}
+
+/**
+ * The Run Bar's clock for a run. It counts from the request, so launching the runner is in it, and its last figure is no
+ * less than the clock showed. `engineMs` is the engine's own duration, which the Timeline and the task times use.
+ */
+export function runBarClock(exec: Pick<SsisPackageExecutionState, 'startedAtMs' | 'requestedAtMs' | 'finishedAtMs' | 'elapsedMs'>): { readonly startedAtMs: number; readonly elapsedMs?: number; readonly engineMs?: number } {
+  const startedAtMs = exec.requestedAtMs ?? exec.startedAtMs
+  if (exec.elapsedMs === undefined) return { startedAtMs }
+  const shown = exec.finishedAtMs === undefined ? 0 : exec.finishedAtMs - startedAtMs
+  return { startedAtMs, elapsedMs: Math.max(exec.elapsedMs, shown), engineMs: exec.elapsedMs }
 }
 
 /** Whether a package's latest run is still going, also while it starts or is paused. */

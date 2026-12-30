@@ -186,7 +186,7 @@ export class SsisExecutionController {
     if (settled) this.host.patch({ executionsByPackage: settled.executionsByPackage, perfByPackage: settled.perfByPackage })
   }
 
-  async startLocalExecution(input: SsisStartExecutionInput, packageName: string, requestedStartedAtMs?: number): Promise<SsisStartExecutionResult> {
+  async startLocalExecution(input: SsisStartExecutionInput, packageName: string, requestedAtMs = Date.now()): Promise<SsisStartExecutionResult> {
     const ssis = this.host.api.ssisStudio
     if (!ssis?.startExecution) {
       return {
@@ -206,8 +206,7 @@ export class SsisExecutionController {
       this.host.patch({ liveViewersByPackage: nextLive })
     }
     const closings = this.viewerClosings.get(input.packageId)
-    const startTime = requestedStartedAtMs ?? Date.now()
-    const pendingToken = this.reducer.rememberPendingStart(input.packageId, startTime)
+    const pendingToken = this.reducer.rememberPendingStart(input.packageId, requestedAtMs)
     try {
       const result = unwrap(await ssis.startExecution(effectiveInput))
       if (this.host.isDisposed()) return result
@@ -219,7 +218,8 @@ export class SsisExecutionController {
           && (existing.status === 'succeeded' || existing.status === 'failed' || existing.status === 'cancelled')
         if (!alreadyTerminal) this.trackLocalLongRun(result.runId, result.packageName || packageName)
         if (!existing || existing.runId !== result.runId) {
-          const startedAtMs = this.reducer.consumePendingStart(input.packageId, pendingToken) ?? startTime
+          // Until `started` says when the engine's clock begins.
+          const startedAtMs = Date.now()
           const effectiveName = result.packageName || packageName
           const tracker = this.reducer.ensureLivePerfTracker(input.packageId, result.runId, effectiveName, startedAtMs, 'starting')
           const livePerfSnapshot = this.reducer.buildLiveSnapshotFromTracker(tracker, undefined, startedAtMs)
@@ -234,6 +234,7 @@ export class SsisExecutionController {
                 status: 'starting',
                 targetBand: result.targetBand,
                 startedAtMs,
+                requestedAtMs,
                 nodeStatuses: {},
                 pathRowCounts: {},
                 logs: [],

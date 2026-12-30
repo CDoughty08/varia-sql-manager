@@ -8912,6 +8912,7 @@ button.agent-alert-method[aria-pressed="true"] { background: var(--varia-chip-ac
 .ssis-bar-spacer { flex: 1; min-width: 8px; }
 .reserved-label { display: inline-grid; justify-items: center; white-space: nowrap; }
 button > [data-icon] + .reserved-label { justify-items: start; }
+.ssis-script-check { justify-items: start; }
 .reserved-label > span { grid-area: 1 / 1; }
 .reserved-label > [data-reserve] { visibility: hidden; }
 .reserved-label > [data-reserve]::after { content: attr(data-reserve); }
@@ -10192,7 +10193,15 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 .ssis-dock-tab.is-active { background: var(--varia-list-inactiveSelectionBackground); color: var(--varia-panelTitle-activeForeground); border-color: transparent; font-weight: 600; transition: none; }
 .ssis-problems-panel { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .ssis-problem-config-pill { font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); padding: 1px 6px; }
-.state-chip-trigger.ssis-problem-status-chip { max-width: 280px; min-width: 0; flex: 0 1 auto; padding: 0 var(--varia-space-2); border-radius: var(--varia-radius-pill); font-size: var(--varia-size-xs); font-weight: 600; }
+.ssis-problem-status { display: inline-grid; flex: none; align-items: center; justify-items: end; }
+.ssis-problem-status > span { grid-area: 1 / 1; display: inline-flex; align-items: center; gap: var(--varia-space-1); }
+.ssis-problem-status-reserve { visibility: hidden; }
+/* In a narrow panel the filters need the room of the chip's text to stay readable. */
+.ssis-problems-panel { container: ssis-problems / inline-size; }
+@container ssis-problems (max-width: 560px) { .ssis-problem-status [data-overflow-label] { display: none; } }
+@container ssis-problems (max-width: 320px) { .ssis-problem-status > span { gap: 0; } .ssis-problem-status :is(.ssis-problem-status-chip, .ssis-problem-status-room) { padding: 0 var(--varia-space-1); } }
+.ssis-problem-status-chip, .ssis-problem-status-room { display: inline-flex; align-items: center; gap: var(--varia-space-1); flex: none; height: 20px; padding: 0 var(--varia-space-2); border-radius: var(--varia-radius-pill); font-size: var(--varia-size-xs); font-weight: 600; white-space: nowrap; }
+.ssis-problem-status-room .codicon { font-size: var(--varia-glyph-sm); }
 .state-chip-trigger.ssis-problem-status-chip[data-tone="success"],
 .state-chip-trigger.ssis-problem-status-chip[data-tone="success"]:is(:hover, [aria-expanded="true"]) { background: var(--varia-statusPill-successBackground); color: var(--varia-statusPill-successForeground); }
 .state-chip-trigger.ssis-problem-status-chip[data-tone="warning"],
@@ -10201,16 +10210,14 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 .state-chip-trigger.ssis-problem-status-chip[data-tone="error"]:is(:hover, [aria-expanded="true"]) { background: var(--varia-statusPill-criticalBackground); color: var(--varia-statusPill-criticalForeground); }
 .state-chip-trigger.ssis-problem-status-chip[data-tone="info"],
 .state-chip-trigger.ssis-problem-status-chip[data-tone="info"]:is(:hover, [aria-expanded="true"]) { background: var(--varia-statusPill-infoBackground); color: var(--varia-statusPill-infoForeground); }
-.state-chip-trigger.ssis-problem-status-chip:has(> .ssis-problem-status-text[data-overflowed]) { padding: 0 var(--varia-space-1); }
 .state-chip-trigger.ssis-problem-status-chip[aria-expanded="true"] { outline: 1px solid var(--varia-focusBorder); outline-offset: -1px; }
-@media (forced-colors: active) { .state-chip-trigger.ssis-problem-status-chip { border: 1px solid CanvasText; } }
-.ssis-problem-status-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (forced-colors: active) { .ssis-problem-status-room, .state-chip-trigger.ssis-problem-status-chip { border: 1px solid CanvasText; } }
 .ssis-problem-status-popover { display: flex; flex-direction: column; gap: 6px; max-width: 420px; font-size: var(--varia-size-xs); line-height: 1.45; }
 .ssis-problem-status-popover-row { display: flex; align-items: flex-start; gap: 6px; color: var(--varia-foreground); }
 .ssis-problem-status-popover-row > [data-icon], .ssis-problem-status-popover-row > .codicon { flex: none; margin-top: 1px; }
 .ssis-problem-status-popover-row.is-error { color: var(--varia-errorForeground); }
 .ssis-problem-status-popover-row.is-warning { color: var(--varia-warningForeground); }
-.ssis-problem-status-popover-row.is-ok { color: var(--varia-statusPill-successForeground); }
+.ssis-problem-status-popover-row.is-success { color: var(--varia-statusPill-successForeground); }
 .ssis-problem-status-popover-row.is-info { color: var(--varia-statusPill-infoForeground); }
 .ssis-problems-list { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; padding: 2px 0; }
 .ssis-problem-row { display: grid; grid-template-columns: 18px 88px 62px 156px minmax(0, 1fr) 18px; gap: 8px; align-items: center; width: 100%; padding: 4px 10px; border: 0; background: transparent; color: var(--varia-foreground); font-family: var(--varia-font-ui); font-size: var(--varia-size-xs); text-align: left; cursor: default; }
