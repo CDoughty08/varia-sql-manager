@@ -30,6 +30,7 @@ import { useSsisDocumentToasts } from './use-document-toasts'
 import { EnvMatrixSessionStore } from './env-matrix/EnvMatrixSessionStore'
 import {
   buildProjectEnvPreview,
+  createIncludesBind,
   defaultActionForCell,
   envMatrixRowMatches,
   groupServerColumnSpecs,
@@ -83,6 +84,7 @@ interface TargetSyncPlan {
   readonly windowsAuthMessage?: string | null
   readonly queuedItems: readonly QueuedCellSync[]
   readonly operations: readonly SsisEnvSyncOperationInput[]
+  readonly createsBeforeBind: ReadonlyMap<number, QueuedCellSync>
 }
 
 function statusMeta(status: SsisEnvCellStatus): {
@@ -145,7 +147,8 @@ function shownLabel(options: readonly { readonly value: string; readonly label: 
 export function buildSyncOperationsForItems(
   queued: readonly QueuedCellSync[],
   localProjectName: string,
-  sensitiveValues?: Readonly<Record<string, string>>
+  sensitiveValues?: Readonly<Record<string, string>>,
+  createsBeforeBind?: Map<number, QueuedCellSync>
 ): SsisEnvSyncOperationInput[] {
   const ops: SsisEnvSyncOperationInput[] = []
   const boundKeys = new Set<string>()
@@ -169,10 +172,11 @@ export function buildSyncOperationsForItems(
         ...(effectiveValue !== undefined ? { value: effectiveValue } : {}),
         description: `Synced from ${localProjectName}`
       })
-      if (cell.projectDeployed && cell.needsBinding) {
+      if (createIncludesBind(cell)) {
         const bindKey = `${cell.connectionId}::${cell.projectFolderName}::${cell.projectName}::${row.rowId}::${varName}`
         if (!boundKeys.has(bindKey)) {
           boundKeys.add(bindKey)
+          createsBeforeBind?.set(ops.length - 1, item)
           ops.push({
             kind: 'bindParameterToEnvVar',
             folderName: cell.projectFolderName,
@@ -229,7 +233,8 @@ function buildTargetSyncPlans(
   const plans: TargetSyncPlan[] = []
   for (const [connectionId, items] of byConn.entries()) {
     const first = items[0]!.cell
-    const operations = buildSyncOperationsForItems(items, localProjectName, sensitiveValues)
+    const createsBeforeBind = new Map<number, QueuedCellSync>()
+    const operations = buildSyncOperationsForItems(items, localProjectName, sensitiveValues, createsBeforeBind)
     if (operations.length === 0) continue
     plans.push({
       connectionId,
@@ -238,10 +243,20 @@ function buildTargetSyncPlans(
       windowsAuthBlocked: first.windowsAuthBlocked,
       windowsAuthMessage: first.windowsAuthMessage,
       queuedItems: items,
+      createsBeforeBind,
       operations
     })
   }
   return plans
+}
+
+/** SSISDB stops at the first failure. Only an adjacent pair emitted for one cell proves its Bind is pending. */
+function failedBindAfterCreate(plan: TargetSyncPlan, result: SsisEnvApplySyncView): QueuedCellSync | undefined {
+  const index = result.appliedCount - 1
+  const created = result.steps?.[index], failed = result.steps?.[index + 1]
+  if (created?.operationIndex !== index || !created.ok || created.kind.toLowerCase() !== 'createvariable'
+    || failed?.operationIndex !== index + 1 || failed.ok !== false || failed.kind.toLowerCase() !== 'bindparametertoenvvar') return
+  return plan.createsBeforeBind.get(index)
 }
 
 const DRAFT_COMMIT_DEBOUNCE_MS = 250
@@ -534,6 +549,7 @@ export default function EnvMatrixTab({
     options?: {
       readonly onlyGroupKeys?: ReadonlySet<string>
       readonly preserveQueued?: boolean
+      readonly pendingBinds?: ReadonlyMap<QueuedCellSync, string>
     }
   ) => {
     if (specs.length === 0) return
@@ -608,11 +624,22 @@ export default function EnvMatrixTab({
         setQueuedMap({})
         setApplyResultsByConn({})
       } else {
-        setQueuedMap(prev => {
-          const refreshed = refreshQueuedSyncs(prev, mergeMultiServerEnvMatrices(sess.columnSpecs, sess.resultsByGroup))
-          for (const key of refreshed.resetKeys) sess.draftOverrides.delete(key)
-          return refreshed.queued
-        })
+        const queued = sess.queuedMap
+        const pending = new Map(options.pendingBinds)
+        for (const [item, value] of pending) {
+          if ((sess.draftOverrides.get(item.key) ?? item.draftValue) !== value) pending.delete(item)
+        }
+        const refreshed = refreshQueuedSyncs(queued, mergeMultiServerEnvMatrices(sess.columnSpecs, sess.resultsByGroup), pending)
+        for (const key of refreshed.resetKeys) sess.draftOverrides.delete(key)
+        setQueuedMap(refreshed.queued)
+        const removed = refreshed.resetKeys.filter(key => !refreshed.queued[key])
+        if (removed.length) {
+          const { row, cell } = queued[removed[0]!]!
+          const others = removed.length > 1 ? ` and ${removed.length - 1} more` : ''
+          const message = `Removed ${row.parameterName} on ${cell.serverLabel} (${cell.folderName}/${cell.environmentName})${others} from the sync queue because the action or target changed. Review the updated cells and select them again to sync.`
+          setError([...groupErrors, message].join(' · '))
+          if (options.pendingBinds) setApplyModalError(prev => [prev, message].filter(Boolean).join(' '))
+        }
         if (!includePkg) setQueuedMap(prev => {
           const next: Record<string, QueuedCellSync> = {}
           let changed = false
@@ -634,7 +661,7 @@ export default function EnvMatrixTab({
       sess.activeLoads = Math.max(0, sess.activeLoads - 1)
       if (!sess.disposed && sess.activeLoads === 0) setLoading(false)
     }
-  }, [activeStore, projectId, setApplyResultsByConn, setCatalogByConn, setError, setLoading, setQueuedMap, setResultsByGroup])
+  }, [activeStore, projectId, setApplyModalError, setApplyResultsByConn, setCatalogByConn, setError, setLoading, setQueuedMap, setResultsByGroup])
 
   // Initial discovery across open SQL Server connections when no columns have been configured yet.
   const sqlConnKey = useMemo(() => sqlConnections.map(c => c.id).join(','), [sqlConnections])
@@ -1061,6 +1088,7 @@ export default function EnvMatrixTab({
   )
 
   const handleGenerateScripts = async (onlyConnectionId?: string) => {
+    if (session.loading || session.applying) return
     const resolvedPlans = buildTargetSyncPlans(resolveQueuedWithLiveDrafts(queuedList), projectName)
     const plans = onlyConnectionId
       ? resolvedPlans.filter(p => p.connectionId === onlyConnectionId)
@@ -1151,7 +1179,7 @@ export default function EnvMatrixTab({
   }
 
   const handleApplyPlans = async (onlyConnectionId?: string) => {
-    if (!trusted) return
+    if (!trusted || session.loading || session.applying) return
     const plansToRun = (onlyConnectionId
       ? targetSyncPlans.filter(p => p.connectionId === onlyConnectionId)
       : targetSyncPlans
@@ -1194,6 +1222,7 @@ export default function EnvMatrixTab({
     const applyErrors: string[] = []
     const succeededKeys = new Set<string>()
     const appliedConnIds = new Set<string>()
+    const pendingBinds = new Map<QueuedCellSync, string>()
 
     try {
       for (const plan of hydratedPlans) {
@@ -1217,6 +1246,8 @@ export default function EnvMatrixTab({
             for (const item of plan.queuedItems) succeededKeys.add(item.key)
           } else {
             allSucceeded = false
+            const pending = failedBindAfterCreate(plan, res)
+            if (pending) pendingBinds.set(queuedMap[pending.key]!, pending.draftValue)
             applyErrors.push(`${plan.serverLabel}: ${res.errorMessage || 'SSISDB environment sync failed.'}`)
           }
         } catch (err) {
@@ -1261,7 +1292,8 @@ export default function EnvMatrixTab({
         if (refreshGroupKeys.size > 0 && !sess.disposed) {
           await loadColumns(sess.columnSpecs, sess.includePackageParams, {
             onlyGroupKeys: refreshGroupKeys,
-            preserveQueued: true
+            preserveQueued: true,
+            pendingBinds
           })
         }
       }
@@ -1342,6 +1374,10 @@ export default function EnvMatrixTab({
     () => targetSyncPlans.filter(p => !p.windowsAuthBlocked).length,
     [targetSyncPlans]
   )
+  const applyBlocked = applying ? undefined
+    : totalQueuedOperations === 0 ? 'No operations remain. Close this dialog and review the matrix.'
+    : !trusted ? 'Trust this folder to apply SSISDB environment changes.'
+    : readyPlansCount === 0 ? 'Direct sync requires Windows Authentication.' : undefined
   const summary = mergedMatrix?.summary
   const matrixNotices = [
     ...(blockedServerColumns.length > 0 ? [`Direct Apply Sync requires Windows Authentication (Error 27123) on ${[...new Set(blockedServerColumns.map(c => c.serverLabel))].join(', ')}. Generate Sync T-SQL remains available for SQL Workbench.`] : []),
@@ -1418,7 +1454,7 @@ export default function EnvMatrixTab({
         {...overflowItem}
         className="ui-button"
         data-control-variant="secondary"
-        disabled={scripting || totalQueuedOperations === 0}
+        disabled={loading || applying || scripting || totalQueuedOperations === 0}
         onClick={() => { void handleGenerateScripts() }}
       >
         <Icon name="code" />
@@ -1428,7 +1464,7 @@ export default function EnvMatrixTab({
       <button
         type="button"
         className="ui-button primary"
-        disabled={totalQueuedOperations === 0 || !mergedMatrix}
+        disabled={loading || applying || totalQueuedOperations === 0 || !mergedMatrix}
         onClick={() => { setApplyResultsByConn({}); setApplyModalError(''); setApplyModalOpen(true) }}
       >
         <Icon name={applying ? 'loading' : 'sync'} spin={applying} />
@@ -1776,7 +1812,7 @@ export default function EnvMatrixTab({
                   type="button"
                   className="ui-button ssis-mini-btn"
                   data-control-variant="secondary"
-                  disabled={applying || scripting}
+                  disabled={loading || applying || scripting}
                   onClick={() => { closeApplyModal(); void handleGenerateScripts(plan.connectionId) }}
                 >
                   <Icon name="code" />
@@ -1785,7 +1821,7 @@ export default function EnvMatrixTab({
                 {targetSyncPlans.length > 1 && <button
                   type="button"
                   className="ui-button primary ssis-mini-btn"
-                  disabled={applying || !trusted || plan.windowsAuthBlocked}
+                  disabled={loading || applying || !trusted || plan.windowsAuthBlocked}
                   onClick={() => { void handleApplyPlans(plan.connectionId) }}
                 >
                   Apply Target
@@ -1841,7 +1877,7 @@ export default function EnvMatrixTab({
             type="button"
             className="ui-button"
             data-control-variant="secondary"
-            disabled={applying || scripting}
+            disabled={loading || applying || scripting || totalQueuedOperations === 0}
             onClick={() => { closeApplyModal(); void handleGenerateScripts() }}
           >
             <Icon name="code" />
@@ -1858,15 +1894,13 @@ export default function EnvMatrixTab({
             <span>Trust folder</span>
           </button>}
           <span className="dialog-footer-spacer" />
-          {!applying && (!trusted || readyPlansCount === 0) && <span id={applyBlockedId} className="connect-unavailable-note">
-            {!trusted ? 'Trust this folder to apply SSISDB environment changes.' : 'Confirm production targets before applying.'}
-          </span>}
+          {applyBlocked && <span id={applyBlockedId} className="connect-unavailable-note">{applyBlocked}</span>}
           <button
             type="button"
             className="ui-button primary"
-            disabled={applying || !trusted || readyPlansCount === 0}
-            title={!applying ? (!trusted ? 'Trust this folder to apply SSISDB environment changes.' : readyPlansCount === 0 ? 'Confirm production targets before applying.' : undefined) : undefined}
-            aria-describedby={!applying && (!trusted || readyPlansCount === 0) ? applyBlockedId : undefined}
+            disabled={loading || applying || !trusted || readyPlansCount === 0}
+            title={applyBlocked}
+            aria-describedby={applyBlocked ? applyBlockedId : undefined}
             onClick={() => { void handleApplyPlans() }}
           >
             <Icon name={applying ? 'loading' : 'sync'} spin={applying} />

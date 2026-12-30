@@ -4,6 +4,7 @@
 
 ### Changes to everyday use
 
+- **Environment Matrix** removes a queued Create if a reload finds the variable already exists. Review the variable before choosing to bind the parameter.
 - **Add Variable** and **Edit Value** require a fresh sensitive value after you leave the tab. To save a blank String, select **Use an empty string**.
 - **Clone Environment** opens for sensitive variables named `constructor` or `toString`. If the environment editor stops, you can retry in that tab without reloading the workbench.
 - When **New Query** takes its target from Object Explorer, an unavailable selection opens a disconnected tab even if another server is connected.
