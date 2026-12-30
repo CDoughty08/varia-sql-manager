@@ -90,6 +90,11 @@ export function ssisContribution({ commands, explorer, ssisProperties, ssisCatal
     when: (args?: CommandArgs) => { const id = documentOf(args); return !!id && when(id) },
     run: async (args?: CommandArgs) => { const id = documentOf(args); if (id && when(id)) await action(id) }
   })
+  const variableRow = (args?: CommandArgs) => {
+    const menu = outputOf(args)
+    return menu?.live?.rows?.kind === 'ssisVariable' && menu.rowKey !== undefined && menu.element.isConnected
+      ? { rows: menu.live.rows, key: menu.rowKey } : undefined
+  }
   const referenceRows = (args?: CommandArgs) => {
     const menu = outputOf(args)
     return menu?.live?.rows?.kind === 'ssisReference' ? menu.live.rows : undefined
@@ -156,6 +161,10 @@ export function ssisContribution({ commands, explorer, ssisProperties, ssisCatal
     }),
     // Add and Remove Reference: from the References list's menu, its rows' actions (the list knows its document); from the
     // palette or a button, the document whose header runs them (`tabId`), else the active one.
+    ...(['editVariableValue', 'editVariableProperty', 'deleteVariable'] as const).map(action => commands.register(`ssis.${action}` as const, {
+      when: args => { const row = variableRow(args); return !!row?.rows.can(action, row.key) },
+      run: args => { const row = variableRow(args); if (row?.rows.can(action, row.key)) row.rows.run(action, row.key) }
+    })),
     ...(['addReference', 'removeReference'] as const).map(action => commands.register(action === 'addReference' ? 'ssis.addReference' : 'ssis.removeReference', referenceAction(action))),
     commands.register('ssis.newFolder', {
       when: args => {

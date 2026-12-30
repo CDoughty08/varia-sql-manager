@@ -406,6 +406,7 @@ describe('menu state', () => {
       'tableDesigner.setPrimaryKey', 'tableDesigner.removePrimaryKey', 'tableDesigner.insertColumn', 'tableDesigner.deleteColumn', 'tableDesigner.generateChangeScript', 'tableDesigner.properties', 'tableDesigner.stop',
       // The SSIS Catalog's Properties on its tree nodes, and the properties documents' Refresh (their header and F5).
       'ssis.folderProperties', 'ssis.projectProperties', 'ssis.packageProperties', 'ssis.environmentProperties', 'ssis.refreshProperties', 'ssis.addReference', 'ssis.removeReference',
+      'ssis.editVariableValue', 'ssis.editVariableProperty', 'ssis.deleteVariable',
       // SSISDB's Properties (its node's menu) and the Catalog Properties document's own verbs.
       'ssis.catalogProperties', 'ssisCatalogProperties.apply', 'ssisCatalogProperties.discard', 'ssisCatalogProperties.refresh', 'ssisCatalogProperties.stop',
       // The Database Properties document's header verbs.

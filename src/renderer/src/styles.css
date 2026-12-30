@@ -5166,6 +5166,20 @@ body:has(.modal-backdrop:not(.sub-dialog-backdrop)) .sub-dialog-backdrop::before
 .ssis-chip.warning { background: var(--varia-statusPill-warningBackground); color: var(--varia-statusPill-warningForeground); }
 .ssis-references-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-1); }
 .ssis-references-bar > button:first-child { border-color: var(--varia-button-border); }
+.ssis-environment-actions { display: flex; flex-wrap: wrap; gap: var(--varia-space-1); }
+.ssis-env-editor > .ssis-references-bar { position: sticky; top: 0; z-index: 6; background: var(--varia-editor-background); }
+.ssis-env-editor .rg-head { background: var(--varia-resultsGrid-headerBackground); }
+.document-facts-row > .ssis-env-status { flex: 0 1 14em; justify-content: flex-end; margin-right: var(--varia-space-4); }
+.document-facts-row > .ssis-env-status > .danger, .document-facts-row > .ssis-env-status > .danger:hover:not(:disabled) { color: var(--varia-errorForeground); }
+.document-facts-row > .ssis-properties-note { flex: 0 1 60%; margin-right: var(--varia-space-4); overflow-wrap: anywhere; }
+@container document-sections (max-width: 520px) {
+  .ssis-env-editor > .ssis-references-bar > button { padding-inline: var(--varia-space-1); }
+  .ssis-env-editor > .ssis-references-bar > button > [data-icon] { display: none; }
+}
+@container (max-width: 740px) {
+  .document-frame[data-ssis-document]:has(.ssis-environment-actions) .document-header { flex-wrap: wrap; }
+  .document-frame[data-ssis-document]:has(.ssis-environment-actions) .document-actions { flex: 1 1 100%; margin-left: 0; }
+}
 :is(.ssis-references-bar, .ssis-references-actions) button.danger, :is(.ssis-references-bar, .ssis-references-actions) button.danger:hover:not(:disabled) { color: var(--varia-errorForeground); }
 .ssis-references-panel { display: flex; flex-direction: column; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-3); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-lg); background: var(--varia-sideBar-background); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
 .ssis-references-panel h3 { margin: 0; font-size: var(--varia-size-md); font-weight: 600; overflow-wrap: anywhere; }
