@@ -2173,8 +2173,8 @@
         },
         "notificationsInfo.border": {
           "$ref": "#/definitions/value",
-          "description": "(Varia) Crisp 1 px border of info toasts, info popovers, and floating canvas HUDs. Default Dark $info/55, Light $info/45 (Dark #8f9cff8c, Light #4453d073).",
-          "markdownDescription": "(Varia) Crisp 1 px border of info toasts, info popovers, and floating canvas HUDs. Default Dark `$info/55`, Light `$info/45` (Dark `#8f9cff8c`, Light `#4453d073`)."
+          "description": "(Varia) Crisp 1 px border of informational toasts, grid cell badges, and floating canvas controls. Default Dark $info/55, Light $info/45 (Dark #8f9cff8c, Light #4453d073).",
+          "markdownDescription": "(Varia) Crisp 1 px border of informational toasts, grid cell badges, and floating canvas controls. Default Dark `$info/55`, Light `$info/45` (Dark `#8f9cff8c`, Light `#4453d073`)."
         },
         "notificationsInfo.glow": {
           "$ref": "#/definitions/value",
@@ -2183,8 +2183,8 @@
         },
         "notificationsSuccess.border": {
           "$ref": "#/definitions/value",
-          "description": "(Varia) Crisp 1 px border of success toasts and popovers. Default Dark $success/55, Light $success/45 (Dark #74d19c8c, Light #146f3b73).",
-          "markdownDescription": "(Varia) Crisp 1 px border of success toasts and popovers. Default Dark `$success/55`, Light `$success/45` (Dark `#74d19c8c`, Light `#146f3b73`)."
+          "description": "(Varia) Crisp 1 px border of success toasts. Default Dark $success/55, Light $success/45 (Dark #74d19c8c, Light #146f3b73).",
+          "markdownDescription": "(Varia) Crisp 1 px border of success toasts. Default Dark `$success/55`, Light `$success/45` (Dark `#74d19c8c`, Light `#146f3b73`)."
         },
         "notificationsSuccess.glow": {
           "$ref": "#/definitions/value",

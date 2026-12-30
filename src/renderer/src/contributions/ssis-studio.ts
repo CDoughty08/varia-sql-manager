@@ -5,6 +5,7 @@ import type { QuickInputService } from '../quickinput/QuickInputService'
 import { getSsisCanvasController, triggerSsisDataViewerFind } from '../ssis-studio/canvas/canvas-registry'
 import type { SsisDocumentService } from '../ssis-studio/SsisDocumentService'
 import type { SsisStudioService } from '../ssis-studio/SsisStudioService'
+import { solutionIcon } from '../ssis-studio/solution-icon'
 import { activeWorkspacesFromSnapshot, allProjectsOf, librariesAvailable, sharedScriptForNodeKey, sharedScriptOpenRequest } from '../ssis-studio/services/workspace-collection'
 
 function projectIdFrom(args: CommandArgs | undefined, ssisStudio: SsisStudioService): string | undefined {
@@ -182,7 +183,7 @@ export function ssisStudioContribution({
             label: entry.alias?.trim() || entry.name,
             description: entry.alias?.trim() ? `${entry.name} · ${entry.displayPath}` : entry.displayPath,
             tooltip: entry.displayPath,
-            icon: entry.kind === 'dtsx' ? 'file-code' : entry.kind === 'dtproj' ? 'ssis-package' : 'ssis-solution'
+            icon: solutionIcon(entry.kind)
           })),
           onDidAccept: item => { void ssisStudio.openRecent(item.id, 'add') }
         })

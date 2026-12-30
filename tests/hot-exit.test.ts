@@ -9,7 +9,7 @@ import { TargetService } from '../src/renderer/src/services/targets'
 import { ConnectionTargetService } from '../src/renderer/src/services/connection-targets'
 import { connectionDefaults } from '../src/shared/connections'
 import { connectionWorkspaceSchema } from '../src/shared/connection-targets'
-import { documentFixture } from './fixtures/documents'
+import { documentFixture, TestEditor } from './fixtures/documents'
 
 const cleanups: (() => void)[] = []
 afterEach(() => { cleanups.splice(0).forEach(cleanup => cleanup()) })
@@ -461,6 +461,97 @@ describe('Close All with BigQuery jobs', () => {
     expect(f.documents.get(bq.id)).toBeDefined()
     expect(f.documents.get(other.id)).toBeUndefined()
     expect(f.files.getSnapshot().error).toBe('1 query is still running and stayed open.')
+  })
+})
+
+describe('query positions on hot exit', () => {
+  function view(lineNumber: number, column: number, firstLine: number) {
+    const cursor = { inSelectionMode: true, selectionStart: { lineNumber: 1, column: 1 }, position: { lineNumber, column } }
+    return {
+      cursorState: [cursor, cursor],
+      viewState: { scrollLeft: 200, firstPosition: { lineNumber: firstLine, column: 4 }, firstPositionDeltaTop: -1 },
+      contributionsState: { privateState: 'must stay in memory' }
+    }
+  }
+
+  it('samples the primary caret and viewport again without rereading cached text or displacing a pin', () => {
+    const { documents } = fixture()
+    const query = documents.create('query.sql', 'one\ntwo\nthree', 'master')
+    documents.setPinned(query.id, true)
+    const editor = new TestEditor(), cache: KeptSessionCache = new Map()
+    documents.showIn(editor.asEditor(), query.id)
+    const read = vi.spyOn(documents, 'getText')
+    const capture = (budget?: number) => keptSession(documents, () => undefined, { cache, budget, pinnedOnly: true }).session.documents[0]!
+    editor.viewState = view(1, 3, 1)
+    const first = capture()
+    editor.viewState = view(1, 3, 3)
+    const scrolled = capture()
+    editor.viewState = view(2, 4, 3)
+    const moved = capture()
+    expect(first.position).toEqual({ line: 1, column: 3, firstLine: 1 })
+    expect(scrolled.position).toEqual({ line: 1, column: 3, firstLine: 3 })
+    expect(moved.position).toEqual({ line: 2, column: 4, firstLine: 3 })
+    expect(JSON.stringify(moved)).not.toMatch(/selection|cursorState|privateState|scrollLeft|contributions/i)
+    const bytes = utf8ByteLength(JSON.stringify(moved)) + 2
+    expect(capture(bytes)).toEqual(moved)
+    expect(capture(bytes - 1)).toEqual({ ...moved, position: undefined })
+    expect(read).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps an unseen query through another close, bounds it to reread text and applies it only on first display', () => {
+    const { documents } = fixture()
+    const query = documents.reopen({ name: 'short.sql', kind: 'sql', eol: 'lf', dirty: false, file: file('short.sql'), text: 'one\nx',
+      position: { line: 50, column: 25, firstLine: 20 } })
+    const other = documents.create('other.sql', 'SELECT 1', 'master')
+    const editor = new TestEditor()
+    documents.showIn(editor.asEditor(), other.id)
+    const captured = keptSession(documents, () => undefined).session.documents[0]!
+    expect(captured.position).toEqual({ line: 2, column: 2, firstLine: 2 })
+    expect(captured.text).toBeUndefined()
+    documents.showIn(editor.asEditor(), query.id)
+    const caret = { lineNumber: 2, column: 2 }
+    expect(editor.viewState?.cursorState).toEqual([{ inSelectionMode: false, selectionStart: caret, position: caret }])
+    expect(editor.viewState?.viewState.firstPosition.lineNumber).toBe(2)
+    expect(editor.focused).toBe(0)
+    editor.viewState = view(1, 2, 1)
+    documents.showIn(editor.asEditor(), other.id)
+    documents.showIn(editor.asEditor(), query.id)
+    expect(editor.viewState).toEqual(view(1, 2, 1))
+  })
+
+  it('inserts at an unseen restored caret without losing top padding on first display', () => {
+    const { documents } = fixture()
+    const query = documents.reopen({ name: 'query.sql', kind: 'sql', eol: 'lf', dirty: true, text: 'abc\ndef',
+      position: { line: 1, column: 2, firstLine: 1 } })
+    expect(documents.insertAtCaret(query.id, 'XYZ')).toBe(true)
+    expect(documents.getText(query.id)).toBe('aXYZbc\ndef')
+    const editor = new TestEditor()
+    documents.showIn(editor.asEditor(), query.id)
+    expect(editor.viewState?.viewState.firstPositionDeltaTop).toBe(editor.getTopForLineNumber(1))
+    expect(editor.viewState?.cursorState[0].position).toEqual({ lineNumber: 1, column: 5 })
+  })
+
+  it('restores both split panes independently, preserving top padding and giving explicit navigation priority', () => {
+    const { documents } = fixture()
+    const split = documents.openMultiQuery({ mode: 'cross', targets: [], sql: 'one\ntwo', bigQuerySql: 'three\nfour\nfive' })
+    const a = new TestEditor(), b = new TestEditor()
+    documents.showIn(a.asEditor(), split.id)
+    documents.showIn(b.asEditor(), split.id, 'secondary')
+    a.viewState = view(2, 2, 1)
+    b.viewState = view(3, 4, 2)
+    documents.detachDocument(split.id)
+    const saved = keptSession(documents, () => undefined).session.documents[0]!
+    expect(saved.position).toEqual({ line: 2, column: 2, firstLine: 1 })
+    expect(saved.secondaryPosition).toEqual({ line: 3, column: 4, firstLine: 2 })
+    const next = documents.reopen({ ...saved, text: saved.text! })
+    expect(documents.revealLine(next.id, 1, documents.revision(next.id), 'bigquery')).toBe(true)
+    documents.showIn(a.asEditor(), next.id)
+    documents.showIn(b.asEditor(), next.id, 'secondary')
+    expect(a.viewState?.viewState.firstPositionDeltaTop).toBe(a.getTopForLineNumber(1))
+    expect(a.viewState?.cursorState[0].position).toEqual({ lineNumber: 2, column: 2 })
+    expect(b.viewState?.cursorState[0].position).toEqual({ lineNumber: 3, column: 4 })
+    expect(b.position).toEqual({ lineNumber: 1, column: 1 })
+    expect(b.revealedLine).toBe(1)
   })
 })
 

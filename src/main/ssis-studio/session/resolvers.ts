@@ -5,6 +5,7 @@ import {
   normalizeCanonicalComparison,
   SsisPathViolationError
 } from '../../ssis-workspace-registry'
+import { folderLabelsOf } from './folder-labels'
 import {
   mapHostState,
   type ActiveProjectRecord,
@@ -288,10 +289,12 @@ export async function buildWorkspaceSnapshot(
   installedBands?: readonly SsisHostTargetBand[]
 ): Promise<SsisWorkspaceSnapshot> {
   const storage = await deps.vault.state()
-  const workspaces: SsisWorkspaceSnapshot[] = []
+  const open: { readonly path: string; readonly snapshot: SsisWorkspaceSnapshot }[] = []
   for (const sol of sessions.values()) {
-    workspaces.push(await buildSingleSolutionSnapshot(sol, deps, storage, installedBands))
+    open.push({ path: sol.canonicalPath, snapshot: await buildSingleSolutionSnapshot(sol, deps, storage, installedBands) })
   }
+  const labels = folderLabelsOf(open.map(({ path, snapshot }) => ({ name: snapshot.alias?.trim() || snapshot.name, path })))
+  const workspaces = open.map(({ snapshot }, index) => labels[index] ? { ...snapshot, folderLabel: labels[index] } : snapshot)
   const active = activeSolutionOf(sessions, activeSolutionId)
   if (!active) {
     return {

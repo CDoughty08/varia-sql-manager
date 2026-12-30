@@ -1,4 +1,6 @@
 import { useRef, useState, type AriaAttributes, type KeyboardEvent } from 'react'
+import type { IconId } from '../../../shared/icons'
+import Icon from '../Icon'
 import { useScrollRow } from './Chip'
 
 export interface Segment {
@@ -9,6 +11,8 @@ export interface Segment {
   /** The spoken name, where the label is an abbreviation. */
   readonly name?: string
   readonly title?: string
+  /** Drawn in place of the label where the surface's own style rules ask for it (`.segmented-text`), as in a bar too narrow for words. */
+  readonly narrowIcon?: IconId
   /** This value cannot be chosen now; the arrow keys pass over it. */
   readonly disabled?: boolean
 }
@@ -86,6 +90,6 @@ export default function Segmented({ id, labelledBy, label, segments, value, onCh
     {segments.map((segment, index) => <button key={segment.value} type="button" role="radio" className="segmented-option" data-value={segment.value}
       data-label={segment.widest && segment.widest.length >= segment.label.length ? segment.widest : segment.label} aria-label={segment.name} title={segment.title} aria-checked={index === chosen} disabled={disabled || segment.disabled} aria-disabled={busy || undefined}
       {...index === 0 && dataSetting ? { 'data-setting': dataSetting } : {}}
-      tabIndex={index === stop ? 0 : -1} onFocus={manual ? () => setFocused(index) : undefined} onClick={event => choose(segment.value, event.detail === 0)}>{segment.label}</button>)}
+      tabIndex={index === stop ? 0 : -1} onFocus={manual ? () => setFocused(index) : undefined} onClick={event => choose(segment.value, event.detail === 0)}>{segment.narrowIcon ? <><Icon name={segment.narrowIcon} /><span className="segmented-text">{segment.label}</span></> : segment.label}</button>)}
   </div>
 }

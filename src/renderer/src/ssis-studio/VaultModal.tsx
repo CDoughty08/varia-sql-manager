@@ -4,6 +4,7 @@ import { focusToReturn, returnFocusTo } from '../core/focus'
 import { useOptionalWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
 import DialogFooter from '../kit/DialogFooter'
+import EmptyState from '../kit/EmptyState'
 import DialogWindow, { closesDialogWindow, DialogHeading } from '../popouts/DialogWindow'
 import { trapFocus } from '../trap-focus'
 
@@ -99,13 +100,11 @@ export default function VaultModal({ vault, busy, onForget, onForgetAll, onClose
         {vault.warning && <p className="ssis-inline-warning" role="status">{vault.warning}</p>}
         {localError && <p className="connect-error" role="alert">{localError}</p>}
 
-        {vault.entries.length === 0 ? <div className="ssis-vault-empty">
-          <Icon name="lock" />
-          <div>
-            <strong>No saved project passwords</strong>
-            <span>Unlock an encrypted SSIS project with &ldquo;Remember in Varia encrypted storage&rdquo; checked to auto-unlock it next time.</span>
-          </div>
-        </div> : <div className="ssis-vault-list" role="list" aria-label="Saved project passwords">
+        {vault.entries.length === 0 ? <EmptyState
+          icon="lock"
+          title="No saved project passwords"
+          detail='Unlock an encrypted SSIS project with "Remember in Varia encrypted storage" checked to auto-unlock it next time.'
+        /> : <div className="ssis-vault-list" role="list" aria-label="Saved project passwords">
           {vault.entries.map(entry => <div key={entry.id} className="ssis-vault-row" role="listitem">
             <span className="ssis-vault-row-icon" aria-hidden="true"><Icon name="key" /></span>
             <div className="ssis-vault-row-copy">
@@ -158,7 +157,7 @@ export default function VaultModal({ vault, busy, onForget, onForgetAll, onClose
         >
           Forget All
         </button>}
-        trailing={<button ref={setCloseBtnEl} className="ui-button primary" type="button" disabled={busy} onClick={close}>Close</button>}
+        trailing={<button ref={setCloseBtnEl} className="ui-button" data-control-variant="secondary" type="button" disabled={busy} onClick={close}>Close</button>}
       />
     </div>
   </DialogWindow>

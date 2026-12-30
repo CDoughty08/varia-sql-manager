@@ -17,6 +17,7 @@ import Icon from '../Icon'
 import SearchField from '../kit/SearchField'
 import Segmented from '../kit/Segmented'
 import SsisComponentIcon from './SsisComponentIcon'
+import TrustBanner from './TrustBanner'
 
 export interface ConnectionManagersTabProps {
   readonly project: SsisProjectSummary | undefined
@@ -135,7 +136,7 @@ export default function ConnectionManagersTab({
   return <section className="ssis-cm-tab" aria-label="Connection Managers Studio">
     <div className="ssis-cm-toolbar" role="toolbar" aria-label="Connection Managers actions">
       {!isStandalone && project && <span className="ssis-pill info" title={`Active project: ${project.name}`}>
-        <Icon name="ssis-package" />
+        <Icon name="ssis-project" />
         <span>{project.name}</span>
       </span>}
       <button type="button" className="ui-button primary" onClick={onNewConnection}>
@@ -150,7 +151,7 @@ export default function ConnectionManagersTab({
         title={trusted ? 'Test all visible connection managers' : 'Trust the folder to test connections'}
         onClick={() => onTestAll(filtered)}
       >
-        <Icon name={testingIds.size > 0 ? 'loading' : trusted ? 'check' : 'lock'} spin={testingIds.size > 0} />
+        <Icon name={testingIds.size > 0 ? 'loading' : trusted ? 'beaker' : 'lock'} spin={testingIds.size > 0} />
         <span>Test All</span>
       </button>
       <button type="button" className="ui-button icon-button" title="Refresh Connection Managers" aria-label="Refresh Connection Managers" disabled={loading} onClick={onRefresh}>
@@ -176,20 +177,18 @@ export default function ConnectionManagersTab({
       <SearchField className="ssis-cm-search" label="Filter connection managers" placeholder="Filter by name, server, expression" value={query} onChange={setQuery} />
 
       <div className="ssis-cm-toolbar-spacer" />
-      <span className="ssis-cm-security-note">
+      <span className="ssis-cm-security-note" title="Secrets stay in backend memory & OS credential store — never plain text in Git.">
         <Icon name="shield" />
-        <span>Secrets stay in backend memory &amp; OS credential store — never plain text in Git.</span>
+        <span>Secrets stay in OS credential store, never in Git.</span>
       </span>
     </div>
 
-    {!trusted && <div className="ssis-cm-trust-strip" role="status">
-      <Icon name="warning" />
-      <span>Restricted Mode: Test Connection is disabled until this workspace folder is trusted.</span>
-      <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => onTrustWorkspace(project?.id)}>
-        <Icon name="workspace-trusted" />
-        <span>Trust Folder</span>
-      </button>
-    </div>}
+    {!trusted && <TrustBanner
+      role="status"
+      folderLabel={project?.name ?? standalonePackage?.name}
+      message="Test Connection is disabled until this workspace folder is trusted."
+      onTrust={() => onTrustWorkspace(project?.id)}
+    />}
 
     <div className="ssis-cm-scroll">
       {pending && connections.length === 0 ? <div className="ssis-cm-empty">
@@ -355,7 +354,7 @@ export default function ConnectionManagersTab({
                 title={`Open ${conn.name} in SQL Workbench`}
                 onClick={() => onOpenInSqlWorkbench(conn)}
               >
-                <span>Open in SQL Workbench</span>
+                <span>SQL Workbench</span>
                 <Icon name="arrow-right" />
               </button>}
             </div>}

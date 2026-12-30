@@ -22,7 +22,7 @@ export function projectIcon(project: SsisProjectSummary): IconId {
   if (project.state === 'locked') return 'lock'
   if (project.state === 'unloaded') return 'circle-slash'
   if (project.state === 'error') return 'warning'
-  return 'ssis-package'
+  return 'ssis-project'
 }
 
 export function isLinkedScriptPath(relativePath: string): boolean {
@@ -54,6 +54,12 @@ export function TreeIndent({ depth }: { readonly depth: number }) {
   return <span className="ssis-tree-indent" style={{ width: `${depth * 16}px` }} aria-hidden="true" />
 }
 
+/** Marks a row whose item has an unsaved change in Properties, or one under which the tree hides such an item. */
+export function UnsavedDot({ inside = false }: { readonly inside?: boolean }) {
+  const label = inside ? 'Contains unsaved changes' : 'Unsaved changes'
+  return <span className="dirty-dot" role="img" aria-label={label} title={label} />
+}
+
 function ProjectFolderRow({
   folderKey,
   folderKind,
@@ -63,6 +69,7 @@ function ProjectFolderRow({
   label,
   count,
   expanded,
+  hidesChanges = false,
   selectedNodeKey,
   tabIndexFor,
   onSelectNode,
@@ -76,6 +83,7 @@ function ProjectFolderRow({
   readonly label: string
   readonly count: number
   readonly expanded: boolean
+  readonly hidesChanges?: boolean
   readonly selectedNodeKey: string | null
   readonly tabIndexFor: (key: string) => number
   readonly onSelectNode: (key: string) => void
@@ -104,6 +112,7 @@ function ProjectFolderRow({
       <Icon name={expanded ? 'folder-opened' : 'folder'} />
     </span>
     <span className="ssis-tree-lbl">{label}</span>
+    {hidesChanges && <UnsavedDot inside />}
     <span className="ssis-tree-meta">{count}</span>
   </div>
 }
@@ -113,6 +122,7 @@ export function StandalonePackageRow({
   rootId,
   baseDepth = 0,
   selectedNodeKey,
+  dirty = false,
   tabIndexFor,
   onSelectNode,
   onOpenPackage
@@ -121,6 +131,7 @@ export function StandalonePackageRow({
   readonly rootId?: string
   readonly baseDepth?: number
   readonly selectedNodeKey: string | null
+  readonly dirty?: boolean
   readonly tabIndexFor: (key: string) => number
   readonly onSelectNode: (key: string) => void
   readonly onOpenPackage?: (pkg: { readonly id: string; readonly name: string; readonly projectId?: string }) => void
@@ -134,11 +145,12 @@ export function StandalonePackageRow({
     tabIndex={tabIndexFor(key)}
     data-ssis-node-key={key}
     {...(rootId ? { 'data-ssis-root-id': rootId } : {})}
+    {...(dirty ? { 'data-ssis-dirty': 'true' } : {})}
     aria-selected={selectedNodeKey === key}
     data-ssis-node-kind="package"
     data-ssis-package-id={pkg.id}
     data-ssis-relative-path={pkg.relativePath}
-    title={`${pkg.relativePath}${pkg.hasLayoutSidecar ? '\nIts layout is saved in .varia' : ''}`}
+    title={`${pkg.relativePath}${pkg.hasLayoutSidecar ? '\nIts layout is saved in .varia' : ''}${dirty ? '\nUnsaved changes in Properties' : ''}`}
     onClick={() => onSelectNode(key)}
     onDoubleClick={() => onOpenPackage?.({ id: pkg.id, name: pkg.name })}
   >
@@ -146,6 +158,7 @@ export function StandalonePackageRow({
     <span className="ssis-tree-tw" aria-hidden="true" />
     <span className="ssis-tree-ico" aria-hidden="true"><Icon name="ssis-package" /></span>
     <span className="ssis-tree-lbl">{pkg.name}</span>
+    {dirty && <UnsavedDot />}
     {pkg.hasLayoutSidecar && <span className="ssis-tree-tag is-layout">.varia</span>}
   </div>
 }
@@ -157,6 +170,8 @@ export function ProjectTreeGroup({
   query,
   expanded,
   selectedNodeKey,
+  dirtyDraftKeys,
+  hidingChanges,
   busy,
   tabIndexFor,
   onSelectNode,
@@ -175,6 +190,9 @@ export function ProjectTreeGroup({
   readonly query: string
   readonly expanded: Readonly<Record<string, boolean>>
   readonly selectedNodeKey: string | null
+  readonly dirtyDraftKeys?: ReadonlySet<string>
+  /** Rows under which the tree hides an unsaved change. */
+  readonly hidingChanges?: ReadonlySet<string>
   readonly busy: boolean
   readonly tabIndexFor: (key: string) => number
   readonly onSelectNode: (key: string) => void
@@ -190,6 +208,8 @@ export function ProjectTreeGroup({
   const rowMenuRef = useRowMenuTarget()
   const { project, filteredPackages, filteredConns, filteredScripts, filteredLayouts, paramsMatches } = entry
   const projKey = `project:${project.id}`
+  const isProjectDirty = Boolean(dirtyDraftKeys?.has(projKey))
+  const hidesChanges = Boolean(hidingChanges?.has(projKey))
   const isLoaded = project.state === 'loaded'
   const isLocked = project.state === 'locked'
   const isUnloaded = project.state === 'unloaded'
@@ -212,12 +232,13 @@ export function ProjectTreeGroup({
       tabIndex={tabIndexFor(projKey)}
       data-ssis-node-key={projKey}
       {...(rootId ? { 'data-ssis-root-id': rootId } : {})}
+      {...(isProjectDirty ? { 'data-ssis-dirty': 'true' } : {})}
       aria-expanded={isLoaded ? isExpanded : undefined}
       aria-selected={selectedNodeKey === projKey}
       data-ssis-node-kind="project"
       data-ssis-project-id={project.id}
       data-ssis-project-state={project.state}
-      title={project.error || `${project.name} (${project.deploymentModel} · ${formatSqlShort(project.targetServerVersion)} · ${project.protectionLevel})`}
+      title={project.error || `${project.name} (${project.deploymentModel} · ${formatSqlShort(project.targetServerVersion)} · ${project.protectionLevel})${isProjectDirty ? '\nUnsaved changes in Properties' : ''}${hidesChanges ? '\nContains unsaved changes' : ''}`}
       onClick={() => {
         onSelectNode(projKey)
         if (isLoaded) onToggleNode(projKey)
@@ -233,6 +254,7 @@ export function ProjectTreeGroup({
       <span className="ssis-tree-lbl">{project.name}</span>
 
       <span className="ssis-tree-badges">
+        {(isProjectDirty || hidesChanges) && <UnsavedDot inside={!isProjectDirty} />}
         {(isLoaded || isLocked) && <span className="ssis-tree-acts">
           <button
             type="button"
@@ -317,6 +339,7 @@ export function ProjectTreeGroup({
           label="Connection Managers"
           count={filteredConns.length}
           expanded={connExpanded}
+          hidesChanges={hidingChanges?.has(connFolderKey)}
           selectedNodeKey={selectedNodeKey}
           tabIndexFor={tabIndexFor}
           onSelectNode={onSelectNode}
@@ -324,6 +347,7 @@ export function ProjectTreeGroup({
         />
         {connExpanded && filteredConns.map(conn => {
           const key = `conn:${project.id}:${conn.id}`
+          const isConnDirty = Boolean(dirtyDraftKeys?.has(key))
           return <div
             key={key}
             className={`ssis-tree-row${selectedNodeKey === key ? ' is-selected' : ''}`}
@@ -332,11 +356,12 @@ export function ProjectTreeGroup({
             tabIndex={tabIndexFor(key)}
             data-ssis-node-key={key}
             {...(rootId ? { 'data-ssis-root-id': rootId } : {})}
+            {...(isConnDirty ? { 'data-ssis-dirty': 'true' } : {})}
             aria-selected={selectedNodeKey === key}
             data-ssis-node-kind="connection"
             data-ssis-project-id={project.id}
             data-ssis-connection-id={conn.id}
-            title={`${conn.name} (${conn.creationName})`}
+            title={`${conn.name} (${conn.creationName})${isConnDirty ? '\nUnsaved changes in Properties' : ''}`}
             onClick={() => onSelectNode(key)}
             onDoubleClick={() => onOpenNode?.(key)}
           >
@@ -344,6 +369,7 @@ export function ProjectTreeGroup({
             <span className="ssis-tree-tw" aria-hidden="true" />
             <span className="ssis-tree-ico" aria-hidden="true"><Icon name="plug" /></span>
             <span className="ssis-tree-lbl">{conn.name}</span>
+            {isConnDirty && <UnsavedDot />}
             {conn.hasSensitive && <span className="ssis-tree-tag" title="Contains sensitive credentials"><Icon name="lock" /></span>}
           </div>
         })}
@@ -359,6 +385,7 @@ export function ProjectTreeGroup({
           label="SSIS Packages"
           count={filteredPackages.length}
           expanded={pkgExpanded}
+          hidesChanges={hidingChanges?.has(pkgFolderKey)}
           selectedNodeKey={selectedNodeKey}
           tabIndexFor={tabIndexFor}
           onSelectNode={onSelectNode}
@@ -366,6 +393,7 @@ export function ProjectTreeGroup({
         />
         {pkgExpanded && filteredPackages.map(pkg => {
           const key = `pkg:${project.id}:${pkg.id}`
+          const isPkgDirty = Boolean(dirtyDraftKeys?.has(`package:${pkg.id}`))
           return <div
             key={key}
             className={`ssis-tree-row${selectedNodeKey === key ? ' is-selected' : ''}`}
@@ -374,13 +402,14 @@ export function ProjectTreeGroup({
             tabIndex={tabIndexFor(key)}
             data-ssis-node-key={key}
             {...(rootId ? { 'data-ssis-root-id': rootId } : {})}
+            {...(isPkgDirty ? { 'data-ssis-dirty': 'true' } : {})}
             aria-selected={selectedNodeKey === key}
             data-ssis-node-kind="package"
             data-ssis-project-id={project.id}
             data-ssis-package-id={pkg.id}
             data-ssis-package-entry-point={pkg.entryPoint ? 'true' : 'false'}
             data-ssis-relative-path={pkg.relativePath}
-            title={`${pkg.relativePath} (${pkg.executableCount} executables)${pkg.hasLayoutSidecar ? '\nIts layout is saved in .varia' : ''}`}
+            title={`${pkg.relativePath} (${pkg.executableCount} executables)${pkg.hasLayoutSidecar ? '\nIts layout is saved in .varia' : ''}${isPkgDirty ? '\nUnsaved changes in Properties' : ''}`}
             onClick={() => onSelectNode(key)}
             onDoubleClick={() => onOpenPackage?.({ id: pkg.id, name: pkg.name, projectId: project.id })}
           >
@@ -388,6 +417,7 @@ export function ProjectTreeGroup({
             <span className="ssis-tree-tw" aria-hidden="true" />
             <span className="ssis-tree-ico" aria-hidden="true"><Icon name="ssis-package" /></span>
             <span className="ssis-tree-lbl">{pkg.name}</span>
+            {isPkgDirty && <UnsavedDot />}
             {pkg.entryPoint && <span className="ssis-tree-tag">Entry</span>}
             {pkg.hasLayoutSidecar && <span className="ssis-tree-tag is-layout">.varia</span>}
           </div>

@@ -258,25 +258,31 @@ describe('BigQueryJobCard in MessagesView', () => {
 
   it.each([
     { pane: 'a tall pane, below the header that stays over them', height: 200, scrolls: false, detailsTop: 70 },
-    { pane: 'a pane its wrapped header would fill, at the top as the header scrolls away', height: 70, scrolls: true, detailsTop: 0 }
-  ])('opens Job details in $pane, scrolling only the jobs', ({ height, scrolls, detailsTop }) => {
+    { pane: 'a pane its wrapped header would fill, at the top as the header scrolls away', height: 70, scrolls: true, detailsTop: 0 },
+    { pane: 'a narrow split with two output toolbar rows', height: 34, drawn: 33.6875, scrolls: true, detailsTop: 0, closedScroll: 38 }
+  ])('opens Job details in $pane, scrolling only the jobs', ({ height, drawn = height, scrolls, detailsTop, closedScroll = 8 }) => {
     const { host } = setup(sampleJob())
     const body = host.querySelector<HTMLElement>('.messages')!, head = body.querySelector<HTMLElement>('.bq-job-card-head')!
     const box = (element: Element, top: () => number, size: number) => { element.getBoundingClientRect = () => new DOMRect(0, top(), 500, size) }
     // The dock's body starts 600 px down and is scrolled to its end; the card's header is 71 px tall, the details 300.
     Object.defineProperty(head, 'offsetHeight', { configurable: true, value: 71 })
     Object.defineProperty(body, 'clientHeight', { configurable: true, value: height })
-    box(body, () => 600, height)
+    box(body, () => 600, drawn)
     box(host.querySelector('.bq-job-card')!, () => 608 - body.scrollTop, 400)
     const into = vi.spyOn(Element.prototype, 'scrollIntoView'), rect = Element.prototype.getBoundingClientRect
     cleanups.add(() => { into.mockRestore(); Element.prototype.getBoundingClientRect = rect })
     Element.prototype.getBoundingClientRect = function () { return this.classList.contains('bq-job-details') ? new DOMRect(0, 780 - body.scrollTop, 500, 300) : rect.call(this) }
-    const toggle = () => act(() => { [...head.querySelectorAll('button')].find(button => /Job details|Hide job details/.test(button.textContent!))!.click() })
+    const button = [...head.querySelectorAll('button')].find(button => button.textContent?.includes('Job details'))!
+    box(button, () => (scrolls ? 608 - body.scrollTop : Math.max(600, 608 - body.scrollTop)) + 38, 24)
+    const toggle = () => act(() => { button.click() })
     toggle()
     expect([head.hasAttribute('data-scrolls'), body.querySelector('.bq-job-details')!.getBoundingClientRect().top - 600, into.mock.calls.length]).toEqual([scrolls, detailsTop, 0])
-    // Closed again, the header is whole.
+    // Closed again, show the entire header when it fits and at least the disclosure when it doesn't.
+    body.scrollTop = 180 // Further into a long card, the sticky button stays pinned above its details.
     toggle()
-    expect([body.querySelector('.bq-job-details'), body.scrollTop]).toEqual([null, 8])
+    expect([body.querySelector('.bq-job-details'), body.scrollTop]).toEqual([null, closedScroll])
+    expect(button.getBoundingClientRect().top).toBeGreaterThanOrEqual(600)
+    expect(button.getBoundingClientRect().bottom).toBeLessThanOrEqual(600 + drawn)
   })
 
   it('inserts into the secondary GoogleSQL model in Cross-Engine Split mode without mutating the primary T-SQL model', () => {

@@ -78,7 +78,7 @@ export function buildFilteredSolutions(
       }
     }).filter(entry => entry.visible)
 
-    const solutionMatches = matchesQuery(query, ws.name, ws.alias ?? '', ws.displayLocation)
+    const solutionMatches = matchesQuery(query, ws.name, ws.alias ?? '', ws.folderLabel, ws.displayLocation)
     const hasVisibleChild = filteredSharedScripts.length > 0
       || filteredBlueprints.length > 0
       || (!query && solBlueprints.length > 0)
@@ -98,6 +98,35 @@ export function buildFilteredSolutions(
       loading: ws.solutionId !== undefined && librariesLoading.includes(ws.solutionId)
     }
   }).filter(entry => entry.visible)
+}
+
+/** The rows to mark for unsaved changes the tree does not show: of each such item, the nearest row above it that is shown. */
+export function parentsOfHiddenChanges(
+  openWorkspaces: readonly SsisWorkspaceSnapshot[],
+  dirty: ReadonlySet<string>,
+  visible: ReadonlySet<string>
+): ReadonlySet<string> {
+  const parents = new Set<string>()
+  if (dirty.size === 0) return parents
+  const mark = (dirtyKey: string, row: string, ...above: readonly string[]) => {
+    if (!dirty.has(dirtyKey) || visible.has(row)) return
+    const shown = above.find(key => visible.has(key))
+    if (shown) parents.add(shown)
+  }
+  openWorkspaces.forEach((ws, idx) => {
+    const solution = `solution:${ws.solutionId ?? `workspace-${idx}`}`
+    if (ws.standalonePackage) mark(`package:${ws.standalonePackage.id}`, `pkg:${ws.standalonePackage.id}`, solution)
+    for (const project of ws.projects) {
+      const row = `project:${project.id}`
+      mark(row, row, solution)
+      for (const pkg of project.packages) mark(`package:${pkg.id}`, `pkg:${project.id}:${pkg.id}`, `folder:${project.id}:packages`, row, solution)
+      for (const conn of project.connectionManagers) {
+        const key = `conn:${project.id}:${conn.id}`
+        mark(key, key, `folder:${project.id}:connections`, row, solution)
+      }
+    }
+  })
+  return parents
 }
 
 export function collectVisibleRowKeys(

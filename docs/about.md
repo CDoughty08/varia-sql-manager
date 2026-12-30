@@ -6,8 +6,8 @@ opens the system About panel with Varia's name and running version. It is availa
 or a working SQL backend. About opens in a small fixed-size window of its own over the main window, which stays usable
 beside it; Help › About Varia again brings it forward (see [dialog windows](popout-windows.md#dialog-windows)).
 
-The dialog shows the running version, operating-system platform and the update state the status bar shows; opening it
-does not start a check. Development builds say they do not check for updates. A last successful check is described as
+The description under the product name lists SQL Server and BigQuery. The dialog shows the running version,
+operating system and the same update status as the status bar. Opening it does not start a check. Development builds say they do not check for updates. A last successful check is described as
 the last check, not as proof that no newer release exists.
 
 The update button offers **Check for Updates**, **Download Update** or **Restart to Update** when available.

@@ -11,7 +11,9 @@
 ### Fixes
 
 - **Typing after a query tab click** goes to that query, even when it was already selected. Backspace and Delete edit the text. To rename with the mouse, double-click the tab or use its menu. F2 still renames a tab reached with the keyboard.
+- **Renamed query tabs** show the full custom name in the tooltip above the file path or the original tab name.
 - **Clear all snapshots removed pinned plans without asking:** In Plan History it now asks first when a plan is pinned. The keyboard focus stays in the toolbar afterwards.
+- **Reopened queries** return to the caret and scroll position you left in each tab, including both panes of a split Cross-Engine query.
 - **Plan comparison toggles that did not look pressed:** Differences and Pairing list now look pressed while they are on, and Compare selected plans is the filled button.
 - **Plan comparison** prompts you to choose two plans, skips zero counts and labels saved files by name and revision. The bars beside changed operators stay the same width in both lists, even when selected.
 - **Match count cut off in the plan outline:** It now reads "20 matches", or "20 ranked" when the operators are ranked.
@@ -33,11 +35,13 @@
 - **Controls of different heights:** The Pivot panel, the column filter, the plan outline and the Script button of dialogs now have controls of the standard height.
 - **Empty check boxes and radio buttons** now match the fill and border of nearby text fields. In Dark, a gray box could look disabled.
 - **Varia freezing when Object Explorer moves to its own window:** With thousands of objects loaded in the tree, Move into New Window stopped every Varia window for 10 seconds or more. The window now opens at once, however many objects are loaded.
+- **Pinned** shows one pin icon and the object count on the right. **Pin Object** and **Unpin Object** still appear when you search the command palette for “Server Favorites”.
 - Object Explorer keeps its connection count when you return from SSIS Studio and explains which servers Reconnect All skips. Search filters and the Jobs menu use consistent labels. BigQuery Properties and Search Objects both offer **Show CREATE Statement** before a billed read.
 - The Search options popover now has the same rounded corners as other popovers. Changed settings stand out in Properties, dialog facts have visible separators, and Peek has an even focus ring. Editing a Table Designer cell keeps the text in place with one focus ring.
 - **Visible rows counted as hidden in a comparison:** With Changes only, rows that differ only by collation stay in view but were counted as hidden.
 - **Messages opening at the top after a run with errors:** The Messages tab now shows the first error the first time you open it after the run. After that it keeps your place.
 - **The error mark missing in a narrow output pane:** The Messages tab lost its error mark when the output was narrower than 800 pixels. It now shows a red dot.
+- **BigQuery popovers:** Session and Parameters share a plain frame. Colored borders and glows draw attention to warnings and errors.
 - **Re-run of an expired BigQuery result looking like an error:** Its progress was red, and it said that the query was running while Varia was still estimating it or asking about the cost. The strip now says that the query is being estimated until it runs, in the normal colour. The toolbar says Executing while the query runs, without the numbers of the run before.
 - **Keyboard focus lost in the results search:** Choosing Cells, Columns or Both took the focus out of the search box.
 - **No position when searching column names:** The count now says which match you are at, such as "2 of 5".
@@ -112,6 +116,7 @@
 - **Buttons cut off on the BigQuery job card:** With the output on the right in a small window, the card's last buttons ran past its edge. They now move to another row.
 - **BigQuery cost prompts and warnings** now show each estimate once and keep Run and Cancel in place when you change where **Don't ask again** applies. The warning badge sits next to the estimate. When a project cannot be found, the suggestion to check the project ID starts a new sentence.
 - **AutoRecover and Save Changes** keep the file name visible when a long path needs shortening.
+- **About Varia** names both SQL Server and BigQuery in the product description.
 - **About Varia** now distinguishes checking for updates from downloading and preparing one. The update button lines up with the status text.
 - **Keyboard focus lost after using the BigQuery Session chip:** Choosing a mode or pressing Close with the mouse left the focus nowhere, so F5 and typing did nothing. The focus now stays in the query. If you opened the popover with the keyboard, it goes back to the chip.
 - **BigQuery Session popover cut off with many temp tables:** In a short window, the mode switch, Reset and Close were past the bottom edge. The popover now stays inside the window and its list of temp tables scrolls.
@@ -128,6 +133,21 @@
 - **The sample Data Viewer in the SSIS Studio guide** now lines up amounts on the right and shows only the buttons you can use.
 - **Comparison cards in the SSIS Studio guide** now appear in pairs, or one per row in a narrow window.
 - **Column Lineage saying there are no columns while a Data Flow loads:** The pane, and its Diagnostics tab, now say that they are loading, or that the Data Flow could not be loaded.
+- **Unsaved changes in Solution Explorer:** Projects, connections and closed packages changed in Properties now have the unsaved dot. When the changed item is out of sight in a closed folder, project or solution, the dot is on that instead.
+- **Open solutions with the same name** now show the folder that tells them apart, in Solution Explorer, tabs, the status bar and notices.
+- **Find in Solution in a small window or a side pane:** The search box, the categories and the lists stay in view without a scroll bar. Where space is tight, labels get shorter or become icons, and pointing at one shows its full name.
+- **Search counts moving the results:** Searching again no longer wraps the counts onto a second row.
+- **Properties beside Column Lineage** no longer repeats its title and Close button, and the list of objects keeps its width when another tab comes to the front.
+- **Two Close buttons on a pane in its own window:** Properties and Column Lineage now show one.
+- **Setting a secret in Project.params** puts the cursor in the field, and back on the button when you are done. If the value is refused, the cursor stays in the field.
+- **SSISDB Override Preview in Project.params** is wider and scrolls into view when you choose an environment. Point at a cut-off value to read it all.
+- **Environment Matrix** keeps its toolbar and the More actions button in view in a small window.
+- **Connection Manager cards** no longer cut off the expression button, and SQL Workbench stays on the same row as the other buttons.
+- **New SSIS Project** keeps its fields in place when you switch between a new solution and the open one, and opens with all of them in view.
+- **Recent SSIS items that were moved or deleted:** The message now gives the name of the missing file.
+- **Restricted Mode notices** in SSIS Studio now look alike and name the solution or project they are about.
+- **Icons in SSIS Studio:** Solutions, projects and packages each have one icon wherever they are listed.
+- **Remote Execution Hosts:** Its fields and Show buttons are now as high as those in other SSIS dialogs.
 - **Hard to read button labels under the pointer:** Pointing at Run Profile, the main button in the IntelliSense popover or the new rows button of a live grid changed only part of its colors. The label now stays readable in both themes.
 - **Options search missed parts of some pages:** Searching Options now finds the SQL formatting rules and profile commands, Clear History, the proxy sign-in, the hint visibility presets, the theme choices, the tab styles, the live previews, the toolbar of Shortcuts and everything on the Remote Execution Host page. Each result has a button that opens its page. Searching for "remote execution host" no longer lists the page in the tree while the results say that nothing matches.
 - **Options** offers **Use in SQL Query Editor** when a two-part shortcut needs that scope. The Shortcuts table has a taller header, selected keys keep their outlines, and an empty Mouse view offers **Clear filters**.

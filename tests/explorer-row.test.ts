@@ -186,6 +186,22 @@ describe('Object Explorer row visuals', () => {
     expect(markup).toContain('transform:translateY(52px)')
     expect(render(node())).toContain('<span class="oe-end"></span>')
   })
+  it('gives Pinned one pin icon and the same count and description as a listing folder', () => {
+    const pinned = node({ kind: 'folder', syntheticKind: 'pinnedFolder', icon: 'folder', label: 'Pinned', total: 2 })
+    for (const expanded of [false, true]) {
+      const markup = render({ ...pinned, expanded })
+      expect(markup).toContain('class="explorer-row folder oe-pinned-folder counted"')
+      expect(markup.match(/data-icon="[^"]+"/g)).toEqual(['data-icon="pinned"'])
+      expect(markup).toContain('aria-label="Pinned"')
+      expect(markup).toContain('aria-description="2 items"')
+      expect(markup).toContain('<span class="oe-end"><span class="oe-count" aria-hidden="true">2</span></span>')
+    }
+    expect(rowTooltip({ ...pinned, total: 1 })).toBe('Pinned\n1 item')
+    expect(itemCount({ ...pinned, syntheticKind: 'connectionFolder' })).toBeUndefined()
+    const item = render(node({ pinnedItem: true }), { actions: { ...actions, unpin: vi.fn() } })
+    expect(item).toContain('title="Unpin Object"')
+    expect(item).toContain('aria-label="Unpin dbo.Orders"')
+  })
   it('mark a row that ends with a count, and say its indent, which its name\'s room depends on', () => {
     const markup = render(tables({ level: 4, total: 13 }))
     expect(markup).toContain('class="explorer-row folder counted"')

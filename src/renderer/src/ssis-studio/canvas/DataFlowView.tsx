@@ -38,8 +38,10 @@ import {
   projectByIdInWorkspaces,
   sharedScriptsForSolution,
   solutionForPackage,
-  solutionForProject
+  solutionForProject,
+  solutionDisplayName
 } from '../services/workspace-collection'
+import TrustBanner from '../TrustBanner'
 import type { SsisCanvasTarget } from '../../menus/targets'
 import { useMenuTarget } from '../../menus/useMenuTarget'
 import type { Camera } from '../../plans/geometry'
@@ -418,7 +420,7 @@ export default function DataFlowView({
   const [promoteScriptComp, setPromoteScriptComp] = useState<SsisDataFlowComponentDto | null>(null)
   const [availableScriptVariables, setAvailableScriptVariables] = useState<readonly SsisScriptVariableOption[]>([])
   const initialTierByCompRef = useRef<Map<string, SsisScriptTier>>(new Map())
-  const workspaceSolutionName = useServiceSelector(ssisStudio, s => s.workspace.name)
+  const workspaceSolutionName = useServiceSelector(ssisStudio, s => solutionDisplayName(s.workspace))
 
   // Explicit user-triggered Metadata Refresh drawer state (NEVER auto-runs on package/task open!)
   const [refreshOpen, setRefreshOpen] = useState(false)
@@ -3618,20 +3620,12 @@ export default function DataFlowView({
         </button>
       </div>
 
-      {!workspaceTrusted && <div className="ssis-cm-trust-note" role="alert">
-        <Icon name="lock" />
-        <span>
-          Metadata Refresh never auto-runs and is blocked in Restricted Mode. Trust the folder to run live SQL Server (<code>sp_describe_first_result_set</code>), Flat File inference, or Windows SSIS Host metadata inspection.
-        </span>
-        <button
-          type="button"
-          className="ui-button primary"
-          onClick={() => { void ssisStudio.trustWorkspace(packageGraph.projectId) }}
-        >
-          <Icon name="workspace-trusted" />
-          <span>Trust Folder</span>
-        </button>
-      </div>}
+      {!workspaceTrusted && <TrustBanner
+        role="alert"
+        folderLabel={ownerProject?.name ?? workspaceSolutionName}
+        message={<>Metadata Refresh never auto-runs and is blocked in Restricted Mode. Trust the folder to run live SQL Server (<code>sp_describe_first_result_set</code>), Flat File inference, or Windows SSIS Host metadata inspection.</>}
+        onTrust={() => { void ssisStudio.trustWorkspace(packageGraph.projectId) }}
+      />}
 
       <div className="ssis-df-refresh-grid">
         <label className="ssis-df-field">
