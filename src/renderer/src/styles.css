@@ -16316,9 +16316,9 @@ button.agent-job-diff-step-btn[aria-pressed="true"], .agent-job-diff-step-btn[ar
 .agent-preflight-select { max-width: 260px; }
 
 /* ── SQL Formatter Studio & Live Preview (QOL-07d) ── */
-.sql-fmt-studio { container: formatter / inline-size; display: flex; flex-direction: column; gap: var(--varia-space-2); margin-bottom: var(--varia-space-3); }
-.sql-fmt-profile-bar { display: flex; flex-direction: column; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-3); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-panel-background); }
-.sql-fmt-profile-row { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); flex-wrap: wrap; }
+.sql-fmt-studio { container: formatter / inline-size; display: flex; flex-direction: column; gap: var(--varia-space-1); margin-bottom: var(--varia-space-3); }
+.sql-fmt-profile-bar { display: flex; flex-direction: column; gap: var(--varia-space-1); padding: var(--varia-space-1) var(--varia-space-2); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-panel-background); }
+.sql-fmt-profile-row { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-1) var(--varia-space-2); flex-wrap: wrap; }
 .sql-fmt-profile-subrow { padding-top: var(--varia-space-1); border-top: 1px solid var(--varia-panel-border); }
 .sql-fmt-profile-picker { flex: 1 1 auto; max-width: 100%; display: flex; align-items: center; gap: var(--varia-space-2); flex-wrap: wrap; }
 .sql-fmt-profile-actions { display: inline-flex; align-items: center; gap: var(--varia-space-1); flex-wrap: wrap; }
@@ -16328,13 +16328,13 @@ button.agent-job-diff-step-btn[aria-pressed="true"], .agent-job-diff-step-btn[ar
 .sql-fmt-inline-form { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-2); }
 .sql-fmt-inline-input { max-width: 240px; }
 .sql-fmt-char-count { font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); font-variant-numeric: tabular-nums; white-space: nowrap; }
-.sql-fmt-extends-group { display: inline-flex; align-items: center; gap: var(--varia-space-2); flex-wrap: wrap; min-width: 0; }
+.sql-fmt-extends-group { display: inline-flex; flex: 1 1 260px; align-items: center; gap: var(--varia-space-2); min-width: 0; }
 .sql-fmt-chain-text { font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sql-fmt-trust-group { display: inline-flex; align-items: center; gap: var(--varia-space-1); flex: none; }
 .sql-fmt-scopes-strip { display: flex; align-items: center; gap: var(--varia-space-2); flex-wrap: wrap; padding-top: var(--varia-space-1); border-top: 1px solid var(--varia-panel-border); }
 .sql-fmt-scope-item { display: inline-flex; align-items: center; gap: var(--varia-space-1); }
 .sql-fmt-scope-label { font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); white-space: nowrap; }
-.sql-fmt-scope-active { margin-left: auto; font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); overflow-wrap: anywhere; }
+.sql-fmt-scope-active { max-width: min(100%, 38ch); font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sql-fmt-scope-active strong { color: var(--varia-foreground); }
 
 .sql-fmt-toolbar { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); flex-wrap: wrap; padding: var(--varia-space-1) var(--varia-space-2); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-sideBar-background); }
@@ -16343,7 +16343,7 @@ button.agent-job-diff-step-btn[aria-pressed="true"], .agent-job-diff-step-btn[ar
 .sql-fmt-class-tag { font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); opacity: 0.85; }
 .sql-fmt-filter-right { display: inline-flex; align-items: center; gap: var(--varia-space-1); flex-wrap: wrap; }
 .sql-fmt-compact-select { height: 24px; font-size: var(--varia-size-xs); padding: 0 var(--varia-space-2); }
-.sql-fmt-extends-select { width: min(200px, 100%); max-width: 100%; }
+.sql-fmt-extends-select { width: min(168px, 100%); flex: none; }
 .sql-fmt-tiny-select { font-size: var(--varia-size-xs); padding: 0 var(--varia-space-1); max-width: 140px; }
 .sql-fmt-scope-item > .sql-fmt-tiny-select { width: 140px; }
 .sql-fmt-search { width: 160px; }
@@ -16356,9 +16356,9 @@ button.agent-job-diff-step-btn[aria-pressed="true"], .agent-job-diff-step-btn[ar
 .sql-fmt-promote-btn { flex: none; height: 20px; padding: 0 var(--varia-space-2); font-size: var(--varia-size-xs); }
 .sql-fmt-confirm-text { font-size: var(--varia-size-xs); color: var(--varia-foreground); flex-basis: 100%; overflow-wrap: anywhere; }
 
-/* Reserve room for preview controls, custom input and SQL even when the toolbar wraps. In a taller window the panes fill what
-   the title bar, description and footer leave, so scrolling to them shows both whole. */
-.sql-fmt-workspace { --sql-fmt-pane: max(420px, calc(100vh - 212px)); display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); grid-template-rows: minmax(var(--sql-fmt-pane), auto); gap: var(--varia-space-3); }
+/* Leave room for the one-row preview controls. The panes fill what the title bar, description and footer leave,
+   so scrolling to them shows both whole. */
+.sql-fmt-workspace { --sql-fmt-pane: max(420px, calc(100vh - 212px)); display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(324px, 1fr); grid-template-rows: minmax(var(--sql-fmt-pane), auto); gap: var(--varia-space-3); }
 @container formatter (max-width: 580px) {
   .sql-fmt-workspace { --sql-fmt-pane: max(420px, calc(100vh - 580px)); grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(360px, auto); }
 }
@@ -16404,11 +16404,23 @@ button.agent-job-diff-step-btn[aria-pressed="true"], .agent-job-diff-step-btn[ar
 .sql-fmt-kw-input { width: 100%; max-width: 170px; height: 24px; font-size: var(--varia-size-xs); padding: 0 var(--varia-space-2); }
 
 /* Live Preview Pane */
-.sql-fmt-preview { min-width: 0; display: flex; flex-direction: column; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); overflow: hidden; min-height: 0; }
-.sql-fmt-preview-bar { flex: none; display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); padding: var(--varia-space-1) var(--varia-space-2); background: var(--varia-panel-background); border-bottom: 1px solid var(--varia-panel-border); flex-wrap: wrap; }
-.sql-fmt-preview-bar-group { display: inline-flex; align-items: center; gap: var(--varia-space-1); flex-wrap: wrap; }
-/* Room for "Report · 99 issues", so a new count wraps or moves nothing beside it. */
-.sql-fmt-report-slot { display: inline-flex; min-width: 140px; }
+.sql-fmt-preview { container: formatting-preview / inline-size; min-width: 0; display: flex; flex-direction: column; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); overflow: hidden; min-height: 0; }
+.sql-fmt-preview-bar { flex: none; display: flex; align-items: center; gap: var(--varia-space-1); padding: var(--varia-space-1); background: var(--varia-panel-background); border-bottom: 1px solid var(--varia-panel-border); white-space: nowrap; }
+.sql-fmt-preview-bar-group { display: flex; flex: none; align-items: center; gap: var(--varia-space-1); }
+.sql-fmt-preview-bar-group:first-child { flex: 1 1 auto; min-width: 0; }
+.sql-fmt-preview-bar .sql-fmt-compact-select { flex: 1 1 auto; max-width: 180px; }
+.sql-fmt-preview-bar .segmented { flex: none; }
+.sql-fmt-preview-bar .segmented-option { padding-inline: var(--varia-space-1); font-size: var(--varia-size-xs); }
+/* Reserve the digits even when the report is clear, so a preview answer leaves the controls in place. */
+.sql-fmt-report-chip { min-width: calc(28px + 3ch); justify-content: center; --chip-pad: var(--varia-space-1); font-variant-numeric: tabular-nums; font-size: var(--varia-size-xs); }
+@container formatting-preview (max-width: 500px) {
+  .sql-fmt-preview-title { display: none; }
+}
+@container formatting-preview (max-width: 390px) {
+  .sql-fmt-preview-bar, .sql-fmt-preview-bar-group, .sql-fmt-report-chip { gap: var(--varia-space-0); }
+  .sql-fmt-preview-bar .segmented-option { padding-inline: var(--varia-space-0); }
+  .sql-fmt-apply { padding-inline: var(--varia-space-1); font-size: var(--varia-size-xs); }
+}
 .sql-fmt-preview-title { font-size: var(--varia-size-xs); font-weight: 700; color: var(--varia-settings-headerForeground); white-space: nowrap; }
 .sql-fmt-preview-status { flex: none; height: 24px; display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); padding: 0 var(--varia-space-2); font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); background: var(--varia-sideBar-background); border-bottom: 1px solid var(--varia-panel-border); }
 .sql-fmt-preview-status-text { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
