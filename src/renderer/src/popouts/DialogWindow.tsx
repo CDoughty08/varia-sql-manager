@@ -682,7 +682,7 @@ export default function DialogWindow({
     toggleMaximize
   }
   return <DialogWindowContext.Provider value={state}>
-    {!host && <span ref={attachAnchor} hidden aria-hidden="true" />}
+    {!host && container && <span ref={attachAnchor} hidden aria-hidden="true" />}
     {container ? createPortal(children, container) : <div
       className={backdropClasses}
       data-maximized={maximizable && maximized ? 'true' : undefined}

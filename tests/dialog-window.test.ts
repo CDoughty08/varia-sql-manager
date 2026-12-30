@@ -1323,5 +1323,6 @@ describe('a dialog window left open, zoomed, resized and reopened', () => {
     }))
     expect(html).toContain('class="modal-backdrop"')
     expect(html).toContain('SSR body')
+    expect(html).not.toContain('<span')
   })
 })
