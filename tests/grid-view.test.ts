@@ -1009,13 +1009,14 @@ describe('a disposed grid', () => {
 })
 
 describe('natural-height outer-scroll virtualization', () => {
-  function mountOuter(o: { rows: number; columns: number; outerHeight?: number; scrollerTop?: (outer: HTMLElement) => number; withOuter?: boolean }) {
+  function mountOuter(o: { rows: number; columns: number; outerHeight?: number; scrollerTop?: (outer: HTMLElement) => number; withOuter?: boolean; stickyToolbar?: HTMLElement }) {
     const made = source(o.rows, o.columns)
     const naturalHeight = gridLimits.headerHeight + o.rows * gridLimits.rowHeight
     const outer = document.createElement('div')
     if (o.withOuter !== false) outer.style.overflowY = 'auto'
     const root = document.createElement('div'), scroller = document.createElement('div')
     root.append(scroller)
+    if (o.stickyToolbar) outer.append(o.stickyToolbar)
     outer.append(root)
     document.body.append(outer)
     const outerHeight = o.outerHeight ?? 300
@@ -1034,7 +1035,7 @@ describe('natural-height outer-scroll virtualization', () => {
     let lastViewport: { firstRow: number; lastRow: number; rows: number } | undefined
     const view = new GridView({
       root, scroller, handle: made.handle, descriptor: descriptor(made.handle), state, entry: 'e1',
-      resultNumber: 1, resultCount: 1, platform: 'win32', outerScroll: true,
+      resultNumber: 1, resultCount: 1, platform: 'win32', outerScroll: true, stickyToolbar: o.stickyToolbar,
       onViewport: vp => { lastViewport = vp },
       onSelection: () => {}, onCopy: () => {}, onEscape: () => false, onStatus: () => {}, onError: error => { throw error }
     })
@@ -1085,6 +1086,122 @@ describe('natural-height outer-scroll virtualization', () => {
     grid.view.dispose()
     expect(removeSpy).toHaveBeenCalledWith('scroll', expect.any(Function))
     removeSpy.mockRestore()
+    grid.outer.remove()
+  })
+
+  it('pins just the opted-in header beneath a wrapping toolbar, paging and restoring focus clear of both', async () => {
+    const stickyToolbar = document.createElement('div')
+    let toolbarHeight = 40
+    stickyToolbar.getBoundingClientRect = () => new DOMRect(0, 102, 900, toolbarHeight)
+    const options = { rows: 2048, columns: 4, scrollerTop: (host: HTMLElement) => 202 - host.scrollTop }
+    const grid = mountOuter({ ...options, stickyToolbar }), plain = mountOuter(options)
+    grid.root.tabIndex = 0
+    const head = (g: typeof grid) => g.root.querySelector<HTMLElement>('[aria-rowindex="1"]')!
+    grid.key('PageDown')
+    expect(grid.state.selection?.active.row).toBe(10) // 300px less 40px of toolbar and 22px of header, one row overlap.
+    for (const g of [grid, plain]) {
+      g.outer.scrollTop = 10060
+      g.outer.dispatchEvent(new Event('scroll'))
+      await g.frame()
+    }
+    expect(head(plain).style.top).toBe('')
+    expect(head(grid).style.top).toBe('10000px')
+    expect(grid.viewport()?.firstRow).toBe(500)
+    expect(grid.rowCount()).toBeLessThan(60)
+    toolbarHeight = 60
+    await grid.frame()
+    expect(head(grid).style.top).toBe('10020px')
+    expect(grid.viewport()?.firstRow).toBe(501)
+    grid.view.selectRow(450, false) // Opening an editor on another row leaves the editor in view.
+    expect(grid.state.selection?.active.row).toBe(450)
+    expect(document.activeElement).not.toBe(grid.root)
+    expect(grid.outer.scrollTop).toBe(10060)
+    grid.view.selectRow(440) // The existing select-and-reveal operation leaves focus where it was.
+    expect(grid.outer.scrollTop).toBe(8840)
+    expect(document.activeElement).not.toBe(grid.root)
+    grid.view.selectRow(400, true)
+    expect(document.activeElement).toBe(grid.root)
+    expect(grid.outer.scrollTop).toBe(8040)
+    await grid.frame()
+    expect(grid.cellAt(400, 0)?.getAttribute('aria-selected')).toBe('true')
+    grid.key('ArrowUp')
+    expect(grid.outer.scrollTop).toBe(8020)
+    grid.key('Home', { ctrlKey: true })
+    expect(grid.outer.scrollTop).toBe(40)
+    expect(grid.scroller.scrollTop).toBe(0)
+    for (const g of [grid, plain]) { g.view.dispose(); g.outer.remove() }
+  })
+
+  it('follows a focused row that moves on a delayed sorted refresh, leaving an open editor in place', async () => {
+    const stickyToolbar = document.createElement('div'), editor = stickyToolbar.appendChild(document.createElement('input'))
+    stickyToolbar.getBoundingClientRect = () => new DOMRect(0, 102, 900, 40)
+    const options = { rows: 42, columns: 4, scrollerTop: (host: HTMLElement) => 142 - host.scrollTop }
+    const grid = mountOuter({ ...options, stickyToolbar }), plain = mountOuter(options)
+    const refresh = async (g: typeof grid) => {
+      const next = source(options.rows, options.columns)
+      g.view.swap(next.handle, descriptor(next.handle), row => 41 - row)
+      await g.frame()
+    }
+    for (const g of [grid, plain]) {
+      g.root.tabIndex = 0
+      g.view.selectRow(37, true) // Focus returns to the edited row before the new values arrive.
+      await g.frame()
+      const before = g.outer.scrollTop
+      expect(g.viewport()!.firstRow).toBeGreaterThan(4)
+      await refresh(g)
+      expect(g.view.currentSelection()?.active.row).toBe(4)
+      expect(g.outer.scrollTop).toBe(g === grid ? 4 * gridLimits.rowHeight : before)
+      expect(document.activeElement).toBe(g.root)
+    }
+    expect(grid.cellAt(4, 0)?.getAttribute('aria-selected')).toBe('true')
+    editor.focus()
+    const before = grid.outer.scrollTop
+    await refresh(grid)
+    expect(grid.view.currentSelection()?.active.row).toBe(37)
+    expect(document.activeElement).toBe(editor)
+    expect(grid.outer.scrollTop).toBe(before)
+    for (const g of [grid, plain]) { g.view.dispose(); g.outer.remove() }
+  })
+
+  it('hits the shifted header and its resize grips after horizontal scrolling, and the actual rows below', async () => {
+    const stickyToolbar = document.createElement('div')
+    stickyToolbar.getBoundingClientRect = () => new DOMRect(0, 102, 900, 40)
+    const grid = mountOuter({ rows: 2048, columns: 32, stickyToolbar, scrollerTop: host => 142 - host.scrollTop })
+    await grid.frame()
+    grid.outer.scrollTop = 10000
+    grid.outer.dispatchEvent(new Event('scroll'))
+    grid.scroller.scrollLeft = grid.state.widths![0]!
+    grid.scroller.dispatchEvent(new Event('scroll'))
+    await grid.frame()
+    const left = parseFloat(grid.root.style.getPropertyValue('--rg-rhw'))
+    const press = (y: number) => {
+      const at = { bubbles: true, button: 0, pointerId: 1, clientX: left + 10, clientY: y }
+      grid.scroller.dispatchEvent(new PointerEvent('pointerdown', at))
+      grid.scroller.dispatchEvent(new PointerEvent('pointerup', at))
+      return grid.view.currentSelection()
+    }
+    expect(press(150)?.blocks).toMatchObject([{ kind: 'columns', anchor: { column: 1 } }])
+    const fit = vi.spyOn(grid.view, 'fitColumn')
+    grid.scroller.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, clientX: left + grid.state.widths![1]!, clientY: 150 }))
+    expect(fit).toHaveBeenCalledWith(1)
+    // Dragging across header cells extends only the columns. It must not send the page back up the list.
+    const pointer = (type: string, x: number) => grid.scroller.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId: 1, button: 0, clientX: x, clientY: 150 }))
+    pointer('pointerdown', left + 10)
+    pointer('pointermove', left + grid.state.widths![1]! + 10)
+    await grid.frame()
+    pointer('pointerup', left + grid.state.widths![1]! + 10)
+    expect(grid.outer.scrollTop).toBe(10000)
+    expect(grid.view.currentSelection()?.blocks).toMatchObject([{ kind: 'columns', focus: { column: 2 } }])
+    // Only the bottom half of the row is exposed. A click clears the header without changing columns.
+    grid.outer.scrollTop = 10010
+    grid.outer.dispatchEvent(new Event('scroll'))
+    await grid.frame()
+    expect(press(165)?.active).toEqual({ column: 1, row: 500 })
+    expect(grid.outer.scrollTop).toBe(10000)
+    expect(grid.scroller.scrollLeft).toBe(grid.state.widths![0])
+    // A double-click's second press can precede the frame that repositions the header.
+    expect(press(165)?.blocks).toMatchObject([{ kind: 'cells', anchor: { row: 500, column: 1 } }])
+    grid.view.dispose()
     grid.outer.remove()
   })
 

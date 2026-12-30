@@ -10,7 +10,7 @@ All, whose key Varia takes where the browser engine would select the text of the
 "Available when" is the condition under which menus, the toolbar, and the keyboard can run the command; the context
 keys it uses are listed below.
 
-## Commands (707)
+## Commands (710)
 
 ### File
 
@@ -549,6 +549,9 @@ keys it uses are listed below.
 | Refresh Properties | `ssis.refreshProperties` | F5 (`activeDocumentIsSsis && activePanel != 'explorer' && !editorFocus && !queryBarFocus && !activityMonitorFocus && !peekFocus && !peekTabFocus`) | F5 (`activeDocumentIsSsis && activePanel != 'explorer' && !editorFocus && !queryBarFocus && !activityMonitorFocus && !peekFocus && !peekTabFocus`) | F5 (`activeDocumentIsSsis && activePanel != 'explorer' && !editorFocus && !queryBarFocus && !activityMonitorFocus && !peekFocus && !peekTabFocus`) | `backendReady && activeDocumentIsSsis` | — |
 | Add Reference | `ssis.addReference` | — | — | — | `backendReady && activeDocumentIsSsis` | Query Output context menu › Add Reference… |
 | Remove Reference | `ssis.removeReference` | — | — | — | `backendReady && activeDocumentIsSsis` | Query Output context menu › Remove Reference… |
+| Edit Value… (not in the palette) | `ssis.editVariableValue` | — | — | — | `backendReady && activeDocumentIsSsis` | Query Output context menu › Edit Value… |
+| Edit Property… (not in the palette) | `ssis.editVariableProperty` | — | — | — | `backendReady && activeDocumentIsSsis` | Query Output context menu › Edit Property… |
+| Delete Variable… (not in the palette) | `ssis.deleteVariable` | — | — | — | `backendReady && activeDocumentIsSsis` | Query Output context menu › Delete Variable… |
 | New Folder… | `ssis.newFolder` | — | — | — | `backendReady && hasConnection` | Object Explorer context menu › New Folder… |
 | New Environment… | `ssis.newEnvironment` | — | — | — | `backendReady && hasConnection` | Object Explorer context menu › New Environment… |
 | Clone Environment… | `ssis.cloneEnvironment` | — | — | — | `backendReady && hasConnection` | Object Explorer context menu › Clone Environment… |
@@ -1405,6 +1408,9 @@ Right-click the results grid or Messages, or press Shift+F10 or the context-menu
 | `0_session` | Sto**p** Job | `activity.stopJob` | `outputView == 'live' && outputLiveRows == 'session'` |
 | `0_session` | View Live Plan | `activity.viewLivePlan` | `outputView == 'live' && outputLiveRows == 'session'` |
 | `0_session` | View Cached Plan | `activity.viewCachedPlan` | `outputView == 'live' && outputLiveRows == 'session'` |
+| `0_variable` | Edit Val**u**e… | `ssis.editVariableValue` | `outputView == 'live' && outputLiveRows == 'ssisVariable'` |
+| `0_variable` | Edit **P**roperty… | `ssis.editVariableProperty` | `outputView == 'live' && outputLiveRows == 'ssisVariable'` |
+| `0_variable` | De**l**ete Variable… | `ssis.deleteVariable` | `outputView == 'live' && outputLiveRows == 'ssisVariable'` |
 | `1_copy` | **C**opy | `output.copy` | Always |
 | `1_copy` | Copy with **H**eaders | `output.copyWithHeaders` | `outputView == 'grid' \|\| outputView == 'live'` |
 | `1_copy` | Copy **S**pecial › | Submenu: Query Output context menu › Copy Special | `outputView == 'grid' \|\| outputView == 'live'` |
@@ -2105,7 +2111,7 @@ use focus keys, and context-menu items may also use the target keys of their own
 | `outputGridTransposable` | boolean | target | The menu is for a results grid that can be drawn transposed: a query's rows or a pivot, not a comparison or a plan set. |
 | `outputGridBare` | boolean | target | The menu is for a results grid drawn bare (Peek's rows): Pivot, Compare and the close commands are not offered for it. |
 | `outputLiveFilterable` | boolean | target | The live view's grid the menu is for filters some columns by value at its source (its headers have funnels). |
-| `outputLiveRows` | `'session'`, `'ssisReference'`, `''` | target | What the rows of the live view's grid the menu is for are: 'session' for an Activity Monitor pane of sessions (Details and Kill Process act on the row the menu is for; '' on a column header), 'ssisReference' for Project Properties' References (Add Reference and Remove Reference), else ''. |
+| `outputLiveRows` | `'session'`, `'ssisReference'`, `'ssisVariable'`, `''` | target | What the rows of the live view's grid the menu is for are: 'session' for an Activity Monitor pane of sessions (Details and Kill Process act on the row the menu is for; '' on a column header), 'ssisReference' for Project Properties' References (Add Reference and Remove Reference), 'ssisVariable' for a variable in Environment Properties (Edit Value, Edit Property and Delete Variable), else ''. |
 | `outputLiveSortable` | boolean | target | The live view's grid the menu is for sorts (its table is a snapshot, not a log that keeps arrival order). |
 | `pane` | `'explorer'`, `'editor'`, `'solutionExplorer'`, `'variables'`, `'search'`, `'properties'`, `'columnLineage'`, `''` | target | The panel the menu is for (from its tab or its ⋯ button): Object Explorer, the query editor, or an SSIS Studio outer pane (Solution Explorer, Variables, Find in Solution, Properties, Column Lineage). |
 | `panePopout` | boolean | target | The panel the menu is for is in a window of its own (Move into New Window). |

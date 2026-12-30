@@ -7,10 +7,12 @@ import type { SsisCatalogModel, SsisEnvironmentModel, SsisFolderModel, SsisProje
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { GridViewState } from '../src/renderer/src/results/ResultsService'
-import { listTable, parameterSource, parameterValue, sensitiveMask, SsisList, yesNo } from '../src/renderer/src/ssis/properties-view'
+import { listTable, parameterSource, parameterValue, SsisList } from '../src/renderer/src/ssis/properties-view'
+import { registerGridTarget } from '../src/renderer/src/grid/anchor'
+import { gridLimits } from '../src/renderer/src/grid/constants'
 import CatalogProperties from '../src/renderer/src/ssis/CatalogProperties'
 import { ssisFocuser } from '../src/renderer/src/ssis/focus'
-import SsisProperties from '../src/renderer/src/ssis/SsisProperties'
+import SsisProperties, { keepFocusIn } from '../src/renderer/src/ssis/SsisProperties'
 import { catalogWriteReadOnlyReason } from '../src/renderer/src/ssis/SsisPropertiesService'
 import SsisReferences, { referencesText } from '../src/renderer/src/ssis/SsisReferences'
 import SsisEnvironmentEditor, { SsisFolderActions, SsisParameterBindings } from '../src/renderer/src/ssis/SsisEnvironmentEditor'
@@ -20,24 +22,25 @@ import { deferred } from './fixtures/documents'
 import { settle as settled } from './fixtures/settle'
 import { connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
 
-// Lightweight LocalGrid mock exposing row selection buttons so happy-dom tests can deterministically drive active row changes.
+// Keep the real Variables grid for sorting, keyboard activation and its row menu. Other lists only need selection.
 vi.mock('../src/renderer/src/grid/LocalGrid', async importOriginal => {
   const actual = await importOriginal<typeof import('../src/renderer/src/grid/LocalGrid')>()
+  function List({ table, state, onActiveRow }: LocalGridProps) {
+    actual.useGrownColumns(table, state)
+    return createElement('div', { 'data-testid': 'mock-local-grid' },
+      table.rows.map((row, idx) =>
+        createElement('button', {
+          key: idx,
+          type: 'button',
+          'data-row-index': idx,
+          onClick: () => onActiveRow?.(idx)
+        }, row[0] ?? `row-${idx}`)
+      )
+    )
+  }
   return {
     ...actual,
-    GrownGrid: ({ table, state, onActiveRow }: LocalGridProps) => {
-      actual.useGrownColumns(table, state)
-      return createElement('div', { 'data-testid': 'mock-local-grid' },
-        table.rows.map((row, idx) =>
-          createElement('button', {
-            key: idx,
-            type: 'button',
-            'data-row-index': idx,
-            onClick: () => onActiveRow?.(idx)
-          }, row[0] ?? `row-${idx}`)
-        )
-      )
-    }
+    GrownGrid: (props: LocalGridProps) => props.label === 'Variables' ? createElement(actual.GrownGrid, props) : createElement(List, props)
   }
 })
 
@@ -73,11 +76,6 @@ const gridState = (): GridViewState => ({ topRow: 0, virtualTop: 0, scrollLeft: 
 
 describe('SsisEnvironmentEditor & SsisParameterBindings UI behavior', () => {
   it('blocks Clone until every included sensitive variable has a value or is skipped, never prefills sensitive values, and keeps Edit bound to the captured variable across selection changes', async () => {
-    const fixture = workbenchFixture()
-    cleanups.push(() => fixture.dispose())
-    fixture.api.push(readyBackend())
-    fixture.connect(connectionInfo('c1'))
-
     const envModel: SsisEnvironmentModel = {
       view: 'environment',
       id: 1,
@@ -92,45 +90,10 @@ describe('SsisEnvironmentEditor & SsisParameterBindings UI behavior', () => {
       ],
       truncated: false
     }
-    fixture.api.describeSsis.mockResolvedValue({ ok: true, value: { model: envModel, elapsedMs: 1 } })
-
-    const docId = fixture.ssisProperties.open({
-      id: 1,
-      connectionId: 'c1',
-      lost: false,
-      kind: 'ssisEnvironment',
-      label: 'Prod',
-      ref: { type: 'object', object: { kind: 'ssisEnvironment', ssisFolder: 'Finance', name: 'Prod' } }
-    })
-    await settled()
-
-    const varTable = listTable(envModel.variables, [
-      { title: 'Name', value: item => item.name },
-      { title: 'Type', value: item => item.type },
-      { title: 'Value', value: item => item.sensitive ? sensitiveMask : item.value ?? '' },
-      { title: 'Sensitive', value: item => yesNo(item.sensitive) },
-      { title: 'Description', value: item => item.description ?? '' }
-    ])
-
-    const { container } = mount(createElement(
-      WorkbenchProvider,
-      {
-        workbench: fixture as unknown as Workbench,
-        children: createElement(SsisEnvironmentEditor, {
-          documentId: docId,
-          model: envModel,
-          label: 'Variables',
-          table: varTable,
-          empty: 'None',
-          suggestedName: 'Prod-Variables',
-          state: gridState()
-        })
-      }
-    ))
+    const { fixture, container, choose } = await openEditor('environment', envModel)
 
     // 1. Select sensitive variable ApiSecret -> open Edit value -> value input MUST be empty (never prefilled) and password type.
-    const rowButtons = [...container.querySelectorAll<HTMLButtonElement>('[data-testid="mock-local-grid"] button')]
-    act(() => { rowButtons[1].click() }) // ApiSecret
+    choose('ApiSecret')
     const editValueBtn = [...container.querySelectorAll<HTMLButtonElement>('button')].find(btn => btn.textContent?.includes('Edit value'))!
     act(() => { editValueBtn.click() })
 
@@ -142,7 +105,7 @@ describe('SsisEnvironmentEditor & SsisParameterBindings UI behavior', () => {
     expect(editPanel.textContent).not.toContain('SHOULD_NEVER_PREFILL')
 
     // 2. Change grid active row selection to Port (row 0) while Edit panel is open -> panel stays strictly bound to ApiSecret!
-    act(() => { rowButtons[0].click() })
+    choose('Port')
     expect(container.querySelector<HTMLElement>('[aria-label="Edit variable value"]')?.textContent).toContain('Edit value: ApiSecret')
 
     // Close Edit panel.
@@ -179,14 +142,14 @@ describe('SsisEnvironmentEditor & SsisParameterBindings UI behavior', () => {
     expect(notes()).toEqual(['2 variables will be copied; 1 sensitive variable will be skipped.'])
     expect(cloneSubmitBtn().disabled).toBe(false)
 
-    // 4. Start Clone and verify Stop button appears in toolbar while writing and calls cancelSsis, then partial clone failure offers Delete partial target in popover.
+    // 4. Start Clone and verify Stop button appears beside the facts while writing and calls cancelSsis, then partial clone failure offers Delete partial target in popover.
     const inflight = deferred<Awaited<ReturnType<typeof fixture.api.executeSsis>>>()
     fixture.api.executeSsis.mockReturnValueOnce(inflight.promise)
     act(() => { cloneSubmitBtn().click() })
 
     const stopBtn = [...container.querySelectorAll<HTMLButtonElement>('button')].find(btn => btn.textContent?.includes('Stop'))!
     expect(stopBtn).toBeDefined()
-    expect(container.querySelector('.ssis-env-status-chip')?.textContent).toBe('Cloning…')
+    expect(container.querySelector('.document-facts-row .ssis-env-status-chip')?.textContent).toBe('Cloning…')
     act(() => { stopBtn.click() })
     expect(fixture.api.cancelSsis).toHaveBeenCalledTimes(1)
     expect(container.querySelector('.ssis-env-status-chip')?.textContent).toBe('Stopping…')
@@ -347,6 +310,26 @@ describe('SsisEnvironmentEditor & SsisParameterBindings UI behavior', () => {
     }
   }
   const referencing: SsisProjectModel = { ...project, references: [{ id: 7, type: 'R', environment: 'Test', validationStatus: 'N' }], environments: [{ folder: 'Finance', name: 'Test', variables: 2 }, { folder: 'Finance', name: 'Dev', variables: 0 }] }
+  const variableBar = (container: HTMLElement) => container.querySelector<HTMLElement>('[role="toolbar"][aria-label="Variable actions"]')!
+  const environmentActions = (container: HTMLElement) => container.querySelector<HTMLElement>('.document-actions[role="group"][aria-label="Prod actions"]')!
+  function pickVariable(container: HTMLElement, row: number) {
+    const grid = container.querySelector<HTMLElement>('[role="grid"][aria-label^="Variables"]')!
+    expect(row).toBeGreaterThanOrEqual(0)
+    act(() => {
+      grid.focus()
+      grid.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', ctrlKey: true, bubbles: true, cancelable: true }))
+      for (let at = 0; at < row; at++) grid.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }))
+    })
+    return grid
+  }
+  // happy-dom has no layout to hit-test. Leave the grid's activation, sorting, selection and menu routing intact.
+  function rowTarget(grid: HTMLElement, row: number) {
+    const cell = grid.appendChild(document.createElement('span'))
+    cleanups.push(registerGridTarget(grid, element => element === cell ? { row, column: 0 } : undefined))
+    Object.assign(document, { elementsFromPoint: () => [cell] })
+    cleanups.push(() => { delete (document as { elementsFromPoint?: unknown }).elementsFromPoint })
+    return cell
+  }
   type View = 'environment' | 'project' | 'references' | 'projectPage' | 'folder' | 'catalog'
   async function openEditor(view: View, environmentModel = environment, sqlLogin = false) {
     const fixture = workbenchFixture()
@@ -365,20 +348,139 @@ describe('SsisEnvironmentEditor & SsisParameterBindings UI behavior', () => {
     const props = { documentId, label: 'List', table: listTable(names, [{ title: 'Name', value: name => name }]), empty: 'None', suggestedName: 'List', state: gridState() }
     const page = (projectModel = project) => createElement(WorkbenchProvider, {
       workbench: fixture as unknown as Workbench,
-      children: view === 'environment' ? createElement(SsisEnvironmentEditor, { ...props, model: environmentModel })
+      children: view === 'environment' || view === 'projectPage' ? createElement(SsisProperties, { documentId })
         : view === 'project' ? createElement(SsisParameterBindings, { ...props, model: projectModel })
           : view === 'references' ? createElement(SsisReferences, { documentId, model: referencing, state: gridState() })
-          : view === 'projectPage' ? createElement(SsisProperties, { documentId })
           : view === 'folder' ? createElement(SsisFolderActions, { documentId, model: folder }) : createElement(CatalogProperties, { documentId })
     })
     const { container, root } = mount(page())
     // The editors draw inside a document's frame; the whole pages draw their own.
-    if (view !== 'catalog' && view !== 'projectPage') container.dataset.documentFrame = documentId
+    if (view !== 'catalog' && view !== 'projectPage' && view !== 'environment') container.dataset.documentFrame = documentId
     const refresh = (projectModel: SsisProjectModel) => act(() => { root.render(page(projectModel)) })
-    const choose = (name: string) => act(() => { [...container.querySelectorAll<HTMLButtonElement>('[data-row-index]')].find(item => item.textContent === name)!.click() })
+    const choose = (name: string) => {
+      if (view === 'environment') return pickVariable(container, names.indexOf(name))
+      act(() => { [...container.querySelectorAll<HTMLButtonElement>('[data-row-index]')].find(item => item.textContent === name)!.click() })
+    }
     const open = (command: string) => { const trigger = button(container, command); act(() => { trigger.focus(); trigger.click() }); return trigger }
     return { fixture, documentId, container, choose, open, refresh }
   }
+
+  const longEnvironment: SsisEnvironmentModel = {
+    ...environment,
+    variables: Array.from({ length: 42 }, (_, index) => ({
+      name: `Variable_${index + 1}`, type: 'String', sensitive: index === 37,
+      value: index === 37 ? 'NEVER_PREFILL' : `Value ${index + 1}`, description: `Description ${index + 1}`
+    }))
+  }
+  const rowCommands = [
+    ['ssis.editVariableValue', 'Edit Value…'], ['ssis.editVariableProperty', 'Edit Property…'], ['ssis.deleteVariable', 'Delete Variable…']
+  ] as const
+
+  it('opens the sorted variable on Enter or double-click and returns to its row without disclosing its value', async () => {
+    const { fixture, container, documentId } = await openEditor('environment', longEnvironment)
+    const grid = pickVariable(container, 37)
+    const active = () => fixture.ssisProperties.get(documentId)!.lists.get('Variables')!.selection?.active.row
+    // All rows belong to the document's scroll area. Sorting by name puts Variable_38 fifth.
+    const frame = grid.closest<HTMLElement>('[data-local-fit]')!
+    expect(parseFloat(frame.style.height)).toBeGreaterThanOrEqual(gridLimits.headerHeight + 42 * gridLimits.rowHeight)
+    act(() => { fixture.menuTargets.outputFor(grid)!.live!.sort(0, true, false) })
+    expect(active()).toBe(4)
+    const cell = rowTarget(grid, 4)
+    const panel = () => container.querySelector<HTMLFormElement>('form[aria-label="Edit variable value"]')
+    takesEnter(grid, true)
+    expect(panel()).toBeNull()
+    for (const activate of [() => press(grid, 'Enter'), () => act(() => { cell.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true })) })]) {
+      activate()
+      expect(panel()).not.toBeNull()
+      const form = panel()!, input = form.querySelector('input')!
+      expect(form.textContent).toContain('Edit value: Variable_38')
+      expect(document.activeElement).toBe(input)
+      expect([input.type, input.value]).toEqual(['password', ''])
+      expect(button(form, 'Save value').disabled).toBe(true)
+      expect(container.textContent).not.toContain('NEVER_PREFILL')
+      act(() => { setInputValue(input, 'replacement-secret') })
+      expect(fixture.ssisProperties.scriptText(documentId)).not.toContain('replacement-secret')
+      press(input, 'Escape')
+      expect(panel()).toBeNull()
+      expect(document.activeElement).toBe(grid)
+      expect(active()).toBe(4)
+    }
+    expect(fixture.api.executeSsis).not.toHaveBeenCalled()
+  })
+
+  it('restores focus to Refresh after retry even with the environment actions before it', async () => {
+    const { container } = await openEditor('environment')
+    act(() => { (document.activeElement as HTMLElement)?.blur(); keepFocusIn(container) })
+    expect(document.activeElement).toBe(button(environmentActions(container), 'Refresh'))
+  })
+
+  it('discards a sensitive replacement before a refresh can show it in a plain field or script', async () => {
+    const { fixture, container, documentId } = await openEditor('environment', longEnvironment)
+    press(pickVariable(container, 37), 'Enter')
+    const input = container.querySelector<HTMLInputElement>('input[type="password"]')!
+    act(() => setInputValue(input, 'private replacement'))
+    const variables = longEnvironment.variables.map(item => ({ ...item, sensitive: false, value: 'public' }))
+    fixture.api.describeSsis.mockResolvedValueOnce({ ok: true, value: { model: { ...longEnvironment, variables }, elapsedMs: 1 } })
+    await act(async () => { fixture.ssisProperties.refresh(documentId); await settled() })
+    expect(container.querySelector('[aria-label="Edit variable value"]')).toBeNull()
+    expect(fixture.ssisProperties.scriptText(documentId)).toBe('')
+    expect(fixture.api.executeSsis).not.toHaveBeenCalled()
+  })
+
+  it('routes the variable menu to the clicked row after sorting and asks before deleting it', async () => {
+    const { fixture, documentId, container } = await openEditor('environment', longEnvironment)
+    const grid = pickVariable(container, 0)
+    act(() => { fixture.menuTargets.outputFor(grid)!.live!.sort(0, true, false) })
+    // The press is on Variable_39, not the active Variable_1 at the other end of the sorted list.
+    const cell = rowTarget(grid, 3)
+    const target = () => fixture.menuTargets.outputFor(cell)!
+    expect(target().rowKey).toBe('Variable_39')
+    const corner = grid.appendChild(document.createElement('span'))
+    expect(fixture.menuTargets.outputFor(corner)?.rowKey).toBeUndefined()
+    const menu = fixture.menus.resolve('output.context', target()).flatMap(item => item.kind === 'command' && item.enabled ? [[item.id, item.title]] : [])
+    for (const command of rowCommands) expect(menu).toContainEqual(command)
+    const run = async (command: typeof rowCommands[number][0]) => {
+      await act(async () => { expect(await fixture.commands.execute(command, { target: target() }, 'menu')).toBe(true) })
+      return container.querySelector<HTMLElement>('[data-catalog-panel]')!
+    }
+    const value = await run('ssis.editVariableValue')
+    expect(value.querySelector('input')!.value).toBe('Value 39')
+    act(() => { button(value, 'Cancel').click() })
+    expect(document.activeElement).toBe(grid)
+    expect(fixture.ssisProperties.get(documentId)!.lists.get('Variables')!.selection?.active.row).toBe(3)
+    const property = await run('ssis.editVariableProperty')
+    expect(property.querySelector('input')!.value).toBe('Description 39')
+    expect(document.activeElement).toBe(property.querySelector('select'))
+    press(document.activeElement!, 'Escape')
+    expect(document.activeElement).toBe(grid)
+    const question = await run('ssis.deleteVariable')
+    expect(question.getAttribute('role')).toBe('alertdialog')
+    expect(question.textContent).toContain('Delete variable Variable_39?')
+    expect(document.activeElement).toBe(button(question, 'Cancel'))
+    expect(fixture.api.executeSsis).not.toHaveBeenCalled()
+    // A later selection cannot retarget a question that already names the variable.
+    pickVariable(container, 0)
+    const answer = button(question, 'Delete variable')
+    await act(async () => { answer.focus(); answer.click(); await settled() })
+    expect(fixture.api.executeSsis).toHaveBeenCalledTimes(1)
+    expect(fixture.api.executeSsis.mock.calls[0][0].action).toEqual({ verb: 'deleteEnvironmentVariable', folder: 'Finance', environment: 'Prod', variableName: 'Variable_39' })
+    expect(fixture.ssisProperties.scriptText(documentId)).toBe('')
+  })
+
+  it('blocks row editing by key, double-click and menu for a SQL login', async () => {
+    const { fixture, container } = await openEditor('environment', longEnvironment, true)
+    const grid = pickVariable(container, 37), cell = rowTarget(grid, 37)
+    press(grid, 'Enter')
+    act(() => { cell.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true })) })
+    const target = fixture.menuTargets.outputFor(cell)!, menu = fixture.menus.resolve('output.context', target)
+    for (const [id] of rowCommands) {
+      expect(menu.some(item => item.kind === 'command' && item.id === id && item.enabled)).toBe(false)
+      expect(await fixture.commands.execute(id, { target }, 'menu')).toBe(false)
+    }
+    expect(container.querySelector('[data-catalog-panel]')).toBeNull()
+    expect(document.activeElement).toBe(grid)
+    expect(fixture.api.executeSsis).not.toHaveBeenCalled()
+  })
 
   it('sizes every catalog list again when a refresh brings a longer name than its columns were sized for', () => {
     const fixture = workbenchFixture()
@@ -387,7 +489,7 @@ describe('SsisEnvironmentEditor & SsisParameterBindings UI behavior', () => {
     const referring = (name: string): SsisProjectModel => ({ ...referencing, references: [{ id: 7, type: 'R', environment: name, validationStatus: 'N' }] })
     const lists: readonly [string, (name: string, state: GridViewState) => ReturnType<typeof createElement>][] = [
       ['a plain list', (name, state) => createElement(SsisList, { label: 'List', table: table(name), empty: 'None', suggestedName: 'List', state })],
-      ['Variables', (name, state) => createElement(SsisEnvironmentEditor, { documentId: 'd', model: environment, label: 'List', table: table(name), empty: 'None', suggestedName: 'List', state })],
+      ['Variables', (name, state) => createElement(SsisEnvironmentEditor, { documentId: 'd', model: environment, label: 'List', table: table(name), empty: 'None', suggestedName: 'List', state, children: (_tools, _lead, variables) => variables })],
       ['Parameters', (name, state) => createElement(SsisParameterBindings, { documentId: 'd', model: project, label: 'List', table: table(name), empty: 'None', suggestedName: 'List', state })],
       ['References', (name, state) => createElement(SsisReferences, { documentId: 'd', model: referring(name), state })]
     ]
@@ -423,6 +525,10 @@ describe('SsisEnvironmentEditor & SsisParameterBindings UI behavior', () => {
     let trigger!: HTMLButtonElement, initial: string | undefined
     for (let turn = 0; turn < 2; turn++) {
       trigger = open(command)
+      if (command === 'Clone environment…' || command === 'Delete environment') {
+        expect(environmentActions(container).contains(trigger)).toBe(true)
+        expect(container.querySelector(panel)!.closest('[data-section="variables"]')).toBeNull()
+      }
       expect(document.activeElement).toBe(container.querySelector(panel)!.querySelector(field))
       // The Enter that opened it, still held, neither submits the form nor answers the question; a fresh one may.
       expect(takesEnter(document.activeElement!, true)).toBe(false)
@@ -468,12 +574,19 @@ describe('SsisEnvironmentEditor & SsisParameterBindings UI behavior', () => {
     }
   })
 
-  it('says in each toolbar why a SQL Server login cannot change the catalog', async () => {
+  it('says why a SQL Server login cannot change the catalog', async () => {
     for (const view of ['environment', 'folder', 'project'] as const) {
       const { container } = await openEditor(view, environment, true)
-      const bar = container.querySelector('[role="toolbar"]')!
-      expect(bar.querySelector('.ssis-properties-note')?.textContent).toBe(catalogWriteReadOnlyReason)
+      const bar = view === 'environment' ? variableBar(container) : container.querySelector('[role="toolbar"]')!
+      const status = view === 'environment' ? container.querySelector('.document-facts-row')! : bar
+      expect(status.querySelector('.ssis-properties-note')?.textContent).toBe(catalogWriteReadOnlyReason)
       expect([...bar.querySelectorAll('button')].every(item => item.disabled)).toBe(true)
+      if (view === 'environment') {
+        const actions = environmentActions(container)
+        expect(button(actions, 'Clone environment…').disabled).toBe(true)
+        expect(button(actions, 'Delete environment').disabled).toBe(true)
+        expect(button(actions, 'Refresh').disabled).toBe(false)
+      }
     }
   })
 
@@ -640,34 +753,38 @@ describe('SsisEnvironmentEditor & SsisParameterBindings UI behavior', () => {
     }
   })
 
-  it('keeps a place for a write\'s status in each toolbar, so a write that starts adds nothing to it', async () => {
-    for (const [view, command] of [['environment', 'Delete environment'], ['folder', 'New folder…'], ['project', 'Edit binding…']] as const) {
+  it('reserves space for write status without adding a toolbar row', async () => {
+    for (const [view, command] of [['environment', 'Delete variable'], ['folder', 'New folder…'], ['project', 'Edit binding…']] as const) {
       const { fixture, documentId, container } = await openEditor(view)
-      const bar = container.querySelector('[role="toolbar"]')!, items = () => [...bar.children].map(item => item.tagName === 'DIV' ? item.className : item.textContent)
+      const bar = view === 'environment' ? variableBar(container) : container.querySelector('[role="toolbar"]')!
+      const items = () => [...bar.children].map(item => item.tagName === 'DIV' ? item.className : item.textContent)
       const before = items()
-      expect(before).toContain('ssis-env-status')
+      const status = view === 'environment' ? container.querySelector('.document-facts-row')! : bar
+      expect(status.querySelector('.ssis-env-status')).not.toBeNull()
       expect(before).toContain(command)
       fixture.api.executeSsis.mockReturnValueOnce(deferred<Awaited<ReturnType<typeof fixture.api.executeSsis>>>().promise)
       act(() => { void fixture.ssisProperties.runCatalogAction(documentId, { verb: 'createFolder', folder: 'Nightly' }, 'Create folder Nightly') })
-      expect(button(bar, 'Stop')).toBeDefined()
+      expect(button(status, 'Stop')).toBeDefined()
       expect(items()).toEqual(before)
     }
   })
 
   it('names its verbs in one case, and draws the ones that delete in the error colour, a running write\'s Stop too', async () => {
     const { fixture, documentId, container } = await openEditor('environment')
-    const toolbar = container.querySelector('[role="toolbar"]')!
+    const toolbar = variableBar(container), header = environmentActions(container)
     const errorColoured = (bar = toolbar) => {
       const rules = stylesheetRules().filter(rule => !rule.at.length && rule.declarations.some(({ property, value }) => property === 'color' && value === 'var(--varia-errorForeground)'))
       return [...bar.querySelectorAll('button')].filter(item => rules.some(rule => item.matches(rule.selector))).map(item => item.textContent)
     }
     const words = [...toolbar.querySelectorAll('button')].map(item => item.textContent!)
-    expect(words).toContain('Clone environment…')
+    expect(words).toEqual(['Add variable', 'Edit value', 'Edit property', 'Delete variable'])
+    expect([...header.querySelectorAll('button')].map(item => item.textContent)).toEqual(['Clone environment…', 'Delete environment', 'Refresh'])
     expect(words.filter(text => /^\S.*\s[A-Z]/.test(text))).toEqual([])
-    expect(errorColoured()).toEqual(['Delete variable', 'Delete environment'])
+    expect(errorColoured()).toEqual(['Delete variable'])
+    expect(errorColoured(header)).toEqual(['Delete environment'])
     fixture.api.executeSsis.mockReturnValueOnce(deferred<Awaited<ReturnType<typeof fixture.api.executeSsis>>>().promise)
     act(() => { void fixture.ssisProperties.runCatalogAction(documentId, { verb: 'createFolder', folder: 'Nightly' }, 'Create folder Nightly') })
-    expect(errorColoured()).toContain('Stop')
+    expect(errorColoured(container.querySelector<HTMLElement>('.document-facts-row')!)).toContain('Stop')
     // A project's references are taken off in the same colour.
     expect(errorColoured((await openEditor('references')).container.querySelector('[role="toolbar"][aria-label="References"]')!)).toEqual([referencesText.remove])
   })

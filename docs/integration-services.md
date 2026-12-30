@@ -277,11 +277,13 @@ through the single `ssis.execute` write path (`SsisActionService`), with a live 
 unquoted `<sensitive value>` placeholders and never echoes sensitive values:
 
 - **Folder Properties**: **New folder…** (`createFolder`) and **New environment…** (`createEnvironment`).
-- **Environment Properties › Variables**: **Add variable** (`createEnvironmentVariable`), **Edit value**
-  (`setEnvironmentVariableValue`, write-only password input for sensitive variables), **Edit property**
-  (`setEnvironmentVariableProperty` for `Description`, `setEnvironmentVariableProtection` for `Sensitive`), **Delete variable** (`deleteEnvironmentVariable`),
-  **Delete environment** (`deleteEnvironment` with confirmation), and **Clone environment…** (`cloneEnvironment`). The deletes
-  are in the error color. During a write, open the progress indicator to see the full action and variable name.
+- In **Environment Properties › Variables**, double-click a row or press Enter to edit its value. Sensitive values use a
+  write-only password field. Right-click the row or press Shift+F10 to edit its value, change its description or sensitivity,
+  or delete it after confirmation. Closing a row action returns focus to the variable. The four variable buttons and column
+  headings stay visible as you scroll. Use **Add variable** to create a variable. During a write, open the progress indicator
+  beside the page facts to see the full action and variable name. **Stop** stays available as you scroll.
+- Use **Clone environment…** or **Delete environment** beside **Refresh** in the page header. The form or confirmation
+  opens above General. Both delete buttons use the error color and ask for confirmation.
   Because SSISDB never returns `sensitive = 1` variable values, Clone environment prompts for replacement sensitive values or lets
   you mark individual sensitive variables **Skip** (with a clear warning) and reports per-step outcomes cleanly since SSISDB
   executes catalog steps without an outer transaction.
@@ -294,10 +296,10 @@ unquoted `<sensitive value>` placeholders and never echoes sensitive values:
   Database (`EngineEdition = 5`) and Azure SQL Managed Instance (`EngineEdition = 8`) hosting an Azure-SSIS integration
   runtime remain permitted.
 
-Each command opens its form below the toolbar with the first field focused, also when Object Explorer or the command palette
+Each command opens its form with the first field focused, also when Object Explorer or the command palette
 runs it, unless you have gone elsewhere while the page was read. Choosing the command again goes back to that field with what
 you typed, also while another section of the page has a form open; choosing it for another variable or parameter starts over.
-Enter submits the form (one still held from opening it does not) and Escape closes it, back to its button. Questions (delete,
+Enter submits the form (one still held from opening it does not) and Escape closes it and returns focus to the row or button that opened it. Questions (delete,
 remove, reset) open with **Cancel** focused.
 
 Under the value, **Add variable**, **Edit value** and **Edit binding…** say what its type takes (a whole number from 0 to 255, for
@@ -745,7 +747,7 @@ Headers, header sort, column resize and Save Results As, with the results grid's
 | `ssisEnvironment` | Environment Properties | `environment` | General, Variables |
 
 Validation statuses shown in words: `N` Not validated; any other code shows as the catalog stores it.
-Commands: `ssis.folderProperties`, `ssis.projectProperties`, `ssis.packageProperties`, `ssis.environmentProperties`, `ssis.refreshProperties`, `ssis.addReference`, `ssis.removeReference`, `ssis.newFolder`, `ssis.newEnvironment`, `ssis.cloneEnvironment`, `ssis.editParameterBinding`.
+Commands: `ssis.folderProperties`, `ssis.projectProperties`, `ssis.packageProperties`, `ssis.environmentProperties`, `ssis.refreshProperties`, `ssis.addReference`, `ssis.removeReference`, `ssis.editVariableValue`, `ssis.editVariableProperty`, `ssis.deleteVariable`, `ssis.newFolder`, `ssis.newEnvironment`, `ssis.cloneEnvironment`, `ssis.editParameterBinding`.
 
 ### Writes (`ssis.execute`)
 

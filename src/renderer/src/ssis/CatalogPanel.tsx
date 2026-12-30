@@ -43,7 +43,12 @@ export function usePanelFocus(documentId: string, opened: unknown) {
     const panel = panelRef.current
     if (!panel) return
     panelUsed(panel)
-    panel.scrollIntoView?.({ block: 'nearest' })
+    // A sticky toolbar can wrap in a narrow document. Leave its full height clear when revealing the form.
+    const toolbar = panel.previousElementSibling
+    if (toolbar?.hasAttribute('data-sticky-toolbar')) panel.style.scrollMarginTop = `${toolbar.getBoundingClientRect().height}px`
+    const column = panel.closest('.document-sections')
+    const tall = column && panel.getBoundingClientRect().height > column.clientHeight
+    panel.scrollIntoView?.({ block: tall ? 'start' : 'nearest' })
     const active = panel.ownerDocument.activeElement, nowhere = !active || active === panel.ownerDocument.body
     if (focusHeld() || !(nowhere ? documents.getSnapshot().activeId === documentId : panel.closest('[data-document-frame]')?.contains(active))) return
     panelTarget(panel)?.focus({ preventScroll: true })

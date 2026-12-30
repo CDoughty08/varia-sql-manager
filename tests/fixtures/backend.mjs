@@ -34,6 +34,7 @@
 //   ssis/fail           ssis.describe answers a retryable TIMEOUT
 //   ssis/many           ssis.describe gives the project as many packages, parameters and references as one read returns, and the
 //                       packages view its 5,000-package cap as a truncated list
+//   ssis/variables      ssis.describe extends the environment to 42 variables for page scrolling and row actions
 //   ssis/required       ssis.describe gives an executed package two required parameters without a value
 //   silent-<generation> that generation stops answering PING, as a hung backend would
 //   ignore-eof          stdin EOF does not end the process, as with a backend too wedged to read it; only a kill does
@@ -2948,6 +2949,11 @@ async function ssisDescribe(id, { view, target }) {
   if (await controlled(join('ssis', 'fail'))) return respond(id, { elapsedMs: 1, error: { code: 'TIMEOUT', message: 'The SSIS Catalog did not answer in time.', retryable: true } })
   if (await controlled(join('ssis', 'missing'))) return respond(id, { elapsedMs: 1, error: { code: 'NOT_FOUND', message: `The ${view} ${target.name} no longer exists in the SSIS Catalog.`, retryable: false } })
   const model = ssisModels[view](target)
+  if (view === 'environment' && await controlled(join('ssis', 'variables'))) {
+    for (let i = 1; i <= 40; i++) model.variables.push({
+      name: `Variable_${String(i).padStart(2, '0')}`, type: 'String', sensitive: false, value: `file_${i}.csv`, description: `Input file ${i}`
+    })
+  }
   if (view === 'packageExecute' && await controlled(join('ssis', 'required'))) model.packageParameters = ['Region', 'Ledger'].map(name => ssisParameter(name, { required: true }))
   const many = (view === 'project' || view === 'packages') && await controlled(join('ssis', 'many'))
   return respond(id, { model: !many ? model : view === 'project' ? ssisMany(model) : ssisManyPackages(), ...view === 'packages' ? {} : { revision: 'a'.repeat(64) }, elapsedMs: 1 })

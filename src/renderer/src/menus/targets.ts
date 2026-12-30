@@ -95,6 +95,8 @@ export interface OutputTarget {
   readonly column?: number
   /** The cell's or row number's row captured with it (zero-based, a row of the result as the grid shows it now). */
   readonly row?: number
+  /** Stable key of the local row when the menu opened, across sorting or a refresh. */
+  readonly rowKey?: string
   /** Refuses commands after the entry came to show another stored result than the one the menu opened on. */
   readonly result?: { readonly generation: number; readonly resultId: number }
   /** The row order drawn when the menu opened, including a sort or filter. */
@@ -154,12 +156,13 @@ export interface LiveOutput {
 }
 /** Details, Kill Process, View Live Plan and View Cached Plan on any session; Open Job and Stop Job (AG-16) on one that
  *  runs a SQL Server Agent job step; Add and Remove Reference on Project Properties' References. */
-export type LiveRowAction = 'details' | 'kill' | 'openJob' | 'stopJob' | 'viewLivePlan' | 'viewCachedPlan' | 'addReference' | 'removeReference'
+export type LiveRowAction = 'details' | 'kill' | 'openJob' | 'stopJob' | 'viewLivePlan' | 'viewCachedPlan' | 'addReference' | 'removeReference' | 'editVariableValue' | 'editVariableProperty' | 'deleteVariable'
 /** An owner's actions on a live grid's active row; `can` reads what the owner knows now, so the menu and keys agree. */
 export interface LiveRowActions {
-  readonly kind: 'session' | 'ssisReference'
-  can(action: LiveRowAction): boolean
-  run(action: LiveRowAction): void
+  readonly kind: 'session' | 'ssisReference' | 'ssisVariable'
+  key?(drawn: number): string | undefined
+  can(action: LiveRowAction, key?: string): boolean
+  run(action: LiveRowAction, key?: string): void
 }
 const liveOutputs = new WeakMap<Element, LiveOutput>()
 /** A live or local grid's element (marked `data-output-view="live"`) and its commands, until the returned function runs. */
@@ -300,7 +303,8 @@ export function targetKeys(target: MenuTarget | undefined): TargetKeys {
     outputGridComparison: target?.kind === 'output' && target.view === 'grid' && target.resultKind === 'diff',
     outputLiveSortable: target?.kind === 'output' && !!target.live?.sortable,
     outputLiveFilterable: target?.kind === 'output' && !!target.live?.filterable,
-    outputLiveRows: target?.kind === 'output' && !(target.live?.rows?.kind === 'session' && target.column !== undefined && target.row === undefined) ? target.live?.rows?.kind ?? '' : '',
+    outputLiveRows: target?.kind !== 'output' || (target.live?.rows?.kind === 'session' && target.column !== undefined && target.row === undefined)
+      || (target.live?.rows?.kind === 'ssisVariable' && target.rowKey === undefined) ? '' : target.live?.rows?.kind ?? '',
     pane: target?.kind === 'dockTab' ? target.pane : '',
     panePopout: target?.kind === 'dockTab' && target.popout,
     explorerToolsLost: target?.kind === 'explorerTools' && !!target.node?.lost,
@@ -577,7 +581,10 @@ export class MenuTargetService {
       : jobDock
         ? (dockFocus && jobDock.contains(dockFocus) ? { focus: dockFocus } : {})
         : { focus: output.element }
-    return { target, element: output.element, ...focusTarget, ...(anchor ? { anchor } : {}) }
+    // Only the grid itself needs the keyboard anchor. The corner and blank space are not variable rows.
+    const drawn = element === output.element ? target.row : output.row
+    const rowKey = drawn === undefined ? undefined : target.live?.rows?.key?.(drawn)
+    return { target: rowKey === undefined ? target : { ...target, rowKey }, element: output.element, ...focusTarget, ...(anchor ? { anchor } : {}) }
   }
 
   private hit({ provider, focus: registeredFocus }: TargetRegistration, registered: Element, from: Element): TargetHit | null | undefined {

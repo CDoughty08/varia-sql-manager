@@ -262,7 +262,8 @@ describe('layout stability lint (zero-shift feedback invariant)', () => {
     expect(src).not.toMatch(/className="[^"]*ssis-notice/)
     expect(src).toContain('<StateChipPopover')
     for (const [start, end, label] of [
-      ['return <div className="ssis-references ssis-env-editor">', 'role="toolbar"', 'SsisEnvironmentEditor'],
+      ['const tools = <div className="ssis-environment-actions"', 'className="ssis-references ssis-env-editor"', 'Environment actions and panels'],
+      ['className="ssis-references ssis-env-editor"', 'role="toolbar"', 'SsisEnvironmentEditor'],
       ['return <div className="ssis-references ssis-folder-actions">', 'role="toolbar"', 'SsisFolderActions'],
       ['return <div className="ssis-references ssis-param-bindings">', 'role="toolbar"', 'SsisParameterBindings']
     ] as const) {
