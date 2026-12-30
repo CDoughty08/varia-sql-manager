@@ -478,11 +478,12 @@ describe('Calm Pro Connection Managers UI & cross-workspace SQL Workbench bridge
     expect(tabHost.textContent).toContain('Project')
     expect(tabHost.textContent).toContain('Package')
     expect(tabHost.textContent).toContain('@[$Project::DwConnStr]')
-    expect(tabHost.textContent).toContain('Open in SQL Workbench')
+    expect(tabHost.textContent).toContain('SQL Workbench')
     expect(tabHost.textContent).not.toContain('→')
     expect(tabHost.querySelector('.codicon-arrow-right')).not.toBeNull()
 
-    const bridgeBtn = [...tabHost.querySelectorAll('button')].find(b => b.textContent?.includes('Open in SQL Workbench'))!
+    const bridgeBtn = [...tabHost.querySelectorAll('button')].find(b => b.textContent?.includes('SQL Workbench'))!
+    expect(bridgeBtn.title).toContain('Open DW_Prod in SQL Workbench')
     act(() => { bridgeBtn.click() })
     expect(onOpenWorkbench).toHaveBeenCalledWith(sampleConnections[0])
 

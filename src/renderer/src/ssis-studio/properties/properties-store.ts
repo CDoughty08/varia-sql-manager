@@ -501,6 +501,10 @@ export class SsisPropertiesStore extends SnapshotStore<SsisPropertiesSnapshot> i
     return [...this.drafts.values()].filter(d => d.dirty).map(d => d.targetKey)
   }
 
+  dirtyDrafts(): readonly SsisPropertyDraft[] {
+    return [...this.drafts.values()].filter(d => d.dirty)
+  }
+
   /**
    * Saves a disk-backed draft (`.dtproj`, closed `.dtsx`, or `.conmgr`). Safe to call even when the Properties pane
    * is closed/unmounted (e.g. from solution close or File › Save). If upgrading an unencrypted `.dtproj` into a

@@ -148,7 +148,7 @@ export default function ConnectionManagersTray({
           title={trusted ? 'Test all active connection managers' : 'Trust the folder to test connections'}
           onClick={onTestAll}
         >
-          <Icon name={testingIds.size > 0 ? 'loading' : trusted ? 'check' : 'lock'} spin={testingIds.size > 0} />
+          <Icon name={testingIds.size > 0 ? 'loading' : trusted ? 'beaker' : 'lock'} spin={testingIds.size > 0} />
           <span>Test All</span>
         </button>
         <button type="button" className="ui-button ssis-tray-btn" data-control-variant="secondary" title="Open the Connection Managers tab" onClick={onOpenStudioTab}>
@@ -202,6 +202,9 @@ export default function ConnectionManagersTray({
               >
                 {conn.name}
               </button>
+              {conn.hasPassword && <span className="ssis-cm-secret-badge" title="Password stored. It is never shown again.">
+                <Icon name="lock" />
+              </span>}
               <span className={`ssis-pill ${conn.scope === 'project' ? 'accent' : 'neutral'}`}>
                 {conn.scope === 'project' ? 'Project' : 'Package'}
               </span>
@@ -218,16 +221,13 @@ export default function ConnectionManagersTray({
               <button
                 type="button"
                 className={`ssis-fx-chip${primaryExpr ? '' : ' is-empty'}`}
+                aria-label={primaryExpr ? `Expression ${primaryExpr.name} for ${conn.name}` : `Add expression for ${conn.name}`}
                 title={primaryExpr ? `${primaryExpr.name}: ${primaryExpr.expression}` : 'Parameterize property with SSIS expression'}
                 onClick={() => onOpenExpression(conn, primaryExpr?.name ?? 'ConnectionString', primaryExpr?.expression ?? '')}
               >
                 <Icon name="ssis-expression" />
-                <span>{primaryExpr ? primaryExpr.name : 'Expr'}</span>
+                {primaryExpr && <span>{primaryExpr.name}</span>}
               </button>
-
-              {conn.hasPassword && <span className="ssis-cm-secret-badge" title="Password stored. It is never shown again.">
-                <Icon name="lock" />
-              </span>}
 
               <div className="ssis-conn-tile-spacer" />
 

@@ -413,6 +413,7 @@ describe('DeployModal, ImportSsisdbModal & ssis.deploy LongRun', () => {
     await act(async () => { await Promise.resolve() })
     expect(host.textContent).toContain('Error 27123')
     expect(host.textContent).toContain('/SSISDB/Finance/BillingSync')
+    expect(host.querySelector('.ssis-import-catalog-row [data-icon]')?.getAttribute('data-icon')).toBe('ssis-project')
 
     // Switch to Local .ispac File, pick file & destination folder, submit
     const localTab = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Local .ispac File')) as HTMLButtonElement

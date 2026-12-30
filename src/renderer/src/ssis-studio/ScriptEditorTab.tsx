@@ -46,7 +46,8 @@ import {
   activeWorkspacesFromSnapshot,
   projectByIdInWorkspaces,
   sharedScriptsForSolution,
-  solutionForProject
+  solutionForProject,
+  solutionDisplayName
 } from './services/workspace-collection'
 import {
   ScriptSessionStore,
@@ -299,7 +300,7 @@ export default function ScriptEditorTab({
     if (!snap) return ''
     const wsList = activeWorkspacesFromSnapshot(snap)
     const ownerSol = (initialSession.projectId ? solutionForProject(wsList, initialSession.projectId) : undefined) ?? snap.workspace
-    return ownerSol?.name ?? ''
+    return ownerSol ? solutionDisplayName(ownerSol) : ''
   }, [initialSession.projectId, workbench.ssisStudio])
 
   const workspaceSolutionName = useSyncExternalStore(

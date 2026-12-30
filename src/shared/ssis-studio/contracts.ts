@@ -148,6 +148,8 @@ export interface SsisWorkspaceSnapshot {
   readonly solutionId?: string
   readonly name: string
   readonly displayLocation: string
+  /** Set by main while another open solution is shown under the same name: a short text, usually a folder's name, that tells them apart. A label only, never a path. */
+  readonly folderLabel?: string
   readonly format?: 'sln' | 'slnx'
   readonly trusted: boolean
   readonly startupProjectId?: string
