@@ -1207,4 +1207,76 @@ describe('a dialog window left open, zoomed, resized and reopened', () => {
     await out.session(1 / 1.44)
     expect(out.requests.slice(1)).toEqual(['left=420,top=250,width=900,height=600', 'left=420,top=250,width=960,height=700'])
   })
+
+  it('reparents the existing dialog subtree into main on refused OS close without unmounting children (UI-533)', async () => {
+    const { useEffect, useState } = await import('react')
+    const host = document.createElement('div')
+    document.body.append(host)
+    const fake = fakeChild(), attachWindow = vi.fn(() => ({ dispose: vi.fn() }))
+    vi.spyOn(window, 'open').mockImplementation(() => fake.child as unknown as Window)
+    const workbench = { platform: 'win32', attachWindow, dialogWindows: true } as unknown as Workbench
+    const adopted = vi.fn()
+    const stopAdopt = windows.onDidAdopt(adopted)
+    const onBackdropMouseDown = vi.fn()
+    let mounts = 0, unmounts = 0
+    let setDraftExternal!: (value: string) => void
+
+    function StatefulDialog() {
+      const [draft, setDraft] = useState('initial')
+      setDraftExternal = setDraft
+      useEffect(() => {
+        mounts++
+        return () => { unmounts++ }
+      }, [])
+      return createElement('form', { role: 'dialog', 'aria-modal': 'true', 'data-draft': draft },
+        createElement('input', { value: draft, onChange: event => setDraft(event.target.value) })
+      )
+    }
+
+    const onClose = vi.fn()
+    const root = createRoot(host)
+    cleanups.push(() => {
+      stopAdopt.dispose()
+      act(() => { root.unmount() })
+      host.remove()
+    })
+
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench,
+        children: createElement(DialogWindow, { kind: 'options', onClose, onBackdropMouseDown, children: createElement(StatefulDialog) })
+      }))
+    })
+
+    const childDialog = fake.child.document.querySelector<HTMLFormElement>('.dialog-window-root > [role="dialog"]')
+    expect(childDialog).not.toBeNull()
+    expect(mounts).toBe(1)
+    expect(unmounts).toBe(0)
+
+    await act(async () => { setDraftExternal('unsaved-edit') })
+    expect(childDialog!.dataset.draft).toBe('unsaved-edit')
+
+    // Refuse OS close: onClose does not unmount DialogWindow.
+    await act(async () => { fake.emit('pagehide') })
+    expect(onClose).toHaveBeenCalledTimes(1)
+    expect(mounts).toBe(1)
+    expect(unmounts).toBe(0)
+
+    const fallbackBackdrop = host.querySelector<HTMLDivElement>('.modal-backdrop')
+    expect(fallbackBackdrop).not.toBeNull()
+    const fallbackDialog = host.querySelector<HTMLFormElement>('.modal-backdrop > [role="dialog"]')
+    expect(fallbackDialog).toBe(childDialog)
+    expect(fallbackDialog!.ownerDocument).toBe(document)
+    expect(fallbackDialog!.dataset.draft).toBe('unsaved-edit')
+    expect(adopted).toHaveBeenCalledTimes(1)
+
+    // Backdrop clicks work after reparenting to fallback mode.
+    act(() => { fallbackBackdrop!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })) })
+    expect(onBackdropMouseDown).toHaveBeenCalledTimes(1)
+
+    // Unmounting removes the persistent container cleanly.
+    await act(async () => { root.render(createElement(WorkbenchProvider, { workbench, children: null })) })
+    expect(unmounts).toBe(1)
+    expect(host.querySelector('.modal-backdrop')).toBeNull()
+  })
 })

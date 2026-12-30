@@ -497,4 +497,67 @@ describe('menu lifecycle', () => {
     controller.openContext(menus.edit, { kind: 'point', x: 1, y: 1 }, { keyboard: false, label: 'Text field' })
     expect(listener).not.toHaveBeenCalled()
   })
+  it('refreshes open submenu branches top-down and truncates disabled or removed branches in refreshContext (UI-551)', () => {
+    const { controller, active, press, advance } = harness()
+    const tree = (opts: { leafEnabled: boolean; nestedEnabled: boolean; includeNested?: boolean; prependNestedSibling?: boolean; rootSubEnabled?: boolean; nestedTitle?: string }) => [
+      command('Top'),
+      {
+        ...submenu('Script As', 0, [
+          ...(opts.prependNestedSibling ? [command('Extra')] : []),
+          ...(opts.includeNested === false ? [] : [{
+            ...submenu(opts.nestedTitle ?? 'CREATE To', 0, [command('New Query', 0, opts.leafEnabled)]),
+            key: 'nested',
+            enabled: opts.nestedEnabled
+          }])
+        ]),
+        key: 'script',
+        enabled: opts.rootSubEnabled ?? true
+      }
+    ] as const
+
+    // Open root -> Script As -> CREATE To (3 levels) with keyboard.
+    controller.openContext(tree({ leafEnabled: false, nestedEnabled: true }), { kind: 'point', x: 10, y: 10 }, { keyboard: true, label: 'Object' })
+    const rootId = controller.view.levels[0].id
+    press('ArrowDown')
+    press('ArrowRight')
+    press('ArrowRight')
+    expect(controller.view.levels).toHaveLength(3)
+    expect(active()).toEqual([1, 0, 0])
+    expect(controller.view.levels[2].items[0]).toMatchObject({ kind: 'command', key: 'New Query', enabled: false })
+
+    // 1. Async facts settle: leaf becomes enabled, nested title updates, and a sibling is prepended before the active nested submenu.
+    controller.refreshContext(rootId, tree({ leafEnabled: true, nestedEnabled: true, prependNestedSibling: true, nestedTitle: 'CREATE To (Ready)' }))
+    expect(controller.view.levels).toHaveLength(3)
+    expect(active()).toEqual([1, 1, 0])
+    expect(controller.view.levels[1].items.map(i => i.key)).toEqual(['Extra', 'nested'])
+    expect(controller.view.levels[2].label).toBe('CREATE To (Ready)')
+    expect(controller.view.levels[2].items[0]).toMatchObject({ kind: 'command', key: 'New Query', enabled: true })
+
+    // 2. Nested submenu becomes disabled: only level 2 is truncated; levels 0 and 1 stay open with refreshed items.
+    controller.refreshContext(rootId, tree({ leafEnabled: false, nestedEnabled: false, prependNestedSibling: true }))
+    expect(controller.view.levels).toHaveLength(2)
+    expect(active()).toEqual([1, 1])
+    expect(controller.view.levels[1].items[1]).toMatchObject({ kind: 'submenu', key: 'nested', enabled: false })
+
+    // Re-open level 2, then remove nested submenu completely: level 2 truncates and level 1 active resets to -1.
+    controller.refreshContext(rootId, tree({ leafEnabled: true, nestedEnabled: true, prependNestedSibling: true }))
+    press('ArrowRight')
+    expect(controller.view.levels).toHaveLength(3)
+    controller.refreshContext(rootId, tree({ leafEnabled: true, nestedEnabled: true, prependNestedSibling: true, includeNested: false }))
+    expect(controller.view.levels).toHaveLength(2)
+    expect(active()).toEqual([1, -1])
+
+    // 3. Root submenu becomes disabled while a sibling timer is pending on level 0: level 1 truncates and stale sibling timer is cleared.
+    controller.refreshContext(rootId, tree({ leafEnabled: true, nestedEnabled: true }))
+    controller.setLevelRect(0, rect(10, 10, 160, 60), [rect(10, 14, 160, 24), rect(10, 38, 160, 24)])
+    controller.setLevelRect(1, rect(170, 38, 160, 40), [rect(170, 42, 160, 24)])
+    controller.pointerMove({ x: 100, y: 50 })
+    controller.pointerEnterItem(0, 0, { x: 100, y: 20 })
+    controller.refreshContext(rootId, tree({ leafEnabled: false, nestedEnabled: false, rootSubEnabled: false }))
+    expect(controller.view.levels).toHaveLength(1)
+    expect(active()).toEqual([1])
+    // Advancing past hoverDelay/safeTriangleTimeout must NOT fire the cancelled sibling timer from before truncation.
+    advance(safeTriangleTimeout + hoverDelay)
+    expect(active()).toEqual([1])
+  })
 })

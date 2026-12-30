@@ -1,5 +1,6 @@
 import { defaultWorkspace, type WorkspaceId } from '../../../shared/workspace'
 import type { SettingsValues } from '../../../shared/settings/catalog'
+import { onUnexpectedError } from '../core/errors'
 import { SnapshotStore } from '../core/store'
 import type { Disposable, ExternalStore } from '../core/types'
 import type { PageVisibility } from '../live/LiveService'
@@ -9,9 +10,14 @@ export interface WorkspaceSnapshot {
   readonly ssisEnabled: boolean
 }
 
+export interface WorkspaceSettingsStore extends ExternalStore<{ readonly values: SettingsValues }> {
+  update?(patch: Partial<SettingsValues>): Promise<unknown>
+}
+
 export interface WorkspaceServiceOptions {
-  readonly settings?: ExternalStore<{ readonly values: SettingsValues }>
+  readonly settings?: WorkspaceSettingsStore
   readonly initial?: WorkspaceId
+  readonly onDeactivateError?: (error: unknown) => void
 }
 
 /**
@@ -39,14 +45,31 @@ export class WorkspaceService extends SnapshotStore<WorkspaceSnapshot> implement
     const ssisEnabled = options.settings ? options.settings.getSnapshot().values['ssisStudio.enabled'] : true
     const active: WorkspaceId = options.initial === 'ssis' && ssisEnabled ? 'ssis' : defaultWorkspace
     super({ active, ssisEnabled })
+    const reportDeactivateError = (error: unknown) => {
+      if (options.onDeactivateError) options.onDeactivateError(error)
+      else onUnexpectedError(error)
+    }
     this.stopSettings = options.settings?.subscribe(() => {
       const enabled = options.settings!.getSnapshot().values['ssisStudio.enabled']
       const current = this.getSnapshot()
-      if (enabled === current.ssisEnabled) return
+      if (enabled === current.ssisEnabled) {
+        if (enabled) this.disableSeq++
+        return
+      }
       if (!enabled && this.ssisDeactivateGuard) {
         const seq = ++this.disableSeq
         const guard = this.ssisDeactivateGuard
-        void guard().then(allowed => {
+        const handleFailure = (error: unknown) => {
+          if (this.disposed || seq !== this.disableSeq) return
+          reportDeactivateError(error)
+          if (!options.settings!.getSnapshot().values['ssisStudio.enabled']) {
+            const reverting = options.settings!.update?.({ 'ssisStudio.enabled': true })
+            if (reverting) void Promise.resolve(reverting).catch(reportDeactivateError)
+          }
+        }
+        let pending: Promise<boolean>
+        try { pending = Promise.resolve(guard()) } catch (error) { handleFailure(error); return }
+        void pending.then(allowed => {
           if (this.disposed || seq !== this.disableSeq) return
           if (!allowed) return
           if (options.settings!.getSnapshot().values['ssisStudio.enabled']) return
@@ -56,7 +79,7 @@ export class WorkspaceService extends SnapshotStore<WorkspaceSnapshot> implement
           const activeChanged = nextActive !== latest.active
           this.publish({ active: nextActive, ssisEnabled: false })
           if (activeChanged) this.notifySqlHidden()
-        }, () => {})
+        }, handleFailure)
         return
       }
       this.disableSeq++

@@ -42,7 +42,7 @@ export async function reviewCte(owner: Owner, tools: RunTools, review: Statement
   const amount = rows + (rows === 1 ? ' row' : ' rows')
   const detail = 'Up to ' + amount + (expanded ? ' · ' + anchor.definitions.length +
     (anchor.definitions.length === 1 ? ' definition' : ' definitions') : '')
-  const request = { title: 'Preview CTE ' + anchor.name, target, sql: generated.sql, expanded }
+  const request = { tabId: id, title: 'Preview CTE ' + anchor.name, target, sql: generated.sql, expanded }
   // Only close the review this editor opened. Losing the editor even briefly retires the
   // approval, including while its asynchronous safety and cost checks are in progress.
   let generation = review.generation

@@ -105,11 +105,30 @@ export class MenuController extends SnapshotStore<MenuView> {
     this.resting = options.keyboard ? {} : undefined
   }
 
-  /** Shows the open context menu's items (`id`, its level's) as they stand now, in place: which are enabled may change, never which there are. */
+  /** Shows the open context menu's items (`id`, its level's) as they stand now, in place, refreshing open submenu branches top-down and truncating branches whose parent was disabled or removed. */
   refreshContext(id: string, items: readonly ResolvedMenuItem[]): void {
     const { levels, source } = this.view, [first] = levels
     if (source !== 'context' || first?.id !== id || items.length !== first.items.length || items.some((item, index) => item.key !== first.items[index].key)) return
-    this.update([{ ...first, items }, ...levels.slice(1)])
+    const next: MenuLevel[] = [{ ...first, items }]
+    for (let depth = 1; depth < levels.length; depth++) {
+      const parent = next[depth - 1], current = levels[depth]
+      const owner = parent.active >= 0 ? parent.items[parent.active] : undefined
+      if (owner?.kind !== 'submenu' || !owner.enabled || !owner.items.some(isItem)) break
+      const prevActive = current.active >= 0 ? current.items[current.active] : undefined
+      let active = -1
+      if (prevActive) {
+        const same = owner.items[current.active]
+        if (same && same.key === prevActive.key && isItem(same)) active = current.active
+        else active = owner.items.findIndex(item => item.key === prevActive.key && isItem(item))
+      }
+      next.push({ ...current, label: owner.title, items: owner.items, active })
+    }
+    if (next.length < levels.length) {
+      if (this.hover && this.hover.level >= next.length) this.cancelHover()
+      if (this.sibling && this.sibling.level >= next.length - 1) this.cancelSibling()
+      if (this.resting?.entered && this.resting.entered.level >= next.length) this.resting.entered = undefined
+    }
+    this.update(next)
   }
 
   private visibleMenubarIds(): readonly MenubarId[] {
