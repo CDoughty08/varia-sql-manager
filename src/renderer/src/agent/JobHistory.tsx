@@ -533,7 +533,7 @@ function RunDetail({ state, model, run, service }: { readonly state: JobDocument
           <StatusPill tone={runTone(run.tone)} label={run.outcome} size="small" />
           <span className="agent-mono">{run.started || '—'}</span>
           <span className="agent-mono field-note">{run.duration || (runIsInProgress(run) ? 'In progress' : '—')}{usual !== undefined && <span title={usualTimeHint}>{` · usual ${durationText(usual)}`}</span>}</span>
-          {by && <span className="field-note">· {by}</span>}
+          {by && <span className="field-note">{by}</span>}
         </div>
         <div className="agent-job-history-actions">
           <button type="button" className="link-button" disabled={!!openReason} title={openReason} onClick={() => open(false)}>Open in tab</button>

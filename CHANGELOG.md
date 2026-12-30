@@ -42,6 +42,9 @@
 - **No position when searching column names:** The count now says which match you are at, such as "2 of 5".
 - **Columns fading when a search finds nothing:** They now stay as they are.
 - **NULL left out of the counts in a column's filter:** The line under the values now counts NULL as Tick all and Untick all do.
+- Empty results say **No rows**. When filters hide every row, **Clear Filters** brings the rows back. The grid disables both highlight removal commands when there are no highlights to clear.
+- In a column filter, **Between** places the lowest and highest values side by side. The lists match the search box height and the resize grip sits inside the corner. Hovering highlights the whole result tab, and the overflow button disappears as soon as the tabs fit.
+- **Hide Column** and **Show All Columns** have distinct icons. The Messages strip opens on a whole line when it scrolls to an error.
 - **Column names cut off by the sort arrow in live grids:** Narrow columns in Activity Monitor and similar pages now have room for it.
 - **Columns jumping when a grid first opens:** The columns are now at their final widths when the first rows appear, also when Query Store changes its view.
 - **The close button of a result cut off in a narrow pane:** The selected result's tab is now shown whole, and the button beside it counts only the other results.
@@ -71,6 +74,8 @@
 - **Query bar buttons moving when a server connects:** The server and database boxes were as wide as the longest connected name. They now fit what the query itself uses.
 - **Execute off without saying which server is disconnected:** With several targets, its tooltip now names the disconnected ones.
 - **Disconnected servers listed under Connected SQL Servers:** The headings in the target picker now say SQL Servers and BigQuery Projects.
+- Narrow Object Explorer and Connect lists keep the last characters of long server names visible. The disconnected badge leaves space before the name, and pinned server headers keep their folder indentation.
+- Foreign keys and their columns use an outline key with an arrow. SQL Server Agent proxy folders now match the folders beside them.
 - **Run button moving in the multi-server Execute dialog:** It now stays in place when you switch between Coordinated Transaction and Fire and Forget.
 - **"No rollback" missing from Sequential rollout:** The label in the multi-server Execute dialog now says it.
 - **Internal codes in multi-server errors:** The card of a failed server now shows only the server's message.
@@ -81,6 +86,7 @@
 - **No environment in server pickers:** Change Connection, Disconnect, Set Connection Environment, Activity Monitor, SQL Server Agent and Search Objects now show each server's environment, and you can filter by it.
 - **Getting Started titles cut off in the navigation:** Long titles now wrap.
 - **Main window commands acting on a separate query window:** Returning from a query window to the main window (for example by clicking Object Explorer) now makes the main window's shown document active on the first pointer press or key outside dialogs, and the Standard toolbar's Save dot follows the main window's shown query.
+- **SQL Server Agent steps and history** – Type choices stay full height when they wrap, and the success and failure icons line up with the first line of each target in Flow. A schedule name in run details can wrap without a leading separator.
 - **SQL Server Agent feedback** – Agent Overview shows its refresh interval beside the service state. Job Activity Monitor keeps the Suspend and Restore results clear of notifications. Create several offers a retry only for unfinished jobs, Script explains which fields need attention, and restored drafts say whether the object already exists.
 - **Plans of several statements opening too small to read:** In a pane too short for the whole batch, a plan now opens on the selected statement at a size where its operators have names. A plan comparison opens on the selected pair in both plans. It shows the whole batch again when you make the pane larger. Fit batch still shows the whole batch at any size.
 - **Menus and window layouts.** The editor menu opened with Shift+F10 shows every command when the window has room. High contrast distinguishes the open menu and unavailable shortcuts. The Window layouts dialog now uses the menu's wording.
@@ -92,6 +98,7 @@
 - **The change column out of view when comparing plans:** Long names and values pushed Delta / change past the right edge of the differences tables. The columns before it now start narrower, so it is in view when the table opens.
 - **Unsaved changes in open SSIS editors lost on close:** Closing a package, closing its solution or quitting Varia dropped what was typed in an open task, precedence constraint or Data Flow component editor. Each now asks first: Save applies the changes to the package, Don't Save discards them, and Cancel brings the editor window forward. The same question comes before the package is validated, run, renamed or moved to another window, before its script is opened, promoted or detached, and before another task takes the editor's place. An editor you type in while **Apply & Edit Script…** is still opening its script stays open. So does the editor of a component whose Data Flow Task you delete.
 - **Unsaved package changes lost on Rename:** Renaming an open package in Solution Explorer closed it and dropped its unsaved changes. It now asks about them first, and Cancel leaves the package and its name as they were.
+- **SSIS Studio** keeps the Favorite and color controls in place as you use them. Output and Problems use the same filter controls, and Data Viewers show the buffered row count on each tab.
 - **Saving a package without its open editor:** Save wrote the package as it was before the changes typed in an open SSIS editor. It now applies them first and closes the editor.
 - **An SSIS editor undoing changes made beside it:** Applying a task, constraint or component editor put back every setting as it was when the editor opened. It now writes only what you changed in it, so a new name from the canvas or an edit in the Properties pane stays.
 - **Expressions lost with the editor they belong to:** Saving or closing a package while the Expression Editor was open from a task editor dropped the typed expression. The package is no longer saved without it: the Expression Editor comes forward so that you can apply or cancel it. Closing the package asks first.

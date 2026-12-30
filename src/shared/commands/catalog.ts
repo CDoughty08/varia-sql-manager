@@ -1727,7 +1727,7 @@ export const commandCatalog = {
     menus: [{ menu: 'output.columnsMenu', group: '1_pin', order: 3, mnemonic: 'a', when: "outputView == 'grid' && !outputGridBare && !resultsGridTransposed" }]
   },
   'output.hideColumn': {
-    title: 'Hide Column', category: 'Query', icon: 'eye', keywords: ['hide', 'column', 'visibility', 'grid'], palette: false, providers: both,
+    title: 'Hide Column', category: 'Query', icon: 'eye-closed', keywords: ['hide', 'column', 'visibility', 'grid'], palette: false, providers: both,
     menus: [{ menu: 'output.columnsMenu', group: '2_visibility', order: 1, mnemonic: 'h', when: "outputView == 'grid' && !outputGridBare && !resultsGridTransposed" }]
   },
   'output.showAllColumns': {

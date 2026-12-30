@@ -130,7 +130,7 @@ export type QueryId = typeof queryIds[number]
 export const explorerIcons = [
   'server', 'database', 'table', 'view', 'procedure', 'key', 'role', 'login', 'shield',
   'folder', 'folder-opened', 'device-camera', 'history', 'verified', 'type-hierarchy', 'git-compare', 'file', 'cloud', 'trash',
-  'symbol-field', 'references', 'symbol-operator', 'symbol-key', 'pass', 'symbol-constant', 'link', 'zap', 'list-ordered', 'layers', 'graph',
+  'symbol-field', 'key-arrow', 'symbol-operator', 'symbol-key', 'pass', 'symbol-constant', 'link', 'zap', 'list-ordered', 'layers', 'graph',
   'symbol-function', 'symbol-parameter', 'arrow-left', 'package', 'symbol-structure', 'code', 'law', 'symbol-numeric', 'milestone',
   'person', 'symbol-namespace', 'workspace-trusted', 'circuit-board', 'file-code', 'book', 'circle-slash', 'list-flat', 'split-horizontal',
   'symbol-ruler', 'archive', 'remote', 'folder-library', 'project', 'symbol-variable', 'symbol-file',
@@ -489,11 +489,11 @@ const kindData: { readonly [K in NodeKind]: KindData } = {
   default: { title: 'Default', scope: 'schemaObject', icon: 'symbol-constant', smo: 'Default', insert: 'twoPart' },
   securityPolicy: { title: 'Security Policy', scope: 'schemaObject', icon: 'shield', smo: 'SecurityPolicy', insert: 'twoPart' },
   column: {
-    title: 'Column', scope: 'child', icon: 'symbol-field', variantIcons: { primaryKey: 'key', foreignKey: 'references', computed: 'symbol-operator' },
+    title: 'Column', scope: 'child', icon: 'symbol-field', variantIcons: { primaryKey: 'key', foreignKey: 'key-arrow', computed: 'symbol-operator' },
     smo: 'Column', scriptable: false, insert: 'onePart'
   },
   key: {
-    title: 'Key', scope: 'child', icon: 'key', subtypes: ['primary', 'unique', 'foreign'], subtypeIcons: { unique: 'symbol-key', foreign: 'references' },
+    title: 'Key', scope: 'child', icon: 'key', subtypes: ['primary', 'unique', 'foreign'], subtypeIcons: { unique: 'symbol-key', foreign: 'key-arrow' },
     smo: 'Index', subtypeSmo: { foreign: 'ForeignKey' }, insert: 'onePart'
   },
   constraint: {

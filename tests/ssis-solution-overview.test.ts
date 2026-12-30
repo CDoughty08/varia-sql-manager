@@ -36,16 +36,17 @@ function setup(initial: SsisWorkspaceSnapshot) {
   const emptySnapshot = {}
   const workbench = {
     platform: 'win32', ssisStudio: studio, ssisDocuments: { properties: { select: vi.fn(), open: vi.fn() } },
-    theme: { subscribe: () => () => {}, getSnapshot: () => emptySnapshot, accent: () => undefined }
+    theme: { subscribe: () => () => {}, getSnapshot: () => emptySnapshot, accent: (color?: string) => color }
   } as unknown as Workbench
-  const calls = { load: vi.fn(), unload: vi.fn(), unlock: vi.fn(), startup: vi.fn() }
+  const calls = { load: vi.fn(), unload: vi.fn(), unlock: vi.fn(), startup: vi.fn(), favorite: vi.fn() }
   act(() => {
     root.render(createElement(WorkbenchProvider, {
       workbench,
       children: createElement(SolutionOverviewTab, {
         solutionId: 'sln-1', onCloseSolution: vi.fn(), onLoadProject: calls.load, onUnloadProject: calls.unload, onOpenUnlockModal: calls.unlock,
         onSetStartupProject: calls.startup, onTrustWorkspace: vi.fn(), onManageVault: vi.fn(), onOpenProjectParams: vi.fn(), onOpenEnvMatrix: vi.fn(),
-        onOpenConnections: vi.fn(), onOpenPackageVariables: vi.fn(), onOpenPackage: vi.fn(), onOpenDeployModal: vi.fn(), onOpenSemanticDiff: vi.fn()
+        onOpenConnections: vi.fn(), onOpenPackageVariables: vi.fn(), onOpenPackage: vi.fn(), onOpenDeployModal: vi.fn(), onOpenSemanticDiff: vi.fn(),
+        onToggleFavorite: calls.favorite, onEditAppearance: vi.fn()
       })
     }))
   })
@@ -57,6 +58,41 @@ function setup(initial: SsisWorkspaceSnapshot) {
 const labels = (items: readonly HTMLElement[]) => items.map(item => item.textContent)
 
 describe('SSIS solution overview', () => {
+  it('adds and removes the solution stripe without indenting the overview header', () => {
+    const workspace = solution([project('a', 'Sales', 'loaded')])
+    const ui = setup(workspace)
+    const header = ui.host.querySelector<HTMLElement>('.ssis-overview-header')!
+    const stripe = () => header.querySelector<HTMLElement>('.ssis-overview-stripe')
+    expect(stripe()).toBeNull()
+    ui.publish({ ...workspace, color: '#009966' })
+    expect(stripe()?.style.background).toBeTruthy()
+    expect(stripe()?.getAttribute('aria-hidden')).toBe('true')
+    expect(header.style.borderLeft).toBe('')
+    expect(header.style.paddingLeft).toBe('')
+    ui.publish(workspace)
+    expect(stripe()).toBeNull()
+  })
+
+  it('keeps the Favorite label and focus while toggling its star and pressed state', () => {
+    const workspace = solution([project('a', 'Sales', 'loaded')])
+    const ui = setup(workspace), actions = () => ui.buttons('.ssis-overview-actions')
+    const favorite = actions()[0]!, before = labels(actions())
+    expect(before.slice(0, 2)).toEqual(['Favorite', 'Color & Alias…'])
+    favorite.focus()
+    for (const next of [true, false]) {
+      act(() => { favorite.click() })
+      expect(ui.calls.favorite).toHaveBeenLastCalledWith({ solutionId: 'sln-1', favorite: next })
+      ui.publish({ ...workspace, favorite: !next }, true)
+      favorite.blur()
+      ui.publish({ ...workspace, favorite: next })
+      expect(labels(actions())).toEqual(before)
+      expect(favorite.getAttribute('aria-pressed')).toBe(String(next))
+      expect(favorite.title).toBe(next ? 'Remove from Favorites' : 'Add to Favorites')
+      expect(favorite.querySelector('[data-icon]')?.getAttribute('data-icon')).toBe(next ? 'star-full' : 'star-empty')
+      expect(document.activeElement).toBe(favorite)
+    }
+  })
+
   it('keeps every button in place when a project is unloaded, disabled with the reason, and counts what is loaded', () => {
     const loaded = solution([project('a', 'Sales', 'loaded', { startup: true }), project('b', 'Secure', 'locked')])
     const unloaded = solution([project('a', 'Sales', 'unloaded', { startup: true }), project('b', 'Secure', 'locked')])

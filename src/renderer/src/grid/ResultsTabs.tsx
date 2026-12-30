@@ -26,7 +26,13 @@ export function measureStripLayout(strip: HTMLElement | null, count: number, rev
   // Read phase: all geometry reads before any DOM/scroll writes.
   const viewWidth = strip.clientWidth, totalWidth = strip.scrollWidth, scrollLeft = strip.scrollLeft
   const overflow = overflowButton ?? row.querySelector<HTMLElement>('.rt-overflow')
-  const overflowWidth = overflow ? overflow.offsetWidth : 0
+  // Measure to the end of the button, including its leading gap and margin. Inline facts keep one .rt-results
+  // gap after the button leaves, but give up the extra space that separates them from it.
+  const rowGap = 2
+  const facts = overflow?.nextElementSibling
+  const availableWidth = !overflow ? viewWidth : isElement(facts) && facts.classList.contains('rt-inline-right')
+    ? facts.offsetLeft - rowGap - strip.offsetLeft
+    : overflow.offsetLeft + overflow.offsetWidth - strip.offsetLeft
   const tabs = [...strip.querySelectorAll<HTMLElement>('.rt-tab')]
   const boxes = tabs.map(tab => ({ el: tab, left: tab.offsetLeft, width: tab.offsetWidth }))
   const selected = boxes.find(item => item.el.hasAttribute('data-selected'))
@@ -42,7 +48,7 @@ export function measureStripLayout(strip: HTMLElement | null, count: number, rev
   if (row.style.getPropertyValue('--rt-selected-room') !== room) row.style.setProperty('--rt-selected-room', room)
   // Break the +1 overflow hysteresis trap: when `.rt-overflow` is visible and the pane widens enough that every tab
   // fits within the strip plus the space `.rt-overflow` itself occupies, dismiss the overflow button cleanly.
-  if (overflowWidth > 0 && count > 0 && boxes.length === count && effectiveTotal <= viewWidth + overflowWidth) {
+  if (availableWidth > viewWidth && count > 0 && boxes.length === count && effectiveTotal <= availableWidth) {
     if (scrollLeft !== 0) strip.scrollLeft = 0
     row.toggleAttribute('data-clip-start', false)
     row.toggleAttribute('data-clip-end', false)

@@ -706,7 +706,7 @@ describe('PR 7 — Multi-Solution Renderer, Explorer, Tab Coloring & Favorites',
     expect(style('.custom-connection-color > input', 'border-color', true)).toBe('CanvasText')
   })
 
-  it('validates and saves alias, preset color, and favorite toggle in SolutionAppearanceDialog', async () => {
+  it('previews a custom color on one line, then saves the alias, preset color and favorite in SolutionAppearanceDialog', async () => {
     const onSave = vi.fn()
     const onClose = vi.fn()
     const host = document.createElement('div')
@@ -733,12 +733,27 @@ describe('PR 7 — Multi-Solution Renderer, Explorer, Tab Coloring & Favorites',
     })
 
     const aliasInput = host.querySelector<HTMLInputElement>('#ssis-solution-alias')!
+    // The path and Alias use the same row gap as the other fields.
+    expect(host.querySelector('.property-grid > #ssis-appearance-target + .property-row input')).toBe(aliasInput)
     const favCheckbox = host.querySelector<HTMLInputElement>('input[type="checkbox"]')!
     const presetButtons = [...host.querySelectorAll<HTMLButtonElement>('.connect-swatch-btn')]
     expect(presetButtons.length).toBeGreaterThan(2)
 
-    // Pick a preset color, type an alias, check Save to Favorites, and submit.
     const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+    const custom = host.querySelector<HTMLInputElement>('#ssis-solution-color-custom')!
+    const meta = host.querySelector<HTMLElement>('.ssis-appearance-preview-meta')!
+    expect(meta.textContent).toContain('Default')
+    act(() => {
+      setter.call(custom, '#d946ef')
+      custom.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect(meta.textContent).toBe('Custom (#d946ef) · Solution Explorer, tabs, status bar')
+    expect(meta.title).toBe(meta.textContent)
+    const style = stylesheetRules().filter(rule => rule.selector.split(/,\s*/).includes('.ssis-appearance-preview-meta')).flatMap(rule => rule.declarations)
+    expect(style).toContainEqual({ property: 'white-space', value: 'nowrap' })
+    expect(style).toContainEqual({ property: 'text-overflow', value: 'ellipsis' })
+
+    // Pick a preset color, type an alias, check Save to Favorites, and submit.
     act(() => {
       setter.call(aliasInput, 'Finance Prod')
       aliasInput.dispatchEvent(new Event('input', { bubbles: true }))
@@ -746,6 +761,7 @@ describe('PR 7 — Multi-Solution Renderer, Explorer, Tab Coloring & Favorites',
       favCheckbox.click()
     })
     expect(host.querySelector('.ssis-appearance-preview-name')?.textContent).toBe('Finance Prod')
+    expect(meta.textContent).not.toContain('Custom')
     // The chosen color alone holds a check mark, its only visible sign.
     expect(presetButtons.filter(button => button.querySelector('[data-icon="check"]'))).toEqual([presetButtons[1]])
 

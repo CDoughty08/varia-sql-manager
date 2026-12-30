@@ -248,7 +248,8 @@ export default function SolutionOverviewTab({
     <div className="ssis-center-main">
       <main className="ssis-start-page ssis-workspace-overview" aria-label="SSIS Solution Overview">
         <div className="ssis-start-inner">
-          <header className="ssis-overview-header" style={accent ? { borderLeft: `3px solid ${accent}`, paddingLeft: '12px' } : undefined}>
+          <header className="ssis-overview-header">
+            {accent && <span className="ssis-overview-stripe" aria-hidden="true" style={{ background: accent }} />}
             <div className="ssis-start-hero">
               <div className="ssis-start-hero-icon" aria-hidden="true">
                 <Icon name={workspace.kind === 'standalone' ? 'file-code' : workspace.kind === 'project' ? 'ssis-package' : 'ssis-solution'} />
@@ -273,10 +274,13 @@ export default function SolutionOverviewTab({
                 disabled={busy}
                 aria-pressed={Boolean(workspace.favorite)}
                 title={workspace.favorite ? 'Remove from Favorites' : 'Add to Favorites'}
-                onClick={() => onToggleFavorite({ solutionId: solId, favorite: !workspace.favorite })}
+                onClick={event => {
+                  rememberPressed(event.currentTarget)
+                  onToggleFavorite({ solutionId: solId, favorite: !workspace.favorite })
+                }}
               >
                 <Icon name={workspace.favorite ? 'star-full' : 'star-empty'} />
-                <span>{workspace.favorite ? 'Favorited' : 'Favorite'}</span>
+                <span>Favorite</span>
               </button>}
               {solId && onEditAppearance && <button
                 type="button"

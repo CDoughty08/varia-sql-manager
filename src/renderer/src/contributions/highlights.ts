@@ -14,6 +14,10 @@ export function highlightsContribution({ commands, highlights, menuTargets, resu
     const grid = outputRun({ results, documents, menuTargets }, args)?.grid
     return grid && highlights.canHighlight(grid.tabId, grid.key) ? grid : undefined
   }
+  const canClear = (args?: CommandArgs) => {
+    const target = targetOf(args)
+    return !!target && highlights.hasHighlights(target.tabId, target.key)
+  }
   const highlight = (color: () => number) => ({
     when: (args?: CommandArgs) => !!targetOf(args),
     run: async (args?: CommandArgs) => { const target = targetOf(args); if (target) await highlights.highlight(target.tabId, target.key, color()) }
@@ -21,9 +25,9 @@ export function highlightsContribution({ commands, highlights, menuTargets, resu
   const registrations = [
     commands.register('output.highlightRows', highlight(() => last)),
     ...highlightColors.map((color, index) => commands.register(`output.highlight${color[0].toUpperCase()}${color.slice(1)}` as 'output.highlightYellow', highlight(() => (last = index + 1)))),
-    commands.register('output.clearHighlight', highlight(() => 0)),
+    commands.register('output.clearHighlight', { ...highlight(() => 0), when: canClear }),
     commands.register('output.clearAllHighlights', {
-      when: args => { const target = targetOf(args); return !!target && highlights.hasHighlights(target.tabId, target.key) },
+      when: canClear,
       run: args => { const target = targetOf(args); if (target) highlights.clear(target.tabId, target.key) }
     })
   ]

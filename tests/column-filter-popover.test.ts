@@ -156,6 +156,18 @@ describe('column filter popover', () => {
     expect([left.dialog().style.left, left.dialog().style.height, left.dialog().dataset.side]).toEqual(['398px', '500px', 'left'])
     expect(left.dialog().classList.contains('sized')).toBe(true)
   })
+  it('keeps the filter selects compact and names both ends of a range before a choice is made', async () => {
+    const view = fixture()
+    await view.settle()
+    const dialog = view.dialog()
+    const condition = dialog.querySelector<HTMLSelectElement>('select[aria-label="Condition"]')!
+    act(() => { condition.value = 'between'; condition.dispatchEvent(new Event('change', { bubbles: true })) })
+    await view.settle()
+    const selects = Array.from(dialog.querySelectorAll('select'))
+    expect(selects.map(field => field.getAttribute('aria-label'))).toEqual(['Order values by', 'Condition', 'Lowest value', 'Highest value'])
+    expect.soft(selects.every(field => field.classList.contains('ui-field'))).toBe(true)
+    expect(selects.slice(2).map(field => field.options[0]!.textContent)).toEqual(['Lowest value…', 'Highest value…'])
+  })
   it('resizes from its corner grip and hands the new size on when the drag ends', async () => {
     const resized = vi.fn()
     const view = fixture({ anchor: rect(100, 50, 100, 600), size: { width: 400, height: 400 }, onResized: resized })
