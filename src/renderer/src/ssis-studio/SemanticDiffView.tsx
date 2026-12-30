@@ -1448,6 +1448,7 @@ export default function SemanticDiffView({
 
       {context && !context.trusted && mode !== 'localFile' && <TrustBanner
         role="status"
+        folderLabel={activeWorkspace.projects.find(p => p.id === activeProjectId)?.name ?? solutionDisplayName(activeWorkspace)}
         message="Git & PR operations require a Trusted Workspace, or switch to Local File for offline diff."
         onTrust={onTrustWorkspace ? () => onTrustWorkspace(activeProjectId) : undefined}
         extraActions={<button type="button" className="ui-button" data-control-variant="secondary" onClick={() => handleSwitchMode('localFile')}>

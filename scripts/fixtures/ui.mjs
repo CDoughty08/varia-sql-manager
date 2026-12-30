@@ -1075,6 +1075,45 @@ export const widestGap = toolbar => toolbar.evaluate(bar => {
   const boxes = [...bar.children].map(item => item.getBoundingClientRect()).filter(box => box.width)
   return Math.max(0, ...boxes.slice(1).map((box, index) => Math.round(box.left - boxes[index].right)))
 })
+/** What is wrong with Find in Solution's two rows at each width: anything out of view, covered or cut, too little room for the text, or results that move with the count. */
+export const searchDockFaults = (dock, widths) => dock.evaluate((pane, sizes) => {
+  const faults = []
+  const before = pane.getAttribute('style')
+  const bar = pane.querySelector('.ssis-search-toolbar'), row = pane.querySelector('.ssis-search-categories')
+  const input = pane.querySelector('.ssis-search-input input'), count = pane.querySelector('.ssis-search-stats')
+  for (const width of sizes) {
+    pane.style.cssText = `width: ${width}px; min-width: ${width}px`
+    const fault = text => faults.push(`${width} px: ${text}`)
+    for (const [name, box] of [['toolbar', bar], ['filters', row]]) {
+      if (box.scrollWidth > box.clientWidth) fault(`${name} ${box.scrollWidth} wide in ${box.clientWidth}`)
+      const items = [...box.querySelectorAll('button, select, input')].map(item => [item.getAttribute('aria-label') || item.textContent, item.getBoundingClientRect()])
+      items.forEach(([label, a], index) => {
+        if (a.width < 20) fault(`${label} is ${a.width} wide`)
+        for (const [other, b] of items.slice(index + 1)) if (Math.min(a.right, b.right) - Math.max(a.left, b.left) > 1 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 1) fault(`${label} covers ${other}`)
+      })
+    }
+    const style = getComputedStyle(input), room = input.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)
+    if (room < (width < 400 ? 100 : 40)) fault(`${room} px for the text`)
+    if (!count) { fault('no count'); continue }
+    if (count.clientWidth < 40 || count.scrollWidth > count.clientWidth) fault(`count ${count.scrollWidth} wide in ${count.clientWidth}`)
+    const height = row.offsetHeight
+    count.style.display = 'none'
+    if (row.offsetHeight !== height) fault(`filters ${row.offsetHeight} high without the count, ${height} with it`)
+    count.style.removeProperty('display')
+  }
+  if (before === null) pane.removeAttribute('style')
+  else pane.setAttribute('style', before)
+  return faults
+}, widths)
+/** The categories of Find in Solution whose whole names do not show at a width. */
+export const shortSearchCategories = (dock, width) => dock.evaluate((pane, size) => {
+  const before = pane.getAttribute('style')
+  pane.style.cssText = `width: ${size}px; min-width: ${size}px`
+  const short = [...pane.querySelectorAll('.ssis-search-cat-pill')].filter(pill => !pill.querySelector('.ssis-search-cat-label').offsetWidth).map(pill => pill.getAttribute('aria-label'))
+  if (before === null) pane.removeAttribute('style')
+  else pane.setAttribute('style', before)
+  return short
+}, width)
 export const ssisPaneTab = (page, id) => page.locator(`[data-pane-tab="${id}"][data-pane-workspace="ssis"]`)
 export const ssisClosePaneButton = (page, id) => page.locator('[data-pane-tab][data-pane-workspace="ssis"]').getByRole('button', { name: 'Close ' + ssisPaneTitles[id], exact: true })
 export const ssisPaneMenuButton = (page, id) => page.getByRole('button', { name: ssisPaneTitles[id] + ' panel menu', exact: true }).and(page.locator('[data-pane-workspace="ssis"]'))

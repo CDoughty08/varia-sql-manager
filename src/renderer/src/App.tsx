@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, use
 import { focusFirst, focusInPlace } from './core/focus'
 import { createPortal } from 'react-dom'
 import { focusDocumentAfter } from './kit/focus-lost'
+import type { SsisWorkspaceSnapshot } from '../../shared/ssis-studio/contracts'
 import type { BackendHealth, ProviderConnectionOptions } from '../../shared/contracts'
 import type { ProviderId } from '../../shared/providers'
 import { isSqlServerTarget, type ConnectionDetailField, type ConnectionDetails } from '../../shared/connection-targets'
@@ -225,13 +226,63 @@ function SolutionStatusText({ name, state }: { readonly name: string; readonly s
   return <span className="ssis-status-label"><span className="ssis-status-solution-name">{name}</span><span className="ssis-status-text">{` · ${state}`}</span></span>
 }
 
+/** The solution in front and its trust state, which offers Trust Folder while it is restricted. */
+export function SolutionStatus({ solution, busy }: { readonly solution: SsisWorkspaceSnapshot; readonly busy: boolean }) {
+  const workbench = useWorkbench()
+  const [restrictedOpen, setRestrictedOpen] = useState(false)
+  const accent = useConnectionAccent(solution.color)
+  const label = solutionDisplayName(solution)
+
+  useEffect(() => {
+    if (solution.trusted) setRestrictedOpen(false)
+  }, [solution.trusted])
+
+  return solution.trusted
+    ? <span
+        className="ssis-status-segment ssis-status-solution"
+        title={solution.alias ? `${label} (${solution.name}) — ${solution.displayLocation}` : solution.folderLabel ? `${label} — ${solution.displayLocation}` : solution.displayLocation}
+      >
+        {accent && <span className="ssis-sol-color-dot" style={{ backgroundColor: accent }} aria-hidden="true" />}
+        <SolutionStatusText name={label} state="Trusted" />
+      </span>
+    : <StateChipPopover
+        open={restrictedOpen}
+        onOpenChange={setRestrictedOpen}
+        tone="warning"
+        placement="above"
+        align="start"
+        dismissOnOutsideClick
+        dismissOnModal
+        triggerClassName="ssis-status-segment ssis-status-solution ssis-restricted-chip"
+        triggerTitle={`${label} is in Restricted Mode. Click to review trust options.`}
+        triggerContent={<>
+          {accent && <span className="ssis-sol-color-dot" style={{ backgroundColor: accent }} aria-hidden="true" />}
+          <Icon name="warning" />
+          <SolutionStatusText name={label} state="Restricted Mode" />
+        </>}
+        popoverClassName="ssis-restricted-popover"
+        popoverRole="dialog"
+        popoverAriaLabel="Restricted Mode"
+      >
+        <div className="ssis-restricted-popover-body">
+          <Icon name="warning" className="state-chip-popover-icon" />
+          <div className="ssis-restricted-popover-copy">
+            <strong>{label} is in Restricted Mode</strong>
+            <span>Build, C# script compilation, live COM validation, and local execution are disabled until you trust this folder.</span>
+          </div>
+        </div>
+        <div className="ssis-restricted-popover-actions">
+          <button type="button" className="ui-button primary" disabled={busy} onClick={() => { setRestrictedOpen(false); void workbench.ssisStudio.trustWorkspace(solution.solutionId ? { solutionId: solution.solutionId } : undefined) }}>Trust Folder</button>
+        </div>
+      </StateChipPopover>
+}
+
 function SsisFooterSegments() {
   const workbench = useWorkbench()
   const ssisWorkspace = useServiceSelector(workbench.ssisStudio, snapshot => snapshot.workspace)
   const ssisWorkspaces = useServiceSelector(workbench.ssisStudio, snapshot => activeWorkspacesFromSnapshot(snapshot))
   const activeDoc = useServiceSelector(workbench.ssisDocuments, snapshot => snapshot.documents.find(d => d.id === snapshot.activeId))
   const busy = useServiceSelector(workbench.ssisStudio, snapshot => snapshot.busy)
-  const [restrictedOpen, setRestrictedOpen] = useState(false)
   const activeSolution = useMemo(() => {
     if (activeDoc) {
       const resolved = (activeDoc.solutionId ? solutionById(ssisWorkspaces, activeDoc.solutionId) : undefined)
@@ -241,54 +292,11 @@ function SsisFooterSegments() {
     }
     return ssisWorkspace
   }, [activeDoc, ssisWorkspace, ssisWorkspaces])
-  const accent = useConnectionAccent(activeSolution.kind !== 'none' ? activeSolution.color : undefined)
-  const activeLabel = activeSolution.kind !== 'none' ? solutionDisplayName(activeSolution) : ''
   const host = ssisHostStatusText(workbench.platform, ssisWorkspace.hostState)
-
-  useEffect(() => {
-    if (activeSolution.kind === 'none' || activeSolution.trusted) setRestrictedOpen(false)
-  }, [activeSolution.kind, activeSolution.trusted])
 
   return <>
     <span className="ssis-status-segment" title={[host.label, host.title].filter(Boolean).join('\n')}><span className={`status-dot ${ssisWorkspace.hostState.status === 'ready' ? 'online' : ''}`} aria-hidden="true" /><span className="ssis-status-text">{host.label}</span></span>
-    {activeSolution.kind !== 'none' && (activeSolution.trusted
-      ? <span
-          className="ssis-status-segment ssis-status-solution"
-          title={activeSolution.alias ? `${activeLabel} (${activeSolution.name}) — ${activeSolution.displayLocation}` : activeSolution.folderLabel ? `${activeLabel} — ${activeSolution.displayLocation}` : activeSolution.displayLocation}
-        >
-          {accent && <span className="ssis-sol-color-dot" style={{ backgroundColor: accent }} aria-hidden="true" />}
-          <SolutionStatusText name={activeLabel} state="Trusted" />
-        </span>
-      : <StateChipPopover
-          open={restrictedOpen}
-          onOpenChange={setRestrictedOpen}
-          tone="warning"
-          placement="above"
-          align="start"
-          dismissOnOutsideClick
-          dismissOnModal
-          triggerClassName="ssis-status-segment ssis-status-solution ssis-restricted-chip"
-          triggerTitle={`${activeLabel} is in Restricted Mode. Click to review trust options.`}
-          triggerContent={<>
-            {accent && <span className="ssis-sol-color-dot" style={{ backgroundColor: accent }} aria-hidden="true" />}
-            <Icon name="warning" />
-            <SolutionStatusText name={activeLabel} state="Restricted Mode" />
-          </>}
-          popoverClassName="ssis-restricted-popover"
-          popoverRole="dialog"
-          popoverAriaLabel="Restricted Mode"
-        >
-          <div className="ssis-restricted-popover-body">
-            <Icon name="warning" className="state-chip-popover-icon" />
-            <div className="ssis-restricted-popover-copy">
-              <strong>{activeLabel} is in Restricted Mode</strong>
-              <span>Build, C# script compilation, live COM validation, and local execution are disabled until you trust this folder.</span>
-            </div>
-          </div>
-          <div className="ssis-restricted-popover-actions">
-            <button type="button" className="ui-button primary" disabled={busy} onClick={() => { setRestrictedOpen(false); void workbench.ssisStudio.trustWorkspace(activeSolution.solutionId ? { solutionId: activeSolution.solutionId } : undefined) }}>Trust Folder</button>
-          </div>
-        </StateChipPopover>)}
+    {activeSolution.kind !== 'none' && <SolutionStatus solution={activeSolution} busy={busy} />}
     {ssisWorkspaces.length > 1 && <span className="ssis-status-segment ssis-status-solution-count" data-ssis-solution-count={ssisWorkspaces.length}>
       {ssisWorkspaces.length} solutions
     </span>}

@@ -26,6 +26,10 @@ import SolutionOverviewTab from '../src/renderer/src/ssis-studio/SolutionOvervie
 import SsisSearchDock from '../src/renderer/src/ssis-studio/SsisSearchDock'
 import TrustBanner from '../src/renderer/src/ssis-studio/TrustBanner'
 import VaultModal from '../src/renderer/src/ssis-studio/VaultModal'
+import { ssisStudioContribution } from '../src/renderer/src/contributions/ssis-studio'
+import { solutionIcon } from '../src/renderer/src/ssis-studio/solution-icon'
+import { SsisSearchPane, SsisVariablesPane } from '../src/renderer/src/ssis-studio/SsisOuterPanes'
+import { SolutionStatus } from '../src/renderer/src/App'
 import SolutionTree from '../src/renderer/src/ssis-studio/explorer/SolutionTree'
 import { ColumnLineageStore, type ColumnLineageBinding } from '../src/renderer/src/ssis-studio/properties/column-lineage-store'
 import { SsisPropertiesStore, type SsisLivePropertySource } from '../src/renderer/src/ssis-studio/properties/properties-store'
@@ -605,6 +609,38 @@ describe('Batch 12: SSIS Studio properties, variables, parameters, solutions, se
     expect(closeLineage).toHaveBeenCalledTimes(1)
   })
 
+  it('UI-305: Variables and Find in Solution leave Close to the tab above them, in the main window and in one of their own', () => {
+    const ssisPanes = new SsisPaneService()
+    const workbench = {
+      ssisStudio: store(initialSsisStudioSnapshot()), ssisPanes,
+      ssisEditorGroups: store({ groups: [], activeGroup: '' }),
+      ssisDocuments: { ...store({ documents: [], activeId: '', busy: false }), active: undefined, variables: { subscribeTarget: () => () => {}, boundTarget: undefined } },
+      menuTargets: { register: () => {} }, menus: { controller: { view: { source: null } }, ...store({ source: null }), menuFor: store(null), register: () => ({ dispose: () => {} }) }
+    }
+    const host = mount(createElement(WorkbenchProvider, {
+      workbench: workbench as never,
+      children: [createElement(SsisVariablesPane, { key: 'v', mounted: true, onRequestClose: vi.fn() }), createElement(SsisSearchPane, { key: 's', onRequestClose: vi.fn() })]
+    }))
+    const closes = () => [...host.querySelectorAll('[aria-label^="Close"]')].map(button => button.getAttribute('aria-label'))
+    expect(closes()).toEqual(['Close Variables', 'Close SSIS Solution Search'])
+    act(() => { ssisPanes.setOuterTabs({ solutionExplorer: false, editor: false, variables: true, search: true, properties: false, columnLineage: false }) })
+    expect(closes()).toEqual([])
+    expect(host.querySelectorAll('.pane-menu')).toHaveLength(2)
+  })
+
+  it('UI-302: a package, a project and a solution have one icon each, also in Open Favorite Solution', async () => {
+    expect((['standalone', 'dtsx', 'project', 'dtproj', 'solution', 'sln'] as const).map(kind => solutionIcon(kind))).toEqual(['ssis-package', 'ssis-package', 'ssis-project', 'ssis-project', 'ssis-solution', 'ssis-solution'])
+    const run = new Map<string, () => unknown>(), show = vi.fn()
+    const recent = (['sln', 'dtproj', 'dtsx'] as const).map(kind => ({ id: kind, kind, name: kind, displayPath: kind, favorite: true }))
+    ssisStudioContribution({
+      commands: { register: (id: string, command: { run: () => unknown }) => { run.set(id, command.run); return { dispose: () => {} } } } as never,
+      ssisStudio: store({ ...initialSsisStudioSnapshot(), recent }) as never,
+      quickInput: { show }
+    })
+    await run.get('ssisStudio.openFavoriteSolution')!()
+    expect(show.mock.calls[0]![0].items.map((item: { icon: string }) => item.icon)).toEqual(['ssis-solution', 'ssis-project', 'ssis-package'])
+  })
+
   it('UI-233, UI-308 & UI-332: SsisSearchDock omits cached/ms from visible count (keeps in tooltip), moves Solution/Project selects to category row, and uses shared EmptyState', () => {
     const wsA = makeWorkspace({ solutionId: 'sol-a', name: 'ContosoEtl', displayLocation: 'alpha\\ContosoEtl.sln' })
     const wsB = makeWorkspace({ solutionId: 'sol-b', name: 'ContosoEtl', displayLocation: 'beta\\ContosoEtl.sln', projects: [makeProject({ id: 'proj-2', name: 'FinanceEtl' })] })
@@ -649,11 +685,8 @@ describe('Batch 12: SSIS Studio properties, variables, parameters, solutions, se
     expect(host.querySelector('.ssis-search-toolbar select')).toBeNull()
     expect(host.querySelector('.ssis-search-categories select[aria-label="Filter by solution"]')).not.toBeNull()
     expect(host.querySelector('.ssis-search-categories select[aria-label="Filter by project"]')).not.toBeNull()
-    expect(stylesCss).not.toMatch(/\.ssis-search-toolbar\s*\{[^}]*flex-wrap:\s*wrap/)
 
-    // Neither row wraps at any width: words give way to shorter ones and to icons, each control keeps its full name, and both modes have the same lists.
-    expect(stylesCss.match(/^\.ssis-search-categories \{[^}]*\}/m)![0]).not.toContain('wrap: wrap')
-    expect(stylesCss).toContain('container: ssis-search / inline-size;')
+    // Words give way to shorter ones and to icons, each control keeps its full name, and both modes have the same lists. The SSIS Studio smoke suite measures the rows.
     expect([...host.querySelectorAll('.ssis-search-cat-pill')].map(pill => pill.getAttribute('aria-label'))).toEqual(['All', 'SQL', 'Expressions', 'Variables & Params', 'Connections', 'Scripts', 'Components'])
     expect([...host.querySelectorAll<HTMLElement>('.ssis-search-toolbar [role="radio"]')].map(option => [option.textContent, option.title, option.querySelector('[data-icon]')?.getAttribute('data-icon')])).toEqual([
       ['Find in Solution', 'Find in Solution', 'ssis-solution'], ['Find All References', 'Find All References', 'references']
@@ -718,6 +751,7 @@ describe('Batch 12: SSIS Studio properties, variables, parameters, solutions, se
     expect(fieldOrder()).toEqual(['Project name', 'Deployment model', 'Target SQL Server', 'Protection level'])
     expect(host.querySelector('#ssis-new-project-name')?.closest('.ssis-form-field')?.classList.contains('ssis-form-span')).toBe(true)
 
+    expect(host.querySelector('[data-icon]')?.getAttribute('data-icon')).toBe('ssis-project')
     const newSolBtn = [...host.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find(b => b.textContent === 'New Solution')!
     act(() => { newSolBtn.click() })
     expect(fieldOrder()).toEqual(['Project name', 'Deployment model', 'Target SQL Server', 'Protection level', 'Solution name', 'Location'])
@@ -774,6 +808,7 @@ describe('Batch 12: SSIS Studio properties, variables, parameters, solutions, se
         onClose: vi.fn()
       })),
       mount(createElement(PluginManagerModal, {
+        solutionName: 'ContosoEtl (alpha)',
         snapshot: { hasWorkspace: true, workspaceTrusted: false, storeRoot: 'plugins', currentOs: 'win32', plugins: [] },
         busy: false,
         onRefresh: vi.fn(),
@@ -822,8 +857,9 @@ describe('Batch 12: SSIS Studio properties, variables, parameters, solutions, se
       expect(trustBtn.getAttribute('data-control-variant')).toBe('secondary')
       expect(banner!.querySelector('strong')?.textContent).toMatch(/^Restricted Mode/)
     }
-    // Each names what is untrusted; Plugins has no one project.
-    expect(hosts.map(host => host.querySelector('.ssis-trust-banner-copy > span')!.textContent!.startsWith('"SalesEtl" is untrusted. '))).toEqual([true, false, true, true])
+    // Each names what is untrusted: Plugins its solution, the others the project.
+    const named = (host: Element) => /^"([^"]*)" is untrusted\. /.exec(host.querySelector('.ssis-trust-banner-copy > span')!.textContent!)?.[1]
+    expect(hosts.map(named)).toEqual(['SalesEtl', 'ContosoEtl (alpha)', 'SalesEtl', 'SalesEtl'])
 
     // SemanticDiffView uses TrustBanner with extraActions when untrusted
     const diffHost = mount(createElement(SemanticDiffView, {
@@ -850,6 +886,7 @@ describe('Batch 12: SSIS Studio properties, variables, parameters, solutions, se
     expect(diffTrustBtn.classList.contains('primary')).toBe(false)
     expect(diffTrustBtn.getAttribute('data-control-variant')).toBe('secondary')
     expect(diffBanner.textContent).toContain('Use Local File Diff')
+    expect(named(diffHost)).toBe('SalesEtl')
   })
 
   it('UI-307 & UI-308: VaultModal, RemoteHostsModal, and PluginManagerModal use shared EmptyState, secondary Close, and 30px .ssis-form-field styling', () => {
@@ -923,6 +960,18 @@ describe('Batch 12: SSIS Studio properties, variables, parameters, solutions, se
       onTrust: vi.fn()
     }))
     expect(bannerHost.textContent).toContain('ContosoEtl (folder-b)')
+
+    // The status bar and its Restricted Mode popover
+    const status = (solution: SsisWorkspaceSnapshot) => mount(createElement(WorkbenchProvider, {
+      workbench: { theme: { ...store({}), accent: () => undefined }, modals: { ...store(false) }, ssisStudio: { trustWorkspace: vi.fn() } } as never,
+      children: createElement(SolutionStatus, { solution, busy: false })
+    }))
+    const trusted = status(solA).querySelector<HTMLElement>('.ssis-status-solution')!
+    expect([trusted.textContent, trusted.title]).toEqual(['ContosoEtl (folder-a) · Trusted', 'ContosoEtl (folder-a) — src\\ContosoEtl.sln'])
+    const chip = status(solB).querySelector<HTMLElement>('.ssis-status-solution')!
+    expect([chip.textContent, chip.title]).toEqual(['ContosoEtl (folder-b) · Restricted Mode', 'ContosoEtl (folder-b) is in Restricted Mode. Click to review trust options.'])
+    act(() => { chip.click() })
+    expect(document.querySelector('.ssis-restricted-popover strong')?.textContent).toBe('ContosoEtl (folder-b) is in Restricted Mode')
 
     // Tab subtitles & tooltips distinguish identically named solutions
     const docA = { id: 'pkg:pkg-1', kind: 'package' as const, name: 'LoadSales.dtsx', solutionId: 'sol-a', projectId: 'proj-1', packageId: 'pkg-1', dirty: false }

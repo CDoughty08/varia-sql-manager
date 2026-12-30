@@ -3622,6 +3622,7 @@ export default function DataFlowView({
 
       {!workspaceTrusted && <TrustBanner
         role="alert"
+        folderLabel={ownerProject?.name ?? workspaceSolutionName}
         message={<>Metadata Refresh never auto-runs and is blocked in Restricted Mode. Trust the folder to run live SQL Server (<code>sp_describe_first_result_set</code>), Flat File inference, or Windows SSIS Host metadata inspection.</>}
         onTrust={() => { void ssisStudio.trustWorkspace(packageGraph.projectId) }}
       />}

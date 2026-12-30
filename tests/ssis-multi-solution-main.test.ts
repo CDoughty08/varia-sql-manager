@@ -393,6 +393,10 @@ describe('labels of open solutions shown under one name', () => {
     expect(labels('linux', '/w/alpha/src/x.sln', '/w/beta/src/x.sln', '/w/beta/dev/x.sln')).toEqual(['alpha', 'beta/src', 'dev'])
   })
 
+  it('does not name a folder that another copy is in as well', () => {
+    expect(labels('win32', 'C:\\x\\src\\E.sln', 'C:\\x\\src\\src\\E.sln')).toEqual(['x/src', 'src/src'])
+  })
+
   it('goes by the name shown, whatever its case, and leaves a name used once alone', () => {
     expect(folderLabelsOf([{ name: 'Sales', path: '/w/a/x.sln' }, { name: 'SALES', path: '/w/b/y.sln' }, { name: 'Ops', path: '/w/c/z.sln' }], 'linux')).toEqual(['a', 'b', undefined])
     // Folders that differ only by case read alike.
@@ -401,7 +405,10 @@ describe('labels of open solutions shown under one name', () => {
 
   it('falls back to the file and then to a number, and stays short', () => {
     expect(labels('win32', 'C:\\w\\ContosoEtl.sln', 'C:\\w\\ContosoEtl.slnx')).toEqual(['ContosoEtl.sln', 'ContosoEtl.slnx'])
-    expect(labels('win32', 'C:\\ContosoEtl.sln', 'D:\\ContosoEtl.sln')).toEqual(['1', '2'])
+    expect(labels('win32', 'C:\\ContosoEtl.sln', 'D:\\ContosoEtl.sln')).toEqual(['C:', 'D:'])
+    expect(labels('win32', 'C:\\ContosoEtl.sln', 'D:\\work\\ContosoEtl.sln')).toEqual(['C:', 'work'])
+    // A drive and the only folder in it would be the whole path.
+    expect(labels('win32', 'C:\\src\\x.sln', 'C:\\x\\src\\x.sln')).toEqual(['C:', 'x'])
     const long = 'f'.repeat(200)
     expect(labels('linux', `/w/${long}a/x.sln`, `/w/${long}b/x.sln`)).toEqual(['1', '2'])
     expect(labels('linux', `/w/${long}/x.sln`, '/w/b/x.sln').map(label => label!.length)).toEqual([maxFolderLabelLength, 1])

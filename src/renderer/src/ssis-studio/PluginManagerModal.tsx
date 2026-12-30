@@ -19,6 +19,8 @@ import { trapFocus } from '../trap-focus'
 import TrustBanner from './TrustBanner'
 
 export interface PluginManagerModalProps {
+  /** The open solution whose plugins are shown. */
+  readonly solutionName?: string
   readonly snapshot: SsisPluginsSnapshot
   readonly busy: boolean
   readonly onRefresh: () => Promise<void>
@@ -88,6 +90,7 @@ function toolProbeBadgeMeta(
  * and Workspace-Trust-gated `externalTools` probes.
  */
 export default function PluginManagerModal({
+  solutionName,
   snapshot,
   busy,
   onRefresh,
@@ -247,8 +250,9 @@ export default function PluginManagerModal({
           testId="ssis-plugins-restricted-banner"
           trustButtonTestId="ssis-plugins-trust-btn"
           heading="Restricted Mode — Plugin Execution & Tool Probes Disabled"
+          folderLabel={snapshot.hasWorkspace ? solutionName : undefined}
           message={snapshot.hasWorkspace
-            ? 'This workspace is untrusted. Static SHA-256 verification and PEReader IL scans remain visible, but installing bundles, pinning .varia/plugins.lock.json, loading plugin DLLs, and probing externalTools are blocked.'
+            ? 'Static SHA-256 verification and PEReader IL scans remain visible, but installing bundles, pinning .varia/plugins.lock.json, loading plugin DLLs, and probing externalTools are blocked.'
             : 'Open and trust an SSIS workspace to install plugin bundles, pin SHA-256 digests in .varia/plugins.lock.json, or probe external CLI tools.'}
           busy={isBusy}
           onTrust={snapshot.hasWorkspace && onTrustWorkspace ? onTrustWorkspace : undefined}

@@ -1,16 +1,14 @@
 /** The longest label sent to the renderer, which shows it after the solution's name. */
 export const maxFolderLabelLength = 64
 
-/** A file's name and the folders above it, nearest first, without a drive letter. */
-function partsOf(path: string, platform: NodeJS.Platform): readonly string[] {
-  const parts = path.split(platform === 'win32' ? /[\\/]+/ : /\/+/).filter(Boolean)
-  if (platform === 'win32' && /^[A-Za-z]:$/.test(parts[0] ?? '')) parts.shift()
-  return parts.reverse()
-}
+/** A file's name and the folders above it, nearest first. On Windows the drive is the outermost. */
+const partsOf = (path: string, platform: NodeJS.Platform): readonly string[] =>
+  path.split(platform === 'win32' ? /[\\/]+/ : /\/+/).filter(Boolean).reverse()
 
 /**
- * What tells apart open solutions that are shown under one name: the nearest folder above each that no other of them has at
- * that place, else two such folders, else the file's own name, else its number among them. Undefined for a name used once.
+ * What tells apart open solutions that are shown under one name: the nearest folder above each that no other of them is in,
+ * else a folder with the one in it, or a single folder, that no other has at that place, else the file's own name, else its
+ * number among them. Undefined for a name used once.
  * A label for people only: it is short, never a whole path, and nothing accepts it as one.
  */
 export function folderLabelsOf(
@@ -31,13 +29,26 @@ export function folderLabelsOf(
       const text = of(own)
       return text && members.every((_, other) => other === own || of(other)?.toLowerCase() !== text.toLowerCase()) ? text : undefined
     }
+    const elsewhere = (own: number, folder: string) =>
+      parts.some((list, other) => other !== own && list.slice(1).some(part => part.toLowerCase() === folder.toLowerCase()))
+    // Without the drive: that and a folder could be the whole path.
+    const pair = (member: number, outer: number, inner: number) => {
+      const folder = parts[member]![outer]
+      return folder && !(platform === 'win32' && /^[a-z]:$/i.test(folder)) ? `${folder}/${parts[member]![inner]}` : undefined
+    }
     const found = members.map((_, own) => {
+      const nearest = parts[own]!.slice(1).find(folder => !elsewhere(own, folder))
+      if (nearest) return nearest
+      for (let i = 2; i < depth; i++) {
+        const label = alone(own, member => pair(member, i, i - 1))
+        if (label) return label
+      }
       for (let i = 1; i < depth; i++) {
         const label = alone(own, member => parts[member]![i])
         if (label) return label
       }
-      for (let i = 2; i < depth; i++) for (let j = 1; j < i; j++) {
-        const label = alone(own, member => parts[member]![i] && `${parts[member]![i]}/${parts[member]![j]}`)
+      for (let i = 3; i < depth; i++) for (let j = 1; j < i - 1; j++) {
+        const label = alone(own, member => pair(member, i, j))
         if (label) return label
       }
       return alone(own, member => parts[member]![0])
