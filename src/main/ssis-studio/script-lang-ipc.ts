@@ -532,7 +532,7 @@ const MAX_PRE_CANCELLED_EDITOR_BUILDS = 512
 export class SsisScriptEditorHost {
   private readonly sessions = new Map<string, TrackedScriptSession>()
   private readonly inFlightOpens = new Map<string, Promise<SsisScriptEditorSession>>()
-  private readonly inFlightBuilds = new Map<string, string>()
+  private readonly inFlightBuilds = new Map<string, { readonly projectId: string; readonly token: symbol }>()
   private readonly cancelledBuildIds = new Set<string>()
   private resetEpoch = 0
   private readonly projectEpochs = new Map<string, number>()
@@ -1090,7 +1090,8 @@ export class SsisScriptEditorHost {
 
     if (isBuildAborted()) return cancelledOutcome()
 
-    this.inFlightBuilds.set(buildId, session.projectId)
+    const buildToken = Symbol(buildId)
+    this.inFlightBuilds.set(buildId, { projectId: session.projectId, token: buildToken })
     try {
       const trusted = await this.deps.trust.isTrusted(session.canonicalRoot)
       if (isBuildAborted()) return cancelledOutcome()
@@ -1209,7 +1210,9 @@ export class SsisScriptEditorHost {
         await rm(stagingRoot, { recursive: true, force: true }).catch(() => {})
       }
     } finally {
-      this.inFlightBuilds.delete(buildId)
+      if (this.inFlightBuilds.get(buildId)?.token === buildToken) {
+        this.inFlightBuilds.delete(buildId)
+      }
     }
   }
 
@@ -1322,7 +1325,8 @@ export class SsisScriptEditorHost {
 
     if (isBuildAborted()) return cancelledOutcome()
 
-    this.inFlightBuilds.set(buildId, session.projectId)
+    const buildToken = Symbol(buildId)
+    this.inFlightBuilds.set(buildId, { projectId: session.projectId, token: buildToken })
     try {
       const trusted = await this.deps.trust.isTrusted(session.canonicalRoot)
       if (isBuildAborted()) return cancelledOutcome()
@@ -1462,7 +1466,9 @@ export class SsisScriptEditorHost {
         await rm(stagingRoot, { recursive: true, force: true }).catch(() => {})
       }
     } finally {
-      this.inFlightBuilds.delete(buildId)
+      if (this.inFlightBuilds.get(buildId)?.token === buildToken) {
+        this.inFlightBuilds.delete(buildId)
+      }
     }
   }
 
@@ -2000,6 +2006,7 @@ export class SsisScriptEditorHost {
     const closing = [...this.sessions.values()]
     this.sessions.clear()
     const activeBuildIds = [...this.inFlightBuilds.keys()]
+    this.inFlightBuilds.clear()
     this.cancelledBuildIds.clear()
     for (const buildId of activeBuildIds) {
       if (this.deps.buildRunner?.cancel) {
@@ -2013,8 +2020,9 @@ export class SsisScriptEditorHost {
 
   closeSessionsForProject(projectId: string): void {
     this.projectEpochs.set(projectId, (this.projectEpochs.get(projectId) ?? 0) + 1)
-    for (const [buildId, buildProjectId] of [...this.inFlightBuilds.entries()]) {
-      if (buildProjectId !== projectId) continue
+    for (const [buildId, build] of [...this.inFlightBuilds.entries()]) {
+      if (build.projectId !== projectId) continue
+      this.inFlightBuilds.delete(buildId)
       if (this.deps.buildRunner?.cancel) {
         void Promise.resolve(this.deps.buildRunner.cancel(buildId)).catch(() => {})
       }

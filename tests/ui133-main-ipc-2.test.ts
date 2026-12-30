@@ -715,6 +715,92 @@ describe('UI-550 (#1778): Per-project mutation epochs prevent loadProject and re
     expect(snapAfterUnload.projects[0]!.state).toBe('unloaded')
     expect(snapAfterUnload.projects[0]!.packages).toEqual([])
   })
+
+  it('superseded unlockSingleProject() awaiting trust.isTrusted never scrubs a newer unlock session password', async () => {
+    const fix = await createSessionFixture()
+    const trustGate1 = deferred<boolean>()
+    const trustEntered1 = deferred<void>()
+    let holdNextTrust = false
+
+    const realIsTrusted = fix.trust.isTrusted.bind(fix.trust)
+    const controlledTrust = {
+      isTrusted: (folder: string) => {
+        if (holdNextTrust) {
+          holdNextTrust = false
+          trustEntered1.resolve()
+          return trustGate1.promise
+        }
+        return realIsTrusted(folder)
+      },
+      trust: fix.trust.trust.bind(fix.trust),
+      revoke: fix.trust.revoke.bind(fix.trust)
+    } as unknown as SsisWorkspaceTrustStore
+
+    const lockedPayload = {
+      name: 'ProjA',
+      projectKey: 'proj-a',
+      locked: true,
+      deploymentModel: 'project',
+      targetServerVersion: 'SQLServer2022',
+      protectionLevel: 'EncryptSensitiveWithPassword',
+      requiresPassword: true,
+      hasProjectParams: false,
+      projectParamCount: 0,
+      sensitiveParamCount: 0,
+      packages: [],
+      connectionManagers: [],
+      externalScripts: [],
+      variaLayouts: []
+    }
+    const loadedPayload = {
+      ...lockedPayload,
+      locked: false,
+      packages: [{ name: 'Pkg1.dtsx', relativePath: 'Pkg1.dtsx', entryPoint: true, protectionLevel: 'EncryptSensitiveWithPassword', executableCount: 1, hasLayoutSidecar: false }]
+    }
+
+    const session = new SsisStudioSessionService({
+      backend: {
+        request: async (method: string) => {
+          if (method === 'ssisStudio.openSolution') {
+            return {
+              solutionSessionId: 'sol-sess-3',
+              name: 'Demo',
+              format: 'sln',
+              projects: [{ ...lockedPayload, relativePath: 'ProjA/ProjA.dtproj', state: 'loaded' }]
+            }
+          }
+          if (method === 'ssisStudio.openProject') return lockedPayload
+          if (method === 'ssisStudio.unlockProject') return loadedPayload
+          return { ok: true }
+        }
+      } as never,
+      registry: fix.registry,
+      trust: controlledTrust,
+      vault: fix.vault,
+      recent: fix.recent,
+      authorizeExternalProject: async () => false
+    })
+    activeStops.push(() => session.dispose())
+
+    const opened = await session.openFromDialogPath(fix.slnPath)
+    const projId = opened.projects[0]!.id
+
+    // Start unlock #1 (epoch N) and suspend it inside trust.isTrusted().
+    holdNextTrust = true
+    const staleUnlock = session.unlockProject({ projectId: projId, password: 'old-password', rememberInVault: false, tryOtherLocked: false })
+    await trustEntered1.promise
+
+    // Supersede with unlock #2 (epoch N+1), which commits and records 'new-password' in session vault.
+    const freshUnlock = await session.unlockProject({ projectId: projId, password: 'new-password', rememberInVault: false, tryOtherLocked: false })
+    expect(freshUnlock.unlockedProjectIds).toEqual([projId])
+    expect(session.getUnlockedProjectPassword(projId)).toBe('new-password')
+
+    // Resume stale unlock #1: it must abort cleanly WITHOUT scrubbing unlock #2's session password!
+    trustGate1.resolve(true)
+    const staleRes = await staleUnlock
+    expect(staleRes.unlockedProjectIds).toEqual([])
+    expect(session.getUnlockedProjectPassword(projId)).toBe('new-password')
+  })
 })
 
 describe('UI-564 (#1792): BackendSupervisor.stopNow() suppresses restarting/failed state emissions on exit during shutdown', () => {

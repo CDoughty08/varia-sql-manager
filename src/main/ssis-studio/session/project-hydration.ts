@@ -89,12 +89,8 @@ export class SsisProjectHydrator {
       password
     }, requestId)
     if (isStillOpen && !isStillOpen()) return false
-    this.deps.vault.rememberSessionPassword(record.handle.id, password)
     const trusted = await this.deps.trust.isTrusted(record.handle.canonicalRoot)
-    if (isStillOpen && !isStillOpen()) {
-      this.deps.vault.scrubProjectSession(record.handle.id)
-      return false
-    }
+    if (isStillOpen && !isStillOpen()) return false
     let summary: SsisProjectSummary
     try {
       summary = await this.projectResultToSummary(record, unlocked, {
@@ -102,17 +98,14 @@ export class SsisProjectHydrator {
         vaultUnlocked: fromVault || record.summary.vaultUnlocked
       })
     } catch (error) {
-      if (isStillOpen && !isStillOpen()) {
-        this.deps.vault.scrubProjectSession(record.handle.id)
-        return false
-      }
+      if (isStillOpen && !isStillOpen()) return false
       throw error
     }
     if (isStillOpen && !isStillOpen()) {
-      this.deps.vault.scrubProjectSession(record.handle.id)
       this.rollbackSummaryHandles(summary)
       return false
     }
+    this.deps.vault.rememberSessionPassword(record.handle.id, password)
     record.name = unlocked.name
     record.summary = summary
     return true
