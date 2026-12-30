@@ -20,7 +20,7 @@ internal sealed class RequestRegistry(int capacity, string noun)
             forgotten = true;
             try { source.Cancel(); }
             catch (ObjectDisposedException) { /* Finished concurrently. */ }
-            catch (AggregateException) { /* A callback raced disposal. */ }
+            catch (AggregateException error) when (error.Flatten().InnerExceptions.All(static inner => inner is not OutOfMemoryException)) { /* A callback raced disposal. */ }
         }
     }
 
