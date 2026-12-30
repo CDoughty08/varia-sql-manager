@@ -2437,9 +2437,56 @@ try {
   await loadSalesTab12.click()
   await expect(loadSalesTab12).toHaveAttribute('aria-selected', 'true', { timeout: 10_000 })
 
-  // Quit cleanly and verify on-disk WorkbenchSession/session.json is v5 with 2 solutions, split groups, and zero .dtsx XML blobs.
+  // Hold the first of two solution opens on each page. A second Reload Window, then Quit, must each capture
+  // the full session even though the command arrives while SSIS Studio is still empty.
+  const gate = await application.evaluateHandle(({ ipcMain }) => {
+    const channel = 'varia:ssis-studio-restore-session', restore = ipcMain._invokeHandlers?.get(channel)
+    if (!restore) throw new Error('Cannot hold the SSIS restore handler in this build.')
+    let calls = 0, release
+    ipcMain.removeHandler(channel)
+    ipcMain.handle(channel, async (...args) => {
+      if (++calls === 1 || calls === 3) {
+        await new Promise(resolve => { release = resolve })
+        release = undefined
+      }
+      return restore(...args)
+    })
+    return {
+      waiting: () => !!release,
+      resume: () => release(),
+      dispose() {
+        ipcMain.removeHandler(channel)
+        ipcMain.handle(channel, restore)
+        release?.()
+      }
+    }
+  })
   const exited = new Promise(done => application.process().once('exit', done))
-  await application.evaluate(({ app }) => { setImmediate(() => app.quit()) })
+  try {
+    const mainWindow = await application.browserWindow(page)
+    for (const again of [false, true]) {
+      await answerNext('Reload')
+      const loaded = page.waitForEvent('load', { timeout: 30_000 })
+      if (again) {
+        // Even a raw reload with a dirty SQL query must wait before asking for consent. The original
+        // checkpoint cannot be cleared while that dialog is open.
+        await mainWindow.evaluate(win => new Promise(resolve => {
+          win.webContents.once('will-prevent-unload', () => resolve())
+          win.webContents.reload()
+        }))
+        expect(await page.evaluate(() => window.varia.runRole('reload'))).toMatchObject({
+          ok: false, error: 'Wait for the saved tabs to reopen before reloading.'
+        })
+        await gate.evaluate(held => held.resume())
+      } else await mainWindow.evaluate(win => win.webContents.send('varia:command', 'developer.reloadWindow'))
+      await loaded
+      await expect.poll(() => gate.evaluate(held => held.waiting()), { timeout: 30_000 }).toBe(true)
+      await expect(page.getByRole('banner')).toBeVisible()
+    }
+    await application.evaluate(({ app }) => app.quit())
+    // Round-trip through the page after Quit has been delivered and before releasing the second restore.
+    await mainWindow.evaluate(win => win.webContents.executeJavaScript('0'))
+  } finally { await gate.evaluate(held => held.dispose()) }
   await exited
   application = null
 

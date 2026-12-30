@@ -655,6 +655,16 @@ describe('the editor group service', () => {
     expect(host.focusTab).toHaveBeenCalledTimes(1)
   })
 
+  it('keeps a pending split on a quick restart, remapping skipped and no longer kept tabs without consuming the layout', () => {
+    const { groups, host } = service()
+    const saved = layout(split(leaf([0, 1], 1), leaf([2, 3], 2)), { activeGroup: 1 })
+    const id = (index: number) => ['a', undefined, 'b', 'c'][index]
+    groups.restore(saved, id)
+    expect(groups.capture(key => key === 'a' ? 1 : key === 'b' ? 0 : undefined))
+      .toMatchObject(layout(split(leaf([1]), leaf([0], 0)), { activeGroup: 1 }))
+    groups.attach(host)
+    expect(host.restore).toHaveBeenCalledExactlyOnceWith(saved, id)
+  })
   it('publishes only real changes, restores once the editor area attaches, and forgets the area when it goes', () => {
     const { groups, host } = service()
     const listener = vi.fn()

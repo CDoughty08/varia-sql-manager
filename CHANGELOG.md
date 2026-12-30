@@ -14,6 +14,7 @@
 - **Renamed query tabs** show the full custom name in the tooltip above the file path or the original tab name.
 - **Clear all snapshots removed pinned plans without asking:** In Plan History it now asks first when a plan is pinned. The keyboard focus stays in the toolbar afterwards.
 - **Reopened queries** return to the caret and scroll position you left in each tab, including both panes of a split Cross-Engine query.
+- **SSIS Studio** keeps your solutions, pinned tabs and split editor groups if you close or reload Varia while they are reopening.
 - **Plan comparison toggles that did not look pressed:** Differences and Pairing list now look pressed while they are on, and Compare selected plans is the filled button.
 - **Plan comparison** prompts you to choose two plans, skips zero counts and labels saved files by name and revision. The bars beside changed operators stay the same width in both lists, even when selected.
 - **Match count cut off in the plan outline:** It now reads "20 matches", or "20 ranked" when the operators are ranked.

@@ -1,5 +1,5 @@
 import type { EditorGroupNode, EditorGroupsLayout, EditorTabRows } from '../../../shared/editor-groups'
-import { editorGroupLimits } from '../../../shared/editor-groups'
+import { editorGroupLimits, remapEditorGroups } from '../../../shared/editor-groups'
 import { isTextDocument, type QueryTab } from '../documents'
 import { SnapshotStore } from '../core/store'
 import type { Disposable } from '../core/types'
@@ -351,7 +351,12 @@ export class EditorGroupService extends SnapshotStore<EditorGroupSnapshot> imple
 
   /** The groups as hot exit keeps them; an ordinary single docked group needs only the documents' order. */
   capture(place: (id: string) => number | undefined): EditorGroupsLayout | undefined {
-    const layout = this.host?.capture(place)
+    // A quick restart can precede the first attachment of the editor area.
+    const pending = this.pending
+    const layout = pending ? remapEditorGroups(pending.layout, index => {
+      const id = pending.id(index)
+      return id === undefined ? undefined : place(id)
+    }) : this.host?.capture(place)
     if (!layout) return undefined
     if (layout.windows?.length) return layout
     let groups = 0, hasRows = false

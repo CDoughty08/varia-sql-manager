@@ -2,6 +2,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { RestoredSession, SessionWrite, SqlFile, VariaApi } from '../src/shared/contracts'
 import { documentMaxChars, sessionLimits } from '../src/shared/files/session'
 import { FileService } from '../src/renderer/src/services/files'
+import { CommandService } from '../src/renderer/src/core/commands'
+import type { Workbench } from '../src/renderer/src/core/workbench'
+import { windowContribution } from '../src/renderer/src/contributions/window'
 import type { QueryService } from '../src/renderer/src/services/queries'
 import { jsonStringUtf8Bytes, keptSession, reloadSession, requireKeptPins, restoreSession, utf8ByteLength, type KeptSessionCache } from '../src/renderer/src/services/session'
 import { TabRenameService } from '../src/renderer/src/services/tab-rename'
@@ -9,13 +12,13 @@ import { TargetService } from '../src/renderer/src/services/targets'
 import { ConnectionTargetService } from '../src/renderer/src/services/connection-targets'
 import { connectionDefaults } from '../src/shared/connections'
 import { connectionWorkspaceSchema } from '../src/shared/connection-targets'
-import { documentFixture, TestEditor } from './fixtures/documents'
+import { deferred, documentFixture, TestEditor } from './fixtures/documents'
 
 const cleanups: (() => void)[] = []
 afterEach(() => { cleanups.splice(0).forEach(cleanup => cleanup()) })
 const file = (name: string, id = name): SqlFile => ({ id, name, path: `C:/q/${name}`, encoding: 'utf8', readOnly: false })
 
-function fixture(options: { hotExit?: boolean; budget?: number; connectionTargets?: ConnectionTargetService } = {}) {
+function fixture(options: { hotExit?: boolean; budget?: number; connectionTargets?: ConnectionTargetService; ssis?: () => Parameters<typeof keptSession>[2] } = {}) {
   const doc = documentFixture()
   const kept: SessionWrite[] = []
   const api = {
@@ -31,7 +34,7 @@ function fixture(options: { hotExit?: boolean; budget?: number; connectionTarget
   const servers: Record<string, string> = { 'server-a': 'sql01' }
   const state = { hotExit: options.hotExit ?? true }
   const files = new FileService(doc.documents, queries, api, { hotExit: (_final = true, cache?: KeptSessionCache) => state.hotExit || doc.documents.getSnapshot().documents.some(tab => tab.pinned)
-    ? keptSession(doc.documents, id => servers[id], { budget: options.budget, pinnedOnly: !state.hotExit, connectionTargets: options.connectionTargets, cache }) : undefined })
+    ? keptSession(doc.documents, id => servers[id], { budget: options.budget, pinnedOnly: !state.hotExit, connectionTargets: options.connectionTargets, cache, ...options.ssis?.() }) : undefined })
   cleanups.push(() => { files.dispose(); doc.documents.dispose() })
   return { ...doc, api, files, kept, state, queries }
 }
@@ -351,6 +354,99 @@ describe('hot exit', () => {
     // Nothing more to reopen, and nothing at all in runs that keep the close prompts.
     expect(await restoreSession({ api: { ...api, hotExit: false }, documents, files })).toBe(0)
     expect(api.takeSession).toHaveBeenCalledTimes(1)
+  })
+  it.each([
+    ['close', true], ['close', false], ['reload', true], ['reload', false]
+  ] as const)('waits for pinned SSIS tabs and their layout on a quick %s without holding up SQL (restore all %s)', async (action, restoreAll) => {
+    const release = deferred<void>()
+    const solutionId = crypto.randomUUID(), packageId = crypto.randomUUID()
+    const groups = {
+      root: { type: 'branch' as const, children: [{ type: 'leaf' as const, views: [0], active: 0 }] },
+      orientation: 'HORIZONTAL' as const, width: 800, height: 600, activeGroup: 0
+    }
+    const restored: RestoredSession = {
+      documents: [{ name: 'Query.sql', kind: 'sql', eol: 'lf', dirty: true, text: 'SELECT 1', pinned: true }],
+      activeIndex: 0, problems: [], restoreGeneration: 9, activeWorkspace: 'sql',
+      ssisWorkspaces: [{ token: 'saved', name: 'Sales', kind: 'solution' }], ssisActiveWorkspaceIndex: 0,
+      ssisDocuments: [{ workspaceIndex: 0, kind: 'package', relativePath: 'Sales.dtsx', pinned: true }],
+      ssisActiveIndex: 0, ssisGroups: groups
+    }
+    let installed = false
+    const ssis = () => installed ? {
+      ssisActiveSolutionId: solutionId, hasOpenSsisWorkspaces: true,
+      ssisDocuments: { getSnapshot: () => ({
+        documents: [{ id: 'package', solutionId, packageId, kind: 'package' as const, name: 'Sales', pinned: true, dirty: false }],
+        activeId: 'package', busy: false
+      }) },
+      ssisGroups: { capture: () => groups }
+    } : {}
+    const { documents, files, api, kept, model } = fixture({ ssis, hotExit: restoreAll })
+    const finishSessionRestore = vi.fn<VariaApi['finishSessionRestore']>(async () => ({ ok: true, value: undefined }))
+    const restoreSsisSession = vi.fn(async () => { await release.promise; installed = true })
+    expect(await restoreSession({
+      api: { hotExit: true, takeSession: async () => ({ ok: true, value: restored }), finishSessionRestore },
+      documents, files, restoreSsisSession
+    })).toBe(1)
+    expect(restoreSsisSession).toHaveBeenCalledWith(expect.objectContaining({ ssisWorkspaces: restored.ssisWorkspaces, ssisDocuments: restored.ssisDocuments, ssisGroups: groups }))
+    expect(files.canRun()).toBe(true)
+    const commands = new CommandService()
+    const runRole = vi.fn<VariaApi['runRole']>(async () => ({ ok: true, value: undefined }))
+    const reload = () => reloadSession(documents, () => undefined, { restoreQueries: restoreAll, recoveryId: () => undefined, ...ssis() })
+    const registration = windowContribution({ commands, files } as Workbench, { runRole }, reload)
+    cleanups.push(() => { registration.dispose(); commands.dispose() })
+    const done = action === 'close' ? files.closeWindow(async () => {}) : commands.execute('developer.reloadWindow', undefined, 'menu')
+    await Promise.resolve()
+    expect(finishSessionRestore).not.toHaveBeenCalled()
+    expect(runRole).not.toHaveBeenCalled()
+    expect(api.keepSession).not.toHaveBeenCalled()
+    model(documents.getSnapshot().activeId).edit('SELECT 2')
+    release.resolve()
+    await done
+    expect(finishSessionRestore).toHaveBeenCalledExactlyOnceWith(9)
+    const session = action === 'close' ? kept[0] : runRole.mock.calls[0]?.[1]?.session
+    expect(session).toMatchObject({
+      documents: [{ text: 'SELECT 2', pinned: true }],
+      ssisActiveSolutionId: solutionId,
+      ssisDocuments: [{ solutionId, packageId, kind: 'package', pinned: true }], ssisActiveIndex: 0, ssisGroups: groups
+    })
+    expect(session?.keepAllSsisWorkspaces).toBe(restoreAll ? true : undefined)
+    if (action === 'close') expect(api.closeWindow).toHaveBeenCalledOnce()
+  })
+  it.each(['throw', 'reject'])('contains an SSIS %s and still releases the saved generation for close', async failure => {
+    const { documents, files, api } = fixture()
+    const finishSessionRestore = vi.fn<VariaApi['finishSessionRestore']>(async () => ({ ok: true, value: undefined }))
+    const welcome = vi.fn()
+    expect(await restoreSession({
+      api: { hotExit: true, takeSession: async () => ({ ok: true, value: { documents: [], activeIndex: -1, problems: [], restoreGeneration: 2, ssisRestoreToken: 'saved' } }), finishSessionRestore },
+      documents, files, otherwise: welcome,
+      restoreSsisWorkspace: () => {
+        if (failure === 'throw') throw new Error('SSIS failed')
+        return Promise.reject(new Error('SSIS failed'))
+      }
+    })).toBe(0)
+    expect(welcome).toHaveBeenCalledOnce()
+    await files.closeWindow(async () => {})
+    expect(finishSessionRestore).toHaveBeenCalledExactlyOnceWith(2)
+    expect(api.closeWindow).toHaveBeenCalledOnce()
+  })
+  it('reports a failed restore acknowledgement and releases the queued close even if it arrived during the read', async () => {
+    const reading = deferred<Awaited<ReturnType<VariaApi['takeSession']>>>()
+    const finishing = deferred<Awaited<ReturnType<VariaApi['finishSessionRestore']>>>()
+    const { documents, files, api } = fixture()
+    const reportError = vi.spyOn(files, 'reportError')
+    const restoring = restoreSession({
+      api: { hotExit: true, takeSession: () => reading.promise, finishSessionRestore: () => finishing.promise },
+      documents, files, restoreSsisSession: async () => {}
+    })
+    const closing = files.closeWindow(async () => {})
+    reading.resolve({ ok: true, value: { documents: [], activeIndex: -1, problems: [], restoreGeneration: 1, ssisRestoreToken: 'saved' } })
+    expect(await restoring).toBe(0)
+    expect(api.keepSession).not.toHaveBeenCalled()
+    finishing.resolve({ ok: false, error: 'Cannot confirm this generation.' })
+    await closing
+    expect(reportError).toHaveBeenCalledWith('Cannot confirm this generation.')
+    expect(api.closeWindow).toHaveBeenCalledOnce()
+    expect(files.pendingSessionRestore).toBeUndefined()
   })
   it('keeps and restores the editor groups by the place of each kept tab', async () => {
     const { documents, files } = fixture()

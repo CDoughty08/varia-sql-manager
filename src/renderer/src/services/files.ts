@@ -83,11 +83,19 @@ export class FileService extends SnapshotStore<FileSnapshot> implements Disposab
   private disposed = false
   private readonly waiters = new Set<() => void>()
   private closing: Promise<void> | undefined
+  private restoring: Promise<void> | undefined
   private checking: Promise<void> | undefined
   /** True once the exit flow has confirmed all documents and asked main to close the window. */
   exiting = false
   /** Also covers the wait for accepted reconnects or another document task before close can take the lock. */
   get windowClosing(): boolean { return !!this.closing || this.exiting }
+  /** Only closing and reloading need a complete SSIS session. SQL file tasks can run as soon as their tabs reopen. */
+  get pendingSessionRestore(): Promise<void> | undefined { return this.restoring }
+  deferSessionCapture(until: Promise<void>): void {
+    this.restoring = until.catch(error => {
+      this.reportError(error instanceof Error ? error.message : 'The session restore could not be confirmed.')
+    }).finally(() => { this.restoring = undefined })
+  }
   constructor(private documents: DocumentService, private queries: Pick<QueryService, 'isRunning' | 'mayHaveTransaction' | 'confirmSessions'> & Partial<Pick<QueryService, 'sessionNote' | 'holdsJob' | 'isGated' | 'restoredCancelsSettled'>>, private api: FileApi, private readonly options: FileServiceOptions = {}) {
     super({ error: '', kind: 'error' })
   }
@@ -490,7 +498,8 @@ export class FileService extends SnapshotStore<FileSnapshot> implements Disposab
     this.closing ??= (async () => {
       try {
         if (reconnectsSettled) await reconnectsSettled
-        while (!this.disposed && this.documents.getSnapshot().busy) await this.idle()
+        // A close during the initial read can encounter the SSIS restore as the file task releases its lock.
+        while (!this.disposed && (this.restoring || this.documents.getSnapshot().busy)) await (this.restoring ?? this.idle())
         await this.closeDocuments(beforeClose, refusal, ssisDirty ?? this.options.ssisDirty)
       } finally {
         this.closing = undefined
