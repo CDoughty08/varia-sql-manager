@@ -20,7 +20,9 @@ import ProjectParamsTab from '../src/renderer/src/ssis-studio/ProjectParamsTab'
 import { SsisStudioService } from '../src/renderer/src/ssis-studio/SsisStudioService'
 import {
   buildProjectEnvPreview,
+  envMatrixRowMatches,
   groupServerColumnSpecs,
+  initialSyncDraft,
   makeLoadGroupKey,
   makeServerColumnKey,
   makeUnavailableEnvMatrixView,
@@ -90,9 +92,9 @@ const sampleMatrix: SsisEnvMatrixLoadView = {
       referencedVariableName: 'BatchSize',
       remoteValueType: 'R',
       cells: [
-        { columnId: 'Finance/Dev', folderName: 'Finance', environmentName: 'Dev', status: 'Matched', variableName: 'BatchSize', variableDataType: 'Int32', variableSensitive: false, displayValue: '1000', isBoundReference: true, hasVariable: true, needsBinding: false, detail: 'Matched' },
-        { columnId: 'Finance/QA', folderName: 'Finance', environmentName: 'QA', status: 'OverrideActive', variableName: 'BatchSize', variableDataType: 'Int32', variableSensitive: false, displayValue: '5000', isBoundReference: true, hasVariable: true, needsBinding: false, detail: 'Override' },
-        { columnId: 'Finance/Prod', folderName: 'Finance', environmentName: 'Prod', status: 'OverrideActive', variableName: 'BatchSize', variableDataType: 'Int32', variableSensitive: false, displayValue: '50000', isBoundReference: true, hasVariable: true, needsBinding: false, detail: 'Override' }
+        { columnId: 'Finance/Dev', folderName: 'Finance', environmentName: 'Dev', status: 'Matched', variableName: 'BatchSize', variableDataType: 'Int32', variableSensitive: false, displayValue: '1000', valueMasked: false, isBoundReference: true, hasVariable: true, needsBinding: false, detail: 'Matched' },
+        { columnId: 'Finance/QA', folderName: 'Finance', environmentName: 'QA', status: 'OverrideActive', variableName: 'BatchSize', variableDataType: 'Int32', variableSensitive: false, displayValue: '5000', valueMasked: false, isBoundReference: true, hasVariable: true, needsBinding: false, detail: 'Override' },
+        { columnId: 'Finance/Prod', folderName: 'Finance', environmentName: 'Prod', status: 'OverrideActive', variableName: 'BatchSize', variableDataType: 'Int32', variableSensitive: false, displayValue: '50000', valueMasked: false, isBoundReference: true, hasVariable: true, needsBinding: false, detail: 'Override' }
       ]
     },
     {
@@ -111,9 +113,9 @@ const sampleMatrix: SsisEnvMatrixLoadView = {
       referencedVariableName: 'ApiSecret',
       remoteValueType: 'R',
       cells: [
-        { columnId: 'Finance/Dev', folderName: 'Finance', environmentName: 'Dev', status: 'OverrideActive', variableName: 'ApiSecret', variableDataType: 'String', variableSensitive: true, displayValue: '[Sensitive]', isBoundReference: true, hasVariable: true, needsBinding: false, detail: 'Bound sensitive' },
-        { columnId: 'Finance/QA', folderName: 'Finance', environmentName: 'QA', status: 'MissingRequired', variableName: 'ApiSecret', variableDataType: null, variableSensitive: null, displayValue: null, isBoundReference: true, hasVariable: false, needsBinding: false, detail: 'Missing required in QA' },
-        { columnId: 'Finance/Prod', folderName: 'Finance', environmentName: 'Prod', status: 'SensitivityMismatch', variableName: 'ApiSecret', variableDataType: 'String', variableSensitive: false, displayValue: 'plain', isBoundReference: true, hasVariable: true, needsBinding: false, detail: 'Sensitivity mismatch' }
+        { columnId: 'Finance/Dev', folderName: 'Finance', environmentName: 'Dev', status: 'OverrideActive', variableName: 'ApiSecret', variableDataType: 'String', variableSensitive: true, displayValue: '[Sensitive]', valueMasked: true, isBoundReference: true, hasVariable: true, needsBinding: false, detail: 'Bound sensitive' },
+        { columnId: 'Finance/QA', folderName: 'Finance', environmentName: 'QA', status: 'MissingRequired', variableName: 'ApiSecret', variableDataType: null, variableSensitive: null, displayValue: null, valueMasked: false, isBoundReference: true, hasVariable: false, needsBinding: false, detail: 'Missing required in QA' },
+        { columnId: 'Finance/Prod', folderName: 'Finance', environmentName: 'Prod', status: 'SensitivityMismatch', variableName: 'ApiSecret', variableDataType: 'String', variableSensitive: false, displayValue: '[Sensitive]', valueMasked: true, isBoundReference: true, hasVariable: true, needsBinding: false, detail: 'Sensitivity mismatch' }
       ]
     }
   ],
@@ -296,7 +298,7 @@ describe('SSISDB Environment Matrix schemas & Main IPC handlers (PR 7D)', () => 
           variableName: 'BatchSize',
           variableDataType: 'Int32',
           variableSensitive: false,
-          displayValue: status === 'MissingRequired' ? null : value,
+          displayValue: status === 'MissingRequired' ? null : value, valueMasked: false,
           isBoundReference: true,
           hasVariable: status !== 'MissingRequired',
           needsBinding: false,
@@ -392,7 +394,7 @@ describe('SSISDB Environment Matrix schemas & Main IPC handlers (PR 7D)', () => 
               variableName: null,
               variableDataType: null,
               variableSensitive: null,
-              displayValue: null,
+              displayValue: null, valueMasked: false,
               isBoundReference: false,
               hasVariable: false,
               needsBinding: true,
@@ -446,7 +448,7 @@ describe('SSISDB Environment Matrix schemas & Main IPC handlers (PR 7D)', () => 
         cells: [{
           columnId: 'Finance/Dev', folderName: 'Finance', environmentName: 'Dev',
           status: 'Matched', variableName: 'VarA_DevOnly', variableDataType: 'Int32', variableSensitive: false,
-          displayValue: '1000', isBoundReference: true, hasVariable: true, needsBinding: false, detail: 'Matched'
+          displayValue: '1000', valueMasked: false, isBoundReference: true, hasVariable: true, needsBinding: false, detail: 'Matched'
         }]
       }]
     }
@@ -459,7 +461,7 @@ describe('SSISDB Environment Matrix schemas & Main IPC handlers (PR 7D)', () => 
         cells: [{
           columnId: 'Finance/QA', folderName: 'Finance', environmentName: 'QA',
           status: 'UnreferencedLocalParam', variableName: 'VarB_Qa', variableDataType: null, variableSensitive: null,
-          displayValue: null, isBoundReference: false, hasVariable: false, needsBinding: true, detail: 'Unbound in QA'
+          displayValue: null, valueMasked: false, isBoundReference: false, hasVariable: false, needsBinding: true, detail: 'Unbound in QA'
         }]
       }]
     }
@@ -584,7 +586,7 @@ describe('SSISDB Environment Matrix schemas & Main IPC handlers (PR 7D)', () => 
           cells: [{
             columnId: `Finance/${env}`, folderName: 'Finance', environmentName: env,
             status: 'MissingRequired', variableName: 'ApiSecret', variableDataType: null, variableSensitive: null,
-            displayValue: null, isBoundReference: true, hasVariable: false, needsBinding: false, detail: `Missing in ${env}`
+            displayValue: null, valueMasked: false, isBoundReference: true, hasVariable: false, needsBinding: false, detail: `Missing in ${env}`
           }]
         }
       ]
@@ -751,7 +753,7 @@ describe('SSISDB Environment Matrix schemas & Main IPC handlers (PR 7D)', () => 
         cells: [{
           columnId: 'OpsFolder/BlueEnv', folderName: 'OpsFolder', environmentName: 'BlueEnv',
           status: 'OverrideActive', variableName: 'SpecialVarName', variableDataType: 'Int32', variableSensitive: false,
-          displayValue: '999', isBoundReference: true, hasVariable: true, needsBinding: false, detail: 'Override'
+          displayValue: '999', valueMasked: false, isBoundReference: true, hasVariable: true, needsBinding: false, detail: 'Override'
         }]
       }]
     }
@@ -865,5 +867,76 @@ describe('SSISDB Environment Matrix schemas & Main IPC handlers (PR 7D)', () => 
       searchInput.dispatchEvent(new Event('input', { bubbles: true }))
     })
     expect(host.textContent).toContain('No rows match the current filter.')
+  })
+
+  it('keeps masked values out of the search, the Project.params preview and the sync drafts, per server', () => {
+    const devConn = '11111111-1111-4111-8111-111111111111'
+    const prodConn = '33333333-3333-4333-8333-333333333333'
+    const spec = (connectionId: string, serverLabel: string): SsisEnvServerColumnSpec => (
+      { key: makeServerColumnKey(connectionId, 'Finance', 'Dev'), connectionId, serverLabel, folderName: 'Finance', projectName: 'SalesEtl', environmentName: 'Dev' }
+    )
+    const specs = [spec(devConn, 'SQL-DEV'), spec(prodConn, 'SQL-PROD')]
+    const batch = sampleMatrix.rows[0]!
+    const view = (sensitive: boolean, localDisplayValue: string, cell: Partial<typeof batch.cells[number]>): SsisEnvMatrixLoadView => ({
+      ...sampleMatrix,
+      columns: [sampleMatrix.columns[0]!],
+      rows: [{ ...batch, sensitive, localDisplayValue, cells: [{ ...batch.cells[0]!, ...cell }] }]
+    })
+    // Plain on DEV; on PROD the deployed parameter is sensitive and its variable is not. A raw value stands in for a leak.
+    const plain = view(false, 'local-1000', { displayValue: 'dev-5000', status: 'OverrideActive' })
+    const masked = view(true, '[Sensitive]', { displayValue: 'raw-secret', valueMasked: true, status: 'SensitivityMismatch' })
+    const merge = (order: readonly SsisEnvServerColumnSpec[]) => mergeMultiServerEnvMatrices(order, {
+      [makeLoadGroupKey(devConn, 'Finance', 'SalesEtl')]: plain,
+      [makeLoadGroupKey(prodConn, 'Finance', 'SalesEtl')]: masked
+    })
+
+    for (const order of [specs, [...specs].reverse()]) {
+      const merged = merge(order)
+      const row = merged.rows[0]!
+      const dev = row.cells.find(c => c.connectionId === devConn)!
+      const prod = row.cells.find(c => c.connectionId === prodConn)!
+      expect(row).toMatchObject({ sensitive: true, localDisplayValue: '[Sensitive]' })
+
+      expect(envMatrixRowMatches(row, 'raw-secret')).toBe(false)
+      expect(envMatrixRowMatches(row, 'local-1000')).toBe(false)
+      expect(envMatrixRowMatches(row, 'DEV-5000')).toBe(true)
+      expect(envMatrixRowMatches(row, 'finance/dev')).toBe(true)
+
+      expect(buildProjectEnvPreview(merged, prod.columnKey)?.overrides).toEqual({ BatchSize: '[SSISDB Sensitive]' })
+      expect(buildProjectEnvPreview(merged, dev.columnKey)?.overrides).toEqual({ BatchSize: 'dev-5000' })
+
+      // The other server's sensitivity neither empties this server's draft nor marks its variable sensitive.
+      expect(initialSyncDraft(dev)).toBe('local-1000')
+      expect(initialSyncDraft(prod)).toBe('')
+      const [devOp, prodOp] = buildSyncOperationsForItems([dev, prod].map(cell => (
+        { key: cell.columnKey, row, cell, actionKind: 'setVariableValue' as const, draftValue: 'typed' }
+      )), 'SalesEtl')
+      expect(devOp).toMatchObject({ sensitive: false, value: 'typed' })
+      expect(prodOp).toMatchObject({ sensitive: true })
+      expect(prodOp).not.toHaveProperty('value')
+    }
+  })
+
+  it('treats a plain parameter\'s masked variable as write-only, never syncing the placeholder', () => {
+    const connection = { id: connUuid, server: 'SQL-DEV', database: 'SSISDB', serverVersion: '17.0', generation: 1, options: { server: 'SQL-DEV', database: 'SSISDB', authentication: 'windows' as const, trustServerCertificate: true } }
+    const matrix: SsisEnvMatrixLoadView = {
+      ...sampleMatrix,
+      columns: [sampleMatrix.columns[0]!],
+      rows: [{
+        ...sampleMatrix.rows[0]!, hasLocalDefinition: false, localDisplayValue: null,
+        cells: [{ ...sampleMatrix.rows[0]!.cells[0]!, status: 'OverrideActive', displayValue: '[Sensitive]', valueMasked: true }]
+      }]
+    }
+    const sessionStore = new EnvMatrixSessionStore()
+    matrixCleanups.push(() => sessionStore.dispose())
+    const { host } = mountMatrix(createElement(EnvMatrixTab, {
+      projectId: 'proj-1', projectName: 'SalesEtl', trusted: true, connections: [connection], cachedMatrix: matrix, sessionStore,
+      onLoadMatrix: vi.fn(async () => matrix), onGenerateSyncScript: vi.fn(), onApplySync: vi.fn(),
+      onOpenSqlScript: vi.fn(), onTrustWorkspace: vi.fn(), onPinEnvPreview: vi.fn()
+    }))
+    expect(host.querySelector('.ssis-env-cell-val')?.textContent).toContain('Masked')
+    act(() => { host.querySelector<HTMLInputElement>('input[aria-label="Sync BatchSize on SQL-DEV Dev"]')!.click() })
+    expect(host.querySelector('.ssis-env-draft-input')).toBeNull()
+    expect(Object.values(sessionStore.get('proj-1')!.queuedMap).map(item => item.draftValue)).toEqual([''])
   })
 })

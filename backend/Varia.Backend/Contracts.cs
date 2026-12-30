@@ -3630,6 +3630,7 @@ internal sealed record SsisStudioEnvMatrixCellDto(
     string? VariableDataType,
     bool? VariableSensitive,
     string? DisplayValue,
+    bool ValueMasked,
     bool IsBoundReference,
     bool HasVariable,
     bool NeedsBinding,

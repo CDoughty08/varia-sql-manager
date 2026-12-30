@@ -1592,7 +1592,7 @@ describe('Wave 2 Modals, Drawers & Views (C-05, C-06, H-07, H-23..H-29, M-06, M-
           localDisplayValue: '100',
           referencedVariableName: 'BatchSize',
           remoteValueType: 'R' as const,
-          cells: [{ columnId: 'BI/Dev', folderName: 'BI', environmentName: 'Dev', status: 'MissingRequired' as const, variableName: null, variableDataType: null, variableSensitive: false, displayValue: null, isBoundReference: true, hasVariable: false, needsBinding: false, detail: 'Missing required variable' }]
+          cells: [{ columnId: 'BI/Dev', folderName: 'BI', environmentName: 'Dev', status: 'MissingRequired' as const, variableName: null, variableDataType: null, variableSensitive: false, displayValue: null, valueMasked: false, isBoundReference: true, hasVariable: false, needsBinding: false, detail: 'Missing required variable' }]
         },
         {
           rowId: '20:Proj:RegionCode',
@@ -1609,7 +1609,7 @@ describe('Wave 2 Modals, Drawers & Views (C-05, C-06, H-07, H-23..H-29, M-06, M-
           localDisplayValue: 'US',
           referencedVariableName: 'RegionCode',
           remoteValueType: 'R' as const,
-          cells: [{ columnId: 'BI/Dev', folderName: 'BI', environmentName: 'Dev', status: 'MissingRequired' as const, variableName: null, variableDataType: null, variableSensitive: false, displayValue: null, isBoundReference: true, hasVariable: false, needsBinding: false, detail: 'Missing required variable' }]
+          cells: [{ columnId: 'BI/Dev', folderName: 'BI', environmentName: 'Dev', status: 'MissingRequired' as const, variableName: null, variableDataType: null, variableSensitive: false, displayValue: null, valueMasked: false, isBoundReference: true, hasVariable: false, needsBinding: false, detail: 'Missing required variable' }]
         }
       ],
       summary: { totalParameters: 2, matched: 0, overrides: 0, missingRequired: 2, typeMismatches: 0, sensitivityMismatches: 0, unreferenced: 0, orphanVariables: 0 },

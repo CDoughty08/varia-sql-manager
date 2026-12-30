@@ -329,6 +329,7 @@ internal sealed class SsisEnvMatrixService
                         cell.VariableDataType,
                         cell.VariableSensitive,
                         cell.DisplayValue,
+                        cell.ValueMasked,
                         cell.IsBoundReference,
                         cell.HasVariable,
                         cell.NeedsBinding,

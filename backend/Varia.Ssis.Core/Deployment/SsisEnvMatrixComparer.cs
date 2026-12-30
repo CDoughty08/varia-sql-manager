@@ -222,6 +222,7 @@ public sealed record SsisEnvMatrixCell(
     string? VariableDataType,
     bool? VariableSensitive,
     string? DisplayValue,
+    bool ValueMasked,
     bool IsBoundReference,
     bool HasVariable,
     bool NeedsBinding,
@@ -264,11 +265,13 @@ public sealed record SsisEnvMatrixComparison(
 /// Pure comparison engine that joins local <c>Project.params</c> &amp; package parameters against
 /// deployed <c>SSISDB</c> <c>catalog.object_parameters</c>, <c>catalog.environment_references</c>,
 /// and <c>catalog.environment_variables</c> across 1..8 selected environments.
-/// Strictly never emits plaintext sensitive values.
+/// Strictly never emits plaintext sensitive values: a variable's value is masked when the variable, the local
+/// parameter or the deployed parameter is sensitive, in every row that uses the variable.
 /// </summary>
 public static class SsisEnvMatrixComparer
 {
     public const int MaxSelectedEnvironments = 8;
+    private const string MaskedValue = "[Sensitive]";
 
     /// <summary>
     /// Resolves an <see cref="SsisEnvReference"/> to its concrete <see cref="SsisEnvColumnKey"/>:
@@ -389,15 +392,15 @@ public static class SsisEnvMatrixComparer
 
         // Track which environment variable names are referenced or matched by at least one parameter.
         var claimedVarNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        // A sensitive parameter's variable stays masked in the rows of the other parameters that use it.
+        var sensitiveVarNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var key in allParamKeys)
         {
             claimedVarNames.Add(key.ParameterName);
-            if (remoteByKey.TryGetValue(key, out var r)
-                && string.Equals(r.ValueType, "R", StringComparison.OrdinalIgnoreCase)
-                && !string.IsNullOrWhiteSpace(r.ReferencedVariableName))
-            {
-                claimedVarNames.Add(r.ReferencedVariableName);
-            }
+            localByKey.TryGetValue(key, out var l);
+            remoteByKey.TryGetValue(key, out var r);
+            if (IsBoundReference(r)) claimedVarNames.Add(r!.ReferencedVariableName!);
+            if (IsSensitive(l, r)) sensitiveVarNames.Add(TargetVariableName(key, r));
         }
 
         var rows = new List<SsisEnvMatrixRow>();
@@ -414,17 +417,16 @@ public static class SsisEnvMatrixComparer
                 ? local.IsSupportedType && SsisEnvDataTypes.IsSupportedSsisdbType(local.DataType)
                 : SsisEnvDataTypes.IsSupportedSsisdbType(rawType);
             var canonicalType = SsisEnvDataTypes.TryNormalizeSsisdbType(rawType, out var normType) ? normType : rawType;
-            var sensitive = local?.Sensitive ?? remote?.Sensitive ?? false;
+            var sensitive = IsSensitive(local, remote);
             var required = local?.Required ?? remote?.Required ?? false;
-            var isBoundRef = remote is not null
-                && string.Equals(remote.ValueType, "R", StringComparison.OrdinalIgnoreCase)
-                && !string.IsNullOrWhiteSpace(remote.ReferencedVariableName);
-            var targetVarName = isBoundRef ? remote!.ReferencedVariableName! : paramKey.ParameterName;
+            var isBoundRef = IsBoundReference(remote);
+            var targetVarName = TargetVariableName(paramKey, remote);
+            var usedBySensitive = sensitiveVarNames.Contains(targetVarName);
 
             var localDisplay = local is null
                 ? null
-                : local.Sensitive
-                    ? (local.HasValue ? "[Sensitive]" : "(Sensitive, unset)")
+                : sensitive
+                    ? (local.HasValue ? MaskedValue : "(Sensitive, unset)")
                     : (local.NonSensitiveValue ?? string.Empty);
 
             var cells = new List<SsisEnvMatrixCell>(columnKeys.Count);
@@ -443,6 +445,7 @@ public static class SsisEnvMatrixComparer
                     canonicalType,
                     isSupported,
                     sensitive,
+                    usedBySensitive,
                     required,
                     isBoundRef,
                     targetVarName,
@@ -498,6 +501,11 @@ public static class SsisEnvMatrixComparer
         foreach (var orphanName in orphanNames)
         {
             SsisEnvVariable? sample = null;
+            // The row is one line of the matrix, so a variable that is sensitive in one environment masks all of it.
+            var orphanSensitive = columnKeys.Any(envKey =>
+                varsByEnv.TryGetValue(envKey, out var envMap)
+                && envMap.TryGetValue(orphanName, out var found)
+                && found.Sensitive);
             var cells = new List<SsisEnvMatrixCell>(columnKeys.Count);
             foreach (var envKey in columnKeys)
             {
@@ -519,7 +527,8 @@ public static class SsisEnvMatrixComparer
                         VariableName: found.Name,
                         VariableDataType: found.DataType,
                         VariableSensitive: found.Sensitive,
-                        DisplayValue: found.Sensitive ? "[Sensitive]" : (found.Value ?? string.Empty),
+                        DisplayValue: orphanSensitive ? MaskedValue : (found.Value ?? string.Empty),
+                        ValueMasked: orphanSensitive,
                         IsBoundReference: false,
                         HasVariable: true,
                         NeedsBinding: false,
@@ -536,6 +545,7 @@ public static class SsisEnvMatrixComparer
                         VariableDataType: null,
                         VariableSensitive: null,
                         DisplayValue: null,
+                        ValueMasked: false,
                         IsBoundReference: false,
                         HasVariable: false,
                         NeedsBinding: false,
@@ -552,7 +562,7 @@ public static class SsisEnvMatrixComparer
                 ParameterName: orphanName,
                 DataType: orphanType,
                 IsSupportedType: SsisEnvDataTypes.IsSupportedSsisdbType(orphanType),
-                Sensitive: sample?.Sensitive ?? false,
+                Sensitive: orphanSensitive,
                 Required: false,
                 HasLocalDefinition: false,
                 HasRemoteDefinition: false,
@@ -576,6 +586,18 @@ public static class SsisEnvMatrixComparer
         return new SsisEnvMatrixComparison(columns, rows, summary);
     }
 
+    /// <summary>Either side is enough: a local parameter that is not sensitive must not uncover a deployed one that is.</summary>
+    private static bool IsSensitive(SsisEnvLocalParam? local, SsisEnvRemoteParam? remote) =>
+        local?.Sensitive == true || remote?.Sensitive == true;
+
+    private static bool IsBoundReference(SsisEnvRemoteParam? remote) =>
+        remote is not null
+        && string.Equals(remote.ValueType, "R", StringComparison.OrdinalIgnoreCase)
+        && !string.IsNullOrWhiteSpace(remote.ReferencedVariableName);
+
+    private static string TargetVariableName(SsisEnvParamKey key, SsisEnvRemoteParam? remote) =>
+        IsBoundReference(remote) ? remote!.ReferencedVariableName! : key.ParameterName;
+
     private static SsisEnvMatrixCell EvaluateCell(
         SsisEnvColumnKey envKey,
         SsisEnvLocalParam? local,
@@ -583,11 +605,16 @@ public static class SsisEnvMatrixComparer
         string canonicalType,
         bool isSupported,
         bool sensitive,
+        bool usedBySensitive,
         bool required,
         bool isBoundRef,
         string targetVarName,
         SsisEnvVariable? envVar)
     {
+        // The only place that reads the variable's value for display, so no branch below can show a masked one.
+        var varMasked = envVar is not null && (sensitive || usedBySensitive || envVar.Sensitive);
+        var varDisplay = envVar is null ? null : varMasked ? MaskedValue : (envVar.Value ?? string.Empty);
+
         // 1. Local parameter uses an unsupported SSISDB type (e.g., UInt16, Char).
         if (!isSupported)
         {
@@ -599,7 +626,8 @@ public static class SsisEnvMatrixComparer
                 VariableName: envVar?.Name,
                 VariableDataType: envVar?.DataType,
                 VariableSensitive: envVar?.Sensitive,
-                DisplayValue: envVar is null ? null : (envVar.Sensitive ? "[Sensitive]" : (envVar.Value ?? string.Empty)),
+                DisplayValue: varDisplay,
+                ValueMasked: varMasked,
                 IsBoundReference: isBoundRef,
                 HasVariable: envVar is not null,
                 NeedsBinding: false,
@@ -620,7 +648,8 @@ public static class SsisEnvMatrixComparer
                     VariableName: envVar?.Name,
                     VariableDataType: envVar?.DataType ?? remoteNorm,
                     VariableSensitive: envVar?.Sensitive ?? remote.Sensitive,
-                    DisplayValue: envVar is null ? null : (envVar.Sensitive ? "[Sensitive]" : (envVar.Value ?? string.Empty)),
+                    DisplayValue: varDisplay,
+                    ValueMasked: varMasked,
                     IsBoundReference: isBoundRef,
                     HasVariable: envVar is not null,
                     NeedsBinding: false,
@@ -637,7 +666,8 @@ public static class SsisEnvMatrixComparer
                     VariableName: envVar?.Name,
                     VariableDataType: envVar?.DataType ?? remoteNorm,
                     VariableSensitive: envVar?.Sensitive ?? remote.Sensitive,
-                    DisplayValue: envVar is null ? null : (envVar.Sensitive ? "[Sensitive]" : (envVar.Value ?? string.Empty)),
+                    DisplayValue: varDisplay,
+                    ValueMasked: varMasked,
                     IsBoundReference: isBoundRef,
                     HasVariable: envVar is not null,
                     NeedsBinding: false,
@@ -649,7 +679,6 @@ public static class SsisEnvMatrixComparer
         if (envVar is not null)
         {
             var varNorm = SsisEnvDataTypes.TryNormalizeSsisdbType(envVar.DataType, out var vNorm) ? vNorm : envVar.DataType;
-            var varDisplay = envVar.Sensitive ? "[Sensitive]" : (envVar.Value ?? string.Empty);
 
             if (!SsisEnvDataTypes.IsSupportedSsisdbType(varNorm)
                 || !StringComparer.OrdinalIgnoreCase.Equals(canonicalType, varNorm))
@@ -663,6 +692,7 @@ public static class SsisEnvMatrixComparer
                     VariableDataType: varNorm,
                     VariableSensitive: envVar.Sensitive,
                     DisplayValue: varDisplay,
+                    ValueMasked: varMasked,
                     IsBoundReference: isBoundRef,
                     HasVariable: true,
                     NeedsBinding: !isBoundRef,
@@ -680,6 +710,7 @@ public static class SsisEnvMatrixComparer
                     VariableDataType: varNorm,
                     VariableSensitive: envVar.Sensitive,
                     DisplayValue: varDisplay,
+                    ValueMasked: varMasked,
                     IsBoundReference: isBoundRef,
                     HasVariable: true,
                     NeedsBinding: !isBoundRef,
@@ -691,7 +722,8 @@ public static class SsisEnvMatrixComparer
             // Type & sensitivity match. Determine Matched vs OverrideActive.
             if (isBoundRef)
             {
-                var matchesLocal = !sensitive
+                // "Matched" next to the local value would tell a masked value, so it is never said of one.
+                var matchesLocal = !varMasked
                     && local is not null
                     && local.HasValue
                     && string.Equals(local.NonSensitiveValue ?? string.Empty, envVar.Value ?? string.Empty, StringComparison.Ordinal);
@@ -701,7 +733,9 @@ public static class SsisEnvMatrixComparer
                     ? $"Bound to '{envVar.Name}'; value matches local design default."
                     : sensitive
                         ? $"Bound to sensitive environment variable '{envVar.Name}'."
-                        : $"Bound to '{envVar.Name}'; overrides local design default.";
+                        : varMasked
+                            ? $"Bound to '{envVar.Name}'; its value is masked because a sensitive parameter uses it too."
+                            : $"Bound to '{envVar.Name}'; overrides local design default.";
 
                 return new SsisEnvMatrixCell(
                     ColumnId: envKey.ColumnId,
@@ -712,6 +746,7 @@ public static class SsisEnvMatrixComparer
                     VariableDataType: varNorm,
                     VariableSensitive: envVar.Sensitive,
                     DisplayValue: varDisplay,
+                    ValueMasked: varMasked,
                     IsBoundReference: true,
                     HasVariable: true,
                     NeedsBinding: false,
@@ -719,7 +754,7 @@ public static class SsisEnvMatrixComparer
             }
 
             // Variable exists by matching name, not yet bound via value_type = 'R'.
-            var matchesDesign = !sensitive
+            var matchesDesign = !varMasked
                 && local is not null
                 && local.HasValue
                 && string.Equals(local.NonSensitiveValue ?? string.Empty, envVar.Value ?? string.Empty, StringComparison.Ordinal);
@@ -733,6 +768,7 @@ public static class SsisEnvMatrixComparer
                 VariableDataType: varNorm,
                 VariableSensitive: envVar.Sensitive,
                 DisplayValue: varDisplay,
+                ValueMasked: varMasked,
                 IsBoundReference: false,
                 HasVariable: true,
                 NeedsBinding: true,
@@ -760,6 +796,7 @@ public static class SsisEnvMatrixComparer
                     VariableDataType: null,
                     VariableSensitive: null,
                     DisplayValue: remoteDisplay,
+                    ValueMasked: sensitive,
                     IsBoundReference: false,
                     HasVariable: false,
                     NeedsBinding: false,
@@ -778,6 +815,7 @@ public static class SsisEnvMatrixComparer
                 VariableDataType: null,
                 VariableSensitive: null,
                 DisplayValue: null,
+                ValueMasked: false,
                 IsBoundReference: isBoundRef,
                 HasVariable: false,
                 NeedsBinding: !isBoundRef,
@@ -795,6 +833,7 @@ public static class SsisEnvMatrixComparer
             VariableDataType: null,
             VariableSensitive: null,
             DisplayValue: null,
+            ValueMasked: false,
             IsBoundReference: isBoundRef,
             HasVariable: false,
             NeedsBinding: !isBoundRef,

@@ -26,6 +26,76 @@ internal static partial class SsisEnvMatrixChecks
     [GeneratedRegex(@"\b(\w+)\.\[(\w+)\]")]
     private static partial Regex AliasBracketColumn();
 
+    /// <summary>
+    /// A plain environment variable that a sensitive parameter uses is masked in every branch of the comparer, whichever
+    /// side (local or deployed) says sensitive, and the comparison still gets its status.
+    /// </summary>
+    private static void CheckSensitiveMasking(Action<bool, string> check, JsonSerializerOptions json)
+    {
+        const string Secret = "PLAIN_VARIABLE_VALUE";
+        static SsisEnvLocalParam Local(string name, bool sensitive, string type = "String", bool supported = true, string? value = "local-default") =>
+            new(20, "Etl", name, type, supported, sensitive, false, true, value);
+        static SsisEnvRemoteParam Remote(string name, bool sensitive, string? variable, string type = "String", string? literal = null) =>
+            new(20, "Etl", name, type, sensitive, false, null, literal, variable is null ? "V" : "R", variable is not null || literal is not null, variable);
+        SsisEnvMatrixComparison Compare(List<SsisEnvLocalParam> local, List<SsisEnvRemoteParam> remote, params SsisEnvVariable[] variables) =>
+            SsisEnvMatrixComparer.Compare("Fin", local, remote, [], [new("Fin", "Dev"), new("Fin", "Prod")], variables);
+        static SsisEnvVariable Var(string name, bool sensitive = false, string type = "String", string value = Secret, string environment = "Dev") =>
+            new("Fin", environment, name, type, sensitive, value);
+
+        (string Name, SsisEnvMatrixComparison Result, SsisEnvCellStatus Status)[] cases =
+        [
+            ("unsupported type, local sensitive", Compare([Local("P", true, "UInt16", supported: false)], [], Var("P")), SsisEnvCellStatus.TypeMismatch),
+            ("unsupported type, deployed sensitive", Compare([Local("P", false, "UInt16", supported: false)], [Remote("P", true, "V")], Var("V")), SsisEnvCellStatus.TypeMismatch),
+            ("local and deployed types differ, local sensitive", Compare([Local("P", true, "Int32")], [Remote("P", false, "V")], Var("V")), SsisEnvCellStatus.TypeMismatch),
+            ("local and deployed types differ, deployed sensitive", Compare([Local("P", false, "Int32")], [Remote("P", true, "V")], Var("V")), SsisEnvCellStatus.TypeMismatch),
+            ("only the local parameter sensitive", Compare([Local("P", true)], [Remote("P", false, "V")], Var("V")), SsisEnvCellStatus.SensitivityMismatch),
+            ("only the deployed parameter sensitive", Compare([Local("P", false)], [Remote("P", true, "V")], Var("V")), SsisEnvCellStatus.SensitivityMismatch),
+            ("variable type differs", Compare([Local("P", true, "Int32")], [], Var("P")), SsisEnvCellStatus.TypeMismatch),
+            ("matched by name, not deployed", Compare([Local("P", true)], [], Var("P")), SsisEnvCellStatus.SensitivityMismatch),
+            ("bound, both sides sensitive", Compare([Local("P", true)], [Remote("P", true, "V")], Var("V")), SsisEnvCellStatus.SensitivityMismatch),
+            ("only deployed, bound", Compare([], [Remote("P", true, "V")], Var("V")), SsisEnvCellStatus.SensitivityMismatch),
+            ("bound to a sensitive variable", Compare([Local("P", true)], [Remote("P", true, "V")], Var("V", sensitive: true)), SsisEnvCellStatus.OverrideActive),
+            ("plain parameter, sensitive variable", Compare([Local("P", false)], [Remote("P", false, "V")], Var("V", sensitive: true)), SsisEnvCellStatus.SensitivityMismatch),
+        ];
+        foreach (var (name, result, status) in cases)
+        {
+            var cell = result.Rows.Single(r => r.ParameterName == "P").Cells[0];
+            check(cell.Status == status && cell is { DisplayValue: "[Sensitive]", ValueMasked: true, HasVariable: true }
+                && !JsonSerializer.Serialize(result, json).Contains(Secret, StringComparison.Ordinal),
+                $"environment matrix masks a sensitive parameter's variable and keeps its status: {name} ({cell.Status}, {cell.DisplayValue})");
+        }
+
+        var deployedOnly = Compare([Local("P", false, value: "LOCAL_PLAIN")], [Remote("P", true, "V")], Var("V")).Rows.Single();
+        check(deployedOnly is { Sensitive: true, LocalDisplayValue: "[Sensitive]" },
+            "a parameter that is sensitive only on the server is a sensitive row, its local value masked too");
+
+        // Another parameter that uses the same variable must not show, or confirm through Matched, what the sensitive one hides.
+        var shared = Compare(
+            [Local("Secret", true), Local("Bound", false, value: Secret), Local("V", false, value: Secret)],
+            [Remote("Secret", true, "V"), Remote("Bound", false, "v")],
+            Var("V"));
+        var bound = shared.Rows.Single(r => r.ParameterName == "Bound").Cells[0];
+        var named = shared.Rows.Single(r => r.ParameterName == "V").Cells[0];
+        check(bound is { Status: SsisEnvCellStatus.OverrideActive, DisplayValue: "[Sensitive]", ValueMasked: true, NeedsBinding: false }
+            && named is { Status: SsisEnvCellStatus.OverrideActive, DisplayValue: "[Sensitive]", ValueMasked: true, NeedsBinding: true },
+            "a variable of a sensitive parameter stays masked for the plain parameters that use it, and is never reported as matched");
+
+        var literal = Compare([Local("P", true)], [Remote("P", false, null, literal: Secret)]).Rows.Single();
+        var literalJson = JsonSerializer.Serialize(literal, json);
+        check(!literalJson.Contains(Secret, StringComparison.Ordinal) && literal.Cells[0].DisplayValue is null,
+            "a server literal of a parameter that is sensitive only locally is not sent");
+
+        var orphan = Compare([], [], Var("O", sensitive: true), Var("O", environment: "Prod")).Rows.Single();
+        check(orphan.Sensitive && orphan.Cells.All(c => c is { DisplayValue: "[Sensitive]", ValueMasked: true }),
+            "an orphan variable that is sensitive in one environment masks its whole row");
+
+        var plain = Compare([Local("P", false, value: Secret), Local("Q", false)], [Remote("P", false, "V"), Remote("Q", false, "W")], Var("V"), Var("W", value: "other"), Var("O", value: "orphan"));
+        check(plain.Rows.Single(r => r.ParameterName == "P").Cells[0] is { Status: SsisEnvCellStatus.Matched, DisplayValue: Secret, ValueMasked: false }
+            && plain.Rows.Single(r => r.ParameterName == "Q").Cells[0] is { Status: SsisEnvCellStatus.OverrideActive, DisplayValue: "other", ValueMasked: false }
+            && plain.Rows.Single(r => r.ParameterName == "O").Cells[0] is { DisplayValue: "orphan", ValueMasked: false },
+            "values that nothing marks sensitive are still shown and compared");
+    }
+
     public static async Task RunAsync(Action<bool, string> check, JsonSerializerOptions json)
     {
         // 1. Constant parameterized SQL lint & manifest.json column parity
@@ -158,6 +228,8 @@ internal static partial class SsisEnvMatrixChecks
             && !serializedCmp.Contains("MUST_NEVER_LEAK_REMOTE", StringComparison.Ordinal)
             && !serializedCmp.Contains("MUST_NEVER_LEAK_ENV", StringComparison.Ordinal),
             "comparer output never leaks sensitive plaintext values from local, remote, or environment sources");
+
+        CheckSensitiveMasking(check, json);
 
         // 4. SsisEnvSyncScriptGenerator — all 13 legal types, dynamic decimal(p, s), DECLARE @v_N sql_variant, QUOTENAME vs N'...'
         var all13Ops = new List<SsisEnvSyncOperation>
