@@ -13,6 +13,7 @@
 - **Typing after a query tab click** goes to that query, even when it was already selected. Backspace and Delete edit the text. To rename with the mouse, double-click the tab or use its menu. F2 still renames a tab reached with the keyboard.
 - **Renamed query tabs** show the full custom name in the tooltip above the file path or the original tab name.
 - **Clear all snapshots removed pinned plans without asking:** In Plan History it now asks first when a plan is pinned. The keyboard focus stays in the toolbar afterwards.
+- **Reopened queries** return to the caret and scroll position you left in each tab, including both panes of a split Cross-Engine query.
 - **Plan comparison toggles that did not look pressed:** Differences and Pairing list now look pressed while they are on, and Compare selected plans is the filled button.
 - **Plan comparison** prompts you to choose two plans, skips zero counts and labels saved files by name and revision. The bars beside changed operators stay the same width in both lists, even when selected.
 - **Match count cut off in the plan outline:** It now reads "20 matches", or "20 ranked" when the operators are ranked.
@@ -20,6 +21,7 @@
 - **Long names in Missing indexes needing a scroll bar:** They now wrap.
 - **Repeated and empty rows in a plan's properties:** Each value of a thread is listed once, and an operator without an object has no Object row. An empty section says None when the plan has nothing for it, and says so when the plan did not record it or was too large to keep it.
 - **Query Store's Script drawer hiding the plan:** The drawer now opens as high as its script, and the plan keeps its height and zoom, also when you go to another tab and back.
+- **Query History and Query Store headers:** Query History groups its counts and actions in the same header as other documents. Query Store shows the server, database and title on the filter row, leaving the same room for plans.
 - **Query Store's search box out of view:** The search box of Tracked Queries and its Find button are now above the list, and choosing a view no longer moves the View list.
 - **Activity Monitor moving when the first sample arrived:** The tiles now have their full height from the start, and the charts have their time labels.
 - **Pause not changing its name:** While Activity Monitor is paused, the button now reads Resume.
@@ -40,10 +42,12 @@
 - **Visible rows counted as hidden in a comparison:** With Changes only, rows that differ only by collation stay in view but were counted as hidden.
 - **Messages opening at the top after a run with errors:** The Messages tab now shows the first error the first time you open it after the run. After that it keeps your place.
 - **The error mark missing in a narrow output pane:** The Messages tab lost its error mark when the output was narrower than 800 pixels. It now shows a red dot.
+- **BigQuery popovers:** Session and Parameters share a plain frame. Colored borders and glows draw attention to warnings and errors.
 - **Re-run of an expired BigQuery result looking like an error:** Its progress was red, and it said that the query was running while Varia was still estimating it or asking about the cost. The strip now says that the query is being estimated until it runs, in the normal colour. The toolbar says Executing while the query runs, without the numbers of the run before.
 - **Keyboard focus lost in the results search:** Choosing Cells, Columns or Both took the focus out of the search box.
 - **No position when searching column names:** The count now says which match you are at, such as "2 of 5".
 - **Columns fading when a search finds nothing:** They now stay as they are.
+- Short columns such as **id** start wide enough for the sort and filter buttons. You can still narrow them and use the header menu.
 - **NULL left out of the counts in a column's filter:** The line under the values now counts NULL as Tick all and Untick all do.
 - Empty results say **No rows**. When filters hide every row, **Clear Filters** brings the rows back. The grid disables both highlight removal commands when there are no highlights to clear.
 - In a column filter, **Between** places the lowest and highest values side by side. The lists match the search box height and the resize grip sits inside the corner. Hovering highlights the whole result tab, and the overflow button disappears as soon as the tabs fit.
@@ -94,6 +98,7 @@
 - **Main window commands acting on a separate query window:** Returning from a query window to the main window (for example by clicking Object Explorer) now makes the main window's shown document active on the first pointer press or key outside dialogs, and the Standard toolbar's Save dot follows the main window's shown query.
 - **Query Editor panels and windows** keep the panel menu in place when the first query opens or the last closes. After you close both panels, buttons reopen Query Editor or Object Explorer. Switching themes in a separate query window keeps SQL colors on the first screen of a script.
 - **SQL Server Agent steps and history** – Type choices stay full height when they wrap, and the success and failure icons line up with the first line of each target in Flow. A schedule name in run details can wrap without a leading separator.
+- **Start, Stop and Restart SQL Server Agent** use a smaller confirmation dialog. The buttons stay in place as the steps and any error appear.
 - **SQL Server Agent feedback** – Agent Overview shows its refresh interval beside the service state. Job Activity Monitor keeps the Suspend and Restore results clear of notifications. Create several offers a retry only for unfinished jobs, Script explains which fields need attention, and restored drafts say whether the object already exists.
 - **Plans of several statements opening too small to read:** In a pane too short for the whole batch, a plan now opens on the selected statement at a size where its operators have names. A plan comparison opens on the selected pair in both plans. It shows the whole batch again when you make the pane larger. Fit batch still shows the whole batch at any size.
 - **Menus and window layouts.** The editor menu opened with Shift+F10 shows every command when the window has room. High contrast distinguishes the open menu and unavailable shortcuts. The Window layouts dialog now uses the menu's wording.
@@ -114,6 +119,7 @@
 - **Buttons cut off on the BigQuery job card:** With the output on the right in a small window, the card's last buttons ran past its edge. They now move to another row.
 - **BigQuery cost prompts and warnings** now show each estimate once and keep Run and Cancel in place when you change where **Don't ask again** applies. The warning badge sits next to the estimate. When a project cannot be found, the suggestion to check the project ID starts a new sentence.
 - **AutoRecover and Save Changes** keep the file name visible when a long path needs shortening.
+- **About Varia** names both SQL Server and BigQuery in the product description.
 - **About Varia** now distinguishes checking for updates from downloading and preparing one. The update button lines up with the status text.
 - **Keyboard focus lost after using the BigQuery Session chip:** Choosing a mode or pressing Close with the mouse left the focus nowhere, so F5 and typing did nothing. The focus now stays in the query. If you opened the popover with the keyboard, it goes back to the chip.
 - **BigQuery Session popover cut off with many temp tables:** In a short window, the mode switch, Reset and Close were past the bottom edge. The popover now stays inside the window and its list of temp tables scrolls.
@@ -148,8 +154,10 @@
 - **Hard to read button labels under the pointer:** Pointing at Run Profile, the main button in the IntelliSense popover or the new rows button of a live grid changed only part of its colors. The label now stays readable in both themes.
 - **Options search missed parts of some pages:** Searching Options now finds the SQL formatting rules and profile commands, Clear History, the proxy sign-in, the hint visibility presets, the theme choices, the tab styles, the live previews, the toolbar of Shortcuts and everything on the Remote Execution Host page. Each result has a button that opens its page. Searching for "remote execution host" no longer lists the page in the tree while the results say that nothing matches.
 - **Options** offers **Use in SQL Query Editor** when a two-part shortcut needs that scope. The Shortcuts table has a taller header, selected keys keep their outlines, and an empty Mouse view offers **Clear filters**.
+- **View ▸ Theme** now changes the mode even when Options is previewing another one. Options follows the menu choice and keeps both pending palettes and your other unsaved edits.
 - **Theme changes in Options** take effect without a fade or a false pending edit. If a change elsewhere matches your last edit, the discard prompt goes away. SQL samples follow the editor’s high-contrast colors.
 - **Options navigation** keeps the same height on Shortcuts. Environment › General and Query Hints › Appearance wait for you to point at or focus a setting before describing it. Query Hints override rows show the hint and its current visibility.
+- **SQL Formatting preview:** The profile takes less space and the preview controls share one row, so you can see a rule and its effect together at the default Options size.
 - **Editor settings** show shared alignment changes on both Query Hints pages. Monaco Advanced explains when edits apply, opacity sliders fill to the end, and SQL Formatting leaves room beside each modified rule.
 - **The SSIS Timeline showed impossible times while a loop ran:** A task inside a running loop could show many minutes after a few seconds, and hundreds of tasks running at once. Each pass of a task now ends when its next one starts, so its time stays within the time the run has taken and a loop that runs one pass at a time shows a peak of 1x. The canvas Heat Map and the durations in the run's output use the same times. In a long run, the run counts and durations now go on past the 2,000 task runs that the Timeline draws. A task or container that starts after a long loop now has its row while the run goes on, not only at the end.
 - **Child package tasks drawn at the start of the SSIS Timeline:** When Local (.NET) runs an Execute Package Task, the tasks of the child package now appear at the time they ran. Before, each call started again at 0. The child package has its own row under the task that calls it, with its tasks below, and the bar of the package that calls it runs on until that package ends.

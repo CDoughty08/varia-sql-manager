@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { unknownOutcomeMessage } from '../src/shared/actions/catalog'
+import { agentServiceActions, dialogSpecs, unknownOutcomeMessage } from '../src/shared/actions/catalog'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { guardModals } from '../src/renderer/src/core/modal-guard'
@@ -9,8 +9,10 @@ import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import ObjectDialog, { StepsPanel } from '../src/renderer/src/dialogs/ObjectDialog'
 import { initialNewLoginDraft } from '../src/renderer/src/dialogs/new-login'
+import { agentServiceSteps } from '../src/renderer/src/dialogs/planned-steps'
 import { dialogMessages, type ObjectDialogSnapshot, type OpenObjectDialog } from '../src/renderer/src/dialogs/ObjectDialogService'
 import type { NewLoginModel } from '../src/shared/actions/logins'
+import { computed } from './fixtures/css-cascade'
 import { deferred } from './fixtures/documents'
 import { securablesModel } from './fixtures/securables'
 
@@ -169,6 +171,43 @@ describe('ObjectDialog problems and lost servers', () => {
     expect(host.querySelector('.object-dialog-side [role="status"]')?.textContent).toBe('Ready')
     await act(async () => { dialogs.openDialog(loginDialog) })
     expect([parts(), pageFirst()]).toEqual([{ list: true, regions: ['Connection', 'Progress'] }, false])
+  })
+  it('keeps only Agent service confirmations small from loading through all their steps and errors', async () => {
+    const { host, dialogs } = await mountDialog()
+    const shown: string[] = []
+    vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(function (this: Element) { shown.push(this.id) })
+    const style = (selector: string) => {
+      const path: string[][] = []
+      for (let element = host.querySelector(selector); element && element !== host; element = element.parentElement) {
+        path.unshift([element.localName, ...[...element.classList].map(name => '.' + name)])
+      }
+      return computed(path.pop()!, false, path)
+    }
+    const size = async (open: OpenObjectDialog) => {
+      await act(async () => { dialogs.openDialog(open) })
+      const frame = style('form')
+      return [frame.get('width'), frame.get('height')]
+    }
+    const small = ['min(560px, calc(100vw - 48px))', 'min(320px, calc(100vh - 48px))']
+    for (const dialog of agentServiceActions) {
+      const model = { machine: 'DB01', service: 'SQLSERVERAGENT', state: 'running' } as const
+      const open: OpenObjectDialog = { ...sampleDialog, dialog, target: { kind: 'agent' }, title: dialogSpecs[dialog].title, model }
+      expect(await size({ ...open, phase: 'loading', model: undefined, draft: undefined })).toEqual(small)
+      expect(await size(open)).toEqual(small)
+      const planned = agentServiceSteps(dialog, model)
+      expect(await size({ ...open, phase: 'executing', planned })).toEqual(small)
+      expect(host.querySelectorAll('.object-dialog-steps li')).toHaveLength(dialog === 'restartAgent' ? 4 : 2)
+      const steps = planned.map((step, i) => ({ ...step, status: i === planned.length - 1 ? 'failed' as const : 'done' as const }))
+      expect(await size({ ...open, phase: 'failed', steps, error: { code: 'PERMISSION_DENIED', message: 'Access denied.', retryable: true } })).toEqual(small)
+      expect(host.querySelector('[role="alert"]')?.textContent).toBe('Access denied.')
+      expect(shown.splice(0)).toEqual(['object-dialog-message'])
+      expect(style('.object-dialog-steps').get('max-height')).toBe('none')
+      expect(style('.object-dialog-body').get('overflow')).toBe('auto')
+      expect(style('.agent-service > p').get('overflow-wrap')).toBe('anywhere')
+    }
+    expect(await size({ ...sampleDialog, phase: 'failed', error: { code: 'IN_USE', message: 'In use.', retryable: true } })).toEqual(['min(820px, calc(100vw - 48px))', 'min(560px, calc(100vh - 48px))'])
+    expect(shown).toEqual([])
+    expect(await size(loginDialog)).toEqual(['min(960px, calc(100vw - 48px))', 'min(680px, calc(100vh - 48px))'])
   })
   it('draws Delete Object\'s OK as danger, and its Status as the chip of the other dialogs', async () => {
     const { host, dialogs } = await mountDialog()

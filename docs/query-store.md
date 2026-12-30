@@ -12,7 +12,7 @@ Expanding a user database on SQL Server 2016+ / Azure SQL / Managed Instance sho
 - **Queries With Forced Plans**
 - **Query Store Overview**
 
-Pressing `Enter`, double-clicking any sub-item, right-clicking the folder (**Open Query Store**), or running **Tools: Query Store** (`queryStore.open`) from the Command Palette opens the dashboard for the focused database (resolving Explorer nodes inside a database such as tables or schemas, or prompting with a database quick pick excluding `master` and `tempdb` when no user database is focused; exact case-sensitive database matching) and reads the live Query Store operation mode (`Read Write`, `Read Only`, `Off`, or `Error`) from `sys.database_query_store_options`. The page takes the focus, so its keys work at once; when there is no list to show, as when Query Store is off or cannot be read, the focus is on the view picker. The tab's name and the start of the page's toolbar both say which server and database it is for. The command is unavailable until a SQL Server is connected.
+Pressing `Enter`, double-clicking any sub-item, right-clicking the folder (**Open Query Store**), or running **Tools: Query Store** (`queryStore.open`) from the Command Palette opens the dashboard for the focused database (resolving Explorer nodes inside a database such as tables or schemas, or prompting with a database quick pick excluding `master` and `tempdb` when no user database is focused; exact case-sensitive database matching) and reads the live Query Store operation mode (`Read Write`, `Read Only`, `Off`, or `Error`) from `sys.database_query_store_options`. The page takes the focus, so its keys work at once; when there is no list to show, as when Query Store is off or cannot be read, the focus is on the view picker. Check the server and database in the breadcrumb before the **Query Store** title. They also appear in the tab name. The command is unavailable until a SQL Server is connected.
 
 When the connection is lost, the dashboard says so and keeps its view, window and metric. Reconnect and Reconnect All move
 it, and the plan comparisons opened from it, to the new connection to the same server, and it reads again. If Query Store's
@@ -53,8 +53,9 @@ When you choose another plan, the graph before it stays the same way until the n
 drawer replaces the previous SQL with a **Force Plan** or **Unforce Plan** preview for the new plan.
 You can copy, save or open the script in a query window once the new preview is ready. After a plan
 change, scripts and further plan changes wait for updated details. If the refresh fails, choose **Refresh**.
-Use the arrows after the filters, or at either end of the plan actions, to reach what does not fit. **View**, the Query Store
-status and **Refresh** stay where they are when you choose another view.
+The breadcrumb, title and filters share one row. In a narrow pane, use the arrows after the filters to scroll the row.
+The status and **Refresh** stay in view. If only the status icon fits, point to it or select it for details.
+The plan actions have their own arrows at either end.
 
 ## Native Pixi Plan Comparison
 

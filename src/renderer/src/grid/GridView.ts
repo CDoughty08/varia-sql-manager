@@ -550,7 +550,7 @@ export class GridView {
     } else {
       // Widths belong to the grid's saved state; they are allocated on first mount, from the declared types.
       if (!o.state.widths || o.state.widths.length !== this.columns) {
-        o.state.widths = Float64Array.from(o.descriptor.columns.slice(0, this.columns), (column, index) => initialWidth(this.headerTextWidth(index), typeHintChars(column), this.charWidth, startMostWidth(o.startMost?.[index], undefined)))
+        o.state.widths = Float64Array.from(o.descriptor.columns.slice(0, this.columns), (column, index) => this.automaticWidth(index, typeHintChars(column)))
         o.state.sized = false
         delete o.state.fillBase
         // Other columns than the state last showed: these have not been on screen.
@@ -559,7 +559,7 @@ export class GridView {
         GridView.headersOn.delete(o.root)
       } else if (o.state.widths.some(Number.isNaN)) {
         // A rebuilt Pivot keeps the widths of the columns it shares with the old one by name; the rest start as new.
-        o.state.widths = o.state.widths.map((width, index) => Number.isNaN(width) ? initialWidth(this.headerTextWidth(index), typeHintChars(o.descriptor.columns[index]), this.charWidth, startMostWidth(o.startMost?.[index], undefined)) : width)
+        o.state.widths = o.state.widths.map((width, index) => Number.isNaN(width) ? this.automaticWidth(index, typeHintChars(o.descriptor.columns[index])) : width)
       }
       this.offsets = o.state
       const maxTotal = this.cap - rowHeaderWidth(0, this.charWidth)
@@ -2333,7 +2333,7 @@ export class GridView {
         if (state.userSized?.has(column)) continue
         const extra = this.decorationExtraChars(column, measured)
         const chars = Math.max(widths[column] ?? 0, displayColumns(this.o.widest?.[column] ?? ''))
-        const nextWidth = initialWidth(this.headerTextWidth(column), withPrevious(chars + extra, widths[this.previousOf(column)] ?? 0), this.charWidth, startMostWidth(this.o.startMost?.[column], viewportWidth > 0 ? room : undefined))
+        const nextWidth = this.automaticWidth(column, withPrevious(chars + extra, widths[this.previousOf(column)] ?? 0), viewportWidth > 0 ? room : undefined)
         if (this.mappedAxis) this.mappedAxis.setDescriptorWidth(column, nextWidth)
         else this.layout.setWidth(column, nextWidth)
       }
@@ -2368,7 +2368,7 @@ export class GridView {
       for (let column = 0; column < this.columns; room -= state.widths![column]!, column++) {
         const display = this.displayCol(column)
         if (display < 0 || state.userSized?.has(column)) continue
-        const width = initialWidth(this.headerTextWidth(column), (widths[column] ?? 0) + this.decorationExtraChars(column, from + measured, from), this.charWidth, startMostWidth(this.o.startMost?.[column], viewportWidth > 0 ? room : undefined))
+        const width = this.automaticWidth(column, (widths[column] ?? 0) + this.decorationExtraChars(column, from + measured, from), viewportWidth > 0 ? room : undefined)
         const fills = column === this.o.fillColumn
         if (width <= ((fills ? state.fillBase : undefined) ?? this.layout.width(display))) continue
         if (fills) state.fillBase = width
@@ -3415,6 +3415,12 @@ export class GridView {
     if (withRows && this.columns > 0) kept.columnsShown = true
     if (this.holdTimer !== undefined) { clearTimeout(this.holdTimer); this.holdTimer = undefined }
     if (this.columnsHeld) { this.columnsHeld = undefined; this.root.removeAttribute('data-measuring') }
+  }
+
+  /** Keep header buttons available on first sizing. The user can still drag or fit a column narrower. */
+  private automaticWidth(column: number, chars: number, room?: number): number {
+    const width = initialWidth(this.headerTextWidth(column), chars, this.charWidth, startMostWidth(this.o.startMost?.[column], room))
+    return this.o.onSort || this.o.onFilter ? Math.max(width, g.sortButtonMinWidth) : width
   }
 
   /** Extra room reserved in a live/growing header so its sort arrow and funnel never cut the column name. */

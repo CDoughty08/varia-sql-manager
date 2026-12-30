@@ -898,7 +898,7 @@ export interface DialogSpec {
   readonly surface: DialogSurface
   /** 'withName': SSMS's "Database Properties - AppData". */
   readonly titleFormat: 'plain' | 'withName'
-  readonly size: 'compact' | 'large'
+  readonly size: 'confirmation' | 'compact' | 'large'
   /** The action OK runs and Script scripts; its catalogue row (or, for a server action, its folders, and for a create action
    *  its own commands) decides where the dialog opens. */
   readonly action: CatalogAction
@@ -960,9 +960,9 @@ const dialogSpecData = {
   // SSMS's "Start Job on '<server>'" step list (AG-2): only for a job with more than one step; one with a single step starts at once.
   startJobAtStep: { title: 'Start Job at Step', surface: 'modal', titleFormat: 'withName', size: 'compact', action: 'startJob', pages: [page('general', 'General')] },
   // The Agent service's confirmation, then its steps in place (AG-2).
-  startAgent: { title: 'Start SQL Server Agent', surface: 'modal', titleFormat: 'plain', size: 'compact', action: 'startAgent', pages: [page('general', 'General')], steps: true },
-  stopAgent: { title: 'Stop SQL Server Agent', surface: 'modal', titleFormat: 'plain', size: 'compact', action: 'stopAgent', pages: [page('general', 'General')], steps: true },
-  restartAgent: { title: 'Restart SQL Server Agent', surface: 'modal', titleFormat: 'plain', size: 'compact', action: 'restartAgent', pages: [page('general', 'General')], steps: true },
+  startAgent: { title: 'Start SQL Server Agent', surface: 'modal', titleFormat: 'plain', size: 'confirmation', action: 'startAgent', pages: [page('general', 'General')], steps: true },
+  stopAgent: { title: 'Stop SQL Server Agent', surface: 'modal', titleFormat: 'plain', size: 'confirmation', action: 'stopAgent', pages: [page('general', 'General')], steps: true },
+  restartAgent: { title: 'Restart SQL Server Agent', surface: 'modal', titleFormat: 'plain', size: 'confirmation', action: 'restartAgent', pages: [page('general', 'General')], steps: true },
   // SSMS's "SQL Server Agent Properties - server": it stays a dialog (docs/sql-server-agent.md › UI principles); General and History only, the
   // other pages are later. OK saves the changed settings; History's Delete old history now runs apart from OK, after its own confirmation.
   agentProperties: { title: 'SQL Server Agent Properties', surface: 'modal', titleFormat: 'plain', size: 'large', action: 'agentProperties', pages: [page('general', 'General'), page('history', 'History', { icon: 'history' })] },

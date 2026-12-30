@@ -1,6 +1,6 @@
 import type { editor } from 'monaco-editor'
 import type { DocumentKind, LineEnding, RestoredDocument, VariaApi } from '../../../shared/contracts'
-import { cleanTabName, isKeptCustomKind, type KeptDocumentKind } from '../../../shared/files/session'
+import { cleanTabName, isKeptCustomKind, type KeptDocumentKind, type QueryPosition, type QueryPositions } from '../../../shared/files/session'
 import { parseCrossEngineSql, serializeCrossEngineSql, type ParseCrossEngineResult } from '../../../shared/multi-query'
 import { bigQueryCommitTimeout, type SessionCloseNote, type SessionEnd, type SessionPlanEntry } from '../../../shared/sessions'
 import type { SettingsValues } from '../../../shared/settings/catalog'
@@ -39,6 +39,41 @@ export type ModelFactory = (text: string, uri: string, language: string) => edit
 interface Fill { appending: boolean; userEdited: boolean; done: Promise<void>; finish: () => void }
 /** Monaco's own `lineNumbersMinChars`, which the query editors keep. */
 const defaultNumberChars = 5
+/** A reopened query has just its coordinates until the first editor shows it. Thereafter Monaco owns its view. */
+type SavedView = editor.ICodeEditorViewState | QueryPosition
+
+function boundedPosition(model: editor.ITextModel, position: QueryPosition): QueryPosition {
+  const lines = model.getLineCount()
+  const line = Math.min(lines, position.line)
+  const column = Math.min(model.getLineMaxColumn(line), position.column)
+  const firstLine = Math.min(lines, position.firstLine)
+  return { line, column, firstLine }
+}
+
+function queryPosition(model: editor.ITextModel, view: SavedView | null | undefined): QueryPosition | undefined {
+  if (!view) return
+  if ('line' in view) return boundedPosition(model, view)
+  const caret = view.cursorState?.[0]?.position
+  if (caret) return boundedPosition(model, { line: caret.lineNumber, column: caret.column, firstLine: view.viewState.firstPosition.lineNumber })
+}
+
+function collapsedCursor(lineNumber: number, column: number): editor.ICursorState {
+  const position = { lineNumber, column }
+  return { inSelectionMode: false, selectionStart: position, position }
+}
+
+function editorView(model: editor.ITextModel, view: SavedView, instance: editor.IStandaloneCodeEditor): editor.ICodeEditorViewState {
+  if (!('line' in view)) return view
+  const { line, column, firstLine } = boundedPosition(model, view)
+  // The first line's normal padding belongs above it. A later line goes at the top even if the caret is elsewhere.
+  const firstPositionDeltaTop = firstLine === 1 ? instance.getTopForLineNumber(1) : 0
+  return {
+    cursorState: [collapsedCursor(line, column)],
+    viewState: { scrollLeft: 0, firstPosition: { lineNumber: firstLine, column: 1 }, firstPositionDeltaTop },
+    contributionsState: {}
+  }
+}
+
 /** `plain`: a large value document, shown without bracket matching and colours. `numberChars`: the width of its line numbers
  *  once it is filled. */
 interface DocumentEntry {
@@ -48,8 +83,8 @@ interface DocumentEntry {
   secondarySubscription?: Disposable
   savedSecondaryVersionId?: number | null
   retiredSecondaryVersions: number
-  viewState?: editor.ICodeEditorViewState | null
-  secondaryViewState?: editor.ICodeEditorViewState | null
+  viewState?: SavedView | null
+  secondaryViewState?: SavedView | null
   fill?: Fill
   plain?: boolean
   numberChars?: number
@@ -90,8 +125,8 @@ interface ClosedQuery {
   readonly lastServer?: string
   readonly provider?: ProviderId
   readonly eol: LineEnding
-  readonly viewState?: editor.ICodeEditorViewState
-  readonly secondaryViewState?: editor.ICodeEditorViewState
+  readonly viewState?: SavedView
+  readonly secondaryViewState?: SavedView
   readonly multiMode?: 'same' | 'cross'
   readonly multiTargets?: readonly MultiDocumentTarget[]
   readonly crossView?: 'split' | 'file'
@@ -446,7 +481,7 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
     if (primaryView) this.rememberView(primaryView)
     const secondaryView = entry.secondaryModel ? this.editorOf(id, 'secondary') ?? (this.secondaryFollower?.getModel() === entry.secondaryModel ? this.secondaryFollower : undefined) : undefined
     if (secondaryView) this.rememberView(secondaryView)
-    const trimState = (state: editor.ICodeEditorViewState | null | undefined) => state ? { ...state, cursorState: state.cursorState.slice(0, 1), contributionsState: {} } : undefined
+    const trimState = (state: SavedView | null | undefined) => state && 'cursorState' in state ? { ...state, cursorState: state.cursorState.slice(0, 1), contributionsState: {} } : state ?? undefined
     // Only the first caret and viewport: contributions can retain large folding or extension state.
     const viewState = trimState(entry.viewState), secondaryViewState = trimState(entry.secondaryViewState)
     const lastServer = document.connectionId ? this.options.server?.(document.connectionId) : document.lastServer
@@ -584,8 +619,8 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
       return true
     }
     const isSecondary = document.multiMode === 'cross' && document.crossView !== 'file' && document.activePane === 'secondary'
-    const currentViewState = isSecondary ? entry.secondaryViewState : entry.viewState
-    const savedCursor = currentViewState?.cursorState?.[0]
+    const saved = isSecondary ? entry.secondaryViewState : entry.viewState
+    const savedCursor = saved && 'line' in saved ? collapsedCursor(saved.line, saved.column) : saved?.cursorState?.[0]
     const lineCount = model.getLineCount()
     const startLine = savedCursor ? Math.min(Math.max(1, savedCursor.selectionStart.lineNumber), lineCount) : lineCount
     const startCol = savedCursor ? Math.min(Math.max(1, savedCursor.selectionStart.column), model.getLineMaxColumn(startLine)) : model.getLineMaxColumn(lineCount)
@@ -604,13 +639,9 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
     const postCol = insertedLines.length === 1
       ? range.startColumn + insertedLines[0]!.length
       : insertedLines[insertedLines.length - 1]!.length + 1
-    const nextCursor = {
-      inSelectionMode: false,
-      selectionStart: { lineNumber: postLine, column: postCol },
-      position: { lineNumber: postLine, column: postCol }
-    }
-    const nextViewState: editor.ICodeEditorViewState = currentViewState
-      ? { ...currentViewState, cursorState: [nextCursor] }
+    const nextCursor = collapsedCursor(postLine, postCol)
+    const nextViewState: SavedView = saved
+      ? 'line' in saved ? { ...saved, line: postLine, column: postCol } : { ...saved, cursorState: [nextCursor] }
       : {
           cursorState: [nextCursor],
           viewState: { scrollLeft: 0, firstPosition: { lineNumber: postLine, column: 1 }, firstPositionDeltaTop: 0 },
@@ -789,7 +820,7 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
     return this.add(name, sql, database, connectionId, unsaved, file, undefined, false, eol ?? this.options.newLineEnding, provider ? { provider } : {})
   }
   /** Opens a Same-Engine Multi-Server or Cross-Engine SELECT query tab. */
-  openMultiQuery(o: OpenMultiQueryOptions, viewState?: editor.ICodeEditorViewState, secondaryViewState?: editor.ICodeEditorViewState): QueryDocument {
+  openMultiQuery(o: OpenMultiQueryOptions, viewState?: SavedView, secondaryViewState?: SavedView): QueryDocument {
     if (this.disposed) throw new Error('The document service is disposed.')
     const id = crypto.randomUUID()
     const name = o.name ?? `SQLQuery${++this.queryCounter}.sql`
@@ -943,10 +974,10 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
         eol: o.eol,
         ...o.pinned ? { pinned: true } : {},
         ...o.provider ? { provider: o.provider } : {}
-      })
+      }, o.position, o.secondaryPosition)
     }
     const extra = { ...o.baseName ? { baseName: o.baseName } : {}, ...!kind && o.server ? { lastServer: o.server } : {}, ...o.provider ? { provider: o.provider } : {}, ...!kind && o.jobKey ? { jobKey: o.jobKey } : {}, ...!kind && o.targetId ? { targetId: o.targetId, attachWanted: o.attachWanted ?? false, sessionNotice: 'restarted' as const } : {}, ...o.pinned ? { pinned: true } : {} }
-    return this.add(o.name, o.text, kind ? '' : o.database ?? (o.provider === 'bigquery' ? '' : 'master'), undefined, o.dirty, o.file, kind, !!kind && o.text.length > gridLimits.documentBracketChars, o.eol, extra)
+    return this.add(o.name, o.text, kind ? '' : o.database ?? (o.provider === 'bigquery' ? '' : 'master'), undefined, o.dirty, o.file, kind, !!kind && o.text.length > gridLimits.documentBracketChars, o.eol, extra, kind ? undefined : o.position)
   }
   /** Whether a large value is still being appended to the document: its text is not all there yet. */
   isFilling(id: string): boolean { return !!this.entries.get(id)?.fill }
@@ -1014,7 +1045,7 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
     this.activate(document.id)
   }
   private add(name: string, text: string, database: string, connectionId: string | undefined, unsaved: boolean, file: QueryDocument['file'], kind?: Exclude<DocumentKind, 'sql'>, plain = false, eol?: LineEnding,
-    extra: Pick<QueryDocument, 'baseName' | 'lastServer' | 'pinned' | 'targetId' | 'attachWanted' | 'sessionNotice' | 'provider' | 'jobKey'> = {}, viewState?: editor.ICodeEditorViewState): QueryDocument {
+    extra: Pick<QueryDocument, 'baseName' | 'lastServer' | 'pinned' | 'targetId' | 'attachWanted' | 'sessionNotice' | 'provider' | 'jobKey'> = {}, viewState?: SavedView): QueryDocument {
     if (this.disposed) throw new Error('The document service is disposed.')
     const id = crypto.randomUUID()
     // A query opened on a connection takes its engine; one without keeps the engine it was given. SQL Server is the
@@ -1061,6 +1092,15 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
       fill.finish()
     }
     this.frame(step)
+  }
+  /** Live editors and tabs set aside in any group or window share the same per-pane view states. */
+  queryPositions(id: string): QueryPositions | undefined {
+    const entry = this.entries.get(id)
+    if (!entry) return
+    for (const [instance, shown] of this.shown) if (shown.id === id) this.rememberView(instance)
+    const position = queryPosition(entry.model, entry.viewState)
+    const secondaryPosition = entry.secondaryModel && queryPosition(entry.secondaryModel, entry.secondaryViewState)
+    if (position || secondaryPosition) return { ...position ? { position } : {}, ...secondaryPosition ? { secondaryPosition } : {} }
   }
   /** Keeps where `instance` was in the document it shows (caret, selection, scroll), for when it shows it again. */
   private rememberView(instance: editor.IStandaloneCodeEditor): void {
@@ -1111,7 +1151,7 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
     instance.setModel(model ?? null)
     if (focused) instance.focus()
     const viewState = pane === 'secondary' ? entry?.secondaryViewState : entry?.viewState
-    if (model && viewState) instance.restoreViewState(viewState)
+    if (model && viewState) instance.restoreViewState(editorView(model, viewState, instance))
     if (model) this.applyPendingReveal(instance, id)
   }
   private restoreDepth = 0

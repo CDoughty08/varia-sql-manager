@@ -97,6 +97,9 @@ try {
   const currentVersion = await application.evaluate(({ app }) => app.getVersion())
   const installedNotes = archive.find(record => record.version === currentVersion)
   if (!installedNotes) throw new Error('The running version has no bundled release record.')
+  const description = about.getByText('A focused workspace for SQL Server and BigQuery.', { exact: true })
+  await expect(description).toBeInViewport({ ratio: 1 })
+  expect(await description.evaluate(line => line.scrollWidth <= line.clientWidth && line.scrollHeight <= line.clientHeight)).toBe(true)
   await expect(about).toContainText(`Version ${currentVersion}`)
   await expect(about.getByRole('button', { name: 'Done', exact: true })).toBeFocused()
   const aboutFooter = await aboutWindow.evaluate(() => {
