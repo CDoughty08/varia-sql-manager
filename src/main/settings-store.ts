@@ -9,7 +9,7 @@ import {
 import { quarantine, readJsonFile, writeJsonAtomic, type JsonInvalidReason } from './json-file'
 
 type Overrides = Partial<Record<SettingKey, unknown>>
-/** What settings.json holds, or will: the values that differ from their defaults, and a newer version's keys. */
+/** Saved overrides (including a tab thickness that now matches the default) and a newer version's keys. */
 interface Content { readonly overrides: Overrides; readonly unknown: Readonly<Record<string, UnknownSettingValue>> }
 const empty: Content = { overrides: {}, unknown: {} }
 

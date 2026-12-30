@@ -31,6 +31,7 @@
 - **Resource names cut off in the deadlock Lock Matrix:** Long names now wrap.
 - **Uneven bars in the Log File Viewer:** The bar above the logs and the one above the entries now have the same height.
 - **Controls of different heights:** The Pivot panel, the column filter, the plan outline and the Script button of dialogs now have controls of the standard height.
+- The active query tab now has a 2 px underline by default, with space above it for the environment tag and session ID. Varia keeps your saved thickness.
 - **Empty check boxes and radio buttons** now match the fill and border of nearby text fields. In Dark, a gray box could look disabled.
 - **Varia freezing when Object Explorer moves to its own window:** With thousands of objects loaded in the tree, Move into New Window stopped every Varia window for 10 seconds or more. The window now opens at once, however many objects are loaded.
 - Object Explorer keeps its connection count when you return from SSIS Studio and explains which servers Reconnect All skips. Search filters and the Jobs menu use consistent labels. BigQuery Properties and Search Objects both offer **Show CREATE Statement** before a billed read.

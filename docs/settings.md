@@ -212,7 +212,7 @@ Active tab emphasis, query dialect icons, and the query window's status bar.
 | `textEditor.editorTab.activeTabEmphasis` | Active tab emphasis | One of `abCombined` (Bottom Bar + Accent Wash), `bottomBar` (Bottom Bar), `accentWash` (Accent Wash + Frame), `floatingPill` (Floating Pill), `leftBar` (Left Accent Bar), `contrastSplit` (Top Focus / Bottom Connection), `baseline` (Classic Bold Only) | Bottom Bar + Accent Wash | All | At once | Visual emphasis applied to the active tab in each editor group. |
 | `textEditor.editorTab.indicatorColorMode` | Focus indicator color | One of `themeAccent` (Theme Accent), `connectionColor` (Connection Color), `custom` (Custom) | Theme Accent | All | At once | Color used for the active tab focus indicator, wash, and frame. |
 | `textEditor.editorTab.indicatorCustomColor` | Custom indicator color | Text, at most 7 characters | #5da9e9 | All | At once | Hex color (#rrggbb) used for the active tab indicator when Focus indicator color is set to Custom. |
-| `textEditor.editorTab.indicatorThicknessPx` | Indicator thickness | One of `1.5` (1.5 px), `2` (2 px), `2.5` (2.5 px), `3` (3 px), `3.5` (3.5 px), `4` (4 px) | 2.5 px | All | At once | Thickness in pixels of the active tab focus indicator bar. |
+| `textEditor.editorTab.indicatorThicknessPx` | Indicator thickness | One of `1.5` (1.5 px), `2` (2 px), `2.5` (2.5 px), `3` (3 px), `3.5` (3.5 px), `4` (4 px) | 2 px | All | At once | Thickness in pixels of the active tab focus indicator bar. |
 | `textEditor.editorTab.activeWashOpacity` | Active tab wash opacity | Integer 0–30 % | 13 % | All | At once | Tint opacity blended onto the active tab background, capped at 30% to preserve text contrast. Shown after the field: max 30% for contrast. |
 | `textEditor.editorTab.activeFrameOpacity` | Active frame opacity | Integer 0–80 % | 36 % | All | At once | Opacity of the active tab side hairlines or floating pill outline ring. |
 | `textEditor.editorTab.inactiveTabOpacity` | Inactive tab opacity | Integer 45–100 % | 90 % | All | At once | Opacity of inactive editor tabs relative to the active tab. |
@@ -1200,8 +1200,9 @@ _No settings yet._
 
 ## Storage
 
-- `<userData>/WorkbenchProfile-v2/settings.json` holds `{ "version": 1, "values": { ... } }`: only the values that differ from their
-  defaults, sorted by key. Keys this version does not know (a newer version's) are kept verbatim, up to
+- `<userData>/WorkbenchProfile-v2/settings.json` holds `{ "version": 1, "values": { ... } }` with overrides sorted by key.
+  Varia keeps a saved tab indicator thickness even if it matches the default.
+  Keys this version does not know (a newer version's) are kept verbatim, up to
   128, when they hold a boolean, a finite number or a string of at most 512 characters.
 - Only main reads and writes it (`SettingsStore`). Every change is a patch of changed keys (`null` resets one), validated
   strictly; main reads the file again before each write, merges, and writes atomically. A change that changes nothing

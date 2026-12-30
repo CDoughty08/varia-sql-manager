@@ -1342,6 +1342,20 @@ try {
   await page.keyboard.press('F5')
   await expect(narrowTab.locator(part.tabSid)).toHaveText(/^SID \d{5}$/)
   await expect(queryBarButton(page, /Execute/)).toBeEnabled()
+  // The Production tag and SID share a line clear of the active tab's inset underline in either theme.
+  for (const mode of ['light', 'dark']) {
+    await application.evaluate(({ Menu }, mode) => Menu.getApplicationMenu().getMenuItemById('theme.mode.' + mode).click(), mode)
+    await expect.poll(() => page.evaluate(() => document.documentElement.dataset.themeType)).toBe(mode)
+    const active = narrowTab.locator(part.activeDocumentTab)
+    await expect(active).toHaveCSS('--tab-bar-h', '2px')
+    await expect(active).toHaveCSS('box-shadow', /0px -2px 0px 0px inset/)
+    const tag = await environmentPill(narrowTab, 'tab').boundingBox(), sid = await narrowTab.locator(part.tabSid).boundingBox()
+    const bounds = await active.boundingBox()
+    expect(tag.height).toBe(16)
+    expect(sid.y).toBe(tag.y)
+    expect(sid.height).toBe(tag.height)
+    expect(bounds.y + bounds.height - 2 - (tag.y + tag.height)).toBeGreaterThanOrEqual(2)
+  }
   // Execute Current Statement (Ctrl+Shift+Enter) on a two-statement buffer executes only the statement at the caret (1 result set instead of 2).
   await setText("SELECT 'STMT_AT_CARET_FIRST';\nSELECT 'STMT_AT_CARET_SECOND';")
   await page.keyboard.press('F5')
@@ -1507,11 +1521,12 @@ try {
     const inside = (inner, bounds) => inner.left >= bounds.left - 0.5 && inner.right <= bounds.right + 0.5 && inner.top >= bounds.top - 0.5 && inner.bottom <= bounds.bottom + 0.5
     const dot = box(tab.querySelector('[role="img"][aria-label="Unsaved changes"]')), close = box(tab.querySelector('button[aria-label^="Close "]'))
     return {
-      badge: inside(sid, select), text: inside(glyphs, select), actions: [...tab.querySelectorAll('button')].filter(button => button.checkVisibility()).every(button => inside(box(button), outer)),
+      badge: inside(sid, select), text: inside(glyphs, select), clearOfBar: sid.bottom <= select.bottom - 4,
+      actions: [...tab.querySelectorAll('button')].filter(button => button.checkVisibility()).every(button => inside(box(button), outer)),
       dirtyCentered: Math.abs(dot.left + dot.width / 2 - close.left - close.width / 2) < 0.5 && Math.abs(dot.top + dot.height / 2 - close.top - close.height / 2) < 0.5
     }
   }, part)
-  const narrowFit = { badge: true, text: true, actions: true, dirtyCentered: true }
+  const narrowFit = { badge: true, text: true, clearOfBar: true, actions: true, dirtyCentered: true }
   const narrowSplitGroup = editorGroupForDocument(page, narrowName)
   const dragSash = async (sash, distance) => {
     const box = await sash.boundingBox(), x = box.x + box.width / 2, y = box.y + box.height / 2
