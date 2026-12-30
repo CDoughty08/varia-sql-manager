@@ -18,6 +18,7 @@ import {
   editorSurface,
   editorText,
   editorTextbox,
+  expectDialogFooter,
   expectEditorShown,
   menubar,
   menuItemNames,
@@ -25,6 +26,7 @@ import {
   queryPlanButton,
   queryPlanMenu,
   paneGroup,
+  part,
   popoutTab,
   popoutTabs,
   searchBox,
@@ -806,6 +808,7 @@ try {
   remoteHostsWin.setDefaultTimeout(15000)
   const remoteHostsDialog = remoteHostsWin.getByRole('dialog', { name: 'SSIS Remote Execution Hosts' })
   await expect(remoteHostsDialog).toBeVisible({ timeout: 15_000 })
+  const footerHeight = await expectDialogFooter(remoteHostsDialog)
   await expect(remoteHostsDialog.getByRole('tab', { name: /^Paired Hosts \d+$/ })).toBeVisible({ timeout: 15_000 })
   await remoteHostsDialog.getByRole('tab', { name: 'Pair New Host', exact: true }).click()
   await expect(remoteHostsDialog.getByRole('radio', { name: /Direct mTLS/ })).toBeVisible({ timeout: 15_000 })
@@ -945,6 +948,8 @@ try {
   await projDescInput.press('Enter')
   const propsSaveBtn = propsPane.getByRole('button', { name: 'Save', exact: true })
   await expect(propsSaveBtn).toBeVisible()
+  await expect(propsSaveBtn).toHaveAttribute('data-control-variant', 'secondary')
+  await expect(propsPane.getByRole('button', { name: 'Revert', exact: true })).toBeEnabled()
   await propsSaveBtn.click()
   await expect(propsSaveBtn).toBeHidden({ timeout: 15_000 })
   expect(await readFile(join(workspaceDir, 'SalesEtl', 'SalesEtl.dtproj'), 'utf8')).toContain('Updated SalesEtl project description')
@@ -1087,10 +1092,20 @@ try {
   await exprInput.fill('"BATCH_" + (DT_WSTR, 10)@[User::RowThreshold]')
   await expect(exprDialog.getByRole('status')).toContainText('BATCH_500', { timeout: 15_000 })
   const exprInputTop = (await exprInput.boundingBox()).y
-  await exprDialog.getByRole('button', { name: 'Cancel', exact: true }).click()
-  // The question replaces the footer's buttons: the form keeps its place and the safe answer has the focus.
-  await expect(exprDialog.getByRole('button', { name: 'Keep Editing', exact: true })).toBeFocused()
+  expect(await expectDialogFooter(exprDialog)).toBe(footerHeight)
+  const cancelExpression = exprDialog.getByRole('button', { name: 'Cancel', exact: true })
+  await cancelExpression.focus()
+  await cancelExpression.press('Enter')
+  // The question replaces the footer's buttons. The form keeps its place and the safe answer takes focus.
+  const keepExpression = exprDialog.getByRole('button', { name: 'Keep Editing', exact: true })
+  await expect(keepExpression).toBeFocused()
+  expect(await expectDialogFooter(exprDialog, { confirming: true })).toBe(footerHeight)
   expect((await exprInput.boundingBox()).y).toBe(exprInputTop)
+  await keepExpression.click()
+  await expect(cancelExpression).toBeFocused()
+  await expect(exprInput).toHaveValue('"BATCH_" + (DT_WSTR, 10)@[User::RowThreshold]')
+  expect(await expectDialogFooter(exprDialog)).toBe(footerHeight)
+  await cancelExpression.click()
   await clickToClose(exprDialog.getByRole('button', { name: 'Discard & Close', exact: true }))
   await dialogClosed(exprWin, 'SSIS Expression Editor')
   console.log('SSIS Studio smoke [3/12]: Project.params masking, Scoped Variables & live Expression Editor verified.')
@@ -1165,6 +1180,17 @@ try {
   await freePane(dfPane)
   // The first edit moves nothing on the bar and folds nothing away, whether or not everything fits.
   const dfToolbox = page.getByRole('complementary', { name: 'SSIS Data Flow Toolbox', exact: true }), saveDataFlow = dfToolbar.getByRole('button', { name: 'Save Data Flow', exact: true })
+  const designerBar = page.getByRole('toolbar', { name: 'LoadSales designer toolbar' }), designerBars = [designerBar, page.getByRole('toolbar', { name: 'Local SSIS execution controls' })]
+  const savePackage = designerBar.getByRole('button', { name: 'Save', exact: true })
+  const dirtyDot = ssisDocumentTab(page, /LoadSales\.dtsx/).getByRole('img', { name: 'Unsaved changes', exact: true })
+  const checkLiveFooter = async () => {
+    const status = propsPane.getByRole('status').filter({ hasText: 'Unsaved changes in LoadSales.dtsx' })
+    const shortcut = process.platform === 'darwin' ? '⌘S' : 'Ctrl+S'
+    const hint = status.getByText(`· ${shortcut} to save`, { exact: true })
+    await expect(hint).toBeInViewport({ ratio: 1 })
+    expect(await hint.evaluate(node => node.scrollWidth <= node.clientWidth + 1 && node.getBoundingClientRect().right <= node.parentElement.getBoundingClientRect().right + 1)).toBe(true)
+    await expect(propsSaveBtn).toHaveCount(0)
+  }
   const edgesAt = async () => {
     const edges = []
     for (const width of [560, 640, 720]) {
@@ -1174,12 +1200,29 @@ try {
     return edges
   }
   await expect(saveDataFlow).toBeDisabled()
+  await expect(savePackage).toBeDisabled()
+  await expect(savePackage).toHaveAttribute('data-control-variant', 'secondary')
   const cleanEdges = await edgesAt()
   await dfToolbox.locator('[data-ssis-df-toolbox-kind="Sort"]').dblclick()
   await expect(saveDataFlow).toBeEnabled()
+  await expect(saveDataFlow).toHaveAttribute('data-control-variant', 'secondary')
+  await expect(savePackage).toBeEnabled()
+  await expect(savePackage).not.toHaveAttribute('data-control-variant', 'secondary')
+  await expect(designerBar).toContainText('Unsaved .dtsx')
+  await expect(dfToolbar).toContainText('Unsaved Data Flow')
   await expect.poll(edgesAt, { message: 'Data Flow toolbar with unsaved changes' }).toEqual(cleanEdges)
+  await ssisPaneTab(page, 'properties').click()
+  await checkLiveFooter()
+  await page.emulateMedia({ forcedColors: 'active' })
+  await expect(dirtyDot).toHaveCSS('forced-color-adjust', 'none')
+  await expect(dirtyDot).toBeVisible()
+  await expect(saveDataFlow).toBeVisible()
+  await page.emulateMedia({ forcedColors: null })
+  await ssisPaneTab(page, 'columnLineage').click()
   await clickToolbarAction(dfToolbar, 'Undo Data Flow')
   await expect(saveDataFlow).toBeDisabled()
+  await expect(savePackage).toBeDisabled()
+  await expect(dirtyDot).toHaveCount(0)
 
   // Compare text centres, since a label inside a row with a hint is shorter than a standalone label.
   const expectLabelRow = async (surface, ...labels) => {
@@ -1191,19 +1234,20 @@ try {
     }))
     expect(Math.max(...centres) - Math.min(...centres), labels.join(', ')).toBeLessThanOrEqual(1)
   }
-  const checkScriptEditor = async (name, neighbour) => {
+  const openScriptEditor = async (name, neighbour) => {
     const view = await dialogWindow(application, name)
     const dialog = view.getByRole('dialog', { name })
     await expectLabelRow(dialog, neighbour, 'Execution Tier')
-    await clickToClose(dialog.getByRole('button', { name: 'Cancel', exact: true }))
-    await dialogClosed(view, name)
+    return dialog
   }
   await dfToolbox.locator('[data-ssis-df-toolbox-kind="ScriptComponent"]').dblclick()
   const chooser = page.getByRole('dialog', { name: /Select Script Component Type/ })
   await expectLabelRow(chooser.getByRole('radiogroup', { name: 'Script Component Role' }), 'Source', 'Transformation', 'Destination')
   await expectLabelRow(chooser, 'Component Name', 'Execution Tier')
   await chooser.getByRole('button', { name: 'Create & Configure…', exact: true }).click()
-  await checkScriptEditor(/Script Component Editor/, 'Script Source')
+  const componentDialog = await openScriptEditor(/Script Component Editor/, 'Script Source')
+  await clickToClose(componentDialog.getByRole('button', { name: 'Cancel', exact: true }))
+  await dialogClosed(componentDialog.page(), /Script Component Editor/)
   await clickToolbarAction(dfToolbar, 'Undo Data Flow')
   await expect(saveDataFlow).toBeDisabled()
 
@@ -1217,8 +1261,7 @@ try {
   for (const width of [220, 199, 160]) await rowsFitAt(dfToolbox, width)
   await dfToolbox.evaluate((node, width) => { node.style.width = width }, dfToolboxWidth)
   await freePane(dfPane)
-  const designerBar = page.getByRole('toolbar', { name: 'LoadSales designer toolbar' }), designerBars = [designerBar, page.getByRole('toolbar', { name: 'Local SSIS execution controls' })]
-  await checkSaveGap(designerBar.getByRole('button', { name: 'Save', exact: true }))
+  await checkSaveGap(savePackage)
   const trayBar = connTray.getByRole('button', { name: /^(?:Collapse|Expand) Connection Managers Tray$/ }).locator('../..')
   for (const width of [340, 243, 208]) await barsFitAt(designerBar.locator('..'), designerBars, width)
   for (const width of [600, 440, 340, 243]) {
@@ -1325,6 +1368,7 @@ try {
   await bpItem.dblclick()
   const bpDialog = page.getByRole('dialog', { name: 'Insert Blueprint' })
   await expect(bpDialog).toBeVisible()
+  expect(await expectDialogFooter(bpDialog)).toBe(footerHeight)
   // The dialog opens from the package's pane, but its backdrop covers the whole window.
   expect(await bpDialog.evaluate(dialog => { const { x, y, width, height } = dialog.parentElement.getBoundingClientRect(); return [x, y, width, height] }))
     .toEqual(await page.evaluate(() => [0, 0, innerWidth, innerHeight]))
@@ -1346,7 +1390,26 @@ try {
   await toolbox.locator('[data-ssis-toolbox-kind="ScriptTask"]').dblclick()
   await cfCanvasHost.focus()
   await page.keyboard.press('Enter')
-  await checkScriptEditor(/Script Task Editor/, 'Script Language')
+  const scriptTaskDialog = await openScriptEditor(/Script Task Editor/, 'Script Language')
+  await scriptTaskDialog.getByLabel('Script Task Description', { exact: true }).fill('Unsaved description')
+  // Constrain the action row independently of the native window minimum. The question replaces the whole
+  // wrapped bar, so the editor body must not grow and lose its position at the bottom.
+  await scriptTaskDialog.evaluate(dialog => { dialog.style.maxHeight = '440px' })
+  await scriptTaskDialog.locator(part.connectionFooter).evaluate(bar => { bar.style.maxWidth = '280px' })
+  const wrappedHeight = await expectDialogFooter(scriptTaskDialog)
+  expect(wrappedHeight).toBeGreaterThan(footerHeight)
+  const scriptBody = scriptTaskDialog.locator(part.ssisEditorBody)
+  const scrolled = await scriptBody.evaluate(body => {
+    body.scrollTop = body.scrollHeight
+    return body.scrollTop
+  })
+  expect(scrolled).toBeGreaterThan(0)
+  await scriptTaskDialog.getByRole('button', { name: 'Cancel', exact: true }).click()
+  await expect(scriptTaskDialog.getByRole('button', { name: 'Keep Editing', exact: true })).toBeFocused()
+  expect(await expectDialogFooter(scriptTaskDialog, { confirming: true })).toBe(wrappedHeight)
+  expect(await scriptBody.evaluate(body => body.scrollTop)).toBe(scrolled)
+  await clickToClose(scriptTaskDialog.getByRole('button', { name: 'Discard & Close', exact: true }))
+  await dialogClosed(scriptTaskDialog.page(), /Script Task Editor/)
   await clickToolbarAction(cfToolbar, 'Undo')
 
   const cfBoxBeforeSelect = await cfCanvasHost.boundingBox()
@@ -1435,7 +1498,10 @@ try {
   await execSqlWin.keyboard.press('End')
   await execSqlWin.keyboard.type('X')
   await expect(taskName).toHaveValue('Renamed Smoke SQLX')
+  expect(await expectDialogFooter(execSqlDialog)).toBe(footerHeight)
   await execSqlDialog.getByRole('button', { name: 'Cancel', exact: true }).click()
+  await expect(execSqlDialog.getByRole('button', { name: 'Keep Editing', exact: true })).toBeFocused()
+  expect(await expectDialogFooter(execSqlDialog, { confirming: true })).toBe(footerHeight)
   await clickToClose(execSqlWin.getByRole('button', { name: 'Discard & Close', exact: true }))
   await dialogClosed(execSqlWin, /Execute SQL Task/)
 
@@ -1475,9 +1541,12 @@ try {
   await expect(maxErrInput).toHaveValue('1')
   await clickToolbarAction(cfToolbar, 'Redo')
   await expect(maxErrInput).toHaveValue('7')
+  await checkLiveFooter()
   await cfCanvasHost.focus()
   await page.keyboard.press('ControlOrMeta+s')
   await expect(cfToolbar.getByText('.dtsx Clean', { exact: true })).toBeVisible({ timeout: 15_000 })
+  await expect(savePackage).toHaveAttribute('data-control-variant', 'secondary')
+  await expect(propsPane.getByRole('status')).toContainText('Synced with LoadSales.dtsx')
   expect(await readFile(fixture.dtsxPath, 'utf8')).toContain('DTS:MaxErrorCount="7"')
   // Another program changes the package between two saves: Cancel keeps its version, Overwrite replaces it.
   const outsideChange = `${await readFile(fixture.dtsxPath, 'utf8')}\n<!-- changed outside -->\n`
@@ -1784,17 +1853,52 @@ try {
   await expect(cpDvPanel).toBeVisible()
   await cpDvPanel.getByRole('button', { name: 'Close Data Viewers', exact: true }).click()
   await expect(cpDvPanel).toBeHidden()
-  await ssisDocumentTab(page, /CrossPlatformDemo\.dtsx/).first().getByRole('button', { name: /^Close / }).click()
-  await expect(ssisDocumentTab(page, /CrossPlatformDemo\.dtsx/)).toHaveCount(0)
+  const cpTab = ssisDocumentTab(page, /CrossPlatformDemo\.dtsx/).first()
+  const closeCp = cpTab.getByRole('button', { name: /^Close / })
+  const pausedMark = cpPkgItem.getByRole('img', { name: 'Paused', exact: true })
+  await expect(pausedMark).toBeVisible()
+  await questionsAsked()
+  await closeCp.click()
+  await expect.poll(async () => (await questionsAsked()).join()).toMatch(/Close the tab for .*CrossPlatformDemo/)
+  await expect(cpTab).toBeVisible()
+  await expect(cpRunBar.getByRole('status')).toHaveText('Paused')
+  await answerNext('Keep Running and Close')
+  await closeCp.click()
+  await expect(cpTab).toHaveCount(0)
+  await expect(pausedMark).toBeVisible()
   await cpPkgItem.dblclick()
   await expect(cpToolbar).toBeVisible({ timeout: 20_000 })
   await expect(cpRunBar.getByRole('status')).toHaveText('Paused', { timeout: 10_000 })
   await cpRunBar.getByRole('button', { name: 'Stop', exact: true }).click()
   await expect(cpRunBar.getByRole('status')).toHaveText('Canceled', { timeout: 15_000 })
   await expect(cpRunBar.getByRole('button', { name: 'Run Package', exact: true })).toBeEnabled()
-  console.log('SSIS Studio smoke [7/12]: Live Local (.NET Cross-Platform) execution via Varia.Ssis.Runner --rpc (Grouped Output + Parallel Gantt + tab close/reopen Stop) verified.')
-  await ssisDocumentTab(page, /CrossPlatformDemo\.dtsx/).first().getByRole('button', { name: /^Close / }).click()
-  await expect(ssisDocumentTab(page, /CrossPlatformDemo\.dtsx/)).toHaveCount(0)
+  // The keyboard menu can stop the background run with no designer open.
+  const runPaused = async () => {
+    if (await pauseToggle.getAttribute('aria-pressed') !== 'true') await clickToolbarAction(cpRunBar, 'Pause at Start')
+    await cpRunBar.getByRole('button', { name: 'Run Package', exact: true }).click()
+    await expect(cpRunBar.getByRole('status')).toHaveText('Paused', { timeout: 30_000 })
+    await expect(pausedMark).toBeVisible()
+  }
+  await runPaused()
+  await answerNext('Keep Running and Close')
+  await closeCp.click()
+  await expect(cpTab).toHaveCount(0)
+  await expect(pausedMark).toBeVisible()
+  await cpPkgItem.focus()
+  await page.keyboard.press('Shift+F10')
+  await expect(pkgMenu.getByRole('menuitem', { name: /Rename/ })).toBeDisabled()
+  await expect(pkgMenu.getByRole('menuitem', { name: /Delete/ })).toBeDisabled()
+  await pkgMenu.getByRole('menuitem', { name: 'Stop', exact: true }).click()
+  await expect(pausedMark).toHaveCount(0)
+  await expect(cpTab).toHaveCount(0)
+  await cpPkgItem.dblclick()
+  await expect(cpRunBar.getByRole('status')).toHaveText('Canceled', { timeout: 15_000 })
+  await runPaused()
+  await answerNext('Stop and Close')
+  await closeCp.click()
+  await expect(cpTab).toHaveCount(0)
+  await expect(pausedMark).toHaveCount(0)
+  console.log('SSIS Studio smoke [7/12]: Live Local (.NET Cross-Platform) execution, Grouped Output, Gantt, all tab close choices and Solution Explorer Stop verified.')
 
   // 8. Inline Monaco C# Script Editor (Varia.Ssis.ScriptLangHost Roslyn live diagnostics & Tier B .NET 11 selector).
   const scriptsFolder = page.getByRole('treeitem', { name: /Externalized Scripts/ }).first()

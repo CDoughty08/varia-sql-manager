@@ -394,8 +394,31 @@ public static class SsisOleDbToSqlClientTranslator
             {
                 return value[1..^1].Replace("''", "'", StringComparison.Ordinal);
             }
+            if (value[0] == '{' && value[^1] == '}' && IsSingleBraceQuoted(value))
+            {
+                return value[1..^1].Replace("}}", "}", StringComparison.Ordinal);
+            }
         }
         return value;
+    }
+
+    private static bool IsSingleBraceQuoted(string value)
+    {
+        for (var i = 1; i < value.Length - 1; i++)
+        {
+            if (value[i] == '}')
+            {
+                if (i + 1 < value.Length - 1 && value[i + 1] == '}')
+                {
+                    i++;
+                }
+                else
+                {
+                    return false;
+                }
+            }
+        }
+        return true;
     }
 
     internal static string QuoteValueIfNeeded(string value)

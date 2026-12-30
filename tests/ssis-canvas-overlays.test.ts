@@ -7,6 +7,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Camera, Rect } from '../src/renderer/src/plans/geometry'
 import { CANVAS_TOP_INSET, computeFitCamera, computeKeepInViewCamera, computeResetCamera, computeRevealCamera, computeRevealItemsCamera, computeRevealLineCamera, measureCanvasOverlays, MIN_READABLE_SCALE, minimapFits, needsRefit, unionRect } from '../src/renderer/src/ssis-studio/canvas/canvas-overlays'
 import type { SsisDataFlowComponentDto } from '../src/shared/ssis-studio/dataflow'
+import { contrast, hexColor } from '../src/shared/theme/color'
+import { resolveBuiltin } from '../src/shared/theme/resolve'
 import { CARD_BADGE_HEIGHT, CARD_FIRST_BADGE_MIDDLE, CARD_SECOND_BADGE_MIDDLE, secondBadgeFits, TASK_HEIGHT } from '../src/renderer/src/ssis-studio/canvas/ControlFlowGraph'
 import { buildDataFlowScene, DF_CARD_HEADER_HEIGHT, lineageDims } from '../src/renderer/src/ssis-studio/canvas/DataFlowGraph'
 import Minimap from '../src/renderer/src/ssis-studio/canvas/Minimap'
@@ -344,17 +346,20 @@ describe('the save state of a designer', () => {
     const all = ['Data Flow Clean', 'Linking script…', 'Saving layout…', 'Unsaved Data Flow']
     act(() => root.render(render({})))
     expect(host.textContent).toBe('Data Flow Clean')
+    expect(host.querySelector('.ssis-pill.ok')).not.toBeNull()
     expect(reserved()).toEqual(all)
     act(() => root.render(render({ layoutSaving: true })))
     act(() => { vi.advanceTimersByTime(900) })
     expect(host.textContent).toBe('Data Flow Clean')
     act(() => { vi.advanceTimersByTime(200) })
     expect(host.textContent).toBe('Saving layout…')
+    expect(host.querySelector('.ssis-pill.neutral')).not.toBeNull()
     expect(reserved()).toEqual(all)
     act(() => root.render(render({})))
     expect(host.textContent).toBe('Data Flow Clean')
     act(() => root.render(render({ dirty: true, layoutSaving: true })))
     expect(host.textContent).toBe('Unsaved Data Flow')
+    expect(host.querySelector('.ssis-pill.neutral')).not.toBeNull()
     expect(reserved()).toEqual(all)
     act(() => root.render(render({ dirty: true, linking: true })))
     act(() => { vi.advanceTimersByTime(900) })
@@ -365,6 +370,16 @@ describe('the save state of a designer', () => {
     expect(host.textContent).toBe('Unsaved Data Flow')
     expect([...host.querySelectorAll('[data-reserve]')].every(item => item.getAttribute('aria-hidden') === 'true')).toBe(true)
     act(() => root.unmount())
+  })
+
+  it('keeps neutral status text legible in both themes', () => {
+    const status = rule('.ssis-pill.neutral')
+    expect(status).toContain('background: var(--varia-statusPill-neutralBackground);')
+    expect(status).toContain('color: var(--varia-statusPill-neutralForeground);')
+    for (const type of ['light', 'dark'] as const) {
+      const { colors } = resolveBuiltin(type)
+      expect(contrast(hexColor(colors['statusPill.neutralForeground']), hexColor(colors['statusPill.neutralBackground'])), type).toBeGreaterThanOrEqual(4.5)
+    }
   })
 
   it('stacks the texts it reserves room for, unseen, behind the one it shows', () => {
@@ -378,7 +393,7 @@ describe('the save state of a designer', () => {
     const weight = /font-weight: \d+;/.exec(rule('button.primary'))![0]
     expect(rule('button > .reserved-label > [data-reserve]')).toContain(weight)
     const studio = 'src/renderer/src/ssis-studio/'
-    for (const [file, count] of [['canvas/DataFlowView', 2], ['canvas/PackageDesignerTab', 1], ['ProjectParamsTab', 1], ['VariablesDock', 1]] as const) {
+    for (const [file, count] of [['canvas/DataFlowView', 1], ['canvas/PackageDesignerTab', 1], ['ProjectParamsTab', 1], ['VariablesDock', 1]] as const) {
       const toggled = readFileSync(`${studio}${file}.tsx`, 'utf8').split('<button').filter(button => /\{`ui-button\$\{\w+ \? ' primary' : ''\}`\}/.test(button) && !button.includes('isAttached'))
       expect(toggled, file).toHaveLength(count)
       for (const button of toggled) expect(button.slice(0, button.indexOf('</button>')), file).toMatch(/<Icon [^\n]+\/>\s*<ReservedLabel /)

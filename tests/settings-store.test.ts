@@ -41,6 +41,25 @@ describe('settings file', () => {
     expect(await store().load()).toEqual({ revision: 1, values: defaultSettings })
     expect(await readdir(directory)).toEqual([])
   })
+  it.each(['1.5', '2', '2.5', '3', '3.5', '4'])('keeps a saved %s px tab indicator through an unrelated save and restart', async thickness => {
+    const key = 'textEditor.editorTab.indicatorThicknessPx'
+    await writeFile(path(), file({ [key]: thickness }))
+    const settings = store()
+    expect((await settings.load()).values[key]).toBe(thickness)
+    await settings.update({ 'queryExecution.executionTimeout': 7 })
+    expect((await onDisk()).values[key]).toBe(thickness)
+    expect((await store().load()).values[key]).toBe(thickness)
+  })
+  it('uses the 2 px default when unset or reset without writing an override', async () => {
+    const key = 'textEditor.editorTab.indicatorThicknessPx'
+    const settings = store()
+    expect((await settings.load()).values[key]).toBe('2')
+    await settings.update({ [key]: '2.5' })
+    expect((await onDisk()).values[key]).toBe('2.5')
+    await settings.update({ [key]: null })
+    expect((await onDisk()).values).not.toHaveProperty([key])
+    expect((await store().load()).values[key]).toBe('2')
+  })
   it('reads overrides and keeps a newer version\'s keys through an update', async () => {
     await writeFile(path(), file({ 'textEditor.sql.tabSize': 2, 'future.flag': true }))
     const settings = store()

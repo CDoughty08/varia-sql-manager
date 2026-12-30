@@ -1,7 +1,7 @@
 import { actsOnTab, commandAllowsWorkspace, type CommandId } from '../../../shared/commands/catalog'
 import type { WorkspaceId } from '../../../shared/workspace'
 import { findConflicts, isBlockingConflict } from '../../../shared/commands/conflicts'
-import type { ContextKeys } from '../../../shared/commands/context-keys'
+import { contextRecord, type ContextKeys } from '../../../shared/commands/context-keys'
 import { chordFromEvent, defaultRules, keybindingLabel, workbenchRules, type KeybindingLabel, type KeyEventLike, type Platform, type ResolvedRule } from '../../../shared/commands/keybindings'
 import { menuCommandIds, menuMayShowChords } from '../../../shared/commands/menus'
 import { evaluateWhen } from '../../../shared/commands/when'
@@ -180,6 +180,17 @@ export class KeybindingService implements Disposable {
     const rule = this.primaryRule(id) ?? this.rules.find(candidate => candidate.command === id)
     return rule && keybindingLabel(rule.chords, this.options.platform)
   }
+  /** The single workbench key that would run this command in the indicated pane, regardless of current focus. */
+  lookupWorkbench(id: CommandId, values: Partial<ContextKeys>): KeybindingLabel | undefined {
+    const context = contextRecord(this.options.platform, values)
+    const rule = this.rules.find(candidate => candidate.command === id && this.winningRule(this.table.get(candidate.chords[0]), context) === candidate)
+    return rule && keybindingLabel(rule.chords, this.options.platform)
+  }
+
+  private winningRule(rules: readonly ResolvedRule[] | undefined, context: ContextKeys): ResolvedRule | undefined {
+    return rules?.find(rule => commandAllowsWorkspace(rule.command, context.activeWorkspace) && (!rule.when || evaluateWhen(rule.when, context)))
+  }
+
   /** Listens in `target`: the main window, and each popout window while it is open. */
   attach(target: Pick<EventTarget, 'addEventListener' | 'removeEventListener'>): Disposable {
     const keyDown = (event: Event) => {
@@ -296,7 +307,7 @@ export class KeybindingService implements Disposable {
     if (!rules?.length) return undefined
     const { context, workspace } = this.scope()
     const scopedContext = workspace === context.activeWorkspace ? context : { ...context, activeWorkspace: workspace }
-    return { rule: rules.find(candidate => commandAllowsWorkspace(candidate.command, workspace) && (!candidate.when || evaluateWhen(candidate.when, scopedContext))), context, workspace }
+    return { rule: this.winningRule(rules, scopedContext), context, workspace }
   }
   private scope(): { readonly context: ContextKeys; readonly workspace: WorkspaceId } {
     const context = this.options.context.get()

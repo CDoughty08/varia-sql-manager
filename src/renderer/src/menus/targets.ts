@@ -240,6 +240,8 @@ export interface SsisExplorerTarget {
   readonly folderExpanded?: boolean
   readonly projectId?: string
   readonly packageId?: string
+  /** Captured at menu open so Stop never follows a later run of the same package. */
+  readonly packageRunId?: string
   readonly packageEntryPoint?: boolean
   readonly connectionId?: string
   readonly blueprintName?: string
@@ -318,6 +320,7 @@ export function targetKeys(target: MenuTarget | undefined): TargetKeys {
     ssisFolderKind: target?.kind === 'ssisExplorer' && target.nodeKind === 'folder' ? target.folderKind ?? '' : '',
     ssisFolderExpanded: target?.kind === 'ssisExplorer' && target.nodeKind === 'folder' && !!target.folderExpanded,
     ssisPackageEntryPoint: target?.kind === 'ssisExplorer' && target.nodeKind === 'package' && !!target.packageEntryPoint,
+    ssisPackageHasRun: target?.kind === 'ssisExplorer' && target.nodeKind === 'package' && !!target.packageId && !!target.packageRunId,
     ssisPackageHasProject: target?.kind === 'ssisExplorer' && target.nodeKind === 'package' && !!target.projectId,
     ssisProjectState: target?.kind === 'ssisExplorer' ? target.projectState ?? '' : '',
     ssisProjectStartup: target?.kind === 'ssisExplorer' && !!target.isStartup,

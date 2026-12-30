@@ -218,7 +218,7 @@ export default function SolutionExplorerPane({
         </span>
         <button
           type="button"
-          className="ssis-inline-pill is-accent"
+          className="ssis-inline-pill is-outline"
           disabled={busy}
           onClick={() => onUnlockProject(lockedProjects[0]!.id)}
         >

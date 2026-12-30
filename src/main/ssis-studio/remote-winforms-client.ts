@@ -190,9 +190,19 @@ interface ActiveTier2Session {
   readonly provider?: ISsisExecutionProvider
   generation?: number
   requestId?: number
+  cancelled?: boolean
   readonly abortController?: AbortController
   readonly cleanupTemp?: () => Promise<void>
   readonly rdpProcess?: RdpProcessLike
+}
+
+interface InFlightOpen {
+  readonly packageId: string
+  readonly sessionIds: Set<string>
+  readonly epoch: number
+  aborted: boolean
+  registeredActive: boolean
+  readonly abortController: AbortController
 }
 
 function targetBandFor(version: SsisTargetServerVersion | undefined): SsisHostTargetBand {
@@ -336,10 +346,12 @@ function parseRawTiles(raw: unknown): readonly SsisRemoteWinFormsTile[] {
  */
 export class RemoteWinFormsClient {
   private readonly activeSessions = new Map<string, ActiveTier2Session>()
+  private readonly inFlightOpens = new Set<InFlightOpen>()
   private readonly pendingRdpCleanups = new Set<() => Promise<void>>()
   private readonly graceTimers = new Set<ReturnType<typeof setTimeout>>()
   private readonly platform: NodeJS.Platform
   private readonly rdpGraceUnlinkMs: number
+  private cleanupEpoch = 0
 
   constructor(private readonly deps: RemoteWinFormsClientDeps) {
     this.platform = deps.platform ?? process.platform
@@ -350,141 +362,175 @@ export class RemoteWinFormsClient {
     return this.activeSessions.size
   }
 
+  private isOpenInvalidated(inFlight: InFlightOpen): boolean {
+    return inFlight.aborted || this.cleanupEpoch !== inFlight.epoch
+  }
+
+  private assertOpenActive(inFlight: InFlightOpen): void {
+    if (this.isOpenInvalidated(inFlight)) {
+      throw new Error('The remote Windows SSIS editor session was canceled because the workbench was reset or closed.')
+    }
+  }
+
   async open(input: SsisRemoteWinFormsOpenInput): Promise<SsisRemoteWinFormsOpenResult> {
-    const target = this.deps.session.resolvePackageTarget(input.packageId)
-    if (!(await this.deps.trust.isTrusted(target.canonicalRoot))) {
-      throw new SsisRemoteWinFormsUntrustedError()
+    const inFlight: InFlightOpen = {
+      packageId: input.packageId,
+      sessionIds: new Set(input.sessionId ? [input.sessionId] : []),
+      epoch: this.cleanupEpoch,
+      aborted: false,
+      registeredActive: false,
+      abortController: new AbortController()
     }
+    this.inFlightOpens.add(inFlight)
+    try {
+      const target = this.deps.session.resolvePackageTarget(input.packageId)
+      if (!(await this.deps.trust.isTrusted(target.canonicalRoot))) {
+        this.assertOpenActive(inFlight)
+        throw new SsisRemoteWinFormsUntrustedError()
+      }
+      this.assertOpenActive(inFlight)
 
-    const provider = this.deps.router.resolveExecutableProvider(input.targetId)
-    if (!provider) {
-      throw new Error('No interactive Windows or paired Remote SSIS host is available for the Windows SSIS editor.')
-    }
+      const provider = this.deps.router.resolveExecutableProvider(input.targetId)
+      if (!provider) {
+        throw new Error('No interactive Windows or paired Remote SSIS host is available for the Windows SSIS editor.')
+      }
 
-    const caps = await this.deps.router.getProviderCapabilities(provider)
-    const supportedModes = caps.remoteWinFormsModes ?? (provider.kind === 'localWindows' ? ['embedded-stream'] : [])
-    const isRemoteProvider = provider.kind === 'remoteWindows' || provider.kind === 'hybridSplit'
-    const hasTier2A = supportedModes.includes('embedded-stream')
-    const hasTier2B = supportedModes.includes('rdp-remoteapp')
-    const requestedMode = input.mode
+      const caps = await this.deps.router.getProviderCapabilities(provider)
+      this.assertOpenActive(inFlight)
+      const supportedModes = caps.remoteWinFormsModes ?? (provider.kind === 'localWindows' ? ['embedded-stream'] : [])
+      const isRemoteProvider = provider.kind === 'remoteWindows' || provider.kind === 'hybridSplit'
+      const hasTier2A = supportedModes.includes('embedded-stream')
+      const hasTier2B = supportedModes.includes('rdp-remoteapp')
+      const requestedMode = input.mode
 
-    if (isRemoteProvider) {
-      if (requestedMode === 'auto' && !hasTier2A && !hasTier2B) {
-        return {
-          supported: false,
-          sessionId: input.sessionId ?? randomUUID(),
-          mode: 'embedded-stream',
-          targetId: provider.targetId,
-          targetLabel: provider.label,
-          changed: false,
-          cancelled: true,
-          dialogResult: 'Unsupported',
-          message: 'The remote Windows SSIS editor requires User-Session mode or Windows Server RDS RemoteApp (Session 0 Windows Services cannot stream interactive desktops).',
-          code: 'WINFORMS_DESKTOP_UNAVAILABLE'
+      if (isRemoteProvider) {
+        if (requestedMode === 'auto' && !hasTier2A && !hasTier2B) {
+          return {
+            supported: false,
+            sessionId: input.sessionId ?? randomUUID(),
+            mode: 'embedded-stream',
+            targetId: provider.targetId,
+            targetLabel: provider.label,
+            changed: false,
+            cancelled: true,
+            dialogResult: 'Unsupported',
+            message: 'The remote Windows SSIS editor requires User-Session mode or Windows Server RDS RemoteApp (Session 0 Windows Services cannot stream interactive desktops).',
+            code: 'WINFORMS_DESKTOP_UNAVAILABLE'
+          }
+        }
+        if (requestedMode !== 'auto' && !supportedModes.includes(requestedMode)) {
+          const msg = requestedMode === 'rdp-remoteapp'
+            ? 'This remote host does not advertise verified Windows Server RDS RemoteApp support.'
+            : 'Streaming the remote Windows SSIS editor requires User-Session mode or Windows Server RDS RemoteApp (Session 0 Windows Services cannot stream interactive desktops).'
+          return {
+            supported: false,
+            sessionId: input.sessionId ?? randomUUID(),
+            mode: requestedMode,
+            targetId: provider.targetId,
+            targetLabel: provider.label,
+            changed: false,
+            cancelled: true,
+            dialogResult: 'Unsupported',
+            message: msg,
+            code: 'WINFORMS_DESKTOP_UNAVAILABLE'
+          }
         }
       }
-      if (requestedMode !== 'auto' && !supportedModes.includes(requestedMode)) {
-        const msg = requestedMode === 'rdp-remoteapp'
-          ? 'This remote host does not advertise verified Windows Server RDS RemoteApp support.'
-          : 'Streaming the remote Windows SSIS editor requires User-Session mode or Windows Server RDS RemoteApp (Session 0 Windows Services cannot stream interactive desktops).'
-        return {
-          supported: false,
-          sessionId: input.sessionId ?? randomUUID(),
-          mode: requestedMode,
-          targetId: provider.targetId,
-          targetLabel: provider.label,
-          changed: false,
-          cancelled: true,
-          dialogResult: 'Unsupported',
-          message: msg,
-          code: 'WINFORMS_DESKTOP_UNAVAILABLE'
-        }
+
+      const readXml = (allowUserKeyForRemoteApp: boolean) =>
+        this.deps.session.invokeBackend('ssisStudio.readPackageXml', {
+          ...(target.solutionSessionId ? { solutionSessionId: target.solutionSessionId } : {}),
+          ...(target.projectKey ? { projectKey: target.projectKey } : {}),
+          rootPath: target.canonicalRoot,
+          packagePath: target.canonicalPath,
+          ...(allowUserKeyForRemoteApp ? { allowUserKeyForRemoteApp: true } : {})
+        })
+
+      let effectiveMode: 'embedded-stream' | 'rdp-remoteapp'
+      let readRes: {
+        readonly packageName: string
+        readonly protectionLevel?: string
+        readonly cleanGitMode: boolean
+        readonly packageXml: string
+        readonly fileSha256?: string
       }
-    }
+      let isUserKeyPackage = false
 
-    const readXml = (allowUserKeyForRemoteApp: boolean) =>
-      this.deps.session.invokeBackend('ssisStudio.readPackageXml', {
-        ...(target.solutionSessionId ? { solutionSessionId: target.solutionSessionId } : {}),
-        ...(target.projectKey ? { projectKey: target.projectKey } : {}),
-        rootPath: target.canonicalRoot,
-        packagePath: target.canonicalPath,
-        ...(allowUserKeyForRemoteApp ? { allowUserKeyForRemoteApp: true } : {})
-      })
-
-    let effectiveMode: 'embedded-stream' | 'rdp-remoteapp'
-    let readRes: {
-      readonly packageName: string
-      readonly protectionLevel?: string
-      readonly cleanGitMode: boolean
-      readonly packageXml: string
-      readonly fileSha256?: string
-    }
-    let isUserKeyPackage = false
-
-    if (requestedMode === 'rdp-remoteapp' || (requestedMode === 'auto' && !hasTier2A && hasTier2B)) {
-      effectiveMode = 'rdp-remoteapp'
-      readRes = await readXml(isRemoteProvider)
-      isUserKeyPackage = isUserKeyPackageRead(readRes)
-    } else if (requestedMode === 'auto') {
-      // Probe non-UserKey read first so Tier 2A NEVER receives a UserKey package;
-      // if the package uses UserKey, route to Tier 2B when available or fail closed cleanly.
-      try {
-        const initialRead = await readXml(false)
-        if (isUserKeyPackageRead(initialRead)) {
+      if (requestedMode === 'rdp-remoteapp' || (requestedMode === 'auto' && !hasTier2A && hasTier2B)) {
+        effectiveMode = 'rdp-remoteapp'
+        readRes = await readXml(isRemoteProvider)
+        this.assertOpenActive(inFlight)
+        isUserKeyPackage = isUserKeyPackageRead(readRes)
+      } else if (requestedMode === 'auto') {
+        // Probe non-UserKey read first so Tier 2A NEVER receives a UserKey package;
+        // if the package uses UserKey, route to Tier 2B when available or fail closed cleanly.
+        try {
+          const initialRead = await readXml(false)
+          this.assertOpenActive(inFlight)
+          if (isUserKeyPackageRead(initialRead)) {
+            if (isRemoteProvider && hasTier2B) {
+              effectiveMode = 'rdp-remoteapp'
+              readRes = await readXml(true)
+              this.assertOpenActive(inFlight)
+              isUserKeyPackage = true
+            } else {
+              throw createTier2AUserKeyRefusalError(false)
+            }
+          } else {
+            effectiveMode = 'embedded-stream'
+            readRes = initialRead
+            isUserKeyPackage = false
+          }
+        } catch (err) {
+          this.assertOpenActive(inFlight)
+          if (!isUserKeyError(err)) throw err
           if (isRemoteProvider && hasTier2B) {
             effectiveMode = 'rdp-remoteapp'
             readRes = await readXml(true)
+            this.assertOpenActive(inFlight)
             isUserKeyPackage = true
           } else {
             throw createTier2AUserKeyRefusalError(false)
           }
-        } else {
-          effectiveMode = 'embedded-stream'
-          readRes = initialRead
-          isUserKeyPackage = false
         }
-      } catch (err) {
-        if (!isUserKeyError(err)) throw err
-        if (isRemoteProvider && hasTier2B) {
-          effectiveMode = 'rdp-remoteapp'
-          readRes = await readXml(true)
-          isUserKeyPackage = true
-        } else {
-          throw createTier2AUserKeyRefusalError(false)
+      } else {
+        // Explicit Tier 2A ('embedded-stream'): NEVER read with allowUserKeyForRemoteApp or forward UserKey packages!
+        effectiveMode = 'embedded-stream'
+        try {
+          readRes = await readXml(false)
+        } catch (err) {
+          this.assertOpenActive(inFlight)
+          if (isUserKeyError(err)) {
+            throw createTier2AUserKeyRefusalError(isRemoteProvider && hasTier2B)
+          }
+          throw err
         }
-      }
-    } else {
-      // Explicit Tier 2A ('embedded-stream'): NEVER read with allowUserKeyForRemoteApp or forward UserKey packages!
-      effectiveMode = 'embedded-stream'
-      try {
-        readRes = await readXml(false)
-      } catch (err) {
-        if (isUserKeyError(err)) {
+        this.assertOpenActive(inFlight)
+        if (isUserKeyPackageRead(readRes)) {
           throw createTier2AUserKeyRefusalError(isRemoteProvider && hasTier2B)
         }
-        throw err
       }
-      if (isUserKeyPackageRead(readRes)) {
-        throw createTier2AUserKeyRefusalError(isRemoteProvider && hasTier2B)
+
+      const targetBand = targetBandFor(target.targetServerVersion)
+      const effectiveCleanGit = input.cleanGitMode ?? readRes.cleanGitMode
+      const packagePassword = target.projectId ? this.deps.session.getUnlockedProjectPassword?.(target.projectId) : undefined
+      const targetName = input.targetKind === 'component'
+        ? (input.componentName ?? input.taskName ?? 'Component')
+        : (input.taskName ?? 'Task')
+      const allowUserKeyForRemoteAppSave = effectiveMode === 'rdp-remoteapp' && isRemoteProvider && isUserKeyPackage
+
+      const applyUpdatedXml = (updatedXml: string): Promise<PackageXmlSaveResult> => savePackageXml(this.deps, target, updatedXml, {
+        baseSha256: readRes.fileSha256, cleanGitMode: effectiveCleanGit, allowUserKeyForRemoteApp: allowUserKeyForRemoteAppSave
+      })
+
+      this.assertOpenActive(inFlight)
+      if (effectiveMode === 'rdp-remoteapp') {
+        return await this.openTier2BRemoteApp(input, provider, targetBand, targetName, readRes.packageXml, packagePassword, isUserKeyPackage, applyUpdatedXml, inFlight)
       }
+      return await this.openTier2AEmbeddedStream(input, provider, targetBand, targetName, readRes.packageXml, packagePassword, applyUpdatedXml, inFlight)
+    } finally {
+      this.inFlightOpens.delete(inFlight)
     }
-
-    const targetBand = targetBandFor(target.targetServerVersion)
-    const effectiveCleanGit = input.cleanGitMode ?? readRes.cleanGitMode
-    const packagePassword = target.projectId ? this.deps.session.getUnlockedProjectPassword?.(target.projectId) : undefined
-    const targetName = input.targetKind === 'component'
-      ? (input.componentName ?? input.taskName ?? 'Component')
-      : (input.taskName ?? 'Task')
-    const allowUserKeyForRemoteAppSave = effectiveMode === 'rdp-remoteapp' && isRemoteProvider && isUserKeyPackage
-
-    const applyUpdatedXml = (updatedXml: string): Promise<PackageXmlSaveResult> => savePackageXml(this.deps, target, updatedXml, {
-      baseSha256: readRes.fileSha256, cleanGitMode: effectiveCleanGit, allowUserKeyForRemoteApp: allowUserKeyForRemoteAppSave
-    })
-
-    if (effectiveMode === 'rdp-remoteapp') {
-      return this.openTier2BRemoteApp(input, provider, targetBand, targetName, readRes.packageXml, packagePassword, isUserKeyPackage, applyUpdatedXml)
-    }
-    return this.openTier2AEmbeddedStream(input, provider, targetBand, targetName, readRes.packageXml, packagePassword, applyUpdatedXml)
   }
 
   private async openTier2AEmbeddedStream(
@@ -494,13 +540,16 @@ export class RemoteWinFormsClient {
     targetName: string,
     packageXml: string,
     packagePassword: string | undefined,
-    applyUpdatedXml: (updatedXml: string) => Promise<PackageXmlSaveResult>
+    applyUpdatedXml: (updatedXml: string) => Promise<PackageXmlSaveResult>,
+    inFlight: InFlightOpen
   ): Promise<SsisRemoteWinFormsOpenResult> {
     if (!provider.openWinForms) {
       throw new Error(`${provider.label} does not support streaming the Windows SSIS editor.`)
     }
+    this.assertOpenActive(inFlight)
 
     const sessionId = input.sessionId ?? randomUUID()
+    inFlight.sessionIds.add(sessionId)
     const xmlBytes = Buffer.from(packageXml, 'utf8')
     const entry: ActiveTier2Session = {
       sessionId,
@@ -509,6 +558,7 @@ export class RemoteWinFormsClient {
       provider
     }
     this.activeSessions.set(sessionId, entry)
+    inFlight.registeredActive = true
 
     let stagedId: string | undefined
     let stagedGen: number | undefined
@@ -536,6 +586,7 @@ export class RemoteWinFormsClient {
         stagedId = staged.stageId
         stagedGen = staged.generation
         entry.generation = staged.generation
+        this.assertOpenActive(inFlight)
         openParams = {
           sessionId,
           targetKind: input.targetKind,
@@ -553,6 +604,7 @@ export class RemoteWinFormsClient {
           ...(input.clientDpiScale ? { clientDpiScale: input.clientDpiScale } : {})
         }
       } else {
+        this.assertOpenActive(inFlight)
         openParams = {
           sessionId,
           targetKind: input.targetKind,
@@ -577,11 +629,15 @@ export class RemoteWinFormsClient {
         onSent: (id, gen) => {
           entry.requestId = id
           entry.generation = gen
+          if (entry.cancelled || this.isOpenInvalidated(inFlight)) {
+            try { provider.cancel?.(gen, id, 4) } catch { /* ignore */ }
+          }
         },
         onEvent: raw => {
           this.forwardStreamEvent(raw, sessionId, provider.label, targetName)
         }
       })
+      this.assertOpenActive(inFlight)
 
       const { executableCount, outsideChange } = outcome.changed && outcome.updatedXml ? await applyUpdatedXml(outcome.updatedXml) : {}
       const kept = keptOutsideVersion(outsideChange)
@@ -627,7 +683,9 @@ export class RemoteWinFormsClient {
       throw error
     } finally {
       xmlBytes.fill(0)
-      this.activeSessions.delete(sessionId)
+      if (this.activeSessions.get(sessionId) === entry) {
+        this.activeSessions.delete(sessionId)
+      }
     }
   }
 
@@ -639,18 +697,22 @@ export class RemoteWinFormsClient {
     packageXml: string,
     packagePassword: string | undefined,
     allowUserKey: boolean,
-    applyUpdatedXml: (updatedXml: string) => Promise<PackageXmlSaveResult>
+    applyUpdatedXml: (updatedXml: string) => Promise<PackageXmlSaveResult>,
+    inFlight: InFlightOpen
   ): Promise<SsisRemoteWinFormsOpenResult> {
     const hostId = extractHostIdFromTargetId(provider.targetId)
     if (!hostId) {
       throw new Error('Tier 2B RDS RemoteApp requires a paired remote Windows Server host.')
     }
+    this.assertOpenActive(inFlight)
 
     const xmlBytes = Buffer.from(packageXml, 'utf8')
-    const abortController = new AbortController()
+    const abortController = inFlight.abortController
     let tempRdp: HardenedTempRdpHandle | undefined
     let graceTimer: ReturnType<typeof setTimeout> | undefined
     let allocatedSessionId = input.sessionId ?? randomUUID()
+    let activeEntry: ActiveTier2Session | undefined
+    inFlight.sessionIds.add(allocatedSessionId)
     let closedEmitted = false
 
     const emitSessionClosedOnce = (payload: {
@@ -683,6 +745,8 @@ export class RemoteWinFormsClient {
         ...(input.componentName ? { componentName: input.componentName } : {})
       })
       allocatedSessionId = allocated.sessionId
+      inFlight.sessionIds.add(allocated.sessionId)
+      this.assertOpenActive(inFlight)
 
       const rdpContent = buildSanitizedRdpFile({
         rdpHost: allocated.rdpHost,
@@ -692,6 +756,7 @@ export class RemoteWinFormsClient {
       })
       tempRdp = await writeHardenedTempRdpFile(rdpContent, this.deps.tempRootDir)
       this.pendingRdpCleanups.add(tempRdp.cleanup)
+      this.assertOpenActive(inFlight)
 
       const cleanupRdp = async (): Promise<void> => {
         if (graceTimer) {
@@ -717,9 +782,21 @@ export class RemoteWinFormsClient {
       const awaitPromise = this.deps.registry.awaitRemoteAppSession(hostId, allocated.sessionId, {
         signal: abortController.signal
       })
+      awaitPromise.catch(() => {})
 
-      const rdpProc = spawner(spec.command, spec.args)
-      const activeEntry: ActiveTier2Session = {
+      let rdpProc: RdpProcessLike
+      try {
+        rdpProc = spawner(spec.command, spec.args)
+      } catch (spawnErr) {
+        abortController.abort()
+        throw spawnErr
+      }
+      if (this.isOpenInvalidated(inFlight)) {
+        abortController.abort()
+        try { rdpProc.kill?.() } catch { /* ignore */ }
+        this.assertOpenActive(inFlight)
+      }
+      activeEntry = {
         sessionId: allocated.sessionId,
         packageId: input.packageId,
         mode: 'rdp-remoteapp',
@@ -731,6 +808,7 @@ export class RemoteWinFormsClient {
       if (input.sessionId && input.sessionId !== allocated.sessionId) {
         this.activeSessions.set(input.sessionId, activeEntry)
       }
+      inFlight.registeredActive = true
 
       // Bounded 30 s grace timer guarantees `.rdp` file is unlinked even for detached launchers (macOS `open -a`).
       graceTimer = setTimeout(() => {
@@ -785,6 +863,7 @@ export class RemoteWinFormsClient {
         })
         throw finalErr
       }
+      this.assertOpenActive(inFlight)
       const { executableCount, outsideChange } = outcome.changed && outcome.updatedXml ? await applyUpdatedXml(outcome.updatedXml) : {}
       const kept = keptOutsideVersion(outsideChange)
       const changed = outcome.changed && !kept
@@ -834,14 +913,18 @@ export class RemoteWinFormsClient {
         this.pendingRdpCleanups.delete(tempRdp.cleanup)
         await tempRdp.cleanup()
       }
-      this.activeSessions.delete(allocatedSessionId)
-      if (input.sessionId) this.activeSessions.delete(input.sessionId)
+      if (activeEntry && this.activeSessions.get(allocatedSessionId) === activeEntry) {
+        this.activeSessions.delete(allocatedSessionId)
+      }
+      if (activeEntry && input.sessionId && this.activeSessions.get(input.sessionId) === activeEntry) {
+        this.activeSessions.delete(input.sessionId)
+      }
     }
   }
 
   async sendInput(input: SsisRemoteWinFormsInputCommand): Promise<SsisRemoteWinFormsInputResult> {
     const active = this.activeSessions.get(input.sessionId)
-    if (!active || active.mode !== 'embedded-stream' || !active.provider?.sendWinFormsInput) {
+    if (!active || active.cancelled || active.mode !== 'embedded-stream' || !active.provider?.sendWinFormsInput) {
       return { accepted: false, active: false }
     }
     return active.provider.sendWinFormsInput(input, active.generation !== undefined ? { generation: active.generation } : {})
@@ -849,7 +932,7 @@ export class RemoteWinFormsClient {
 
   async clipboard(input: SsisRemoteWinFormsClipboardInput): Promise<SsisRemoteWinFormsClipboardResult> {
     const active = this.activeSessions.get(input.sessionId)
-    if (!active || active.mode !== 'embedded-stream' || !active.provider?.winFormsClipboard) {
+    if (!active || active.cancelled || active.mode !== 'embedded-stream' || !active.provider?.winFormsClipboard) {
       return { ok: false, active: false, action: input.action }
     }
     return active.provider.winFormsClipboard(input, active.generation !== undefined ? { generation: active.generation } : {})
@@ -857,15 +940,24 @@ export class RemoteWinFormsClient {
 
   async resize(input: SsisRemoteWinFormsResizeInput): Promise<SsisRemoteWinFormsResizeResult> {
     const active = this.activeSessions.get(input.sessionId)
-    if (!active || active.mode !== 'embedded-stream' || !active.provider?.resizeWinForms) {
+    if (!active || active.cancelled || active.mode !== 'embedded-stream' || !active.provider?.resizeWinForms) {
       return { resized: false, active: false, width: input.width, height: input.height }
     }
     return active.provider.resizeWinForms(input, active.generation !== undefined ? { generation: active.generation } : {})
   }
 
   async cancel(sessionId: string): Promise<{ readonly cancelled: boolean }> {
+    let cancelledInFlight = false
+    for (const op of this.inFlightOpens) {
+      if (op.sessionIds.has(sessionId)) {
+        op.aborted = true
+        try { op.abortController.abort() } catch { /* ignore */ }
+        cancelledInFlight = true
+      }
+    }
     const active = this.activeSessions.get(sessionId)
-    if (!active) return { cancelled: false }
+    if (!active) return { cancelled: cancelledInFlight }
+    active.cancelled = true
     if (active.mode === 'embedded-stream' && active.provider?.cancel && active.generation !== undefined && active.requestId !== undefined) {
       active.provider.cancel(active.generation, active.requestId, 1)
       return { cancelled: true }
@@ -876,7 +968,7 @@ export class RemoteWinFormsClient {
       await active.cleanupTemp?.()
       return { cancelled: true }
     }
-    return { cancelled: false }
+    return { cancelled: cancelledInFlight }
   }
 
   /** Cleans up only active Tier 2 sessions belonging to the specified packages, leaving other open solutions untouched. */
@@ -890,9 +982,18 @@ export class RemoteWinFormsClient {
         this.activeSessions.delete(key)
       }
     }
-    if (matched.size === 0) return 0
+    let abortedInFlight = 0
+    for (const op of this.inFlightOpens) {
+      if (targetIds.has(op.packageId)) {
+        op.aborted = true
+        try { op.abortController.abort() } catch { /* ignore */ }
+        if (!op.registeredActive) abortedInFlight++
+      }
+    }
+    if (matched.size === 0) return abortedInFlight
     const cleanups: Promise<void>[] = []
     for (const active of matched) {
+      active.cancelled = true
       try { active.abortController?.abort() } catch { /* ignore */ }
       try { active.rdpProcess?.kill?.() } catch { /* ignore */ }
       if (active.mode === 'embedded-stream' && active.provider?.cancel && active.generation !== undefined && active.requestId !== undefined) {
@@ -905,14 +1006,22 @@ export class RemoteWinFormsClient {
     if (cleanups.length > 0) {
       await Promise.allSettled(cleanups)
     }
-    return matched.size
+    return matched.size + abortedInFlight
   }
 
-  /** Unlinks every remaining `.rdp` temp directory, kills spawned RDP clients, and aborts active sessions on reset/`will-quit`. */
+  /** Unlinks every remaining `.rdp` temp directory, kills spawned RDP clients, and aborts active or in-flight sessions on reset/`will-quit`. */
   async cleanupAll(): Promise<void> {
+    this.cleanupEpoch++
+    for (const op of this.inFlightOpens) {
+      op.aborted = true
+      try { op.abortController.abort() } catch { /* ignore */ }
+    }
     for (const timer of this.graceTimers) clearTimeout(timer)
     this.graceTimers.clear()
-    for (const active of new Set(this.activeSessions.values())) {
+    const activeEntries = [...new Set(this.activeSessions.values())]
+    this.activeSessions.clear()
+    for (const active of activeEntries) {
+      active.cancelled = true
       try { active.abortController?.abort() } catch { /* ignore */ }
       try { active.rdpProcess?.kill?.() } catch { /* ignore */ }
       if (active.mode === 'embedded-stream' && active.provider?.cancel && active.generation !== undefined && active.requestId !== undefined) {

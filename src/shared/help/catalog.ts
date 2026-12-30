@@ -269,6 +269,7 @@ export const guideCatalog = {
       { id: 'ssisStudio.manageVault', context: 'workbench' },
       { id: 'ssisStudio.manageRemoteHosts', context: 'workbench' },
       { id: 'ssisStudio.closeSolution', context: 'workbench' },
+      { id: 'ssisStudio.stopPackage', context: 'ssisStudio' },
       { id: 'ssisCanvas.editScript', context: 'ssisStudio' },
       { id: 'ssisWindow.properties', context: 'ssisStudio' },
       { id: 'ssisWindow.columnLineage', context: 'ssisStudio' },

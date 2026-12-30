@@ -6,6 +6,7 @@
 
 - **Connect** keeps the list steady as it fills, shows more of each server name and makes room for SQL Server Authentication. A progress icon marks an ongoing sign-in or test. Password actions stay in place, invalid values have an error icon and failure details sit below the message.
 - **Connection colors** mark a custom selection with a check in Connect and in SSIS Studio’s Solution Color & Alias dialog.
+- **Closing a running package tab** in SSIS Studio now asks whether to stop the package, keep it running or cancel. You can see which packages are running and stop them from Solution Explorer, even with their tabs closed.
 - **Close All But This stays in its editor group:** With the editor split, it closed the tabs of every group and of separate query windows. It now closes only the tabs beside the one you clicked, as Close to the Right does. Close All still closes everything.
 
 ### Fixes
@@ -35,6 +36,7 @@
 - **Resource names cut off in the deadlock Lock Matrix:** Long names now wrap.
 - **Uneven bars in the Log File Viewer:** The bar above the logs and the one above the entries now have the same height.
 - **Controls of different heights:** The Pivot panel, the column filter, the plan outline and the Script button of dialogs now have controls of the standard height.
+- The active query tab now has a 2 px underline by default, with space above it for the environment tag and session ID. Varia keeps your saved thickness.
 - **Empty check boxes and radio buttons** now match the fill and border of nearby text fields. In Dark, a gray box could look disabled.
 - **Varia freezing when Object Explorer moves to its own window:** With thousands of objects loaded in the tree, Move into New Window stopped every Varia window for 10 seconds or more. The window now opens at once, however many objects are loaded.
 - **Pinned** shows one pin icon and the object count on the right. **Pin Object** and **Unpin Object** still appear when you search the command palette for “Server Favorites”.
@@ -109,6 +111,7 @@
 - **Menus and window layouts.** The editor menu opened with Shift+F10 shows every command when the window has room. High contrast distinguishes the open menu and unavailable shortcuts. The Window layouts dialog now uses the menu's wording.
 - **Status bar and results.** The status bar counts multiple cursors and hides text controls on plan and deadlock graphs. Update messages, insert mode, disconnecting and result tab selection move fewer neighbouring controls. Dividers, panel headings and footers line up more closely.
 - **Notifications.** Changing Query History recording replaces the previous notice. A successful backend restart shows a warning and lists only actual losses. The bell's hover area fits its icon and the count of waiting notifications has a border.
+- **SSIS Studio dialogs** now use the same footer spacing, background and button height as SQL Workbench. Discard prompts still highlight the warning and focus Keep Editing.
 - **Plan differences with no operator selected:** The Differences pane showed a table of unavailable values. It now asks you to select an operator, and the statement's table is still below.
 - **SSIS Variables** keeps its title and count in narrow docks and beside Overview. Hover over a shortened package name to see it in full.
 - **SSIS package designer** aligns the Event Handlers bar with the toolbox and keeps Save next to its icon. The Data Flow toolbar drops an unused divider, Column Lineage counts components, and script editor labels line up with Execution Tier.
@@ -118,6 +121,7 @@
 - **Unsaved changes in open SSIS editors lost on close:** Closing a package, closing its solution or quitting Varia dropped what was typed in an open task, precedence constraint or Data Flow component editor. Each now asks first: Save applies the changes to the package, Don't Save discards them, and Cancel brings the editor window forward. The same question comes before the package is validated, run, renamed or moved to another window, before its script is opened, promoted or detached, and before another task takes the editor's place. An editor you type in while **Apply & Edit Script…** is still opening its script stays open. So does the editor of a component whose Data Flow Task you delete.
 - **Unsaved package changes lost on Rename:** Renaming an open package in Solution Explorer closed it and dropped its unsaved changes. It now asks about them first, and Cancel leaves the package and its name as they were.
 - **SSIS Studio** keeps the Favorite and color controls in place as you use them. Output and Problems use the same filter controls, and Data Viewers show the buffered row count on each tab.
+- **Saving in SSIS Studio** highlights the package Save button when you have changes. Save Data Flow keeps its narrower scope, and Properties shows the shortcut without repeating Save for the active package. Unsaved package and Data Flow badges are neutral, and the Save and tab dots use the same theme color.
 - **Saving a package without its open editor:** Save wrote the package as it was before the changes typed in an open SSIS editor. It now applies them first and closes the editor.
 - **An SSIS editor undoing changes made beside it:** Applying a task, constraint or component editor put back every setting as it was when the editor opened. It now writes only what you changed in it, so a new name from the canvas or an edit in the Properties pane stays.
 - **Expressions lost with the editor they belong to:** Saving or closing a package while the Expression Editor was open from a task editor dropped the typed expression. The package is no longer saved without it: the Expression Editor comes forward so that you can apply or cancel it. Closing the package asks first.

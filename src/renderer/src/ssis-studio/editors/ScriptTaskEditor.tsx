@@ -19,6 +19,7 @@ import {
   type SsisSharedScriptIndexEntry
 } from '../../../../shared/ssis-studio/scripts'
 import Icon from '../../Icon'
+import DialogFooter from '../../kit/DialogFooter'
 import SearchField from '../../kit/SearchField'
 import Segmented from '../../kit/Segmented'
 import TabLabel from '../../kit/TabLabel'
@@ -1082,7 +1083,7 @@ export default function ScriptTaskEditor({
       </div>}
     </div>
 
-    <div className="ssis-ed-footer">
+    <DialogFooter className="ssis-ed-footer" wrap>
       {onPromoteScript && !isLinked && <button
         type="button"
         className="ui-button"
@@ -1107,7 +1108,7 @@ export default function ScriptTaskEditor({
         <Icon name="ssis-host" />
         <span>Open Windows SSIS Editor…</span>
       </button>}
-      <div className="ssis-ed-spacer" />
+      <span className="dialog-footer-spacer" />
       <button type="button" className="ui-button" data-control-variant="secondary" disabled={linkingBusy || actionBusy} onClick={() => { void handleApplyOnly() }}>
         <Icon name={action === 'apply' ? 'loading' : 'check'} />
         <span>Apply</span>
@@ -1127,6 +1128,6 @@ export default function ScriptTaskEditor({
       <button type="button" className="ui-button" data-control-variant="secondary" data-while-linking onClick={onCancel}>
         Cancel
       </button>
-    </div>
+    </DialogFooter>
   </div>
 }

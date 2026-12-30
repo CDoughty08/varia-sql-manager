@@ -3,6 +3,8 @@ import { focusToReturn, isElement } from '../core/focus'
 
 export interface DialogFooterConfirm {
   readonly message: string
+  /** A separately mounted action bar this question hides. Reserve its full height, including wrapped rows. */
+  readonly replaces?: HTMLElement | null
   readonly keepLabel?: string
   readonly discardLabel?: string
   readonly disabled?: boolean
@@ -35,7 +37,8 @@ const isChosen = (active: Element | null | undefined, footer: HTMLElement): acti
 
 /**
  * Shared dialog action bar with the dialog's own side inset and optional in-place confirmation swap.
- * Direct actions follow the workbench control height. SSIS editors keep their taller form controls.
+ * SQL Workbench and SSIS Studio share this bar, its spacing, and the standard actions (--varia-control, 26 px by default).
+ * Keep taller SSIS form controls in the body. Only an in-place confirmation adds a warning fill.
  * Retains `.connection-footer` alongside `.dialog-footer` so smoke probes and layout styles apply uniformly.
  */
 export default function DialogFooter({ leading, status, trailing, children, wrap, confirm, className }: DialogFooterProps) {
@@ -45,7 +48,7 @@ export default function DialogFooter({ leading, status, trailing, children, wrap
   const confirming = !!confirm
   // Read while the footer's own buttons are still there: the question replaces them, the focused one included.
   if (confirming && !beforeRef.current) {
-    const focused = focusToReturn(), footer = footerRef.current
+    const focused = focusToReturn(), footer = footerRef.current ?? confirm.replaces
     beforeRef.current = {
       focused,
       button: footer && focused ? [...footer.querySelectorAll<HTMLElement>('button')].indexOf(focused) : -1,

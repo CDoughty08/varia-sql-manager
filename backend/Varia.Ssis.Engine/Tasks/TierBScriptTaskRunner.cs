@@ -257,6 +257,11 @@ public sealed class TierBScriptTaskRunner : ISsisTaskRunner
                     var graceCompleted = await Task.WhenAny(executionTask, Task.Delay(grace)).ConfigureAwait(false);
                     if (!ReferenceEquals(graceCompleted, executionTask))
                     {
+                        _ = executionTask.ContinueWith(
+                            static t => _ = t.Exception,
+                            CancellationToken.None,
+                            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+                            TaskScheduler.Default);
                         return (
                             SsisTaskExecutionOutcome.Failure(
                                 $"Tier B Script Task '{taskName}' did not stop within grace period ({grace.TotalMilliseconds:0} ms) after cancellation."),

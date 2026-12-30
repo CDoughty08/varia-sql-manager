@@ -252,6 +252,58 @@ internal static class ProtocolChecks
             && Throws<ArgumentException>(() => Frames.Encode(FrameKind.Cancel, 1, 1, [1])),
             "the frame reader reports malformed frames with their stream offset and truncation inside a body or a skipped body");
 
+        // RequestContext.CancelToken must swallow non-OOM AggregateException from raced callbacks and still wake credit waiters (#1731).
+        using (var ctx = new RequestContext(42, "live.subscribe", RequestLane.Live, 0, credit: 16, sendCreditedEvent: (_, _) => 16))
+        {
+            var sent = ctx.TrySendCreditedEvent(new { ok = true });
+            using var reg1 = ctx.Token.Register(() => throw new ObjectDisposedException("SqlCommand"));
+            using var reg2 = ctx.Token.Register(() => throw new InvalidOperationException("raced"));
+            var waiter = ctx.WaitForAckAsync(CancellationToken.None);
+            var escaped = false;
+            try { ctx.Cancel(CancelReason.User, offThread: false); }
+            catch (AggregateException) { escaped = true; }
+            var wokeCancelled = false;
+            try { waiter.WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult(); }
+            catch (OperationCanceledException) { wokeCancelled = true; }
+            check(sent && !escaped && ctx.Token.IsCancellationRequested && wokeCancelled,
+                "RequestContext.Cancel swallows AggregateException from throwing callbacks and still wakes WaitForAckAsync");
+        }
+        using (var offCtx = new RequestContext(43, "live.subscribe", RequestLane.Live, 0, credit: 16, sendCreditedEvent: (_, _) => 16))
+        {
+            offCtx.TrySendCreditedEvent(new { ok = true });
+            using var reg = offCtx.Token.Register(() => throw new ObjectDisposedException("SqlCommand"));
+            var waiter = offCtx.WaitForAckAsync(CancellationToken.None);
+            offCtx.Cancel(CancelReason.User, offThread: true);
+            var wokeCancelled = false;
+            try { waiter.WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult(); }
+            catch (OperationCanceledException) { wokeCancelled = true; }
+            check(offCtx.Token.IsCancellationRequested && wokeCancelled,
+                "RequestContext.Cancel(offThread: true) swallows AggregateException on the ThreadPool and wakes WaitForAckAsync");
+        }
+        using (var timerCtx = new RequestContext(44, "live.subscribe", RequestLane.Live, deadlineMs: 25, credit: 16, sendCreditedEvent: (_, _) => 16))
+        {
+            timerCtx.TrySendCreditedEvent(new { ok = true });
+            using var reg = timerCtx.Token.Register(() => throw new ObjectDisposedException("SqlCommand"));
+            var waiter = timerCtx.WaitForAckAsync(CancellationToken.None);
+            var wokeCancelled = false;
+            try { waiter.WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult(); }
+            catch (OperationCanceledException) { wokeCancelled = true; }
+            check(timerCtx.Reason == CancelReason.Expired && timerCtx.Token.IsCancellationRequested && wokeCancelled,
+                "RequestContext deadline timer swallows AggregateException from callbacks and wakes WaitForAckAsync");
+        }
+        {
+            var disposedCmd = new Microsoft.Data.SqlClient.SqlCommand();
+            disposedCmd.Dispose();
+            var cancelThrew = false;
+            try
+            {
+                Varia.Backend.Plans.LivePlanSampler.Cancel(disposedCmd);
+                Varia.Backend.Plans.EstimatedPlanCapture.Cancel(disposedCmd);
+            }
+            catch (Exception) { cancelThrew = true; }
+            check(!cancelThrew, "LivePlanSampler.Cancel and EstimatedPlanCapture.Cancel tolerate a disposed SqlCommand");
+        }
+
         Fuzz(check, controls.Where(vector => !vector.TryGetProperty("error", out _)).Select(vector => Convert.FromHexString(vector.GetProperty("hex").GetString()!)).ToList(),
             root.GetProperty("frames").EnumerateArray().Select(vector => Convert.FromHexString(vector.GetProperty("hex").GetString()!)).ToList());
     }
