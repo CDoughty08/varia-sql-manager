@@ -25,7 +25,7 @@ export const ssisHostSentences = {
     `The Windows SSIS host is from a different build (${detail}). ${packaged ? 'Reinstall Varia SQL Manager.' : 'Rebuild Varia.SsisHost.slnx and retry.'}`,
   timeout: (seconds: number) => `The Windows SSIS host did not answer within ${seconds} seconds. The request was canceled.`,
   bandBusy: (activeBand: string | undefined, requestedBand: string) =>
-    `Cannot switch the local Windows SSIS host from SQL band ${activeBand ?? 'default'} to ${requestedBand} while a local SSIS execution or native WinForms editor is active. Wait for it to finish or close it first.`
+    `Cannot switch the local Windows SSIS host from SQL band ${activeBand ?? 'default'} to ${requestedBand} while a local SSIS execution or the Windows SSIS editor is active. Wait for it to finish or close it first.`
 } as const
 
 export function ssisHostFailureMessage(loss: { readonly reason: SsisHostLossReason; readonly detail: string }, packaged: boolean): string | undefined {

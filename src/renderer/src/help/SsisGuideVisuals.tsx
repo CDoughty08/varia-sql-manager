@@ -193,7 +193,7 @@ const trustCapabilities: readonly TrustCapabilityRow[] = [
   { label: 'Browse .sln, .dtproj, .dtsx & Column Lineage', detail: 'Control Flow, Data Flow, Event Handlers and XML properties', allowedInRestricted: true },
   { label: 'Solution Search, Offline Linter & Roslyn Diagnostics', detail: 'SSIS001-SSIS012, Local File Semantic Diff and expression evaluation', allowedInRestricted: true },
   { label: 'Build C# Scripts, Test Connection & Metadata Refresh', detail: 'Requires Trust Folder to block untrusted MSBuild or outbound probes', allowedInRestricted: false },
-  { label: 'Git/PR Diff, .ispac Deploy, Validate Package & Local Run', detail: 'Unlocks Git fetch, SSISDB deploy, Live Data Viewers and WinForms UI', allowedInRestricted: false }
+  { label: 'Git/PR Diff, .ispac Deploy, Validate Package & Local Run', detail: 'Unlocks Git fetch, SSISDB deploy, Live Data Viewers and the Windows SSIS editor', allowedInRestricted: false }
 ]
 
 export function SsisTrustModeVisual() {
@@ -576,7 +576,7 @@ export const ssisExecutionModes: readonly SsisExecutionModeSpec[] = [
     engine: 'Varia.SsisHost.exe (.NET Framework 4.8 x64) loading local ManagedDTS 15.0 / 16.0 / 17.0',
     oleDbPolicy: 'Zero translation: executes against your workstation’s native COM, OLE DB, ACE/Excel, and 3rd-party SSIS drivers untouched.',
     platforms: 'Windows workstations with SQL Server Integration Services runtime installed',
-    highlights: 'Supports full Package/Container/Subset runs, Pause at Start PID attach, Live Data Viewers, Validate Package, Refresh Metadata, and local WinForms IDtsTaskUI editors.',
+    highlights: 'Supports full Package/Container/Subset runs, Pause at Start PID attach, Live Data Viewers, Validate Package, Refresh Metadata, and the local Windows SSIS editor.',
     telemetryTag: 'Local Windows'
   },
   {
@@ -589,7 +589,7 @@ export const ssisExecutionModes: readonly SsisExecutionModeSpec[] = [
     engine: 'Opt-in VariaRemoteHostService wrapping session-scoped Varia.SsisHost.exe + Windows Job Object per connection',
     oleDbPolicy: 'Zero translation: runs real ManagedDTS, Windows OLE DB/ACE/COM drivers, and 1-hop Windows Auth on the paired Windows host.',
     platforms: 'Any client OS (macOS, Linux, or SSIS-less Windows) paired via single-use varia-pair:// URI + SHA-256 pinning',
-    highlights: 'Unlocks 100% native execution, Live Data Viewers, Validate Package, Refresh Metadata, Test Connection, Extension/Icon discovery, plus Tier 1 Reflected & Tier 2 Remote WinForms editing.',
+    highlights: 'Unlocks 100% native execution, Live Data Viewers, Validate Package, Refresh Metadata, Test Connection, Extension/Icon discovery, plus Tier 1 Reflected & the Tier 2 remote Windows SSIS editor.',
     telemetryTag: '[Remote: WIN-ETL-01]'
   },
   {
@@ -684,7 +684,7 @@ export function SsisCrossPlatformExecutionVisual() {
             </div>
             <div className="help-ssis-problem-row" role="listitem">
               <span className="help-ssis-pill is-info">Tier 2A · Stream</span>
-              <span><strong>Embedded PNG-Tile WinForms:</strong> Interactive User-Session hosts stream crisp dirty-rect GDI+ PNG tiles (<code>&lt;= 192 KiB</code>) onto a canvas with wire-zeroed input/clipboard.</span>
+              <span><strong>Streamed Windows SSIS Editor:</strong> Interactive User-Session hosts stream crisp dirty-rect GDI+ PNG tiles (<code>&lt;= 192 KiB</code>) onto a canvas with wire-zeroed input/clipboard.</span>
             </div>
             <div className="help-ssis-problem-row" role="listitem">
               <span className="help-ssis-pill is-warning">Tier 2B · RDS</span>
@@ -1059,12 +1059,12 @@ export const ssisSsdtCompatItems: readonly SsdtCompatItem[] = [
   },
   {
     id: 'winforms-local-auth',
-    artifact: 'Windows COM/ACE Drivers, WinForms Custom UIs & SSISDB Deploy Auth',
+    artifact: 'Windows COM/ACE Drivers, Windows SSIS Editors & SSISDB Deploy Auth',
     category: 'limits',
     statusLabel: 'Windows Host / Auth Limits',
     icon: 'ssis-host',
     ssdtBehavior: 'Authoring, Clean-Git editing, Local .NET execution, Linter, Semantic Diff, Env Matrix and .ispac builds work natively on Windows, Linux and macOS.',
-    runtimeBehavior: 'Native COM/ACE drivers, MSDTC, COM Validate Package and Tier 2 WinForms require Local Windows or a paired VariaRemoteHostService host (User-Session for 2A PNG-tile stream; Windows Server RDS for 2B RemoteApp). SSISDB deploy/import on box SQL Server requires Windows Auth or Kerberos (Error 27123).',
+    runtimeBehavior: 'Native COM/ACE drivers, MSDTC, COM Validate Package and the Tier 2 Windows SSIS editor require Local Windows or a paired VariaRemoteHostService host (User-Session for 2A PNG-tile stream; Windows Server RDS for 2B RemoteApp). SSISDB deploy/import on box SQL Server requires Windows Auth or Kerberos (Error 27123).',
     guidance: 'Use Local .NET or Hybrid Split for cross-platform workflows, pair VariaRemoteHostService for Windows-only drivers/editors, and use Windows Auth / Kerberos for SSISDB server operations.'
   }
 ]

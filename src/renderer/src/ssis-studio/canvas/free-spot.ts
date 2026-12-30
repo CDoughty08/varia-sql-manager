@@ -11,6 +11,9 @@ export interface CardSpacing {
   readonly gapY: number
 }
 
+/** The width to height of a usual canvas, which an automatic block of cards takes about the shape of. */
+export const NORMAL_VIEW_SHAPE = 1.6
+
 interface Offset { readonly x: number; readonly y: number }
 
 /** More card pairs than this are judged by the dropped cards' common rectangle, which keeps a large drop quick. */

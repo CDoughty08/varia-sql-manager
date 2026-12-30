@@ -330,7 +330,11 @@ export function parseThemeSource(bytes: Uint8Array, fileName: string): ThemePars
 export const themeIdSchema = z.string().max(48).regex(patterns.themeId)
 const themeModeSchema = z.enum(['system', 'dark', 'light'])
 export const themePreferenceSchema = z.object({ version: z.literal(1), mode: themeModeSchema, darkTheme: themeIdSchema, lightTheme: themeIdSchema }).strict()
-export const themePreferencePatchSchema = z.object({ mode: themeModeSchema.optional(), darkTheme: themeIdSchema.optional(), lightTheme: themeIdSchema.optional() }).strict()
+export const themePreferencePatchSchema = z.object({
+  mode: themeModeSchema.optional(), darkTheme: themeIdSchema.optional(), lightTheme: themeIdSchema.optional(),
+  expectedModeChoiceId: z.number().int().nonnegative().optional()
+}).strict()
+  .refine(patch => patch.expectedModeChoiceId === undefined || patch.mode !== undefined, 'Only a mode change can be guarded.')
   .refine(patch => patch.mode !== undefined || patch.darkTheme !== undefined || patch.lightTheme !== undefined, 'Nothing to change.')
 /** Dark keeps today's look; following the system is opt-in. */
 export const defaultThemePreference: ThemePreference = { version: 1, mode: 'dark', darkTheme: 'varia-dark', lightTheme: 'varia-light' }

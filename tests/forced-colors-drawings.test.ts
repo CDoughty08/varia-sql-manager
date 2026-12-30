@@ -51,6 +51,7 @@ vi.mock('../src/renderer/src/ssis-studio/canvas/SsisCanvasEngine', () => ({
     getViewportCenterWorld() { return { x: 0, y: 0 } }
     setCamera() {}
     updateDataFlow() {}
+    redraw() {}
     setRunActive() {}
     zoomToFit() {}
     syncSurface() {}

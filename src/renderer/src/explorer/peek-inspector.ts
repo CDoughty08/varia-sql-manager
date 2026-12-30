@@ -664,7 +664,11 @@ const vitalsFactOrder: Readonly<Partial<Record<OpenPeek['kind'], readonly string
 export function peekVitalsModel(open: OpenPeek, onFollow?: (target: ObjectRef, label: string) => void): PeekVitalsModel {
   if (open.facts.status !== 'ready') return { facts: [], notableFlags: [] }
   const values = open.facts.value
-  const allFacts = new Map(visiblePeekGroups(open).flatMap(group => group.refused && open.refused?.includes(group.id) ? [] : group.facts).map(fact => [fact.id, fact]))
+  const showingStorage = open.tab === 'storage'
+  const allFacts = new Map(visiblePeekGroups(open).flatMap(group => {
+    if (showingStorage && group.id === 'storage') return []
+    return group.refused && open.refused?.includes(group.id) ? [] : group.facts
+  }).map(fact => [fact.id, fact]))
   const facts: FactItem[] = []
   const parent = peekParentTarget(open)
   const wanted = vitalsFactOrder[open.kind] ?? []
@@ -696,7 +700,7 @@ export function peekVitalsModel(open: OpenPeek, onFollow?: (target: ObjectRef, l
   }
 
   const notableFlags = peekOverviewModel(open).capabilities.filter(item => item.notable)
-  return { meter: peekRatioMeter(open), facts, notableFlags }
+  return { meter: showingStorage ? undefined : peekRatioMeter(open), facts, notableFlags }
 }
 
 /** Tab count badge for list tabs and loaded Dependencies; undefined when not applicable or not yet loaded. */

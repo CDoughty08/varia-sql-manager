@@ -40,7 +40,7 @@ const sampleTaskSession: SsisWinFormsActiveSession = {
 }
 
 describe('WinFormsOverlay & SsisStudioService WinForms state', () => {
-  it('renders task metadata, SQL Server band, Bring Dialog to Front, and Force-Close WinForms Host buttons', async () => {
+  it('renders task metadata, SQL Server band, Bring Dialog to Front, and Force-Close Windows SSIS Editor buttons', async () => {
     const onBringToFront = vi.fn(async () => ({ focused: true, active: true, hasWindow: true }))
     const onForceClose = vi.fn(async () => ({ closed: true, hadActiveSession: true }))
 
@@ -52,7 +52,7 @@ describe('WinFormsOverlay & SsisStudioService WinForms state', () => {
 
     const dialog = host.querySelector('[role="dialog"]')
     expect(dialog).not.toBeNull()
-    expect(host.textContent).toContain('Native Windows SSIS Editor Active')
+    expect(host.textContent).toContain('Windows SSIS Editor Active')
     expect(host.textContent).toContain('Execute SQL — Truncate Staging')
     expect(host.textContent).toContain('Execute SQL Task')
     expect(host.textContent).toContain('SQL Server 2022 (16.0)')
@@ -61,16 +61,16 @@ describe('WinFormsOverlay & SsisStudioService WinForms state', () => {
 
     const buttons = [...host.querySelectorAll('button')]
     const bringBtn = buttons.find(b => b.textContent?.includes('Bring Dialog to Front'))
-    const forceBtn = buttons.find(b => b.textContent?.includes('Force-Close WinForms Host'))
+    const forceBtn = buttons.find(b => b.textContent?.includes('Force-Close Windows SSIS Editor'))
     expect(bringBtn).toBeDefined()
     expect(forceBtn).toBeDefined()
 
     // Clicking Bring Dialog to Front calls callback and shows confirmation status.
     await act(async () => { bringBtn!.click() })
     expect(onBringToFront).toHaveBeenCalledTimes(1)
-    expect(host.textContent).toContain('Brought the native Windows SSIS dialog to the foreground.')
+    expect(host.textContent).toContain('Brought the Windows SSIS editor to the foreground.')
 
-    // Clicking Force-Close WinForms Host invokes destructive recovery callback.
+    // Clicking Force-Close Windows SSIS Editor invokes destructive recovery callback.
     await act(async () => { forceBtn!.click() })
     expect(onForceClose).toHaveBeenCalledTimes(1)
   })
@@ -152,7 +152,7 @@ describe('WinFormsOverlay & SsisStudioService WinForms state', () => {
       ))
 
       const buttons = [...host.querySelectorAll('button')]
-      const forceBtn = buttons.find(b => b.textContent?.includes('Force-Close WinForms Host'))
+      const forceBtn = buttons.find(b => b.textContent?.includes('Force-Close Windows SSIS Editor'))
       const bringBtn = buttons.find(b => b.textContent?.includes('Bring Dialog to Front'))
       expect(forceBtn?.disabled).toBe(true)
       expect(bringBtn?.disabled).toBe(true)

@@ -8,6 +8,7 @@ import DockShell, { type PanelPlacementDefaults, type ReturnLocation, type Works
 import WorkbenchEditorArea from '../editor-groups/WorkbenchEditorArea'
 import { countLiveSqlConnections } from '../services/connection-availability'
 import './canvas/DataFlowView'
+import { preloadCanvasEngine } from './canvas/canvas-engine-loader'
 import SsisColumnLineagePane from './properties/SsisColumnLineagePane'
 import SsisPropertiesPane from './properties/SsisPropertiesPane'
 import { useDataFlowLineagePane } from './properties/useDataFlowLineagePane'
@@ -134,6 +135,11 @@ export default function SsisStudioShell({
   }, [statusNotice, dismissNotice, notifications])
 
   useSsisErrorToast(ssisStudio, notifications)
+
+  // Warm the PixiJS canvas engine chunk as soon as a solution/project/package opens so the first package draws immediately.
+  useEffect(() => {
+    if (workspace.kind !== 'none') preloadCanvasEngine()
+  }, [workspace.kind])
 
   const importSsisdbHandler = useCallback(() => {
     if (onImportSsisdb) { onImportSsisdb(); return }

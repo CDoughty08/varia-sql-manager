@@ -818,7 +818,9 @@ Messages).
   script `DECLARE` variables are referenced bare without `@`, so `@x` is always treated as a query parameter) or
   positional `?` placeholders, a **`Parameters (N)`** chip appears in the query bar (or open it from the Command Palette
   with **BigQuery: Open Query Parameters**). In narrow panes the Parameters and Session chips show icons to leave
-  room for the estimate, project and dataset. Use the popover to bind any of the 12 BigQuery scalar types (`STRING`,
+  room for the estimate, project and dataset. Session and Parameters use a plain frame for routine information.
+  A colored frame draws attention to a cost warning or a parameter error. Check the message inside for details.
+  Use Parameters to bind any of the 12 BigQuery scalar types (`STRING`,
   `INT64`, `FLOAT64`, `NUMERIC`, `BIGNUMERIC`, `BOOL`, `DATE`, `DATETIME`, `TIME`, `TIMESTAMP`, `BYTES`, `JSON`),
   `ARRAY<T>` lists (requiring at least one item or an explicit **Empty array**), an explicit **Empty string**
   (**Empty bytes** for `BYTES`), or `NULL`; pressing either again takes it back. Auto-discovered parameters start **Unset** and must be given a value (or `NULL`/empty string/empty

@@ -694,7 +694,7 @@ describe('GenericPropertyGrid modal wrapper', () => {
     act(() => { addBtn.click() })
 
     // WinForms escape hatch works
-    const wfBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('WinForms'))!
+    const wfBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('Open Windows SSIS Editor'))!
     act(() => { wfBtn.click() })
     expect(onOpenWinForms).toHaveBeenCalledTimes(1)
 

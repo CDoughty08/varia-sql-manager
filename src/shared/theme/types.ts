@@ -16,6 +16,8 @@ export interface ThemeSummary { id: string; name: string; source: 'builtin' | 'u
  * again), so a dismissed notice stays hidden across theme-only updates and a repeated action shows its notice again.
  */
 export interface ThemeState {
+  /** Last explicit mode choice in this session, including a repeat of the current mode. Never saved to appearance.json. */
+  modeChoiceId?: number
   revision: number; preference: ThemePreference; active: ResolvedTheme; fallback: boolean
   themes: ThemeSummary[]; problems: ThemeProblem[]; problemsOmitted: number; notice?: string; noticeId: number
 }

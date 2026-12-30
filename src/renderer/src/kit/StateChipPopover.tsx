@@ -1,4 +1,4 @@
-import { useCallback, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
+import { useCallback, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import { isNode, ssisDocumentOf } from '../core/focus'
 import { modalOpen } from '../core/modal'
@@ -20,6 +20,7 @@ export interface StateChipPopoverProps {
   readonly open: boolean
   /** `pressed` when a press outside closed it: what is pressed may take the focus right after. */
   readonly onOpenChange: (open: boolean, pressed?: boolean) => void
+  /** Only warning and error draw an alert frame. Info and success can still tint icons and the trigger. */
   readonly tone: StateChipTone
   /** Anchors the floating popover above (status bar) or below (toolbar/RunBar) the chip trigger. */
   readonly placement?: StatePopoverPlacement
@@ -50,6 +51,11 @@ export interface StateChipPopoverProps {
   readonly triggerOnPointerDown?: (event: ReactPointerEvent<HTMLButtonElement>) => void
   /** What the chip shows; needed unless `anchor` names another control. */
   readonly triggerContent?: ReactNode
+  /** Fit a toolbar popover beside its trigger, flipping above when needed. Include the scroll area's hidden content when measuring. */
+  readonly fitBelow?: { readonly scrollArea: RefObject<HTMLElement | null>; readonly onOverflow: (overflow: boolean) => void }
+  /** In a button dialog, ArrowDown opens it, keyboard focus starts on its first available button and cycles inside, and window blur dismisses it. */
+  readonly buttonDialog?: boolean
+  readonly popoverOnPointerDown?: (event: ReactPointerEvent<HTMLDivElement>) => void
   readonly popoverClassName?: string
   readonly popoverRole?: 'dialog' | 'alertdialog' | 'alert' | 'status' | 'region'
   readonly popoverAriaLabel?: string
@@ -110,6 +116,9 @@ export default function StateChipPopover({
   triggerDataAttributes,
   triggerOnPointerDown,
   triggerContent,
+  fitBelow,
+  buttonDialog = false,
+  popoverOnPointerDown,
   popoverClassName,
   popoverRole = 'dialog',
   popoverAriaLabel,
@@ -140,6 +149,8 @@ export default function StateChipPopover({
   }, [])
   const onOpenChangeRef = useRef(onOpenChange)
   onOpenChangeRef.current = onOpenChange
+  const fitBelowRef = useRef(fitBelow)
+  fitBelowRef.current = fitBelow
   const anchorRef = useRef(anchor)
   anchorRef.current = anchor
   const onFocusLostRef = useRef(onFocusLost)
@@ -183,6 +194,8 @@ export default function StateChipPopover({
     const frame = anchorRef.current ? documentOf(trigger)?.getBoundingClientRect() : undefined, page = frame?.width ? frame : undefined
     // Before it is measured: a question no wider than its document (`.ssis-stop-popover`).
     if (page) popover.style.setProperty('--document-room', `${Math.floor(page.width - 2 * VIEWPORT_MARGIN)}px`)
+    const fit = placement === 'below' && fitBelowRef.current
+    if (!fit && popover.style.maxHeight) popover.style.maxHeight = ''
     const pr = popover.getBoundingClientRect()
     const popW = pr.width || popover.offsetWidth || 260
     const popH = pr.height || popover.offsetHeight || 64
@@ -195,7 +208,18 @@ export default function StateChipPopover({
     const left = Math.round(Math.min(Math.max(VIEWPORT_MARGIN, rawLeft), maxLeft))
     popover.style.left = `${left}px`
 
-    if (placement === 'above') {
+    if (fit) {
+      // A list already cut down to fit must still be measured in full, or it oscillates between sizes.
+      const clipped = (element: HTMLElement | null) => element ? element.scrollHeight - element.clientHeight : 0
+      const height = (popover.offsetHeight || popH) + clipped(fit.scrollArea.current) + clipped(popover)
+      const gap = 4 + stackOffset
+      const below = vh - tr.bottom - gap - VIEWPORT_MARGIN, above = tr.top - gap - VIEWPORT_MARGIN
+      const up = height > below && above > below, maxHeight = Math.max(0, up ? above : below)
+      popover.style.top = `${up ? Math.max(VIEWPORT_MARGIN, tr.top - gap - height) : tr.bottom + gap}px`
+      popover.style.bottom = ''
+      popover.style.maxHeight = `${maxHeight}px`
+      fit.onOverflow(height > maxHeight)
+    } else if (placement === 'above') {
       const rawBottom = tr.top > 0 ? (vh - tr.top + TRIGGER_GAP + stackOffset) : (32 + stackOffset)
       const maxBottom = Math.max(VIEWPORT_MARGIN, vh - popH - VIEWPORT_MARGIN)
       const bottom = Math.round(Math.min(Math.max(VIEWPORT_MARGIN, rawBottom), maxBottom))
@@ -302,6 +326,11 @@ export default function StateChipPopover({
     }
   }, [effectiveOpen, visible, triggerNode, portaled, portalRoot, dismissOnOutsideClick, close, positionPopover])
 
+  // A list may change without resizing its constrained popover. Fit it before moving keyboard focus.
+  useLayoutEffect(() => {
+    if (canRenderPopover && fitBelow) positionPopover()
+  }, [canRenderPopover, fitBelow, positionPopover])
+
   useLayoutEffect(() => {
     if (!effectiveOpen) {
       wasPopoverOpenRef.current = false
@@ -310,20 +339,22 @@ export default function StateChipPopover({
     }
     if (!canRenderPopover) return
     if (portaled && triggerRef.current && isTriggerHidden(triggerRef.current)) return
-    const shouldFocus = autoFocusPopover || (autoFocusOnKeyboard && keyboardActivatedRef.current)
+    const shouldFocus = autoFocusPopover || ((autoFocusOnKeyboard || buttonDialog) && keyboardActivatedRef.current)
     keyboardActivatedRef.current = false
     if (shouldFocus && !wasPopoverOpenRef.current) {
       wasPopoverOpenRef.current = true
       const popover = popoverRef.current
       if (popover) {
         const firstFocusable = popover.querySelector<HTMLElement>('[data-autofocus]:not(:disabled)')
-          ?? popover.querySelector<HTMLElement>(focusableIn)
-        ;(firstFocusable ?? popover).focus({ preventScroll: true })
+          ?? popover.querySelector<HTMLElement>(buttonDialog ? 'button:not(:disabled):not([tabindex="-1"])' : focusableIn)
+        const target = firstFocusable ?? popover
+        if (buttonDialog) target.focus()
+        else target.focus({ preventScroll: true })
       }
     } else if (!wasPopoverOpenRef.current) {
       wasPopoverOpenRef.current = true
     }
-  }, [effectiveOpen, canRenderPopover, portaled, autoFocusPopover, autoFocusOnKeyboard])
+  }, [effectiveOpen, canRenderPopover, portaled, autoFocusPopover, autoFocusOnKeyboard, buttonDialog])
 
   useLayoutEffect(() => {
     if (!canRenderPopover) return
@@ -360,6 +391,11 @@ export default function StateChipPopover({
 
     const disposers: (() => void)[] = []
     if (dismissOnOutsideClick) {
+      if (buttonDialog) {
+        const onBlur = () => close(false)
+        view.addEventListener('blur', onBlur)
+        disposers.push(() => view.removeEventListener('blur', onBlur))
+      }
       const onPointerDown = (event: PointerEvent) => {
         const path = typeof event.composedPath === 'function' ? event.composedPath() : []
         const eventTarget = isNode(event.target) ? event.target : null
@@ -428,11 +464,18 @@ export default function StateChipPopover({
       resizeObs?.dispose()
       for (const dispose of disposers) dispose()
     }
-  }, [canRenderPopover, portaled, target, popoverId, placement, align, dismissOnOutsideClick, dismissOnModal, menus, positionPopover, close])
+  }, [canRenderPopover, portaled, target, popoverId, placement, align, dismissOnOutsideClick, dismissOnModal, menus, positionPopover, close, buttonDialog])
 
   const handleTriggerKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
     // A pointer press released off the button has no click to clear its activation state.
     if (event.key === 'Enter' || event.key === ' ') pointerDownRef.current = false
+    if (buttonDialog && !open && event.key === 'ArrowDown' && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
+      event.preventDefault()
+      pointerDownRef.current = false
+      keyboardActivatedRef.current = true
+      onOpenChange(true)
+      return
+    }
     if (event.key !== 'Escape' || !open) return
     event.preventDefault()
     event.stopPropagation()
@@ -442,6 +485,18 @@ export default function StateChipPopover({
   const handlePopoverKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     // Keep Enter local to the popover. Allow native button activation without invoking the modal's default action.
     if (event.key === 'Enter' && event.currentTarget.closest('[aria-modal="true"]')) event.stopPropagation()
+    if (buttonDialog && event.key === 'Tab' && !event.ctrlKey && !event.altKey && !event.metaKey) {
+      // A segmented control has one tab stop. Scroll the next stop into view in a short window.
+      const panel = event.currentTarget
+      const stops = [...panel.querySelectorAll<HTMLElement>(':is(button, [tabindex="0"]):not(:disabled, [tabindex="-1"])')]
+      if (!stops.length) return
+      const at = stops.indexOf(panel.ownerDocument.activeElement as HTMLElement)
+      const next = event.shiftKey ? (at <= 0 ? stops.length - 1 : at - 1) : (at + 1) % stops.length
+      event.preventDefault()
+      event.stopPropagation()
+      stops[next].focus()
+      return
+    }
     // It is last in the document, so Tab past its ends would go to the title bar or the status bar.
     if (event.key === 'Tab' && (anchored || tabCloses) && !event.ctrlKey && !event.altKey && !event.metaKey) {
       const popover = event.currentTarget, stops = [...popover.querySelectorAll<HTMLElement>(focusableIn)]
@@ -476,6 +531,7 @@ export default function StateChipPopover({
     tabIndex={-1}
     data-output-owner={outputOwner}
     data-ssis-doc-owner={ssisDocumentOf(triggerNode)}
+    onPointerDown={popoverOnPointerDown}
     onKeyDown={handlePopoverKeyDown}
     {...popoverDataAttributes}
   >
@@ -495,6 +551,7 @@ export default function StateChipPopover({
       title={triggerTitle}
       aria-label={triggerAriaLabel}
       disabled={triggerDisabled}
+      aria-haspopup={buttonDialog ? 'dialog' : undefined}
       aria-expanded={canRenderPopover}
       aria-controls={canRenderPopover ? popoverId : undefined}
       onPointerDown={event => {
@@ -504,9 +561,8 @@ export default function StateChipPopover({
       onClick={event => {
         const fromPointer = pointerDownRef.current
         pointerDownRef.current = false
-        if (!open && autoFocusOnKeyboard && !fromPointer && event.detail === 0) {
-          keyboardActivatedRef.current = true
-        }
+        if (open && buttonDialog) { close(true); return }
+        if (!open) keyboardActivatedRef.current = (autoFocusOnKeyboard || buttonDialog) && !fromPointer && event.detail === 0
         onOpenChange(!open)
       }}
       onKeyDown={handleTriggerKeyDown}

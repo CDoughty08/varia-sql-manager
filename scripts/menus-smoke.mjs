@@ -1240,8 +1240,8 @@ try {
   await expect.poll(clipboard).toBe(['1\ta\tNULL', '2\tb\tn2', '3\tc\tn3'].join(eol))
   await page.keyboard.press('Control+Shift+C')
   await expect.poll(clipboard).toBe(['Id\t(No column name)\tNote', '1\ta\tNULL', '2\tb\tn2', '3\tc\tn3'].join(eol))
-  // A column header selects the column; Edit › Copy goes through Electron's copy role to the grid.
-  await grid.getByRole('columnheader').nth(3).click()
+  // Click the label clear of Sort and Filter. Edit › Copy goes through Electron's copy role to the grid.
+  await grid.getByRole('columnheader').nth(3).click({ position: { x: 10, y: 10 } })
   await expect(selected()).toHaveCount(3)
   await choose('Edit', 'Copy')
   await expect.poll(clipboard).toBe(['NULL', 'n2', 'n3'].join(eol))

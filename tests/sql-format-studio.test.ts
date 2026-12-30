@@ -1003,6 +1003,8 @@ describe('SqlFormattingPreview & SqlFormattingStudio UI invariants (H1, M1, M5, 
         expect(copyBtn.disabled).toBe(false)
       })
 
+      expect(copyBtn.querySelector('.visually-hidden')?.textContent).toBe('Copy')
+      expect(copyBtn.title).toBe('Copy formatted SQL')
       // Canned sample: Apply MUST be disabled!
       expect(applyBtn).toBeDefined()
       expect(applyBtn.disabled).toBe(true)
@@ -1016,6 +1018,8 @@ describe('SqlFormattingPreview & SqlFormattingStudio UI invariants (H1, M1, M5, 
       await vi.waitFor(() => {
         expect(applyBtn.disabled).toBe(false)
       })
+
+      expect(sourceSelect.title).toBe('Current Editor SQL')
 
       // Backend returns verification abort -> BOTH Apply and Copy are disabled!
       nextResult = makeFormatResult('select 1', { aborted: true, abortReason: 'Verification failed' })
@@ -1071,7 +1075,9 @@ describe('SqlFormattingPreview & SqlFormattingStudio UI invariants (H1, M1, M5, 
         }))
       })
       const trigger = host.querySelector<HTMLButtonElement>('[data-sql-fmt-report-trigger="true"]')!
-      await vi.waitFor(() => { expect(trigger.textContent).toBe('Report · 2 issues') })
+      await vi.waitFor(() => { expect(trigger.textContent).toBe('2') })
+      expect(trigger.getAttribute('aria-label')).toBe('Formatting Report · 2 issues')
+      expect(trigger.title).toBe('Formatting Report · 2 issues')
       await act(async () => { trigger.click() })
       expect([...document.querySelectorAll('.sql-fmt-report-list li')].map(item => item.textContent)).toEqual(['Max line width: Too narrow.', 'Anchor spacing · disabledByDependency'])
     } finally {
@@ -3006,7 +3012,8 @@ describe('PR #1000 Round 2 code review regressions (MF2–3, SF1–9, Nits 2 & 4
 
       // While preview source is T-SQL Sample, last editor run skipped spans must NOT pollute the preview badge or popover (SF4)!
       const reportBtn = host.querySelector('[data-sql-fmt-report-trigger="true"]') as HTMLButtonElement
-      expect(reportBtn.textContent).toBe('Report')
+      expect(reportBtn.textContent).toBe('')
+      expect(reportBtn.title).toBe('Formatting Report')
       expect(reportBtn.getAttribute('aria-label')).toBe('Formatting Report')
 
       // Switch preview source to Current Editor SQL -> now last editor run skipped spans ARE counted and surfaced in popover!
@@ -3015,7 +3022,8 @@ describe('PR #1000 Round 2 code review regressions (MF2–3, SF1–9, Nits 2 & 4
         sourceSelect.value = 'currentEditor'
         sourceSelect.dispatchEvent(new Event('change', { bubbles: true }))
       })
-      expect(reportBtn.textContent).toBe('Report · 1 issue')
+      expect(reportBtn.textContent).toBe('1')
+      expect(reportBtn.title).toBe('Formatting Report · 1 issue')
       expect(reportBtn.getAttribute('aria-label')).toBe('Formatting Report · 1 issue')
       await act(async () => { reportBtn.click() })
       expect(document.querySelector('[data-last-run-report="true"]')?.textContent).toContain('unsupportedConstruct')
@@ -3973,7 +3981,8 @@ describe('PR #1000 Round 2 code review regressions (MF2–3, SF1–9, Nits 2 & 4
           sourceSelect.dispatchEvent(new Event('change', { bubbles: true }))
         })
         await vi.waitFor(() => {
-          expect(reportBtn.textContent).toBe('Report')
+          expect(reportBtn.textContent).toBe('')
+          expect(reportBtn.title).toBe('Formatting Report')
         })
         expect(host.querySelector('.sql-fmt-feedback-strip')?.textContent ?? '').not.toContain('Syntax error in Tab B')
       }
@@ -4278,6 +4287,9 @@ describe('PR #1000 Round 2 code review regressions (MF2–3, SF1–9, Nits 2 & 4
       expect(formatSpy).toHaveBeenCalledTimes(callsBeforeSwitch)
       expect(host.querySelector('[data-empty-current-editor="true"]')?.textContent).toContain('Active editor is empty')
       expect(host.querySelector('.sql-fmt-preview-status-text')?.textContent).toBe('Active editor is empty')
+      const report = host.querySelector('[data-sql-fmt-report-trigger="true"]')!
+      expect(report.getAttribute('aria-label')).toBe('Formatting Report')
+      expect(report.querySelector('[data-icon]')?.getAttribute('data-icon')).toBe('info')
       expect(host.textContent).not.toContain('dbo.Orders')
       const applyBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Apply to query') as HTMLButtonElement
       const copyBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Copy') as HTMLButtonElement
