@@ -72,6 +72,10 @@ internal static class SsisChecks
             && SsisSql.Describe("project", render) == string.Join("\n", SsisSql.Statements("project", render).Select(statement => statement.Text)),
             "each describe view marks every statement that lists rows (the catalog's properties and customized logging levels, a project's packages, parameters, references, environments, bindings and binding variables, a package's parameters, an environment's variables, the catalog's packages), so the lint bounds each one: "
             + string.Join("; ", unmarked));
+        var previews = SsisSql.Statements("packageExecute", render).Single(statement => statement.Text.Contains("[environment_variables]", StringComparison.Ordinal)).Text;
+        check(previews.Contains("CASE WHEN v.sensitive = 1 OR used.masked = 1 THEN NULL ELSE v.value END", StringComparison.Ordinal)
+            && previews.Split("v.value").Length == 2 && previews.Contains("op.sensitive = 1 AND op.value_type = 'R'", StringComparison.Ordinal),
+            "Execute Package reads a variable's value only past the test for sensitive parameters that use it");
         // The tree's SSIS listings follow the same rules, in every filter shape they take.
         var tree = new List<string>();
         foreach (var id in new[] { "ssisFolders", "ssisProjects", "ssisEnvironments", "ssisPackages" })

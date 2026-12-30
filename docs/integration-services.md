@@ -63,7 +63,8 @@ Right-click a package in Object Explorer and choose **Execute…** (or click **E
 **Re-run…** on any past run page) to open an **Execute Package** document tab (`ssisExecutePackage`, non-modal, with a docked
 T-SQL **Script** drawer):
 
-- **Execution options**: pick a project **Environment** reference (previewing environment variable values from the catalog),
+- **Execution options**: pick a project **Environment** reference (previewing environment variable values from the catalog, masked when the variable or any
+  parameter of the project that uses it is sensitive),
   save/load/delete **Presets ▾** (persisted atomically to `<userData>/ssis-execute-presets.json` with zero plaintext secrets — sensitive parameters and secret-bearing tokens across both parameter overrides including `CM.*` and property overrides are never written to disk, and missing secrets are highlighted inline before execution), toggle **32-bit Runtime** (`@use32bitruntime`), and choose whether to **Open live run monitor after starting**.
 - **Parameters** & **Connection Managers**: `CM.<Manager>.<Property>` parameters are grouped into a master-detail Connection
   Managers tab while regular project and package parameters stay searchable with an **Overridden Only** filter, sensitive value

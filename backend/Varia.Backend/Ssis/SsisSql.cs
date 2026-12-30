@@ -179,8 +179,12 @@ internal static partial class SsisSql
             (Parameters("30", "@name"), true),
             ("SELECT TOP (@take) r.reference_id, r.reference_type, r.environment_folder_name, r.environment_name, r.validation_status FROM [catalog].[environment_references] AS r "
                 + "WHERE r.project_id = @project_id ORDER BY r.reference_id;", true),
-            ("SELECT TOP (@take) ef.name, e.name, v.name, v.type, v.sensitive, CASE WHEN v.sensitive = 1 THEN NULL ELSE v.value END "
+            // A plain variable that a sensitive parameter of the project uses is withheld too. The server decides, over every
+            // parameter, so a cut parameter list cannot uncover a value; UPPER because the dialog matches names without case.
+            ("SELECT TOP (@take) ef.name, e.name, v.name, v.type, v.sensitive, CASE WHEN v.sensitive = 1 OR used.masked = 1 THEN NULL ELSE v.value END, used.masked "
                 + "FROM [catalog].[environment_variables] AS v "
+                + "CROSS APPLY (SELECT CONVERT(bit, CASE WHEN EXISTS (SELECT 1 FROM [catalog].[object_parameters] AS op WHERE op.project_id = @project_id AND op.sensitive = 1 "
+                + "AND op.value_type = 'R' AND UPPER(op.referenced_variable_name) = UPPER(v.name)) THEN 1 ELSE 0 END) AS masked) AS used "
                 + "JOIN [catalog].[environments] AS e ON e.environment_id = v.environment_id "
                 + "JOIN [catalog].[folders] AS ef ON ef.folder_id = e.folder_id "
                 + "WHERE EXISTS (SELECT 1 FROM [catalog].[environment_references] AS r WHERE r.project_id = @project_id AND r.environment_name = e.name "

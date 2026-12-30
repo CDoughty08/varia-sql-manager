@@ -767,9 +767,10 @@ internal sealed class SsisService : IDisposable
                 while (await reader.ReadAsync(token))
                 {
                     var sensitive = reader.GetBoolean(4);
-                    var val = sensitive ? null : Variant(reader.GetValue(5));
+                    var masked = reader.GetBoolean(6);
+                    var val = sensitive || masked ? null : Variant(reader.GetValue(5));
                     if (!budget.Take(envVars.Count, rows, reader.GetString(0).Length + reader.GetString(1).Length + reader.GetString(2).Length + (val?.Length ?? 0))) break;
-                    envVars.Add(new(reader.GetString(0), reader.GetString(1), reader.GetString(2), reader.GetString(3), sensitive, val));
+                    envVars.Add(new(reader.GetString(0), reader.GetString(1), reader.GetString(2), reader.GetString(3), sensitive, val, masked));
                 }
                 await reader.NextResultAsync(token);
                 var customLevels = new List<SsisCustomizedLoggingLevelDto>();

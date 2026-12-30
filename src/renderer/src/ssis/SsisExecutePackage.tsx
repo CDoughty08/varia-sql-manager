@@ -32,10 +32,12 @@ import { samePackage, unconfirmedStartMessage } from './launch-outcome'
 import { referenceFolder, sensitiveMask } from './properties-view'
 import type { ExecutePackageDraft, ExecutePackageTab, SsisExecutePackageService, SsisExecutePackageState } from './SsisExecutePackageService'
 
-function ParameterValueInput({ id, parameter, displayValue, hasValue, overrideValue, missing, problem, disabled, onChange }: {
+function ParameterValueInput({ id, parameter, displayValue, masked, hasValue, overrideValue, missing, problem, disabled, onChange }: {
   readonly id: string
   readonly parameter: SsisParameter
   readonly displayValue: string
+  /** The environment's value is withheld; the mask is only a placeholder, so typing never adds to it. */
+  readonly masked: boolean | undefined
   /** Whether the catalog, environment or design default provides a value when not overridden. */
   readonly hasValue: boolean
   readonly overrideValue: string | undefined
@@ -46,21 +48,21 @@ function ParameterValueInput({ id, parameter, displayValue, hasValue, overrideVa
   readonly onChange: (value: string | undefined) => void
 }) {
   const overridden = overrideValue !== undefined
-  const value = overridden ? overrideValue : (parameter.sensitive ? '' : displayValue)
+  const value = overridden ? overrideValue : (parameter.sensitive || masked ? '' : displayValue)
   const wrong = { 'aria-invalid': missing || !!problem || undefined, 'aria-errormessage': problem && `${id}-problem`, title: problem }
   if (parameter.dataType === 'Boolean' && !parameter.sensitive) {
     const normalized = value.trim().toLowerCase()
     return <select id={id} className="property-input ssis-exec-input"
       value={normalized === 'true' || normalized === '1' || normalized === '-1' ? 'True' : normalized === 'false' || normalized === '0' ? 'False' : ''}
       disabled={disabled} {...wrong} onChange={event => onChange(event.target.value === '' ? undefined : event.target.value)}>
-      <option value="">(Choose)</option>
+      <option value="">{masked ? sensitiveMask : '(Choose)'}</option>
       <option value="True">True</option>
       <option value="False">False</option>
     </select>
   }
   return <input id={id} className="property-input ssis-exec-input" type={parameter.sensitive ? 'password' : 'text'} spellCheck={false}
     autoComplete="off" maxLength={ssisLimits.value} value={value} disabled={disabled} {...wrong}
-    placeholder={parameter.sensitive ? (overridden ? 'New sensitive value' : hasValue ? sensitiveMask : (missing ? 'Required value' : '')) : (missing ? 'Required value' : '')}
+    placeholder={parameter.sensitive ? (overridden ? 'New sensitive value' : hasValue ? sensitiveMask : (missing ? 'Required value' : '')) : (missing ? 'Required value' : masked ? sensitiveMask : '')}
     onChange={event => onChange(event.target.value)} />
 }
 
@@ -207,7 +209,7 @@ function ParametersTab({ state, model, service, regular, invalid, reference, rev
                 </div></td>
                 <td data-wrap="never">{parameter.dataType}</td>
                 <td>
-                  <ParameterValueInput id={inputId} parameter={parameter} displayValue={resolved.displayValue} hasValue={resolved.source !== 'none'} overrideValue={overrideValue}
+                  <ParameterValueInput id={inputId} parameter={parameter} displayValue={resolved.displayValue} masked={resolved.masked} hasValue={resolved.source !== 'none'} overrideValue={overrideValue}
                     missing={missingValue} problem={problem} disabled={state.executing} onChange={value => service.setOverride(state.id, key, value)} />
                 </td>
                 <SourceCell id={inputId} label={resolved.sourceLabel} problem={problem} dataType={parameter.dataType} value={overrideValue} />
@@ -297,7 +299,7 @@ function ConnectionManagersTab({ state, model, service, groups, invalid, referen
                 </div></td>
                 <td data-wrap="never">{objectType === 20 ? 'Project' : 'Package'}</td>
                 <td>
-                  <ParameterValueInput id={inputId} parameter={parameter} displayValue={resolved.displayValue} hasValue={resolved.source !== 'none'} overrideValue={overrideValue}
+                  <ParameterValueInput id={inputId} parameter={parameter} displayValue={resolved.displayValue} masked={resolved.masked} hasValue={resolved.source !== 'none'} overrideValue={overrideValue}
                     missing={missingValue} problem={problem} disabled={state.executing} onChange={value => service.setOverride(state.id, key, value)} />
                 </td>
                 <SourceCell id={inputId} label={resolved.sourceLabel} problem={problem} dataType={parameter.dataType} value={overrideValue} />
