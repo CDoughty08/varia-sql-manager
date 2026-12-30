@@ -103,8 +103,8 @@ describe("the Agent overview's checks", () => {
       jobs: [job('ETL', { outcome: 0, lastRun: '2026-11-23T02:00:00' }), job('Log backup', { outcome: 0, lastRun: '2026-11-23T11:45:00', status: 3 }),
         job('Old failure', { outcome: 0, lastRun: '2026-11-20T02:00:00' }), job('Fine')]
     }))
-    expect(check).toMatchObject({ severity: 'error', title: '2 jobs failed in the last 24 hours', fix: { label: 'Show them', action: { kind: 'failedJobs' } } })
-    expect(check.detail).toBe('ETL and Log backup (retrying). Counted by when the failed run started; Show them lists every job whose last run failed.')
+    expect(check).toMatchObject({ severity: 'error', title: '2 jobs failed in the last 24 hours', fix: { label: 'Show Them', action: { kind: 'failedJobs' } } })
+    expect(check.detail).toBe('ETL and Log backup (retrying). Counted by when the failed run started; Show Them lists every job whose last run failed.')
     expect(check.objects).toEqual([{ kind: 'job', name: 'ETL' }, { kind: 'job', name: 'Log backup' }])
     // Without the server's clock every failed last run counts, said without a window.
     expect(failedCheck(facts({ serverNow: undefined, jobs: [job('Old failure', { outcome: 0, lastRun: '2026-11-20T02:00:00' })] })).title).toBe('1 job failed')
@@ -112,7 +112,7 @@ describe("the Agent overview's checks", () => {
     expect(failedCheck(facts({ reads: { ...allRead, jobs: { state: 'PERMISSION_DENIED', message: 'refused' } } }))).toMatchObject({ severity: 'unread', detail: 'refused' })
   })
 
-  it('flags jobs whose owner cannot log in, with Change owner for exactly those jobs, and only for sysadmin', () => {
+  it('flags jobs whose owner cannot log in, with Change Owner for exactly those jobs, and only for sysadmin', () => {
     const check = ownerCheck(facts({ jobs: [job('Purge audit rows', { owner: 'CONTOSO\\jsmith', ownerState: 1 }), job('Nightly')] }))
     expect(check).toMatchObject({ severity: 'warning', title: '1 job is owned by a disabled login' })
     expect(check.detail).toBe('Purge audit rows is owned by CONTOSO\\jsmith. A job whose owner cannot log in fails when it starts.')
@@ -158,12 +158,12 @@ describe("the Agent overview's checks", () => {
     expect(historyCheck(facts({ historyMaxRows: undefined, reads: { ...allRead, properties: { state: 'AGENT_DISABLED' } } }))).toMatchObject({ severity: 'unread' })
   })
 
-  it('lists the missing recommended alerts, offers Add recommended alerts only to sysadmin, and is not checked off Windows', () => {
+  it('lists the missing recommended alerts, offers Add Recommended Alerts only to sysadmin, and is not checked off Windows', () => {
     const present = facts().alerts.filter(alert => [17, 24].includes(alert.severity) || alert.messageId === 823)
     const check = alertsCheck(facts({ alerts: present }))
     expect(check).toMatchObject({ severity: 'warning', title: 'Recommended alerts are missing', fix: { label: 'Add Recommended Alerts…', action: { kind: 'recommendedAlerts' } } })
     expect(check.detail).toBe('Missing: severity 019, 020, 021, 022, 023 and 025, and errors 824 and 825. Severity 017 and 024, and error 823 exist.')
-    // An alert on the same severity under another name counts, as Add recommended alerts' own dialog counts it.
+    // An alert on the same severity under another name counts, as Add Recommended Alerts' own dialog counts it.
     expect(alertsCheck(facts({ alerts: [...facts().alerts.slice(1), { name: 'Sev 17 renamed', enabled: true, messageId: 0, severity: 17, notifies: false }] })).severity).toBe('ok')
     expect(alertsCheck(facts({ sysadmin: false, alerts: present })).fix).toBeUndefined()
     // A recommended alert that exists but is disabled never fires: named, and a warning even when none is missing.
@@ -235,9 +235,9 @@ describe("the Agent overview's tiles and header", () => {
       alerts: [{ name: 'Severity 017', enabled: true, messageId: 0, severity: 17, notifies: true, lastOccurred: '2026-11-20T10:00:00' }, { name: 'Old', enabled: true, messageId: 823, severity: 0, notifies: true, lastOccurred: '2026-10-01T00:00:00' }]
     }))
     expect(tiles).toEqual([
-      { id: 'jobs', label: 'Total jobs', value: '3', detail: '2 enabled' },
+      { id: 'jobs', label: 'Total Jobs', value: '3', detail: '2 enabled' },
       { id: 'failed', label: 'Failed (24 h)', value: '1', detail: 'ETL', tone: 'error' },
-      { id: 'running', label: 'Running now', value: '1', detail: 'Index', tone: 'accent' },
+      { id: 'running', label: 'Running Now', value: '1', detail: 'Index', tone: 'accent' },
       { id: 'alerts', label: 'Alerts (7 d)', value: '2', detail: '1 fired this week' }
     ])
     const unreadTiles = overviewTiles(facts({ reads: { ...allRead, jobs: { state: 'PERMISSION_DENIED' }, alerts: { state: 'platform' } } }))
@@ -288,7 +288,7 @@ describe('the Agent overview document', () => {
     descriptor: { rowsAvailable: rows.length }
   }) as unknown as LiveTable
 
-  it("says why Job Activity Monitor opened no Change owner form for the overview's jobs", async () => {
+  it("says why Job Activity Monitor opened no Change Owner form for the overview's jobs", async () => {
     const fixture = overview()
     const id = fixture.jobActivity.open('c1')
     const many = Array.from({ length: 101 }, (_, at) => ({ id: `J${at}`, name: `Job ${at}`, status: '', lastRun: '', owner: 'old' }))
@@ -296,7 +296,7 @@ describe('the Agent overview document', () => {
     expect(fixture.jobActivity.get(id)!.form).toBeUndefined()
   })
 
-  it("retries a failed Change owner form for the overview's jobs, not the monitor's selection", async () => {
+  it("retries a failed Change Owner form for the overview's jobs, not the monitor's selection", async () => {
     const fixture = overview()
     const id = fixture.jobActivity.open('c1')
     const given = [{ id: 'J1', name: 'Purge', status: '', lastRun: '', owner: 'old' }]
@@ -362,7 +362,7 @@ describe('the Agent overview document', () => {
     fixture.overviewFixes.agentProperties.mockImplementationOnce(() => { throw new Error('Expand the server in Object Explorer until its SQL Server Agent node shows, then try again.') })
     await fixture.agentOverview.fix(id, { kind: 'agentProperties' })
     expect(documentToast(fixture.notifications, id)).toMatch(/^Agent Overview - c1\.example: Expand the server/)
-    // Check again asks for a sample now.
+    // Check Again asks for a sample now.
     const before = handle.refreshes
     await fixture.commands.execute('agent.refreshOverview', { tabId: id }, 'toolbar')
     expect(handle.refreshes).toBe(before + 1)
@@ -406,7 +406,7 @@ describe("the Agent overview's fixes", () => {
     expect(fixture.documents.active).toMatchObject({ connectionId: 'c1', kind: 'agentOperators' })
   })
 
-  it('opens Job Activity Monitor on Failed, and Change owner for at most the bulk limit, saying so', async () => {
+  it('opens Job Activity Monitor on Failed, and Change Owner for at most the bulk limit, saying so', async () => {
     const { fixture, fixes: run } = fixes()
     run.failedJobs('c1')
     const id = fixture.documents.active!.id
@@ -417,7 +417,7 @@ describe("the Agent overview's fixes", () => {
     expect(fixture.jobActivity.get(id)!.form!.jobs).toHaveLength(100)
   })
 
-  it("opens the job's Notifications section, Add recommended alerts and the Schedules document", () => {
+  it("opens the job's Notifications section, Add Recommended Alerts and the Schedules document", () => {
     const { fixture, fixes: run } = fixes()
     run.openJob('c1', 'Nightly', 'notifications')
     const job = fixture.documents.active!.id
@@ -521,9 +521,9 @@ describe('AgentOverview UI (AP-3)', () => {
     const tileButtons = Array.from(host.querySelectorAll<HTMLButtonElement>('.agent-overview-tile'))
     expect(tileButtons).toHaveLength(4)
     expect(tileButtons.map(b => b.getAttribute('aria-label'))).toEqual([
-      expect.stringContaining('Total jobs: 2'),
+      expect.stringContaining('Total Jobs: 2'),
       expect.stringContaining('Failed (24 h): 1'),
-      expect.stringContaining('Running now: 0'),
+      expect.stringContaining('Running Now: 0'),
       expect.stringContaining('Alerts (7 d): —')
     ])
     const openSpy = vi.spyOn(fixture.agentOverview, 'openTile')

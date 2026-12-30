@@ -65,8 +65,8 @@ function SigningRows({ open, model, draft, editable }: { open: PageProps['open']
       </select></div>
   }
   return <>
-    {row('certificate', 'Certificate name', model.certificates)}
-    {row('asymmetricKey', 'Asymmetric key name', model.asymmetricKeys)}
+    {row('certificate', 'Certificate Name', model.certificates)}
+    {row('asymmetricKey', 'Asymmetric Key Name', model.asymmetricKeys)}
   </>
 }
 
@@ -101,9 +101,9 @@ function CredentialRows({ open, model, draft, enabled, editable, note }: { open:
   }
   return <>
     <div className="property-row"><label className="checkbox-label"><input type="checkbox" checked={enabled.mapCredential && draft.mapCredential} disabled={!usable}
-      onChange={event => dialogs.updateDraft({ mapCredential: event.target.checked })} /><span>Map to Credential</span></label>
+      onChange={event => dialogs.updateDraft({ mapCredential: event.target.checked })} /><span>Map to credential</span></label>
       <div className="new-login-inline">
-        <select aria-label="Credential to map" value={draft.credential} disabled={!enabled.credential || !editable} onChange={event => dialogs.updateDraft({ credential: event.target.value })}>
+        <select aria-label="Credential to Map" value={draft.credential} disabled={!enabled.credential || !editable} onChange={event => dialogs.updateDraft({ credential: event.target.value })}>
           {!listed && <option value={draft.credential}>{draft.credential ? displayText(draft.credential) : ''}</option>}
           {model.credentials.map(credential => <option key={credential.name} value={credential.name}>{displayText(credential.name)}</option>)}
         </select>
@@ -200,7 +200,7 @@ export function NewLoginGeneralPage({ open, editable }: PageProps) {
   const epoch = open.secretEpoch ?? 0
   return <div className="new-login-page">
     <fieldset className="property-grid new-login-fields" disabled={!editable}>
-      <div className="property-row"><label htmlFor="new-login-name">Login name</label>
+      <div className="property-row"><label htmlFor="new-login-name">Login Name</label>
         <div className="new-login-inline">
           <input id="new-login-name" {...invalid(open, 'new-login-name')} type="text" autoComplete="off" spellCheck={false} maxLength={actionLimits.newName} value={draft.name} onChange={event => dialogs.updateDraft(renameLogin(draft, event.target.value))} />
           <button type="button" disabled={!enabled.search} onClick={() => setSearching(true)}>Search…</button>
@@ -209,7 +209,7 @@ export function NewLoginGeneralPage({ open, editable }: PageProps) {
       <div className="new-login-sql">
         <div className="property-row"><label htmlFor="new-login-password">Password</label>
           <PasswordField key={`password-${epoch}`} id="new-login-password" {...invalid(open, 'new-login-password')} maxLength={passwordFieldLength} disabled={!enabled.password} onValue={value => dialogs.setSecret('password', value)} /></div>
-        <div className="property-row"><label htmlFor="new-login-confirm">Confirm password</label>
+        <div className="property-row"><label htmlFor="new-login-confirm">Confirm Password</label>
           <div className="new-login-confirm">
             <PasswordField key={`confirm-${epoch}`} id="new-login-confirm" {...invalid(open, 'new-login-confirm')} maxLength={passwordFieldLength} disabled={!enabled.password} aria-describedby={matched ? 'new-login-match' : undefined}
               onValue={value => dialogs.setSecret('confirm', value)} />
@@ -217,7 +217,7 @@ export function NewLoginGeneralPage({ open, editable }: PageProps) {
           </div></div>
         {enabled.policy && <>
           <label className="checkbox-label"><input type="checkbox" checked={false} disabled /><span>Specify old password</span></label>
-          <div className="property-row"><label htmlFor="login-old-password">Old password</label><input id="login-old-password" type="password" disabled defaultValue="" /></div>
+          <div className="property-row"><label htmlFor="login-old-password">Old Password</label><input id="login-old-password" type="password" disabled defaultValue="" /></div>
           <label className="checkbox-label"><input type="checkbox" checked={enabled.checkPolicy && draft.checkPolicy} disabled={!enabled.checkPolicy}
             onChange={event => dialogs.updateDraft({ checkPolicy: event.target.checked })} /><span>Enforce password policy</span></label>
           <label className="checkbox-label"><input type="checkbox" checked={enabled.checkExpiration && draft.checkExpiration} disabled={!enabled.checkExpiration}
@@ -229,12 +229,12 @@ export function NewLoginGeneralPage({ open, editable }: PageProps) {
       </div>
       {offeredAuths(model.server).includes('certificate') && <SigningRows open={open} model={model} draft={draft} editable={editable} />}
       <CredentialRows open={open} model={model} draft={draft} enabled={enabled} editable={editable} />
-      <div className="property-row"><label htmlFor="new-login-database">Default database</label>
+      <div className="property-row"><label htmlFor="new-login-database">Default Database</label>
         <select id="new-login-database" {...invalid(open, 'new-login-database')} value={draft.defaultDatabase} disabled={!enabled.defaults} onChange={event => dialogs.updateDraft({ defaultDatabase: event.target.value })}>
           <UnlistedOption value={draft.defaultDatabase} listed={model.databases} />
           {model.databases.map(database => <option key={database.name} value={database.name}>{displayText(database.name)}</option>)}
         </select></div>
-      <div className="property-row"><label htmlFor="new-login-language">Default language</label>
+      <div className="property-row"><label htmlFor="new-login-language">Default Language</label>
         <select id="new-login-language" {...invalid(open, 'new-login-language')} value={draft.defaultLanguage ?? ''} disabled={!enabled.defaults} onChange={event => dialogs.updateDraft({ defaultLanguage: event.target.value || undefined })}>
           <option value="">{'<default>'}</option>
           <UnlistedOption value={draft.defaultLanguage} listed={model.languages} />
@@ -273,7 +273,7 @@ function LoginPropertiesGeneral({ open, editable }: PageProps) {
   return <div className="new-login-page">
     <LoginBlockedNote open={open} />
     <fieldset className="property-grid new-login-fields" disabled={!editable || blocked}>
-      <div className="property-row"><label htmlFor="new-login-name">Login name</label>
+      <div className="property-row"><label htmlFor="new-login-name">Login Name</label>
         <div className="new-login-inline">
           <input id="new-login-name" type="text" readOnly value={draft.name} aria-describedby={kind ? 'login-properties-kind' : undefined} />
           <button type="button" disabled>Search…</button>
@@ -283,7 +283,7 @@ function LoginPropertiesGeneral({ open, editable }: PageProps) {
       <div className="new-login-sql">
         <div className="property-row"><label htmlFor="new-login-password">Password</label>
           <PasswordField key={`password-${epoch}`} id="new-login-password" {...invalid(open, 'new-login-password')} maxLength={passwordFieldLength} disabled={!enabled.password} aria-describedby={sql ? 'login-properties-keep' : undefined} onValue={value => dialogs.setSecret('password', value)} /></div>
-        <div className="property-row"><label htmlFor="new-login-confirm">Confirm password</label>
+        <div className="property-row"><label htmlFor="new-login-confirm">Confirm Password</label>
           <div className="new-login-confirm">
             <PasswordField key={`confirm-${epoch}`} id="new-login-confirm" {...invalid(open, 'new-login-confirm')} maxLength={passwordFieldLength} disabled={!enabled.password} aria-describedby={matched ? 'new-login-match' : undefined}
               onValue={value => dialogs.setSecret('confirm', value)} />
@@ -291,7 +291,7 @@ function LoginPropertiesGeneral({ open, editable }: PageProps) {
           </div></div>
         <label className="checkbox-label"><input type="checkbox" checked={sql && draft.specifyOld} disabled={!sql}
           onChange={event => dialogs.updateDraft({ specifyOld: event.target.checked })} /><span>Specify old password</span></label>
-        <div className="property-row"><label htmlFor="login-old-password">Old password</label>
+        <div className="property-row"><label htmlFor="login-old-password">Old Password</label>
           <PasswordField key={`old-${epoch}`} id="login-old-password" {...invalid(open, 'login-old-password')} maxLength={passwordFieldLength} disabled={!enabled.oldPassword} onValue={value => dialogs.setSecret('oldPassword', value)} /></div>
         <label className="checkbox-label"><input type="checkbox" checked={enabled.checkPolicy && draft.checkPolicy} disabled={!enabled.checkPolicy}
           onChange={event => dialogs.updateDraft({ checkPolicy: event.target.checked })} /><span>Enforce password policy</span></label>
@@ -303,12 +303,12 @@ function LoginPropertiesGeneral({ open, editable }: PageProps) {
       </div>
       {(auth === 'certificate' || auth === 'asymmetricKey' || offeredAuths(model.server).includes('certificate')) && <SigningRows open={open} model={model} draft={draft} editable={false} />}
       <CredentialRows open={open} model={model} draft={draft} enabled={{ mapCredential: enabled.mapCredential, credential: enabled.credential }} editable={editable && !blocked} note={enabled.mapCredential ? undefined : newLoginMessages.credentialsEntra} />
-      <div className="property-row"><label htmlFor="new-login-database">Default database</label>
+      <div className="property-row"><label htmlFor="new-login-database">Default Database</label>
         <select id="new-login-database" {...invalid(open, 'new-login-database')} value={draft.defaultDatabase} onChange={event => dialogs.updateDraft({ defaultDatabase: event.target.value })}>
           <UnlistedOption value={draft.defaultDatabase} listed={model.databases} />
           {model.databases.map(database => <option key={database.name} value={database.name}>{displayText(database.name)}</option>)}
         </select></div>
-      <div className="property-row"><label htmlFor="new-login-language">Default language</label>
+      <div className="property-row"><label htmlFor="new-login-language">Default Language</label>
         <select id="new-login-language" {...invalid(open, 'new-login-language')} value={draft.defaultLanguage ?? ''} onChange={event => dialogs.updateDraft({ defaultLanguage: event.target.value || undefined })}>
           {draft.defaultLanguage === undefined && <option value="" disabled>{''}</option>}
           <UnlistedOption value={draft.defaultLanguage} listed={model.languages} />

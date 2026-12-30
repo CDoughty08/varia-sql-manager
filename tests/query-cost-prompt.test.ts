@@ -49,7 +49,7 @@ function QueryHarness({ tabId }: { readonly tabId: string }) {
   return createElement('div', { className: 'query-split-host', ref: host, 'data-query-document': tabId },
     createElement('div', { className: 'query-split', inert: asking ? true : undefined },
       createElement('textarea', { 'aria-label': `Editor ${tabId}` }),
-      createElement('div', { popover: 'manual', 'aria-label': `Output progress ${tabId}` }),
+      createElement('div', { popover: 'manual', 'aria-label': `Output Progress ${tabId}` }),
       createElement('div', { 'data-output-panel': 'results', 'data-output-owner': tabId, tabIndex: -1 },
         createElement('button', { 'data-output-tab': '', 'aria-selected': 'true' }, 'Results'))),
     createElement(QueryCostPrompt, { tabId, name: `Query ${tabId}`, host }))
@@ -745,7 +745,7 @@ describe('QueryCostPrompt (a query tab\'s BigQuery cost prompt, over its own edi
     await expect(answer).resolves.toEqual({ run: false })
   })
 
-  it("opens Options at its setting from Cost settings…, in a popout too, once it has answered Cancel and given its query back focus", async () => {
+  it("opens Options at its setting from Cost Settings…, in a popout too, once it has answered Cancel and given its query back focus", async () => {
     for (const where of ['main', 'popout'] as const) {
       const { costPrompts, workbench, execute } = makeWorkbench()
       const doc = where === 'main' ? document : document.implementation.createHTMLDocument('Popout')
@@ -758,7 +758,7 @@ describe('QueryCostPrompt (a query tab\'s BigQuery cost prompt, over its own edi
       expect(view.host().querySelector('.query-split[inert]'), where).not.toBeNull()
       const seen: { focus: Element | null; waiting: boolean }[] = []
       execute.mockImplementation(async () => { seen.push({ focus: doc.activeElement, waiting: !!view.host().querySelector('.query-split[inert]') }) })
-      await act(async () => { button(view.form()!, 'Cost settings…').click() })
+      await act(async () => { button(view.form()!, 'Cost Settings…').click() })
       await expect(answer, where).resolves.toEqual({ run: false })
       expect(execute, where).toHaveBeenCalledExactlyOnceWith('preferences.options', { setting: 'queryExecution.bigQuery.costPrompt' }, 'api')
       // Answered before Options opens: the prompt is gone, its query no longer waits, and focus is back on its editor.
@@ -1109,7 +1109,7 @@ describe('QueryCostPrompt (a query tab\'s BigQuery cost prompt, over its own edi
     expect(outputHeld(f, 'output.goToResult')).toBe(false)
   })
 
-  it("sends focus meant for its output (Output hidden in the Query Bar) to the prompt", async () => {
+  it("sends focus meant for its output (Output Hidden in the Query Bar) to the prompt", async () => {
     const { costPrompts, workbench } = makeWorkbench()
     const view = mountQuery(workbench, 't1')
     const elsewhere = document.body.appendChild(document.createElement('input'))

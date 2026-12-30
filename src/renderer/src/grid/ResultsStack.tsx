@@ -301,9 +301,9 @@ export function FilterChips({ tabId, entry, name, sort, refocus }: { tabId: stri
     onFocus={event => reveal(event.target)} onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.scrollLeft = 0 }}>
     {sort.filters.map((item, at) => <span key={at} className="rs-filter" title={item.label}>
       <Icon name="filter" /><span className="rs-filter-text">{item.label}</span>
-      <button type="button" className="icon-button rs-filter-remove" aria-label={`Remove filter ${item.label}`} title="Remove filter" onClick={() => { if (at === sort.filters.length - 1) refocus(); results.removeFilter(tabId, entry.key, at) }}><Icon name="close" /></button>
+      <button type="button" className="icon-button rs-filter-remove" aria-label={`Remove Filter ${item.label}`} title="Remove Filter" onClick={() => { if (at === sort.filters.length - 1) refocus(); results.removeFilter(tabId, entry.key, at) }}><Icon name="close" /></button>
     </span>)}
-    {sort.filters.length > 1 && <button type="button" className="rs-filters-clear" onClick={() => { refocus(); results.clearFilters(tabId, entry.key) }}>Clear filters</button>}
+    {sort.filters.length > 1 && <button type="button" className="rs-filters-clear" onClick={() => { refocus(); results.clearFilters(tabId, entry.key) }}>Clear Filters</button>}
   </span>
 }
 
@@ -947,7 +947,7 @@ export default function ResultsStack({ tabId, tab, visible = true, revealFocused
             {statementSlots.map(item => <option key={item.slot} value={String(item.slot)}>{item.label}</option>)}
           </select>
         : <div className="rs-stmt-buttons" role="group" aria-label="Statements">
-            <button type="button" className="rs-stmt-btn" aria-pressed={effectiveStmt === 'all'} onClick={() => selectStmt('all')}>All statements</button>
+            <button type="button" className="rs-stmt-btn" aria-pressed={effectiveStmt === 'all'} onClick={() => selectStmt('all')}>All Statements</button>
             {statementSlots.map(item => <button key={item.slot} type="button" className="rs-stmt-btn" aria-pressed={effectiveStmt === item.slot} onClick={() => selectStmt(item.slot)}>{item.label}</button>)}
           </div>}
     </div>}

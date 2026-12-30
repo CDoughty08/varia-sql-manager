@@ -25,7 +25,7 @@ import {
   sqlSyntaxCssVars, ruleDescription, settingRow, followTheme, themePatchFrom, themePreferenceChanged, treeRows, unsavedSettings, validateDraft, valueProblem, type OptionsDraft, type RowDescription, type RowGroup, type SettingRow
 } from './options-form'
 import { applicableOptions, editHints, editOptions, followOptions, optionsWrite, resolveOptionsConflict, startOptionsEdit } from './options-edit'
-import { effectiveModeSummary, HintActions, HintPicker, HintPresets, OptionsConflict } from './QueryHintOptions'
+import { effectiveModeSummary, HintActions, hintGroupHeading, HintPicker, HintPresets, OptionsConflict } from './QueryHintOptions'
 import { appearanceHint, appearanceResults, defaultHintText, hintAppearancePage, MatchingHints, otherHintLayout, QueryHintAppearance, type AppearanceMatches, type LabelId } from './QueryHintAppearance'
 import type { QueryHintDraft } from './query-hint-draft'
 import { controlId } from './PropertyGrid'
@@ -262,12 +262,12 @@ function ThemeSection({ preference, themes, activeType, highlight, onChange, onC
     '--swatch-line': lightSwatchTheme.colors['panel.border'],
     '--swatch-accent': lightSwatchTheme.colors['button.background']
   } as CSSProperties
-  return <section className="options-group" role="group" aria-label="Appearance and Theme" onPointerEnter={onHover} onFocus={event => { if (isElement(event.target)) onFocus(event.target) }}>
+  return <section className="options-group" role="group" aria-label="Color theme" onPointerEnter={onHover} onFocus={event => { if (isElement(event.target)) onFocus(event.target) }}>
     <div className="options-section-head">
       <h4 className="options-category">{highlight('Color theme')}</h4>
       <p className="options-section-description">Choose a palette mode and theme, or follow your operating system.</p>
     </div>
-    <RadioCards label="Color theme mode" className="options-theme-cards" value={preference.mode} onChange={mode => onChange({ ...preference, mode })}
+    <RadioCards label="Color Theme Mode" className="options-theme-cards" value={preference.mode} onChange={mode => onChange({ ...preference, mode })}
       cards={themeModes.map(item => ({
         value: item.mode, className: 'options-theme-card', content: <>
           {item.mode === 'system'
@@ -282,7 +282,7 @@ function ThemeSection({ preference, themes, activeType, highlight, onChange, onC
         </>
       }))} />
     {usable.length > 0 && <div className="options-form-row">
-      <div className="options-row-meta"><label className="options-label" htmlFor="options-color-theme">{highlight(activeType === 'dark' ? 'Dark theme palette' : 'Light theme palette')}</label></div>
+      <div className="options-row-meta"><label className="options-label" htmlFor="options-color-theme">{highlight(activeType === 'dark' ? 'Dark Theme Palette' : 'Light Theme Palette')}</label></div>
       <div className="options-row-controls">
         <select id="options-color-theme" className="ui-field options-control" value={usable.some(item => item.id === currentId) ? currentId : builtinThemes[activeType].id}
           onChange={event => {
@@ -910,9 +910,10 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
         ? 'Choose a color theme above. It is previewed at once and saved with Apply or OK.'
         : 'Select a page link above to view or change its options.'
 
-  const groups = (list: readonly RowGroup[]) => list.map((group, index) => <section key={group.label ?? index} className="options-group" role="group" aria-label={group.label} aria-description={group.description}>
+  const displayedGroup = (group: RowGroup) => isHintPage(form.page.id) ? hintGroupHeading(group.rows[0].key) ?? group.label : group.label
+  const groups = (list: readonly RowGroup[]) => list.map((group, index) => <section key={group.label ?? index} className="options-group" role="group" aria-label={displayedGroup(group)} aria-description={group.description}>
     {group.label && <div className="options-section-head">
-      <h4 className="options-category">{highlight(groupHeading(form.page.id, group.label))}</h4>
+      <h4 className="options-category">{highlight(groupHeading(form.page.id, displayedGroup(group) ?? group.label))}</h4>
       {group.description && <p className="options-section-description">{group.description}</p>}
       {isHintPage(form.page.id) && <HintActions first={group.rows[0].key} onEdit={changeHints} />}
     </div>}
@@ -978,7 +979,7 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
 
   return <DialogWindow kind="options" onClose={requestClose} raise={request}><form ref={setForm} className="connection-modal options-dialog" data-options-dialog role="dialog" aria-modal="true" aria-busy={saving || undefined} aria-labelledby="options-title" noValidate tabIndex={-1}
     onSubmit={event => { event.preventDefault(); void commit(false) }} onKeyDown={keyDown}>
-    <DialogHeading id="options-title" title="Options" closeLabel="Close options" disabled={saving} onClose={requestClose} />
+    <DialogHeading id="options-title" title="Options" closeLabel="Close Options" disabled={saving} onClose={requestClose} />
     <ResizableSplit
       className="options-body"
       railClassName="options-nav"
@@ -988,7 +989,7 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
       maxWidth={optionsRailLimits.maxWidth}
       minOtherWidth={0}
       maxShare={0.42}
-      label="Resize options navigation"
+      label="Resize Options Navigation"
       width={railWidth}
       onWidthChange={next => { setRailWidth(next); saveOptionsRailWidth(next) }}
       onWidthReset={() => { setRailWidth(optionsRailLimits.defaultWidth); saveOptionsRailWidth(optionsRailLimits.defaultWidth) }}
@@ -1053,7 +1054,7 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
             </div>}
         </> : <>
           {(searchResult || modifiedOnly) && <div className="options-filter-bar">
-            <button type="button" className="options-back-link" onClick={backToResults}><Icon name="arrow-left" />Back to all {searchResult ? 'search results' : 'modified settings'}</button>
+            <button type="button" className="options-back-link" onClick={backToResults}><Icon name="arrow-left" />Back to All {searchResult ? 'Search Results' : 'Modified Settings'}</button>
           </div>}
           <div className="options-heading-row"><h3 className="options-heading">{ancestors && <span className="options-crumb">{ancestors}<span className="visually-hidden"> › </span></span>}<span className="options-title">{form.page.title}</span></h3>
             {pageApplies && <span className="options-badge" data-tone="warning">{pageApplies}</span>}</div>

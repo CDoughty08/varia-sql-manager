@@ -539,7 +539,7 @@ describe('QueryStoreService, ChartView ring builder, and Plan Comparison', () =>
     await act(async () => { service.seedDocument({ ...seed, loadingOverview: false, loadingRanked: false, ...end }) })
     expect(host.textContent).toContain(said)
     expect(host.querySelector('[role="grid"]')).toBeNull()
-    expect(document.activeElement?.getAttribute('aria-label')).toBe('Query Store view')
+    expect(document.activeElement?.getAttribute('aria-label')).toBe('Query Store View')
     await act(async () => { root.unmount() })
     host.remove()
   })
@@ -652,7 +652,7 @@ describe('QueryStoreService, ChartView ring builder, and Plan Comparison', () =>
     // The filters scroll in a narrow pane; the state and Refresh stay beside them.
     const scrolling = host.querySelector('.qs-toolbar .scroll-strip-viewport')!, pinned = host.querySelector('.qs-toolbar .scroll-strip-end')!
     expect(scrolling.contains(heading)).toBe(true)
-    expect(scrolling.querySelector('select')?.getAttribute('aria-label')).toBe('Query Store view')
+    expect(scrolling.querySelector('select')?.getAttribute('aria-label')).toBe('Query Store View')
     expect([...pinned.querySelectorAll('button')].map(button => button.getAttribute('aria-label') ?? button.textContent)).toEqual(['Query Store status: Read Write', 'Refresh'])
     expect(scrolling.contains(pinned)).toBe(false)
     expect(host.textContent).toContain('Read Write')
@@ -686,7 +686,7 @@ describe('QueryStoreService, ChartView ring builder, and Plan Comparison', () =>
     const summary = () => host.querySelector<HTMLElement>('.qs-plan-bar-left')!
     const controls = () => [...host.querySelectorAll<HTMLButtonElement | HTMLSelectElement>('.qs-plan-bar .qs-plan-bar-actions > button, .qs-plan-bar .qs-plan-bar-actions select')]
     const names = () => controls().map(control => control.getAttribute('aria-label') ?? control.textContent)
-    const all = ['Plan to compare against', 'Compare Plans…', 'Open SQL', 'Unforce Plan', 'Remove Plan', 'Script'], noStatistics = 'No interval statistics recorded'
+    const all = ['Plan to Compare Against', 'Compare Plans…', 'Open SQL', 'Unforce Plan', 'Remove Plan', 'Script'], noStatistics = 'No interval statistics recorded'
     await act(async () => { service.seedDocument(first) })
     expect([names(), controls().filter(control => control.disabled), legend(), chart().inert, summary().inert]).toEqual([all, [], 2, false, false])
     expect(chart().textContent).toContain(noStatistics)
@@ -763,9 +763,9 @@ describe('QueryStoreService, ChartView ring builder, and Plan Comparison', () =>
     })
     expect(host.querySelector('[role="grid"]')).toBeNull()
     expect(host.querySelector('[aria-label="Scroll Query Store controls left"]')).not.toBeNull()
-    expect(host.querySelector('select, button')?.getAttribute('aria-label')).toBe('Query Store view')
+    expect(host.querySelector('select, button')?.getAttribute('aria-label')).toBe('Query Store View')
     focusQueryStorePage(docId)
-    expect(document.activeElement?.getAttribute('aria-label')).toBe('Query Store view')
+    expect(document.activeElement?.getAttribute('aria-label')).toBe('Query Store View')
     width.mockRestore()
     const status = host.querySelector<HTMLButtonElement>('[aria-label="Query Store status: Disconnected"]')!
     expect(status.title).toBe('Disconnected')
@@ -1099,7 +1099,7 @@ describe('Query Store Round 1 adversarial regressions (H4, H5, H6, M2, M5, M6, L
     })
 
     // M5: primary plan selector lists all 14 plans (including plan #14 beyond chartLimits.series = 12).
-    const planSelect = host.querySelector('select[aria-label="Selected plan"]') as HTMLSelectElement | null
+    const planSelect = host.querySelector('select[aria-label="Selected Plan"]') as HTMLSelectElement | null
     expect(planSelect).not.toBeNull()
     expect(planSelect!.options.length).toBe(14)
     expect(planSelect!.options[13].text).toContain('Plan #14 (Forced)')
@@ -2264,12 +2264,12 @@ describe('Query Store Round 3 adversarial regressions (M1, L1, L2)', () => {
     })
     const statSelect = host.querySelector('select[aria-label="Statistic"]') as HTMLSelectElement
     expect([...statSelect.options].map(o => o.value)).toEqual(['total', 'avg'])
-    const winSelect = host.querySelector('select[aria-label="Time window"]') as HTMLSelectElement
+    const winSelect = host.querySelector('select[aria-label="Time Window"]') as HTMLSelectElement
     expect([...winSelect.options].map(o => o.value)).not.toContain('30d')
     expect(host.textContent).toContain('STALE_QUERY_THRESHOLD_DAYS')
 
     await act(async () => { service.setView(docId, 'tracked') })
-    const searchInput = host.querySelector('input[aria-label="Query ID or SQL text"]') as HTMLInputElement
+    const searchInput = host.querySelector('input[aria-label="Query ID or SQL Text"]') as HTMLInputElement
     expect(searchInput.maxLength).toBe(queryStoreLimits.maxSearchChars)
 
     await act(async () => { root.unmount() })

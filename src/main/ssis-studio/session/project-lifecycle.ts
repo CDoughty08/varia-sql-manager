@@ -27,6 +27,8 @@ export interface SsisProjectLifecycleHost {
   readonly secretStaging: SsisSecretStagingManager
   readonly hydrator: SsisProjectHydrator
   getActiveSolutionId(): string | null
+  getProjectEpoch(projectId: string): number
+  bumpProjectEpoch(projectId: string): number
   emitWorkspaceChanged(): Promise<SsisWorkspaceSnapshot>
 }
 
@@ -42,28 +44,35 @@ export class SsisProjectLifecycle {
     return live !== undefined && live.solutionSessionId === solutionSessionId
   }
 
+  private isProjectStillCurrent(solutionId: string, solutionSessionId: string, projectId: string, epoch: number): boolean {
+    return this.isSolutionStillOpen(solutionId, solutionSessionId) && this.host.getProjectEpoch(projectId) === epoch
+  }
+
   async loadProject(projectId: string, requestId?: string): Promise<SsisWorkspaceSnapshot> {
     const { solution, record } = requireProjectWithSolution(this.host.sessions, projectId)
-    const isStillOpen = () => this.isSolutionStillOpen(solution.solutionId, solution.solutionSessionId)
+    const epoch = this.host.bumpProjectEpoch(projectId)
+    const isStillCurrent = () => this.isProjectStillCurrent(solution.solutionId, solution.solutionSessionId, projectId, epoch)
     const loaded = await this.host.requestBackend('ssisStudio.loadProject', {
       solutionSessionId: solution.solutionSessionId,
       rootPath: record.handle.canonicalRoot,
       projectPath: record.handle.canonicalPath,
       projectKey: record.projectKey
     }, requestId)
+    if (!isStillCurrent()) return this.host.emitWorkspaceChanged()
     const applied = await this.host.hydrator.applyLoadedProject(record, loaded, {
       allowVaultAutoUnlock: true,
       solutionSessionId: solution.solutionSessionId,
       requestId,
-      isStillOpen
+      isStillOpen: isStillCurrent
     })
-    if (!applied || !isStillOpen()) return this.host.emitWorkspaceChanged()
+    if (!applied || !isStillCurrent()) return this.host.emitWorkspaceChanged()
     this.host.hydrator.recordProjectSummaryHandles(record.summary, solution.ownedHandleIds)
     return this.host.emitWorkspaceChanged()
   }
 
   async unloadProject(projectId: string): Promise<SsisWorkspaceSnapshot> {
     const { solution, record } = requireProjectWithSolution(this.host.sessions, projectId)
+    const epoch = this.host.bumpProjectEpoch(projectId)
     const packageIds = record.summary.packages.map(pkg => pkg.id)
     this.host.deps.vault.scrubProjectSession(projectId)
     this.host.secretStaging.scrubForProject(projectId)
@@ -73,6 +82,9 @@ export class SsisProjectLifecycle {
       solutionSessionId: solution.solutionSessionId,
       projectKey: record.projectKey
     }).catch(() => {})
+    if (!this.isProjectStillCurrent(solution.solutionId, solution.solutionSessionId, projectId, epoch)) {
+      return this.host.emitWorkspaceChanged()
+    }
     record.summary = {
       ...record.summary,
       state: 'unloaded',
@@ -89,13 +101,15 @@ export class SsisProjectLifecycle {
   async unlockProject(input: SsisUnlockProjectInput): Promise<SsisUnlockProjectResult> {
     const { solution, record: target } = requireProjectWithSolution(this.host.sessions, input.projectId)
     const isStillOpen = () => this.isSolutionStillOpen(solution.solutionId, solution.solutionSessionId)
+    const targetEpoch = this.host.bumpProjectEpoch(target.handle.id)
+    const isTargetCurrent = () => this.isProjectStillCurrent(solution.solutionId, solution.solutionSessionId, target.handle.id, targetEpoch)
     const unlockedProjectIds: string[] = []
     const failedProjectIds: string[] = []
     let savedToVault = false
     let warning: string | undefined
 
-    const unlockedTarget = await this.host.hydrator.unlockSingleProject(target, input.password, false, solution.solutionSessionId, input.requestId, isStillOpen)
-    if (!unlockedTarget || !isStillOpen()) {
+    const unlockedTarget = await this.host.hydrator.unlockSingleProject(target, input.password, false, solution.solutionSessionId, input.requestId, isTargetCurrent)
+    if (!unlockedTarget || !isTargetCurrent()) {
       const workspace = await this.host.emitWorkspaceChanged()
       return { workspace, unlockedProjectIds, failedProjectIds, savedToVault }
     }
@@ -110,7 +124,7 @@ export class SsisProjectLifecycle {
           projectName: target.name
         }, input.password)
         savedToVault = true
-        if (isStillOpen()) target.summary = { ...target.summary, vaultUnlocked: true }
+        if (isTargetCurrent()) target.summary = { ...target.summary, vaultUnlocked: true }
       } catch (error) {
         warning = error instanceof Error ? error.message : 'The project unlocked, but the password could not be saved.'
       }
@@ -120,9 +134,14 @@ export class SsisProjectLifecycle {
       const others = [...solution.projects.values()].filter(p => p.handle.id !== target.handle.id && p.summary.state === 'locked')
       for (const other of others) {
         if (!isStillOpen()) break
+        const otherEpoch = this.host.bumpProjectEpoch(other.handle.id)
+        const isOtherCurrent = () => this.isProjectStillCurrent(solution.solutionId, solution.solutionSessionId, other.handle.id, otherEpoch)
         try {
-          const ok = await this.host.hydrator.unlockSingleProject(other, input.password, false, solution.solutionSessionId, input.requestId, isStillOpen)
-          if (!ok || !isStillOpen()) break
+          const ok = await this.host.hydrator.unlockSingleProject(other, input.password, false, solution.solutionSessionId, input.requestId, isOtherCurrent)
+          if (!ok || !isOtherCurrent()) {
+            if (!isStillOpen()) break
+            continue
+          }
           this.host.hydrator.recordProjectSummaryHandles(other.summary, solution.ownedHandleIds)
           unlockedProjectIds.push(other.handle.id)
           if (input.rememberInVault) {
@@ -131,7 +150,7 @@ export class SsisProjectLifecycle {
               projectKey: other.projectKey,
               projectName: other.name
             }, input.password).then(() => {
-              if (isStillOpen()) other.summary = { ...other.summary, vaultUnlocked: true }
+              if (isOtherCurrent()) other.summary = { ...other.summary, vaultUnlocked: true }
             }, () => {})
           }
         } catch {
@@ -198,13 +217,18 @@ export class SsisProjectLifecycle {
     await this.host.deps.vault.clear()
     for (const sol of this.host.sessions.values()) {
       for (const rec of sol.projects.values()) {
-        if (rec.summary.vaultUnlocked) await this.relockVaultProject(sol, rec)
+        if (rec.summary.vaultUnlocked) {
+          await this.relockVaultProject(sol, rec)
+        } else {
+          this.host.bumpProjectEpoch(rec.handle.id)
+        }
       }
     }
     return this.host.emitWorkspaceChanged()
   }
 
   private async relockVaultProject(sol: OpenSolutionRecord, rec: ActiveProjectRecord): Promise<void> {
+    const epoch = this.host.bumpProjectEpoch(rec.handle.id)
     const packageIds = rec.summary.packages.map(pkg => pkg.id)
     this.host.deps.vault.scrubProjectSession(rec.handle.id)
     this.host.secretStaging.scrubForProject(rec.handle.id)
@@ -214,6 +238,7 @@ export class SsisProjectLifecycle {
       solutionSessionId: sol.solutionSessionId,
       projectKey: rec.projectKey
     }).catch(() => {})
+    if (!this.isProjectStillCurrent(sol.solutionId, sol.solutionSessionId, rec.handle.id, epoch)) return
     if (rec.summary.requiresPassword && rec.summary.state === 'loaded') {
       rec.summary = {
         ...rec.summary,

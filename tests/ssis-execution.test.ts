@@ -128,7 +128,7 @@ describe('SSIS run page helpers', () => {
   })
   it('lays out the run\'s details, its parameters (never a sensitive value) and a package\'s runs', () => {
     const rows = Object.fromEntries(overviewRows({ ...model().overview, environment: 'Prod', environmentFolder: 'Shared' }, 60))
-    expect(rows).toMatchObject({ Execution: '48213', Status: 'Failed', Environment: 'Shared\\Prod', Duration: '00:01:05 (usual 00:01:00)', 'Stopped by': '' })
+    expect(rows).toMatchObject({ Execution: '48213', Status: 'Failed', Environment: 'Shared\\Prod', Duration: '00:01:05 (usual 00:01:00)', 'Stopped By': '' })
     const parameters = parametersTable(model().parameters)
     expect(parameters.rows).toEqual([['BatchSize', '5000', 'Int32', 'Package', 'Set for this run', 'No'], ['Password', 'Sensitive (not shown)', 'String', 'Project', 'Configured', 'Yes']])
     const runs = runsTable([{ id: 7, status: 7, started: '2026-11-15T02:31:00+01:00', ended: '2026-11-15T02:32:05+01:00', errors: 0, warnings: 2, caller: 'agent' }, { id: 6, status: 1, created: '2026-11-15T01:00:00+01:00' }])

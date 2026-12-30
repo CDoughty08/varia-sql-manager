@@ -257,7 +257,7 @@ describe('QOL-24 BigQuery Query Plan layout, badges, slot timeline & viewer', ()
       jobId: samplePlan.jobId, initialPlan: { ...samplePlan, timeline: short }
     }))
     expect(host.textContent).toContain('Last sample: 200 ms')
-    expect(host.querySelector('button[aria-label="Reset zoom to 100%"]')?.classList.contains('graph-zoom')).toBe(true)
+    expect(host.querySelector('button[aria-label="Reset Zoom to 100%"]')?.classList.contains('graph-zoom')).toBe(true)
   })
 
   it('names each timeline line beside its statistic, in no color of the phases above', async () => {
@@ -546,10 +546,10 @@ describe('QOL-24 BigQuery Query Plan layout, badges, slot timeline & viewer', ()
     )
     await flush()
     // Load child_a, reload child_a once, switch to child_b, then back to child_a (should hit cache!)
-    const picker = host.querySelector<HTMLSelectElement>('select[aria-label="Select script child statement"]')!
+    const picker = host.querySelector<HTMLSelectElement>('select[aria-label="Select Script Child Statement"]')!
     await act(async () => { setInputValue(picker, 'child_a') })
     await flush()
-    const reloadBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Reload query plan"]')!
+    const reloadBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Reload Query Plan"]')!
     await act(async () => { reloadBtn.click() })
     await flush()
     await act(async () => { setInputValue(picker, 'child_b') })
@@ -595,9 +595,9 @@ describe('QOL-24 BigQuery Query Plan layout, badges, slot timeline & viewer', ()
     await flush()
     expect(planHost.textContent).toContain('No query execution stages available')
     expect(planHost.textContent).not.toContain('Multi-statement script (3 child jobs)')
-    const picker = planHost.querySelector<HTMLSelectElement>('select[aria-label="Select script child statement"]')!
+    const picker = planHost.querySelector<HTMLSelectElement>('select[aria-label="Select Script Child Statement"]')!
     expect(picker).toBeTruthy()
-    const zoomInBtn = planHost.querySelector<HTMLButtonElement>('button[aria-label="Zoom in"]')!
+    const zoomInBtn = planHost.querySelector<HTMLButtonElement>('button[aria-label="Zoom In"]')!
     expect(zoomInBtn.disabled).toBe(true)
 
     // After clicking a 0-stage DECLARE child, focusTargetOnReadyRef must be cleared so focusing the dropdown
@@ -662,7 +662,7 @@ describe('QOL-24 BigQuery Query Plan layout, badges, slot timeline & viewer', ()
     expect(host.querySelector('.bq-plan-child-picker')).toBeNull()
     expect(host.textContent).not.toContain('Old child')
     // A statement snapshot can only be refreshed through a new Check plan action.
-    const reload = host.querySelector<HTMLButtonElement>('button[aria-label="Reload query plan"]')!
+    const reload = host.querySelector<HTMLButtonElement>('button[aria-label="Reload Query Plan"]')!
     expect(reload.disabled).toBe(true)
     expect(reload.title).toContain('BigQuery plan link on the original query')
     await act(async () => { reload.click() })
@@ -2983,7 +2983,7 @@ describe('QOL-24 Opt-in Windowed Push-Down Quick Profiling', () => {
     }))
     const ttDialog = document.body.querySelector('.bq-time-travel-dialog')!
     const cloneField = (label: string) => ttDialog.querySelector<HTMLInputElement>(`[id="${[...ttDialog.querySelectorAll('label')].find(l => l.textContent === label)!.htmlFor}"]`)!
-    const cloneFields = ['Clone project', 'Clone dataset', 'Clone table'].map(cloneField)
+    const cloneFields = ['Clone Project', 'Clone Dataset', 'Clone Table'].map(cloneField)
     const marks = () => cloneFields.map(field => field.getAttribute('aria-invalid'))
     const ttLayoutBefore = [...ttDialog.querySelector('.property-grid')!.children].map(c => c.className)
     expect(marks()).toEqual([null, null, null])

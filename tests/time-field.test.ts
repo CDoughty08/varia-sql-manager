@@ -145,7 +145,7 @@ describe('DraftInput', () => {
   it('draws the date it still holds once a cleared field is left, not a blank the save would not send', async () => {
     function Dated() {
       const [value, setValue] = useState(20260101)
-      return createElement(DraftInput<number>, { type: 'date', 'aria-label': 'Start date', value, format: formatDate, parse: parseDate, onCommit: setValue })
+      return createElement(DraftInput<number>, { type: 'date', 'aria-label': 'Start Date', value, format: formatDate, parse: parseDate, onCommit: setValue })
     }
     const host = await mount(createElement(Dated))
     const input = host.querySelector<HTMLInputElement>('input')!
@@ -196,7 +196,7 @@ describe('The schedule editor\'s fields', () => {
     expect(kept()).toHaveLength(schedulePresets.length + 4)
     // With each frequency's longest, for what is chosen without a preset.
     for (const words of ['every day every 15 minutes', 'on Sunday, Monday, Tuesday, Wednesday, Thursday, Friday, Saturday every 15', 'of that month every 15', 'on the second weekend day of that month every 15']) expect(kept().filter(item => item!.includes(words)), words).not.toEqual([])
-    const weekdays = [...host.querySelectorAll<HTMLButtonElement>('button.chip')].find(chip => chip.textContent === 'Weekdays at…')!
+    const weekdays = [...host.querySelectorAll<HTMLButtonElement>('button.chip')].find(chip => chip.textContent === 'Weekdays At…')!
     for (const preset of schedulePresets.filter(item => !item.more)) {
       await act(async () => { [...host.querySelectorAll<HTMLButtonElement>('button.chip')].find(chip => chip.textContent === preset.label)!.click() })
       // In the wording with an end date, the longer one, which No end date may bring at any time.
@@ -238,7 +238,7 @@ describe('The schedule editor\'s fields', () => {
 })
 
 describe('The schedule editor\'s end date', () => {
-  const box = (host: Element) => host.querySelector<HTMLInputElement>('input[aria-label="End date"]')!
+  const box = (host: Element) => host.querySelector<HTMLInputElement>('input[aria-label="End Date"]')!
   const none = (host: Element) => [...host.querySelectorAll('label')].find(item => item.textContent === 'No end date')!.querySelector<HTMLInputElement>('input[type="checkbox"]')!
 
   it('is always there, off and empty while No end date is checked, and starts late enough not to end the schedule at once', async () => {
@@ -408,14 +408,14 @@ function Field({ seen, initial = at(9, 15) }: { readonly seen: number[]; readonl
   const [value, setValue] = useState(initial)
   return createElement('div', null, createElement(TimeField, { label: 'When', value, onChange: next => { seen.push(next); setValue(next) } }), createElement('button', { type: 'button' }, 'Elsewhere'))
 }
-const picker = () => document.querySelector<HTMLElement>('[role="dialog"][aria-label="Choose a time"]')
+const picker = () => document.querySelector<HTMLElement>('[role="dialog"][aria-label="Choose a Time"]')
 const option = (list: string, text: string) => [...picker()!.querySelectorAll<HTMLElement>(`[role="listbox"][aria-label="${list}"] [role="option"]`)].find(item => item.textContent === text)!
 
 describe('The time picker', () => {
   it('opens from the clock button on the hour column, sets a clicked time at once, and Set keeps it', async () => {
     const seen: number[] = []
     const host = await mount(createElement(Field, { seen }))
-    const button = host.querySelector<HTMLButtonElement>('button[aria-label="Choose a time"]')!
+    const button = host.querySelector<HTMLButtonElement>('button[aria-label="Choose a Time"]')!
     await act(async () => { button.click() })
     expect(button.getAttribute('aria-expanded')).toBe('true')
     expect(picker()).not.toBeNull()
@@ -452,12 +452,12 @@ describe('The time picker', () => {
   it('closes keeping the time on a press outside, and Enter keeps it too', async () => {
     const seen: number[] = []
     const host = await mount(createElement(Field, { seen }))
-    await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Choose a time"]')!.click() })
+    await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Choose a Time"]')!.click() })
     await key(document.activeElement!, 'ArrowUp')
     await act(async () => { [...host.querySelectorAll('button')].find(item => item.textContent === 'Elsewhere')!.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, composed: true })) })
     expect(picker()).toBeNull()
     expect(shown(host, 'When')).toBe('08 15 00 AM')
-    await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Choose a time"]')!.click() })
+    await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Choose a Time"]')!.click() })
     await key(document.activeElement!, 'ArrowUp')
     await key(document.activeElement!, 'Enter')
     expect(picker()).toBeNull()
@@ -466,7 +466,7 @@ describe('The time picker', () => {
 
   it('draws in the body, or in a modal dialog layer, and keeps Tab inside', async () => {
     const host = await mount(createElement(Field, { seen: [] }))
-    await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Choose a time"]')!.click() })
+    await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Choose a Time"]')!.click() })
     // Out of the field's pane, whose container query would hold a fixed popover to it.
     expect(picker()!.parentElement).toBe(document.body)
     await key(document.activeElement!, 'Tab')
@@ -482,14 +482,14 @@ describe('The time picker', () => {
     cleanups.push(() => backdrop.remove())
     const dialog = await mount(createElement(Field, { seen: [] }))
     backdrop.append(dialog)
-    await act(async () => { dialog.querySelector<HTMLButtonElement>('button[aria-label="Choose a time"]')!.click() })
+    await act(async () => { dialog.querySelector<HTMLButtonElement>('button[aria-label="Choose a Time"]')!.click() })
     expect(picker()!.parentElement).toBe(backdrop)
   })
 
   it('closes on Escape from a part of the field, putting its time back, without the dialog behind taking it', async () => {
     const reached: string[] = []
     const host = await mount(createElement('form', { onKeyDown: (event: { key: string }) => reached.push(event.key) }, createElement(Field, { seen: [] })))
-    await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Choose a time"]')!.click() })
+    await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Choose a Time"]')!.click() })
     await key(document.activeElement!, 'ArrowDown')
     const hours = part(host, 'When', 'Hours')
     await act(async () => { hours.focus() })
@@ -502,7 +502,7 @@ describe('The time picker', () => {
   it('settles a press outside once, even one that ends in pointercancel, giving the focus to the column last used', async () => {
     const host = await mount(createElement(Field, { seen: [] }))
     const elsewhere = [...host.querySelectorAll('button')].find(item => item.textContent === 'Elsewhere')!
-    await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Choose a time"]')!.click() })
+    await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Choose a Time"]')!.click() })
     await act(async () => { elsewhere.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, composed: true })) })
     await act(async () => { (document.activeElement as HTMLElement).blur(); document.dispatchEvent(new PointerEvent('pointercancel', { bubbles: true })) })
     // A press the browser cancelled still gives the focus back, so a dialog behind keeps its keys.
@@ -511,7 +511,7 @@ describe('The time picker', () => {
     await act(async () => { (document.activeElement as HTMLElement).blur(); document.dispatchEvent(new PointerEvent('pointerup', { bubbles: true })) })
     expect(document.activeElement).toBe(document.body)
     // Open on the hours, move to the minutes column, press outside: the minutes take the focus once the press is over.
-    await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Choose a time"]')!.click() })
+    await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Choose a Time"]')!.click() })
     await key(document.activeElement!, 'ArrowRight')
     await act(async () => { elsewhere.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, composed: true })) })
     await act(async () => { (document.activeElement as HTMLElement).blur(); document.dispatchEvent(new PointerEvent('pointerup', { bubbles: true })) })
@@ -522,7 +522,7 @@ describe('The time picker', () => {
     const reached: string[] = []
     const seen: number[] = []
     const host = await mount(createElement('form', { onKeyDown: (event: { key: string }) => reached.push(event.key) }, createElement(Field, { seen })))
-    await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Choose a time"]')!.click() })
+    await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Choose a Time"]')!.click() })
     await key(document.activeElement!, 'ArrowDown')
     const minutes = host.querySelector<HTMLInputElement>('[aria-label="Minutes"]')!
     await act(async () => { minutes.focus() })
@@ -549,7 +549,7 @@ describe('The time picker', () => {
       return createElement(TimeField, { label: 'End', seconds: false, value: secondsOf(stored), onChange: next => { const time = timeOf(next); saved.push(time); setStored(time) } })
     }
     const host = await mount(createElement(Duty))
-    const button = host.querySelector<HTMLButtonElement>('button[aria-label="Choose a time"]')!
+    const button = host.querySelector<HTMLButtonElement>('button[aria-label="Choose a Time"]')!
     const cancel = () => [...picker()!.querySelectorAll('button')].find(item => item.textContent === 'Cancel')!.click()
     // Cancel straight from the stored 23:59:59 puts it back as it was, seconds and all, so the document has no change to save.
     await act(async () => { button.click() })
@@ -584,7 +584,7 @@ describe('The time picker', () => {
 
   it('gives the focus back to the field when the window loses it with the picker open', async () => {
     const host = await mount(createElement(Field, { seen: [] }))
-    await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Choose a time"]')!.click() })
+    await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Choose a Time"]')!.click() })
     await act(async () => { window.dispatchEvent(new Event('blur')) })
     expect(picker()).toBeNull()
     expect(document.activeElement?.getAttribute('aria-label')).toBe('Hours')
@@ -593,7 +593,7 @@ describe('The time picker', () => {
   it('keeps its keys from a dialog behind it, so Enter sets the time without pressing the dialog’s OK', async () => {
     const reached: string[] = []
     const host = await mount(createElement('form', { onKeyDown: (event: { key: string }) => reached.push(event.key) }, createElement(Field, { seen: [] })))
-    await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Choose a time"]')!.click() })
+    await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Choose a Time"]')!.click() })
     await key(document.activeElement!, 'ArrowDown')
     await key(document.activeElement!, 'Enter')
     expect(picker()).toBeNull()
@@ -602,7 +602,7 @@ describe('The time picker', () => {
 
   it('stays open on a press on its headings or padding, with the focus still in its column', async () => {
     const host = await mount(createElement(Field, { seen: [] }))
-    await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Choose a time"]')!.click() })
+    await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Choose a Time"]')!.click() })
     const heading = picker()!.querySelector('.time-picker-heading')!
     const press = new MouseEvent('mousedown', { bubbles: true, cancelable: true })
     await act(async () => {
@@ -617,7 +617,7 @@ describe('The time picker', () => {
 
   it('stays open on a press on the field’s own padding, with the focus still in its column', async () => {
     const host = await mount(createElement(Field, { seen: [] }))
-    await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Choose a time"]')!.click() })
+    await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Choose a Time"]')!.click() })
     const separator = host.querySelector('.time-field-separator')!
     const press = new MouseEvent('mousedown', { bubbles: true, cancelable: true })
     await act(async () => {
@@ -637,7 +637,7 @@ describe('The time picker', () => {
       return createElement(TimeField, { label: 'When', value, onChange: setValue })
     }
     const host = await mount(createElement(Outside))
-    await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Choose a time"]')!.click() })
+    await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Choose a Time"]')!.click() })
     await act(async () => { set(at(18, 0)) })
     await key(document.activeElement!, 'Escape')
     expect(shown(host, 'When')).toBe('06 00 00 PM')

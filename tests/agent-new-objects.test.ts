@@ -141,7 +141,7 @@ const documentCases: readonly Pick<Case, 'title' | 'document' | 'open'>[] = [
 ]
 /** The Agent pages that follow the server, with the buttons of their headers. */
 const livePages: readonly { readonly title: string; readonly document: ComponentType<{ documentId: string }>; readonly open: (fixture: Fixture) => string; readonly verbs: readonly string[] }[] = [
-  { title: 'Agent Overview', document: AgentOverview, open: f => f.agentOverview.open('c1'), verbs: ['Check again'] },
+  { title: 'Agent Overview', document: AgentOverview, open: f => f.agentOverview.open('c1'), verbs: ['Check Again'] },
   { title: 'Job Activity Monitor', document: JobActivityMonitor as ComponentType<{ documentId: string }>, open: f => f.jobActivity.open('c1'), verbs: ['Refresh'] },
   { title: 'Log File Viewer', document: LogFileViewer, open: f => f.logViewer.open('c1'), verbs: ['Refresh'] },
   { title: 'Fleet Job Activity', document: FleetJobActivity, open: f => f.fleetJobActivity.open(), verbs: ['Refresh'] }
@@ -190,7 +190,7 @@ describe('an Agent document\'s header', () => {
     expect(headerButton(host, 'Disconnected')!.parentElement!.className).toBe('document-state-room')
     expect(heading.querySelectorAll('.status-pill')).toHaveLength(0)
     expect(heading.querySelector('[role="status"]')?.textContent).toBe(disconnectedText)
-    if (item.title === 'Schedules') expect(headerButton(host, 'New schedule')!.disabled).toBe(true)
+    if (item.title === 'Schedules') expect(headerButton(host, 'New Schedule')!.disabled).toBe(true)
     if (item.title === 'Operators and Notifications') expect(headerButton(host, 'New Operator')!.disabled).toBe(true)
     const reconnect = (await reconnectOf(host, 'Disconnected', 'Server disconnected'))!
     expect(reconnect.disabled).toBe(false)
@@ -254,7 +254,7 @@ describe('an Agent document\'s header', () => {
       expect(host.contains(window.document.activeElement), round ? 'from its popover' : 'from the chip').toBe(true)
     }
   })
-  it('turns Duplicate off with New schedule while the server is gone', async () => {
+  it('turns Duplicate off with New Schedule while the server is gone', async () => {
     const schedule: AgentScheduleRecord = { ...defaultSchedule(20261122, 'Nightly'), id: 4, jobCount: 0, owner: 'sa', version: 1, modified: '2026-11-20T01:02:03.456' }
     const fixture = workbench({ agentSchedules: { ...schedulesModel, schedules: [schedule] } }), id = fixture.schedules.open('c1')
     await settled()
@@ -471,7 +471,7 @@ describe('a new object\'s document', () => {
     const stamps = { created: '2025-03-02T10:20:00', modified: '2026-11-08T16:02:11.123' }
     const alert = { id: 7, name: 'Disk', enabled: true, kind: 'event', messageId: 823, severity: 0, database: '', keyword: '', condition: '', wmiNamespace: '', wmiQuery: '', jobId: '', jobName: '', delay: 60, includeIn: 0, message: '', occurrences: 0 }
     const created: Readonly<Record<string, { readonly rows: readonly string[]; readonly fill: (fixture: Fixture, id: string) => void; readonly read: object }>> = {
-      'New Alert': { rows: ['Name', 'Raise on'], fill: (f, id) => f.alertDocuments.updateDraft(id, draft => ({ ...draft, name: 'Disk', raiseOn: 'message', messageId: '823' })), read: { agentAlertDocument: { ...described.agentAlertDocument, alert } } },
+      'New Alert': { rows: ['Name', 'Raise On'], fill: (f, id) => f.alertDocuments.updateDraft(id, draft => ({ ...draft, name: 'Disk', raiseOn: 'message', messageId: '823' })), read: { agentAlertDocument: { ...described.agentAlertDocument, alert } } },
       'New Operator': { rows: ['Name'], fill: (f, id) => f.operatorDocuments.updateDraft(id, draft => ({ ...draft, name: 'DBA Team' })), read: { agentOperatorDocument: { ...described.agentOperatorDocument, operator } } },
       'New Proxy': { rows: ['Name', 'Credential'], fill: (f, id) => f.proxyDocuments.updateDraft(id, { name: 'Writer', credential: 'Cred' }),
         read: { agentProxyDocument: { ...described.agentProxyDocument, proxy: { id: 5, name: 'Writer', enabled: true, description: '', credential: 'Cred', credentialIdentity: 'CONTOSO\\svc', subsystems: [], principals: [] }, references: [], referencesTruncated: false } } },
@@ -631,12 +631,12 @@ describe('a new object\'s document', () => {
       await type('confirm', 'x')
       expect(errors(host), kind).toEqual([])
       await type('confirm', 'a')
-      await leave(host, 'Confirm password')
+      await leave(host, 'Confirm Password')
       expect(errors(host), kind).toEqual([])
       await type('secret', 'ab')
       await leave(host, 'Password')
       expect(errors(host), kind).toEqual([credentialText.secretMismatch])
-      expect(rowOf(host, 'Confirm password').querySelector('input')!.getAttribute('aria-invalid'), kind).toBe('true')
+      expect(rowOf(host, 'Confirm Password').querySelector('input')!.getAttribute('aria-invalid'), kind).toBe('true')
       expect(host.querySelector('.inspector-tab [data-problem="error"]'), kind).not.toBeNull()
       if (kind === 'new') continue
       // Both fields emptied and asked for again start over.
@@ -685,7 +685,7 @@ describe('the keyboard focus after a save or a read', () => {
     const press = async (button: HTMLElement) => { await act(async () => { button.focus(); button.click(); await settled() }) }
     const proxies = workbench()
     const proxy = await mount(proxies, ProxyDocument, proxies.proxyDocuments.newProxy('c1'))
-    await press(buttonOf(proxy, 'New credential'))
+    await press(buttonOf(proxy, 'New Credential'))
     expect(document.activeElement).toBe(proxy.querySelector('[aria-label="New credential"] input'))
     await press(buttonOf(proxy, 'Use an existing one'))
     expect(document.activeElement).toBe(rowOf(proxy, 'Credential').querySelector('select'))
@@ -694,10 +694,13 @@ describe('the keyboard focus after a save or a read', () => {
 
     const alerts = workbench()
     const alert = await mount(alerts, AlertDocument, alerts.alertDocuments.openNew('c1'))
-    expect(buttonOf(alert, 'New operator')).toBeDefined()
+    expect(buttonOf(alert, 'New Operator')).toBeDefined()
     for (const close of ['Cancel', 'Add']) {
-      await press(buttonOf(alert, 'New operator'))
-      const field = alert.querySelector<HTMLInputElement>('[aria-label="New operator name"]')!
+      await press(buttonOf(alert, 'New Operator'))
+      const field = alert.querySelector<HTMLInputElement>('[aria-label="New Operator Name"]')!
+      for (const address of ['E-mail Address', 'Pager Address']) {
+        expect(alert.querySelector(`[aria-label="New Operator ${address}"]`)?.getAttribute('placeholder')).toBe(address)
+      }
       expect(document.activeElement, close).toBe(field)
       await act(async () => {
         Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, 'Night shift')
@@ -705,7 +708,7 @@ describe('the keyboard focus after a save or a read', () => {
         await settled()
       })
       await press(buttonOf(alert, close))
-      expect(document.activeElement, close).toBe(buttonOf(alert, 'New operator'))
+      expect(document.activeElement, close).toBe(buttonOf(alert, 'New Operator'))
     }
   })
   it('goes to the schedule\'s row when a job\'s schedule is attached, removed, put back or copied', async () => {
@@ -719,8 +722,8 @@ describe('the keyboard focus after a save or a read', () => {
     const row = () => host.querySelector('.agent-job-schedules-rail [aria-current]')
     const select = async (key: string) => { await act(async () => { service.selectSchedule(id, key); await settled() }) }
     const steps = [
-      { from: 's:4', words: 'Remove from this job', row: 'Hourly · removed' }, { from: 's:4', words: 'Undo', row: 'Hourly' }, { from: 's:4', words: jobScheduleText.copy, row: jobScheduleText.copyName('Hourly') },
-      { from: 'pick:5', words: 'Attach to this job', row: 'Quarter end · attached on save' }
+      { from: 's:4', words: 'Remove from This Job', row: 'Hourly · removed' }, { from: 's:4', words: 'Undo', row: 'Hourly' }, { from: 's:4', words: jobScheduleText.copy, row: jobScheduleText.copyName('Hourly') },
+      { from: 'pick:5', words: 'Attach to This Job', row: 'Quarter end · attached on save' }
     ]
     await act(async () => { service.setScheduleSearch(id, 'Quarter'); await settled() })
     for (const step of steps) {
@@ -730,7 +733,7 @@ describe('the keyboard focus after a save or a read', () => {
       expect(document.activeElement, step.words).toBe(row())
     }
     // One not saved yet leaves the list, with nothing chosen in its place.
-    await press('Remove from this job')
+    await press('Remove from This Job')
     expect(row()).toBeNull()
     expect(document.activeElement).toBe(host.querySelector('.agent-schedule-add'))
   })
@@ -764,7 +767,7 @@ describe('the keyboard focus after a save or a read', () => {
     await press(buttonOf(host, createSeveralText.openEditor))
     expect(editor.contains(document.activeElement)).toBe(true)
     await act(async () => { service.updateDraft(editorId, { name: 'Weekly', description: 'Loads', owner: 'etl', category: 'Reports' }); await settled() })
-    await press(buttonOf(editor, createSeveralText.backToTable))
+    await press(buttonOf(editor, 'Back to the table'))
     expect(document.activeElement).toBe(named('Name, row 2'))
     // Each Reset takes its difference away: the next one has the focus, then the row, and never the button that leaves the table.
     const resets = () => [...host.querySelectorAll<HTMLElement>('[aria-label="Differences"] button')]
@@ -781,7 +784,7 @@ describe('the keyboard focus after a save or a read', () => {
     const review = () => host.querySelector<HTMLButtonElement>('.agent-several-bar .primary')!
     expect(review().disabled).toBe(false)
     await act(async () => { review().focus(); review().click(); await settled() })
-    const back = buttonOf(host, createSeveralText.backToTable)
+    const back = buttonOf(host, 'Back to the Table')
     expect(document.activeElement).toBe(back)
     await act(async () => { back.click(); await settled() })
     expect(document.activeElement).toBe(review())
@@ -799,14 +802,14 @@ describe('the keyboard focus after a save or a read', () => {
     expect(document.activeElement).toBe(document.body)
     await act(async () => { answer[1]!(false); await settled() })
     expect(service.get(id)?.several?.phase).toBe('done')
-    expect(document.activeElement).toBe(buttonOf(host, createSeveralText.backToTable))
+    expect(document.activeElement).toBe(buttonOf(host, createSeveralText.backToTableButton))
     expect(host.textContent).toContain(createSeveralText.backHint)
-    await press(buttonOf(host, createSeveralText.backToTable))
+    await press(buttonOf(host, createSeveralText.backToTableButton))
     await press(review())
     await press(buttonOf(host, createSeveralText.create(1)))
     await act(async () => { answer[2]!(true); await settled() })
     expect(document.activeElement).toBe(buttonOf(host, createSeveralText.close))
-    expect(buttonOf(host, createSeveralText.backToTable)).toBeUndefined()
+    expect(buttonOf(host, createSeveralText.backToTableButton)).toBeUndefined()
     expect(host.textContent).not.toContain(createSeveralText.backHint)
     const success = '.agent-several-results tr[data-state="created"] [data-icon="pass"]'
     expect(host.querySelectorAll(success)).toHaveLength(2)
@@ -844,7 +847,7 @@ describe('the keyboard focus after a save or a read', () => {
       const id = existing ? service.openCredential('c1', 'Cred') : service.newCredential('c1')
       const host = await mount(fixture, CredentialDocument, id)
       await act(async () => { if (existing) service.setChange(id, true); else service.updateDraft(id, { name: 'Cred', identity: 'CONTOSO\\svc' }); type(service, id); await settled() })
-      rowOf(host, 'Confirm password').querySelector('input')!.focus()
+      rowOf(host, 'Confirm Password').querySelector('input')!.focus()
       answers(fixture, { credentialDocument: saved })
       expect(await saveDropping(fixture, () => service.save(id))).toBe(true)
       expect(document.activeElement, existing ? 'existing' : 'new').toBe(host.querySelector('[data-inspector-tab="credential"]'))
@@ -897,7 +900,7 @@ describe('an Agent document\'s header, tabs and Vitals', () => {
     const host = await mount(fixture, JobDocument, id)
     const fact = (label: string) => [...host.querySelectorAll<HTMLElement>('.inspector-vitals-body .fact-grid-row')].find(row => row.querySelector('dt')!.textContent === label)!.querySelector('dd')!
     expect(fixture.jobDocuments.history.get(id)?.loaded).toBeFalsy()
-    expect([fact('Usual time').textContent, fact('Usual time').title]).toEqual(['—', 'Known once the job has succeeded in the runs msdb keeps.'])
+    expect([fact('Usual Time').textContent, fact('Usual Time').title]).toEqual(['—', 'Known once the job has succeeded in the runs msdb keeps.'])
     expect(fact('State').textContent).toBe('Failed')
     expect(fact('State').querySelector('[title]')!.getAttribute('title')).toBe('Idle · Last run failed')
     const headerFact = (label: string) => [...host.querySelectorAll<HTMLElement>('.inspector-kpi-item')].find(item => item.querySelector('dt')!.textContent === label)!
@@ -907,7 +910,7 @@ describe('an Agent document\'s header, tabs and Vitals', () => {
     await act(async () => { fixture.jobDocuments.setFrame(id, { ...fixture.jobDocuments.get(id)!.frame, section: 'steps' }); fixture.jobDocuments.setStepsView(id, 'flow'); fixture.jobDocuments.setFlowOverlay(id, 'last'); await settled() })
     const panel = host.querySelector<HTMLElement>('.agent-flow-side .agent-flow-sec')!
     expect(fixture.jobDocuments.history.get(id)?.loaded).toBe(false)
-    expect(panel.querySelector<HTMLSelectElement>('select[aria-label="Run to draw"]')?.disabled).toBe(true)
+    expect(panel.querySelector<HTMLSelectElement>('select[aria-label="Run to Draw"]')?.disabled).toBe(true)
     expect(panel.querySelector('[role="status"]')!.textContent).toBe("Reading the job's history…")
     // As wide as it gets, so Next Run and Owner stay in place as a run starts and ends.
     expect(['Last Run', 'Duration', 'Next Run'].map(label => headerFact(label).querySelector('dd')!.dataset.reserve)).toEqual(['Succeeded 2026-10-20 20:00', 'In progress usual 00:00:00', 'Mon 2026-10-20 20:00\nWed 2026-10-20 20:00'])
@@ -1023,7 +1026,7 @@ describe('the Agent\'s fields and facts', () => {
       const count = group.querySelector('[aria-live="polite"]')!
       expect(count.classList.contains('visually-hidden')).toBe(true)
       await act(async () => { group.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click(); await settled() })
-      expect(host.querySelector('.agent-proxy-subsystems')?.previousElementSibling?.textContent).toBe('Active Subsystems · 1 of 1')
+      expect(host.querySelector('.agent-proxy-subsystems')?.previousElementSibling?.textContent).toBe('Active subsystems · 1 of 1')
       expect(count.textContent).toBe('1 of 1 subsystems')
     }
   })
@@ -1043,15 +1046,15 @@ describe('the Agent\'s fields and facts', () => {
     expect([value('.connection-modal', 'font-size'), !!dialog.closest('.sub-dialog')]).toEqual(['var(--varia-size-sm)', true])
     expect([value('.agent-recommended-list', 'padding'), value('.agent-recommended-list', 'margin')]).toEqual(['0 var(--varia-space-1)', 'var(--varia-space-2) calc(-1 * var(--varia-space-1))'])
     const labels = () => [...dialog.querySelectorAll('.property-field-label')].map(label => label.textContent!.trim())
-    expect(labels()).toEqual(['Notify operator', 'Notify by', 'Delay between responses (minutes)'])
-    expect([...rowOf(dialog, 'Notify by').querySelectorAll('.checkbox-label')].map(label => label.textContent)).toEqual(['E-mail', 'Pager'])
+    expect(labels()).toEqual(['Notify Operator', 'Notify By', 'Delay Between Responses (minutes)'])
+    expect([...rowOf(dialog, 'Notify By').querySelectorAll('.checkbox-label')].map(label => label.textContent)).toEqual(['E-mail', 'Pager'])
     // Choosing nobody takes no row away.
-    const select = rowOf(dialog, 'Notify operator').querySelector('select')!
+    const select = rowOf(dialog, 'Notify Operator').querySelector('select')!
     await act(async () => { select.value = ''; select.dispatchEvent(new Event('change', { bubbles: true })); await settled() })
     expect(labels()).toHaveLength(3)
     expect([...dialog.querySelectorAll<HTMLInputElement>('.agent-recommended-by input')].map(input => [input.disabled, input.checked])).toEqual([[true, false], [true, false]])
     await act(async () => { [...dialog.querySelectorAll('button')].find(button => button.textContent === 'Cancel')!.click(); await settled() })
-    await press('Delete & reassign')
+    await press('Delete & Reassign')
     expect(rowOf(document.querySelector<HTMLElement>('[role="alertdialog"]')!, agentOperatorText.reassign).querySelector('select')).not.toBeNull()
   })
   it('starts facts and fields in one column', () => {

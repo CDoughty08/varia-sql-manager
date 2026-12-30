@@ -53,7 +53,7 @@ function Detail({ state, service, onCancelDelete }: { readonly state: SchedulesS
     confirmRef.current?.scrollIntoView?.({ block: 'nearest' })
     cancelRef.current?.focus()
   }, [state.confirmDelete, record?.id])
-  if (!key || !draft) return <EmptyState icon="agent-schedule" title="No schedule selected" detail="Choose a schedule to edit it here, or make one with New schedule." />
+  if (!key || !draft) return <EmptyState icon="agent-schedule" title="No schedule selected" detail="Choose a schedule to edit it here, or make one with New Schedule." />
   const readOnly = service.readOnly(state.id, record)
   const now = service.now(state.id)
   const jobs = service.draftJobs(state.id)
@@ -111,15 +111,15 @@ function Detail({ state, service, onCancelDelete }: { readonly state: SchedulesS
           {jobs.length ? <ul className="agent-schedule-jobs">{jobs.map(job => {
             const change = pending.get(job.id.toLowerCase())
             return <li key={job.id}><Icon name="agent-job" /><span className="agent-schedule-job-name">{job.name}</span>{change === true && <span className="agent-schedule-tag"> · attached on save</span>}
-              <button type="button" className="agent-schedules-link" disabled={!service.canChangeJobsOf(state.id, record) || busy || !service.canChangeJob(state.id, job)} aria-label={change === true ? `Undo attach ${job.name}` : `Detach ${job.name}`}
+              <button type="button" className="agent-schedules-link" disabled={!service.canChangeJobsOf(state.id, record) || busy || !service.canChangeJob(state.id, job)} aria-label={change === true ? `Undo Attach ${job.name}` : `Detach ${job.name}`}
                 onClick={() => service.toggleJob(state.id, job.id, false)}>{change === true ? 'Undo' : 'Detach'}</button></li>
           })}</ul> : <p className="field-note">{read?.state === 'loading' ? 'Reading…' : record && (service.jobsOf(state.id, record.id)?.length ?? 0) > 0 && !service.unseenJobs(state.id, record) ? 'Every job that uses it is detached on save.' : jobsRead === 'failed' || (record?.jobCount && sysadmin) ? 'Which jobs use it could not be read.' : record?.jobCount ? 'Only your own jobs are listed.' : 'No job uses it.'}</p>}
           {read?.state === 'failed' && record && <button type="button" className="agent-schedules-link" disabled={busy} onClick={() => service.ensureScheduleJobs(state.id, record.id)}>{schedulesText.retryJobs}</button>}
           {draft.jobs.filter(job => !job.attach).map(job => <p key={job.jobId} className="field-note">{state.model?.jobs?.find(item => item.id.toLowerCase() === job.jobId.toLowerCase())?.name ?? 'A job'} is detached on save.
             <button type="button" className="agent-schedules-link" disabled={busy} onClick={() => service.toggleJob(state.id, job.jobId, false)}>Undo</button></p>)}
           {service.canChangeJobsOf(state.id, record) && attachable.length > 0 && <div className="agent-schedules-attach">
-            <select className="property-input" aria-label="Attach a job" value={attaching} disabled={busy} onChange={event => setAttaching(event.target.value)}>
-              <option value="">Attach a job…</option>
+            <select className="property-input" aria-label="Attach a Job" value={attaching} disabled={busy} onChange={event => setAttaching(event.target.value)}>
+              <option value="">Attach a Job…</option>
               {attachable.slice(0, agentLimits.listRows).map(job => <option key={job.id} value={job.id}>{job.name}</option>)}
             </select>
             <button type="button" disabled={!attaching || busy} onClick={() => { service.toggleJob(state.id, attaching, true); setAttaching('') }}><Icon name="add" />Attach</button>
@@ -234,8 +234,8 @@ export default function SchedulesDocument({ documentId }: { readonly documentId:
   const timeline = state.mode === 'timeline'
   const newScheduleVerb: HeaderVerb = {
     key: 'new-schedule',
-    label: 'New schedule',
-    title: 'New schedule',
+    label: 'New Schedule',
+    title: 'New Schedule',
     icon: 'add',
     emphasis: 'primary',
     disabled: busy || !model || !live,
@@ -250,7 +250,7 @@ export default function SchedulesDocument({ documentId }: { readonly documentId:
   const progress = state.busy ? schedulesText.busy[state.busy] : state.phase === 'loading' ? schedulesText.reading : undefined
   const body = <div ref={root} className="document-body agent-schedules-doc" {...heldFocus}>
     <div className="activity-pane-tools agent-schedules-tools" role="toolbar" aria-label="Schedules">
-      <SearchField id={filterId} inputRef={filterBox} className="activity-filter-box" label="Filter schedules or jobs" placeholder="Filter schedules or jobs" maxLength={agentLimits.nameChars} value={state.filter}
+      <SearchField id={filterId} inputRef={filterBox} className="activity-filter-box" label="Filter Schedules or Jobs" placeholder="Filter Schedules or Jobs" maxLength={agentLimits.nameChars} value={state.filter}
         data-agent-schedules-focus onChange={text => service.setFilter(documentId, text)} />
       {!timeline && <>
         <span id={viewId} className="visually-hidden">Show</span>
@@ -275,7 +275,7 @@ export default function SchedulesDocument({ documentId }: { readonly documentId:
           {!rows.length && (model.schedules.length
             ? <EmptyState icon="agent-schedule" title="No schedules match the filters" detail={`Clear the filter box and choose All to see every schedule.${state.view === 'unused' ? ` ${schedulesText.unusedNote}` : ''}`}
               actions={[{ label: 'Clear filters', run: () => { service.setFilter(documentId, ''); service.setView(documentId, 'all'); filterBox.current?.focus() }, primary: true }]} />
-            : <EmptyState icon="agent-schedule" title="No schedules yet" detail="This server has no shared schedule. Make one with New schedule." />)}
+            : <EmptyState icon="agent-schedule" title="No schedules yet" detail="This server has no shared schedule. Make one with New Schedule." />)}
           {rows.length > 0 && state.view === 'unused' && <p className="field-note agent-schedules-note">{schedulesText.unusedNote}</p>}
         </div>
       </ResizableSplit>}

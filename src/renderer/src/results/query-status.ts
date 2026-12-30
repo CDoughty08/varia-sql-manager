@@ -197,8 +197,8 @@ export function queryStatusModel(input: QueryStatusInput): QueryStatusModel {
     const timed = bar && (!!run || multi.ready), mode = settings['textEditor.statusBar.executionTime']
     if (timed && mode !== 'none') {
       const elapsed = !run ? 0 : input.running ? input.now - run.startedAt : run.summary?.elapsedMs ?? Math.max(0, (run.endedAt ?? input.now) - run.startedAt)
-      if (mode === 'end' && run && !input.running) segments.push({ key: 'time', label: 'End time', text: (input.formatTime ?? (time => new Date(time).toLocaleTimeString()))(run.startedAt + elapsed) })
-      else segments.push({ key: 'time', label: 'Elapsed time', text: formatElapsed(elapsed) })
+      if (mode === 'end' && run && !input.running) segments.push({ key: 'time', label: 'End Time', text: (input.formatTime ?? (time => new Date(time).toLocaleTimeString()))(run.startedAt + elapsed) })
+      else segments.push({ key: 'time', label: 'Elapsed Time', text: formatElapsed(elapsed) })
     }
     if (timed && settings['textEditor.statusBar.showRowCount']) {
       segments.push({ key: 'rows', label: 'Rows', text: multiRowsText(run ?? { rowsRead: 0 }) })
@@ -232,8 +232,8 @@ export function queryStatusModel(input: QueryStatusInput): QueryStatusModel {
   if (timed && mode !== 'none') {
     const elapsed = !run ? 0 : input.running ? input.now - run.startedAt : run.summary?.elapsedMs ?? run.parseSummary?.elapsedMs ?? Math.max(0, (run.endedAt ?? input.now) - run.startedAt)
     // End is the time of day the last run ended; a run still going shows how long it has taken.
-    if (mode === 'end' && run && !input.running) segments.push({ key: 'time', label: 'End time', text: (input.formatTime ?? (time => new Date(time).toLocaleTimeString()))(run.startedAt + elapsed) })
-    else segments.push({ key: 'time', label: 'Elapsed time', text: formatElapsed(elapsed) })
+    if (mode === 'end' && run && !input.running) segments.push({ key: 'time', label: 'End Time', text: (input.formatTime ?? (time => new Date(time).toLocaleTimeString()))(run.startedAt + elapsed) })
+    else segments.push({ key: 'time', label: 'Elapsed Time', text: formatElapsed(elapsed) })
   }
   if (timed && !run?.parseOnly && settings['textEditor.statusBar.showRowCount']) {
     const rows = run?.rowsRead ?? 0

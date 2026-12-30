@@ -11,14 +11,14 @@ function toolbar(width: number, html: string, itemWidth = 100): HTMLElement {
   bar.dataset.width = String(width)
   Object.defineProperty(bar, 'clientWidth', { get: () => Number(bar.dataset.width) })
   const shown = (child: Element) => !child.hasAttribute('data-overflowed') && (child as HTMLElement).style.display !== 'none'
-  // A probe or the More actions button has its own width; every other child is itemWidth. As in a real toolbar, scrollWidth
+  // A probe or the More Actions button has its own width; every other child is itemWidth. As in a real toolbar, scrollWidth
   // is never below clientWidth (a flexible spacer fills any room), which an allowance added to it would always exceed.
   Object.defineProperty(bar, 'scrollWidth', { get: () => Math.max(Number(bar.dataset.width), [...bar.children].filter(shown).reduce((sum, child) => sum + (Number.parseFloat((child as HTMLElement).style.width) || itemWidth), 0)) })
   return bar
 }
 
 describe('SSIS toolbar overflow', () => {
-  it('folds marked buttons, last first, until the rest fit with room for More actions', () => {
+  it('folds marked buttons, last first, until the rest fit with room for More Actions', () => {
     const bar = toolbar(320, '<button data-overflow-item>A</button><select></select><button data-overflow-item>B</button><button data-overflow-item>C</button>')
     expect(fitToolbar(bar).map(item => item.textContent)).toEqual(['B', 'C'])
     expect(bar.querySelectorAll('[data-overflowed]')).toHaveLength(2)
@@ -56,7 +56,7 @@ describe('SSIS toolbar overflow', () => {
     expect(fitToolbar(bar).map(item => item.textContent)).toEqual(['B'])
   })
 
-  it('counts the More actions button it always has', () => {
+  it('counts the More Actions button it always has', () => {
     const bar = toolbar(200, '<button data-overflow-item>A</button><button data-overflow-item>B</button><span data-overflow-trigger style="width: 30px"><button>More</button></span>')
     expect(fitToolbar(bar, true).map(item => item.textContent)).toEqual(['B'])
   })
@@ -204,16 +204,16 @@ describe('SSIS toolbar overflow', () => {
   })
 
   it('reads a folded checkbox label as a toggle', () => {
-    const bar = toolbar(100, '<label data-overflow-item><input type="checkbox" checked disabled><span>Package Params</span></label>')
-    expect(overflowMenuItem(bar.querySelector('label')!, 0)).toMatchObject({ label: 'Package Params', checked: true, disabled: true, icon: undefined })
+    const bar = toolbar(100, '<label data-overflow-item><input type="checkbox" checked disabled><span>Package params</span></label>')
+    expect(overflowMenuItem(bar.querySelector('label')!, 0)).toMatchObject({ label: 'Package params', checked: true, disabled: true, icon: undefined })
   })
 })
 
 describe('SSIS toolbar overflow menu', () => {
   const proto = HTMLElement.prototype
   const saved = { client: Object.getOwnPropertyDescriptor(proto, 'clientWidth'), scroll: Object.getOwnPropertyDescriptor(proto, 'scrollWidth') }
-  // Buttons are 100 wide, More actions (or the probe standing in for it) 30. The toolbar is wide enough for its first
-  // button and More actions only, so a marked control folds. Set on the prototype: the fit runs before a parent's ref
+  // Buttons are 100 wide, More Actions (or the probe standing in for it) 30. The toolbar is wide enough for its first
+  // button and More Actions only, so a marked control folds. Set on the prototype: the fit runs before a parent's ref
   // callback could size the toolbar.
   let barWidth = 150
   beforeEach(() => {
@@ -246,7 +246,7 @@ describe('SSIS toolbar overflow menu', () => {
     document.body.append(host)
     const root = createRoot(host)
     await act(async () => { root.render(createElement(Bar)) })
-    const more = () => host.querySelector<HTMLButtonElement>('button[aria-label="More actions"]')!
+    const more = () => host.querySelector<HTMLButtonElement>('button[aria-label="More Actions"]')!
     const entry = () => document.querySelector<HTMLButtonElement>('[role="menuitemcheckbox"]')!
     return { act, host, more, entry, unmount: () => act(async () => { root.unmount() }) }
   }
@@ -268,7 +268,7 @@ describe('SSIS toolbar overflow menu', () => {
   it('shows a folded checkbox toggle in the state it was just set to', async () => {
     const { createElement } = await import('react')
     const { act, more, entry, unmount } = await mount((on, flip) => createElement('label', { 'data-overflow-item': '' },
-      createElement('input', { type: 'checkbox', checked: on, onChange: flip }), createElement('span', null, 'Package Params')))
+      createElement('input', { type: 'checkbox', checked: on, onChange: flip }), createElement('span', null, 'Package params')))
     await act(async () => { more().click() })
     expect(entry().getAttribute('aria-checked')).toBe('false')
     await act(async () => { entry().click() })
@@ -276,7 +276,7 @@ describe('SSIS toolbar overflow menu', () => {
     expect(entry().getAttribute('aria-checked')).toBe('true')
     await unmount()
   })
-  // Choosing a folded Delete Handler removes it, the row fits again and More actions goes away while it holds focus;
+  // Choosing a folded Delete Handler removes it, the row fits again and More Actions goes away while it holds focus;
   // focus went to the removed button, so it fell to the page.
   it('keeps focus in the toolbar when the chosen item removes itself', async () => {
     const { createElement } = await import('react')
@@ -318,7 +318,7 @@ describe('SSIS toolbar overflow menu', () => {
     const render = (fold: boolean) => act(async () => { root.render(createElement('div', { role: 'toolbar' }, createElement('button', { type: 'button' }, 'Edit'),
       fold ? createElement('button', { type: 'button', 'data-overflow-item': '' }, 'Rename') : null, createElement(ToolbarOverflow, { items: [{ id: 'own', label: 'Copy', onSelect: chosen }] }))) })
     const labels = async () => {
-      await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="More actions"]')!.click() })
+      await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="More Actions"]')!.click() })
       return [...document.querySelectorAll('[role="menuitem"]')].map(item => item.textContent)
     }
     await render(true)
@@ -363,7 +363,7 @@ describe('SSIS toolbar overflow menu', () => {
     const { default: BarChoice } = await import('../src/renderer/src/ssis-studio/BarChoice')
     const { default: Segmented } = await import('../src/renderer/src/kit/Segmented')
     barWidth = 400
-    const choice = { label: 'Output event filters', value: 'errors', onChange: () => {} }
+    const choice = { label: 'Output Event Filters', value: 'errors', onChange: () => {} }
     const options = [{ value: 'all', label: 'All' }, { value: 'errors', label: 'Errors' }]
     const { act, host, unmount } = await mount(() => createElement(BarChoice, { ...choice, options, children: role === 'radio'
       ? createElement(Segmented, { ...choice, id: 'filters', segments: options })
@@ -379,7 +379,7 @@ describe('SSIS toolbar overflow menu', () => {
   })
 
   // A refit that folds a different set closes the open menu; focus was inside it, outside the slot, and fell to the page.
-  it('keeps keyboard focus on More actions when a refit closes the open menu', async () => {
+  it('keeps keyboard focus on More Actions when a refit closes the open menu', async () => {
     const { createElement } = await import('react')
     barWidth = 140
     const { act, host, more, unmount } = await mount(() => [
@@ -428,8 +428,8 @@ describe('SSIS toolbar overflow with room and selection', () => {
       createElement('button', { type: 'button', 'data-overflow-item': '' }, 'Rename'), createElement(ToolbarOverflow, { items, selectionKey }))) })
     await render('a')
     return {
-      render, more: () => host.querySelector<HTMLButtonElement>('button[aria-label="More actions"]'), folded: () => host.querySelectorAll('[data-overflowed]').length,
-      open: () => act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="More actions"]')!.click() }),
+      render, more: () => host.querySelector<HTMLButtonElement>('button[aria-label="More Actions"]'), folded: () => host.querySelectorAll('[data-overflowed]').length,
+      open: () => act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="More Actions"]')!.click() }),
       resize: (width: number) => act(async () => { room = width; resized(host) }), unmount: () => act(async () => { root.unmount() })
     }
   }
@@ -447,7 +447,7 @@ describe('SSIS toolbar overflow with room and selection', () => {
     await unmount()
   })
 
-  it('leaves the focus on More actions where it stays after everything unfolds', async () => {
+  it('leaves the focus on More Actions where it stays after everything unfolds', async () => {
     const { resize, folded, more, unmount } = await mountBar([{ id: 'own', label: 'Copy', onSelect: vi.fn() }])
     await resize(140)
     more()!.focus()

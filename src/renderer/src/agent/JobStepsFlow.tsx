@@ -72,7 +72,7 @@ export function flowStepFact(step: AgentStepDraft, model: Pick<AgentJobDocumentM
   }
   if (step.subsystem.startsWith('ANALYSIS')) return { label: 'Server', value: `${step.subsystem === 'ANALYSISQUERY' ? 'Query' : 'Command'} · ${step.server || 'no server'}` }
   const proxy = step.proxyId ? model.proxies?.find(item => item.id === step.proxyId)?.name ?? `Proxy ${step.proxyId}` : undefined
-  if (proxy) return { label: 'Run as', value: `Run as ${proxy}` }
+  if (proxy) return { label: 'Run As', value: `Run as ${proxy}` }
   if (step.retryAttempts > 0) return { label: 'Retries', value: `Retry ${step.retryAttempts} ${step.retryAttempts === 1 ? 'time' : 'times'}, ${step.retryInterval} ${step.retryInterval === 1 ? 'minute' : 'minutes'} apart` }
   return { label: 'Command', value: firstLine(step.command) || 'No command yet' }
 }
@@ -169,7 +169,7 @@ export default function JobStepsFlow({ state, model, draft, editable, service, s
     const was = shownBefore.current
     shownBefore.current = shown
     if (was !== 'live' && shown !== 'live') return
-    setShowNotice(`Showing ${shown === 'live' ? 'Live run' : shown === 'last' ? 'Run' : 'Steps'}.`)
+    setShowNotice(`Showing ${shown === 'live' ? 'Live Run' : shown === 'last' ? 'Run' : 'Steps'}.`)
     const doc = sideRef.current?.ownerDocument ?? toolbarRef.current?.ownerDocument ?? document
     const active = doc.activeElement as HTMLElement | null
     if (focusWasIn.current && (!active || active === doc.body || !active.isConnected || (active as HTMLButtonElement).disabled))
@@ -393,16 +393,16 @@ export default function JobStepsFlow({ state, model, draft, editable, service, s
       {(['success', 'fail'] as const).map(which => {
         const edge = edgeOf(which)!
         return <div key={which} className="agent-flow-fact">
-          <dt>{which === 'success' ? 'On success' : 'On failure'}</dt>
+          <dt>{which === 'success' ? 'On Success' : 'On Failure'}</dt>
           <dd><span className={which === 'success' ? 'agent-step-ok' : 'agent-step-bad'}><Icon name={which === 'success' ? 'check' : 'close'} /></span> {actionLine(edge, steps)}
             {loopOf(edge) && <span className="agent-step-tag" data-tone="warning">Loop</span>}</dd>
         </div>
       })}
-      <div className="agent-flow-fact"><dt>Reached from</dt><dd>{flowReachedFrom(flow, selected)}</dd></div>
+      <div className="agent-flow-fact"><dt>Reached From</dt><dd>{flowReachedFrom(flow, selected)}</dd></div>
     </dl>
     <span className="agent-step-inline">
-      <button type="button" onClick={() => service.openStepEditor(state.id, selectedStep.key)}><Icon name={editable ? 'edit' : 'eye'} />{editable ? 'Edit step' : 'View step'}</button>
-      <button type="button" disabled={!canStartHere} title={canStartHere ? undefined : 'Save the step first; the job must not be running.'} onClick={() => void service.startAtStep(state.id, selectedStep.key)}><Icon name="play" />{`Start at step ${selected + 1}`}</button>
+      <button type="button" onClick={() => service.openStepEditor(state.id, selectedStep.key)}><Icon name={editable ? 'edit' : 'eye'} />{editable ? 'Edit Step' : 'View Step'}</button>
+      <button type="button" disabled={!canStartHere} title={canStartHere ? undefined : 'Save the step first; the job must not be running.'} onClick={() => void service.startAtStep(state.id, selectedStep.key)}><Icon name="play" />{`Start at Step ${selected + 1}`}</button>
     </span>
     {!run && <p className="field-note">{editable
       ? 'Double-click a step, or press Enter, to edit it here. Right-click it, or press Shift+F10, for its actions. Drag a step’s success or failure port onto a step to go to it.'
@@ -422,16 +422,16 @@ export default function JobStepsFlow({ state, model, draft, editable, service, s
         service.setFlowOverlay(state.id, next)
         event.currentTarget.querySelector<HTMLElement>(`[data-show="${next}"]`)?.focus()
       }}>
-        {([['targets', 'Steps'], ['last', 'Run'], ['live', 'Live run']] as const).map(([value, label]) => <button key={value} type="button" role="radio" className="segmented-option" data-show={value}
+        {([['targets', 'Steps'], ['last', 'Run'], ['live', 'Live Run']] as const).map(([value, label]) => <button key={value} type="button" role="radio" className="segmented-option" data-show={value}
           aria-checked={shown === value} tabIndex={shown === value ? 0 : -1} disabled={value !== 'targets' && unsaved || value === 'live' && !running}
-          title={value !== 'targets' && unsaved ? 'A new job has no runs to draw: save it first.' : value === 'live' && !running ? 'Live run shows while the job runs; it turns on by itself when the job starts.' : undefined}
+          title={value !== 'targets' && unsaved ? 'A new job has no runs to draw: save it first.' : value === 'live' && !running ? 'Live Run shows while the job runs; it turns on by itself when the job starts.' : undefined}
           onClick={() => service.setFlowOverlay(state.id, value)}>{value === 'live' && <Icon name="play" />}<TabLabel text={label} /></button>)}
       </span>
       <span className="visually-hidden" role="status">{showNotice}</span>
       <span className="agent-flow-sep" />
       <button type="button" data-add-step="" disabled={!editable || steps.length >= agentLimits.stepsPerJob} title={steps.length >= agentLimits.stepsPerJob ? stepText.tooMany : undefined}
-        onClick={() => service.addStepOf(state.id, adding)}><Icon name="add" />Add step</button>
-      <select className="property-input agent-flow-type" aria-label="Type of the step to add" value={adding} disabled={!editable} onChange={event => setAdding(event.target.value)}>
+        onClick={() => service.addStepOf(state.id, adding)}><Icon name="add" />Add Step</button>
+      <select className="property-input agent-flow-type" aria-label="Type of the Step to Add" value={adding} disabled={!editable} onChange={event => setAdding(event.target.value)}>
         {service.stepTypes(state.id).map(type => <option key={type} value={type}>{stepTypeShort(type)}</option>)}
       </select>
       <span className="agent-flow-spacer" />
@@ -486,7 +486,7 @@ export default function JobStepsFlow({ state, model, draft, editable, service, s
           {selectedSection}
         </> : editing ? <>
           <div className="agent-flow-head"><span>{`Step ${selected + 1} of ${steps.length}`}</span>
-            <button type="button" onClick={() => service.closeStepEditor(state.id)}><Icon name="close" />Close editor</button></div>
+            <button type="button" onClick={() => service.closeStepEditor(state.id)}><Icon name="close" />Close Editor</button></div>
           {editor(selectedStep!, selected)}
         </> : <>
           {selectedSection}

@@ -626,8 +626,8 @@ export default function ResultsTabs({ tabId, tab, visible = true, pickerHost }: 
           const on = view.key === selected.key, pivot = view.view === 'pivot', marked = pivot && stale
           return <div key={view.key} className="rt-view" data-tab-entry={view.key} data-selected={on || undefined}>
             <button type="button" role="tab" id={tabIdOf(view.key, 'view')} aria-selected={on} tabIndex={on ? 0 : -1} {...on ? { 'aria-controls': id + 'panel' } : {}}
-              aria-label={pivot ? entryName(view.entry) : group.planSet ? 'Plan set' : 'Table'} {...marked ? { 'aria-description': 'Out of date', title: "Out of date: its Table's filters changed" } : {}} onClick={() => select(view.key)}>
-              {pivot ? 'Pivot' : group.planSet ? 'Plan set' : 'Table'}{marked && <span className="rt-dot" aria-hidden="true" />}
+              aria-label={pivot ? entryName(view.entry) : group.planSet ? 'Plan Set' : 'Table'} {...marked ? { 'aria-description': 'Out of date', title: "Out of date: its Table's filters changed" } : {}} onClick={() => select(view.key)}>
+              {pivot ? 'Pivot' : group.planSet ? 'Plan Set' : 'Table'}{marked && <span className="rt-dot" aria-hidden="true" />}
             </button>
             {pivot && !tab.bare && <button type="button" className="icon-button rt-close" tabIndex={-1} aria-label={`Close ${entryName(view.entry)}`} title={closeTitle(entryName(view.entry))} disabled={running}
               onClick={event => close(view.key, 'view', event)}><Icon name="close" /></button>}

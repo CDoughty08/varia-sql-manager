@@ -366,7 +366,7 @@ describe('Shortcuts page', () => {
   const row = (id: string, index = 0) => q(`tr[data-row="${id}:${index}"]`)
   const press = (target: Element, init: KeyboardEventInit) => act(() => { target.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init })) })
   const search = (text: string) => act(() => {
-    const input = q<HTMLInputElement>('input[aria-label="Search shortcuts"]')!
+    const input = q<HTMLInputElement>('input[aria-label="Search Shortcuts"]')!
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, text)
     input.dispatchEvent(new Event('input', { bubbles: true }))
   })
@@ -445,8 +445,8 @@ describe('Shortcuts page', () => {
 
     await act(() => root.render(createElement(WorkbenchProvider, { workbench, children: createElement(Harness, { key: 'command', initial }) })))
     await search('file.saveAs')
-    expect(await press('Reset command')).toBe(q('#shortcuts-scope'))
-    expect(button('Reset command')!.disabled).toBe(true)
+    expect(await press('Reset Command')).toBe(q('#shortcuts-scope'))
+    expect(button('Reset Command')!.disabled).toBe(true)
     // A disabled button would drop the focus while the system's file dialog is open.
     for (const [name, method, cancelled] of [['Import…', 'importFile', { ok: true, value: { cancelled: true } }], ['Export…', 'exportFile', { ok: true, value: { cancelled: true } }]] as const) {
       const pending = deferred<typeof cancelled>()
@@ -463,7 +463,7 @@ describe('Shortcuts page', () => {
   it('gives the focus to the search box when Clear filters goes with the empty table', async () => {
     await render()
     const clear = async () => { await act(() => { button('Clear filters')!.focus() }); await click(button('Clear filters')); return document.activeElement }
-    const box = () => q<HTMLInputElement>('input[aria-label="Search shortcuts"]')
+    const box = () => q<HTMLInputElement>('input[aria-label="Search Shortcuts"]')
     await search('no such command')
     expect(await clear()).toBe(box())
     expect(box()!.value).toBe('')
@@ -854,7 +854,7 @@ describe('Shortcuts page', () => {
     await click([...host.querySelectorAll('[role="radio"]')].find(item => item.textContent === 'Mouse'))
     expect(button('Record Keys')).toBeUndefined()
     expect(q('#shortcuts-record')).toBeNull()
-    expect(q<HTMLInputElement>('input[aria-label="Search shortcuts"]')?.value).toBe('save as')
+    expect(q<HTMLInputElement>('input[aria-label="Search Shortcuts"]')?.value).toBe('save as')
 
     // Scrim blocks pointerdown/mousedown and styles.css fixes full-dialog coverage and dark-mode shadow token.
     await click(button('Export…'))
@@ -951,7 +951,7 @@ describe('Options dialog over the shortcuts service', () => {
     await view('Keyboard')
     await act(async () => { [...host.querySelectorAll<HTMLElement>('.chip')].find(item => item.textContent?.includes('Unbound'))!.click() })
     await view('Mouse')
-    const search = host.querySelector<HTMLInputElement>('input[aria-label="Search shortcuts"]')!
+    const search = host.querySelector<HTMLInputElement>('input[aria-label="Search Shortcuts"]')!
     expect(search.value.trim()).toBe('@unbound')
     expect(host.querySelector('.mouse-empty')?.textContent).toContain('No gestures match.')
     expect(button('Clear filters')).toBeDefined()

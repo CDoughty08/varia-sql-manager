@@ -163,7 +163,7 @@ export default function ResultsPicker({ tabId, tab, anchor, selected, onPick, on
     onMouseDown={event => { if (event.target !== input.current) event.preventDefault() }}>
     <label className="rt-picker-head">
       <Icon name="search" />
-      <input ref={input} type="text" role="combobox" value={query} placeholder="Go to a result, view or comparison" aria-label="Filter results, views and comparisons"
+      <input ref={input} type="text" role="combobox" value={query} placeholder="Go to a result, view or comparison" aria-label="Filter Results, Views and Comparisons"
         aria-expanded="true" aria-controls={id + 'list'} aria-autocomplete="list" {...named ? { 'aria-activedescendant': optionId(active) } : {}}
         spellCheck={false} autoComplete="off" onChange={event => setQuery(event.target.value)} onKeyDown={keyDown} />
     </label>

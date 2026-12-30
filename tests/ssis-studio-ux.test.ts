@@ -475,7 +475,7 @@ describe('SSIS Studio wide-screen and narrow-pane parameter and variable editor 
       expect(varsHost.querySelectorAll('table.ssis-vars-grid colgroup col').length).toBe(7)
       expect(varsHost.querySelector('input.ssis-val-input')).not.toBeNull()
     })
-    // The scope is said once, by its list, and the pane's main action never folds into More actions.
+    // The scope is said once, by its list, and the pane's main action never folds into More Actions.
     const scopeCell = varsHost.querySelector('.ssis-scope-cell')!
     expect(scopeCell.querySelector('.ssis-pill')).toBeNull()
     expect(scopeCell.querySelector('select')!.title).toBe('Package scope: Package')

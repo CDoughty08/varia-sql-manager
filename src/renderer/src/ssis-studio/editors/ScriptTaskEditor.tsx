@@ -617,7 +617,7 @@ export default function ScriptTaskEditor({
           onClick={() => { void handleExtractProtected() }}
         >
           <Icon name={extractBusy ? 'loading' : 'export'} />
-          <span>{extractBusy ? 'Extracting…' : 'Extract to Clean Git & Enable Editing'}</span>
+          <span>{extractBusy ? 'Extracting…' : 'Extract to Clean Git & enable editing'}</span>
         </button>}
       </div>}
 
@@ -650,9 +650,9 @@ export default function ScriptTaskEditor({
             <div className="ssis-script-ed-cta-head">
               <strong>
                 {isLinked
-                  ? 'Linked Shared C# Script'
+                  ? 'Linked shared C# script'
                   : isExternalized
-                    ? 'Externalized C# Script'
+                    ? 'Externalized C# script'
                     : 'C# Script Task'}
               </strong>
               <span className="ssis-script-ed-path" title={displayFolder}>{displayFolder}</span>
@@ -727,7 +727,7 @@ export default function ScriptTaskEditor({
           <div className="ssis-ed-inline-add">
             <select
               className="ui-field ssis-ed-mono"
-              aria-label="Shared Script to link"
+              aria-label="Shared Script to Link"
               aria-describedby={sharedHintId}
               data-ssis-non-dirty="true"
               disabled={linkingBusy || actionBusy || (taskSharedScripts.length === 0 && !selectedSharedPath)}
@@ -857,7 +857,7 @@ export default function ScriptTaskEditor({
                 <span className="ssis-script-ed-trunc" title={name}>{name}</span>
                 {!xmlReadOnly && <button
                   type="button"
-                  aria-label={`Remove ReadOnly variable ${name}`}
+                  aria-label={`Remove ReadOnly Variable ${name}`}
                   onClick={() => toggleReadOnlyVar(name)}
                 >
                   <Icon name="close" />
@@ -886,7 +886,7 @@ export default function ScriptTaskEditor({
                 <input
                   type="text"
                   className="ui-field ssis-ed-mono"
-                  aria-label="Add custom ReadOnly variable"
+                  aria-label="Add Custom ReadOnly Variable"
                   data-ssis-non-dirty="true"
                   disabled={xmlReadOnly}
                   placeholder="Add e.g. User::SourcePath"
@@ -925,7 +925,7 @@ export default function ScriptTaskEditor({
                 <span className="ssis-script-ed-trunc" title={name}>{name}</span>
                 {!xmlReadOnly && <button
                   type="button"
-                  aria-label={`Remove ReadWrite variable ${name}`}
+                  aria-label={`Remove ReadWrite Variable ${name}`}
                   onClick={() => toggleReadWriteVar(name)}
                 >
                   <Icon name="close" />
@@ -954,7 +954,7 @@ export default function ScriptTaskEditor({
                 <input
                   type="text"
                   className="ui-field ssis-ed-mono"
-                  aria-label="Add custom ReadWrite variable"
+                  aria-label="Add Custom ReadWrite Variable"
                   data-ssis-non-dirty="true"
                   disabled={xmlReadOnly}
                   placeholder="Add e.g. User::RowCount"
@@ -1015,13 +1015,13 @@ export default function ScriptTaskEditor({
       {tab === 'expressions' && <div className="ssis-ed-stack">
         <div className="ssis-ed-section-head">
           <div>
-            <strong>Property Expressions (&lt;DTS:PropertyExpression&gt;)</strong>
+            <strong>Property expressions (&lt;DTS:PropertyExpression&gt;)</strong>
             <span className="ssis-ed-hint">Override Script Task attributes dynamically at runtime via SSIS expressions.</span>
           </div>
           <div className="ssis-ed-inline-add">
             <select
               className="ui-field"
-              aria-label="Property to add expression for"
+              aria-label="Property to Add Expression For"
               data-ssis-non-dirty="true"
               value={newExprProp}
               onChange={event => setNewExprProp(event.target.value)}
@@ -1060,8 +1060,8 @@ export default function ScriptTaskEditor({
                     <button
                       type="button"
                       className="ssis-ed-fx-btn has-expr"
-                      aria-label={`Edit ${pe.name} expression`}
-                      title={`Edit ${pe.name} expression`}
+                      aria-label={`Edit ${pe.name} Expression`}
+                      title={`Edit ${pe.name} Expression`}
                       onClick={() => { void handleOpenFx(pe.name) }}
                     >
                       <Icon name="ssis-expression" />
@@ -1069,7 +1069,7 @@ export default function ScriptTaskEditor({
                     <button
                       type="button"
                       className="ui-button icon-button"
-                      aria-label={`Remove ${pe.name} expression`}
+                      aria-label={`Remove ${pe.name} Expression`}
                       onClick={() => setExprFor(pe.name, '')}
                     >
                       <Icon name="trash" />

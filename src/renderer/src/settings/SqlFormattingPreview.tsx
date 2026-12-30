@@ -696,7 +696,7 @@ export default function SqlFormattingPreview({
     ? `${Math.round(PREVIEW_MAX_CHARS / 1024)} KB`
     : `${PREVIEW_MAX_LINES} lines`
 
-  const applyLabel = 'Apply to query'
+  const applyLabel = 'Apply to Query'
   const queryScope = onApplyToEditor && canApplyToEditor ? ` “${applyLabel}” formats the whole query.` : ''
   const disabledActions = onApplyToEditor ? `“${applyLabel}” and Copy are disabled.` : 'Copy is disabled.'
   const previewStatus = isEmptyCurrentEditor
@@ -718,7 +718,7 @@ export default function SqlFormattingPreview({
           <span className="sql-fmt-preview-title">Live Preview</span>
           <select
             className="ui-field sql-fmt-compact-select"
-            aria-label="Preview SQL source"
+            aria-label="Preview SQL Source"
             title={previewSources[sourceMode]}
             value={sourceMode}
             onChange={event => selectSource(event.target.value as PreviewSourceMode)}
@@ -727,7 +727,7 @@ export default function SqlFormattingPreview({
               <option key={mode} value={mode} disabled={mode === 'currentEditor' && !hasCurrentEditorOption}>{label}</option>
             )}
           </select>
-          <Segmented id={viewId} label="Preview view mode" value={viewMode} onChange={value => setViewMode(value as typeof viewMode)}
+          <Segmented id={viewId} label="Preview View Mode" value={viewMode} onChange={value => setViewMode(value as typeof viewMode)}
             segments={[{ value: 'formatted', label: 'Formatted' }, { value: 'diff', label: 'Diff' }]} />
           <StateChipPopover
             open={reportOpen}
@@ -853,8 +853,8 @@ export default function SqlFormattingPreview({
                   : backendStatus
                     ? 'Copy unavailable while formatter backend is unavailable.'
                     : outputTruncated
-                      ? `Copy formatted preview (first ${PREVIEW_MAX_LINES} lines)`
-                      : 'Copy formatted SQL'
+                      ? `Copy Formatted Preview (first ${PREVIEW_MAX_LINES} lines)`
+                      : 'Copy Formatted SQL'
             }
             onClick={() => void handleCopy()}
           >
@@ -918,7 +918,7 @@ export default function SqlFormattingPreview({
         {sourceMode === 'custom' && (
           <textarea
             className="ui-field sql-fmt-custom-input"
-            aria-label="Custom SQL input for live preview"
+            aria-label="Custom SQL Input for Live Preview"
             spellCheck={false}
             value={customSql}
             onChange={event => setCustomSql(event.target.value)}

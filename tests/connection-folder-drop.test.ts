@@ -170,13 +170,13 @@ describe('Connect dialog drops at the end of the list', () => {
     const root = createRoot(host)
     const theme = { ...workbench.theme, getSnapshot: () => workbench.theme.state, subscribe: () => () => {}, accent: (color?: string) => color }
     const renderer = { ...workbench, platform: 'win32', theme } as unknown as Workbench
-    const row = (n: number) => host.querySelector(`button[aria-label="Remove saved drop-sql-${n}"]`)!.closest('.connection-list-row')!
+    const row = (n: number) => host.querySelector(`button[aria-label="Remove Saved drop-sql-${n}"]`)!.closest('.connection-list-row')!
     const order = () => service.getSnapshot().itemOrder?.[folderAId]
     try {
       await act(async () => {
         root.render(createElement(WorkbenchProvider, { workbench: renderer, children: createElement(ConnectDialog, { initial: connectionDefaults('win32'), onConnected: async () => {}, onClose: () => {} }) }))
       })
-      await vi.waitFor(() => expect(host.querySelector('button[aria-label="Remove saved drop-sql-3"]')).toBeTruthy())
+      await vi.waitFor(() => expect(host.querySelector('button[aria-label="Remove Saved drop-sql-3"]')).toBeTruthy())
       expect(order()).toEqual(keys)
 
       // The last row's lower half: the first connection goes last, and the row shows the line below it.

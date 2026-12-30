@@ -29,7 +29,7 @@ describe('the query status bar', () => {
   it('shows SSMS\'s segments in its order: server (version), login (SPID), database, elapsed time and rows', () => {
     const model = queryStatusModel(input({ session: { login: 'CONTOSO\\ana', spid: 57 }, run: run('completed', { summary: { status: 'completed', elapsedMs: 3_725_000 } }) }))
     expect(model).toMatchObject({ tone: 'ready', icon: 'pass', text: 'Query executed successfully.', place: 'sql01 (16.0) | CONTOSO\\ana (57) | AppData' })
-    expect(texts(model)).toEqual(['Server: sql01 (16.0)', 'Login: CONTOSO\\ana (57)', 'Database: AppData', 'Elapsed time: 01:02:05', 'Rows: 1,234 rows'])
+    expect(texts(model)).toEqual(['Server: sql01 (16.0)', 'Login: CONTOSO\\ana (57)', 'Database: AppData', 'Elapsed Time: 01:02:05', 'Rows: 1,234 rows'])
   })
   it('shows a connected query\'s login before its first run, which adds only the SPID, in room kept for it', () => {
     const own = { ...connection, login: 'CONTOSO\\ana' }, login = (patch: Partial<QueryStatusInput>) => queryStatusModel(input({ connection: own, variant: 'segment', ...patch })).segments.find(segment => segment.key === 'login')
@@ -111,11 +111,11 @@ describe('the query status bar', () => {
   })
   it('counts elapsed time while a query runs, and shows the run\'s own time after', () => {
     // A run without a summary took until it ended, not until now.
-    expect(texts(queryStatusModel(input({ run: run('closed', { closedFrom: 'lost', endedAt: 4500 }), now: 999_000 })))).toContain('Elapsed time: 00:00:03')
-    expect(texts(queryStatusModel(input({ running: true, run: run('running', { rowsRead: 1 }), now: 63_500 })))).toEqual(['Server: sql01 (16.0)', 'Database: AppData', 'Elapsed time: 00:01:02', 'Rows: 1 row'])
-    expect(texts(queryStatusModel(input({ run: run('failed', { rowsRead: 0, summary: { status: 'failed', elapsedMs: 900 } }) })))).toContain('Elapsed time: 00:00:00')
+    expect(texts(queryStatusModel(input({ run: run('closed', { closedFrom: 'lost', endedAt: 4500 }), now: 999_000 })))).toContain('Elapsed Time: 00:00:03')
+    expect(texts(queryStatusModel(input({ running: true, run: run('running', { rowsRead: 1 }), now: 63_500 })))).toEqual(['Server: sql01 (16.0)', 'Database: AppData', 'Elapsed Time: 00:01:02', 'Rows: 1 row'])
+    expect(texts(queryStatusModel(input({ run: run('failed', { rowsRead: 0, summary: { status: 'failed', elapsedMs: 900 } }) })))).toContain('Elapsed Time: 00:00:00')
     // Before the first run, as in SSMS.
-    expect(texts(queryStatusModel(input()))).toEqual(['Server: sql01 (16.0)', 'Database: AppData', 'Elapsed time: 00:00:00', 'Rows: 0 rows'])
+    expect(texts(queryStatusModel(input()))).toEqual(['Server: sql01 (16.0)', 'Database: AppData', 'Elapsed Time: 00:00:00', 'Rows: 0 rows'])
     // Without a connection or a run there is nothing to time.
     expect(queryStatusModel(input({ connection: undefined })).segments).toEqual([])
   })
@@ -130,8 +130,8 @@ describe('the query status bar', () => {
     }
     // End: the time of day the last run ended; a running query still counts up.
     const end = { ...off, 'textEditor.statusBar.executionTime': 'end' } as const
-    expect(texts(queryStatusModel(input({ settings: end, run: run('completed', { summary: { status: 'completed', elapsedMs: 2500 } }) })))).toEqual(['End time: at 3500'])
-    expect(texts(queryStatusModel(input({ settings: end, running: true, run: run('running'), now: 4000 })))).toEqual(['Elapsed time: 00:00:03'])
+    expect(texts(queryStatusModel(input({ settings: end, run: run('completed', { summary: { status: 'completed', elapsedMs: 2500 } }) })))).toEqual(['End Time: at 3500'])
+    expect(texts(queryStatusModel(input({ settings: end, running: true, run: run('running'), now: 4000 })))).toEqual(['Elapsed Time: 00:00:03'])
   })
   it('names the server as SSMS does, and a lost connection as lost', () => {
     expect(versionLabel({ productVersion: '16.0.4135.4' })).toBe('16.0')
@@ -496,7 +496,7 @@ describe('grouped calm status bar and condensed SQL status chip', () => {
     const multiple = { ...workbench, editorStatus: new SnapshotStore({ line: 9, column: 28, character: 28, eol: 'crlf', cursors: 4 }) } as unknown as Workbench
     const cursors = renderToStaticMarkup(createElement(WorkbenchProvider, { workbench: multiple, children: createElement(EditorStatus) }))
     expect(cursors).toContain('<span>4 cursors</span>')
-    expect(cursors).toContain('aria-label="4 cursors. Line 9, column 28, character 28. Go to line')
+    expect(cursors).toContain('aria-label="4 cursors. Line 9, column 28, character 28. Go to Line')
     expect(cursors).toContain('class="editor-status-coordinates" aria-hidden="true"')
     expect(html).toContain('editor-status-file')
     expect(html).toContain('editor-status-sql')

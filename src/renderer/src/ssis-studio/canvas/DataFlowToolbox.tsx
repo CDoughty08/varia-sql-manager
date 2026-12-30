@@ -177,7 +177,7 @@ const DataFlowToolbox = memo(function DataFlowToolbox({
     </div>
 
     <div className="ssis-toolbox-search-row">
-      <SearchField label="Filter Data Flow components" placeholder="Filter components, library & extensions" value={filter} onChange={setFilter} />
+      <SearchField label="Filter Data Flow Components" placeholder="Filter components, library & extensions" value={filter} onChange={setFilter} />
     </div>
 
     <div className="ssis-toolbox-scroll" role="list" aria-label="Data Flow sources, transforms, and destinations">
@@ -213,7 +213,7 @@ const DataFlowToolbox = memo(function DataFlowToolbox({
 
           {filteredSharedScripts.length > 0 && <div className="ssis-toolbox-subhead">
             <Icon name="references" />
-            <span>Shared Script Components</span>
+            <span>Shared script components</span>
             <span className="ssis-toolbox-subhint" title="Hold Shift while dragging to Insert as Copy (Template)">Shift = Copy</span>
           </div>}
 
@@ -267,7 +267,7 @@ const DataFlowToolbox = memo(function DataFlowToolbox({
                 {canInsert && <button
                   type="button"
                   className="ui-button icon-button ssis-toolbox-lib-mode-btn"
-                  aria-label={`Insert mode for ${script.name}`}
+                  aria-label={`Insert Mode for ${script.name}`}
                   aria-expanded={popoverOpen}
                   title="Choose Insert Linked or Insert as Copy (Template)"
                   onKeyDown={ev => {
@@ -304,7 +304,7 @@ const DataFlowToolbox = memo(function DataFlowToolbox({
 
           {filteredBlueprints.length > 0 && <div className="ssis-toolbox-subhead">
             <Icon name="layers" />
-            <span>Data Flow Blueprints</span>
+            <span>Data Flow blueprints</span>
           </div>}
 
           {filteredBlueprints.map(bp => {
@@ -400,7 +400,7 @@ const DataFlowToolbox = memo(function DataFlowToolbox({
         </section>
       })}
 
-      {showExtensionsSection && (!trimmedFilter || filteredExtensions.length > 0) && <section className="ssis-toolbox-section" aria-label="Installed Extensions">
+      {showExtensionsSection && (!trimmedFilter || filteredExtensions.length > 0) && <section className="ssis-toolbox-section" aria-label="Installed extensions">
         <div className="ssis-toolbox-cat-row">
           <button
             type="button"
@@ -409,7 +409,7 @@ const DataFlowToolbox = memo(function DataFlowToolbox({
             onClick={() => toggleSection(EXTENSIONS_SECTION_KEY)}
           >
             <Icon name={extCollapsed ? 'chevron-right' : 'chevron-down'} />
-            <span>Installed Extensions</span>
+            <span>Installed extensions</span>
             {extensions?.installed && <span className="ssis-toolbox-count">{filteredExtensions.length}</span>}
           </button>
           {onScanExtensions && <button
@@ -443,7 +443,7 @@ const DataFlowToolbox = memo(function DataFlowToolbox({
               onClick={() => onScanExtensions(false)}
             >
               <Icon name="refresh" />
-              <span>Scan Extensions</span>
+              <span>Scan extensions</span>
             </button>
           </div>}
 

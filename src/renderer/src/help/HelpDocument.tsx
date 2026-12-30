@@ -18,7 +18,7 @@ class GuideBoundary extends Component<{ readonly children: ReactNode }, { readon
   state = { failed: false }
   static getDerivedStateFromError() { return { failed: true } }
   render() {
-    return this.state.failed ? <div className="document-content" role="alert"><EmptyState icon="info" title="This guide could not be opened" detail="Choose All guides to read another guide. Restart Varia to try loading this guide again." /></div> : this.props.children
+    return this.state.failed ? <div className="document-content" role="alert"><EmptyState icon="info" title="This guide could not be opened" detail="Choose All Guides to read another guide. Restart Varia to try loading this guide again." /></div> : this.props.children
   }
 }
 
@@ -31,7 +31,7 @@ export default function HelpDocument({ documentId }: GuideProps) {
     // title alone; GuidePage puts the summary at the top of the text, which it scrolls with.
     return <DocumentFrame key={helpRouteKey(route)} id={documentId} title={guide.title} subtitle="Getting Started"
       attributes={{ 'data-help-document': documentId, 'data-help-guide': route.id }}
-      tools={<button type="button" className="document-verb outline" data-help-focus onClick={() => help.open()}>All guides</button>}
+      tools={<button type="button" className="document-verb outline" data-help-focus onClick={() => help.open()}>All Guides</button>}
       body={<GuideBoundary><Suspense fallback={<div className="document-content" role="status"><EmptyState icon="info" title="Opening guide…" detail="Loading the bundled page." /></div>}><Page documentId={documentId} /></Suspense></GuideBoundary>} />
   }
   const matches = matchingGuides(search)
@@ -39,7 +39,7 @@ export default function HelpDocument({ documentId }: GuideProps) {
     {route.kind === 'missing' ? <EmptyState icon="info" title="This guide is not available" detail="This copy of Varia does not include the requested guide."
       actions={[{ label: 'All guides', run: () => help.open() }]} /> : <div className="help-home">
       <div className="help-intro"><h2>A clear path from connection to results</h2><p>Start with a server you can access. Learn one workflow at a time, with examples you can explore safely here.</p></div>
-      <div className="help-search"><label htmlFor={`${documentId}-search`}>Find a guide</label><SearchField id={`${documentId}-search`} data-help-focus label="Find a guide" clearLabel="Clear guide search" value={search} maxLength={200} placeholder="Try connection, selection or copy" onChange={text => help.search(text)} /></div>
+      <div className="help-search"><label htmlFor={`${documentId}-search`}>Find a Guide</label><SearchField id={`${documentId}-search`} data-help-focus label="Find a Guide" clearLabel="Clear Guide Search" value={search} maxLength={200} placeholder="Try connection, selection or copy" onChange={text => help.search(text)} /></div>
       <p className="help-muted" role="status">{matches.length} of {guideIds.length} guides</p>
       {matches.length ? <GuideLinks ids={matches} /> : <EmptyState icon="search" title="No guides match" detail="Try a shorter search or clear the filter." actions={[{ label: 'Clear search', run: () => help.search('') }]} />}
       <p className="help-muted">Available offline. Guides describe this build. Examples use fictional data; nothing here connects or runs SQL automatically.</p>

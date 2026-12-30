@@ -121,7 +121,7 @@ export class DescribeOutputService extends SnapshotStore<number> implements Disp
     try {
       editor.focus()
       if (!this.valid(ticket)) return
-      const title = 'Describe output schema'
+      const title = 'Describe Output Schema'
       const destination = server + ' · ' + target.database
       // Quote ambiguous names and keep long targets visible even while filtering.
       const wrapTarget = destination.length > 40 || [server, target.database].some(name => name.trim() !== name || name.includes('  ') || name.includes('·'))

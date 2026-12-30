@@ -510,8 +510,8 @@ export default function SearchDetails({ searchId }: { readonly searchId: string 
           catch (error) { commands.reportError(error instanceof Error ? error.message : 'Executions could not be opened.') }
         }}>Executions</button>}
         {showScript && <button type="button" className="peek-action" disabled={!commands.isEnabled(script, scoped(args, workspace))} onClick={() => { void commands.execute(script, args, 'toolbar') }}>Script to New Query</button>}
-        <button type="button" className="icon-button" aria-label="Refresh details" title="Refresh" onClick={() => searchDetails.refresh(searchId)}><Icon name="refresh" /></button>
-        <button type="button" className="icon-button" aria-label="Hide details" title="Hide details" onClick={() => searchDetails.setHidden(true)}><Icon name="close" /></button>
+        <button type="button" className="icon-button" aria-label="Refresh Details" title="Refresh" onClick={() => searchDetails.refresh(searchId)}><Icon name="refresh" /></button>
+        <button type="button" className="icon-button" aria-label="Hide Details" title="Hide Details" onClick={() => searchDetails.setHidden(true)}><Icon name="close" /></button>
       </div>
     </div>
     <Properties details={details} />

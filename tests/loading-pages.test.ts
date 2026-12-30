@@ -161,7 +161,7 @@ describe('a page that is still being read', () => {
     await view.answer({ ok: true, value: { agentJobDocument: { ...job, job: undefined, steps: [], alerts: undefined, jobs: ['Nightly load'], jobIds: [job.job!.jobId] }, elapsedMs: 1 } })
     expect(view.shape().controls).toEqual([])
     expect(document.activeElement).toBe(view.host.querySelector('.agent-job-start-choice'))
-    expect(document.activeElement!.textContent).toContain('Blank job')
+    expect(document.activeElement!.textContent).toContain('Blank Job')
   })
   it('has a table\'s facts, Vitals and tab counts\' room from the start, and says what it reads in the header', async () => {
     const view = await opening(TableProperties, fixture => fixture.tableProperties.open(orders))

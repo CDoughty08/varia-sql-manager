@@ -210,7 +210,7 @@ function previewFixture(monaco?: object, previews = new CellPreviews(), active =
     act(() => { root.render(createElement(WorkbenchProvider, { workbench, children: createElement(CellPreviewPanel, { tabId, tab, shown, paneVisible }) })) })
   }
   const button = (label: string) => container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!
-  const language = () => container.querySelector<HTMLSelectElement>('[aria-label="Syntax language"]')!
+  const language = () => container.querySelector<HTMLSelectElement>('[aria-label="Syntax Language"]')!
   const raw = () => container.querySelector<HTMLButtonElement>('button[title="Show exact stored characters"]')!
   const pressed = (element: HTMLButtonElement) => element.getAttribute('aria-pressed') === 'true'
   return {

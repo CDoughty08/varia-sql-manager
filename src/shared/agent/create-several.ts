@@ -22,42 +22,43 @@ export const createSeveralLimits = {
 } as const
 
 export const createSeveralText = {
-  start: 'Create several…',
+  start: 'Create Several…',
   startHint: 'The same fields as a table, one row per new job, for the “same job, different package” pattern.',
-  tab: 'Create several jobs',
+  tab: 'Create Several Jobs',
   banner: (name: string) => `Each row is a new job like ${name}. Gray cells use the value from Changes from source; anything you type overrides it for that job only.`,
   disconnected: 'The server was disconnected. Reconnect to create the jobs.',
-  addRow: 'Add row',
-  duplicateRow: 'Duplicate row',
-  removeRow: 'Remove row',
-  pasteRows: 'Paste rows…',
-  pasteTitle: 'Paste rows',
+  addRow: 'Add Row',
+  duplicateRow: 'Duplicate Row',
+  removeRow: 'Remove Row',
+  pasteRows: 'Paste Rows…',
+  pasteTitle: 'Paste Rows',
   pasteHint: (columns: readonly string[]) => `Paste rows copied from a spreadsheet: one line per job, one tab-separated column per visible column (${columns.join(', ')}). An empty cell keeps the gray value.`,
-  pasteAdd: (count: number) => count === 0 ? 'Add rows' : count === 1 ? 'Add 1 row' : `Add ${count} rows`,
+  pasteAdd: (count: number) => count === 0 ? 'Add Rows' : count === 1 ? 'Add 1 Row' : `Add ${count} Rows`,
   pasted: (count: number, cut: number) => `Added ${count} ${count === 1 ? 'row' : 'rows'}.${cut ? ` ${cut} more did not fit: a table holds at most ${createSeveralLimits.rows} rows.` : ''}`,
-  fillNames: 'Fill names…',
-  fillTitle: 'Fill names',
+  fillNames: 'Fill Names…',
+  fillTitle: 'Fill Names',
   fillHint: 'A pattern for every row that is not created yet. {n} is the row number, {package} the first SSIS step\'s package, {database} the first T-SQL step\'s database, {source} the source job\'s name.',
   fillApply: 'Fill',
   columns: (shown: number, total: number) => `Columns · ${shown} of ${total}`,
   columnsTitle: 'Columns',
-  columnsHint: 'Add any field of the job as a column, for a change every row needs. A one-off change in one row needs no column: Open full editor.',
+  columnsHint: 'Add any field of the job as a column, for a change every row needs. A one-off change in one row needs no column: Open Full Editor.',
   addRowHint: 'Add a row, or paste rows copied from a spreadsheet (one column per visible column).',
   otherChanges: 'Other changes',
   check: 'Check',
   none: 'none',
   fields: (count: number) => `+${count} ${count === 1 ? 'field' : 'fields'}`,
   attention: (count: number) => `${count} ${count === 1 ? 'row needs' : 'rows need'} attention`,
-  review: (count: number) => count === 0 ? 'Review and create' : `Review and create ${count} ${count === 1 ? 'job' : 'jobs'}`,
+  review: (count: number) => count === 0 ? 'Review and Create' : `Review and Create ${count} ${count === 1 ? 'Job' : 'Jobs'}`,
   rowTitle: (at: number, name: string) => `Row ${at} · ${name}`,
   differs: (count: number) => count === 0 ? 'the same as Changes from source' : `differs in ${count} ${count === 1 ? 'field' : 'fields'}`,
-  openEditor: 'Open full editor',
+  openEditor: 'Open Full Editor',
   inColumn: 'in a column',
   reset: 'Reset',
-  detailsHint: 'Any field can differ per job. For a field every row changes, add it as a column (Columns). For a one-off, Open full editor: the row opens as an unsaved job tab with every section, and what you change there comes back here as Other changes.',
+  detailsHint: 'Any field can differ per job. For a field every row changes, add it as a column (Columns). For a one-off, Open Full Editor: the row opens as an unsaved job tab with every section, and what you change there comes back here as Other changes.',
   // The full editor's tab
-  editorBanner: (at: number) => `Row ${at} of Create several jobs. What you change here goes back to the row; the table creates the job.`,
+  editorBanner: (at: number) => `Row ${at} of Create Several Jobs. What you change here goes back to the row; the table creates the job.`,
   backToTable: 'Back to the table',
+  backToTableButton: 'Back to the Table',
   editorOrphan: 'The table this row belonged to was closed or its row is gone, so changes here go nowhere.',
   editorTab: (at: number, name: string) => `Row ${at} · ${name}`.slice(0, 160),
   // Checks
@@ -67,7 +68,7 @@ export const createSeveralText = {
   ok: 'Ready',
   // Review and results
   reviewTitle: (count: number, skipped: number) => `${count} ${count === 1 ? 'job' : 'jobs'} will be created, each in its own transaction, disabled unless its row says Enabled.${skipped ? ` ${skipped} ${skipped === 1 ? 'row is' : 'rows are'} skipped.` : ''}`,
-  create: (count: number) => count === 0 ? 'Create' : `Create ${count} ${count === 1 ? 'job' : 'jobs'}`,
+  create: (count: number) => count === 0 ? 'Create' : `Create ${count} ${count === 1 ? 'Job' : 'Jobs'}`,
   creating: (at: number, count: number) => `Creating job ${at} of ${count}…`,
   skipped: (reason: string) => `Skipped: ${reason}`,
   notSent: 'Not sent',
@@ -86,15 +87,15 @@ export const createSeveralText = {
     return `Done: ${parts.join(', ')}. Each row was its own transaction.`
   },
   close: 'Close',
-  enable: (count: number) => count === 1 ? 'Enable the created job' : `Enable the ${count} created jobs`,
+  enable: (count: number) => count === 1 ? 'Enable the Created Job' : `Enable the ${count} Created Jobs`,
   enabling: 'Enabling the created jobs…',
   enabled: (count: number) => `Enabled ${count} ${count === 1 ? 'job' : 'jobs'}.`,
   enableFailed: (message: string) => `Not enabled: ${message}`,
-  backHint: 'Back to the table keeps the rows that were not created so you can fix and retry them; created rows are locked.',
+  backHint: 'Back to the Table keeps the rows that were not created so you can fix and retry them; created rows are locked.',
   lost: 'The connection closed while the job was being created, so whether it was created is unknown. Reconnect, then check Jobs before retrying.',
   stopped: 'Not sent: an earlier row lost the connection.',
   closed: 'Not sent: the connection is closed.',
-  editorPaused: (at: number) => `Row ${at} of Create several jobs is read-only while the table shows its review or results: go Back to the table there to change it.`,
+  editorPaused: (at: number) => `Row ${at} of Create Several Jobs is read-only while the table shows its review or results: go Back to the Table there to change it.`,
   busy: 'The jobs are being created. Wait for it to finish.'
 } as const
 
@@ -102,9 +103,13 @@ export const createSeveralText = {
 
 export type SeveralColumnKind = 'text' | 'command' | 'number' | 'check' | 'select'
 export interface SeveralOption { readonly value: string; readonly label: string }
-export interface SeveralColumn {
-  readonly id: string
+interface ColumnLabels {
   readonly label: string
+  /** Sentence case for the Columns picker when it differs from the table field. */
+  readonly checkboxLabel?: string
+}
+export interface SeveralColumn extends ColumnLabels {
+  readonly id: string
   /** Columns' heading it sits under: Job, Notifications, Step n 'name', Schedules. */
   readonly group: string
   readonly kind: SeveralColumnKind
@@ -135,18 +140,18 @@ export const severalSelectOption = (options: readonly SeveralOption[], value: st
   options.find(option => option.value === value) ?? options.find(option => option.label.trim().toLowerCase() === value.trim().toLowerCase())
 const optionOf = severalSelectOption
 
-function textColumn(id: string, label: string, group: string, get: (draft: AgentJobDraft) => string | undefined, put: (draft: AgentJobDraft, value: string) => AgentJobDraft | string, limit: number, kind: 'text' | 'command' = 'text'): SeveralColumn {
-  return { id, label, group, kind, get, set: (draft, value) => noNul(value) ?? max(limit)(value) ?? put(draft, value), text: value => value }
+function textColumn(id: string, labels: ColumnLabels, group: string, get: (draft: AgentJobDraft) => string | undefined, put: (draft: AgentJobDraft, value: string) => AgentJobDraft | string, limit: number, kind: 'text' | 'command' = 'text'): SeveralColumn {
+  return { id, ...labels, group, kind, get, set: (draft, value) => noNul(value) ?? max(limit)(value) ?? put(draft, value), text: value => value }
 }
-function selectColumn(id: string, label: string, group: string, options: readonly SeveralOption[], get: (draft: AgentJobDraft) => string | undefined, put: (draft: AgentJobDraft, value: string) => AgentJobDraft | string): SeveralColumn {
+function selectColumn(id: string, labels: ColumnLabels, group: string, options: readonly SeveralOption[], get: (draft: AgentJobDraft) => string | undefined, put: (draft: AgentJobDraft, value: string) => AgentJobDraft | string): SeveralColumn {
   return {
-    id, label, group, kind: 'select', options, get, text: byLabel(options),
+    id, ...labels, group, kind: 'select', options, get, text: byLabel(options),
     set: (draft, value) => { const option = optionOf(options, value); return option ? put(draft, option.value) : `Choose one of: ${options.map(item => item.label || '(none)').join(', ')}.` }
   }
 }
-function numberColumn(id: string, label: string, group: string, limit: number, get: (draft: AgentJobDraft) => string | undefined, put: (draft: AgentJobDraft, value: number) => AgentJobDraft | string): SeveralColumn {
+function numberColumn(id: string, labels: ColumnLabels, group: string, limit: number, get: (draft: AgentJobDraft) => string | undefined, put: (draft: AgentJobDraft, value: number) => AgentJobDraft | string): SeveralColumn {
   return {
-    id, label, group, kind: 'number', get, text: value => value,
+    id, ...labels, group, kind: 'number', get, text: value => value,
     set: (draft, value) => /^[0-9]{1,5}$/.test(value.trim()) && Number(value) <= limit ? put(draft, Number(value)) : `A whole number from 0 to ${limit}.`
   }
 }
@@ -165,19 +170,20 @@ const stepOf = (draft: AgentJobDraft, key: string) => draft.steps.steps.find(ste
 const packagePattern = /^\\?SSISDB\\([^\\]+)\\([^\\]+)\\([^\\]+\.dtsx)$/i
 
 function stepColumns(step: AgentStepDraft, at: number, model: AgentJobDocumentModel): SeveralColumn[] {
-  const key = step.key, group = `Step ${at + 1} '${step.name}'`, label = (field: string) => `Step ${at + 1} · ${field}`, id = (field: string) => `step:${key}:${field}`
+  const key = step.key, group = `Step ${at + 1} '${step.name}'`, id = (field: string) => `step:${key}:${field}`
+  const labels = (field: string, checkbox: string) => ({ label: `Step ${at + 1} · ${field}`, checkboxLabel: `Step ${at + 1} · ${checkbox}` })
   const columns: SeveralColumn[] = [
-    textColumn(id('name'), label('name'), group, draft => stepOf(draft, key)?.name, (draft, value) => value.trim() ? withStep(draft, key, item => ({ ...item, name: value })) : 'A step needs a name.', agentLimits.nameChars)
+    textColumn(id('name'), labels('Name', 'name'), group, draft => stepOf(draft, key)?.name, (draft, value) => value.trim() ? withStep(draft, key, item => ({ ...item, name: value })) : 'A step needs a name.', agentLimits.nameChars)
   ]
   if (step.subsystem === 'TSQL') {
     const databases = [...new Set([step.databaseName, ...model.databases ?? []].filter(Boolean))]
-    columns.push(selectColumn(id('database'), label('database'), group, databases.map(name => ({ value: name, label: name })), draft => stepOf(draft, key)?.databaseName,
+    columns.push(selectColumn(id('database'), labels('Database', 'database'), group, databases.map(name => ({ value: name, label: name })), draft => stepOf(draft, key)?.databaseName,
       (draft, value) => withStep(draft, key, item => ({ ...item, databaseName: value }))))
   }
   const parsed = step.subsystem === 'SSIS' ? parseSsisCommand(step.command) : undefined
   if (parsed) {
     columns.push({
-      id: id('package'), label: label('package'), group, kind: 'text', text: value => value,
+      id: id('package'), ...labels('Package', 'package'), group, kind: 'text', text: value => value,
       get: draft => { const item = stepOf(draft, key), command = item && parseSsisCommand(item.command); return command ? ssisPackagePath(command) : item ? '' : undefined },
       set: (draft, value) => {
         const match = packagePattern.exec(value.trim())
@@ -189,7 +195,7 @@ function stepColumns(step: AgentStepDraft, at: number, model: AgentJobDocumentMo
       }
     })
     columns.push({
-      id: id('environment'), label: label('environment'), group, kind: 'text', text: value => value === '' ? 'None' : `Reference ${value}`,
+      id: id('environment'), ...labels('Environment', 'environment'), group, kind: 'text', text: value => value === '' ? 'None' : `Reference ${value}`,
       get: draft => { const item = stepOf(draft, key), command = item && parseSsisCommand(item.command); return command ? command.environmentReference === undefined ? '' : String(command.environmentReference) : undefined },
       set: (draft, value) => {
         const none = /^none$/i.test(value.trim())
@@ -203,18 +209,18 @@ function stepColumns(step: AgentStepDraft, at: number, model: AgentJobDocumentMo
       }
     })
   }
-  columns.push(textColumn(id('command'), label('command'), group, draft => stepOf(draft, key)?.command, (draft, value) => withStep(draft, key, item => ({ ...item, command: value })), agentLimits.stepCommandChars, 'command'))
-  columns.push(numberColumn(id('retries'), label('retries'), group, agentLimits.stepRetries, draft => { const item = stepOf(draft, key); return item ? String(item.retryAttempts) : undefined },
+  columns.push(textColumn(id('command'), labels('Command', 'command'), group, draft => stepOf(draft, key)?.command, (draft, value) => withStep(draft, key, item => ({ ...item, command: value })), agentLimits.stepCommandChars, 'command'))
+  columns.push(numberColumn(id('retries'), labels('Retries', 'retries'), group, agentLimits.stepRetries, draft => { const item = stepOf(draft, key); return item ? String(item.retryAttempts) : undefined },
     (draft, value) => withStep(draft, key, item => ({ ...item, retryAttempts: value }))))
-  columns.push(numberColumn(id('interval'), label('retry minutes'), group, agentLimits.stepRetryMinutes, draft => { const item = stepOf(draft, key); return item ? String(item.retryInterval) : undefined },
+  columns.push(numberColumn(id('interval'), labels('Retry Minutes', 'retry minutes'), group, agentLimits.stepRetryMinutes, draft => { const item = stepOf(draft, key); return item ? String(item.retryInterval) : undefined },
     (draft, value) => withStep(draft, key, item => ({ ...item, retryInterval: value }))))
   if (stepOutputSubsystems.has(step.subsystem)) {
-    columns.push(textColumn(id('output'), label('output file'), group, draft => stepOf(draft, key)?.outputFileName, (draft, value) => withStep(draft, key, item => ({ ...item, outputFileName: value })), agentLimits.stepOutputChars))
+    columns.push(textColumn(id('output'), labels('Output File', 'output file'), group, draft => stepOf(draft, key)?.outputFileName, (draft, value) => withStep(draft, key, item => ({ ...item, outputFileName: value })), agentLimits.stepOutputChars))
   }
   if (step.subsystem !== 'TSQL' && model.proxies) {
     const proxies = model.proxies.filter(proxy => proxy.subsystems.some(name => name.toLowerCase() === step.subsystem.toLowerCase()) || proxy.id === step.proxyId)
     const options = [{ value: '0', label: 'SQL Server Agent Service Account' }, ...proxies.map(proxy => ({ value: String(proxy.id), label: proxy.name }))]
-    columns.push(selectColumn(id('runAs'), label('run as'), group, options, draft => { const item = stepOf(draft, key); return item ? String(item.proxyId) : undefined },
+    columns.push(selectColumn(id('runAs'), labels('Run As', 'run as'), group, options, draft => { const item = stepOf(draft, key); return item ? String(item.proxyId) : undefined },
       (draft, value) => withStep(draft, key, item => ({ ...item, proxyId: Number(value) }))))
   }
   return columns
@@ -227,31 +233,32 @@ function stepColumns(step: AgentStepDraft, at: number, model: AgentJobDocumentMo
 export function severalColumns(source: JobCopySource, template: AgentJobDraft, model: AgentJobDocumentModel): SeveralColumn[] {
   const job = 'Job', notify = 'Notifications'
   const columns: SeveralColumn[] = [
-    textColumn('name', 'Name', job, draft => draft.name, (draft, value) => ({ ...draft, name: value }), agentLimits.nameChars)
+    textColumn('name', { label: 'Name' }, job, draft => draft.name, (draft, value) => ({ ...draft, name: value }), agentLimits.nameChars)
   ]
-  if (model.sysadmin) columns.push(textColumn('owner', 'Owner', job, draft => draft.owner, (draft, value) => value.trim() ? { ...draft, owner: value } : 'The job needs an owner.', agentLimits.nameChars))
+  if (model.sysadmin) columns.push(textColumn('owner', { label: 'Owner' }, job, draft => draft.owner, (draft, value) => value.trim() ? { ...draft, owner: value } : 'The job needs an owner.', agentLimits.nameChars))
   const categories = [...new Set([template.category, ...model.categories])]
-  columns.push(selectColumn('category', 'Category', job, categories.map(name => ({ value: name, label: name })), draft => draft.category, (draft, value) => ({ ...draft, category: value })))
-  columns.push(textColumn('description', 'Description', job, draft => draft.description, (draft, value) => ({ ...draft, description: value }), agentLimits.descriptionChars))
+  columns.push(selectColumn('category', { label: 'Category' }, job, categories.map(name => ({ value: name, label: name })), draft => draft.category, (draft, value) => ({ ...draft, category: value })))
+  columns.push(textColumn('description', { label: 'Description' }, job, draft => draft.description, (draft, value) => ({ ...draft, description: value }), agentLimits.descriptionChars))
   columns.push({ id: 'enabled', label: 'Enabled', group: job, kind: 'check', get: draft => String(draft.enabled), text: value => value === 'true' ? 'Enabled' : 'Disabled',
     set: (draft, value) => /^(true|yes|1|x|enabled)$/i.test(value.trim()) ? { ...draft, enabled: true } : /^(false|no|0|disabled)$/i.test(value.trim()) ? { ...draft, enabled: false } : 'Yes or no.' })
   const operators = (model.operators ?? []).map(operator => ({ value: operator.name, label: operator.name }))
   for (const [field, levelKey, operatorKey] of [['email', 'emailLevel', 'emailOperator'], ['page', 'pageLevel', 'pageOperator']] as const) {
     const name = agentJobFieldLabels[field]
     const used = template[operatorKey] ? [{ value: template[operatorKey], label: template[operatorKey] }] : []
+    const operatorLabels = { label: `${name} · Operator`, checkboxLabel: `${name} · operator` }
     const choices = [{ value: '', label: '(none)' }, ...[...used, ...operators].filter((option, at, all) => all.findIndex(item => item.value === option.value) === at)]
     columns.push(model.operators
-      ? selectColumn(`${field}Operator`, `${name} · operator`, notify, choices, draft => draft[operatorKey], (draft, value) => ({ ...draft, [operatorKey]: value }))
-      : textColumn(`${field}Operator`, `${name} · operator`, notify, draft => draft[operatorKey], (draft, value) => ({ ...draft, [operatorKey]: value }), agentLimits.nameChars))
-    columns.push(selectColumn(`${field}Level`, `${name} · when`, notify, levelOptions, draft => String(draft[levelKey]), (draft, value) => ({ ...draft, [levelKey]: asLevel(value)! })))
+      ? selectColumn(`${field}Operator`, operatorLabels, notify, choices, draft => draft[operatorKey], (draft, value) => ({ ...draft, [operatorKey]: value }))
+      : textColumn(`${field}Operator`, operatorLabels, notify, draft => draft[operatorKey], (draft, value) => ({ ...draft, [operatorKey]: value }), agentLimits.nameChars))
+    columns.push(selectColumn(`${field}Level`, { label: `${name} · When`, checkboxLabel: `${name} · when` }, notify, levelOptions, draft => String(draft[levelKey]), (draft, value) => ({ ...draft, [levelKey]: asLevel(value)! })))
   }
-  columns.push(selectColumn('eventLogLevel', `${agentJobFieldLabels.eventLog} · when`, notify, levelOptions, draft => String(draft.eventLogLevel), (draft, value) => ({ ...draft, eventLogLevel: asLevel(value)! })))
-  columns.push(selectColumn('deleteLevel', `${agentJobFieldLabels.delete} · when`, notify, levelOptions, draft => String(draft.deleteLevel), (draft, value) => ({ ...draft, deleteLevel: asLevel(value)! })))
+  columns.push(selectColumn('eventLogLevel', { label: `${agentJobFieldLabels.eventLog} · When`, checkboxLabel: 'Windows event log · when' }, notify, levelOptions, draft => String(draft.eventLogLevel), (draft, value) => ({ ...draft, eventLogLevel: asLevel(value)! })))
+  columns.push(selectColumn('deleteLevel', { label: `${agentJobFieldLabels.delete} · When`, checkboxLabel: 'Delete the job · when' }, notify, levelOptions, draft => String(draft.deleteLevel), (draft, value) => ({ ...draft, deleteLevel: asLevel(value)! })))
   template.steps.steps.forEach((step, at) => columns.push(...stepColumns(step, at, model)))
   const records = source.model.schedules ?? []
   for (const record of records) {
     const options = [...canShareSchedule(record) ? [{ value: 'share', label: createFromText.share }] : [], { value: 'copy', label: createFromText.copy }, { value: 'leave', label: createFromText.leave }]
-    columns.push(selectColumn(`schedule:${record.id}`, `Schedule · ${record.name}`, createFromText.schedulesTitle, options, draft => copyScheduleChoice(draft.schedules, record),
+    columns.push(selectColumn(`schedule:${record.id}`, { label: `Schedule · ${record.name}` }, createFromText.schedulesTitle, options, draft => copyScheduleChoice(draft.schedules, record),
       (draft, value) => ({ ...draft, schedules: withCopyScheduleChoice(draft.schedules, records, record, value as CopyScheduleChoice) })))
   }
   return columns

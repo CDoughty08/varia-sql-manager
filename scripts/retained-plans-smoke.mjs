@@ -14,7 +14,7 @@ const errors = []
 const mod = process.platform === 'darwin' ? 'Meta' : 'Control'
 const editor = () => editorTextbox(page)
 const history = () => page.getByRole('region', { name: 'Retained plans', exact: true })
-const snapshots = () => history().getByRole('combobox', { name: 'Retained plan', exact: true })
+const snapshots = () => history().getByRole('combobox', { name: 'Snapshot (Retained Plan)', exact: true })
 async function text(sql) { await editor().focus(); await page.keyboard.press(`${mod}+a`); await page.keyboard.insertText(sql) }
 async function execute(sql) { await text(sql); await page.keyboard.press('F5'); await expect(queryBarButton(page, /Execute|Run Selection/)).toBeEnabled() }
 async function palette(text, expected) { await page.keyboard.press('F1'); await page.keyboard.type(text); await expect(quickInputActive(page)).toContainText(expected); await page.keyboard.press('Enter') }
@@ -81,21 +81,21 @@ async function checkEditorPopout() {
 }
 async function compareHistory(savedFile, actualVersusEstimate = false) {
   const pinnedId = await snapshots().inputValue()
-  await history().getByRole('button', { name: 'Compare plans', exact: true }).click()
+  await history().getByRole('button', { name: 'Compare Plans', exact: true }).click()
   const comparison = page.getByRole('region', { name: 'Plan comparison', exact: true })
-  const left = comparison.getByRole('combobox', { name: 'Left comparison input', exact: true })
-  const right = comparison.getByRole('combobox', { name: 'Right comparison input', exact: true })
+  const left = comparison.getByRole('combobox', { name: 'Left Plan', exact: true })
+  const right = comparison.getByRole('combobox', { name: 'Right Plan', exact: true })
   await left.selectOption('snapshot:' + pinnedId)
   if (savedFile) {
     await application.evaluate(({ dialog }, filePath) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [filePath] }) }, savedFile)
-    await comparison.getByRole('button', { name: 'Open saved plan…', exact: true }).click()
+    await comparison.getByRole('button', { name: 'Open Saved Plan…', exact: true }).click()
     await expect(documentTab(page, 'original.sqlplan')).toHaveAttribute('aria-selected', 'true')
     await page.getByRole('button', { name: /^Plan history \(/ }).click()
     await expect(right.getByRole('option').filter({ hasText: /^Document · original.sqlplan/ })).toHaveCount(1)
     await right.selectOption({ label: 'Document · original.sqlplan' })
   } else if (actualVersusEstimate) await right.selectOption({ index: 1 })
   else await right.selectOption('snapshot:' + pinnedId)
-  await comparison.getByRole('button', { name: 'Compare selected plans', exact: true }).click()
+  await comparison.getByRole('button', { name: 'Compare Selected Plans', exact: true }).click()
   await expect(comparison.getByRole('status').filter({ hasText: /paired statements?\b/ })).toContainText(/[1-9]\d* paired operators?\b/)
   const l = comparison.getByRole('region', { name: 'Left plan view', exact: true }), r = comparison.getByRole('region', { name: 'Right plan view', exact: true })
   // Keep both graphs in view until checking the differences table.
@@ -105,12 +105,12 @@ async function compareHistory(savedFile, actualVersusEstimate = false) {
   await expect(planCanvas(r).locator('canvas')).toHaveCount(1)
   await l.getByRole('treeitem').first().click()
   await expect(r.getByRole('treeitem', { selected: true })).toHaveCount(1)
-  await l.getByRole('button', { name: 'Zoom in', exact: true }).click()
-  const zoom = scope => scope.getByRole('button', { name: 'Reset zoom to 100%', exact: true })
+  await l.getByRole('button', { name: 'Zoom In', exact: true }).click()
+  const zoom = scope => scope.getByRole('button', { name: 'Reset Zoom to 100%', exact: true })
   await expect.poll(async () => [await zoom(l).textContent(), await zoom(r).textContent()]).toEqual([await zoom(l).textContent(), await zoom(l).textContent()])
   await comparison.getByLabel('Link selection, zoom and pan', { exact: true }).uncheck()
   const prior = await zoom(r).textContent()
-  await l.getByRole('button', { name: 'Zoom in', exact: true }).click()
+  await l.getByRole('button', { name: 'Zoom In', exact: true }).click()
   await expect(zoom(r)).toHaveText(prior)
   if (savedFile) {
     // Editing and saving the source after Compare must not mutate either frozen comparison input.
@@ -121,21 +121,21 @@ async function compareHistory(savedFile, actualVersusEstimate = false) {
     await expect.poll(() => readFile(savedFile, 'utf8')).toContain('comparison source edited after freeze')
     await closeDocumentButton(page, 'original.sqlplan').click()
     await selectOpenDocument(page, 'Plan History')
-    await expect(comparison.getByRole('button', { name: 'Compare selected plans', exact: true })).toBeDisabled()
+    await expect(comparison.getByRole('button', { name: 'Compare Selected Plans', exact: true })).toBeDisabled()
     const rightInput = comparison.getByRole('button', { name: /^Right · / })
     await rightInput.click()
-    await comparison.getByRole('button', { name: 'Open right comparison XML', exact: true }).click()
+    await comparison.getByRole('button', { name: 'Open Frozen XML (Right)', exact: true }).click()
     await expect(documentTab(page, 'Right comparison.sqlplan')).toHaveAttribute('aria-selected', 'true')
     await expect(planViewer(page).getByRole('treeitem').first()).toBeVisible()
     await selectOpenDocument(page, 'Plan History')
     await expect(comparison.getByLabel('Link selection, zoom and pan', { exact: true })).not.toBeChecked()
-    await expect(comparison.getByRole('button', { name: 'Open right comparison XML', exact: true })).toBeVisible()
+    await expect(comparison.getByRole('button', { name: 'Open Frozen XML (Right)', exact: true })).toBeVisible()
     await rightInput.click()
     await expect(comparison.getByRole('status').filter({ hasText: /paired statements?\b/ })).toContainText(/[1-9]\d* paired operators?\b/)
     for (const side of [l, r]) await expect(side.getByRole('treeitem', { selected: true })).toHaveCount(1)
     await expect(zoom(r)).toHaveText(prior)
   }
-  await comparison.getByRole('button', { name: 'Swap plans', exact: true }).click()
+  await comparison.getByRole('button', { name: 'Swap Plans', exact: true }).click()
   await expect(comparison.getByRole('status').filter({ hasText: /paired statements?\b/ })).toContainText(/[1-9]\d* paired operators?\b/)
   if (savedFile) {
     for (const side of [l, r]) await expect(planCanvas(side).locator('canvas')).toBeVisible()
@@ -153,7 +153,7 @@ async function compareHistory(savedFile, actualVersusEstimate = false) {
   const changeColumn = operators.getByRole('columnheader', { name: /^Delta \/ change/ })
   await expect.poll(async () => { const [column, grid] = [await changeColumn.boundingBox(), await operators.boundingBox()]; return !!column && !!grid && column.x + column.width <= grid.x + grid.width + 1 }).toBe(true)
   // Half the window is enough for only some of each view's toolbar, and the zoom is always part of it.
-  for (const side of [l, r]) for (const name of ['Zoom out', 'Zoom in', 'Fit batch']) await expect(side.getByRole('button', { name, exact: true })).toBeInViewport({ ratio: 1 })
+  for (const side of [l, r]) for (const name of ['Zoom Out', 'Zoom In', 'Fit Batch']) await expect(side.getByRole('button', { name, exact: true })).toBeInViewport({ ratio: 1 })
   await application.evaluate(({ clipboard }) => clipboard.writeText(''))
   await gridCell(operators, 0, 0).click()
   await page.keyboard.press('Control+A'); await page.keyboard.press('Control+Shift+C')
@@ -174,7 +174,7 @@ async function compareHistory(savedFile, actualVersusEstimate = false) {
     await page.screenshot({ path: resolve('artifacts/plan-comparison.png') })
   }
   if (actualVersusEstimate) { await expect(comparison).toContainText('Estimated'); await expect(comparison).toContainText('Actual') }
-  await comparison.getByRole('button', { name: 'Close comparison', exact: true }).click()
+  await comparison.getByRole('button', { name: 'Close Comparison', exact: true }).click()
   await expect(history()).toBeVisible()
   await expect(comparison).toHaveCount(0)
 }
@@ -217,12 +217,12 @@ try {
     await expect(planCanvas(page).locator('canvas')).toHaveCount(1)
     if (!live) await page.screenshot({ path: resolve('artifacts/plan-history.png') })
     const pinned = await snapshots().inputValue()
-    await history().getByRole('button', { name: 'Pin snapshot', exact: true }).click()
+    await history().getByRole('button', { name: 'Pin Snapshot', exact: true }).click()
     await history().locator('summary').first().click()
     await expect(history().getByLabel('Captured SQL context')).toHaveText(originalSql)
     const originalFile = join(control, 'original.sqlplan')
     await application.evaluate(({ dialog }, filePath) => { dialog.showSaveDialog = async () => ({ canceled: false, filePath }) }, originalFile)
-    await history().getByRole('button', { name: 'Save plan as…', exact: true }).click()
+    await history().getByRole('button', { name: 'Save As… (Plan)', exact: true }).click()
     await expect.poll(() => readFile(originalFile, 'utf8').catch(() => '')).toContain('ShowPlanXML')
     const originalXml = await readFile(originalFile, 'utf8')
     await compareHistory()
@@ -232,7 +232,7 @@ try {
     await showHistory(); await snapshots().selectOption(pinned)
     const afterFile = join(control, 'after-reexecution.xml')
     await application.evaluate(({ dialog }, filePath) => { dialog.showSaveDialog = async () => ({ canceled: false, filePath }) }, afterFile)
-    await history().getByRole('button', { name: 'Save plan as…', exact: true }).click()
+    await history().getByRole('button', { name: 'Save As… (Plan)', exact: true }).click()
     await expect.poll(() => readFile(afterFile, 'utf8').catch(() => '')).toBe(originalXml)
     // Close Results is a normal command, with no history side effects.
     await query()
@@ -254,20 +254,20 @@ try {
     await expect(history().locator('summary').first()).toContainText('Estimated')
     if (live) await compareHistory(undefined, true)
     const removed = await snapshots().inputValue()
-    await history().getByRole('button', { name: 'Remove snapshot', exact: true }).click()
+    await history().getByRole('button', { name: 'Remove Snapshot', exact: true }).click()
     await expect(snapshots().getByRole('option').filter({ hasText: 'Estimated' })).toHaveCount(0)
     expect(await snapshots().inputValue()).not.toBe(removed)
     // Mode and returned session identity are retained with a session-aware estimate after history removal.
     await query()
     await estimateChip(page).click()
-    await page.getByRole('button', { name: 'Estimate in query session', exact: true }).click()
+    await page.getByRole('button', { name: 'Estimate in Query Session', exact: true }).click()
     await expect(queryBarButton(page, /Execute|Run Selection/)).toBeEnabled()
     await showHistory(); await snapshots().selectOption({ index: 0 })
     await expect(history().locator('summary').first()).toContainText('Estimated · Query session')
     await history().locator('summary').first().click()
     await expect(history().getByLabel('Captured SQL context')).toHaveText('SELECT name FROM sys.objects;')
     if (live) await expect(history().getByText(/^SPID \d+/)).toBeVisible()
-    await history().getByRole('button', { name: 'Remove snapshot', exact: true }).click()
+    await history().getByRole('button', { name: 'Remove Snapshot', exact: true }).click()
     await expect(snapshots().getByRole('option').filter({ hasText: 'Estimated' })).toHaveCount(0)
     if (live) {
       await query()
@@ -280,7 +280,7 @@ try {
       await expect(history().locator('summary').first()).toContainText('canceled · Partial execution')
       await compareHistory()
     }
-    await history().getByRole('button', { name: 'Clear unpinned', exact: true }).click()
+    await history().getByRole('button', { name: 'Clear Unpinned', exact: true }).click()
     await expect(snapshots().getByRole('option')).toHaveCount(1)
     await expect(snapshots()).toHaveValue(pinned)
     // Close every originating document; history is still reachable through Window / palette.
@@ -293,7 +293,7 @@ try {
     await expect.poll(() => application.evaluate(() => globalThis.__variaTest.state().generation), { timeout: 30_000 }).toBe(2)
     await expect(backendReady(page, live ? /\.NET \d+\./ : 'fake')).toBeVisible({ timeout: 30_000 })
     await expect(planCanvas(page).locator('canvas')).toHaveCount(1)
-    await history().getByRole('button', { name: 'Open snapshot document', exact: true }).click()
+    await history().getByRole('button', { name: 'Open Snapshot Document', exact: true }).click()
     await expect(documentTabs(page).getByRole('tab', { selected: true })).toContainText('Actual Plan.sqlplan')
     await expect(planViewer(page).getByRole('treeitem').first()).toBeVisible()
     await page.screenshot({ path: resolve('artifacts', `retained-plan-${live ? 'live' : 'fake'}.png`) })

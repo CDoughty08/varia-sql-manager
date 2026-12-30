@@ -3505,7 +3505,7 @@ export default function PackageDesignerTab({
         </button>
         <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => { void commands.execute('help.copyDiagnostics', undefined, 'toolbar') }}>
           <Icon name="copy" />
-          <span>Copy Diagnostics</span>
+          <span>Copy diagnostics</span>
         </button>
       </div>
     </div>
@@ -3811,7 +3811,7 @@ export default function PackageDesignerTab({
         dirty={anyLogicalDirty}
         dirtyLabel="Unsaved .dtsx"
         dirtyTitle={hasDirtyOpenEditor && !isLogicalDirty && !dataFlowDirty ? 'Unsaved changes in an open editor' : dataFlowDirty && !isLogicalDirty ? 'Unsaved logical Data Flow changes to .dtsx XML' : 'Unsaved logical changes to .dtsx XML'}
-        cleanLabel=".dtsx Clean"
+        cleanLabel=".dtsx clean"
         cleanTitle="Clean Git: layout lives in .varia.json without dirtying .dtsx"
         layoutSaving={layoutSaving}
         linking={linking}
@@ -4075,7 +4075,7 @@ export default function PackageDesignerTab({
               <div className="ssis-eh-empty-icon" aria-hidden="true">
                 <Icon name="ssis-dataflow" />
               </div>
-              <h3>Data Flow Designer Extension Slot</h3>
+              <h3>Data Flow designer extension slot</h3>
               {dataFlowTasks.length > 0 ? <>
                 <label className="ssis-eh-field">
                   <span>Data Flow Task</span>

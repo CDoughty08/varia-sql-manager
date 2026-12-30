@@ -341,9 +341,9 @@ export function checklistActions(o: { selected: number; matches: number | 'pendi
   if (o.selected > 1) groups.push({
     label: `${formatCount(o.selected)} selected`,
     actions: [
-      { label: 'Tick the selected', count: o.selected, action: { kind: 'selected', checked: true } },
-      { label: 'Untick the selected', count: o.selected, action: { kind: 'selected', checked: false } },
-      { label: 'Tick only the selected', count: o.selected, action: { kind: 'selected', checked: true, only: true } }
+      { label: 'Tick the Selected', count: o.selected, action: { kind: 'selected', checked: true } },
+      { label: 'Untick the Selected', count: o.selected, action: { kind: 'selected', checked: false } },
+      { label: 'Tick Only the Selected', count: o.selected, action: { kind: 'selected', checked: true, only: true } }
     ]
   })
   if (o.matches !== undefined) {
@@ -351,18 +351,18 @@ export function checklistActions(o: { selected: number; matches: number | 'pendi
     groups.push({
       label: count === undefined ? 'Matches' : `${formatCount(count)} ${count === 1 ? 'match' : 'matches'}`,
       actions: [
-        { label: 'Tick the matches', ...count !== undefined ? { count } : {}, action: { kind: 'matches', checked: true } },
-        { label: 'Tick only the matches', ...count !== undefined ? { count } : {}, action: { kind: 'matches', checked: true, only: true } },
-        { label: 'Untick the matches', ...count !== undefined ? { count } : {}, action: { kind: 'matches', checked: false } }
+        { label: 'Tick the Matches', ...count !== undefined ? { count } : {}, action: { kind: 'matches', checked: true } },
+        { label: 'Tick Only the Matches', ...count !== undefined ? { count } : {}, action: { kind: 'matches', checked: true, only: true } },
+        { label: 'Untick the Matches', ...count !== undefined ? { count } : {}, action: { kind: 'matches', checked: false } }
       ]
     })
   }
   groups.push({
     label: groups.length ? 'Every value' : undefined,
     actions: [
-      { label: 'Tick all', count: o.total, action: { kind: 'all', checked: true } },
-      { label: 'Untick all', count: o.total, action: { kind: 'all', checked: false } },
-      ...o.matches === undefined ? [{ label: 'Invert ticks', action: { kind: 'invert' } as const }] : []
+      { label: 'Tick All', count: o.total, action: { kind: 'all', checked: true } },
+      { label: 'Untick All', count: o.total, action: { kind: 'all', checked: false } },
+      ...o.matches === undefined ? [{ label: 'Invert Ticks', action: { kind: 'invert' } as const }] : []
     ]
   })
   return groups

@@ -64,19 +64,35 @@ export class ProxyCredentialStore {
       if (!read) { this.loaded = undefined; this.warning = proxySignInMessages.unreadable; return }
       if (this.warning === proxySignInMessages.unreadable) this.warning = undefined
       if (read.kind === 'missing') { this.locked = false; return }
+      let file: z.infer<typeof fileSchema>
       try {
         if (read.kind !== 'ok') throw new Error('invalid')
-        const file = fileSchema.parse(read.value)
-        const { text } = await this.cipher.decrypt(Buffer.from(file.cipher, 'base64'))
+        file = fileSchema.parse(read.value)
+      } catch {
+        await quarantine(this.path).catch(() => {})
+        this.locked = false
+        this.warning = proxySignInMessages.invalid
+        return
+      }
+      let text: string
+      try {
+        ({ text } = await this.cipher.decrypt(Buffer.from(file.cipher, 'base64')))
+      } catch {
+        // A key store denial (e.g. canceled macOS Keychain prompt or locked keyring/DPAPI) leaves the valid ciphertext
+        // file untouched so a later connection or Options open can retry cleanly.
+        this.locked = true
+        this.loaded = undefined
+        return
+      }
+      try {
         const sealed = Buffer.from(text.slice(0, checkLength)), body = text.slice(checkLength), expected = Buffer.from(check(body))
         if (sealed.length !== expected.length || !timingSafeEqual(sealed, expected)) throw new Error('invalid')
         this.value = signInSchema.parse(JSON.parse(body))
         this.saved = true
         this.locked = false
       } catch {
-        // A key store that is not reachable yet (locked) leaves the file to be read again later; anything else is set aside.
-        if (!(await this.cipher.state().then(state => state.available, () => false))) { this.locked = true; this.loaded = undefined; return }
         await quarantine(this.path).catch(() => {})
+        this.locked = false
         this.warning = proxySignInMessages.invalid
       }
     })
@@ -115,6 +131,7 @@ export class ProxyCredentialStore {
       this.value = next
       this.saved = false
       this.locked = false
+      this.loaded = Promise.resolve()
       if (available) {
         const body = JSON.stringify(next)
         try {
@@ -140,6 +157,7 @@ export class ProxyCredentialStore {
         this.value = undefined
         this.saved = false
         this.locked = false
+        this.loaded = Promise.resolve()
       })
     } finally { this.changed() }
     return this.state()

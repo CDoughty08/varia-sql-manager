@@ -124,8 +124,8 @@ function SidePane({ state, model, operator, service, onDelete }: { readonly stat
     ]} />
     <p className="agent-operators-side-actions">
       <button type="button" disabled={!connectionId} onClick={() => { if (connectionId) reported(commands, () => { operatorDocuments.open(connectionId, { kind: 'agentOperator', name: operator.name }); documents.focusActive() }, 'The operator could not be opened.') }}><Icon name="go-to-file" />Open Operator</button>
-      <button type="button" title={testBlocked} disabled={!!testBlocked || !service.canReload(state.id)} onClick={() => void service.sendTest(state.id, operator)}><Icon name="mail" />Send test e-mail</button>
-      {model.sysadmin && <button type="button" className="danger" disabled={!service.canReload(state.id) || !!deleteBlocked(state.changes, model)} title={deleteBlocked(state.changes, model)} onClick={onDelete}><Icon name="trash" />Delete &amp; reassign…</button>}
+      <button type="button" title={testBlocked} disabled={!!testBlocked || !service.canReload(state.id)} onClick={() => void service.sendTest(state.id, operator)}><Icon name="mail" />Send Test E-mail</button>
+      {model.sysadmin && <button type="button" className="danger" disabled={!service.canReload(state.id) || !!deleteBlocked(state.changes, model)} title={deleteBlocked(state.changes, model)} onClick={onDelete}><Icon name="trash" />Delete &amp; Reassign…</button>}
     </p>
     {testBlocked && <p className="field-note">{testBlocked}</p>}
   </aside>
@@ -164,7 +164,7 @@ function AddRecommended({ state, model, service, onClose }: { readonly state: St
     alerts: entries.filter(entry => !entry.exists && chosen.has(entry.name)).map(({ name, messageId, severity }) => ({ name, messageId, severity })),
     ...operator && methods ? { operator, methods } : { methods: 0 }, delay: delay * 60
   }
-  return <SubDialog title="Add Recommended Alerts" okLabel={state.busy ? 'Creating…' : `Create ${save.alerts.length} alert${save.alerts.length === 1 ? '' : 's'}`} okDisabled={!save.alerts.length || !!state.busy}
+  return <SubDialog title="Add Recommended Alerts" okLabel={state.busy ? 'Creating…' : `Create ${save.alerts.length} Alert${save.alerts.length === 1 ? '' : 's'}`} okDisabled={!save.alerts.length || !!state.busy}
     onOk={() => { void service.addRecommended(state.id, save).then(ok => { if (ok) onClose() }) }} onCancel={onClose} className="agent-recommended">
     <p className="field-note">Severity 17 and 19 to 25, and errors 823 to 825: the alerts most servers should have. Ones the server already has are left as they are.</p>
     <ul className="agent-recommended-list" aria-label="Recommended alerts">{entries.map(entry => <li key={entry.name}>
@@ -172,17 +172,17 @@ function AddRecommended({ state, model, service, onClose }: { readonly state: St
         onChange={() => setChosen(current => { const next = new Set(current); if (next.has(entry.name)) next.delete(entry.name); else next.add(entry.name); return next })} /><span>{entry.name}{entry.exists && <span className="field-note"> · already on the server</span>}</span></label>
     </li>)}</ul>
     <div className="properties-fields">
-      <PropertyField id={`${fieldId}-operator`} label="Notify operator">
+      <PropertyField id={`${fieldId}-operator`} label="Notify Operator">
         <select id={`${fieldId}-operator`} className="property-input" value={operator} onChange={event => setOperator(event.target.value)}>
           <option value="">(Nobody)</option>
           {model.operators.map(item => <option key={item.id} value={item.name}>{item.name}</option>)}
         </select>
       </PropertyField>
       {/* Listed for nobody too, unavailable: choosing an operator moves nothing below it. */}
-      <PropertyField id={`${fieldId}-by`} label="Notify by" labelFor={false}>
-        <span role="group" aria-label="Notify by" className="agent-recommended-by">{[notifyEmail, notifyPager].map(bit => <label key={bit} className="checkbox-label"><input type="checkbox" checked={!!operator && (methods & bit) !== 0} disabled={!operator} onChange={() => setMethods(methods ^ bit)} /><span>{bit === notifyEmail ? 'E-mail' : 'Pager'}</span></label>)}</span>
+      <PropertyField id={`${fieldId}-by`} label="Notify By" labelFor={false}>
+        <span role="group" aria-label="Notify By" className="agent-recommended-by">{[notifyEmail, notifyPager].map(bit => <label key={bit} className="checkbox-label"><input type="checkbox" checked={!!operator && (methods & bit) !== 0} disabled={!operator} onChange={() => setMethods(methods ^ bit)} /><span>{bit === notifyEmail ? 'E-mail' : 'Pager'}</span></label>)}</span>
       </PropertyField>
-      <PropertyField id={`${fieldId}-delay`} label="Delay between responses (minutes)">
+      <PropertyField id={`${fieldId}-delay`} label="Delay Between Responses (minutes)">
         <input id={`${fieldId}-delay`} className="property-input" type="number" min={0} max={agentLimits.alertDelaySeconds / 60} value={delay} onChange={event => setDelay(Math.max(0, Math.min(agentLimits.alertDelaySeconds / 60, Math.round(Number(event.target.value) || 0))))} />
       </PropertyField>
     </div>
@@ -199,7 +199,7 @@ function JobsTable({ state, jobs }: { readonly state: State; readonly jobs: read
           : <table className="agent-table borderless">
             <thead><tr><th scope="col">Job</th><th scope="col">E-mail</th><th scope="col">Page</th><th scope="col"><span className="visually-hidden">Open</span></th></tr></thead>
             <tbody>{jobs.map(job => <tr key={job.id}><th scope="row">{job.name}</th><td>{job.email || '—'}</td><td>{job.page || '—'}</td>
-              <td><button type="button" aria-label={`Open ${job.name}`} disabled={!connectionId} onClick={() => { if (connectionId) reported(commands, () => { jobDocuments.openJob(connectionId, job.name); documents.focusActive() }, 'The job could not be opened.') }}>Open job</button></td>
+              <td><button type="button" aria-label={`Open ${job.name}`} disabled={!connectionId} onClick={() => { if (connectionId) reported(commands, () => { jobDocuments.openJob(connectionId, job.name); documents.focusActive() }, 'The job could not be opened.') }}>Open Job</button></td>
             </tr>)}</tbody>
           </table>}
       </section>

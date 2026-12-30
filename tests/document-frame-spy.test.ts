@@ -26,7 +26,7 @@ describe('DocumentFrame section spy while working in a bottom section', () => {
         {
           id: 'references', title: 'References',
           content: createElement('div', null,
-            createElement('button', { type: 'button', id: 'btn-add-ref', onClick: () => setExpanded(true) }, 'Add reference'),
+            createElement('button', { type: 'button', id: 'btn-add-ref', onClick: () => setExpanded(true) }, 'Add Reference'),
             expanded ? createElement('div', { id: 'ref-panel' }, 'Browse environments') : null
           )
         }

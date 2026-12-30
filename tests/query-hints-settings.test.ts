@@ -20,9 +20,9 @@ const distant = { ...focused, smart: false, current: false }
 
 describe('independent query hint settings', () => {
   it('uses the visible schema action and provider-specific temporary table names in examples', () => {
-    expect(queryHintSample('cteSchema')).toBe('sales · View schema')
-    expect(queryHintSample('tempSchema', 'sqlserver')).toBe('#stage · View schema')
-    expect(queryHintSample('tempSchema', 'bigquery')).toBe('stage · View schema')
+    expect(queryHintSample('cteSchema')).toBe('sales · View Schema')
+    expect(queryHintSample('tempSchema', 'sqlserver')).toBe('#stage · View Schema')
+    expect(queryHintSample('tempSchema', 'bigquery')).toBe('stage · View Schema')
     expect(queryHintSample('tempReads', 'bigquery')).toBe('stage · 3 read statements')
     expect(queryHintSample('objectPeek')).toBe('Peek Orders AS o')
   })
@@ -30,7 +30,7 @@ describe('independent query hint settings', () => {
   it('disambiguates conflict titles across providers and can filter indexed views independently', () => {
     const titles = fixtures.rows.filter(row => row.id === 'outputType' && row.def.key.endsWith('.mode'))
       .map(({ def }) => def.title ?? def.label)
-    expect(titles).toEqual(['Output type · Visibility', 'SQL Server overrides · Output type · Visibility', 'BigQuery overrides · Output type · Visibility'])
+    expect(titles).toEqual(['Output Type · Visibility', 'SQL Server overrides · Output Type · Visibility', 'BigQuery overrides · Output Type · Visibility'])
     const draft = new QueryHintDraft(fixtures, {})
     draft.set('textEditor.queryHints.objectIndexes.views', false)
     expect(draft.values['textEditor.queryHints.objectIndexes.tables']).toBe(true)

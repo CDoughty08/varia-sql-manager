@@ -292,7 +292,7 @@ export function SuspendSnapshotChip({ documentId, service }: SuspendSnapshotChip
           <button type="button" className="primary" disabled={busy || !live || !!currentDiff.filtered}
             onClick={() => void runRestore()}>
             {busy ? 'Restoring…' : currentDiff.diff.toRestore.length > 0
-              ? `Restore ${formatCount(currentDiff.diff.toRestore.length)} ${plural(currentDiff.diff.toRestore.length, 'job')}`
+              ? `Restore ${formatCount(currentDiff.diff.toRestore.length)} ${plural(currentDiff.diff.toRestore.length, 'Job')}`
               : retainUnlisted && currentDiff.diff.deleted.length > 0 ? 'Keep Unlisted in Snapshot' : 'Clear Snapshot'}
           </button>
           <button ref={cancelRestoreRef} type="button" disabled={busy} onClick={() => { invalidateDiff(); setMode('summary') }}>Cancel</button>
@@ -472,7 +472,7 @@ export function SuspendJobsDialog({ open, serverLabel, isProduction, selected, o
   }
 
   return <SubDialog title="Suspend Jobs for Maintenance" className="agent-confirm" scrollLabel="Job suspension details" destructive={isProduction}
-    okLabel={busy ? 'Suspending…' : `Suspend ${formatCount(plan.originallyEnabled.length)} ${plural(plan.originallyEnabled.length, 'job')}`}
+    okLabel={busy ? 'Suspending…' : `Suspend ${formatCount(plan.originallyEnabled.length)} ${plural(plan.originallyEnabled.length, 'Job')}`}
     okDisabled={!canConfirm} onOk={() => void submit()} onCancel={onCancel} cancelDisabled={busy}
     dismissOnBackdrop manageReturnFocus={false}>
     <p className="agent-suspend-modal-desc">
@@ -491,7 +491,7 @@ export function SuspendJobsDialog({ open, serverLabel, isProduction, selected, o
       </p>
     ) : (
       <label className="agent-suspend-label-field" htmlFor={labelId}>
-        <span>Snapshot label</span>
+        <span>Snapshot Label</span>
         <input className="ui-field" id={labelId} type="text" value={label} maxLength={suspendSnapshotLimits.labelChars}
           onChange={event => { setLabel(event.target.value); if (submitError) setSubmitError(undefined) }} />
       </label>

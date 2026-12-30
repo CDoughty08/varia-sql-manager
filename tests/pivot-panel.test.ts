@@ -70,7 +70,7 @@ describe('pivot builder', () => {
     expect(error.closest('section')!.querySelector('h3')!.textContent).toBe('Columns')
     expect(scrolled.mock.contexts).toContain(error)
     // Right under the choice it is about, before the hint: a short form has room for these two alone.
-    expect(error.previousElementSibling!.getAttribute('aria-label')).toBe('Column group')
+    expect(error.previousElementSibling!.getAttribute('aria-label')).toBe('Column Group')
     expect(error.nextElementSibling!.className).toBe('pivot-hint')
     // The explanations end the form, so the foot is as tall with them and an error as without.
     expect([...body.children].slice(-2).map(note => note.textContent)).toEqual(['The pivot reads the rows as the grid shows them, sorted and filtered.', 'Building again replaces Pivot of Result 1 once the new one is built.'])
@@ -97,7 +97,7 @@ describe('pivot builder', () => {
     const container = document.createElement('div'), root = createRoot(container)
     act(() => { root.render(createElement(WorkbenchProvider, { workbench: { pivot, results } as unknown as Workbench, children: createElement(PivotPanel, { tabId: 't', tab }) })) })
     const shown = (selector: string) => { const [at, height] = place(container.querySelector(selector)!); return at >= top && at + height <= top + form }
-    expect({ select: shown('select[aria-label="Column group"]'), error: shown('[role="status"].error') }).toEqual(whole)
+    expect({ select: shown('select[aria-label="Column Group"]'), error: shown('[role="status"].error') }).toEqual(whole)
     scrolled.mockRestore()
     act(() => { root.unmount() })
   })

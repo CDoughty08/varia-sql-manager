@@ -532,7 +532,7 @@ const MAX_PRE_CANCELLED_EDITOR_BUILDS = 512
 export class SsisScriptEditorHost {
   private readonly sessions = new Map<string, TrackedScriptSession>()
   private readonly inFlightOpens = new Map<string, Promise<SsisScriptEditorSession>>()
-  private readonly inFlightBuilds = new Set<string>()
+  private readonly inFlightBuilds = new Map<string, { readonly projectId: string; readonly token: symbol }>()
   private readonly cancelledBuildIds = new Set<string>()
   private resetEpoch = 0
   private readonly projectEpochs = new Map<string, number>()
@@ -1066,6 +1066,8 @@ export class SsisScriptEditorHost {
     const session = this.requireSession(input.sessionId)
     const buildId = input.buildId ?? randomUUID()
     const startedAt = Date.now()
+    const startResetEpoch = this.resetEpoch
+    const startProjectEpoch = this.projectEpochs.get(session.projectId) ?? 0
 
     const cancelledOutcome = (): SsisScriptTierABuildOutcome => ({
       ok: false,
@@ -1080,11 +1082,19 @@ export class SsisScriptEditorHost {
       warnings: []
     })
 
-    if (this.consumeCancelledBuild(buildId)) return cancelledOutcome()
+    const isBuildAborted = (): boolean => (
+      this.consumeCancelledBuild(buildId)
+      || this.resetEpoch !== startResetEpoch
+      || (this.projectEpochs.get(session.projectId) ?? 0) !== startProjectEpoch
+    )
 
-    this.inFlightBuilds.add(buildId)
+    if (isBuildAborted()) return cancelledOutcome()
+
+    const buildToken = Symbol(buildId)
+    this.inFlightBuilds.set(buildId, { projectId: session.projectId, token: buildToken })
     try {
       const trusted = await this.deps.trust.isTrusted(session.canonicalRoot)
+      if (isBuildAborted()) return cancelledOutcome()
       if (!trusted) {
         return {
           ok: false,
@@ -1099,7 +1109,6 @@ export class SsisScriptEditorHost {
           warnings: []
         }
       }
-      if (this.consumeCancelledBuild(buildId)) return cancelledOutcome()
 
       if (!this.deps.backend || !this.deps.buildRunner) {
         return {
@@ -1120,6 +1129,7 @@ export class SsisScriptEditorHost {
       let stagingRoot = rawStagingRoot
       try {
         stagingRoot = await nativeRealpath(rawStagingRoot)
+        if (isBuildAborted()) return cancelledOutcome()
         const staged = await this.deps.backend.request('ssisStudio.scripts.stageTierA', {
           rootPath: session.canonicalRoot,
           stagingRoot,
@@ -1128,7 +1138,7 @@ export class SsisScriptEditorHost {
           ...(session.isLinked ? { vstaProjectNameOverride: session.vstaProjectName } : {})
         })
 
-        if (this.consumeCancelledBuild(buildId)) return cancelledOutcome()
+        if (isBuildAborted()) return cancelledOutcome()
 
         const buildResult = await this.deps.buildRunner.runTierABuild({
           buildId,
@@ -1139,6 +1149,8 @@ export class SsisScriptEditorHost {
           nuGetConfigPath: staged.nuGetConfigPath,
           targetServerVersion: session.targetServerVersion
         })
+
+        if (isBuildAborted()) return cancelledOutcome()
 
         if (!buildResult.ok) {
           return {
@@ -1156,8 +1168,6 @@ export class SsisScriptEditorHost {
           }
         }
 
-        if (this.consumeCancelledBuild(buildId)) return cancelledOutcome()
-
         const finalized = await this.deps.backend.request('ssisStudio.scripts.finalizeTierA', {
           rootPath: session.canonicalRoot,
           stagingRoot,
@@ -1165,6 +1175,8 @@ export class SsisScriptEditorHost {
           sourcePath: session.sourcePath,
           vstaProjectName: staged.vstaProjectName
         })
+
+        if (isBuildAborted()) return cancelledOutcome()
 
         return {
           ok: true,
@@ -1181,6 +1193,7 @@ export class SsisScriptEditorHost {
           missingReferences: staged.missingReferences
         }
       } catch (error) {
+        if (isBuildAborted()) return cancelledOutcome()
         return {
           ok: false,
           buildId,
@@ -1197,7 +1210,9 @@ export class SsisScriptEditorHost {
         await rm(stagingRoot, { recursive: true, force: true }).catch(() => {})
       }
     } finally {
-      this.inFlightBuilds.delete(buildId)
+      if (this.inFlightBuilds.get(buildId)?.token === buildToken) {
+        this.inFlightBuilds.delete(buildId)
+      }
     }
   }
 
@@ -1285,6 +1300,8 @@ export class SsisScriptEditorHost {
     const session = this.requireSession(input.sessionId)
     const buildId = input.buildId ?? randomUUID()
     const startedAt = Date.now()
+    const startResetEpoch = this.resetEpoch
+    const startProjectEpoch = this.projectEpochs.get(session.projectId) ?? 0
 
     const cancelledOutcome = (): SsisScriptTierABuildOutcome => ({
       ok: false,
@@ -1300,11 +1317,19 @@ export class SsisScriptEditorHost {
       tier: 'tierB'
     })
 
-    if (this.consumeCancelledBuild(buildId)) return cancelledOutcome()
+    const isBuildAborted = (): boolean => (
+      this.consumeCancelledBuild(buildId)
+      || this.resetEpoch !== startResetEpoch
+      || (this.projectEpochs.get(session.projectId) ?? 0) !== startProjectEpoch
+    )
 
-    this.inFlightBuilds.add(buildId)
+    if (isBuildAborted()) return cancelledOutcome()
+
+    const buildToken = Symbol(buildId)
+    this.inFlightBuilds.set(buildId, { projectId: session.projectId, token: buildToken })
     try {
       const trusted = await this.deps.trust.isTrusted(session.canonicalRoot)
+      if (isBuildAborted()) return cancelledOutcome()
       if (!trusted) {
         return {
           ok: false,
@@ -1320,7 +1345,6 @@ export class SsisScriptEditorHost {
           tier: 'tierB'
         }
       }
-      if (this.consumeCancelledBuild(buildId)) return cancelledOutcome()
 
       if (!this.deps.backend || !this.deps.buildRunner?.runTierBBuild || !this.deps.bundledSdkDir) {
         return {
@@ -1342,6 +1366,7 @@ export class SsisScriptEditorHost {
       let stagingRoot = rawStagingRoot
       try {
         stagingRoot = await nativeRealpath(rawStagingRoot)
+        if (isBuildAborted()) return cancelledOutcome()
         const deliveryMode = input.proxyDeliveryMode ?? session.proxyDeliveryMode
         const runtimeDeployment = input.runtimeDeployment ?? session.runtimeDeployment
         const staged = await this.deps.backend.request('ssisStudio.scripts.stageTierB', {
@@ -1355,7 +1380,7 @@ export class SsisScriptEditorHost {
           ...(session.isLinked ? { vstaProjectNameOverride: session.vstaProjectName } : {})
         })
 
-        if (this.consumeCancelledBuild(buildId)) return cancelledOutcome()
+        if (isBuildAborted()) return cancelledOutcome()
 
         const effectiveRuntimeDeployment: SsisRuntimeDeploymentMode = staged.runtimeDeployment ?? runtimeDeployment
         const buildShim = staged.missingReferences.length === 0
@@ -1371,6 +1396,8 @@ export class SsisScriptEditorHost {
           runtimeDeployment: effectiveRuntimeDeployment,
           targetServerVersion: session.targetServerVersion
         })
+
+        if (isBuildAborted()) return cancelledOutcome()
 
         if (!buildResult.ok) {
           return {
@@ -1391,8 +1418,6 @@ export class SsisScriptEditorHost {
           }
         }
 
-        if (this.consumeCancelledBuild(buildId)) return cancelledOutcome()
-
         const finalized = await this.deps.backend.request('ssisStudio.scripts.finalizeTierB', {
           stagingRoot,
           workerOutputDir: staged.workerOutputDir,
@@ -1400,6 +1425,8 @@ export class SsisScriptEditorHost {
           runtimeDeployment: effectiveRuntimeDeployment,
           ...(buildShim ? { shimOutputDir: staged.shimOutputDir } : {})
         })
+
+        if (isBuildAborted()) return cancelledOutcome()
 
         return {
           ok: true,
@@ -1421,6 +1448,7 @@ export class SsisScriptEditorHost {
           companionFileCount: finalized.companionFileCount
         }
       } catch (error) {
+        if (isBuildAborted()) return cancelledOutcome()
         return {
           ok: false,
           buildId,
@@ -1438,7 +1466,9 @@ export class SsisScriptEditorHost {
         await rm(stagingRoot, { recursive: true, force: true }).catch(() => {})
       }
     } finally {
-      this.inFlightBuilds.delete(buildId)
+      if (this.inFlightBuilds.get(buildId)?.token === buildToken) {
+        this.inFlightBuilds.delete(buildId)
+      }
     }
   }
 
@@ -1975,7 +2005,14 @@ export class SsisScriptEditorHost {
     this.projectEpochs.clear()
     const closing = [...this.sessions.values()]
     this.sessions.clear()
+    const activeBuildIds = [...this.inFlightBuilds.keys()]
+    this.inFlightBuilds.clear()
     this.cancelledBuildIds.clear()
+    for (const buildId of activeBuildIds) {
+      if (this.deps.buildRunner?.cancel) {
+        void Promise.resolve(this.deps.buildRunner.cancel(buildId)).catch(() => {})
+      }
+    }
     for (const session of closing) {
       void this.deps.scriptLang.request('scriptLang.closeSession', { sessionId: session.sessionId }, { generation: session.generation }).catch(() => {})
     }
@@ -1983,6 +2020,13 @@ export class SsisScriptEditorHost {
 
   closeSessionsForProject(projectId: string): void {
     this.projectEpochs.set(projectId, (this.projectEpochs.get(projectId) ?? 0) + 1)
+    for (const [buildId, build] of [...this.inFlightBuilds.entries()]) {
+      if (build.projectId !== projectId) continue
+      this.inFlightBuilds.delete(buildId)
+      if (this.deps.buildRunner?.cancel) {
+        void Promise.resolve(this.deps.buildRunner.cancel(buildId)).catch(() => {})
+      }
+    }
     for (const [sessionId, session] of [...this.sessions.entries()]) {
       if (session.projectId !== projectId) continue
       this.sessions.delete(sessionId)

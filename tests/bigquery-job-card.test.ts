@@ -610,7 +610,7 @@ describe('BigQueryJobCard in MessagesView', () => {
     expect(card.querySelector<HTMLButtonElement>('.bq-job-table-link')?.disabled).toBe(true)
     const inspectBtn = [...card.querySelectorAll('button')].find(b => b.textContent?.includes('Inspect Properties')) as HTMLButtonElement
     expect(inspectBtn.disabled).toBe(true)
-    const consoleTableBtn = card.querySelector<HTMLButtonElement>('button[aria-label="Copy BigQuery Console table link"]')!
+    const consoleTableBtn = card.querySelector<HTMLButtonElement>('button[aria-label="Copy BigQuery Console Table Link"]')!
     expect(consoleTableBtn.disabled).toBe(true)
 
     const mixedScript = sampleJob({

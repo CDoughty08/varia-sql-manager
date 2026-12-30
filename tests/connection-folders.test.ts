@@ -1282,9 +1282,9 @@ describe('Object Explorer Connection Folder grouping & ExplorerPinnedBand sync',
       await vi.waitFor(() => expect(loadConnectionLibrary).toHaveBeenCalled())
 
       // 1. Create folder via + Folder button and check duplicate-name validation (folderError)
-      const newFolderBtn = host.querySelector<HTMLButtonElement>('button[aria-label="New connection folder"]')!
+      const newFolderBtn = host.querySelector<HTMLButtonElement>('button[aria-label="New Connection Folder"]')!
       await act(async () => newFolderBtn.click())
-      const folderInput = host.querySelector<HTMLInputElement>('input[aria-label="New folder name"]')!
+      const folderInput = host.querySelector<HTMLInputElement>('input[aria-label="New Folder Name"]')!
       const setNativeValue = (el: HTMLInputElement | HTMLSelectElement, val: string) => {
         const proto = el instanceof HTMLSelectElement ? HTMLSelectElement.prototype : HTMLInputElement.prototype
         Object.getOwnPropertyDescriptor(proto, 'value')?.set?.call(el, val)
@@ -1299,7 +1299,7 @@ describe('Object Explorer Connection Folder grouping & ExplorerPinnedBand sync',
 
       // Duplicate name displays folderError
       await act(async () => newFolderBtn.click())
-      const dupInput = host.querySelector<HTMLInputElement>('input[aria-label="New folder name"]')!
+      const dupInput = host.querySelector<HTMLInputElement>('input[aria-label="New Folder Name"]')!
       await act(async () => { setNativeValue(dupInput, 'production') })
       const createBtn2 = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Create')!
       await act(async () => createBtn2.click())
@@ -1320,9 +1320,9 @@ describe('Object Explorer Connection Folder grouping & ExplorerPinnedBand sync',
 
       // Renaming a folder to a name another has is refused the same way, under the field.
       act(() => { workbench.connectionFolders.createFolder('Reports') })
-      const renameBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Rename folder Reports"]')!
+      const renameBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Rename Folder Reports"]')!
       await act(async () => renameBtn.click())
-      const renameInput = host.querySelector<HTMLInputElement>('input[aria-label="Rename folder Reports"]')!
+      const renameInput = host.querySelector<HTMLInputElement>('input[aria-label="Rename Folder Reports"]')!
       await act(async () => { setNativeValue(renameInput, 'production') })
       await act(async () => renameInput.closest('.connect-folder-rename')!.querySelector<HTMLButtonElement>('.primary')!.click())
       const renameRefusal = renameInput.closest('.connect-folder-rename')!.querySelector('[role="alert"]')!
@@ -1330,12 +1330,12 @@ describe('Object Explorer Connection Folder grouping & ExplorerPinnedBand sync',
       expect([renameInput.getAttribute('aria-describedby'), renameInput.getAttribute('aria-invalid')]).toEqual([renameRefusal.id, 'true'])
       expect(workbench.connectionFolders.getSnapshot().folders.map(f => f.name)).toEqual(['Production', 'Reports'])
       // Deleting the folder that has the name leaves nothing to say about it on an open New folder box.
-      await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="New connection folder"]')!.click())
-      const againInput = host.querySelector<HTMLInputElement>('input[aria-label="New folder name"]')!
+      await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="New Connection Folder"]')!.click())
+      const againInput = host.querySelector<HTMLInputElement>('input[aria-label="New Folder Name"]')!
       await act(async () => { setNativeValue(againInput, 'reports') })
       await act(async () => [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Create')!.click())
       expect([host.querySelector('#connect-folder-name-error')!.textContent, againInput.getAttribute('aria-invalid')]).toEqual(['A folder with this name already exists.', 'true'])
-      await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="Delete folder Reports"]')!.click())
+      await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="Delete Folder Reports"]')!.click())
       expect([host.querySelector('#connect-folder-name-error')!.textContent, againInput.getAttribute('aria-invalid'), againInput.value]).toEqual(['', null, 'reports'])
       const cancelRename = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Cancel')!
       await act(async () => cancelRename.click())
@@ -1357,7 +1357,7 @@ describe('Object Explorer Connection Folder grouping & ExplorerPinnedBand sync',
       })
 
       // 4. Deleting the saved profile prunes its orphaned folder assignment
-      const removeBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Remove saved draft-only-server"]')!
+      const removeBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Remove Saved draft-only-server"]')!
       await act(async () => removeBtn.click())
       await vi.waitFor(() => {
         expect(workbench.connectionFolders.folderIdOf(draftKey)).toBeUndefined()
@@ -1763,13 +1763,13 @@ describe('Object Explorer Connection Folder grouping & ExplorerPinnedBand sync',
       // M4: Selecting Temp as draft and then deleting Temp clears the draft cleanly
       await act(async () => { setNativeValue(folderSelect, folderBId) })
       expect(folderSelect.value).toBe(folderBId)
-      const deleteTempBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Delete folder Temp"]')!
+      const deleteTempBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Delete Folder Temp"]')!
       await act(async () => deleteTempBtn.click())
       expect(folderSelect.value).toBe(folderAId)
 
       // L6: Changing ONLY the Folder select to None (Ungrouped) marks the form unsaved so Close prompts instead of silently closing
       await act(async () => { setNativeValue(folderSelect, '') })
-      const closeBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Close connection dialog"]')!
+      const closeBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Close Connection Dialog"]')!
       await act(async () => closeBtn.click())
       expect(onClose).not.toHaveBeenCalled()
       // Dismiss confirm-close with Cancel so dialog stays open

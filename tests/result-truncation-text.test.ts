@@ -44,7 +44,7 @@ describe('the truncation strip\'s budget figure', () => {
     expect(truncationText({ rowsStored: 0, rowsRead: 2_147_483_647, residence: 'remote', rowsAvailable: 2_147_483_647 })).toBeUndefined()
     // Capped by Rows kept per execution instead: the strip names that limit, with the rows the grid can read.
     // It says where that limit is set, which BigQuery results follow too, and that BigQuery ran the query in full.
-    const bigQueryLimit = 'Only the first 1,000 of 1,000,000 rows are shown: the limit on rows kept per execution was reached (Rows kept per execution, in Tools › Options › Query Results › SQL Server › Results to Grid, applies to BigQuery results too). The query ran in full.'
+    const bigQueryLimit = 'Only the first 1,000 of 1,000,000 rows are shown: the limit on rows kept per execution was reached (Rows Kept per Execution, in Tools › Options › Query Results › SQL Server › Results to Grid, applies to BigQuery results too). The query ran in full.'
     expect(truncationText({ truncated: 'rowLimit', rowsStored: 0, rowsRead: 1_000_000, residence: 'remote', rowsAvailable: 1000 })).toBe(bigQueryLimit)
     expect(truncationText({ truncated: 'rowLimit', rowsStored: 1000, rowsRead: 1_000_000, residence: 'memory', bigQuery: true })).toBe(bigQueryLimit)
     expect(truncationText({ truncated: 'rowLimit', rowsStored: 1000, rowsRead: 1_000_000 }))

@@ -240,8 +240,8 @@ export default function ShortcutsPage({ draft, stored, onChange, platform, files
         <span className="visually-hidden" role="status">{noticeLabel && `Shortcuts: ${noticeLabel}`}</span>
       </div>
       <div className="shortcuts-scheme">
-        <label htmlFor="shortcuts-scheme" className="visually-hidden">Mapping scheme:</label>
-        <select id="shortcuts-scheme" aria-label="Mapping scheme" className="ui-field" value={draft.scheme} onChange={event => onChange({ ...draft, scheme: event.target.value })}>
+        <label htmlFor="shortcuts-scheme" className="visually-hidden">Mapping Scheme:</label>
+        <select id="shortcuts-scheme" aria-label="Mapping Scheme" className="ui-field" value={draft.scheme} onChange={event => onChange({ ...draft, scheme: event.target.value })}>
           {shortcutSchemes.map(scheme => <option key={scheme.id} value={scheme.id}>{scheme.title}</option>)}
           {!shortcutSchemes.some(scheme => scheme.id === draft.scheme) && <option value={draft.scheme}>{draft.scheme} (not in this version)</option>}
         </select>
@@ -254,10 +254,10 @@ export default function ShortcutsPage({ draft, stored, onChange, platform, files
       {activeRecording
         ? <div className="shortcuts-search" data-recording>
           <Icon name="search" />
-          <CaptureField id="shortcuts-record" platform={platform} value={record} onChange={setRecord} capture={capture} label="Record keys" autoFocus className="shortcuts-search-input"
+          <CaptureField id="shortcuts-record" platform={platform} value={record} onChange={setRecord} capture={capture} label="Record Keys" autoFocus className="shortcuts-search-input"
             placeholder="Press a shortcut… (Escape and Enter are recorded too; Tab leaves)" />
         </div>
-        : <SearchField inputRef={searchInput} className="shortcuts-search" label="Search shortcuts" maxLength={shortcutSearchChars} value={query}
+        : <SearchField inputRef={searchInput} className="shortcuts-search" label="Search Shortcuts" maxLength={shortcutSearchChars} value={query}
           placeholder={view === 'mouse' ? 'Search mouse gestures' : 'Search shortcuts: try @modified, @scope:editor, @source:user'} onChange={setQuery} onKeyDown={searchKeyDown} />}
       {view !== 'mouse' && <>
         <button type="button" className="ui-button" data-control-variant="secondary" data-control-size="dense" aria-pressed={recording} title="Record Keys: filter by the exact shortcut you press" onClick={() => { setRecording(!recording); setRecord([]) }}><Icon name="record-keys" />Record Keys</button>

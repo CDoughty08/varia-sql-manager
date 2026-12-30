@@ -43,7 +43,7 @@ export async function checkCaptureRecovery({ application, page, expect, run, agg
       await clickToClose(dialog.getByRole('button', { name: 'Update Credentials and Reconnect', exact: true }))
       await dialogClosed(connectWin, 'Connect', { timeout: 30000 })
     }
-    await expect(page.getByRole('combobox', { name: 'Query server', exact: true }).locator('option:checked')).not.toBeDisabled()
+    await expect(page.getByRole('combobox', { name: 'Query Server', exact: true }).locator('option:checked')).not.toBeDisabled()
     await expect(explorerTree(page)).toBeFocused()
     await page.keyboard.press(`${mod}+n`)
     const count = `SELECT COUNT(*) AS isolated_remaining FROM sys.server_event_sessions WHERE name=N'${name}';`

@@ -518,9 +518,9 @@ database (3906, or 5073 for COLLATE; measured on SQL Server 2025). "Not on": sys
 | Option | Category | Settable | SQL | Exclusive | Read-only | Since | Not on |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | Collation | Header | Yes | `COLLATE` |  | Yes |  | master, model, msdb, tempdb |
-| Recovery model | Header | Yes | `RECOVERY` `FULL`, `BULK_LOGGED`, `SIMPLE` |  |  |  | tempdb |
-| Compatibility level | Header | Yes | `COMPATIBILITY_LEVEL` |  | Yes |  |  |
-| Containment type | Header | Yes | `CONTAINMENT` `NONE`, `PARTIAL` |  |  |  | tempdb |
+| Recovery Model | Header | Yes | `RECOVERY` `FULL`, `BULK_LOGGED`, `SIMPLE` |  |  |  | tempdb |
+| Compatibility Level | Header | Yes | `COMPATIBILITY_LEVEL` |  | Yes |  |  |
+| Containment Type | Header | Yes | `CONTAINMENT` `NONE`, `PARTIAL` |  |  |  | tempdb |
 | Auto Close | Automatic | Yes | `AUTO_CLOSE` `ON`, `OFF` |  |  |  | master, tempdb |
 | Auto Create Incremental Statistics | Automatic | Yes | `AUTO_CREATE_STATISTICS` |  |  |  |  |
 | Auto Create Statistics | Automatic | Yes | `AUTO_CREATE_STATISTICS` |  |  |  |  |

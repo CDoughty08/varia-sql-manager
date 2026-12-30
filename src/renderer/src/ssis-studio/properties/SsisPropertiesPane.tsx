@@ -630,8 +630,8 @@ export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequ
     type="button"
     className={`ui-button icon-button${pinned ? ' is-active' : ''}`}
     aria-pressed={pinned}
-    aria-label={pinned ? 'Unpin Properties target' : 'Pin Properties target'}
-    title={pinned ? 'Unpin target (resume following selection)' : 'Pin current target'}
+    aria-label={pinned ? 'Unpin Properties Target' : 'Pin Properties Target'}
+    title={pinned ? 'Unpin Target (resume following selection)' : 'Pin Current Target'}
     onClick={() => store.togglePinned()}
   >
     <Icon name={pinned ? 'pinned' : 'pin'} />

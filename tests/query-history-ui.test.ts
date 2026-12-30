@@ -192,8 +192,8 @@ describe('exact saved entry navigation', () => {
     await act(async () => {
       expect(await fixture.queryHistory.openRecorded(entries[0].id, () => true)).toBe(true)
     })
-    const search = container.querySelector<HTMLInputElement>('[aria-label="Filter query history"]')!
-    const showAll = Array.from(container.querySelectorAll('button')).find(button => button.textContent === 'Show all entries')!
+    const search = container.querySelector<HTMLInputElement>('[aria-label="Filter Query History"]')!
+    const showAll = Array.from(container.querySelectorAll('button')).find(button => button.textContent === 'Show All Entries')!
     expect(fixture.queryHistory.getSnapshot().total).toBe(1)
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     try {
@@ -201,7 +201,7 @@ describe('exact saved entry navigation', () => {
         Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, 'SELECT 5')
         search.dispatchEvent(new Event('input', { bubbles: true }))
       })
-      expect(container.querySelector<HTMLButtonElement>('[aria-label="Clear search"]')!.disabled).toBe(false)
+      expect(container.querySelector<HTMLButtonElement>('[aria-label="Clear Search"]')!.disabled).toBe(false)
       await act(async () => { showAll.click() })
       await act(async () => { await vi.runOnlyPendingTimersAsync() })
       expect(search.value).toBe('')
@@ -694,7 +694,7 @@ describe('QueryHistoryPanel and QueryHistoryService', () => {
     expect(container.querySelectorAll('[role="option"]')).toHaveLength(3)
 
     // Filter by BigQuery
-    const engine = container.querySelector<HTMLSelectElement>('select[aria-label="Filter by engine"]')!
+    const engine = container.querySelector<HTMLSelectElement>('select[aria-label="Filter by Engine"]')!
     expect([...engine.options].map(option => option.textContent)).toEqual(['All engines', 'SQL Server', 'BigQuery'])
     await act(async () => { engine.value = 'bigquery'; engine.dispatchEvent(new Event('change', { bubbles: true })); await Promise.resolve() })
     await vi.waitFor(() => expect(container.querySelectorAll('[role="option"]')).toHaveLength(1))
@@ -711,7 +711,7 @@ describe('QueryHistoryPanel and QueryHistoryService', () => {
     expect(engine.value).toBe('')
 
     // These lists cut a long name too, so the chosen one is in the tooltip.
-    for (const [label, chosen] of [['Filter by server', 'PROD-SQL-01'], ['Filter by environment', 'Production']]) {
+    for (const [label, chosen] of [['Filter by Server', 'PROD-SQL-01'], ['Filter by Environment', 'Production']]) {
       const list = container.querySelector<HTMLSelectElement>(`select[aria-label="${label}"]`)!
       await act(async () => { list.value = chosen; list.dispatchEvent(new Event('change', { bubbles: true })); await Promise.resolve() })
       expect(list.title, label).toBe(chosen)
@@ -1258,7 +1258,7 @@ describe('QueryHistoryPanel and QueryHistoryService', () => {
     expect(fixture.documents.getText(targetDoc.id)).toBe('SELECT 1;\nSELECT * FROM analytics.missing_table; -- second')
 
     // M6: Load more pagination button loads remaining 2 entries
-    const loadMoreBtn = [...container.querySelectorAll('button')].find(btn => btn.textContent?.includes('Load more (2 remaining)'))!
+    const loadMoreBtn = [...container.querySelectorAll('button')].find(btn => btn.textContent?.includes('Load More (2 remaining)'))!
     expect(loadMoreBtn).toBeDefined()
     await act(async () => { loadMoreBtn.click(); await Promise.resolve() })
     await vi.waitFor(() => expect(container.querySelectorAll('[role="option"]')).toHaveLength(202))

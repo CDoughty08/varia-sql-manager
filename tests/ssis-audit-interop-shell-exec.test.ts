@@ -273,7 +273,7 @@ describe('PR 4 audit regressions — interop, shell, execution, performance & UI
     expect(onClose).toHaveBeenCalledOnce()
 
     // P1-25: VariablesDock exposes task and eventHandler scope options
-    const scopeOptions = [...vMounted.host.querySelectorAll('select[aria-label="Filter variables by scope"] option')].map(o => o.getAttribute('value'))
+    const scopeOptions = [...vMounted.host.querySelectorAll('select[aria-label="Filter Variables by Scope"] option')].map(o => o.getAttribute('value'))
     expect(scopeOptions).toContain('kind:task')
     expect(scopeOptions).toContain('kind:eventHandler')
   })
@@ -1004,11 +1004,11 @@ describe('PR 4 audit regressions — interop, shell, execution, performance & UI
       onClear: vi.fn()
     }))
     // The filters show the buffered counts even when the backend counters are stale.
-    const labels = [...host.querySelectorAll('[role="radiogroup"][aria-label="Output event filters"] [role="radio"]')].map(item => item.textContent)
+    const labels = [...host.querySelectorAll('[role="radiogroup"][aria-label="Output Event Filters"] [role="radio"]')].map(item => item.textContent)
     const one = new Intl.NumberFormat().format(1)
     expect(labels).toContain(`Errors ${one}`)
     expect(labels).toContain(`Warnings ${one}`)
-    expect([...host.querySelectorAll('select[aria-label="Output event filters"] option')].map(item => item.textContent)).toEqual(labels)
+    expect([...host.querySelectorAll('select[aria-label="Output Event Filters"] option')].map(item => item.textContent)).toEqual(labels)
 
     // ExecutionTimelineDock renders ALL warnings and resets collapsedKeys on run switch
     const snap1: SsisPerfSnapshot = {
@@ -1330,7 +1330,7 @@ describe('PR 4 audit regressions — interop, shell, execution, performance & UI
     // Stage a new secret value
     const editSecretBtn = [...ppSave.host.querySelectorAll('button')].find(b => b.textContent?.includes('Replace'))!
     await act(async () => { editSecretBtn.click() })
-    const secretInput = ppSave.host.querySelector<HTMLInputElement>('input[aria-label="New secret value for ApiKey"]')!
+    const secretInput = ppSave.host.querySelector<HTMLInputElement>('input[aria-label="New Secret Value for ApiKey"]')!
     await act(async () => {
       const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
       setter.call(secretInput, 'SuperNewSecret!')
@@ -1366,7 +1366,7 @@ describe('PR 4 audit regressions — interop, shell, execution, performance & UI
     await flush()
     const editSecretBtn2 = [...ppDiscard.host.querySelectorAll('button')].find(b => b.textContent?.includes('Replace'))!
     await act(async () => { editSecretBtn2.click() })
-    const secretInput2 = ppDiscard.host.querySelector<HTMLInputElement>('input[aria-label="New secret value for ApiKey"]')!
+    const secretInput2 = ppDiscard.host.querySelector<HTMLInputElement>('input[aria-label="New Secret Value for ApiKey"]')!
     await act(async () => {
       const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
       setter.call(secretInput2, 'WillDiscard!')
@@ -1490,7 +1490,7 @@ describe('PR 4 audit regressions — interop, shell, execution, performance & UI
       onClose: vi.fn()
     }))
     await flush()
-    expect(modalMounted.host.querySelector<HTMLInputElement>('input[aria-label="SSISDB package name"]')!.value).toBe('FirstPkg.dtsx')
+    expect(modalMounted.host.querySelector<HTMLInputElement>('input[aria-label="Package (.dtsx) in SSISDB"]')!.value).toBe('FirstPkg.dtsx')
     await act(async () => {
       modalMounted.root.render(createElement(SsisPerfImportModal, {
         open: true,
@@ -1504,6 +1504,6 @@ describe('PR 4 audit regressions — interop, shell, execution, performance & UI
         onClose: vi.fn()
       }))
     })
-    expect(modalMounted.host.querySelector<HTMLInputElement>('input[aria-label="SSISDB package name"]')!.value).toBe('SecondPkg.dtsx')
+    expect(modalMounted.host.querySelector<HTMLInputElement>('input[aria-label="Package (.dtsx) in SSISDB"]')!.value).toBe('SecondPkg.dtsx')
   })
 })

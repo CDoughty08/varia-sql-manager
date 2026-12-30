@@ -406,7 +406,7 @@ describe('PR 5B — RunBar, ExecutionOutputDock & AttachDebuggerBanner UI', () =
     const runSelected = Array.from(runBarHost.querySelectorAll('button')).find(btn => btn.textContent?.startsWith('Run Selected'))!
     expect(runSelected.textContent).toBe('Run Selected')
     expect(runSelected.title).toContain('2')
-    // In a narrow bar it folds into More actions, so that running the package and stopping it stay in view.
+    // In a narrow bar it folds into More Actions, so that running the package and stopping it stay in view.
     const folds = (label: string) => Array.from(runBarHost.querySelectorAll('button')).find(btn => btn.textContent === label)!.hasAttribute('data-overflow-item')
     expect(['Run Package', 'Run Selected', 'Stop'].map(folds)).toEqual([false, true, false])
     expect(runBarHost.textContent).toContain('Pause at Start')
@@ -442,7 +442,7 @@ describe('PR 5B — RunBar, ExecutionOutputDock & AttachDebuggerBanner UI', () =
     const number = new Intl.NumberFormat().format
     const rows = `${number(142_800)} rows`
     expect(dockHost.textContent).toContain(rows)
-    const filters = dockHost.querySelectorAll<HTMLButtonElement>('[role="radiogroup"][aria-label="Output event filters"] [role="radio"]')
+    const filters = dockHost.querySelectorAll<HTMLButtonElement>('[role="radiogroup"][aria-label="Output Event Filters"] [role="radio"]')
     expect([...filters].map(button => button.textContent)).toEqual([`All ${number(4)}`, `Errors ${number(1)}`, `Warnings ${number(1)}`, `Info ${number(1)}`, `Row Counts ${number(1)}`])
     expect([...filters].map(button => button.tabIndex)).toEqual([0, -1, -1, -1, -1])
     act(() => {
@@ -481,18 +481,18 @@ describe('PR 5B — RunBar, ExecutionOutputDock & AttachDebuggerBanner UI', () =
     expect(popover.querySelector('[data-testid="ssis-script-proxy-pid"]')?.textContent).toBe('21044')
 
     const buttons = Array.from(popover.querySelectorAll('button'))
-    const copyHostBtn = buttons.find(b => b.textContent?.includes('Copy Host PID'))!
-    const copyProxyBtn = buttons.find(b => b.textContent?.includes('Copy Proxy PID'))!
+    const copyHostBtn = buttons.find(b => b.textContent?.includes('Copy host PID'))!
+    const copyProxyBtn = buttons.find(b => b.textContent?.includes('Copy proxy PID'))!
     const resumeBtn = buttons.find(b => b.textContent?.includes('Resume'))!
     const stopBtn = buttons.find(b => b.textContent?.includes('Stop'))!
 
     await act(async () => { copyHostBtn.click() })
     expect(onCopyPid).toHaveBeenCalledWith(18492, 'host')
-    expect(popover.textContent).toContain('Copied Host PID')
+    expect(popover.textContent).toContain('Copied host PID')
 
     await act(async () => { copyProxyBtn.click() })
     expect(onCopyPid).toHaveBeenCalledWith(21044, 'proxy')
-    expect(popover.textContent).toContain('Copied Proxy PID')
+    expect(popover.textContent).toContain('Copied proxy PID')
 
     await act(async () => { resumeBtn.click() })
     expect(onResume).toHaveBeenCalledWith('run-42')
@@ -552,7 +552,7 @@ describe('PR 5B — RunBar, ExecutionOutputDock & AttachDebuggerBanner UI', () =
     for (const tab of ['output', 'problems', 'timeline'] as const) expect(empty(tab).textContent).not.toMatch(/IDTS|coalesce|span/)
     expect(empty('output', 'running').textContent).toContain('Waiting for events…')
     const action = empty('timeline').querySelector('button')!
-    expect(action.textContent).toBe('Import SSISDB Run')
+    expect(action.textContent).toBe('Import SSISDB run')
     act(() => { action.click() })
     expect(importRun).toHaveBeenCalledOnce()
   })
@@ -769,7 +769,7 @@ describe('PR 5B — RunBar, ExecutionOutputDock & AttachDebuggerBanner UI', () =
       act(() => { targetBtn.click() })
       frames = []
       act(() => { targetBtn.click() })
-      const refresh = document.body.querySelector<HTMLButtonElement>('button[aria-label="Refresh target capabilities"]')!
+      const refresh = document.body.querySelector<HTMLButtonElement>('button[aria-label="Refresh Target Capabilities"]')!
       act(() => { refresh.focus() })
       runFrames()
       expect(document.activeElement).toBe(refresh)
@@ -811,8 +811,8 @@ describe('PR 5B — RunBar, ExecutionOutputDock & AttachDebuggerBanner UI', () =
       const menu = popoutDoc.body.querySelector<HTMLDivElement>('[data-testid="ssis-target-selector-menu"]')!
       expect(menu).not.toBeNull()
 
-      // Refresh target capabilities is included in menu keyboard navigation.
-      const refreshBtn = menu.querySelector<HTMLButtonElement>('button[aria-label="Refresh target capabilities"]')!
+      // Refresh Target Capabilities is included in menu keyboard navigation.
+      const refreshBtn = menu.querySelector<HTMLButtonElement>('button[aria-label="Refresh Target Capabilities"]')!
       expect(refreshBtn.getAttribute('role')).toBe('menuitem')
       const autoOption = menu.querySelector<HTMLButtonElement>('[data-testid="ssis-target-option-auto"]')!
       act(() => { autoOption.focus() })
@@ -1441,8 +1441,8 @@ describe('PR 8F — ExecutionOutputLog Grouped/Flat tree, Smart Auto-Expand, Jum
       onClear: vi.fn()
     }))
 
-    const expandAllBtn = host.querySelector('button[aria-label="Expand all groups"]') as HTMLButtonElement
-    const collapseAllBtn = host.querySelector('button[aria-label="Collapse all groups"]') as HTMLButtonElement
+    const expandAllBtn = host.querySelector('button[aria-label="Expand All Groups"]') as HTMLButtonElement
+    const collapseAllBtn = host.querySelector('button[aria-label="Collapse All Groups"]') as HTMLButtonElement
     const toggles = () => Array.from(host.querySelectorAll('button.ssis-exec-group-toggle')) as HTMLButtonElement[]
 
     act(() => { expandAllBtn.click() })
@@ -1452,7 +1452,7 @@ describe('PR 8F — ExecutionOutputLog Grouped/Flat tree, Smart Auto-Expand, Jum
     expect(toggles().every(b => b.getAttribute('aria-expanded') === 'false')).toBe(true)
 
     // Typing a search query auto-expands matching groups and hides non-matching groups.
-    const searchInput = host.querySelector('input[aria-label="Filter execution output"]') as HTMLInputElement
+    const searchInput = host.querySelector('input[aria-label="Filter Execution Output"]') as HTMLInputElement
     const setNativeValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
     act(() => {
       setNativeValue.call(searchInput, 'StgFactSales')
@@ -1499,11 +1499,11 @@ describe('PR 8F — ExecutionOutputLog Grouped/Flat tree, Smart Auto-Expand, Jum
       onClear: vi.fn()
     }))
 
-    const jumpArchive = host.querySelector('button[aria-label="Jump to Archive Batch on canvas"]') as HTMLButtonElement
+    const jumpArchive = host.querySelector('button[aria-label="Jump to Archive Batch on Canvas"]') as HTMLButtonElement
     act(() => { jumpArchive.click() })
     expect(onJumpToNode).toHaveBeenCalledWith('node-archive', 'controlFlow', undefined)
 
-    const jumpSource = host.querySelector('button[aria-label="Jump to OLE DB Source on canvas"]') as HTMLButtonElement
+    const jumpSource = host.querySelector('button[aria-label="Jump to OLE DB Source on Canvas"]') as HTMLButtonElement
     act(() => { jumpSource.click() })
     expect(onJumpToNode).toHaveBeenCalledWith('OLE DB Source', 'dataFlow', 'node-df')
 
@@ -1535,19 +1535,19 @@ describe('PR 8F — ExecutionOutputLog Grouped/Flat tree, Smart Auto-Expand, Jum
       onClear: vi.fn()
     }))
 
-    const copyAllBtn = host.querySelector('button[aria-label="Copy visible execution output"]') as HTMLButtonElement
+    const copyAllBtn = host.querySelector('button[aria-label="Copy Visible Execution Output"]') as HTMLButtonElement
     await act(async () => { copyAllBtn.click() })
     expect(onCopyText).toHaveBeenCalledTimes(1)
     expect(copied[0]).toContain('Archive Batch')
     expect(host.textContent).toContain('Copied')
 
-    const rowCopyBtn = host.querySelector('button[aria-label="Copy log entry from Archive Batch"]') as HTMLButtonElement
+    const rowCopyBtn = host.querySelector('button[aria-label="Copy Log Entry from Archive Batch"]') as HTMLButtonElement
     await act(async () => { rowCopyBtn.click() })
     expect(onCopyText).toHaveBeenCalledTimes(2)
     expect(copied[1]).toContain('ERROR\tArchive Batch\tSystem.UnauthorizedAccessException')
   })
 
-  it('manages Auto-Scroll Follow lock: auto-pauses when scrolled upward and resumes on Jump to latest', () => {
+  it('manages Auto-Scroll Follow lock: auto-pauses when scrolled upward and resumes on Jump to Latest', () => {
     const host = mountUi(createElement(ExecutionOutputLog, {
       status: 'running',
       packageName: 'DailyWarehouseLoad',
@@ -1571,7 +1571,7 @@ describe('PR 8F — ExecutionOutputLog Grouped/Flat tree, Smart Auto-Expand, Jum
 
     act(() => { body.dispatchEvent(new Event('scroll')) })
     expect(followBtn().getAttribute('aria-pressed')).toBe('false')
-    expect(followBtn().textContent).toContain('Jump to latest')
+    expect(followBtn().textContent).toContain('Jump to Latest')
 
     act(() => { followBtn().click() })
     expect(followBtn().getAttribute('aria-pressed')).toBe('true')
@@ -1699,7 +1699,7 @@ describe('PR 8F — ExecutionOutputLog Grouped/Flat tree, Smart Auto-Expand, Jum
 
   it('keeps the Output bar the same while the log fills, and says how much of a long run was left out', () => {
     const render = (props: object) => mountUi(createElement(ExecutionOutputLog, { status: 'running', packageName: 'DailyWarehouseLoad', entries: [], errorCount: 0, warningCount: 0, droppedCount: 0, onClear: vi.fn(), ...props }))
-    const filters = (host: HTMLElement) => [...host.querySelectorAll('[role="radiogroup"][aria-label="Output event filters"] [role="radio"]')]
+    const filters = (host: HTMLElement) => [...host.querySelectorAll('[role="radiogroup"][aria-label="Output Event Filters"] [role="radio"]')]
     const reserved = (host: HTMLElement) => filters(host).map(item => item.getAttribute('data-label'))
     const entry = sampleEntries()[0]!, snapshot = samplePerfSnapshot()
     const entries = Array.from({ length: 2_000 }, (_, seq) => ({ ...entry, seq, level: seq ? 'info' : 'rows' }))
@@ -1710,9 +1710,11 @@ describe('PR 8F — ExecutionOutputLog Grouped/Flat tree, Smart Auto-Expand, Jum
     expect(reserved(empty)).toEqual(['All', 'Errors', 'Warnings', 'Info', 'Row Counts'].map(name => `${name} ${total}`))
     expect(reserved(full)).toEqual(reserved(empty))
     expect(empty.textContent).not.toContain('left out')
-    const list = (host: HTMLElement) => host.querySelector<HTMLSelectElement>('select[aria-label="Output event filters"]')!
+    const list = (host: HTMLElement) => host.querySelector<HTMLSelectElement>('select[aria-label="Output Event Filters"]')!
     expect(list(empty).style.width).toContain(`${`Row Counts ${total}`.length}ch`)
     expect(list(full).style.width).toBe(list(empty).style.width)
+    expect(full.querySelector('select[data-priority]')?.getAttribute('aria-label')).toBe('Output View Mode')
+    expect(full.querySelector('[data-event-filters]')?.getAttribute('aria-label')).toBe('Output Event Filters')
     expect(filters(full).map(item => item.textContent)).toEqual([`All ${total}`, `Errors ${number(0)}`, `Warnings ${number(0)}`, `Info ${number(1_999)}`, `Row Counts ${number(1)}`])
     expect([...list(full).options].map(item => item.textContent)).toEqual(filters(full).map(item => item.textContent))
     expect(full.querySelector(`[title="${runs} loop iterations"]`)?.textContent).toBe(`${runs} runs`)
@@ -1809,7 +1811,7 @@ describe('PR 8F — ExecutionOutputLog Grouped/Flat tree, Smart Auto-Expand, Jum
     expect(toggleFor('Load FactSales').textContent).toContain('92,400 rows')
 
     // 3. Clicking Jump on Data Flow component 'OLE DB Source' MUST target Data Flow component, NOT colliding Control Flow 'cf-shadow-id'!
-    const jumpDf = host.querySelector('button[aria-label="Jump to OLE DB Source on canvas"]') as HTMLButtonElement
+    const jumpDf = host.querySelector('button[aria-label="Jump to OLE DB Source on Canvas"]') as HTMLButtonElement
     act(() => { jumpDf.click() })
     expect(onJumpToNode).toHaveBeenCalledWith('OLE DB Source', 'dataFlow', 'node-df')
   })
@@ -1879,7 +1881,7 @@ describe('PR 8F — ExecutionOutputLog Grouped/Flat tree, Smart Auto-Expand, Jum
 
     // 2. Start async copy, then unmount BEFORE copy resolves: must not throw or leave dangling timer.
     const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout')
-    const copyBtn = host.querySelector('button[aria-label="Copy visible execution output"]') as HTMLButtonElement
+    const copyBtn = host.querySelector('button[aria-label="Copy Visible Execution Output"]') as HTMLButtonElement
     const callsBefore = setTimeoutSpy.mock.calls.length
     act(() => { copyBtn.click() })
     act(() => { root.unmount() })

@@ -188,7 +188,7 @@ function SqlHistoryDiffPreview({ original, modified, dialect, activeTabName, sid
   return <div className="qh-diff-wrap">
     <div className="qh-diff-bar">
       <span className="qh-diff-label">History entry vs. <strong>{activeTabName}</strong></span>
-      <Segmented id={layoutId} label="Diff layout" value={sideBySide ? 'split' : 'inline'} onChange={value => onSideBySideChange(value === 'split')}
+      <Segmented id={layoutId} label="Diff Layout" value={sideBySide ? 'split' : 'inline'} onChange={value => onSideBySideChange(value === 'split')}
         segments={[{ value: 'split', label: 'Side by side' }, { value: 'inline', label: 'Inline' }]} />
     </div>
     {canUseMonacoDiff
@@ -265,8 +265,8 @@ const HistoryRow = memo(function HistoryRow({
           <button
             type="button"
             className={'qh-row-action' + (entry.pinned ? ' is-pinned' : '')}
-            aria-label={entry.pinned ? 'Unpin entry' : 'Pin entry'}
-            title={entry.pinned ? 'Unpin favorite' : 'Pin favorite'}
+            aria-label={entry.pinned ? 'Unpin Entry' : 'Pin Entry'}
+            title={entry.pinned ? 'Unpin Favorite' : 'Pin Favorite'}
             onClick={() => onTogglePin(entry.id)}
           >
             <Icon name={entry.pinned ? 'pinned' : 'pin'} />
@@ -274,8 +274,8 @@ const HistoryRow = memo(function HistoryRow({
           <button
             type="button"
             className="qh-row-action"
-            aria-label="Delete entry"
-            title="Delete entry"
+            aria-label="Delete Entry"
+            title="Delete Entry"
             onClick={() => onDelete(entry.id)}
           >
             <Icon name="trash" />
@@ -584,7 +584,7 @@ export default function QueryHistoryPanel({ documentId }: { readonly documentId:
         className="qh-search-box"
         inputRef={searchInputRef}
         data-query-history-search=""
-        label="Filter query history"
+        label="Filter Query History"
         placeholder="Filter SQL, server, database"
         value={searchInput}
         onChange={handleSearchChange}
@@ -592,7 +592,7 @@ export default function QueryHistoryPanel({ documentId }: { readonly documentId:
 
       <select
         className="qh-filter-select"
-        aria-label="Filter by engine"
+        aria-label="Filter by Engine"
         value={state.filters.dialect ?? ''}
         onChange={event => queryHistory.setFilter({ dialect: (event.target.value || undefined) as QueryHistoryDialect | undefined })}
       >
@@ -612,7 +612,7 @@ export default function QueryHistoryPanel({ documentId }: { readonly documentId:
 
       <select
         className="qh-filter-select"
-        aria-label="Filter by server"
+        aria-label="Filter by Server"
         disabled={state.servers.length === 0}
         title={state.filters.server}
         value={state.filters.server ?? ''}
@@ -624,7 +624,7 @@ export default function QueryHistoryPanel({ documentId }: { readonly documentId:
 
       <select
         className="qh-filter-select"
-        aria-label="Filter by environment"
+        aria-label="Filter by Environment"
         disabled={state.environments.length === 0}
         title={state.filters.environment}
         value={state.filters.environment ?? ''}
@@ -640,7 +640,7 @@ export default function QueryHistoryPanel({ documentId }: { readonly documentId:
         disabled={!hasFilters}
         onClick={resetFilters}
       >
-        {state.filters.entryId ? 'Show all entries' : 'Reset'}
+        {state.filters.entryId ? 'Show All Entries' : 'Reset'}
       </button>
     </ScrollStrip>
 
@@ -703,7 +703,7 @@ export default function QueryHistoryPanel({ documentId }: { readonly documentId:
                       disabled={state.loadingMore}
                       onClick={() => void queryHistory.loadMore()}
                     >
-                      {state.loadingMore ? 'Loading…' : `Load more (${remainingCount.toLocaleString()} remaining)`}
+                      {state.loadingMore ? 'Loading…' : `Load More (${remainingCount.toLocaleString()} remaining)`}
                     </button>
                   </div>
                 )}

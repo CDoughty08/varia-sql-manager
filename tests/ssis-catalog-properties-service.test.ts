@@ -93,17 +93,17 @@ describe('Catalog Properties document', () => {
       return { facts: [...html.matchAll(/<dt>([^<]*)<\/dt><dd[^>]*>([^<]*)</g)].map(([, label, value]) => [label, value]), reading: html.includes('Reading the catalog…</span></span></span>'), line: html.includes('document-status') }
     }
     expect(fixture.state().phase).toBe('loading')
-    expect(shape()).toEqual({ facts: [['Folders', '—'], ['Signed in with', '—'], ['Role', '—']], reading: true, line: false })
+    expect(shape()).toEqual({ facts: [['Folders', '—'], ['Signed In With', '—'], ['Role', '—']], reading: true, line: false })
     answer()
     await settled()
-    expect(shape().facts.map(([label]) => label)).toEqual(['Folders', 'Signed in with', 'Role'])
+    expect(shape().facts.map(([label]) => label)).toEqual(['Folders', 'Signed In With', 'Role'])
     expect(shape()).toMatchObject({ reading: false, line: false })
   })
   it('keeps the dashes of its facts line when the catalog could not be read, so nothing below moves', async () => {
     const fixture = await opened(null)
     expect(fixture.state()).toMatchObject({ phase: 'loadFailed' })
     const html = renderToStaticMarkup(createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench, children: createElement(CatalogProperties, { documentId: fixture.id }) }))
-    expect([...html.matchAll(/<dt>([^<]*)<\/dt><dd[^>]*>([^<]*)</g)].map(([, label, value]) => [label, value])).toEqual([['Folders', '—'], ['Signed in with', '—'], ['Role', '—']])
+    expect([...html.matchAll(/<dt>([^<]*)<\/dt><dd[^>]*>([^<]*)</g)].map(([, label, value]) => [label, value])).toEqual([['Folders', '—'], ['Signed In With', '—'], ['Role', '—']])
   })
 
   it('applies the changed properties with the revision it read, then reads the catalog again', async () => {
@@ -113,7 +113,7 @@ describe('Catalog Properties document', () => {
     service.setValue(id, 'VERSION_CLEANUP_ENABLED', 'FALSE')
     expect(documents.get(id)?.dirty).toBe(true)
     expect(commands.isEnabled('ssisCatalogProperties.refresh', { tabId: id })).toBe(false)
-    api.executeSsis.mockResolvedValueOnce({ ok: true, value: { steps: [{ status: 'done', title: 'Set Retention period (days)' }, { status: 'done', title: 'Set Clean logs periodically' }], elapsedMs: 1 } })
+    api.executeSsis.mockResolvedValueOnce({ ok: true, value: { steps: [{ status: 'done', title: 'Set Retention Period (days)' }, { status: 'done', title: 'Set Clean logs periodically' }], elapsedMs: 1 } })
     api.describeSsis.mockResolvedValueOnce({ ok: true, value: { model: catalogModel({ properties: properties.map(item => item.name === 'RETENTION_WINDOW' ? { ...item, value: '90' } : item.name === 'VERSION_CLEANUP_ENABLED' ? { ...item, value: 'FALSE' } : item) }), revision: 'b'.repeat(64), elapsedMs: 1 } })
     await commands.execute('ssisCatalogProperties.apply', { tabId: id }, 'toolbar')
     await settled()
@@ -121,7 +121,7 @@ describe('Catalog Properties document', () => {
       connectionId: 'c1', revision: 'a'.repeat(64), action: { verb: 'configureCatalog', properties: [{ name: 'RETENTION_WINDOW', value: '90' }, { name: 'VERSION_CLEANUP_ENABLED', value: 'FALSE' }] }
     })
     expect(state()).toMatchObject({ phase: 'ready', revision: 'b'.repeat(64), notice: 'The changes were applied.', draft: { RETENTION_WINDOW: '90', VERSION_CLEANUP_ENABLED: 'FALSE' } })
-    expect(state().steps?.map(step => step.title)).toEqual(['Set Retention period (days) to 90', 'Set Periodically remove old versions to False'])
+    expect(state().steps?.map(step => step.title)).toEqual(['Set Retention Period (days) to 90', 'Set Periodically remove old versions to False'])
     expect(service.changes(id)).toEqual([])
     expect(documents.get(id)?.dirty).toBe(false)
   })
@@ -161,7 +161,7 @@ describe('Catalog Properties document', () => {
     await commands.execute('ssisCatalogProperties.stop', { tabId: id }, 'toolbar')
     const request = api.executeSsis.mock.calls[0][0] as SsisExecuteRequest
     expect(api.cancelSsis).toHaveBeenCalledWith([request.requestId])
-    finish({ ok: true, value: { steps: [{ status: 'cancelled', title: 'Set Retention period (days)' }], elapsedMs: 1, error: { code: 'CANCELLED', message: 'Stopped.', retryable: false } } })
+    finish({ ok: true, value: { steps: [{ status: 'cancelled', title: 'Set Retention Period (days)' }], elapsedMs: 1, error: { code: 'CANCELLED', message: 'Stopped.', retryable: false } } })
     expect(await applying).toBe(false)
     // Nothing went through: the draft stays, and Apply is offered again.
     expect(state()).toMatchObject({ phase: 'ready', error: { code: 'CANCELLED' }, draft: { RETENTION_WINDOW: '90' } })

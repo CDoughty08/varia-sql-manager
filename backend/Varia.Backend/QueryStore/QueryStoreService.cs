@@ -27,6 +27,7 @@ internal sealed class QueryStoreService : IDisposable
     private readonly RequestRegistry running;
     private readonly ConcurrentDictionary<string, SemaphoreSlim> perConnection = new(StringComparer.Ordinal);
     private readonly SemaphoreSlim globalGate;
+    private int disposed;
 
     public const int PerConnectionLimit = 2;
     public const int GlobalLimit = 6;
@@ -51,9 +52,10 @@ internal sealed class QueryStoreService : IDisposable
 
     public void Dispose()
     {
+        Volatile.Write(ref disposed, 1);
         running.ForgetAll();
         perConnection.Clear();
-        globalGate.Dispose();
+        // Do not dispose globalGate: in-flight QueryAsync calls may still release it in finally (matching ActionService.Dispose).
     }
 
     private static RequestException Invalid(string detail) => new("INVALID_PARAMS", "Invalid Query Store request: " + detail);
@@ -109,6 +111,7 @@ internal sealed class QueryStoreService : IDisposable
         var acquiredGlobal = false;
         try
         {
+            if (Volatile.Read(ref disposed) != 0) throw new RequestException("CANCELLED", "The Query Store request was canceled.");
             token.ThrowIfCancellationRequested();
             source.CancelAfter(ReadBudget);
             await connGate.WaitAsync(source.Token);

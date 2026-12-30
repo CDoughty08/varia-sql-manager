@@ -472,7 +472,7 @@ describe('ObjectDialog problems and lost servers', () => {
       draft: { dropConnections: false } as never
     }
     await act(async () => { dialogs.openDialog(baseTakeOffline) })
-    const box = () => host.querySelector<HTMLInputElement>('input[aria-label="Drop All Active Connections"]')!
+    const box = () => host.querySelector<HTMLInputElement>('input[aria-label="Drop all active connections"]')!
     expect(box().disabled).toBe(false)
     expect(box().title).toContain('WITH ROLLBACK IMMEDIATE')
     // No conditional info note banner above Check Again (the footer's blockedReason already explains why OK is disabled).

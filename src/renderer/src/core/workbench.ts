@@ -583,7 +583,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
         severity: 'warning',
         key: `explorer.pins.missing.${serverKey}:${pinKey}`,
         message: `Pinned object “${label}” was not found or is currently inaccessible.`,
-        actions: [{ label: 'Remove Pin', run: () => { explorerPins.unpin(serverKey, pinKey) } }]
+        actions: [{ label: 'Remove pin', run: () => { explorerPins.unpin(serverKey, pinKey) } }]
       })
     }
   }), databaseList = new DatabaseListService(api, connections, events)
@@ -676,7 +676,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   queries.notify = text => { notifications.notify({ severity: 'warning', message: text }) }
   const txnWarningSettingsSub = settings.subscribe(() => { queries.reconcileTransactionWarnings() })
   // A BigQuery job left running is no tab's any more: its id can be copied to find it in BigQuery's job history.
-  queries.notifyJobs = (text, jobIds) => { notifications.notify({ severity: 'info', message: text, actions: [{ label: jobIds.length === 1 ? 'Copy Job ID' : 'Copy Job IDs', run: () => { void api.writeClipboardText(jobIds.join('\n')) } }] }) }
+  queries.notifyJobs = (text, jobIds) => { notifications.notify({ severity: 'info', message: text, actions: [{ label: jobIds.length === 1 ? 'Copy job ID' : 'Copy job IDs', run: () => { void api.writeClipboardText(jobIds.join('\n')) } }] }) }
   const failedAbortsSubscription = api.onFailedAborts?.(count => { queries.failedAborts(count, false) })
   documents.sessionHooks = {
     message: (id, text, kind, direct) => { queries.addSessionMessage(id, text, kind, direct) },
@@ -1235,7 +1235,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   }))
   const releaseNotes = new ReleaseNotesService(documents, () => updates.getSnapshot().currentVersion,
     id => focusLater(() => {
-      const target = findInWindows(`[data-release-notes="${CSS.escape(id)}"] [aria-label="Release version"]`)
+      const target = findInWindows(`[data-release-notes="${CSS.escape(id)}"] [data-release-version]`)
       if (!target) return
       const view = target.ownerDocument.defaultView
       if (view && windows.active() !== view) view.focus()

@@ -11,17 +11,17 @@ export const documentSettings = [
     description: 'Keeps a copy of each document with unsaved changes in Varia SQL Manager\'s profile folder, readable only by you, so a crash, a forced close or a power loss loses at most the last few minutes. The next start offers the copies in Recover Unsaved Documents. Turning it off deletes this window\'s copies; copies left by earlier runs are still offered.'
   },
   {
-    key: 'environment.autoRecover.intervalMinutes', page: 'environment.autoRecover', label: 'Save AutoRecover information every', type: 'integer', min: 1, max: 60, default: 5, unit: 'minutes',
+    key: 'environment.autoRecover.intervalMinutes', page: 'environment.autoRecover', label: 'Save AutoRecover Information Every', type: 'integer', min: 1, max: 60, default: 5, unit: 'minutes',
     enabledBy: 'environment.autoRecover.enabled', keywords: ['autorecover', 'interval', 'minutes'],
     description: 'How often AutoRecover saves the documents that changed since it last saved them.'
   },
   {
-    key: 'environment.autoRecover.keepDays', page: 'environment.autoRecover', label: 'Keep AutoRecover information for', type: 'integer', min: 1, max: 90, default: 7, unit: 'days',
+    key: 'environment.autoRecover.keepDays', page: 'environment.autoRecover', label: 'Keep AutoRecover Information For', type: 'integer', min: 1, max: 90, default: 7, unit: 'days',
     enabledBy: 'environment.autoRecover.enabled', keywords: ['autorecover', 'retention', 'days', 'delete'],
     description: 'How long a copy that was not recovered is kept. Older copies are deleted when Varia SQL Manager starts.'
   },
   {
-    key: 'environment.recentFiles.count', page: 'environment.general', label: 'Items shown in recently used file lists', type: 'integer', min: 1, max: 24, default: 10,
+    key: 'environment.recentFiles.count', page: 'environment.general', label: 'Items Shown in Recently Used File Lists', type: 'integer', min: 1, max: 24, default: 10,
     keywords: ['recent', 'recently used', 'most recently used', 'mru', 'file menu'],
     description: 'How many files File › Recent Files lists. Varia SQL Manager remembers up to 50, so a larger number shows older files again.'
   },
@@ -43,10 +43,10 @@ export const documentSettings = [
   {
     key: 'environment.documents.saveWithSpecificEncoding', page: 'environment.documents', group: 'Saving', label: 'Save files with a specific encoding', type: 'boolean', default: false,
     keywords: ['encoding', 'unicode', 'utf-8', 'utf-16', 'bom', 'signature', 'byte order mark'],
-    description: 'Saves every file in Save encoding, converting files read in another encoding. While it is off, a file keeps the encoding it was opened in, and a new query is saved as UTF-8 without a byte order mark.'
+    description: 'Saves every file in Save Encoding, converting files read in another encoding. While it is off, a file keeps the encoding it was opened in, and a new query is saved as UTF-8 without a byte order mark.'
   },
   {
-    key: 'environment.documents.saveEncoding', page: 'environment.documents', group: 'Saving', label: 'Save encoding', type: 'enum', default: 'utf8bom', enabledBy: 'environment.documents.saveWithSpecificEncoding',
+    key: 'environment.documents.saveEncoding', page: 'environment.documents', group: 'Saving', label: 'Save Encoding', type: 'enum', default: 'utf8bom', enabledBy: 'environment.documents.saveWithSpecificEncoding',
     values: [
       { value: 'utf8bom', label: 'Unicode (UTF-8 with signature)' },
       { value: 'utf8', label: 'Unicode (UTF-8 without signature)' },

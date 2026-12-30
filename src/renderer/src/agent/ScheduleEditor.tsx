@@ -39,7 +39,7 @@ export interface ScheduleEditorProps {
 }
 
 const recurringTypes: readonly number[] = [freq.daily, freq.weekly, freq.monthly, freq.relative]
-const subdayUnits = [{ code: subday.hours, label: 'hour(s)' }, { code: subday.minutes, label: 'minute(s)' }, { code: subday.seconds, label: 'second(s)' }]
+const subdayUnits = [{ code: subday.hours, label: 'hour(s)', field: 'Every How Many Hour(s)' }, { code: subday.minutes, label: 'minute(s)', field: 'Every How Many Minute(s)' }, { code: subday.seconds, label: 'second(s)', field: 'Every How Many Second(s)' }]
 const shortDays = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
 /** A count as typed, capped at the field's highest; empty or not a whole number is 0, which its problem names, so clearing a field to
  *  type another number never turns it into the lowest one first. */
@@ -70,13 +70,13 @@ function FrequencyRow({ fields, set, disabled, room, children }: RowProps & { re
     {children}
     {fields.freqType === freq.daily && <span className="agent-schedule-phrase">
       <span>every</span>
-      <input className="property-input agent-schedule-number" type="number" min={1} max={100} {...named('Every how many days')} value={fields.freqInterval} disabled={disabled}
+      <input className="property-input agent-schedule-number" type="number" min={1} max={100} {...named('Every How Many Days')} value={fields.freqInterval} disabled={disabled}
         onChange={event => set({ freqInterval: number(event.target.value, 1, 100) })} /><span>day(s)</span>
     </span>}
     {fields.freqType === freq.weekly && <>
       <span className="agent-schedule-phrase">
         <span>every</span>
-        <input className="property-input agent-schedule-number" type="number" min={1} max={99} {...named('Every how many weeks')} value={fields.freqRecurrenceFactor} disabled={disabled}
+        <input className="property-input agent-schedule-number" type="number" min={1} max={99} {...named('Every How Many Weeks')} value={fields.freqRecurrenceFactor} disabled={disabled}
           onChange={event => set({ freqRecurrenceFactor: number(event.target.value, 1, 99) })} /><span>week(s) on</span>
       </span>
       <ChipGroup label={room ? '' : 'Days of the week'}>
@@ -86,7 +86,7 @@ function FrequencyRow({ fields, set, disabled, room, children }: RowProps & { re
     </>}
     {fields.freqType === freq.monthly && <span className="agent-schedule-phrase">
       <span>on day</span>
-      <input className="property-input agent-schedule-number" type="number" min={1} max={31} {...named('Day of the month')} value={fields.freqInterval} disabled={disabled}
+      <input className="property-input agent-schedule-number" type="number" min={1} max={31} {...named('Day of the Month')} value={fields.freqInterval} disabled={disabled}
         onChange={event => set({ freqInterval: number(event.target.value, 1, 31) })} />
     </span>}
     {fields.freqType === freq.relative && <span className="agent-schedule-phrase">
@@ -100,7 +100,7 @@ function FrequencyRow({ fields, set, disabled, room, children }: RowProps & { re
     </span>}
     {(fields.freqType === freq.monthly || fields.freqType === freq.relative) && <span className="agent-schedule-phrase">
       <span>of every</span>
-      <input className="property-input agent-schedule-number" type="number" min={1} max={99} {...named('Every how many months')} value={fields.freqRecurrenceFactor} disabled={disabled}
+      <input className="property-input agent-schedule-number" type="number" min={1} max={99} {...named('Every How Many Months')} value={fields.freqRecurrenceFactor} disabled={disabled}
         onChange={event => set({ freqRecurrenceFactor: number(event.target.value, 1, 99) })} /><span>month(s)</span>
     </span>}
     {fields.freqType === freq.once && <>
@@ -123,25 +123,25 @@ function DailyRow({ id, fields, set, disabled, room }: RowProps & { readonly id:
   const unit = subdayUnits.find(item => item.code === fields.freqSubdayType)
   return <span className="agent-schedule-row" {...roomOf(room)}>
     <Segmented id={id} {...room ? {} : { labelledBy: `${id}-label` }} value={fields.freqSubdayType === subday.once ? 'once' : 'every'} disabled={disabled}
-      segments={[{ value: 'once', label: 'Once at' }, { value: 'every', label: 'Every' }]}
+      segments={[{ value: 'once', label: 'Once At' }, { value: 'every', label: 'Every' }]}
       onChange={value => set(value === 'once' ? { freqSubdayType: subday.once, freqSubdayInterval: 0 } : { freqSubdayType: subday.hours, freqSubdayInterval: 1, activeStartTime: 0, activeEndTime: endOfDay })} />
     {fields.freqSubdayType === subday.once
       ? <TimeField label={room ? '' : 'At'} value={secondsOf(fields.activeStartTime)} disabled={disabled} onChange={seconds => set({ activeStartTime: timeOf(seconds) })} />
       : <>
         <span className="agent-schedule-phrase">
           <input className="property-input agent-schedule-number" type="number" min={1} max={fields.freqSubdayType === subday.hours ? 24 : fields.freqSubdayType === subday.minutes ? 1_440 : 86_400}
-            {...named(`Every how many ${unit?.label ?? 'units'}`)} value={fields.freqSubdayInterval} disabled={disabled} onChange={event => set({ freqSubdayInterval: number(event.target.value, 1, 86_400) })} />
+            {...named(unit?.field ?? 'Every How Many Units')} value={fields.freqSubdayInterval} disabled={disabled} onChange={event => set({ freqSubdayInterval: number(event.target.value, 1, 86_400) })} />
           <select className="property-input" {...named('Unit')} value={fields.freqSubdayType} disabled={disabled} onChange={event => set({ freqSubdayType: Number(event.target.value) })}>
             {subdayUnits.map(item => <option key={item.code} value={item.code}>{item.label}</option>)}
           </select>
         </span>
         <span className="agent-schedule-phrase">
           <span>from</span>
-          <TimeField label={room ? '' : 'Starting at'} value={secondsOf(fields.activeStartTime)} disabled={disabled} onChange={seconds => set({ activeStartTime: timeOf(seconds) })} />
+          <TimeField label={room ? '' : 'Starting At'} value={secondsOf(fields.activeStartTime)} disabled={disabled} onChange={seconds => set({ activeStartTime: timeOf(seconds) })} />
         </span>
         <span className="agent-schedule-phrase">
           <span>to</span>
-          <TimeField label={room ? '' : 'Ending at'} value={secondsOf(fields.activeEndTime)} disabled={disabled} onChange={seconds => set({ activeEndTime: timeOf(seconds) })} />
+          <TimeField label={room ? '' : 'Ending At'} value={secondsOf(fields.activeEndTime)} disabled={disabled} onChange={seconds => set({ activeEndTime: timeOf(seconds) })} />
         </span>
       </>}
   </span>
@@ -202,13 +202,13 @@ export default function ScheduleEditor({ idPrefix, fields, base, onChange, disab
         <Switch id={id('enabled')} checked={fields.enabled} disabled={disabled} changed={changed('enabled')} states={{ on: 'Runs on this schedule', off: 'Disabled' }}
           onChange={checked => set({ enabled: checked })} />
       </PropertyField>
-      <PropertyField id={id('presets')} labelFor={false} label="Start from" description="A preset fills the fields below; it is not stored.">
+      <PropertyField id={id('presets')} labelFor={false} label="Start From" description="A preset fills the fields below; it is not stored.">
         <span className="agent-schedule-presets">
           <ChipGroup label="Presets">
             {presets.filter(preset => !preset.more).map(preset =>
               <Chip key={preset.id} label={preset.label} pressed={chosen === preset.id} disabled={disabled} onToggle={() => onChange(preset.apply(fields, now.date))} />)}
           </ChipGroup>
-          <select className="property-input" aria-label="More presets" value="" disabled={disabled}
+          <select className="property-input" aria-label="More Presets" value="" disabled={disabled}
             onChange={event => { const preset = presets.find(item => item.id === event.target.value); if (preset) onChange(preset.apply(fields, now.date)) }}>
             <option value="">More…</option>
             {presets.filter(preset => preset.more).map(preset => <option key={preset.id} value={preset.id}>{preset.label}</option>)}
@@ -226,7 +226,7 @@ export default function ScheduleEditor({ idPrefix, fields, base, onChange, disab
           {recurring && frequencyRoom}
         </span>
       </PropertyField>
-      {recurring && <PropertyField id={id('daily')} labelFor={false} label="Daily frequency" changed={changed('freqSubdayType', 'freqSubdayInterval', 'activeStartTime', 'activeEndTime')} {...daily}>
+      {recurring && <PropertyField id={id('daily')} labelFor={false} label="Daily Frequency" changed={changed('freqSubdayType', 'freqSubdayInterval', 'activeStartTime', 'activeEndTime')} {...daily}>
         <span className="agent-schedule-rows">
           <DailyRow id={id('daily')} fields={fields} set={set} disabled={disabled} />
           <DailyRow id={id('daily-room')} fields={dailyRoom} set={() => {}} disabled room />
@@ -234,11 +234,11 @@ export default function ScheduleEditor({ idPrefix, fields, base, onChange, disab
       </PropertyField>}
       {recurring && <PropertyField id={id('start')} label="Duration" changed={changed('activeStartDate', 'activeEndDate')} {...duration}>
         <span className="agent-schedule-row">
-          <DraftInput id={id('start')} className="property-input" type="date" aria-label="Start date" value={fields.activeStartDate} format={formatDate} parse={parseDate} disabled={disabled}
+          <DraftInput id={id('start')} className="property-input" type="date" aria-label="Start Date" value={fields.activeStartDate} format={formatDate} parse={parseDate} disabled={disabled}
               onCommit={date => set({ activeStartDate: date })} />
           <span className="agent-schedule-phrase">
             <span>to</span>
-            <DraftInput className="property-input" type="date" aria-label="End date" value={fields.activeEndDate} format={date => date === noEndDate ? '' : formatDate(date)} parse={parseDate}
+            <DraftInput className="property-input" type="date" aria-label="End Date" value={fields.activeEndDate} format={date => date === noEndDate ? '' : formatDate(date)} parse={parseDate}
               disabled={disabled || fields.activeEndDate === noEndDate} onCommit={date => set({ activeEndDate: date })} />
           </span>
           <label className="agent-schedule-phrase"><input type="checkbox" checked={fields.activeEndDate === noEndDate} disabled={disabled}

@@ -7,7 +7,7 @@ export default function QueryOutputGuide({ documentId }: GuideProps) {
     find: <>
       <p>Each query keeps its own results, messages and plans. Start in a query tab. New and restored tabs start with output hidden. Running a query opens its output, even if you switch tabs before it finishes.</p>
       <p>Use <CommandRef id="view.toggleResultsPane" context="queryEditor" /> to show or hide output for this query. Hiding keeps the rows. If you hide a running query’s output, ordinary completion opens it again without switching you away from your work.</p>
-      <p>When hidden output has content, choose <strong>Output hidden</strong> on the Query Bar. A dot marks new output and an error icon flags a problem. In a narrow editor, look for the icon alone.</p>
+      <p>When hidden output has content, choose <strong>Output Hidden</strong> on the Query Bar. A dot marks new output and an error icon flags a problem. In a narrow editor, look for the icon alone.</p>
       <p>Use <CommandRef id="window.switchPane" context="queryEditor" /> to move from the query text to the selected output view. Use it again to return to the text. With an output tab focused, use the arrow keys, Home or End to change views.</p>
     </>,
     arrange: <>

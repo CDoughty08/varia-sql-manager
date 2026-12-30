@@ -955,8 +955,8 @@ export default function ExecutionOutputLog({
 
   return <div className="ssis-exec-log-view">
     <div className="ssis-exec-log-toolbar" role="toolbar" aria-label="Execution output controls">
-      <BarChoice label="Output view mode" value={viewMode} options={viewModes} onChange={next => setViewMode(next as OutputViewMode)}>
-        <Segmented id={modeId} label="Output view mode" value={viewMode} onChange={next => setViewMode(next as OutputViewMode)} segments={viewModes} />
+      <BarChoice priority label="Output View Mode" value={viewMode} options={viewModes} onChange={next => setViewMode(next as OutputViewMode)}>
+        <Segmented id={modeId} label="Output View Mode" value={viewMode} onChange={next => setViewMode(next as OutputViewMode)} segments={viewModes} />
       </BarChoice>
 
       {viewMode === 'grouped' && <>
@@ -964,8 +964,8 @@ export default function ExecutionOutputLog({
           type="button"
           {...overflowItem}
           className="ui-button icon-button ssis-exec-tool-icon"
-          title="Expand all task groups"
-          aria-label="Expand all groups"
+          title="Expand All Task Groups"
+          aria-label="Expand All Groups"
           disabled={groups.length === 0}
           onClick={handleExpandAll}
         >
@@ -975,8 +975,8 @@ export default function ExecutionOutputLog({
           type="button"
           {...overflowItem}
           className="ui-button icon-button ssis-exec-tool-icon"
-          title="Collapse all task groups"
-          aria-label="Collapse all groups"
+          title="Collapse All Task Groups"
+          aria-label="Collapse All Groups"
           disabled={groups.length === 0}
           onClick={handleCollapseAll}
         >
@@ -986,34 +986,34 @@ export default function ExecutionOutputLog({
 
       <span {...overflowLabel(1)} className="ssis-bar-sep" aria-hidden="true" />
 
-      <BarChoice label="Output event filters" value={filter} options={filters} onChange={chooseFilter}>
-        <Segmented id={filterId} label="Output event filters" value={filter} onChange={chooseFilter} segments={filters} />
+      <BarChoice label="Output Event Filters" value={filter} options={filters} onChange={chooseFilter}>
+        <Segmented id={filterId} data-event-filters="" label="Output Event Filters" value={filter} onChange={chooseFilter} segments={filters} />
       </BarChoice>
 
       <div className="ssis-bar-spacer" />
 
-      <SearchField className="ssis-exec-search-box" label="Filter execution output" placeholder="Filter events" value={search} onChange={setSearch} />
+      <SearchField className="ssis-exec-search-box" label="Filter Execution Output" placeholder="Filter events" value={search} onChange={setSearch} />
 
       <button
         type="button"
         className={`ssis-exec-action-btn ssis-exec-follow-btn${follow ? ' is-following' : ' is-paused'}`}
         aria-pressed={follow}
-        aria-label={follow ? 'Follow' : 'Jump to latest'}
+        aria-label={follow ? 'Follow' : 'Jump to Latest'}
         title={follow
           ? 'Auto-scroll follow active — click to pause auto-scroll'
           : 'Auto-scroll paused — click to jump to latest events and resume following'}
         onClick={handleToggleFollow}
       >
         <Icon name={follow ? 'pinned' : 'arrow-down'} />
-        <span {...overflowLabel(1)}><ReservedLabel text={follow ? 'Follow' : 'Jump to latest'} options={['Follow', 'Jump to latest']} /></span>
+        <span {...overflowLabel(1)}><ReservedLabel text={follow ? 'Follow' : 'Jump to Latest'} options={['Follow', 'Jump to Latest']} /></span>
       </button>
 
       <button
         type="button"
         {...overflowItem}
         className={`ssis-exec-action-btn${copiedAll ? ' is-copied' : ''}`}
-        title="Copy all visible execution output (tab-separated)"
-        aria-label={copiedAll ? 'Copied visible execution output' : 'Copy visible execution output'}
+        title="Copy All Visible Execution Output (tab-separated)"
+        aria-label={copiedAll ? 'Copied Visible Execution Output' : 'Copy Visible Execution Output'}
         disabled={visibleEntries.length === 0}
         onClick={() => { void handleCopyVisible() }}
       >
@@ -1025,8 +1025,8 @@ export default function ExecutionOutputLog({
         type="button"
         {...overflowItem}
         className="ui-button icon-button ssis-exec-tool-icon"
-        title="Clear execution output"
-        aria-label="Clear execution output"
+        title="Clear Execution Output"
+        aria-label="Clear Execution Output"
         disabled={entries.length === 0}
         onClick={onClear}
       >
@@ -1141,7 +1141,7 @@ export default function ExecutionOutputLog({
                   type="button"
                   className="ui-button icon-button ssis-exec-jump-btn"
                   title={`Jump to ${group.label} on ${group.jumpTarget.surface === 'dataFlow' ? 'Data Flow' : 'Control Flow'} canvas`}
-                  aria-label={`Jump to ${group.label} on canvas`}
+                  aria-label={`Jump to ${group.label} on Canvas`}
                   onClick={() => onJumpToNode!(group.jumpTarget!.nodeId, group.jumpTarget!.surface, group.jumpTarget!.dataFlowTaskId)}
                 >
                   <Icon name="references" />
@@ -1189,8 +1189,8 @@ export default function ExecutionOutputLog({
                         <button
                           type="button"
                           className={`ui-button icon-button ssis-exec-row-copy${isCopied ? ' is-copied' : ''}`}
-                          title={isCopied ? 'Copied' : 'Copy log entry'}
-                          aria-label={isCopied ? 'Copied log entry' : `Copy log entry from ${entry.source}`}
+                          title={isCopied ? 'Copied' : 'Copy Log Entry'}
+                          aria-label={isCopied ? 'Copied Log Entry' : `Copy Log Entry from ${entry.source}`}
                           onClick={() => { void handleCopyRow(entry, rowKey) }}
                         >
                           <Icon name={isCopied ? 'check' : 'copy'} />
@@ -1253,8 +1253,8 @@ export default function ExecutionOutputLog({
                 <button
                   type="button"
                   className={`ui-button icon-button ssis-exec-row-copy${isCopied ? ' is-copied' : ''}`}
-                  title={isCopied ? 'Copied' : 'Copy log entry'}
-                  aria-label={isCopied ? 'Copied log entry' : `Copy log entry from ${entry.source}`}
+                  title={isCopied ? 'Copied' : 'Copy Log Entry'}
+                  aria-label={isCopied ? 'Copied Log Entry' : `Copy Log Entry from ${entry.source}`}
                   onClick={() => { void handleCopyRow(entry, rowKey) }}
                 >
                   <Icon name={isCopied ? 'check' : 'copy'} />

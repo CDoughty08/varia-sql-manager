@@ -45,8 +45,8 @@ const Message = memo(function Message({ entry, tabId, queryId, index, targetLabe
     {targetLabel && <span className="message-target-tag">[{targetLabel}]</span>}
     <pre className={entry.kind === 'error' ? 'msg error' : 'msg'}>{entry.text}</pre>
     {entry.kind === 'error' && entry.line !== undefined && <button type="button" className="message-source-link" disabled={!canReveal}
-      title={canReveal ? `Go to line ${entry.line}` : 'The query text has changed since execution, or this source is no longer open.'} onClick={reveal}>
-      <Icon name="go-to-file" /><span>Go to line {entry.line}</span>
+      title={canReveal ? `Go to Line ${entry.line}` : 'The query text has changed since execution, or this source is no longer open.'} onClick={reveal}>
+      <Icon name="go-to-file" /><span>Go to Line {entry.line}</span>
     </button>}
   </div>
 })
@@ -116,7 +116,7 @@ interface DockFact {
 }
 
 function estimatedLinkWidthPx(line: number): number {
-  return Math.ceil(`Go to line ${line}`.length * 6.2) + 26
+  return Math.ceil(`Go to Line ${line}`.length * 6.2) + 26
 }
 
 function editorWrapMetrics(instance: MonacoEditor.IStandaloneCodeEditor | undefined): { readonly charWidth: number; readonly viewportColumn: number } {
@@ -1139,9 +1139,9 @@ function MessageLog({ id, tabId, tab, name, firstError, visible = true }: Messag
           }
           return createPortal(
             <button type="button" className="message-source-link monaco-message-source-link" disabled={!canReveal}
-              title={canReveal ? `Go to line ${span.line}` : 'The query text has changed since execution, or this source is no longer open.'}
+              title={canReveal ? `Go to Line ${span.line}` : 'The query text has changed since execution, or this source is no longer open.'}
               onClick={reveal}>
-              <Icon name="go-to-file" /><span>Go to line {span.line}</span>
+              <Icon name="go-to-file" /><span>Go to Line {span.line}</span>
             </button>,
             domNode,
             `msg-link-${runKey}-${key}`
@@ -1187,9 +1187,9 @@ function MessageLog({ id, tabId, tab, name, firstError, visible = true }: Messag
   const useSelect = targets.length > 6 || !!firstError
   const coordErrs = errorCounts.get(coordinatorFilter) ?? 0
   return <div className="messages-container" data-compact={firstError || undefined}>
-    <div className="messages-filter-bar" role="region" aria-label="Filter messages by server">
+    <div className="messages-filter-bar" role="region" aria-label="Filter Messages by Server">
       {useSelect
-        ? <select className="messages-filter-select" aria-label="Filter messages by server" value={validFilter} onChange={event => setFilter(event.target.value)}>
+        ? <select className="messages-filter-select" aria-label="Filter Messages by Server" value={validFilter} onChange={event => setFilter(event.target.value)}>
             <option value="all">All servers ({tab.messages.length})</option>
             {hasCoordinatorLines && <option value={coordinatorFilter}>Coordinator{coordErrs > 0 ? ` (${coordErrs} ${coordErrs === 1 ? 'error' : 'errors'})` : ''}</option>}
             {targets.map(target => {
@@ -1197,7 +1197,7 @@ function MessageLog({ id, tabId, tab, name, firstError, visible = true }: Messag
               return <option key={target.targetKey} value={target.targetKey}>{target.label}{errs > 0 ? ` (${errs} ${errs === 1 ? 'error' : 'errors'})` : ''}</option>
             })}
           </select>
-        : <div className="messages-filter-pills" role="group" aria-label="Filter messages by server">
+        : <div className="messages-filter-pills" role="group" aria-label="Filter Messages by Server">
             <button type="button" className="messages-filter-pill" aria-pressed={validFilter === 'all'} onClick={() => setFilter('all')}>All</button>
             {hasCoordinatorLines && <button type="button" className="messages-filter-pill" aria-pressed={validFilter === coordinatorFilter} data-has-error={coordErrs > 0 || undefined}
               aria-label={coordErrs > 0 ? `Coordinator, ${coordErrs} ${coordErrs === 1 ? 'error' : 'errors'}` : undefined}

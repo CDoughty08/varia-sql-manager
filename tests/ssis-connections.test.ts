@@ -515,9 +515,9 @@ describe('Calm Pro Connection Managers UI & cross-workspace SQL Workbench bridge
     }))
     const count = (host: HTMLElement) => host.querySelector('.ssis-conn-tray-title .ssis-pill')?.textContent
     const loading = tray(true), loaded = tray(false)
-    expect(loading.textContent).not.toContain('No Project or Package connection managers yet')
+    expect(loading.textContent).not.toContain('No project or package connection managers yet')
     expect(count(loading)).toBe('…')
-    expect(loaded.textContent).toContain('No Project or Package connection managers yet')
+    expect(loaded.textContent).toContain('No project or package connection managers yet')
     expect(count(loaded)).toBe('0')
     // Both states share the class that keeps the buttons beside the count in place.
     for (const host of [loading, loaded]) expect(host.querySelector('.ssis-conn-tray-title .ssis-conn-count')).not.toBeNull()
@@ -551,7 +551,7 @@ describe('Calm Pro Connection Managers UI & cross-workspace SQL Workbench bridge
 
     const passwordInput = host.querySelector<HTMLInputElement>('#ssis-cm-password')!
     expect(passwordInput.value).toBe('')
-    expect(host.textContent).toContain('Password Stored')
+    expect(host.textContent).toContain('Password stored')
     // Plain words, without the names of Varia's own parts, and badges in the case they are written in.
     expect(host.textContent).toContain('Saved passwords are never shown again. Enter a new one to replace it.')
     expect(host.textContent + passwordInput.placeholder).not.toMatch(/ssisStudio|write-only|backend|secret slot/i)
@@ -949,7 +949,7 @@ describe('Calm Pro Connection Managers UI & cross-workspace SQL Workbench bridge
     }))
 
     // Filter to Package scope only (1 connection: PartnerErrCsv).
-    const scopes = [...host.querySelectorAll<HTMLButtonElement>('[aria-label="Filter by scope"] [role="radio"]')]
+    const scopes = [...host.querySelectorAll<HTMLButtonElement>('[aria-label="Filter by Scope"] [role="radio"]')]
     expect(scopes.map(button => button.textContent)).toEqual(['All 2', 'Project 1', 'Package 1'])
     const pkgBtn = scopes.find(button => button.textContent === 'Package 1')!
     act(() => { pkgBtn.click() })

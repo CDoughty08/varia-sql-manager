@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Data;
+using System.Data.Common;
 using System.Diagnostics;
 using System.Globalization;
 using System.Security.Cryptography;
@@ -33,10 +34,12 @@ internal sealed class DeadlockReader
     private readonly IActivityHost host;
     private readonly LiveService live;
     private readonly ConcurrentDictionary<string, ConnectionDeadlockCache> caches = new(StringComparer.Ordinal);
+    private int poolClears;
 
     internal int ListBudgetMs { get; set; } = 15_000;
     internal int GetBudgetMs { get; set; } = 15_000;
     internal long ListReadCharBudget { get; set; } = MaxListReadChars;
+    internal int PoolClears => Volatile.Read(ref poolClears);
 
     /// <summary>Optional offline statement runner for unit checks (exercises full validation, edition gating,
     /// ring_buffer truncation fallback, bounded .xel reads, and XML parsing without opening a live SqlConnection).</summary>
@@ -142,6 +145,9 @@ internal sealed class DeadlockReader
         string? note = null;
 
         SqlConnection? connection = null;
+        var opened = false;
+        var healthy = false;
+        var anyQueryAborted = false;
         try
         {
             if (TestReadAsync is null)
@@ -150,6 +156,7 @@ internal sealed class DeadlockReader
                 try
                 {
                     await host.OpenAsync(connection, token).ConfigureAwait(false);
+                    opened = true;
                 }
                 catch (RequestException error) when (error.Code is "AUTH_KERBEROS" or "AUTH_UNSUPPORTED" or "AUTH_ENTRA" or "AUTH_IDENTITY")
                 {
@@ -166,12 +173,13 @@ internal sealed class DeadlockReader
             // capping and invalid-XML NULL / error 9400 truncation).
             try
             {
-                var ringRows = await QueryAsync(connection, DeadlockSql.RingBuffer,
+                var (ringRows, ringCancelled) = await QueryAsync(connection, DeadlockSql.RingBuffer,
                     new Dictionary<string, object?>
                     {
                         ["@row_cap"] = limit + 1,
                         ["@max_chars"] = DeadlockXmlParser.MaxXmlChars
                     }, limit + 1, token, ringBudget).ConfigureAwait(false);
+                if (ringCancelled) anyQueryAborted = true;
                 if (ringRows.Count > 0)
                 {
                     usedRingBuffer = true;
@@ -211,8 +219,9 @@ internal sealed class DeadlockReader
                 usedRingBuffer = true;
                 try
                 {
-                    var rawRows = await QueryAsync(connection, DeadlockSql.RingBufferRawFallback,
+                    var (rawRows, rawCancelled) = await QueryAsync(connection, DeadlockSql.RingBufferRawFallback,
                         new Dictionary<string, object?> { ["@max_chars"] = DeadlockXmlParser.MaxXmlChars }, 1, token, ringBudget).ConfigureAwait(false);
+                    if (rawCancelled) anyQueryAborted = true;
                     if (rawRows.Count > 0 && rawRows[0][0] is string raw)
                     {
                         var salvaged = DeadlockXmlParser.SalvageRingBufferEvents(raw, MaxLimit);
@@ -271,15 +280,16 @@ internal sealed class DeadlockReader
                     var xelToken = xelBudgetCts.Token;
                     try
                     {
-                        var targetRows = await QueryAsync(connection, DeadlockSql.EventFileTarget,
+                        var (targetRows, targetCancelled) = await QueryAsync(connection, DeadlockSql.EventFileTarget,
                             new Dictionary<string, object?> { ["@max_chars"] = 65_536 }, 1, xelToken).ConfigureAwait(false);
+                        if (targetCancelled) anyQueryAborted = true;
                         var xelPath = targetRows.Count > 0 ? DeadlockXmlParser.ExtractEventFilePath(targetRows[0][0] as string) : null;
                         if (!string.IsNullOrEmpty(xelPath))
                         {
                             hasEventFileTarget = true;
                             var xelBudgetCap = Math.Max(halfBudget, ListReadCharBudget - ringBudget.CharsRead);
                             xelBudget = new ReadCharBudget(xelBudgetCap);
-                            var xelRows = await QueryAsync(connection, DeadlockSql.XelFileList,
+                            var (xelRows, xelCancelled) = await QueryAsync(connection, DeadlockSql.XelFileList,
                                 new Dictionary<string, object?>
                                 {
                                     ["@row_cap"] = limit + 1,
@@ -288,6 +298,7 @@ internal sealed class DeadlockReader
                                     ["@initial_file"] = DBNull.Value,
                                     ["@initial_offset"] = DBNull.Value
                                 }, limit + 1, xelToken, xelBudget).ConfigureAwait(false);
+                            if (xelCancelled) anyQueryAborted = true;
                             if (xelRows.Count > 0 || !xelBudget.Exceeded)
                                 usedXel = true;
                             if (xelRows.Count > limit) truncatedList = true;
@@ -310,6 +321,7 @@ internal sealed class DeadlockReader
                                 Error: ActivityErrors.From(error, permission));
                         }
                         xelFailed = true;
+                        anyQueryAborted = true;
                         truncatedList = true;
                         note = $"The system_health event_file target could not be read ({permission} required); showing ring_buffer results only.";
                     }
@@ -319,6 +331,7 @@ internal sealed class DeadlockReader
                     {
                         // Ring buffer already succeeded; preserve its entries instead of failing with TIMEOUT.
                         xelFailed = true;
+                        anyQueryAborted = true;
                         truncatedList = true;
                         note ??= "The system_health event_file target could not be read within the time budget; showing ring_buffer results.";
                     }
@@ -326,6 +339,7 @@ internal sealed class DeadlockReader
                     {
                         // Ring buffer already succeeded; tolerate inaccessible .xel path (e.g., restricted filesystem / MI).
                         xelFailed = true;
+                        anyQueryAborted = true;
                         truncatedList = true;
                         note ??= "The system_health event_file target could not be read; showing ring_buffer results.";
                     }
@@ -335,10 +349,11 @@ internal sealed class DeadlockReader
                     }
                 }
             }
+            healthy = opened && !anyQueryAborted && !token.IsCancellationRequested;
         }
         finally
         {
-            if (connection is not null) await connection.DisposeAsync().ConfigureAwait(false);
+            await ReleaseConnectionAsync(connection, opened, healthy, token).ConfigureAwait(false);
         }
 
         if (!usedRingBuffer && !usedXel)
@@ -534,6 +549,9 @@ internal sealed class DeadlockReader
         CancellationToken token)
     {
         SqlConnection? connection = null;
+        var opened = false;
+        var healthy = false;
+        var anyQueryAborted = false;
         try
         {
             if (TestReadAsync is null)
@@ -542,6 +560,7 @@ internal sealed class DeadlockReader
                 try
                 {
                     await host.OpenAsync(connection, token).ConfigureAwait(false);
+                    opened = true;
                 }
                 catch (RequestException error) when (error.Code is "AUTH_KERBEROS" or "AUTH_UNSUPPORTED" or "AUTH_ENTRA" or "AUTH_IDENTITY")
                 {
@@ -552,15 +571,19 @@ internal sealed class DeadlockReader
                     return new DeadlocksGetResult("error", deadlockId, watch.ElapsedMilliseconds, Error: ActivityErrors.From(error, permission, connecting: true));
                 }
             }
-            var targetRows = await QueryAsync(connection, DeadlockSql.EventFileTarget,
+            var (targetRows, targetCancelled) = await QueryAsync(connection, DeadlockSql.EventFileTarget,
                 new Dictionary<string, object?> { ["@max_chars"] = 65_536 }, 1, token).ConfigureAwait(false);
+            if (targetCancelled) anyQueryAborted = true;
             var xelPath = targetRows.Count > 0 ? DeadlockXmlParser.ExtractEventFilePath(targetRows[0][0] as string) : null;
             if (string.IsNullOrEmpty(xelPath))
+            {
+                healthy = opened && !anyQueryAborted && !token.IsCancellationRequested;
                 return new DeadlocksGetResult("notFound", deadlockId, watch.ElapsedMilliseconds, Note: "No active system_health event_file target was found.");
+            }
 
             // Pass DBNull.Value for @initial_file/@initial_offset because SQL Server's fn_xe_file_target_read_file
             // skips rows with file_offset <= @initial_offset. Fetch up to 16 events sharing @target_offset and match by hash.
-            var rows = await QueryAsync(connection, DeadlockSql.XelFileSingle,
+            var (rows, rowsCancelled) = await QueryAsync(connection, DeadlockSql.XelFileSingle,
                 new Dictionary<string, object?>
                 {
                     ["@max_chars"] = DeadlockXmlParser.MaxXmlChars,
@@ -569,6 +592,8 @@ internal sealed class DeadlockReader
                     ["@initial_offset"] = DBNull.Value,
                     ["@target_offset"] = offset
                 }, SingleOffsetMaxRows, token).ConfigureAwait(false);
+            if (rowsCancelled) anyQueryAborted = true;
+            healthy = opened && !anyQueryAborted && !token.IsCancellationRequested;
 
             (string TimestampUtc, string DeadlockXml)? matched = null;
             foreach (var row in rows)
@@ -613,8 +638,25 @@ internal sealed class DeadlockReader
         }
         finally
         {
-            if (connection is not null) await connection.DisposeAsync().ConfigureAwait(false);
+            await ReleaseConnectionAsync(connection, opened, healthy, token).ConfigureAwait(false);
         }
+    }
+
+    /// <summary>Matches <see cref="SessionActions"/> pool teardown: a cancelled open never clears the shared monitor pool,
+    /// while any timed-out, cancelled, early-aborted, or failed connection is probed with <see cref="LiveConnections.AnswersAsync"/>
+    /// and evicted via <see cref="SqlConnection.ClearPool"/> when unhealthy.</summary>
+    internal async Task ReleaseConnectionAsync(SqlConnection? connection, bool opened, bool healthy, CancellationToken token)
+    {
+        if (connection is null) return;
+        if (!healthy && !opened && token.IsCancellationRequested) healthy = true;
+        else if (!healthy) healthy = await LiveConnections.AnswersAsync(connection).ConfigureAwait(false);
+        if (!healthy)
+        {
+            Interlocked.Increment(ref poolClears);
+            try { SqlConnection.ClearPool(connection); }
+            catch (InvalidOperationException) { /* A connection string SqlClient cannot pool: nothing pooled. */ }
+        }
+        await connection.DisposeAsync().ConfigureAwait(false);
     }
 
     private static void AddParsedCandidates(
@@ -730,7 +772,7 @@ internal sealed class DeadlockReader
         return true;
     }
 
-    private async Task<List<object?[]>> QueryAsync(
+    private async Task<(List<object?[]> Rows, bool CancelledEarly)> QueryAsync(
         SqlConnection? connection,
         DeadlockStatement statement,
         IReadOnlyDictionary<string, object?> values,
@@ -741,15 +783,16 @@ internal sealed class DeadlockReader
         if (TestReadAsync is not null)
         {
             var testRows = await TestReadAsync(statement, values, token).ConfigureAwait(false);
-            if (readBudget is null) return testRows;
+            if (readBudget is null) return (testRows, false);
             var bounded = new List<object?[]>(Math.Min(testRows.Count, rowCap));
+            var early = false;
             foreach (var row in testRows)
             {
-                if (bounded.Count >= rowCap) break;
-                if (!readBudget.TryAccept(row)) break;
+                if (bounded.Count >= rowCap) { early = true; break; }
+                if (!readBudget.TryAccept(row)) { early = true; break; }
                 bounded.Add(row);
             }
-            return bounded;
+            return (bounded, early);
         }
 
         await using var command = connection!.CreateCommand();
@@ -764,24 +807,66 @@ internal sealed class DeadlockReader
             command.Parameters.Add(sqlParam);
         }
 
-        var rows = new List<object?[]>();
-        await using var reader = await command.ExecuteReaderAsync(CommandBehavior.SequentialAccess, token).ConfigureAwait(false);
-        while (rows.Count < rowCap && await reader.ReadAsync(token).ConfigureAwait(false))
+        token.ThrowIfCancellationRequested();
+        using var cancel = token.Register(() => CancelCommand(command));
+        var reader = await command.ExecuteReaderAsync(CommandBehavior.SequentialAccess, CancellationToken.None).ConfigureAwait(false);
+        return await ReadBoundedRowsAsync(reader, rowCap, readBudget, () => CancelCommand(command), token).ConfigureAwait(false);
+    }
+
+    internal static async Task<(List<object?[]> Rows, bool CancelledEarly)> ReadBoundedRowsAsync(
+        DbDataReader reader,
+        int rowCap,
+        ReadCharBudget? readBudget,
+        Action cancelCommand,
+        CancellationToken token)
+    {
+        var cancelledEarly = false;
+        try
         {
-            var row = new object?[reader.FieldCount];
-            for (var i = 0; i < row.Length; i++)
-                row[i] = await reader.IsDBNullAsync(i, token).ConfigureAwait(false) ? null : reader.GetValue(i);
-            if (readBudget is not null && !readBudget.TryAccept(row)) break;
-            rows.Add(row);
+            var rows = new List<object?[]>();
+            while (await reader.ReadAsync(CancellationToken.None).ConfigureAwait(false))
+            {
+                token.ThrowIfCancellationRequested();
+                if (rows.Count >= rowCap)
+                {
+                    cancelledEarly = true;
+                    TryCancel(cancelCommand);
+                    break;
+                }
+                var row = new object?[reader.FieldCount];
+                for (var i = 0; i < row.Length; i++)
+                    row[i] = await reader.IsDBNullAsync(i, CancellationToken.None).ConfigureAwait(false) ? null : reader.GetValue(i);
+                if (readBudget is not null && !readBudget.TryAccept(row))
+                {
+                    cancelledEarly = true;
+                    TryCancel(cancelCommand);
+                    break;
+                }
+                rows.Add(row);
+            }
+            token.ThrowIfCancellationRequested();
+            return (rows, cancelledEarly);
         }
-        return rows;
+        finally
+        {
+            try { await reader.DisposeAsync().ConfigureAwait(false); }
+            catch (Exception error) when ((cancelledEarly || token.IsCancellationRequested) && error is SqlException or InvalidOperationException or IOException) { }
+        }
+    }
+
+    private static void CancelCommand(SqlCommand command) => TryCancel(command.Cancel);
+
+    private static void TryCancel(Action cancel)
+    {
+        try { cancel(); }
+        catch (Exception error) when (error is InvalidOperationException or SqlException or ObjectDisposedException) { }
     }
 
     /// <summary>Stops reading additional rows once a source crosses its character share (always accepting row 0 so
     /// one large event still surfaces). Because each row is read via <see cref="SqlDataReader.GetValue"/> before
     /// <see cref="TryAccept"/> drops an over-budget row, peak allocation is bounded to roughly 16 Mi chars plus up to
     /// one in-flight row (at most 4 Mi chars) per source.</summary>
-    private sealed class ReadCharBudget(long maxChars)
+    internal sealed class ReadCharBudget(long maxChars)
     {
         private int rowsAccepted;
         public long MaxChars { get; } = maxChars;

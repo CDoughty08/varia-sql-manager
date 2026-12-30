@@ -970,7 +970,7 @@ describe('PR 3 — Durable SSIS Session Stores', () => {
       const setSecretBtn = [...first.host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Replace') as HTMLButtonElement
       expect(setSecretBtn).toBeTruthy()
       act(() => { setSecretBtn.click() })
-      const secretInput = first.host.querySelector('input[aria-label="New secret value for ApiKey"]') as HTMLInputElement
+      const secretInput = first.host.querySelector('input[aria-label="New Secret Value for ApiKey"]') as HTMLInputElement
       act(() => {
         const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
         setter.call(secretInput, 'super-secret-plaintext-xyz')

@@ -169,7 +169,7 @@ export default function BigQueryCostChip({ tabId }: { tabId: string | undefined 
                     setOpen(false)
                   }}
                 >
-                  Show in editor
+                  Show in Editor
                 </button>
                 {hint.code === 'select-star-wide' && (
                   <button

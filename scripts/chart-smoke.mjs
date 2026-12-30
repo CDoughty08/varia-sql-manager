@@ -184,8 +184,8 @@ try {
 
   step = 'table'
   // View as table is the results grid (LocalGrid, card) in the plot's place: a new table each tick, its selection kept.
-  await box.getByRole('button', { name: 'View as table', exact: true }).click()
-  const backToChart = box.getByRole('button', { name: 'View as chart', exact: true })
+  await box.getByRole('button', { name: 'View as Table', exact: true }).click()
+  const backToChart = box.getByRole('button', { name: 'View as Chart', exact: true })
   await expect(backToChart).toBeVisible()
   const table = chartTable(box), caption = chartTableCaption(box)
   await expect(caption).toHaveText(/^Synthetic metrics: \d+ samples, newest first$/)
@@ -281,7 +281,7 @@ try {
   // Paused, the view collects nothing; within a few seconds its newest sample is no longer "now".
   await live('setUserPaused', id, true)
   await expect.poll(async () => (await chart(key)).label, labelSettles).toMatch(/ from \d\d:\d\d:\d\d to \d\d:\d\d:\d\d$/)
-  await box.getByRole('button', { name: 'View as table', exact: true }).click()
+  await box.getByRole('button', { name: 'View as Table', exact: true }).click()
   await expect(gridCell(table, 0, 0)).toHaveText(/^\d\d:\d\d:\d\d$/)
   await live('setUserPaused', id, false)
   await expect(gridCell(table, 0, 0)).toHaveText('now')
@@ -301,7 +301,7 @@ try {
   const spark = tileBox.locator('canvas')
   expect(await spark.getAttribute('tabindex')).toBeNull()
   const focusAfterClick = async target => {
-    await box.getByRole('button', { name: 'View as table', exact: true }).focus()
+    await box.getByRole('button', { name: 'View as Table', exact: true }).focus()
     await target.click()
     return page.evaluate(() => { const at = document.activeElement; return at ? `${at.tagName} ${at.getAttribute('class') ?? ''}` : '' })
   }

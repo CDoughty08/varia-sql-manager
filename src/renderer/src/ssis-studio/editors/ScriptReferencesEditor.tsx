@@ -255,7 +255,7 @@ export default function ScriptReferencesEditor({
 
     <div className="ssis-ref-nuget-bar">
       <div className="ssis-ref-nuget-head">
-        <strong>Add NuGet Package Reference</strong>
+        <strong>Add NuGet package reference</strong>
         <span className="ssis-ed-hint">
           {trusted
             ? 'Offline entry works anytime · Verify checks nuget.org (Trusted Mode)'
@@ -356,7 +356,6 @@ export default function ScriptReferencesEditor({
         <span className="ssis-ed-label">Link Shared C# Library (.csproj)</span>
         <select
           className="ui-field ssis-ed-mono"
-          aria-label="Shared C# Library project"
           data-ssis-non-dirty="true"
           disabled={readOnly || libsLoading || availableLibraries.length === 0}
           value={selectedLibPath}
@@ -390,8 +389,8 @@ export default function ScriptReferencesEditor({
       <button
         type="button"
         className="ui-button icon-button"
-        aria-label="Refresh solution C# libraries"
-        title="Refresh solution C# libraries"
+        aria-label="Refresh Solution C# Libraries"
+        title="Refresh Solution C# Libraries"
         disabled={libsLoading}
         onClick={() => { void loadLibraries() }}
       >
@@ -444,7 +443,7 @@ export default function ScriptReferencesEditor({
                 <button
                   type="button"
                   className="ui-button icon-button"
-                  aria-label={`Remove NuGet package ${pkg.id}`}
+                  aria-label={`Remove NuGet Package ${pkg.id}`}
                   disabled={readOnly}
                   onClick={() => handleRemoveNuGet(pkg.id)}
                 >
@@ -470,7 +469,7 @@ export default function ScriptReferencesEditor({
                 <button
                   type="button"
                   className="ui-button icon-button"
-                  aria-label={`Remove shared library ${lib.path}`}
+                  aria-label={`Remove Shared Library ${lib.path}`}
                   disabled={readOnly}
                   onClick={() => handleRemoveLibrary(lib.path)}
                 >

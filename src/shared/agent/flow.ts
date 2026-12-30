@@ -194,7 +194,7 @@ export function flowChecks(draft: AgentStepsDraft, flow: StepsFlow = stepsFlow(d
     checks.push({
       kind: 'neverRuns', key: step.key, field: 'flow', title: `Step ${at + 1} never runs`,
       detail: `The Start step is ${start + 1} and ${into.length ? 'no step that runs' : 'no step'} goes to step ${at + 1}, so ${step.name ? `${step.name} is` : 'it is'} skipped on every scheduled run. Start at step can still run it.`,
-      ...keeps ? { fix: { kind: 'makeStart' } as const, fixLabel: 'Make Start step' } : {}
+      ...keeps ? { fix: { kind: 'makeStart' } as const, fixLabel: 'Make Start Step' } : {}
     })
   })
   for (const loop of flow.loops) {
@@ -223,12 +223,12 @@ export function flowChecks(draft: AgentStepsDraft, flow: StepsFlow = stepsFlow(d
       ? {
         kind: 'end', key: draft.steps[last]!.key, field: 'onSuccess', title: `Step ${n} goes to the next step, but it is the last step`,
         detail: `So a run that reaches step ${n} and succeeds there is reported as failed ("JobManager tried to run a non-existent step (${n + 1})"). Pick a Quit action to say how the job ends.`,
-        fix: { kind: 'quit', which: 'success', success: true }, fixLabel: 'Quit reporting success'
+        fix: { kind: 'quit', which: 'success', success: true }, fixLabel: 'Quit Reporting Success'
       }
       : {
         kind: 'end', key: draft.steps[last]!.key, field: 'onFail', title: `Step ${n} goes to the next step on failure, but it is the last step`,
-        detail: `When it fails, Agent reports "JobManager tried to run a non-existent step (${n + 1})" in place of the step's own failure. Quit reporting failure ends the job the same way, with the step's outcome.`,
-        fix: { kind: 'quit', which: 'fail', success: false }, fixLabel: 'Quit reporting failure'
+        detail: `When it fails, Agent reports "JobManager tried to run a non-existent step (${n + 1})" in place of the step's own failure. Quit Reporting Failure ends the job the same way, with the step's outcome.`,
+        fix: { kind: 'quit', which: 'fail', success: false }, fixLabel: 'Quit Reporting Failure'
       })
   }
   const order = new Map(draft.steps.map((step, at) => [step.key, at]))

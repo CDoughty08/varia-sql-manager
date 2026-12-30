@@ -138,7 +138,7 @@ export function truncationText(o: { truncated?: string; rowsStored: number; rows
   if (previewCapped(o)) return `First ${formatCount(o.rowsStored)} of ${formatCount(o.rowsRead)} rows (Preview Rows reads at most ${formatCount(bigQueryPreviewRows)}).`
   // The one rows-kept limit lives with SQL Server's grid options; a BigQuery result follows it too, so its strip says where.
   if (o.truncated === 'rowLimit') return remote || o.bigQuery
-    ? `${shown}: the limit on rows kept per execution was reached (Rows kept per execution, in Tools › Options › Query Results › SQL Server › Results to Grid, applies to BigQuery results too). The query ran in full.`
+    ? `${shown}: the limit on rows kept per execution was reached (Rows Kept per Execution, in Tools › Options › Query Results › SQL Server › Results to Grid, applies to BigQuery results too). The query ran in full.`
     : `${shown}: the limit on rows kept per execution was reached (Tools › Options › Query Results › SQL Server › Results to Grid). Execution continued.`
   return undefined
 }

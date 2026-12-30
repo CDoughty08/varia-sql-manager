@@ -127,7 +127,7 @@ describe('PR 8C — ProblemsPanel interpolated Validate diagnostics & banner pol
     expect(onJump).toHaveBeenCalledWith(interpolatedValidateItems[0])
   })
 
-  it('exposes Clear live validation results button when a fallback validationSummary banner is shown with zero diagnostic rows', () => {
+  it('exposes Clear Live Validation Results button when a fallback validationSummary banner is shown with zero diagnostic rows', () => {
     const onClear = vi.fn()
     const fallbackSummary = 'SSIS failed to load the package (HRESULT 0xC001001C: missing referenced object ID). Check the package XML or Validate diagnostics for broken object references.'
 
@@ -152,7 +152,7 @@ describe('PR 8C — ProblemsPanel interpolated Validate diagnostics & banner pol
     expect(el.textContent).not.toContain('%1')
     expect(el.textContent).not.toContain('%2')
 
-    const clearBtn = el.querySelector('button[aria-label="Clear live validation results"]') as HTMLButtonElement | null
+    const clearBtn = el.querySelector('button[aria-label="Clear Live Validation Results"]') as HTMLButtonElement | null
     expect(clearBtn).toBeTruthy()
     act(() => { clearBtn?.click() })
     expect(onClear).toHaveBeenCalledTimes(1)
@@ -257,7 +257,7 @@ describe('PR 8C — ProblemsPanel interpolated Validate diagnostics & banner pol
     expect(el.textContent).toContain('Validate 6')
 
     // Filtering to a single-source row (e.g. searching PORT001) keeps has-merged-sources so columns never shift horizontally.
-    const searchInput = el.querySelector<HTMLInputElement>('input[aria-label="Filter problems"]')!
+    const searchInput = el.querySelector<HTMLInputElement>('input[aria-label="Filter Problems"]')!
     act(() => {
       const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
       setter.call(searchInput, 'PORT001')
