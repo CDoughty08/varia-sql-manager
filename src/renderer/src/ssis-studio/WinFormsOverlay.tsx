@@ -1,17 +1,19 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import type {
   SsisWinFormsActiveSession,
   SsisWinFormsBringToFrontResult,
   SsisWinFormsForceCloseResult
 } from '../../../shared/ssis-studio/winforms'
-import DialogFooter from '../kit/DialogFooter'
 import Icon from '../Icon'
-import { trapFocus } from '../trap-focus'
+import { useToastClearance } from '../kit/toast-clearance'
 
 export interface WinFormsOverlayProps {
-  readonly session: SsisWinFormsActiveSession
-  readonly onBringToFront: () => Promise<SsisWinFormsBringToFrontResult>
-  readonly onForceClose: () => Promise<SsisWinFormsForceCloseResult>
+  readonly sessions?: readonly SsisWinFormsActiveSession[]
+  /** Single-session convenience prop; prefer `sessions`. */
+  readonly session?: SsisWinFormsActiveSession
+  readonly onBringToFront: (sessionId?: string) => Promise<SsisWinFormsBringToFrontResult>
+  readonly onForceClose: (sessionId?: string) => Promise<SsisWinFormsForceCloseResult>
+  readonly defaultExpanded?: boolean
 }
 
 function formatSqlBand(band: SsisWinFormsActiveSession['targetBand']): string {
@@ -33,163 +35,245 @@ function statusPillFor(state: SsisWinFormsActiveSession['state']): {
 }
 
 /**
- * Calm Pro interactive in-page modal overlay displayed inside SSIS Studio while a native Windows WinForms
- * IDtsTaskUI / IDtsComponentUI dialog is active in Varia.SsisHost.
+ * Calm Pro non-blocking floating status chip & expandable session popover displayed while one or more native Windows
+ * WinForms `IDtsTaskUI` / `IDtsComponentUI` editors are active in `Varia.SsisHost`.
  *
- * Blocks concurrent SSIS Studio mutations while staying 100% interactive (Electron mainWindow is NEVER
- * disabled via setEnabled(false)), offering Bring Dialog to Front and Force-Close Windows SSIS Editor recovery.
+ * Option C UX invariants:
+ * - Never mounts a full-window blocking backdrop or `aria-modal="true"` dialog: Varia remains fully usable and
+ *   editors for other packages can open side by side.
+ * - Never steals keyboard/OS focus on mount or session updates so native WinForms activation stays clean (#1728).
+ * - Provides per-session Bring Dialog to Front and Force-Close recovery controls, plus Force-Close All when > 1 active.
  */
 export default function WinFormsOverlay({
+  sessions,
   session,
   onBringToFront,
-  onForceClose
+  onForceClose,
+  defaultExpanded = false
 }: WinFormsOverlayProps) {
-  const [bringing, setBringing] = useState(false)
-  const [forcing, setForcing] = useState(false)
+  const activeSessions = useMemo(
+    () => (sessions && sessions.length > 0 ? sessions : session ? [session] : []),
+    [sessions, session]
+  )
+  const [expanded, setExpanded] = useState(defaultExpanded)
+  const [bringingId, setBringingId] = useState<string | null>(null)
+  const [forcingId, setForcingId] = useState<string | null>(null)
   const [feedback, setFeedback] = useState<{ readonly tone: 'info' | 'warn'; readonly text: string } | null>(null)
-  const bringBtnRef = useRef<HTMLButtonElement>(null)
+  const dockRef = useRef<HTMLDivElement>(null)
+  const chipRef = useRef<HTMLButtonElement>(null)
   const aliveRef = useRef(true)
+  const popoverId = useId()
 
   useEffect(() => {
     aliveRef.current = true
-    bringBtnRef.current?.focus()
     return () => { aliveRef.current = false }
-  }, [session.sessionId])
+  }, [])
 
-  const busy = forcing || session.state === 'closing' || session.state === 'saving'
+  useToastClearance(dockRef, activeSessions.length > 0, 'window')
 
-  const handleBringToFront = async () => {
-    if (bringing || busy) return
-    setBringing(true)
+  if (activeSessions.length === 0) return null
+
+  const primary = activeSessions[activeSessions.length - 1]!
+  const anySpinning = activeSessions.some(s => s.state === 'opening' || s.state === 'saving' || s.state === 'closing')
+  const primaryPill = statusPillFor(primary.state)
+
+  const handleBringToFront = async (targetSession: SsisWinFormsActiveSession) => {
+    const busy = forcingId !== null || targetSession.state === 'closing' || targetSession.state === 'saving'
+    if (bringingId !== null || busy) return
+    setBringingId(targetSession.sessionId)
     setFeedback(null)
     try {
-      const res = await onBringToFront()
+      const res = await onBringToFront(targetSession.sessionId)
       if (!aliveRef.current) return
       if (res.focused) {
         setFeedback({ tone: 'info', text: 'Brought the Windows SSIS editor to the foreground.' })
       } else if (res.active && !res.hasWindow) {
+        setExpanded(true)
         setFeedback({ tone: 'warn', text: 'The Windows SSIS editor is still initializing. Try again in a moment, or force-close the host if it is stuck.' })
       } else {
+        setExpanded(true)
         setFeedback({ tone: 'warn', text: 'Could not focus the Windows SSIS editor. Use Force-Close Windows SSIS Editor to recover.' })
       }
     } catch (error) {
       if (!aliveRef.current) return
+      setExpanded(true)
       setFeedback({ tone: 'warn', text: error instanceof Error ? error.message : 'Could not reach Varia.SsisHost.' })
     } finally {
-      if (aliveRef.current) setBringing(false)
+      if (aliveRef.current) setBringingId(null)
     }
   }
 
-  const handleForceClose = async () => {
-    if (busy) return
-    setForcing(true)
-    setFeedback({ tone: 'warn', text: 'Terminating Varia.SsisHost and resetting the overlay…' })
+  const handleForceClose = async (targetSession?: SsisWinFormsActiveSession) => {
+    if (forcingId !== null) return
+    if (targetSession && (targetSession.state === 'closing' || targetSession.state === 'saving')) return
+    if (!targetSession && activeSessions.some(s => s.state === 'closing' || s.state === 'saving')) return
+    const key = targetSession ? targetSession.sessionId : '__all__'
+    setForcingId(key)
+    setFeedback({
+      tone: 'warn',
+      text: targetSession && activeSessions.length > 1
+        ? `Closing "${targetSession.targetName}" in Varia.SsisHost…`
+        : 'Terminating Varia.SsisHost and clearing active Windows SSIS editors…'
+    })
     try {
-      await onForceClose()
+      await onForceClose(targetSession?.sessionId)
     } catch (error) {
       if (!aliveRef.current) return
       setFeedback({ tone: 'warn', text: error instanceof Error ? error.message : 'Could not force-close the Windows SSIS editor.' })
-      setForcing(false)
+    } finally {
+      if (aliveRef.current) setForcingId(null)
     }
   }
 
-  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    trapFocus(event)
+  const handlePopoverKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key === 'Escape') {
+      event.preventDefault()
+      event.stopPropagation()
+      setExpanded(false)
+      chipRef.current?.focus({ preventScroll: true })
+    }
   }
 
-  const pill = statusPillFor(session.state)
-
   return <div
-    className="ssis-winforms-backdrop"
+    ref={dockRef}
+    className="ssis-winforms-dock"
     data-ssis-winforms-overlay="true"
-    onPointerDown={event => { event.stopPropagation() }}
-    onMouseDown={event => { event.stopPropagation() }}
-    onContextMenu={event => { event.preventDefault(); event.stopPropagation() }}
   >
-    <div
-      className="connection-modal ssis-modal ssis-winforms-modal"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="ssis-winforms-title"
-      aria-describedby="ssis-winforms-desc"
-      onKeyDown={onKeyDown}
+    {expanded && <div
+      id={popoverId}
+      className="ssis-winforms-popover"
+      role="region"
+      aria-label="Active Windows SSIS Editors"
+      data-ssis-winforms-popover="true"
+      onKeyDown={handlePopoverKeyDown}
     >
-      <div className="connection-heading">
+      <div className="ssis-winforms-popover-head">
         <div className="ssis-modal-heading-group">
           <span className="ssis-modal-heading-icon" aria-hidden="true">
             <Icon name="ssis-host" />
           </span>
-          <h2 id="ssis-winforms-title">Windows SSIS Editor Active</h2>
+          <strong className="ssis-winforms-popover-title">
+            {activeSessions.length === 1 ? 'Windows SSIS Editor Active' : `${activeSessions.length} Windows SSIS Editors Active`}
+          </strong>
         </div>
-        <span className={`ssis-pill ${pill.tone}`}>
-          <Icon name={pill.icon} spin={pill.spin} />
-          <span>{pill.label}</span>
-        </span>
+        <button
+          type="button"
+          className="ui-button icon-button"
+          aria-label="Collapse Windows SSIS editor panel"
+          onClick={() => setExpanded(false)}
+        >
+          <Icon name="close" />
+        </button>
       </div>
 
-      <div className="connection-scroll ssis-modal-body">
-        <div className="ssis-winforms-target-card">
-          <div className="ssis-winforms-target-head">
-            <span className="ssis-winforms-target-icon" aria-hidden="true">
-              <Icon name={session.targetKind === 'component' ? 'ssis-dataflow' : 'ssis-controlflow'} />
-            </span>
-            <div className="ssis-winforms-target-copy">
-              <strong className="ssis-winforms-target-name">{session.targetName}</strong>
-              <div className="ssis-winforms-target-meta">
-                <span>Package: {session.packageName}</span>
-                <span>Host: Varia.SsisHost (net48 x64)</span>
+      <div className="ssis-winforms-session-list">
+        {activeSessions.map(item => {
+          const pill = statusPillFor(item.state)
+          const itemBusy = forcingId !== null || item.state === 'closing' || item.state === 'saving'
+          const itemBringing = bringingId === item.sessionId
+          const itemForcing = forcingId === item.sessionId || forcingId === '__all__'
+          return <div key={item.sessionId} className="ssis-winforms-target-card" data-ssis-winforms-session={item.sessionId}>
+            <div className="ssis-winforms-target-head">
+              <span className="ssis-winforms-target-icon" aria-hidden="true">
+                <Icon name={item.targetKind === 'component' ? 'ssis-dataflow' : 'ssis-controlflow'} />
+              </span>
+              <div className="ssis-winforms-target-copy">
+                <strong className="ssis-winforms-target-name">{item.targetName}</strong>
+                <div className="ssis-winforms-target-meta">
+                  <span>Package: {item.packageName}</span>
+                  <span>Host: Varia.SsisHost (net48 x64)</span>
+                </div>
               </div>
+              <span className={`ssis-pill ${pill.tone}`}>
+                <Icon name={pill.icon} spin={pill.spin} />
+                <span>{pill.label}</span>
+              </span>
+            </div>
+            <div className="ssis-winforms-pills">
+              <span className="ssis-pill neutral">{item.targetTypeLabel}</span>
+              <span className="ssis-pill info">{item.targetKind === 'component' ? 'Data Flow Component (IDtsComponentUI)' : 'Control Flow Task (IDtsTaskUI)'}</span>
+              <span className="ssis-pill accent">{formatSqlBand(item.targetBand)}</span>
+            </div>
+            <div className="ssis-winforms-card-actions">
+              <button
+                type="button"
+                className="ui-button ssis-winforms-danger"
+                disabled={itemBusy}
+                onClick={() => { void handleForceClose(item) }}
+              >
+                <Icon name="circle-slash" />
+                <span>{itemForcing ? 'Force-Closing…' : 'Force-Close Windows SSIS Editor'}</span>
+              </button>
+              <span className="dialog-footer-spacer" />
+              <button
+                type="button"
+                className="ui-button primary"
+                disabled={itemBringing || itemBusy}
+                onClick={() => { void handleBringToFront(item) }}
+              >
+                <Icon name="window" />
+                <span>{itemBringing ? 'Focusing…' : 'Bring Dialog to Front'}</span>
+              </button>
             </div>
           </div>
-          <div className="ssis-winforms-pills">
-            <span className="ssis-pill neutral">{session.targetTypeLabel}</span>
-            <span className="ssis-pill info">{session.targetKind === 'component' ? 'Data Flow Component (IDtsComponentUI)' : 'Control Flow Task (IDtsTaskUI)'}</span>
-            <span className="ssis-pill accent">{formatSqlBand(session.targetBand)}</span>
-          </div>
-        </div>
-
-        <p className="field-note" id="ssis-winforms-desc">
-          {session.state === 'opening'
-            ? 'Starting the Windows SSIS editor window… Editing inside SSIS Studio is paused until the dialog closes.'
-            : 'The Windows SSIS editor is open in a separate dialog window. Editing inside SSIS Studio is paused while it is open so package XML stays consistent.'}
-        </p>
-
-        <p className="field-note">
-          Click <strong>OK</strong> in the Windows dialog to apply changes back to canonical <code>.dtsx</code> XML, or <strong>Cancel</strong> to leave the package untouched. If the dialog is hidden behind another window or stops responding, use the recovery controls below.
-        </p>
-
-        {feedback && <div
-          className={`ssis-winforms-feedback tone-${feedback.tone}`}
-          role="status"
-          aria-live="polite"
-        >
-          <Icon name={feedback.tone === 'warn' ? 'warning' : 'info'} />
-          <span>{feedback.text}</span>
-        </div>}
+        })}
       </div>
 
-      <DialogFooter wrap>
+      <p className="field-note ssis-winforms-note">
+        Varia stays usable while Windows SSIS editors are open. You can open editors for other packages side by side; each package allows one writable native editor at a time.
+      </p>
+
+      {feedback && <div
+        className={`ssis-winforms-feedback tone-${feedback.tone}`}
+        role="status"
+        aria-live="polite"
+      >
+        <Icon name={feedback.tone === 'warn' ? 'warning' : 'info'} />
+        <span>{feedback.text}</span>
+      </div>}
+
+      {activeSessions.length > 1 && <div className="ssis-winforms-popover-footer">
         <button
           type="button"
           className="ui-button ssis-winforms-danger"
-          disabled={busy}
+          disabled={forcingId !== null || activeSessions.some(s => s.state === 'closing' || s.state === 'saving')}
           onClick={() => { void handleForceClose() }}
         >
           <Icon name="circle-slash" />
-          <span>{forcing ? 'Force-Closing…' : 'Force-Close Windows SSIS Editor'}</span>
+          <span>{forcingId === '__all__' ? 'Force-Closing Host…' : 'Force-Close All Host Editors'}</span>
         </button>
-        <span className="dialog-footer-spacer" />
-        <button
-          ref={bringBtnRef}
-          type="button"
-          className="ui-button primary"
-          disabled={bringing || busy}
-          onClick={() => { void handleBringToFront() }}
-        >
-          <Icon name="window" />
-          <span>{bringing ? 'Focusing…' : 'Bring Dialog to Front'}</span>
-        </button>
-      </DialogFooter>
+      </div>}
+    </div>}
+
+    <div className="ssis-winforms-chip-bar" data-ssis-winforms-chip="true">
+      <button
+        ref={chipRef}
+        type="button"
+        className="ssis-winforms-chip"
+        aria-expanded={expanded}
+        aria-controls={popoverId}
+        title={expanded ? 'Hide Windows SSIS editor controls' : 'Show Windows SSIS editor controls'}
+        onClick={() => setExpanded(prev => !prev)}
+      >
+        <Icon name={anySpinning ? 'loading' : 'ssis-host'} spin={anySpinning} />
+        <span className="ssis-winforms-chip-label">
+          {activeSessions.length === 1
+            ? `Windows SSIS Editor: ${primary.targetName}`
+            : `${activeSessions.length} Windows SSIS Editors`}
+        </span>
+        <span className={`ssis-pill ${primaryPill.tone}`}>{primaryPill.label}</span>
+        <Icon name={expanded ? 'chevron-down' : 'chevron-up'} />
+      </button>
+      {activeSessions.length === 1 && <button
+        type="button"
+        className="ssis-winforms-chip-action"
+        disabled={bringingId !== null || forcingId !== null || primary.state === 'closing' || primary.state === 'saving'}
+        title="Bring Windows SSIS editor to front"
+        aria-label="Bring Dialog to Front"
+        onClick={() => { void handleBringToFront(primary) }}
+      >
+        <Icon name="window" />
+      </button>}
     </div>
   </div>
 }

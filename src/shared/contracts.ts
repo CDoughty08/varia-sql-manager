@@ -213,10 +213,10 @@ import type {
 } from './ssis-studio/portability.ts'
 import type {
   SsisOpenWinFormsInput,
-  SsisWinFormsActiveSession,
   SsisWinFormsBringToFrontResult,
   SsisWinFormsForceCloseResult,
-  SsisWinFormsOpenResult
+  SsisWinFormsOpenResult,
+  SsisWinFormsStatePayload
 } from './ssis-studio/winforms.ts'
 import type {
   SsisExtensionsCatalogResult,
@@ -2071,10 +2071,10 @@ export interface SsisStudioApi {
   saveProjectProperties?(input: SsisSaveProjectPropertiesInput): Promise<ApiResult<SsisSaveProjectPropertiesResult>>
   getPackageProperties?(packageId: string): Promise<ApiResult<SsisPackagePropertiesSnapshot>>
   savePackageProperties?(input: SsisSavePackagePropertiesInput): Promise<ApiResult<SsisSavePackagePropertiesResult>>
-  getWinFormsState?(): Promise<ApiResult<SsisWinFormsActiveSession | null>>
+  getWinFormsState?(): Promise<ApiResult<SsisWinFormsStatePayload>>
   openWinFormsEditor?(input: SsisOpenWinFormsInput): Promise<ApiResult<SsisWinFormsOpenResult>>
-  bringWinFormsToFront?(): Promise<ApiResult<SsisWinFormsBringToFrontResult>>
-  forceCloseWinFormsHost?(): Promise<ApiResult<SsisWinFormsForceCloseResult>>
+  bringWinFormsToFront?(sessionId?: string): Promise<ApiResult<SsisWinFormsBringToFrontResult>>
+  forceCloseWinFormsHost?(sessionId?: string): Promise<ApiResult<SsisWinFormsForceCloseResult>>
   loadDataFlow?(input: SsisLoadDataFlowInput): Promise<ApiResult<SsisDataFlowGraphDto>>
   saveDataFlow?(input: SsisSaveDataFlowInput): Promise<ApiResult<SsisSaveDataFlowResult>>
   refreshMetadata?(input: SsisRefreshMetadataInput): Promise<ApiResult<SsisRefreshMetadataResult>>
@@ -2150,7 +2150,7 @@ export interface SsisStudioApi {
   cancel(requestIds: readonly string[]): Promise<ApiResult<{ cancelled: number }>>
   onWorkspaceChanged(callback: (snapshot: SsisWorkspaceSnapshot) => void): () => void
   onRecentChanged(callback: (items: readonly SsisRecentView[]) => void): () => void
-  onWinFormsChanged?(callback: (session: SsisWinFormsActiveSession | null) => void): () => void
+  onWinFormsChanged?(callback: (sessions: SsisWinFormsStatePayload) => void): () => void
   onExecutionEvent?(callback: (event: SsisExecutionEvent) => void): () => void
   onExecutionTargetsChanged?(callback: (snapshot: SsisExecutionTargetsSnapshot) => void): () => void
   onRemoteHostsChanged?(callback: (snapshot: SsisRemoteHostsSnapshot) => void): () => void

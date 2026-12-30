@@ -8,6 +8,7 @@ namespace Varia.SsisHost.WinForms;
 internal interface IWin32WindowFocus
 {
     bool IsValidWindow(IntPtr hwnd);
+    bool IsForegroundWindow(IntPtr hwnd);
     bool BringToFront(IntPtr hwnd);
     void RequestClose(IntPtr hwnd);
     IntPtr FindVisibleThreadWindow(uint nativeThreadId, IntPtr excludeHwnd);
@@ -17,7 +18,8 @@ internal interface IWin32WindowFocus
 /// <summary>
 /// Win32 user32.dll implementation for discovering, clamping on-screen, focusing, and closing native WinForms / Win32
 /// SSIS editor dialogs (and their active child modal popups) reliably on Windows 10 and Windows 11 without ever
-/// deadlocking an MTA caller or Electron's UI thread if the STA WinForms dialog is hung.
+/// deadlocking an MTA caller or Electron's UI thread if the STA WinForms dialog is hung, and without perturbing
+/// unrelated OS windows or Alt-Tab Z-order.
 /// </summary>
 internal sealed class Win32WindowFocus : IWin32WindowFocus
 {
@@ -31,12 +33,9 @@ internal sealed class Win32WindowFocus : IWin32WindowFocus
     private const int GwlExStyle = -20;
     private const uint WsCaption = 0x00C00000;
     private const uint WsDlgFrame = 0x00400000;
-    private const uint WsExTopMost = 0x00000008;
     private const uint WsExToolWindow = 0x00000080;
     private const uint WsExNoActivate = 0x08000000;
 
-    private static readonly IntPtr HwndTopMost = new(-1);
-    private static readonly IntPtr HwndNoTopMost = new(-2);
     private const uint SwpNoSize = 0x0001;
     private const uint SwpNoMove = 0x0002;
     private const uint SwpNoZOrder = 0x0004;
@@ -44,7 +43,23 @@ internal sealed class Win32WindowFocus : IWin32WindowFocus
     private const uint SwpShowWindow = 0x0040;
     private const uint SwpAsyncWindowPos = 0x4000;
 
+    public static bool AllowForegroundForProcess(uint processId)
+        => processId != 0 && AllowSetForegroundWindow(processId);
+
     public bool IsValidWindow(IntPtr hwnd) => hwnd != IntPtr.Zero && IsWindow(hwnd);
+
+    public bool IsForegroundWindow(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero || !IsWindow(hwnd)) return false;
+        var fg = GetForegroundWindow();
+        if (fg == IntPtr.Zero) return false;
+        if (fg == hwnd) return true;
+        var popup = ResolveActivePopup(hwnd);
+        if (popup != IntPtr.Zero && fg == popup) return true;
+        var hwndThread = GetWindowThreadProcessId(hwnd, out var hwndPid);
+        var fgThread = GetWindowThreadProcessId(fg, out var fgPid);
+        return hwndPid != 0 && hwndPid == fgPid && hwndThread != 0 && hwndThread == fgThread;
+    }
 
     public IntPtr ResolveActivePopup(IntPtr hwnd)
     {
@@ -158,59 +173,14 @@ internal sealed class Win32WindowFocus : IWin32WindowFocus
         if (foreground == target)
             return true;
 
-        var foregroundThread = foreground != IntPtr.Zero ? GetWindowThreadProcessId(foreground, out _) : 0;
         var swpFlags = SwpNoMove | SwpNoSize | SwpShowWindow | (crossThread ? SwpAsyncWindowPos : 0u);
-        var alreadyTopMost = (unchecked((uint)GetWindowLongPtrCompat(target, GwlExStyle).ToInt64()) & WsExTopMost) != 0;
+        if (crossThread)
+            SetWindowPos(target, IntPtr.Zero, 0, 0, 0, 0, swpFlags);
+        else
+            BringWindowToTop(target);
 
-        // Only attach the target STA thread to the foreground thread when BOTH windows are responsive
-        // (never attach an MTA ThreadPool thread with no message queue, and never attach to a hung window).
-        var attachedTargetToFg = false;
-        try
-        {
-            if (foreground != IntPtr.Zero
-                && foregroundThread != 0
-                && targetThread != 0
-                && foregroundThread != targetThread
-                && !IsWindowUnresponsive(foreground)
-                && !IsWindowUnresponsive(target))
-            {
-                attachedTargetToFg = AttachThreadInput(targetThread, foregroundThread, true);
-            }
-
-            if (!alreadyTopMost)
-            {
-                // Brief TOPMOST -> NOTOPMOST lift brings dialogs stuck behind Electron/other windows above them reliably.
-                SetWindowPos(target, HwndTopMost, 0, 0, 0, 0, swpFlags);
-                try
-                {
-                    if (crossThread) SetWindowPos(target, IntPtr.Zero, 0, 0, 0, 0, swpFlags);
-                    else BringWindowToTop(target);
-                    SetForegroundWindow(target);
-                }
-                finally
-                {
-                    SetWindowPos(target, HwndNoTopMost, 0, 0, 0, 0, swpFlags);
-                }
-            }
-            else
-            {
-                if (crossThread) SetWindowPos(target, IntPtr.Zero, 0, 0, 0, 0, swpFlags);
-                else BringWindowToTop(target);
-                SetForegroundWindow(target);
-            }
-
-            if (!IsForegroundMatch(target, hwnd) && !IsWindowUnresponsive(target))
-            {
-                SwitchToThisWindow(target, fAltTab: true);
-            }
-
-            return IsForegroundMatch(target, hwnd);
-        }
-        finally
-        {
-            if (attachedTargetToFg)
-                AttachThreadInput(targetThread, foregroundThread, false);
-        }
+        SetForegroundWindow(target);
+        return IsForegroundMatch(target, hwnd);
     }
 
     public void RequestClose(IntPtr hwnd)
@@ -390,7 +360,8 @@ internal sealed class Win32WindowFocus : IWin32WindowFocus
     private static extern bool BringWindowToTop(IntPtr hWnd);
 
     [DllImport("user32.dll")]
-    private static extern void SwitchToThisWindow(IntPtr hWnd, [MarshalAs(UnmanagedType.Bool)] bool fAltTab);
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool AllowSetForegroundWindow(uint dwProcessId);
 
     [DllImport("user32.dll")]
     private static extern IntPtr GetForegroundWindow();
@@ -428,10 +399,6 @@ internal sealed class Win32WindowFocus : IWin32WindowFocus
 
     [DllImport("user32.dll")]
     private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
-
-    [DllImport("user32.dll")]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, [MarshalAs(UnmanagedType.Bool)] bool fAttach);
 
     [DllImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]

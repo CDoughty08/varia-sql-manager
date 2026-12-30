@@ -1,9 +1,11 @@
+import { basename } from 'node:path'
 import type { IpcMain, IpcMainInvokeEvent } from 'electron'
 import type { ApiResult } from '../../shared/contracts'
 import type { SsisHostTargetBand } from '../../shared/ssis-host/methods'
 import type { SsisTargetServerVersion } from '../../shared/ssis-studio/contracts.ts'
 import {
   ssisOpenWinFormsSchema,
+  ssisWinFormsSessionActionSchema,
   type SsisOpenWinFormsInput,
   type SsisWinFormsActiveSession,
   type SsisWinFormsBringToFrontResult,
@@ -53,6 +55,7 @@ function targetBandFor(version: SsisTargetServerVersion | undefined): SsisHostTa
  * Main-process orchestration service for Windows WinForms `IDtsTaskUI` / `IDtsComponentUI` hosting (PR 3C-2).
  * - Enforces Workspace Trust (`SSIS_UNTRUSTED_WORKSPACE`) BEFORE touching `Varia.SsisHost` or reading package XML.
  * - Degrades cleanly on non-Windows (`{ supported: false, reason: 'windows-only' }`).
+ * - Emits `'opening'` via `WinFormsModalCoordinator` BEFORE `host.probe()` and `ssisStudio.readPackageXml`.
  * - Reads decrypted logical package XML via `Varia.Ssis.Core` (`ssisStudio.readPackageXml`), which fails closed
  *   on `UserKey` (DPAPI) and locked password-protected packages.
  * - Routes accepted WinForms XML modifications back to `Varia.Ssis.Core` (`ssisStudio.applyPackageXml` sensitive frame)
@@ -63,6 +66,10 @@ export class SsisWinFormsService {
 
   getActiveSession(): SsisWinFormsActiveSession | null {
     return this.deps.coordinator.activeSession
+  }
+
+  getActiveSessions(): readonly SsisWinFormsActiveSession[] {
+    return this.deps.coordinator.activeSessions
   }
 
   async open(input: SsisOpenWinFormsInput): Promise<SsisWinFormsOpenResult> {
@@ -92,23 +99,15 @@ export class SsisWinFormsService {
       }
     }
 
-    // 4. Read package XML through Varia.Ssis.Core (enforces locked password fail-closed rules; preserves UserKey DPAPI for local Windows host).
-    const readRes = await this.deps.session.invokeBackend('ssisStudio.readPackageXml', {
-      ...(target.solutionSessionId ? { solutionSessionId: target.solutionSessionId } : {}),
-      ...(target.projectKey ? { projectKey: target.projectKey } : {}),
-      rootPath: target.canonicalRoot,
-      packagePath: target.canonicalPath,
-      allowUserKeyForLocalHost: true
-    })
-
     const targetBand = targetBandFor(target.targetServerVersion)
-    const effectiveCleanGit = input.cleanGitMode ?? readRes.cleanGitMode
     const packagePassword = target.projectId ? this.deps.session.getUnlockedProjectPassword?.(target.projectId) : undefined
+    const rawFileName = basename(target.relativePath || target.canonicalPath || target.packageId)
+    const initialPackageName = rawFileName.replace(/\.dtsx$/i, '') || rawFileName
 
-    // 5. Coordinate WinForms modal inside local Windows Varia.SsisHost (in-memory only; never calls setEnabled(false)).
+    // 5. Coordinate WinForms dialog inside local Windows Varia.SsisHost: emits 'opening' BEFORE probe() and readPackageXml().
     return this.deps.coordinator.open({
       packageId: target.packageId,
-      packageName: readRes.packageName,
+      packageName: initialPackageName,
       targetKind: input.targetKind,
       targetName: input.targetKind === 'component' ? (input.componentName ?? input.taskName) : input.taskName,
       targetTypeLabel: input.targetTypeLabel,
@@ -120,27 +119,48 @@ export class SsisWinFormsService {
       ...(input.componentName ? { componentName: input.componentName } : {}),
       ...(packagePassword ? { packagePassword } : {}),
       allowUserKey: true,
-      packageXml: readRes.packageXml,
-      applyUpdatedXml: updatedXml => savePackageXml(this.deps, target, updatedXml, {
-        baseSha256: readRes.fileSha256, cleanGitMode: effectiveCleanGit, allowUserKeyForLocalHost: true
-      })
+      loadPackageXml: async () => {
+        // Read package XML through Varia.Ssis.Core (enforces locked password fail-closed rules; preserves UserKey DPAPI for local Windows host).
+        const readRes = await this.deps.session.invokeBackend('ssisStudio.readPackageXml', {
+          ...(target.solutionSessionId ? { solutionSessionId: target.solutionSessionId } : {}),
+          ...(target.projectKey ? { projectKey: target.projectKey } : {}),
+          rootPath: target.canonicalRoot,
+          packagePath: target.canonicalPath,
+          allowUserKeyForLocalHost: true
+        })
+        const effectiveCleanGit = input.cleanGitMode ?? readRes.cleanGitMode
+        return {
+          packageName: readRes.packageName,
+          packageXml: readRes.packageXml,
+          applyUpdatedXml: updatedXml => savePackageXml(this.deps, target, updatedXml, {
+            baseSha256: readRes.fileSha256, cleanGitMode: effectiveCleanGit, allowUserKeyForLocalHost: true
+          })
+        }
+      }
     })
   }
 
-  bringToFront(): Promise<SsisWinFormsBringToFrontResult> {
-    return this.deps.coordinator.bringToFront()
+  bringToFront(sessionId?: string): Promise<SsisWinFormsBringToFrontResult> {
+    return this.deps.coordinator.bringToFront(sessionId)
   }
 
-  forceClose(): Promise<SsisWinFormsForceCloseResult> {
-    return this.deps.coordinator.forceClose()
+  forceClose(sessionId?: string): Promise<SsisWinFormsForceCloseResult> {
+    return this.deps.coordinator.forceClose(sessionId)
   }
 
   async resetIfPackageIn(packageIds: Iterable<string>): Promise<boolean> {
-    const active = this.deps.coordinator.activeSession
-    if (!active) return false
     const targetIds = new Set(packageIds)
-    if (!targetIds.has(active.packageId)) return false
-    await this.deps.coordinator.reset()
+    const sessions = this.deps.coordinator.activeSessions
+      ?? (this.deps.coordinator.activeSession ? [this.deps.coordinator.activeSession] : [])
+    const matching = sessions.filter(s => targetIds.has(s.packageId))
+    if (matching.length === 0) return false
+    if (typeof this.deps.coordinator.forceClose === 'function') {
+      for (const session of matching) {
+        await this.deps.coordinator.forceClose(session.sessionId)
+      }
+    } else {
+      await this.deps.coordinator.reset()
+    }
     return true
   }
 
@@ -253,14 +273,20 @@ export function registerSsisStudioWinFormsIpc(deps: SsisStudioWinFormsIpcDeps): 
     })
   }
 
-  register('varia:ssis-studio-winforms-state', () => winforms.getActiveSession(), 'Could not read the state of the Windows SSIS editor.')
+  register('varia:ssis-studio-winforms-state', () => winforms.getActiveSessions(), 'Could not read the state of the Windows SSIS editor.')
 
   register('varia:ssis-studio-winforms-open', async arg => {
     const input = ssisOpenWinFormsSchema.parse(arg)
     return winforms.open(input)
   }, 'Could not open the Windows SSIS editor.')
 
-  register('varia:ssis-studio-winforms-bring-to-front', () => winforms.bringToFront(), 'Could not bring the Windows SSIS editor to front.')
+  register('varia:ssis-studio-winforms-bring-to-front', arg => {
+    const parsed = ssisWinFormsSessionActionSchema.parse(arg)
+    return winforms.bringToFront(parsed?.sessionId)
+  }, 'Could not bring the Windows SSIS editor to front.')
 
-  register('varia:ssis-studio-winforms-force-close', () => winforms.forceClose(), 'Could not force-close Windows SSIS host.')
+  register('varia:ssis-studio-winforms-force-close', arg => {
+    const parsed = ssisWinFormsSessionActionSchema.parse(arg)
+    return winforms.forceClose(parsed?.sessionId)
+  }, 'Could not force-close Windows SSIS host.')
 }

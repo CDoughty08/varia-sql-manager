@@ -21,6 +21,16 @@ internal static class Program
 
     public static int Main(string[] args)
     {
+        if (TryParseAllowForegroundArgs(args, out var allowPid, out var allowParseError))
+        {
+            if (allowParseError is not null)
+            {
+                Console.Error.WriteLine($"varia-ssishost: {allowParseError}");
+                return 2;
+            }
+            return Win32WindowFocus.AllowForegroundForProcess(allowPid) ? 0 : 1;
+        }
+
         if (TryParseRemoteWinFormsArgs(args, out var sessionId, out var pipeName, out var parseError))
         {
             if (parseError is not null)
@@ -45,6 +55,21 @@ internal static class Program
         var host = new ProtocolHost(input, output, () => new SsisHostDispatcher(staDispatcher: sta));
         AppDomain.CurrentDomain.UnhandledException += (_, exArgs) => host.Crash(exArgs.ExceptionObject);
         return host.Run();
+    }
+
+    internal static bool TryParseAllowForegroundArgs(string[]? args, out uint processId, out string? error)
+    {
+        processId = 0;
+        error = null;
+        if (args is null || args.Length == 0) return false;
+        if (!string.Equals(args[0], "--allow-foreground", StringComparison.Ordinal)) return false;
+        if (args.Length != 2 || !uint.TryParse(args[1], out var parsed) || parsed == 0)
+        {
+            error = "Expected a positive process ID for --allow-foreground.";
+            return true;
+        }
+        processId = parsed;
+        return true;
     }
 
     internal static bool TryParseRemoteWinFormsArgs(
