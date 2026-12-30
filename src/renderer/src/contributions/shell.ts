@@ -202,29 +202,44 @@ export function bindMainChannel(
  * dock workspace; when unmounted, editorGroups' hooks still run and dock flush no-ops cleanly.
  */
 export function windowCloseContribution(
-  { commands, files, longRuns, startupReconnect, editorGroups, ssisEditorGroups, ssisStudio }: Pick<Workbench, 'commands' | 'files' | 'longRuns' | 'startupReconnect'> & Partial<Pick<Workbench, 'editorGroups' | 'ssisEditorGroups' | 'ssisStudio'>>,
-  layoutHost: () => LayoutCloseHost | null | undefined
+  { commands, files, longRuns, startupReconnect, editorGroups, ssisEditorGroups, ssisStudio, api }: Pick<Workbench, 'commands' | 'files' | 'longRuns' | 'startupReconnect'> & Partial<Pick<Workbench, 'editorGroups' | 'ssisEditorGroups' | 'ssisStudio'>> & { readonly api?: Pick<VariaApi, 'beginClose' | 'closeWindowCancelled'> },
+  layoutHost: () => LayoutCloseHost | null | undefined,
+  beginClose?: () => Promise<void>
 ): Disposable {
   // Remembering the layout is best-effort; a failed preferences write must never prevent exit.
   // A long run (Create Catalog, a restore) would be stopped part way by the close (its request is cancelled as the page unloads), so the close is refused.
-  return commands.register('window.close', { run: async () => {
-    const paused = startupReconnect.beginManual(true)
-    try {
-      // Register close immediately. Accepted handoffs may need document idle, so drain them before taking that lock.
-      await files.closeWindow(async () => {
-        editorGroups?.prepareClose()
-        ssisEditorGroups?.prepareClose()
-        await layoutHost()?.flushLayout().catch(() => {})
-      }, () => longRuns.closeRefusal(), ssisStudio?.dirtyCloseGuard, startupReconnect.whenActiveSettled())
-    } finally {
-      // An approved exit keeps admission paused until workbench disposal, including after main acknowledges close.
-      if (!files.exiting) {
-        paused.dispose()
-        layoutHost()?.layoutCloseCancelled()
-        editorGroups?.closeCancelled()
-        ssisEditorGroups?.closeCancelled()
+  let pending: Promise<void> | undefined
+  return commands.register('window.close', { run: () => {
+    pending ??= (async () => {
+      const paused = startupReconnect.beginManual(true)
+      let enteredFiles = false
+      try {
+        if (beginClose) await beginClose()
+        else if (api?.beginClose) await api.beginClose()
+        else if (typeof window !== 'undefined' && window.varia?.beginClose) await window.varia.beginClose()
+        enteredFiles = true
+        // Register close immediately. Accepted handoffs may need document idle, so drain them before taking that lock.
+        await files.closeWindow(async () => {
+          editorGroups?.prepareClose()
+          ssisEditorGroups?.prepareClose()
+          await layoutHost()?.flushLayout().catch(() => {})
+        }, () => longRuns.closeRefusal(), ssisStudio?.dirtyCloseGuard, startupReconnect.whenActiveSettled())
+      } finally {
+        pending = undefined
+        // An approved exit keeps admission paused until workbench disposal, including after main acknowledges close.
+        if (!files.exiting) {
+          if (!enteredFiles) {
+            if (api?.closeWindowCancelled) api.closeWindowCancelled()
+            else if (typeof window !== 'undefined') window.varia?.closeWindowCancelled?.()
+          }
+          paused.dispose()
+          layoutHost()?.layoutCloseCancelled()
+          editorGroups?.closeCancelled()
+          ssisEditorGroups?.closeCancelled()
+        }
       }
-    }
+    })()
+    return pending
   } })
 }
 

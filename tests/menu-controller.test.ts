@@ -497,4 +497,117 @@ describe('menu lifecycle', () => {
     controller.openContext(menus.edit, { kind: 'point', x: 1, y: 1 }, { keyboard: false, label: 'Text field' })
     expect(listener).not.toHaveBeenCalled()
   })
+  it('refreshes open submenu branches top-down and truncates disabled or removed branches in refreshContext (UI-551)', () => {
+    const { controller, active, press, advance } = harness()
+    const sub = (key: string, title: string, items: ResolvedMenuItem[], enabled = true): ResolvedMenuItem =>
+      ({ kind: 'submenu', key, title, mnemonic: 0, items, enabled })
+    const tree = (opts: { leafEnabled: boolean; nestedEnabled: boolean; includeNested?: boolean; prependNestedSibling?: boolean; rootSubEnabled?: boolean; nestedTitle?: string }): ResolvedMenuItem[] => [
+      command('Top'),
+      sub('script', 'Script As', [
+        ...(opts.prependNestedSibling ? [command('Extra')] : []),
+        ...(opts.includeNested === false ? [] : [sub('nested', opts.nestedTitle ?? 'CREATE To', [command('New Query', 0, opts.leafEnabled)], opts.nestedEnabled)])
+      ], opts.rootSubEnabled ?? true)
+    ]
+
+    // Open root -> Script As -> CREATE To (3 levels) with keyboard.
+    controller.openContext(tree({ leafEnabled: false, nestedEnabled: true }), { kind: 'point', x: 10, y: 10 }, { keyboard: true, label: 'Object' })
+    const rootId = controller.view.levels[0].id
+    press('ArrowDown')
+    press('ArrowRight')
+    press('ArrowRight')
+    expect(controller.view.levels).toHaveLength(3)
+    expect(active()).toEqual([1, 0, 0])
+    expect(controller.view.levels[2].items[0]).toMatchObject({ kind: 'command', key: 'New Query', enabled: false })
+
+    // 1. Async facts settle: leaf becomes enabled, nested title updates, and a sibling is prepended before the active nested submenu.
+    controller.refreshContext(rootId, tree({ leafEnabled: true, nestedEnabled: true, prependNestedSibling: true, nestedTitle: 'CREATE To (Ready)' }))
+    expect(controller.view.levels).toHaveLength(3)
+    expect(active()).toEqual([1, 1, 0])
+    expect(controller.view.levels[1].items.map(i => i.key)).toEqual(['Extra', 'nested'])
+    expect(controller.view.levels[2].label).toBe('CREATE To (Ready)')
+    expect(controller.view.levels[2].items[0]).toMatchObject({ kind: 'command', key: 'New Query', enabled: true })
+
+    // 2. Nested submenu becomes disabled: only level 2 is truncated; levels 0 and 1 stay open with refreshed items.
+    controller.refreshContext(rootId, tree({ leafEnabled: false, nestedEnabled: false, prependNestedSibling: true }))
+    expect(controller.view.levels).toHaveLength(2)
+    expect(active()).toEqual([1, 1])
+    expect(controller.view.levels[1].items[1]).toMatchObject({ kind: 'submenu', key: 'nested', enabled: false })
+
+    // Re-open level 2, then remove nested submenu completely: level 2 truncates and level 1 active resets to -1.
+    controller.refreshContext(rootId, tree({ leafEnabled: true, nestedEnabled: true, prependNestedSibling: true }))
+    press('ArrowRight')
+    expect(controller.view.levels).toHaveLength(3)
+    controller.refreshContext(rootId, tree({ leafEnabled: true, nestedEnabled: true, prependNestedSibling: true, includeNested: false }))
+    expect(controller.view.levels).toHaveLength(2)
+    expect(active()).toEqual([1, -1])
+
+    // 3. Open submenu shrinks while a sibling timer is pending on level 1: stale timer must be cancelled (never jumps active out of bounds).
+    controller.openContext([
+      command('Top'),
+      sub('script', 'Script As', [
+        sub('nested', 'CREATE To', [command('New Query')]),
+        command('Sibling A'),
+        command('Sibling B')
+      ])
+    ], { kind: 'point', x: 10, y: 10 }, { keyboard: true, label: 'Object' })
+    const shrinkRootId = controller.view.levels[0].id
+    press('ArrowDown')
+    press('ArrowRight')
+    press('ArrowRight')
+    expect(controller.view.levels).toHaveLength(3)
+    controller.setLevelRect(1, rect(170, 38, 160, 80), [rect(170, 42, 160, 24), rect(170, 66, 160, 24), rect(170, 90, 160, 24)])
+    controller.setLevelRect(2, rect(330, 42, 160, 40), [rect(330, 46, 160, 24)])
+    controller.pointerMove({ x: 200, y: 50 })
+    // Hover index 2 ('Sibling B') on level 1 so a sibling timer with index=2 is armed.
+    controller.pointerEnterItem(1, 2, { x: 200, y: 100 })
+    // Shrink level 1 to a single item: index 2 no longer exists, and sibling timer must be cancelled.
+    controller.refreshContext(shrinkRootId, [
+      command('Top'),
+      sub('script', 'Script As', [
+        sub('nested', 'CREATE To', [command('New Query')])
+      ])
+    ])
+    advance(safeTriangleTimeout + hoverDelay)
+    expect(controller.view.levels).toHaveLength(3)
+    expect(active()).toEqual([1, 0, 0])
+
+    // 4. Truncating a submenu clears active typeAhead so subsequent typing in parent starts fresh.
+    controller.openContext([
+      command('Alpha', -1),
+      command('Beta', -1),
+      { kind: 'submenu', key: 'gamma', title: 'Gamma', mnemonic: -1, items: [command('Zeta', -1)], enabled: true }
+    ], { kind: 'point', x: 10, y: 10 }, { keyboard: true, label: 'Object' })
+    const taRootId = controller.view.levels[0].id
+    press('ArrowDown')
+    press('ArrowDown')
+    press('ArrowRight')
+    expect(controller.view.levels).toHaveLength(2)
+    // Start type-ahead with 'z' in submenu, then truncate submenu.
+    press('z')
+    controller.refreshContext(taRootId, [
+      command('Alpha', -1),
+      command('Beta', -1),
+      { kind: 'submenu', key: 'gamma', title: 'Gamma', mnemonic: -1, items: [command('Zeta', -1, false)], enabled: false }
+    ])
+    expect(controller.view.levels).toHaveLength(1)
+    // Typing 'b' must match 'Beta' (not search for 'zb').
+    press('b')
+    expect(active()).toEqual([1])
+
+    // 5. Root submenu becomes disabled while a sibling timer is pending on level 0: level 1 truncates and stale sibling timer is cleared.
+    controller.openContext(tree({ leafEnabled: true, nestedEnabled: true }), { kind: 'point', x: 10, y: 10 }, { keyboard: true, label: 'Object' })
+    const disableRootId = controller.view.levels[0].id
+    press('ArrowDown')
+    press('ArrowRight')
+    controller.setLevelRect(0, rect(10, 10, 160, 60), [rect(10, 14, 160, 24), rect(10, 38, 160, 24)])
+    controller.setLevelRect(1, rect(170, 38, 160, 40), [rect(170, 42, 160, 24)])
+    controller.pointerMove({ x: 100, y: 50 })
+    controller.pointerEnterItem(0, 0, { x: 100, y: 20 })
+    controller.refreshContext(disableRootId, tree({ leafEnabled: false, nestedEnabled: false, rootSubEnabled: false }))
+    expect(controller.view.levels).toHaveLength(1)
+    expect(active()).toEqual([1])
+    // Advancing past hoverDelay/safeTriangleTimeout must NOT fire the cancelled sibling timer from before truncation.
+    advance(safeTriangleTimeout + hoverDelay)
+    expect(active()).toEqual([1])
+  })
 })

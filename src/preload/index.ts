@@ -295,6 +295,7 @@ const api: VariaApi = {
   confirmRunningJob: request => ipcRenderer.invoke('varia:confirm-running-job', request),
   confirmAction: request => ipcRenderer.invoke('varia:confirm-action', request),
   setLongRuns: state => ipcRenderer.invoke('varia:long-runs', state),
+  beginClose: () => ipcRenderer.invoke('varia:begin-close'),
   closeWindow: () => ipcRenderer.invoke('varia:close-window'),
   closeWindowCancelled: () => { ipcRenderer.send('varia:close-cancelled') },
   loadLayouts: () => ipcRenderer.invoke('varia:layouts-load'),

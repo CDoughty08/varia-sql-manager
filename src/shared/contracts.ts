@@ -1945,6 +1945,8 @@ export interface VariaApi {
   confirmAction(request: ActionPromptRequest): Promise<ApiResult<ActionPromptAnswer>>
   /** The page's long runs (src/shared/long-runs.ts), all of them, whenever they change: main's reload prompt names them. */
   setLongRuns(state: LongRunState): Promise<ApiResult<void>>
+  /** Arms main's close state (closePending, closeIntent = 'quit', popouts.holdClose()) before custom-menu Exit/Quit opens renderer prompts. */
+  beginClose?(): Promise<void>
   closeWindow(): Promise<void>
   /** The page's close ended without closing (a prompt was cancelled, or a save failed). Main hands a close it asked for
    *  to the next page when this one reloads or crashes first, but not one that ended. */
