@@ -2,7 +2,7 @@ import { useRef, useState, type ReactNode } from 'react'
 import { commandDescriptor } from '../../../../shared/commands/catalog'
 import type { ShortcutVerdict } from '../../../../shared/commands/conflicts'
 import { keybindingLabel, type Platform } from '../../../../shared/commands/keybindings'
-import { shortcutScopes, type ScopeId } from '../../../../shared/commands/scopes'
+import { shortcutScope, shortcutScopes, type ScopeId } from '../../../../shared/commands/scopes'
 import type { ShortcutFile } from '../../../../shared/commands/shortcut-schema'
 import Icon from '../../Icon'
 import type { IconId } from '../../../../shared/icons'
@@ -35,6 +35,7 @@ export default function Inspector({ row, draft, platform, onChange, capture }: P
   const [chords, setChords] = useState<readonly string[]>([])
   const [sheet, setSheet] = useState<ShortcutVerdict>()
   const verdict = chords.length ? verdictFor(draft, row.id, chords, scope, platform) : undefined
+  const offerEditor = verdict?.reason === 'chord' && scope !== 'queryEditor' && verdictFor(draft, row.id, chords, 'queryEditor', platform).verdict !== 'refused'
   const label = chords.length ? keybindingLabel(chords, platform) : undefined
   const locked = row.lock !== undefined
   const commit = (next: ShortcutFile) => { onChange(next); setChords([]); setSheet(undefined) }
@@ -96,7 +97,10 @@ export default function Inspector({ row, draft, platform, onChange, capture }: P
     </div>
     <div className="shortcuts-inspector-message">
       {row.lock ? <Message kind="info"><strong>{row.lock.source === 'editor' ? 'Editor key.' : row.lock.source === 'dialog' ? 'Dialog key.' : 'System key.'}</strong> {row.lock.reason}</Message>
-        : verdict ? <Message kind={verdict.verdict}>{verdict.message}{verdict.warnings.filter(warning => warning !== verdict.message).map(warning => <span key={warning} className="shortcuts-message-more">{warning}</span>)}</Message>
+        : verdict ? <Message kind={verdict.verdict}>
+          <span>{verdict.message}{offerEditor && <> <button type="button" className="shortcuts-link" onClick={() => { setScope('queryEditor'); scopeList.current?.focus() }}>Use in {shortcutScope('queryEditor').title}</button></>}</span>
+          {verdict.warnings.filter(warning => warning !== verdict.message).map(warning => <span key={warning} className="shortcuts-message-more">{warning}</span>)}
+        </Message>
           : <p className="shortcuts-muted" aria-hidden="true">{hint}</p>}
     </div>
     {sheet && label && <ConflictSheet label={label} commandTitle={row.title} scope={scope} verdict={sheet}

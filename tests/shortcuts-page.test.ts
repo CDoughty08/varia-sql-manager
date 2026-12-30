@@ -498,6 +498,32 @@ describe('Shortcuts page', () => {
     expect(document.activeElement).toBe(capture)
     expect(latest.bindings).toEqual([{ command: 'query.changeDatabase', key: 'mod+u', remove: true }, { command: 'file.saveAs', key: 'mod+u' }])
   })
+  it('offers a scope change only when that lets the two-part shortcut through, then waits for Assign', async () => {
+    await render()
+    await search('query.execute')
+    await click(row('query.execute'))
+    const field = q<HTMLInputElement>('#shortcuts-capture')!
+    const scope = q<HTMLSelectElement>('#shortcuts-scope')!
+    const chord = async (key: string) => {
+      await press(field, { key: 'k', code: 'KeyK', ctrlKey: true })
+      await press(field, { key, code: 'Key' + key.toUpperCase(), ctrlKey: true })
+    }
+    expect(scope.value).toBe('global')
+    await chord('c') // Comment Selection already owns it.
+    expect(button('Use in SQL Query Editor')).toBeUndefined()
+    await chord('j')
+    expect(button('Assign')!.disabled).toBe(true)
+    const change = button('Use in SQL Query Editor')
+    expect(change).toBeDefined()
+    await click(change)
+    expect(scope.value).toBe('queryEditor')
+    expect(document.activeElement).toBe(scope)
+    expect(field.value).toBe('Ctrl+K Ctrl+J')
+    expect(button('Use in SQL Query Editor')).toBeUndefined()
+    expect(latest.bindings).toEqual([])
+    await click(button('Assign'))
+    expect(latest.bindings).toEqual([{ command: 'query.execute', key: 'mod+k mod+j', scope: 'queryEditor' }])
+  })
   it('records through the workbench\'s capture when there is one, two-part chords included', async () => {
     let listener: ((chord: string) => void) | undefined, stopped = 0
     const capture: CaptureSource = onChord => { listener = onChord; return () => { stopped++; listener = undefined } }
@@ -608,7 +634,17 @@ describe('Shortcuts page', () => {
     // A collapsed border belongs to the table and scrolls away from a sticky header.
     const value = (selector: string, property: string) => stylesheetRules().filter(rule => !rule.at.length && rule.selector === selector).flatMap(rule => rule.declarations.filter(item => item.property === property).map(item => item.value))
     expect(value('.shortcuts-table table, .mouse-view', 'border-collapse')).toEqual(['separate'])
+    expect(value('.shortcuts-table thead th', 'height')).toEqual(['var(--varia-row)'])
+    expect(value('.shortcuts-table', 'scroll-padding-top')).toEqual(value('.shortcuts-table thead th', 'height'))
     for (const header of ['.shortcuts-table thead th', '.mouse-view thead th']) expect([value(header, 'position'), value(header, 'border-bottom')[0]]).toEqual([['sticky'], expect.stringMatching(/^1px solid /)])
+  })
+  it('keeps selected key caps legible against the selection, including user shortcuts with their own fill', () => {
+    const selected = stylesheetRules().find(rule => rule.selector === '.shortcuts-table tr[aria-selected="true"] kbd')
+    expect(selected?.declarations).toEqual(expect.arrayContaining([
+      { property: 'color', value: 'inherit' },
+      { property: 'background', value: 'transparent' },
+      { property: 'border-color', value: expect.stringContaining('currentColor') }
+    ]))
   })
   it('shortens only the notice chip in the heading\'s row, so the table keeps its place when a notice goes', () => {
     const has = (selector: string, property: string, value: string) => stylesheetRules().some(rule => !rule.at.length && rule.selector === selector && rule.declarations.some(item => item.property === property && item.value === value))
@@ -909,6 +945,23 @@ describe('Options dialog over the shortcuts service', () => {
     await act(async () => { host.querySelector<HTMLElement>('[data-page="environment"]')!.click() })
     expect(outcome()).toBe('')
   })
+  it('keeps the Unbound filter from Keyboard and clears it from the empty Mouse view', async () => {
+    await mount(createFakeShortcutsService())
+    const view = (name: string) => act(async () => { [...host.querySelectorAll<HTMLElement>('[role="radio"]')].find(item => item.textContent === name)!.click() })
+    await view('Keyboard')
+    await act(async () => { [...host.querySelectorAll<HTMLElement>('.chip')].find(item => item.textContent?.includes('Unbound'))!.click() })
+    await view('Mouse')
+    const search = host.querySelector<HTMLInputElement>('input[aria-label="Search shortcuts"]')!
+    expect(search.value.trim()).toBe('@unbound')
+    expect(host.querySelector('.mouse-empty')?.textContent).toContain('No gestures match.')
+    expect(button('Clear filters')).toBeDefined()
+    await act(async () => { button('Clear filters').focus(); button('Clear filters').click() })
+    expect(search.value).toBe('')
+    expect(document.activeElement).toBe(search)
+    expect(host.querySelector('table[aria-label="Mouse gestures"]')).not.toBeNull()
+    expect(button('Clear filters')).toBeUndefined()
+  })
+
   it('wires onOpenPage from OptionsDialog into ShortcutsPage Mouse view for linked settings', async () => {
     const service = createFakeShortcutsService()
     await mount(service)

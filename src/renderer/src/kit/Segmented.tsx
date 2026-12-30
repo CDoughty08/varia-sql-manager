@@ -4,6 +4,8 @@ import { useScrollRow } from './Chip'
 export interface Segment {
   readonly value: string
   readonly label: string
+  /** Reserve room for a changing label, such as a count, without changing its spoken name. */
+  readonly widest?: string
   /** The spoken name, where the label is an abbreviation. */
   readonly name?: string
   readonly title?: string
@@ -81,7 +83,8 @@ export default function Segmented({ id, labelledBy, label, segments, value, onCh
   useScrollRow(group, !!scroll)
   return <div ref={group} id={id} className={scroll ? 'segmented scroll' : 'segmented'} role="radiogroup" aria-labelledby={labelledBy} aria-label={label} aria-disabled={disabled || busy || undefined} data-changed={changed || undefined} {...aria} onFocusCapture={onFocus}
     onBlur={manual ? event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setFocused(undefined) } : undefined} onKeyDown={keyDown}>
-    {segments.map((segment, index) => <button key={segment.value} type="button" role="radio" className="segmented-option" data-value={segment.value} data-label={segment.label} aria-label={segment.name} title={segment.title} aria-checked={index === chosen} disabled={disabled || segment.disabled} aria-disabled={busy || undefined}
+    {segments.map((segment, index) => <button key={segment.value} type="button" role="radio" className="segmented-option" data-value={segment.value}
+      data-label={segment.widest && segment.widest.length >= segment.label.length ? segment.widest : segment.label} aria-label={segment.name} title={segment.title} aria-checked={index === chosen} disabled={disabled || segment.disabled} aria-disabled={busy || undefined}
       {...index === 0 && dataSetting ? { 'data-setting': dataSetting } : {}}
       tabIndex={index === stop ? 0 : -1} onFocus={manual ? () => setFocused(index) : undefined} onClick={event => choose(segment.value, event.detail === 0)}>{segment.label}</button>)}
   </div>

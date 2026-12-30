@@ -918,7 +918,7 @@ button.ui-button[aria-pressed="true"], button.ui-button[aria-pressed="true"]:hov
 .options-pages [aria-expanded="true"] .options-twisty .codicon { transform: rotate(90deg); }
 .options-empty { margin: 8px var(--varia-space-4); color: var(--varia-descriptionForeground); }
 .options-dialog mark { background: transparent; color: var(--varia-list-highlightForeground); font-weight: 600; }
-.varia-split-main.options-page { overflow-y: auto; scrollbar-gutter: stable; }
+.options-page { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow-y: auto; scrollbar-gutter: stable; }
 .options-filter-bar { display: flex; align-items: center; padding: 10px var(--varia-space-4) 0; }
 .options-back-link { display: inline-flex; align-items: center; gap: 4px; padding: 0; font-size: var(--varia-size-xs); color: var(--varia-list-highlightForeground); font-weight: 600; }
 .options-back-link:hover { text-decoration: underline; }
@@ -985,7 +985,7 @@ button.ui-button[aria-pressed="true"], button.ui-button[aria-pressed="true"]:hov
 .options-theme-card { display: flex; align-items: center; gap: 10px; padding: 8px 10px; text-align: left; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); color: var(--varia-foreground); }
 .options-theme-card:hover { background: var(--varia-list-hoverBackground); border-color: var(--varia-widget-border); }
 .options-theme-card[aria-checked="true"], .tab-style-card.is-active, .ssis-rhost-mode-card.is-selected { border-color: var(--varia-chip-activeBorder); background: var(--varia-chip-activeBackground); box-shadow: inset 0 0 0 1px var(--varia-chip-activeBorder); transition: none; }
-button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .ssis-rhost-mode-card.is-selected):hover:not(:disabled) { background: var(--varia-chip-activeBackground); color: var(--varia-foreground); }
+button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .ssis-rhost-mode-card.is-selected):hover:not(:disabled) { background: var(--varia-chip-activeBackground); color: var(--varia-foreground); transition: none; }
 .options-theme-card:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: -2px; }
 .options-theme-preview { flex: none; width: 42px; height: 28px; display: flex; overflow: hidden; border-radius: var(--varia-radius-sm); border: 1px solid var(--swatch-line, var(--varia-panel-border)); background: var(--swatch-bg, var(--varia-editor-background)); }
 .options-theme-rail { flex: none; width: 12px; background: var(--swatch-side, var(--varia-sideBar-background)); border-right: 1px solid var(--swatch-line, var(--varia-panel-border)); }
@@ -1097,6 +1097,17 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
   .chip.options-monaco-preview-toggle[aria-expanded="true"]:focus-visible { outline-color: HighlightText; outline-offset: -3px; }
   .monaco-preview-live-dot, .monaco-preview-ruler, .monaco-preview-tick, .monaco-preview-caret, .monaco-preview-caret.is-block, .monaco-preview-mm-bar, .monaco-preview-mm-bar.is-kw { forced-color-adjust: none; background: CanvasText; opacity: 1; }
   .monaco-preview-caret.is-block-outline { background: transparent; box-shadow: none; outline: 1px solid CanvasText; outline-offset: -1px; }
+  /* Only syntax tokens opt out. The canvas, selections and line numbers keep system colors. */
+  :is(.options-sql-preview-code, .monaco-preview-code) {
+    --sql-kw: var(--hc-sql-kw, CanvasText);
+    --sql-fn: var(--hc-sql-fn, CanvasText);
+    --sql-str: var(--hc-sql-str, CanvasText);
+    --sql-num: var(--hc-sql-num, CanvasText);
+    --sql-cm: var(--hc-sql-cm, CanvasText);
+  }
+  :is(.options-sql-preview-code, .monaco-preview-code) :is(.sql-kw, .sql-fn, .sql-str, .sql-num, .sql-cm) { forced-color-adjust: none; font-style: normal; font-weight: 400; }
+  :is(.options-sql-preview-code, .monaco-preview-code) .sql-op { forced-color-adjust: none; color: var(--hc-sql-op, CanvasText); }
+  :is(.options-sql-preview-code, .monaco-preview-code) .sql-delimiter { forced-color-adjust: none; color: var(--hc-sql-delimiter, CanvasText); }
   .monaco-preview-sel { forced-color-adjust: none; background: Highlight; color: HighlightText; }
   .monaco-preview-sel .sql-kw, .monaco-preview-sel .monaco-preview-ws { color: inherit; opacity: 1; }
   .monaco-preview-shl, .monaco-preview-whl { box-shadow: none; outline: 1px solid Highlight; }
@@ -1165,12 +1176,12 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .shortcuts-search[data-recording] .shortcuts-search-input { --ui-field-border: var(--varia-chip-activeBorder); }
 .shortcuts-check { display: inline-flex; align-items: center; gap: 4px; }
 .shortcuts-count { margin-left: auto; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); font-variant-numeric: tabular-nums; }
-.shortcuts-table { flex: 1 1 160px; min-height: 120px; overflow: auto; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); }
+.shortcuts-table { flex: 1 1 160px; min-height: 120px; overflow: auto; scroll-padding-top: var(--varia-row); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); }
 /* Separate borders: a collapsed one belongs to the table, not to the sticky header, and scrolls away with the rows. */
 .shortcuts-table table, .mouse-view { width: 100%; border-collapse: separate; border-spacing: 0; table-layout: fixed; }
 .shortcuts-table td { height: var(--varia-row); }
 .shortcuts-table th, .shortcuts-table td { padding: 0 6px; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.shortcuts-table thead th { position: sticky; top: 0; z-index: 1; background: var(--varia-editorWidget-background); color: var(--varia-descriptionForeground); font-weight: 600; font-size: var(--varia-size-xs); border-bottom: 1px solid var(--varia-panel-border); }
+.shortcuts-table thead th { height: var(--varia-row); position: sticky; top: 0; z-index: 1; background: var(--varia-editorWidget-background); color: var(--varia-descriptionForeground); font-weight: 600; font-size: var(--varia-size-xs); border-bottom: 1px solid var(--varia-panel-border); }
 .shortcuts-table thead th:first-child { width: 42%; }
 .shortcuts-table table[data-platforms] thead th:first-child { width: 34%; }
 .shortcuts-group th { height: var(--varia-row); color: var(--varia-settings-headerForeground); font-weight: 600; font-size: var(--varia-size-xs); border-top: 1px solid var(--varia-panel-border); }
@@ -1182,6 +1193,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .shortcuts-table tr[data-row]:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: -2px; }
 .shortcuts-table tr[aria-selected="true"] td { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); }
 .shortcuts-table tr[aria-selected="true"] .shortcuts-muted, .shortcuts-table tr[aria-selected="true"] .shortcuts-source { color: inherit; }
+.shortcuts-table tr[aria-selected="true"] kbd { color: inherit; background: transparent; border-color: currentColor; }
 .shortcuts-table tr.shortcuts-gesture { cursor: pointer; }
 .shortcuts-command { display: flex; align-items: center; gap: 6px; }
 .shortcuts-command-title { overflow: hidden; text-overflow: ellipsis; }
@@ -2393,15 +2405,18 @@ button.ui-button.query-bar-action[aria-pressed="true"], button.ui-button.query-b
    A selected comparison's tab keeps its whole name and its Close button (--rt-selected-room: its width) before the facts
    too. Only the overflow button and its filters have theirs first (--rt-beside); in less, the name is cut, never the button. */
 .rt-results { --rt-beside: 4px; }
-.rt-results:has(> .rt-overflow) { --rt-beside: 60px; }
-.rt-results:has(.rs-filters) { --rt-beside: 140px; }
+.rt-results:has(> .rt-overflow + .rt-inline-right) { --rt-inline-gap: var(--varia-space-2); }
+.rt-results:has(> .rt-overflow) { --rt-beside: calc(60px + var(--rt-inline-gap, 0px)); }
+.rt-results:has(.rs-filters) { --rt-beside: calc(140px + var(--rt-inline-gap, 0px)); }
 .rt-strip { position: relative; display: flex; flex: 0 1e6 auto; align-items: flex-end; gap: 2px; min-width: max(min(40%, var(--varia-resultTab)), min(var(--rt-selected-room, 0px), 100% - var(--rt-beside))); height: 100%; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
 .rt-strip::-webkit-scrollbar { display: none; }
 .rt-results[data-clip-start] .rt-strip { mask-image: linear-gradient(to right, transparent, CanvasText var(--varia-space-4)); }
 .rt-results[data-clip-end] .rt-strip { mask-image: linear-gradient(to left, transparent, CanvasText var(--varia-space-4)); }
 .rt-results[data-clip-start][data-clip-end] .rt-strip { mask-image: linear-gradient(to right, transparent, CanvasText var(--varia-space-4), CanvasText calc(100% - var(--varia-space-4)), transparent); }
 .rt-tab { display: flex; flex: none; align-items: center; height: 24px; box-sizing: border-box; padding-right: 2px; border: 1px solid transparent; border-bottom: 0; border-radius: var(--varia-radius-sm); border-bottom-left-radius: 0; border-bottom-right-radius: 0; color: var(--varia-panelTitle-inactiveForeground); }
+.rt-tab:not([data-selected]):hover { background: var(--varia-button-secondaryHoverBackground); color: var(--varia-button-secondaryHoverForeground); transition: background-color var(--varia-motion-fast) var(--varia-motion-ease), color var(--varia-motion-fast) var(--varia-motion-ease); }
 .rt-tab[data-selected] { background: var(--varia-panel-background); border-color: var(--varia-panel-border); color: var(--varia-foreground); box-shadow: inset 0 2px 0 var(--varia-panelTitle-activeBorder); transition: none; }
+.rt-tab > [role="tab"]:hover:not(:disabled) { background: transparent; color: inherit; transition: none; }
 .rt-tab > [role="tab"] { display: inline-flex; align-items: center; gap: 5px; min-width: 0; height: 22px; padding: 0 4px 0 8px; color: inherit; font-size: var(--varia-size-sm); white-space: nowrap; }
 .rt-tab[data-selected] > [role="tab"] { font-weight: 600; }
 /* A tab that shows a name the query gave ends it in an ellipsis at its widest (--varia-resultTab); its tooltip has it
@@ -2419,6 +2434,7 @@ button.ui-button.query-bar-action[aria-pressed="true"], button.ui-button.query-b
 .rt-overflow { display: inline-flex; flex: none; align-items: center; gap: 2px; align-self: center; height: 20px; margin: 0 0 3px auto; padding: 0 2px 0 6px; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: transparent; color: var(--varia-panelTitle-inactiveForeground); font-size: var(--varia-size-xs); font-variant-numeric: tabular-nums; }
 .rt-root[data-compact] .rt-overflow { margin: 0 0 3px 4px; }
 .rt-inline-right { display: flex; flex: 0 1 auto; align-items: center; gap: 6px; align-self: center; min-width: 0; margin: 0 2px 2px auto; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); white-space: nowrap; }
+.rt-overflow + .rt-inline-right { margin-left: var(--rt-inline-gap); }
 /* Against Save, so a fact left out leaves its room beside the tabs and not between the count and Save. */
 .rt-inline-right .rt-facts { flex: 0 1 auto; justify-content: flex-end; }
 .rt-inline-right > .result-about { justify-content: flex-end; }
@@ -2460,6 +2476,7 @@ button.ui-button.query-bar-action[aria-pressed="true"], button.ui-button.query-b
 .rt-close, .rt-save { flex: none; }
 .rt-close { height: 18px; color: inherit; opacity: .75; }
 .rt-close:hover:not(:disabled) { opacity: 1; }
+.rt-tab > .rt-close:hover:not(:disabled) { background: var(--varia-toolbar-hoverBackground); color: inherit; }
 .rt-tab > [role="tab"]:focus-visible, .rt-view > [role="tab"]:focus-visible, .rt-stmt-tab:focus-visible, .rt-stmt-select:focus-visible, .rt-close:focus-visible, .rt-save:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: -2px; }
 .rt-panel { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; }
 /* A short pane folds the rows of tabs (tabsFold): side by side in one row, without the facts; or none, the grid alone. */
@@ -2548,8 +2565,10 @@ button.ui-button.query-bar-action[aria-pressed="true"], button.ui-button.query-b
 .column-filter { position: fixed; z-index: 13000; display: flex; flex-direction: column; gap: var(--varia-space-2); box-sizing: border-box; min-height: 0; padding: var(--varia-space-2) var(--varia-space-3) var(--varia-space-3); overflow: hidden; background: var(--varia-editorWidget-background); color: var(--varia-editorWidget-foreground); border: 1px solid var(--varia-editorWidget-border); border-radius: var(--varia-radius-lg); box-shadow: var(--varia-shadow-popover) var(--varia-widget-shadow); font: var(--varia-size-sm)/var(--varia-line-sm) var(--varia-font-ui); animation: varia-appear var(--varia-motion-base) var(--varia-motion-ease); }
 .column-filter-head { display: flex; align-items: center; gap: var(--varia-space-2); }
 .column-filter-head h2 { flex: 1 1 auto; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--varia-size-md); font-weight: 600; }
-.column-filter select { max-width: 100%; }
+.column-filter select { max-width: 100%; text-overflow: ellipsis; }
 .column-filter-actions, .column-filter-condition { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-2); }
+.column-filter-condition.range { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); }
+.column-filter-condition.range > select:first-child { grid-column: 1 / -1; }
 .column-filter-gap { flex: 1 1 auto; }
 /* One height while the values load, are listed or do not match; a remembered size gives it the room left instead. */
 .column-filter-body { flex: 0 1 264px; display: flex; gap: var(--varia-space-2); min-height: 0; }
@@ -2569,7 +2588,7 @@ button.ui-button.query-bar-action[aria-pressed="true"], button.ui-button.query-b
 .column-filter.sized .column-filter-body { flex: 1 1 0; }
 /* The resize grip at the corner away from the column: two short diagonal strokes, like a window's size grip. */
 .column-filter-grip { position: absolute; right: 0; bottom: 0; width: 12px; height: 12px; cursor: nwse-resize; touch-action: none; opacity: 0.7;
-  background: linear-gradient(135deg, transparent 0 55%, var(--varia-descriptionForeground) 55% 62%, transparent 62% 75%, var(--varia-descriptionForeground) 75% 82%, transparent 82%); }
+  background: linear-gradient(135deg, transparent 0 55%, var(--varia-descriptionForeground) 55% 62%, transparent 62% 75%, var(--varia-descriptionForeground) 75% 82%, transparent 82%) 0 0 / 9px 9px no-repeat; }
 .column-filter-grip:hover { opacity: 1; }
 .column-filter-grip.start { right: auto; left: 0; cursor: nesw-resize; transform: scaleX(-1); }
 .column-filter-grip.top { bottom: auto; top: 0; cursor: nesw-resize; transform: scaleY(-1); }
@@ -2964,6 +2983,13 @@ button.rg-compare-chip[aria-pressed="true"] { border-color: var(--varia-focusBor
 .live-grid-new-rows:hover:not(:disabled) { background: var(--varia-button-hoverBackground); color: var(--varia-button-foreground); }
 .rg-overlay { position: absolute; inset: 22px 0 0; z-index: 4; display: grid; place-items: center; padding: 16px; text-align: center; font: var(--varia-size-sm) var(--varia-font-ui); color: var(--varia-emptyState-foreground); background: var(--varia-resultsGrid-background); }
 .rg-overlay[data-empty] { pointer-events: none; }
+/* Follow the grid, excluding the header and the frame's toolbar, notices and selection summary. */
+.rg-frame:has(> .rg-empty-result) { anchor-scope: --rg-empty-grid; }
+.rg:has(+ .rg-empty-result) { anchor-name: --rg-empty-grid; }
+.rg-empty-result { position: absolute; position-anchor: --rg-empty-grid; inset: calc(anchor(top) + 22px) anchor(right) anchor(bottom) anchor(left); display: flex; flex-wrap: wrap; align-content: center; align-items: center; justify-content: center; gap: var(--varia-space-1) var(--varia-space-2); overflow: clip; pointer-events: none; font: var(--varia-size-sm) var(--varia-font-ui); color: var(--varia-emptyState-foreground); text-align: center; }
+.rg[data-rg-wide] + .rg-empty-result { margin-bottom: var(--rg-scrollbar); }
+.rg-empty-result span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.rg-empty-result button { pointer-events: auto; }
 @media (forced-colors: active) {
   /* Forced colors drop the selection's backgrounds; the system's selection colors show which cells Copy takes. */
   .rg-c.is-sel, .rg:focus-within .rg-c.is-sel, .rg:not(:focus-within) .rg-c.is-sel, .rg:not(:focus-within) .rg-c.is-sel.is-null { background: Highlight; color: HighlightText; forced-color-adjust: none; }
@@ -3653,6 +3679,7 @@ button.rg-compare-chip[aria-pressed="true"] { border-color: var(--varia-focusBor
 .backend-status-notice-icon { color: var(--varia-warningForeground); }
 .theme-notice-chip { margin-left: var(--varia-space-2); }
 .ssis-restricted-chip { color: var(--varia-warningForeground); font-weight: 600; }
+.status-bar > .ssis-status-segment.state-chip-trigger { border-top-left-radius: 0; border-bottom-left-radius: 0; }
 .notification-bell { display: inline-flex; align-items: center; gap: var(--varia-space-1); height: 20px; padding: 0 var(--varia-space-1); margin-left: var(--varia-space-2); border: 0; border-radius: var(--varia-radius-sm); background: transparent; color: inherit; font-size: inherit; line-height: inherit; cursor: pointer; white-space: nowrap; flex-shrink: 0; }
 .notification-bell:hover:not([aria-disabled="true"]) { background: var(--varia-button-secondaryHoverBackground); color: var(--varia-button-secondaryHoverForeground); transition: background var(--varia-motion-fast) var(--varia-motion-ease); }
 .notification-bell[aria-pressed="true"] { transition: none; }
@@ -8642,7 +8669,7 @@ button.agent-alert-method[aria-pressed="true"] { background: var(--varia-chip-ac
 
 /* Restricted Mode Trust Banner */
 .ssis-trust-banner { flex: none; display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-3); padding: var(--varia-space-2) var(--varia-space-3); border-radius: var(--varia-radius-sm); background: var(--varia-banner-warningBackground); color: var(--varia-banner-warningForeground); border: 1px solid var(--varia-warningForeground); font-size: var(--varia-size-xs); }
-.ssis-trust-banner.is-compact { border-radius: 0; border-left: 0; border-right: 0; border-top: 0; flex-direction: column; align-items: stretch; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-3); }
+.ssis-trust-banner.is-compact { border-bottom-color: var(--varia-editorGroup-border); border-radius: 0; border-left: 0; border-right: 0; border-top: 0; flex-direction: column; align-items: stretch; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-3); }
 .ssis-trust-banner-row { display: flex; align-items: flex-start; gap: var(--varia-space-2); min-width: 0; }
 .ssis-trust-banner-icon { flex: none; color: var(--varia-warningForeground); display: grid; place-items: center; margin-top: 1px; }
 .ssis-trust-banner-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
@@ -8656,7 +8683,7 @@ button.agent-alert-method[aria-pressed="true"] { background: var(--varia-chip-ac
 
 /* 22px Tree Rows with 16px Vertical Tree Guides (matches Object Explorer .oe-indent) */
 .ssis-tree-scroll { flex: 1; min-height: 0; overflow: auto; padding: 3px 0 8px; }
-.ssis-tree-row { position: relative; height: 22px; display: flex; align-items: center; gap: 4px; padding-right: 6px; font-size: var(--varia-size-sm); color: var(--varia-foreground); cursor: pointer; white-space: nowrap; user-select: none; }
+.ssis-tree-row { position: relative; height: 22px; display: flex; align-items: center; gap: 4px; padding-right: 6px; font-size: var(--varia-size-md); color: var(--varia-foreground); cursor: pointer; white-space: nowrap; user-select: none; }
 .ssis-tree-row:hover { --ssis-row-background: var(--varia-list-hoverBackground); background: var(--ssis-row-background); }
 .ssis-tree-row:focus-visible { outline: 1px solid var(--varia-list-focusOutline); outline-offset: -1px; }
 .ssis-tree-row.is-selected { --ssis-row-background: var(--varia-list-activeSelectionBackground); background: var(--ssis-row-background); color: var(--varia-list-activeSelectionForeground); }
@@ -8737,9 +8764,6 @@ button.agent-alert-method[aria-pressed="true"] { background: var(--varia-chip-ac
 .ssis-start-card:hover:not(:disabled) { border-color: var(--varia-focusBorder); background: var(--varia-button-secondaryHoverBackground); color: var(--varia-button-secondaryHoverForeground); }
 .ssis-start-card-icon { width: 28px; height: 28px; border-radius: var(--varia-radius-sm); display: grid; place-items: center; flex: none; }
 .ssis-start-card-icon.tone-accent { background: var(--varia-statusPill-runningBackground); color: var(--varia-statusPill-runningForeground); }
-.ssis-start-card-icon.tone-success { background: var(--varia-statusPill-successBackground); color: var(--varia-statusPill-successForeground); }
-.ssis-start-card-icon.tone-info { background: var(--varia-memoryPanel-rawBackground); color: var(--varia-memoryPanel-rawForeground); }
-.ssis-start-card-icon.tone-purple { background: var(--varia-memoryPanel-packedBackground); color: var(--varia-memoryPanel-packedForeground); }
 .ssis-start-card-title { font-size: var(--varia-size-md); line-height: var(--varia-line-md); font-weight: 600; color: var(--varia-settings-headerForeground); }
 .ssis-start-card-desc { font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); color: var(--varia-descriptionForeground); }
 .ssis-start-card-foot { padding-top: var(--varia-space-1); display: inline-flex; align-items: center; gap: var(--varia-space-1); font-size: var(--varia-size-xs); font-weight: 500; color: var(--varia-statusPill-runningForeground); }
@@ -8773,7 +8797,8 @@ button.agent-alert-method[aria-pressed="true"] { background: var(--varia-chip-ac
 .ssis-recent-path { font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* Solution Overview Workspace Surface */
-.ssis-overview-header { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--varia-space-4); flex-wrap: wrap; }
+.ssis-overview-header { position: relative; display: flex; align-items: flex-start; justify-content: space-between; gap: var(--varia-space-4); flex-wrap: wrap; }
+.ssis-overview-stripe { position: absolute; inset-block: 0; inset-inline-end: calc(100% + var(--varia-space-3)); width: 3px; }
 .ssis-overview-title-row { display: flex; align-items: center; gap: var(--varia-space-2); flex-wrap: wrap; }
 .ssis-start-hero p.ssis-overview-location { font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); word-break: break-all; }
 .ssis-overview-actions { display: inline-flex; align-items: center; gap: var(--varia-space-2); flex-wrap: wrap; }
@@ -8826,7 +8851,6 @@ button.agent-alert-method[aria-pressed="true"] { background: var(--varia-chip-ac
 .ssis-password-row > input,
 .ssis-folder-row > input { height: 30px; min-height: 30px; box-sizing: border-box; padding: 0 var(--varia-space-2); line-height: var(--varia-line-sm); width: 100%; min-width: 0; }
 .ssis-password-row, .ssis-folder-row { display: flex; align-items: center; gap: var(--varia-space-2); }
-.ssis-form-field select.ui-field, .ssis-cm-fx-inline select.ui-field { padding: 0 var(--varia-space-2) 0 6px; }
 .ssis-password-row > input, .ssis-folder-row > input, .ssis-folder-row > select { flex: 1; min-width: 0; }
 .ssis-password-row > .ui-button, .ssis-folder-row > .ui-button { flex: none; height: 30px; min-height: 30px; box-sizing: border-box; padding: 0 var(--varia-space-3); }
 .ssis-password-toggle { flex: none; display: inline-flex; align-items: center; gap: 5px; }
@@ -9887,7 +9911,12 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 .ssis-ed-checked-field > .ssis-inline-rename-error { min-width: 0; max-width: 100%; }
 .ssis-ed-field-grow { flex: 1; min-height: 212px; }
 .ssis-ed-field > .ui-field:not(textarea) { height: 30px; min-height: 30px; box-sizing: border-box; padding: 0 var(--varia-space-2); }
-.ssis-ed-field > select.ui-field { padding: 0 var(--varia-space-2) 0 6px; }
+/* Chromium adds 4px before option text. Match the input's 1px leading border and keep the arrow's focus clearance. */
+.ssis-form-field select,
+.ssis-cm-fx-inline select,
+.ssis-ed-field select,
+.ssis-ed-field select.ui-field,
+.ssis-ed-inline-add > select.ui-field { padding-inline-start: var(--varia-space-1); border-inline-start-width: 1px; }
 .ssis-ed-label { display: inline-flex; align-items: center; height: 22px; min-height: 22px; line-height: var(--varia-line-xs); font-size: var(--varia-size-xs); font-weight: 600; color: var(--varia-descriptionForeground); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ssis-ed-label-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; height: 22px; min-height: 22px; min-width: 0; }
 .ssis-ed-label-row > .ssis-ed-label { height: auto; min-height: 0; min-width: 0; }
@@ -10001,7 +10030,6 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 .ssis-ed-inline-add { display: flex; align-items: center; gap: 6px; padding-top: 4px; }
 .ssis-ed-section-head > .ssis-ed-inline-add, .ssis-script-ed-fields .ssis-ed-inline-add { padding-top: 0; }
 .ssis-ed-inline-add > .ui-field { flex: 1; min-width: 0; height: 30px; min-height: 30px; box-sizing: border-box; padding: 0 var(--varia-space-2); }
-.ssis-ed-inline-add > select.ui-field { padding: 0 var(--varia-space-2) 0 6px; }
 .ssis-ed-inline-add > .ui-button { flex: none; height: 30px; min-height: 30px; box-sizing: border-box; padding: 0 var(--varia-space-3); }
 
 .ssis-ed-footer { flex: none; display: flex; align-items: center; gap: var(--varia-space-2); padding: 10px var(--varia-space-4); border-top: 1px solid var(--varia-panel-border); background: var(--varia-sideBar-background); }
@@ -10090,10 +10118,10 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 .ssis-exec-action-btn.is-copied { background: var(--varia-statusPill-successBackground); color: var(--varia-statusPill-successForeground); border-color: var(--varia-successForeground); font-weight: 600; }
 .ssis-exec-follow-btn.is-following { background: var(--varia-statusPill-runningBackground); color: var(--varia-statusPill-runningForeground); border-color: var(--varia-focusBorder); font-weight: 600; }
 .ssis-exec-follow-btn.is-paused { background: var(--varia-statusPill-warningBackground); color: var(--varia-statusPill-warningForeground); border-color: var(--varia-warningForeground); font-weight: 600; }
-.ssis-exec-filter-group { display: inline-flex; align-items: center; gap: 2px; flex: none; }
 .ssis-exec-filter-btn { height: 22px; padding: 0 8px; border-radius: var(--varia-radius-sm); border: 1px solid transparent; background: transparent; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); font-weight: 500; font-variant-numeric: tabular-nums; cursor: pointer; white-space: nowrap; }
 .ssis-exec-filter-btn:hover { background: var(--varia-list-hoverBackground); color: var(--varia-foreground); }
 .ssis-exec-filter-btn.is-active { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); font-weight: 600; }
+.ssis-exec-log-toolbar [aria-label="Output event filters"] .segmented-option { font-variant-numeric: tabular-nums; }
 .ssis-exec-meta-pid { font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); padding: 1px 7px; border-radius: var(--varia-radius-pill); background: var(--varia-badge-background); color: var(--varia-badge-foreground); flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ssis-exec-output-body { flex: 1; min-height: 0; overflow: auto; padding: 4px 0; font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); line-height: 18px; user-select: text; background: var(--varia-editor-background); }
 .ssis-exec-output-body:has(> .empty-state) { display: flex; flex-direction: column; }
@@ -10164,9 +10192,10 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 /* PR 7G: Unified Output & Problems Dock + ProblemsPanel */
 .ssis-dock-tabs { display: inline-flex; align-items: center; gap: 2px; flex: none; }
 .ssis-dock-tab { display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 8px; border: 1px solid transparent; border-radius: var(--varia-radius-sm); background: transparent; color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); cursor: pointer; white-space: nowrap; }
-/* Over the upper corner of the button's icon, to which it is aligned at the right, however many digits it has. */
+/* Reserve the widest count even while empty so a diagnostic never moves a toolbar action. */
+.ssis-run-btn.ssis-run-counted { padding-inline-end: 26px; }
 .ssis-run-btn, .ssis-dock-tab { position: relative; }
-.ssis-corner-count { position: absolute; top: -3px; right: calc(100% - 26px); display: flex; border-radius: var(--varia-radius-pill); background: var(--varia-editor-background); box-shadow: 0 0 0 1px var(--varia-editor-background); }
+.ssis-corner-count { position: absolute; top: -3px; right: -3px; display: flex; border-radius: var(--varia-radius-pill); background: var(--varia-editor-background); box-shadow: 0 0 0 1px var(--varia-editor-background); }
 .ssis-dock-tab > .ssis-corner-count { right: calc(100% - 28px); }
 .ssis-corner-count.is-dot { top: 1px; }
 .ssis-corner-count > .ssis-sub-tab-count { min-width: 14px; padding: 0 3px; line-height: 13px; text-align: center; }
@@ -11556,7 +11585,7 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
   flex-shrink: 0;
 }
 .ssis-dv-bar { gap: 4px; border-bottom: 1px solid var(--varia-editorGroup-border); background: var(--varia-editorGroupHeader-tabsBackground); }
-/* The counts give way first, then the title and the label of Pause, then buttons fold, and only then are the tabs cut below their share. */
+/* The column count gives way first, then the title and the label of Pause, then buttons fold, and only then are the tabs cut below their share. */
 .ssis-dv-bar > .ssis-dv-metrics { flex-shrink: 10000; }
 .ssis-dv-bar > .ssis-dv-iteration { flex-shrink: 1; min-width: 0; overflow: hidden; white-space: nowrap; }
 .ssis-dv-bar > .ssis-dv-tabs { flex-shrink: 0; max-width: 40%; }
@@ -13378,6 +13407,7 @@ button.ssis-dock-tab.is-active:hover:not(:disabled) {
 
 /* Portability Report Slide-Over Drawer */
 .ssis-port-drawer {
+  container: ssis-port / inline-size;
   flex: none;
   display: flex;
   flex-direction: column;
@@ -13401,6 +13431,7 @@ button.ssis-dock-tab.is-active:hover:not(:disabled) {
   align-items: center;
   gap: 6px;
   min-width: 0;
+  white-space: nowrap;
   font-size: var(--varia-size-xs);
   color: var(--varia-settings-headerForeground);
 }
@@ -13408,7 +13439,9 @@ button.ssis-dock-tab.is-active:hover:not(:disabled) {
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  min-width: 0;
   max-width: 170px;
+  overflow: hidden;
   padding: 1px 6px;
   border-radius: var(--varia-radius-sm);
   border: 1px solid var(--varia-panel-border);
@@ -13423,7 +13456,14 @@ button.ssis-dock-tab.is-active:hover:not(:disabled) {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+@container ssis-port (width < 320px) {
+  .ssis-port-drawer-hdr { padding-inline: var(--varia-space-2); }
+  .ssis-port-drawer-title { gap: var(--varia-space-1); }
+  .ssis-port-target-chip { padding-inline: var(--varia-space-1); }
+  .ssis-port-target-chip > [data-icon] { display: none; }
+}
 .ssis-port-elapsed {
+  white-space: nowrap;
   font-family: var(--varia-font-mono);
   font-size: var(--varia-size-xs);
   color: var(--varia-descriptionForeground);
@@ -13532,9 +13572,9 @@ button.ssis-dock-tab.is-active:hover:not(:disabled) {
 .ssis-port-count-chip {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: var(--varia-space-1);
   height: 22px;
-  padding: 0 7px;
+  padding: 0 var(--varia-space-1);
   border-radius: var(--varia-radius-sm);
   border: 1px solid var(--varia-panel-border);
   background: var(--varia-sideBar-background);
@@ -15111,7 +15151,8 @@ button.ssis-dock-tab.is-active:hover:not(:disabled) {
   overflow-y: auto;
 }
 .ssis-favorite-row {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   min-height: 24px;
   padding-right: 4px;
@@ -15122,7 +15163,8 @@ button.ssis-dock-tab.is-active:hover:not(:disabled) {
   transition: background var(--varia-motion-fast) var(--varia-motion-ease);
 }
 .ssis-favorite-main {
-  flex: 1;
+  grid-row: 1;
+  grid-column: 1 / -1;
   min-width: 0;
   height: 24px;
   padding: 0 6px 0 8px;
@@ -15161,18 +15203,25 @@ button.ssis-dock-tab.is-active:hover:not(:disabled) {
   flex: none;
   background: var(--varia-successForeground);
 }
+/* Share the row end with the open dot, keeping the buttons in the tab order in both directions. */
 .ssis-favorite-actions {
+  grid-row: 1;
+  grid-column: 2;
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  flex: none;
   opacity: 0;
-  visibility: hidden;
+  pointer-events: none;
 }
-.ssis-favorite-row:hover .ssis-favorite-actions,
-.ssis-favorite-row:focus-within .ssis-favorite-actions {
+.ssis-favorite-row:is(:hover, :focus-within) .ssis-favorite-main {
+  grid-column-end: 2;
+}
+.ssis-favorite-row:is(:hover, :focus-within):has(.ssis-favorite-act) .ssis-favorite-open-dot {
+  display: none;
+}
+.ssis-favorite-row:is(:hover, :focus-within) .ssis-favorite-actions {
   opacity: 1;
-  visibility: visible;
+  pointer-events: auto;
 }
 .ssis-favorite-act {
   width: 20px;
@@ -15329,13 +15378,16 @@ button.ssis-dock-tab.is-active:hover:not(:disabled) {
   flex-direction: column;
   gap: 2px;
 }
+.ssis-appearance-preview-name,
+.ssis-appearance-preview-meta {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .ssis-appearance-preview-name {
   font-size: var(--varia-size-sm);
   font-weight: 600;
   color: var(--varia-settings-headerForeground);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 .ssis-appearance-preview-meta {
   font-size: var(--varia-size-xs);
@@ -15772,7 +15824,14 @@ button.ui-button.query-bar-action.query-lock-button[data-blocked]:hover:not(:dis
 .tab-studio-ctrl-row label { font-weight: 500; }
 .tab-studio-hint { font-weight: 400; font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
 .tab-studio-ctrl-val { font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); color: var(--varia-list-highlightForeground); font-variant-numeric: tabular-nums; }
-.tab-studio-range { width: 100%; height: 4px; padding: 0; border: 0; background: transparent; cursor: pointer; }
+.tab-studio-range { width: 100%; height: 14px; margin: 0; border: 0; cursor: pointer; }
+/* Override the dialog's text field inset so the thumb travels the full width of the track. */
+.options-dialog input.tab-studio-range[type="range"] { padding: 0; }
+/* Paint only the distance the thumb's center travels. Keep the system slider in forced colors. */
+@media (forced-colors: none) {
+  .tab-studio-range { appearance: none; background: linear-gradient(to right, var(--varia-button-background) var(--tab-range-fill), var(--varia-input-border) var(--tab-range-fill)) center / calc(100% - 14px) 4px no-repeat; }
+  .tab-studio-range::-webkit-slider-thumb { appearance: none; width: 14px; height: 14px; border-radius: 50%; background: var(--varia-button-background); }
+}
 .tab-studio-swatch-row { display: flex; align-items: center; gap: var(--varia-space-1); flex-wrap: wrap; margin-top: var(--varia-space-0); }
 .tab-studio-swatch { width: 20px; height: 20px; padding: 0; border-radius: var(--varia-radius-sm); border: 1px solid var(--varia-button-border); cursor: pointer; }
 .tab-studio-swatch:hover:not(:disabled) { border-color: var(--varia-focusBorder); }
@@ -16314,7 +16373,7 @@ button.agent-job-diff-step-btn[aria-pressed="true"], .agent-job-diff-step-btn[ar
 .sql-fmt-rule-row[data-disabled="true"] { opacity: 0.58; }
 .sql-fmt-rule-info { overflow-wrap: anywhere; display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 auto; }
 .sql-fmt-rule-title-row { position: relative; display: flex; align-items: center; gap: var(--varia-space-1); flex-wrap: wrap; }
-.sql-fmt-rule-title-row > .options-row-dot { position: absolute; inset-inline-start: -7px; }
+.sql-fmt-rule-title-row > .options-row-dot { position: absolute; inset-inline-start: -10px; }
 .sql-fmt-rule-label { font-size: var(--varia-size-sm); font-weight: 500; color: var(--varia-foreground); }
 .sql-fmt-badge { display: inline-flex; align-items: center; padding: 0 5px; border-radius: var(--varia-radius-pill); font-size: var(--varia-size-xs); font-family: var(--varia-font-mono); background: var(--varia-badge-background); color: var(--varia-badge-foreground); line-height: 16px; }
 .sql-fmt-disabled-note { font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }

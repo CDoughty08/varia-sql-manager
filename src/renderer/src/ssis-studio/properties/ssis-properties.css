@@ -59,9 +59,11 @@
   transition: background var(--varia-motion-fast) var(--varia-motion-ease), color var(--varia-motion-fast) var(--varia-motion-ease);
 }
 
-.ssis-props-sort-btn.is-active {
-  background: var(--varia-list-activeSelectionBackground);
-  color: var(--varia-list-activeSelectionForeground);
+.ssis-props-sort-btn.is-active,
+.ssis-props-sort-btn.is-active:hover:not(:disabled) {
+  background: var(--varia-chip-activeBackground);
+  color: var(--varia-chip-activeForeground);
+  border-color: var(--varia-chip-activeBorder);
   transition: none;
 }
 

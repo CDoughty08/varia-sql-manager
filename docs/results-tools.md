@@ -114,7 +114,9 @@ to column commands in Tools > Options > Environment > Shortcuts.
   1 yet sort apart, filter apart and compare as changed. In the funnel's list, and its search, a value the grid rounds
   shows its exact digits (1.0000000000000002, or 0.30000000000000004 for 0.1E0 + 0.2E0).
 - With filters, the result's caption counts the rows kept ("34 of 100 rows") and lists each filter with a Remove button;
-  a column's funnel stays filled while that column has a filter.
+  a column's funnel stays filled while that column has a filter. An empty result says "No rows". If no rows match the
+  filters, **Clear Filters** in the grid restores the rows and keeps the sort. Keeping a sort on a windowed BigQuery
+  result runs a billed query after an estimate.
 - **Highlight** (grid menu) colors rows yellow, green, blue, purple or red, while the tab is open; the menu shows a chip of each color (macOS native menus show the names only); Ctrl+Shift+H applies the last color picked. A highlight follows its row by a
   unique key column (else the whole row) through sorting and re-runs; when a re-run loses the key column, the grid says so and **Clear All
   Highlights** starts again.
@@ -126,7 +128,8 @@ to column commands in Tools > Options > Environment > Shortcuts.
   and Save Results As follow the filtered rows.
 - A column header's funnel (**Filter Column Values…**, Alt+Down in a grid) lists every distinct value with its count,
   most frequent first or by value, as a checklist with a search and NULL as an entry; OK keeps the ticked values. It also
-  filters by a condition: equals, does not equal, between, is NULL, is not NULL.
+  filters by a condition such as Equals, Does not equal, Between, Is NULL or Is not NULL. For **Between**, choose the
+  lowest and highest values side by side. Both are included.
 - Beside the values, an **action list** changes with what you are doing, and each action shows how many values it
   touches: **Tick all**, **Untick all** and **Invert ticks**; with a search, **Tick the matches**, **Tick only the
   matches** (unticking every other value) and **Untick the matches**, with Tick all and Untick all apart; with two or more

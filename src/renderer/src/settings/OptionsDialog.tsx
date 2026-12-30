@@ -18,6 +18,7 @@ import SearchField from '../kit/SearchField'
 import DialogWindow, { closesDialogWindow, DialogHeading } from '../popouts/DialogWindow'
 import { trapFocus } from '../trap-focus'
 import {
+  onOptionsPage,
   ancestorIds, commitOptions, firstPage, labelParts, loadOptionsRailWidth,
   optionsRailLimits, pageForm, pendingSettingsCount, previewLineHeight, resetPage, resetSetting, rowNotes, saveOptionsRailWidth, setDraftValue, shortProblem,
   sqlSyntaxCssVars, ruleDescription, settingRow, followTheme, themePatchFrom, themePreferenceChanged, treeRows, unsavedSettings, validateDraft, valueProblem, type OptionsDraft, type RowDescription, type RowGroup, type SettingRow
@@ -54,9 +55,12 @@ const editorTabPage = 'textEditor.editorTabAndStatusBar'
 const remoteHostPage = 'integrationServices.remoteHost'
 /** Drawn by EditorTabOptionsPreview, not as plain rows. */
 const inTabStudio = (row: SettingRow) => row.key.startsWith('textEditor.editorTab.')
+const settingPrompt = 'Point at a setting, or move the focus to it, to see what it does.'
 const pagePrompts: Readonly<Record<string, string | ((platform: string) => string) | undefined>> = {
+  'environment.general': settingPrompt,
+  [hintAppearancePage]: settingPrompt,
   [formattingPage]: 'Point at a rule or a setting, or move the focus to it, to see what it does.',
-  [editorTabPage]: 'Point at a setting, or move the focus to it, to see what it does.',
+  [editorTabPage]: settingPrompt,
   [remoteHostPage]: platform => platform === 'win32'
     ? 'Set up the host on this computer, then pair the computers that may run packages on it. Save Policy saves the limits; pairing and switching the host on or off take effect at once.'
     : 'Only a Windows computer can be a host. To run packages on one from here, open Tools › SSIS Remote Execution Hosts…'
@@ -148,9 +152,13 @@ const FormRow = memo(function FormRow({ row, effective, error, focused, searchQu
   const onFocus = () => onFocusKey(key)
   const onBlur = () => onBlurKey(key)
   const onChange = (text: string) => onChangeKey(key, text)
-  const { prefix, own } = labelParts(def)
+  const { prefix, own, suffix } = labelParts(def)
   // Screen readers still hear the whole name.
-  const label = grouped && prefix ? <><span className="visually-hidden">{prefix}</span>{highlightText(own, searchQuery)}</> : highlightText(def.label, searchQuery)
+  const label = grouped ? <>
+    {prefix && <span className="visually-hidden">{prefix}</span>}
+    {highlightText(own, searchQuery)}
+    {suffix && <span className="visually-hidden">{suffix}</span>}
+  </> : highlightText(def.label, searchQuery)
   const descriptionSnippet = showDescriptionSnippet ? descriptionSnippetFor(def, searchQuery) : undefined
   const common = { id, disabled: row.disabled, 'data-setting': key, 'aria-description': [def.description, hint, effective].filter(Boolean).join(' ') || undefined, onFocus }
   // A number's problem takes its hint's place and a text's sits beside its label, so the row keeps its height.
@@ -220,7 +228,14 @@ const FormRow = memo(function FormRow({ row, effective, error, focused, searchQu
   && prev.onRevertKey === next.onRevertKey
 )
 
+const themeSectionKey = 'color-theme'
+const themeDescription: RowDescription = {
+  title: 'Color theme', text: 'Choose a mode and palette to preview the colors. Apply or OK saves your choice.', notes: []
+}
+
 interface ThemeSectionProps {
+  readonly onFocus: (control: HTMLElement) => void
+  readonly onHover: () => void
   readonly preference: ThemePreference
   readonly themes: readonly ThemeSummary[]
   readonly activeType: ThemeType
@@ -229,7 +244,7 @@ interface ThemeSectionProps {
   readonly onCommand?: (id: 'preferences.createTheme' | 'preferences.openThemesFolder') => void
 }
 
-function ThemeSection({ preference, themes, activeType, highlight, onChange, onCommand }: ThemeSectionProps) {
+function ThemeSection({ preference, themes, activeType, highlight, onChange, onCommand, onFocus, onHover }: ThemeSectionProps) {
   const usable = themes.filter(item => item.usable && item.types.includes(activeType))
   const currentId = preference[slotOf(activeType)]
   const darkVars = {
@@ -246,7 +261,7 @@ function ThemeSection({ preference, themes, activeType, highlight, onChange, onC
     '--swatch-line': lightSwatchTheme.colors['panel.border'],
     '--swatch-accent': lightSwatchTheme.colors['button.background']
   } as CSSProperties
-  return <section className="options-group" role="group" aria-label="Appearance and Theme">
+  return <section className="options-group" role="group" aria-label="Appearance and Theme" onPointerEnter={onHover} onFocus={event => { if (isElement(event.target)) onFocus(event.target) }}>
     <div className="options-section-head">
       <h4 className="options-category">{highlight('Color theme')}</h4>
       <p className="options-section-description">Choose a palette mode and theme, or follow your operating system.</p>
@@ -298,10 +313,10 @@ function SqlFontPreview({ fontSize, lineHeight, platform, theme }: { readonly fo
     </div>
     <pre className="options-sql-preview-code" style={codeStyle}><code>
       <span className="sql-ln">1</span><span className="sql-cm">-- Customer order totals for current quarter</span>{'\n'}
-      <span className="sql-ln">2</span><span className="sql-kw">SELECT TOP</span> (<span className="sql-num">25</span>) o.CustomerId, <span className="sql-fn">SUM</span>(o.TotalAmount) <span className="sql-kw">AS</span> Revenue{'\n'}
-      <span className="sql-ln">3</span><span className="sql-kw">FROM</span> dbo.Orders <span className="sql-kw">AS</span> o{'\n'}
-      <span className="sql-ln">4</span><span className="sql-kw">WHERE</span> o.Status = <span className="sql-str">'Completed'</span> <span className="sql-kw">AND</span> o.CreatedAt &gt;= <span className="sql-str">'2026-10-01'</span>{'\n'}
-      <span className="sql-ln">5</span><span className="sql-kw">GROUP BY</span> o.CustomerId <span className="sql-kw">ORDER BY</span> Revenue <span className="sql-kw">DESC</span>;
+      <span className="sql-ln">2</span><span className="sql-kw">SELECT TOP</span> (<span className="sql-num">25</span>) o<span className="sql-delimiter">.</span>CustomerId<span className="sql-delimiter">,</span> <span className="sql-fn">SUM</span>(o<span className="sql-delimiter">.</span>TotalAmount) <span className="sql-kw">AS</span> Revenue{'\n'}
+      <span className="sql-ln">3</span><span className="sql-kw">FROM</span> dbo<span className="sql-delimiter">.</span>Orders <span className="sql-kw">AS</span> o{'\n'}
+      <span className="sql-ln">4</span><span className="sql-kw">WHERE</span> o<span className="sql-delimiter">.</span>Status <span className="sql-op">=</span> <span className="sql-str">'Completed'</span> <span className="sql-kw sql-op">AND</span> o<span className="sql-delimiter">.</span>CreatedAt <span className="sql-op">&gt;=</span> <span className="sql-str">'2026-10-01'</span>{'\n'}
+      <span className="sql-ln">5</span><span className="sql-kw">GROUP BY</span> o<span className="sql-delimiter">.</span>CustomerId <span className="sql-kw">ORDER BY</span> Revenue <span className="sql-kw">DESC</span><span className="sql-delimiter">;</span>
     </code></pre>
   </div>
 }
@@ -324,7 +339,8 @@ function createHoverStore(): HoverStore {
   }
 }
 
-function OptionsDescriptionBar({ hover, rule, focusedRule, focused, rows, errors, prompt, fallbackTitle, fallbackText }: {
+function OptionsDescriptionBar({ hover, rule, focusedRule, focused, rows, errors, themeShown, prompt, fallbackTitle, fallbackText }: {
+  readonly themeShown: boolean
   readonly hover: HoverStore
   /** The SQL formatting rule under the pointer, and the one with the focus. */
   readonly rule: HoverStore
@@ -343,8 +359,9 @@ function OptionsDescriptionBar({ hover, rule, focusedRule, focused, rows, errors
   // What the pointer is on comes first, a rule or a setting, then what has the focus.
   const describedRule = (hovered ? undefined : hoveredRule ?? ruleWithFocus) as SqlFormatRuleKey | undefined
   const activeKey = hovered ?? focused
-  const describedRow = describedRule ? undefined : rows.find(row => row.key === activeKey) ?? (prompt ? undefined : rows[0])
-  const described: RowDescription = describedRule ? ruleDescription(describedRule) : describedRow
+  const describedTheme = themeShown && activeKey === themeSectionKey
+  const describedRow = describedRule || describedTheme ? undefined : rows.find(row => row.key === activeKey) ?? (prompt ? undefined : rows[0])
+  const described: RowDescription = describedRule ? ruleDescription(describedRule) : describedTheme ? themeDescription : describedRow
     ? { title: describedRow.def.label, text: describedRow.def.description, notes: rowNotes(describedRow.def) }
     : { title: fallbackTitle, text: prompt ?? fallbackText, notes: [] }
   const problem = describedRow && errors.get(describedRow.key)
@@ -367,21 +384,18 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
   const [edit, setEdit] = useState(() => startOptionsEdit(snapshot, settings.getStoredSnapshot()))
   const { draft, hints, base: stored } = edit
   const setDraft = useCallback((update: (current: OptionsDraft) => OptionsDraft) => setEdit(current => editOptions(current, update)), [])
-  const [themeDraft, setThemeDraft] = useState<ThemePreference>(() => storedTheme)
-  const baseTheme = useRef(storedTheme)
-  useEffect(() => {
+  const [themeEdit, setThemeEdit] = useState(() => ({ draft: storedTheme, base: storedTheme }))
+  // Follow untouched fields in the same render as the new colors, before the tree or footer can report a local edit.
+  const themeDraft = themeEdit.base === storedTheme ? themeEdit.draft : followTheme(themeEdit.draft, themeEdit.base, storedTheme)
+  useLayoutEffect(() => {
     const saved = settings.getStoredSnapshot()
     setEdit(current => followOptions(current, snapshot, saved))
   }, [snapshot, settings])
-  const themeDraftRef = useRef(themeDraft)
-  themeDraftRef.current = themeDraft
-  useEffect(() => {
-    const next = storedTheme, previous = baseTheme.current
-    baseTheme.current = next
-    const followed = followTheme(themeDraftRef.current, previous, next)
-    setThemeDraft(followed)
+  useLayoutEffect(() => {
+    if (themeEdit.base === storedTheme) return
+    setThemeEdit({ draft: themeDraft, base: storedTheme })
     // A preview shows what the draft selects, which a followed field may have changed.
-    if (previewing.current) showThemePreview(followed, next)
+    if (previewing.current) showThemePreview(themeDraft, storedTheme)
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [storedTheme])
   const mounted = useRef(true)
@@ -418,6 +432,8 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
   const [showMonacoPreview, setShowMonacoPreview] = useState(true)
   const [appearanceId, setAppearanceId] = useState<LabelId>(() => appearanceHint(setting) ?? 'outputType')
   const [focused, setFocused] = useState<string>()
+  // The cards and palette share one description, but dismissing an error returns to the individual control.
+  const themeFocus = useRef<HTMLElement | null>(null)
   const [hoverStore] = useState(createHoverStore)
   const [ruleStore] = useState(createHoverStore)
   const [focusedRuleStore] = useState(createHoverStore)
@@ -562,13 +578,13 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
   const pendingSettings = useMemo(() => pendingSettingsCount(stored, draft), [stored, draft])
   const themePatch = themeState ? themePatchFrom(storedTheme, themeDraft) : undefined
   const totalPending = pendingSettings + (themePatch ? 1 : 0) + stagedShortcuts
+  useEffect(() => { if (totalPending === 0) setConfirmClose(false) }, [totalPending])
 
   useEffect(() => { settings.showedPage(page) }, [settings, page])
   // Every page, and every search, starts at its top. A layout effect, so a field focused below still scrolls into view.
   const content = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
-    const scroller = content.current?.closest('.options-page')
-    if (scroller) scroller.scrollTop = 0
+    if (content.current) content.current.scrollTop = 0
   }, [page, browseScope, query, modifiedOnly])
   useEffect(() => { if (focusId && tree.current?.contains(tree.current.ownerDocument.activeElement)) tree.current.querySelector<HTMLElement>(`[data-page="${focusId}"]`)?.focus() }, [focusId])
   useEffect(() => {
@@ -667,7 +683,7 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
     setConfirmClose(false)
   }
   const previewThemePreference = (next: ThemePreference) => {
-    setThemeDraft(next)
+    setThemeEdit({ draft: next, base: storedTheme })
     setNotice('')
     setConfirmClose(false)
     showThemePreview(next, storedTheme)
@@ -809,7 +825,6 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
       return
     }
     if (keepOpen) {
-      baseTheme.current = activeThemePatch ? { ...baseTheme.current, ...activeThemePatch } : baseTheme.current
       if (shortcutFile) {
         const savedRevision = shortcuts.getSnapshot().revision
         setShortcutEdit(current => ({
@@ -886,7 +901,7 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
       {isHintPage(form.page.id) && <HintActions first={group.rows[0].key} onEdit={changeHints} />}
     </div>}
     <div className="options-grid">
-      {group.rows.map(row => <FormRow key={row.key} row={row} error={errors.get(row.key)} focused={row.key === focused} searchQuery={searchQuery} grouped appliesOnPage={!!pageApplies} effective={effectiveModeSummary(hints, row.key)}
+      {group.rows.map(row => <FormRow key={row.key} row={row} error={errors.get(row.key)} focused={row.key === focused} searchQuery={searchQuery} grouped appliesOnPage={!!pageApplies} effective={effectiveModeSummary(hints, row.key, 'grouped')}
         onFocusKey={focusRow} onHoverKey={hoverRow} onBlurKey={checkRow} onChangeKey={change} onResetKey={resetOneSetting} />)}
     </div>
   </section>)
@@ -908,6 +923,11 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
     })
   } : undefined
 
+  const themeSection = themeState && (showingUnified ? unifiedEntries.some(entry => entry.showTheme) : form.provider === 'theme') &&
+    <ThemeSection preference={themeDraft} themes={themeState.themes} activeType={effectiveTypeFor(themeDraft, themeState.active.type)} highlight={highlight}
+      onChange={previewThemePreference} onCommand={runThemeCommand} onHover={() => hoverStore.set(themeSectionKey)}
+      onFocus={control => { themeFocus.current = control; clearHover(); setFocused(themeSectionKey) }} />
+
   const pendingParts: string[] = []
   if (pendingSettings) pendingParts.push(`${pendingSettings} ${pendingSettings === 1 ? 'setting' : 'settings'}`)
   if (themePatch) pendingParts.push('1 theme preference')
@@ -919,7 +939,8 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
     setError('')
     focusFirst([
       clashingGesture && formElement?.querySelector<HTMLElement>(`tr[data-gesture="${CSS.escape(clashingGesture)}"] select`),
-      focused && formElement?.querySelector<HTMLElement>(`#${CSS.escape(controlId(focused))}`),
+      focused === themeSectionKey ? themeFocus.current : focused && formElement?.querySelector<HTMLElement>(`#${CSS.escape(controlId(focused))}`),
+      focused === themeSectionKey && formElement?.querySelector<HTMLElement>('.options-theme-card[aria-checked="true"]'),
       formElement?.querySelector<HTMLElement>('.shortcuts-page select, .shortcuts-page input, .shortcuts-page button'),
       okButton.current
     ].map(target => target || undefined))
@@ -945,7 +966,6 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
     <ResizableSplit
       className="options-body"
       railClassName="options-nav"
-      mainClassName="options-page"
       side="left"
       defaultWidth={optionsRailLimits.defaultWidth}
       minWidth={optionsRailLimits.minWidth}
@@ -971,7 +991,7 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
           : <ul ref={tree} className="options-pages" role="tree" aria-label="Options pages" onKeyDown={treeKeyDown}>
             {rows.map(row => {
               const count = pageCounts.get(row.page.id)
-              const hasMod = unsavedList.some(def => def.page === row.page.id) || (row.page.id === 'environment.general' && unsavedTheme) || (row.page.id === shortcutsPage && stagedShortcuts > 0)
+              const hasMod = unsavedList.some(def => onOptionsPage(def, row.page.id)) || (row.page.id === 'environment.general' && unsavedTheme) || (row.page.id === shortcutsPage && stagedShortcuts > 0)
               return <li key={row.page.id} role="treeitem" aria-label={row.page.title} aria-level={row.level} aria-expanded={row.expandable ? row.expanded : undefined} aria-selected={!showingUnified && row.page.id === page}
                 tabIndex={row.page.id === focusId ? 0 : -1} data-page={row.page.id} data-count={count ? String(count) : undefined} data-modified={hasMod || undefined}
                 style={{ paddingLeft: 12 + (row.level - 1) * 14 }}
@@ -983,7 +1003,7 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
           </ul>}
       </>}
     >
-      <div ref={content} style={{ display: 'contents' }} inert={saving}>
+      <div ref={content} className="options-page" inert={saving}>
         {showingUnified ? <>
           <h3 className="options-heading">
             <span className="options-title">{searchResult ? 'Search Results' : 'Modified Settings'}</span>
@@ -994,7 +1014,7 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
               {unifiedEntries.map(entry => <div key={entry.pageId} className="options-search-group">
                 <button type="button" className="options-search-crumb" data-page={entry.pageId} onClick={() => openFromPage(entry.pageId)}>{entry.path} ›</button>
                 {entry.appearance && <MatchingHints {...entry.appearance} onSelect={selectAppearance} />}
-                {entry.showTheme && themeState && <ThemeSection preference={themeDraft} themes={themeState.themes} activeType={effectiveTypeFor(themeDraft, themeState.active.type)} highlight={highlight} onChange={previewThemePreference} onCommand={runThemeCommand} />}
+                {entry.showTheme && themeSection}
                 {entry.settings.length > 0 && <div className="options-grid">
                   {entry.settings.map(row => <FormRow key={row.key} row={row} error={errors.get(row.key)} focused={row.key === focused} searchQuery={searchQuery} showDescriptionSnippet={!!searchResult} effective={effectiveModeSummary(hints, row.key)}
                     onFocusKey={focusRow} onHoverKey={hoverRow} onBlurKey={checkRow} onChangeKey={change} onResetKey={resetOneSetting}
@@ -1027,9 +1047,7 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
             ? <ShortcutsPage draft={shortcutDraft} stored={shortcutEdit.base.file} platform={platform} files={shortcuts} capture={capture} linked={linked} onOpenPage={openFromPage}
               salvaged={shortcutsState.salvaged ? shortcutsState.notice ?? '' : undefined} onStatus={setNotice} revealGesture={revealGesture} onGestureRevealed={gestureRevealed} overlayAlert={shortcutsOverlayAlert} onChange={next => { setShortcutDraft(next); setError(''); setNotice(''); setConfirmClose(false) }} />
             : <div className="options-form" onPointerLeave={clearHover}>
-                {form.provider === 'theme' && (themeState
-                  ? <ThemeSection preference={themeDraft} themes={themeState.themes} activeType={effectiveTypeFor(themeDraft, themeState.active.type)} highlight={highlight} onChange={previewThemePreference} onCommand={runThemeCommand} />
-                  : <p className="options-note">{highlight('Color theme')}: View › Theme</p>)}
+                {form.provider === 'theme' && (themeSection || <p className="options-note">{highlight('Color theme')}: View › Theme</p>)}
                 {form.page.id === 'textEditor.monacoAdvanced' && <div className="options-monaco-header">
                   <div className="options-monaco-toolbar">
                     <div className="chip-group dense options-monaco-sections" role="group" aria-label="Monaco Advanced sections">
@@ -1059,12 +1077,12 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
               </div>}
         </>}
       </div>
+      {showDescription && (problems
+        ? <div className="options-description options-description-status">{problems}</div>
+        : <OptionsDescriptionBar themeShown={!!themeSection} hover={hoverStore} rule={ruleStore} focusedRule={focusedRuleStore} focused={focused} rows={showingUnified ? unifiedRows : visibleRows} errors={errors}
+          fallbackTitle={showingUnified ? (searchResult ? 'Search Results' : 'Modified Settings') : form.page.title}
+          prompt={showingUnified ? undefined : pagePrompt(form.page.id, platform)} fallbackText={showingUnified ? unifiedFallbackText : form.page.description ?? ''} />)}
     </ResizableSplit>
-    {showDescription && (problems
-      ? <div className="options-description options-description-status">{problems}</div>
-      : <OptionsDescriptionBar hover={hoverStore} rule={ruleStore} focusedRule={focusedRuleStore} focused={focused} rows={showingUnified ? unifiedRows : visibleRows} errors={errors}
-        fallbackTitle={showingUnified ? (searchResult ? 'Search Results' : 'Modified Settings') : form.page.title}
-        prompt={showingUnified ? undefined : pagePrompt(form.page.id, platform)} fallbackText={showingUnified ? unifiedFallbackText : form.page.description ?? ''} />)}
     <DialogFooter
       leading={!showingUnified && form.page.layout !== 'shortcuts' && form.page.id !== remoteHostPage ? <button type="button" className="ui-button" data-control-variant="secondary" disabled={saving} onClick={() => {
         setDraft(current => resetPage(current, page, platform))
@@ -1080,7 +1098,7 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
         <button ref={okButton} className="ui-button primary" type="submit" disabled={saving}>OK</button>
         <button className="ui-button" data-control-variant="secondary" type="button" disabled={saving} onClick={requestClose}>Cancel</button>
       </>}
-      confirm={confirmClose ? {
+      confirm={confirmClose && totalPending > 0 ? {
         message: `You have ${totalPending} unsaved ${totalPending === 1 ? 'change' : 'changes'}. Discard changes?`,
         disabled: saving,
         onKeep: dismissConfirmClose,

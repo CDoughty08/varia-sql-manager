@@ -8,7 +8,7 @@ interface CornerCountProps {
 }
 
 /**
- * How many errors a view has, or else warnings, or else other messages, over the corner of its button's icon. It takes
+ * How many errors a view has, or else warnings, or else other messages, at the corner of its button. It takes
  * no width, so what is beside the button stays put as a run or a check changes the count. The tooltip has all the counts.
  */
 export default function CornerCount({ errors = 0, warnings = 0, info = 0 }: CornerCountProps) {

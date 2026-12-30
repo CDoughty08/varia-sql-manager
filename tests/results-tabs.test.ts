@@ -219,9 +219,10 @@ describe('results as tabs', () => {
     const small = tabsNeed({ ...tab, settled })
     expect(small).toBeLessThan(g.resultTabsHeight + floor)
     expect(small).toBeGreaterThan(g.resultTabsHeight)
-    // The strip's divider stops before an empty result's row of tabs would fold away, as it does in the room it needs.
+    // A completed empty result now has as much room for its message as a one-row set has for its row and summary.
     settled.set(`${tab.sets[0].descriptor.generation}:${tab.sets[0].descriptor.resultId}`, { rows: 0, strip: false })
-    expect(tabsFold(tabsNeed({ ...tab, settled }), scrollbarSize(), false)).toBe('none')
+    expect(tabsNeed({ ...tab, settled })).toBe(small)
+    expect(tabsFold(tabsNeed({ ...tab, settled }), scrollbarSize(), false)).toBeUndefined()
     const empty = tabsLeast({ ...tab, settled })
     expect(tabsFold(empty, scrollbarSize(), false)).toBeUndefined()
     // A comparison shows its toolbar over the same rows.

@@ -277,14 +277,14 @@ export default function StartPage({
         </button>
 
         <button type="button" className="ssis-start-card" onClick={onNewProject}>
-          <span className="ssis-start-card-icon tone-success" aria-hidden="true"><Icon name="add" /></span>
+          <span className="ssis-start-card-icon tone-accent" aria-hidden="true"><Icon name="add" /></span>
           <span className="ssis-start-card-title">New SSIS Project</span>
           <span className="ssis-start-card-desc">Scaffold a Clean-Git <code>.dtproj</code> (Project or Package model) with externalized C# scripts and <code>.varia.json</code> layouts.</span>
           <span className="ssis-start-card-foot"><span>Create project</span><Icon name="arrow-right" /></span>
         </button>
 
         <button type="button" className="ssis-start-card" onClick={onImportSsisdb}>
-          <span className="ssis-start-card-icon tone-info" aria-hidden="true"><Icon name="ssis-import" /></span>
+          <span className="ssis-start-card-icon tone-accent" aria-hidden="true"><Icon name="ssis-import" /></span>
           <span className="ssis-start-card-title">Import from SSISDB / .ispac</span>
           <span className="ssis-start-card-desc">Pull a deployed catalog project directly from a live Varia SQL connection or unpack a local <code>.ispac</code> archive.</span>
           <span className="ssis-start-card-foot">
@@ -294,7 +294,7 @@ export default function StartPage({
         </button>
 
         <button type="button" className="ssis-start-card" onClick={onOpenStandalone}>
-          <span className="ssis-start-card-icon tone-purple" aria-hidden="true"><Icon name="file-code" /></span>
+          <span className="ssis-start-card-icon tone-accent" aria-hidden="true"><Icon name="file-code" /></span>
           <span className="ssis-start-card-title">Open Standalone .dtsx</span>
           <span className="ssis-start-card-desc">Inspect, edit, trace column lineage, or run a single <code>.dtsx</code> package immediately without creating a solution.</span>
           <span className="ssis-start-card-foot"><span>Quick inspect</span><Icon name="arrow-right" /></span>

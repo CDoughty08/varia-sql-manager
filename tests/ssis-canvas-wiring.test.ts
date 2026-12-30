@@ -310,7 +310,10 @@ describe('a run of the package designer', () => {
     expect(panel()!.textContent).toContain(waiting)
     expect([chip(), off('Pause')]).toEqual(['Ready', false])
     await meta('run-2')
-    expect(panel()!.textContent).toContain('0 shown / 0 seen')
+    const controls = panel()!.querySelector('[aria-label="Live Data Viewer controls"]')!
+    expect(controls.querySelector('[role="tab"][aria-selected="true"] .ssis-sub-tab-count')?.textContent).toBe('0')
+    expect(controls.querySelector('.ssis-dv-metrics')?.textContent).toBe('1 col')
+    expect(controls.textContent).not.toMatch(/shown|seen/)
   })
 
   it('shows the first task it reaches when it opens the output, and only then', async () => {

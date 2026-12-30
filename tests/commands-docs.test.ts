@@ -23,6 +23,10 @@ describe('generated command documentation', () => {
     expect(icon('explorer.bigQueryProperties')).toBe(icon('explorer.properties'))
     expect(icon('explorer.bigQueryTimeTravelClone')).not.toBe(icon('explorer.copyName'))
   })
+  it('distinguishes hiding a column from showing all columns', () => {
+    expect(commandDescriptor('output.hideColumn').icon).toBe('eye-closed')
+    expect(commandDescriptor('output.showAllColumns').icon).toBe('eye')
+  })
 
   it('shows each platform\'s keys and marks native ones', () => {
     expect(docs).toContain('| New Query | `file.new` | Ctrl+N | Ctrl+N | ⌘N | `!documentBusy` | File › New Query |')

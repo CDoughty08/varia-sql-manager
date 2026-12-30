@@ -864,6 +864,14 @@ try {
   await messagesStrip(page).click()
   await expect(messagesStrip(page)).toHaveAttribute('aria-expanded', 'true')
   await expect.poll(() => inView(errorMessages(page).first())).toBe(true)
+  // The last few lines can leave less than a line of scroll room. No message should straddle the strip's top.
+  await expect.poll(() => messageLines(page).evaluateAll(lines => {
+    const top = lines[0]?.closest('[role="log"]').getBoundingClientRect().top
+    return lines.length > 0 && lines.every(line => {
+      const box = line.getBoundingClientRect()
+      return box.bottom <= top + 1 || box.top >= top - 1
+    })
+  })).toBe(true)
   await messagesStrip(page).click()
   // Size the stack itself for a caption, a header and three rows. A short single result yields its caption.
   await resize(1024, 700)
@@ -1998,6 +2006,8 @@ try {
   await outputTab(/^Messages/).click()
   await expect(messageLines(page).filter({ hasText: 'Message 1' }).first()).toBeInViewport()
   await run('-- varia-fake: sets=W1*0')
+  await outputTab(/^Results/).click()
+  await expect(outputPane(page).getByRole('status').filter({ hasText: /^No rows$/ })).toBeVisible()
   await outputTab(/^Messages/).click()
   await expect(messages(page)).toContainText('Commands completed successfully.')
   // Ctrl+A in Messages is the catalogue's output.selectAll (messagesFocus): it selects only the Monaco Messages model text,
@@ -2748,8 +2758,8 @@ try {
   // highest selected value and to duplicates; the caption counts the rows kept and lists each filter, named by its values,
   // with a Remove button, and Clear filters takes them all off. W1's active is 1 for every third id; its score is NULL for
   // ids ending in 4 or 9.
-  const filterMenu = async (row, column, name) => {
-    await cell(row, column).click({ button: 'right' })
+  const filterMenu = async (row, column, name, of = grid()) => {
+    await cell(row, column, of).click({ button: 'right' })
     await outputMenu.getByRole('menuitem', { name: 'Filter', exact: true }).click()
     await page.getByRole('menu', { name: 'Filter', exact: true }).getByRole('menuitem', { name, exact: true }).click()
   }
@@ -2805,6 +2815,26 @@ try {
   await idInView()
   await expect(cell(1, 0)).toHaveText('1')
   console.log('Results checks: the Filter submenu filters by selected values, NULL, a range and duplicates; the caption counts the rows and removes and clears filters.')
+  // Stacked sets shrink to fit their rows. A visible text box can still be clipped between the header and scrollbar.
+  const insideGridBody = locator => locator.evaluate((element, parts) => {
+    const scroll = element.closest(parts.frame).querySelector(parts.scroller), head = scroll.querySelector(parts.head)
+    const box = element.getBoundingClientRect()
+    return !!head && box.height > 0 && box.top >= head.getBoundingClientRect().bottom && box.bottom <= scroll.getBoundingClientRect().top + scroll.clientHeight
+  }, gridPart)
+  await run('-- varia-fake: sets=W1*0,W1*1')
+  const noRows = outputPane(page).getByRole('status').filter({ hasText: /^No rows$/ })
+  await expect.poll(() => insideGridBody(noRows)).toBe(true)
+  const secondGrid = grid('Result 2')
+  await cell(0, 0, secondGrid).click()
+  await filterMenu(0, 0, 'Exclude Selected Values', secondGrid)
+  const noMatches = outputPane(page).getByRole('status').filter({ hasText: /^No rows match the filters$/ })
+  const clearEmpty = outputPane(page).getByRole('button', { name: 'Clear Filters', exact: true })
+  await expect.poll(() => insideGridBody(noMatches)).toBe(true)
+  await expect.poll(() => insideGridBody(clearEmpty)).toBe(true)
+  await clearEmpty.click()
+  await expect(noMatches).toHaveCount(0)
+  await expect(secondGrid).toBeFocused()
+  await expect(cell(0, 0, secondGrid)).toHaveText('0')
   // A named result's caption: its filter's words give way before its name, and its number before its row count.
   await run('-- varia-fake: sets=W1*100 names=Orders%20by%20region')
   const named = namedResultGrid(page, 'Orders by region', 1), namedToggle = resultToggle(page, 'Orders by region, Result 1')
@@ -2865,6 +2895,9 @@ try {
   const funnelBox = await funnel('name').boundingBox()
   if (!await across(funnelBox)) throw new Error(`The funnel popover covers its column: ${JSON.stringify(funnelBox)}`)
   const grip = await funnel('name').locator(gridPart.funnelGrip).boundingBox()
+  // Inset the strokes from the rounded corner without shrinking the pointer target.
+  expect([grip.width, grip.height]).toEqual([12, 12])
+  await expect(funnel('name').locator(gridPart.funnelGrip)).toHaveCSS('background-size', '9px 9px')
   const towards = grip.x > funnelBox.x + funnelBox.width / 2 ? 1 : -1
   await page.mouse.move(grip.x + grip.width / 2, grip.y + grip.height / 2)
   await page.mouse.down()
@@ -2971,6 +3004,13 @@ try {
   await expect(funnel('id').getByRole('listbox', { name: 'Values', exact: true }).getByRole('option').first()).toBeDisabled()
   await funnel('id').getByRole('combobox', { name: 'Lowest value', exact: true }).selectOption({ label: '2' })
   await funnel('id').getByRole('combobox', { name: 'Highest value', exact: true }).selectOption({ label: '13' })
+  const [orderBox, conditionBox, lowBox, highBox] = await Promise.all(['Order values by', 'Condition', 'Lowest value', 'Highest value'].map(name =>
+    funnel('id').getByRole('combobox', { name, exact: true }).boundingBox()))
+  expect(new Set([orderBox.height, conditionBox.height, lowBox.height, highBox.height]).size).toBe(1)
+  expect(lowBox.y).toBeGreaterThanOrEqual(conditionBox.y + conditionBox.height)
+  expect(highBox.y).toBe(lowBox.y)
+  expect(highBox.x).toBeGreaterThan(lowBox.x + lowBox.width)
+  expect(Math.abs(lowBox.width - highBox.width)).toBeLessThanOrEqual(1)
   await funnel('id').getByRole('button', { name: 'OK', exact: true }).click()
   await expect(caption).toContainText('8 of 100 rows')
   await expect(filterList).toContainText("id between '2' and '13'")
