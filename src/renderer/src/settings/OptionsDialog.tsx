@@ -4,7 +4,7 @@ import { pageById, pagePath, settingDef, settingPages, visibleSettings, type Set
 import { defaultThemePreference } from '../../../shared/theme/format'
 import { builtinThemes } from '../../../shared/theme/palette'
 import { resolveBuiltin } from '../../../shared/theme/resolve'
-import { themeChoice } from '../../../shared/theme/choice'
+import { currentThemePatch, themeChoice } from '../../../shared/theme/choice'
 import type { ThemeMode, ThemePreference, ThemePreview, ThemeState, ThemeSummary, ThemeType } from '../../../shared/theme/types'
 import { editorFontFamily } from '../fonts'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
@@ -79,8 +79,8 @@ const themeModes: readonly { readonly mode: ThemeMode; readonly label: string; r
 ]
 const systemPrefersDark = () => typeof matchMedia === 'function' && matchMedia('(prefers-color-scheme: dark)').matches
 const slotOf = (type: ThemeType) => type === 'dark' ? 'darkTheme' as const : 'lightTheme' as const
-const effectiveTypeFor = (preference: ThemePreference, fallback: ThemeType = 'dark'): ThemeType =>
-  preference.mode === 'system' ? (typeof matchMedia === 'function' ? (systemPrefersDark() ? 'dark' : 'light') : fallback) : preference.mode
+const effectiveTypeFor = (preference: ThemePreference, systemType?: ThemeType): ThemeType =>
+  preference.mode === 'system' ? systemType ?? (systemPrefersDark() ? 'dark' : 'light') : preference.mode
 
 /** Fonts and Colors names the display item its rows are for, as SSMS's "Show settings for" list does (fixed for now). */
 const groupHeading = (pageId: string, label: string) => pageId === 'environment.fontsAndColors' ? `Show settings for: ${label}` : label
@@ -385,20 +385,32 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
   const [edit, setEdit] = useState(() => startOptionsEdit(snapshot, settings.getStoredSnapshot()))
   const { draft, hints, base: stored } = edit
   const setDraft = useCallback((update: (current: OptionsDraft) => OptionsDraft) => setEdit(current => editOptions(current, update)), [])
-  const [themeEdit, setThemeEdit] = useState(() => ({ draft: storedTheme, base: storedTheme }))
+  const modeChoiceId = themeState?.modeChoiceId ?? 0
+  const [themeEdit, setThemeEdit] = useState(() => ({ draft: storedTheme, base: storedTheme, modeChoiceId }))
+  const modeChosen = modeChoiceId !== themeEdit.modeChoiceId
+  // Main already resolved Follow System. The snapshot can still show a preview and matchMedia can lag the native change.
+  const systemType = storedTheme.mode === 'system' ? theme?.state?.active.type : undefined
   // Follow untouched fields in the same render as the new colors, before the tree or footer can report a local edit.
-  const themeDraft = themeEdit.base === storedTheme ? themeEdit.draft : followTheme(themeEdit.draft, themeEdit.base, storedTheme)
+  const themeDraft = themeEdit.base === storedTheme && !modeChosen ? themeEdit.draft : followTheme(themeEdit.draft, themeEdit.base, storedTheme, modeChosen)
   useLayoutEffect(() => {
     const saved = settings.getStoredSnapshot()
     setEdit(current => followOptions(current, snapshot, saved))
   }, [snapshot, settings])
   useLayoutEffect(() => {
-    if (themeEdit.base === storedTheme) return
-    setThemeEdit({ draft: themeDraft, base: storedTheme })
-    // A preview shows what the draft selects, which a followed field may have changed.
-    if (previewing.current) showThemePreview(themeDraft, storedTheme)
+    if (themeEdit.base === storedTheme && !modeChosen) return
+    setThemeEdit({ draft: themeDraft, base: storedTheme, modeChoiceId })
+    // Keep the radio group's single tab stop and its focus together when the main window changes modes.
+    const active = formElement?.ownerDocument.activeElement
+    if (themeDraft.mode !== themeEdit.draft.mode && active?.matches('.options-theme-card[aria-checked="false"]') && formElement?.contains(active)) {
+      formElement.querySelector<HTMLElement>('.options-theme-card[aria-checked="true"]')?.focus({ preventScroll: true })
+    }
+    if (previewing.current) {
+      // Show the chosen mode immediately, even if resolving a pending custom palette takes longer.
+      if (modeChosen) clearPreview()
+      showThemePreview(themeDraft, storedTheme)
+    }
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [storedTheme])
+  }, [storedTheme, modeChoiceId])
   const mounted = useRef(true)
   useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
 
@@ -684,7 +696,7 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
     setConfirmClose(false)
   }
   const previewThemePreference = (next: ThemePreference) => {
-    setThemeEdit({ draft: next, base: storedTheme })
+    setThemeEdit({ draft: next, base: storedTheme, modeChoiceId })
     setNotice('')
     setConfirmClose(false)
     showThemePreview(next, storedTheme)
@@ -693,7 +705,7 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
   const showThemePreview = (next: ThemePreference, stored: ThemePreference) => {
     if (!themeState) return
     if (!themePreferenceChanged(next, stored)) { clearPreview(); return }
-    const variant = effectiveTypeFor(next, themeState.active.type)
+    const variant = effectiveTypeFor(next, systemType)
     const id = next[slotOf(variant)]
     const targetId = themeState.themes.some(item => item.id === id && item.usable && item.types.includes(variant)) ? id : builtinThemes[variant].id
     const target: ThemePreview = { id: targetId, type: variant }
@@ -810,7 +822,10 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
         })
       },
       saveTheme: async next => {
-        const res = await window.varia.setThemePreference(next)
+        // A menu choice can supersede the captured mode while settings.update is in flight.
+        const pending = currentThemePatch(next, modeChoiceId, theme.getSnapshot().modeChoiceId ?? 0)
+        if (!pending) return
+        const res = await window.varia.setThemePreference(pending.mode ? { ...pending, expectedModeChoiceId: modeChoiceId } : pending)
         if (!res.ok) throw new Error(res.error)
         theme?.receive(res.value)
         clearPreview()
@@ -925,7 +940,7 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
   } : undefined
 
   const themeSection = themeState && (showingUnified ? unifiedEntries.some(entry => entry.showTheme) : form.provider === 'theme') &&
-    <ThemeSection preference={themeDraft} themes={themeState.themes} activeType={effectiveTypeFor(themeDraft, themeState.active.type)} highlight={highlight}
+    <ThemeSection preference={themeDraft} themes={themeState.themes} activeType={effectiveTypeFor(themeDraft, systemType)} highlight={highlight}
       onChange={previewThemePreference} onCommand={runThemeCommand} onHover={() => hoverStore.set(themeSectionKey)}
       onFocus={control => { themeFocus.current = control; clearHover(); setFocused(themeSectionKey) }} />
 
