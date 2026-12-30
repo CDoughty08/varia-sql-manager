@@ -122,7 +122,8 @@ public static class SsisEnvSyncScriptGenerator
         out string canonicalLiteral,
         out int precision,
         out int scale,
-        out string? error)
+        out string? error,
+        bool sensitive = false)
     {
         canonicalLiteral = string.Empty;
         precision = 0;
@@ -134,6 +135,9 @@ public static class SsisEnvSyncScriptGenerator
             error = "Decimal value cannot be empty.";
             return false;
         }
+
+        string InvalidDecimalError() =>
+            sensitive ? "Invalid Decimal value (sensitive value redacted)." : $"Invalid Decimal literal '{raw}'.";
 
         var trimmed = raw.Trim();
         var isNegative = false;
@@ -151,7 +155,7 @@ public static class SsisEnvSyncScriptGenerator
         var body = trimmed[idx..];
         if (body.Length == 0)
         {
-            error = $"Invalid Decimal literal '{raw}'.";
+            error = InvalidDecimalError();
             return false;
         }
 
@@ -162,7 +166,7 @@ public static class SsisEnvSyncScriptGenerator
         {
             if (body.IndexOf('.', dotIndex + 1) >= 0)
             {
-                error = $"Invalid Decimal literal '{raw}'.";
+                error = InvalidDecimalError();
                 return false;
             }
             intPart = body[..dotIndex];
@@ -176,7 +180,7 @@ public static class SsisEnvSyncScriptGenerator
 
         if (intPart.Length == 0 && fracPart.Length == 0)
         {
-            error = $"Invalid Decimal literal '{raw}'.";
+            error = InvalidDecimalError();
             return false;
         }
 
@@ -184,7 +188,7 @@ public static class SsisEnvSyncScriptGenerator
         {
             if (ch is < '0' or > '9')
             {
-                error = $"Invalid Decimal literal '{raw}'.";
+                error = InvalidDecimalError();
                 return false;
             }
         }
@@ -192,7 +196,7 @@ public static class SsisEnvSyncScriptGenerator
         {
             if (ch is < '0' or > '9')
             {
-                error = $"Invalid Decimal literal '{raw}'.";
+                error = InvalidDecimalError();
                 return false;
             }
         }
@@ -211,7 +215,9 @@ public static class SsisEnvSyncScriptGenerator
         var totalDigits = intDigits + scale;
         if (totalDigits > MaxDecimalPrecision)
         {
-            error = $"Decimal literal '{raw}' requires {totalDigits.ToString(CultureInfo.InvariantCulture)} digits, exceeding SQL Server decimal(38, s).";
+            error = sensitive
+                ? "Sensitive Decimal value exceeds SQL Server decimal(38, s) precision."
+                : $"Decimal literal '{raw}' requires {totalDigits.ToString(CultureInfo.InvariantCulture)} digits, exceeding SQL Server decimal(38, s).";
             return false;
         }
 
@@ -233,7 +239,8 @@ public static class SsisEnvSyncScriptGenerator
         string? rawValue,
         out string castExpression,
         out string? errorCode,
-        out string? errorMessage)
+        out string? errorMessage,
+        bool sensitive = false)
     {
         castExpression = string.Empty;
         errorCode = null;
@@ -260,7 +267,9 @@ public static class SsisEnvSyncScriptGenerator
                 if (value.Length > MaxStringVariantChars)
                 {
                     errorCode = "STRING_TOO_LONG";
-                    errorMessage = $"String value length ({value.Length.ToString(CultureInfo.InvariantCulture)}) exceeds the 4,000-character sql_variant nvarchar(4000) limit.";
+                    errorMessage = sensitive
+                        ? "Sensitive String value exceeds the 4,000-character sql_variant nvarchar(4000) limit."
+                        : $"String value length ({value.Length.ToString(CultureInfo.InvariantCulture)}) exceeds the 4,000-character sql_variant nvarchar(4000) limit.";
                     return false;
                 }
                 castExpression = $"CAST({QuoteNString(value)} AS nvarchar(4000))";
@@ -277,7 +286,7 @@ public static class SsisEnvSyncScriptGenerator
                 if (trimmed is "1" or "-1") { castExpression = "CAST(1 AS bit)"; return true; }
                 if (trimmed == "0") { castExpression = "CAST(0 AS bit)"; return true; }
                 errorCode = "INVALID_VALUE";
-                errorMessage = $"Invalid Boolean value '{value}'.";
+                errorMessage = sensitive ? "Invalid Boolean value (sensitive value redacted)." : $"Invalid Boolean value '{value}'.";
                 return false;
             }
 
@@ -288,7 +297,7 @@ public static class SsisEnvSyncScriptGenerator
                     return true;
                 }
                 errorCode = "INVALID_VALUE";
-                errorMessage = $"Invalid Byte value '{value}' (expected 0..255).";
+                errorMessage = sensitive ? "Invalid Byte value (sensitive value redacted; expected 0..255)." : $"Invalid Byte value '{value}' (expected 0..255).";
                 return false;
 
             case "SByte":
@@ -298,7 +307,7 @@ public static class SsisEnvSyncScriptGenerator
                     return true;
                 }
                 errorCode = "INVALID_VALUE";
-                errorMessage = $"Invalid SByte value '{value}' (expected -128..127).";
+                errorMessage = sensitive ? "Invalid SByte value (sensitive value redacted; expected -128..127)." : $"Invalid SByte value '{value}' (expected -128..127).";
                 return false;
 
             case "Int16":
@@ -308,7 +317,7 @@ public static class SsisEnvSyncScriptGenerator
                     return true;
                 }
                 errorCode = "INVALID_VALUE";
-                errorMessage = $"Invalid Int16 value '{value}'.";
+                errorMessage = sensitive ? "Invalid Int16 value (sensitive value redacted)." : $"Invalid Int16 value '{value}'.";
                 return false;
 
             case "Int32":
@@ -318,7 +327,7 @@ public static class SsisEnvSyncScriptGenerator
                     return true;
                 }
                 errorCode = "INVALID_VALUE";
-                errorMessage = $"Invalid Int32 value '{value}'.";
+                errorMessage = sensitive ? "Invalid Int32 value (sensitive value redacted)." : $"Invalid Int32 value '{value}'.";
                 return false;
 
             case "Int64":
@@ -328,7 +337,7 @@ public static class SsisEnvSyncScriptGenerator
                     return true;
                 }
                 errorCode = "INVALID_VALUE";
-                errorMessage = $"Invalid Int64 value '{value}'.";
+                errorMessage = sensitive ? "Invalid Int64 value (sensitive value redacted)." : $"Invalid Int64 value '{value}'.";
                 return false;
 
             case "UInt32":
@@ -338,7 +347,7 @@ public static class SsisEnvSyncScriptGenerator
                     return true;
                 }
                 errorCode = "INVALID_VALUE";
-                errorMessage = $"Invalid UInt32 value '{value}'.";
+                errorMessage = sensitive ? "Invalid UInt32 value (sensitive value redacted)." : $"Invalid UInt32 value '{value}'.";
                 return false;
 
             case "UInt64":
@@ -347,14 +356,16 @@ public static class SsisEnvSyncScriptGenerator
                     if (u64 > long.MaxValue)
                     {
                         errorCode = "UINT64_OVERFLOW";
-                        errorMessage = $"UInt64 value '{value}' exceeds Int64.MaxValue (9223372036854775807), which SSISDB sql_variant bigint cannot represent.";
+                        errorMessage = sensitive
+                            ? "Sensitive UInt64 value exceeds Int64.MaxValue (9223372036854775807), which SSISDB sql_variant bigint cannot represent."
+                            : $"UInt64 value '{value}' exceeds Int64.MaxValue (9223372036854775807), which SSISDB sql_variant bigint cannot represent.";
                         return false;
                     }
                     castExpression = $"CAST({((long)u64).ToString(CultureInfo.InvariantCulture)} AS bigint)";
                     return true;
                 }
                 errorCode = "INVALID_VALUE";
-                errorMessage = $"Invalid UInt64 value '{value}'.";
+                errorMessage = sensitive ? "Invalid UInt64 value (sensitive value redacted)." : $"Invalid UInt64 value '{value}'.";
                 return false;
 
             case "Single":
@@ -364,7 +375,7 @@ public static class SsisEnvSyncScriptGenerator
                     return true;
                 }
                 errorCode = "INVALID_VALUE";
-                errorMessage = $"Invalid Single value '{value}'.";
+                errorMessage = sensitive ? "Invalid Single value (sensitive value redacted)." : $"Invalid Single value '{value}'.";
                 return false;
 
             case "Double":
@@ -374,11 +385,11 @@ public static class SsisEnvSyncScriptGenerator
                     return true;
                 }
                 errorCode = "INVALID_VALUE";
-                errorMessage = $"Invalid Double value '{value}'.";
+                errorMessage = sensitive ? "Invalid Double value (sensitive value redacted)." : $"Invalid Double value '{value}'.";
                 return false;
 
             case "Decimal":
-                if (!TryParseDecimalLiteral(value, out var decLiteral, out var p, out var s, out var decError))
+                if (!TryParseDecimalLiteral(value, out var decLiteral, out var p, out var s, out var decError, sensitive))
                 {
                     errorCode = "DECIMAL_OVERFLOW";
                     errorMessage = decError;
@@ -395,7 +406,7 @@ public static class SsisEnvSyncScriptGenerator
                     return true;
                 }
                 errorCode = "INVALID_VALUE";
-                errorMessage = $"Invalid DateTime value '{value}'.";
+                errorMessage = sensitive ? "Invalid DateTime value (sensitive value redacted)." : $"Invalid DateTime value '{value}'.";
                 return false;
 
             default:

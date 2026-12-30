@@ -618,7 +618,7 @@ internal sealed partial class SessionActions
         using var cancel = token.Register(() =>
         {
             try { command.Cancel(); }
-            catch (Exception error) when (error is InvalidOperationException or SqlException) { }
+            catch (Exception error) when (error is InvalidOperationException or SqlException or ObjectDisposedException) { }
         });
         var reader = await command.ExecuteReaderAsync(CommandBehavior.SequentialAccess, token).ConfigureAwait(false);
         return await ReadSequentialPlanRowAsync(reader, statement.Columns, maxUtf8Bytes, command.Cancel, token).ConfigureAwait(false);
@@ -655,7 +655,7 @@ internal sealed partial class SessionActions
                     row[planCol] = new OversizedPlanText(utf8Bytes);
                     abortedOversized = true;
                     try { cancelCommand(); }
-                    catch (Exception error) when (error is InvalidOperationException or SqlException) { }
+                    catch (Exception error) when (error is InvalidOperationException or SqlException or ObjectDisposedException) { }
                 }
                 else if (text is { Length: > 0 })
                 {

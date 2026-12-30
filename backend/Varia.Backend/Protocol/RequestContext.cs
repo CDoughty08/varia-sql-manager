@@ -138,8 +138,19 @@ internal sealed class RequestContext : IDisposable
             if (Volatile.Read(ref disposed) == 0) source.Cancel();
         }
         catch (ObjectDisposedException) { /* The handler finished concurrently. */ }
+        catch (AggregateException error) when (!ContainsOutOfMemory(error)) { /* A registered callback raced disposal or failed during cancel. */ }
         // Wake credit waiters strictly after source.Cancel() so WaitForAckAsync observes cancellation rather than parking again.
         finally { WakeCreditWaiter(); }
+    }
+
+    private static bool ContainsOutOfMemory(AggregateException error)
+    {
+        foreach (var inner in error.InnerExceptions)
+        {
+            if (inner is OutOfMemoryException) return true;
+            if (inner is AggregateException nested && ContainsOutOfMemory(nested)) return true;
+        }
+        return false;
     }
 
     /// <summary>Adds credit from a CREDIT frame and wakes a producer waiting for it.</summary>

@@ -297,10 +297,11 @@ internal static class LiveSchedulerChecks
             && LiveSql.Lint(LivePlanSql.Database).Contains("uses DB_NAME")
             && LivePlanSql.Lint(LivePlanSql.Database.Replace("q.request_id=r.request_id", "q.request_id=r.request_id AND DB_NAME()<>N''", StringComparison.Ordinal)).Contains("uses DB_NAME")
             && LivePlanSql.Lint(LivePlanSql.Server.Replace("NULL,NULL,'VIEW SERVER STATE'", "DB_NAME(r.database_id),'DATABASE','VIEW DATABASE STATE'", StringComparison.Ordinal)).Contains("uses DB_NAME")
-            && LivePlanSql.Lint(LivePlanSql.Server.Replace("c.connection_id=@client", "1=1", StringComparison.Ordinal)).Contains("does not match the session and its connection")
+            && LivePlanSql.Lint(LivePlanSql.Server.Replace("ISNULL(c.parent_connection_id,c.connection_id)=@client", "1=1", StringComparison.Ordinal)).Contains("does not match the session and its connection")
+            && LivePlanSql.All.All(text => text.Contains("ISNULL(c.parent_connection_id,c.connection_id)=@client", StringComparison.Ordinal))
             && LivePlanSql.Lint(LivePlanSql.Server.Replace("SELECT CAST(1 AS int);", "DELETE FROM dbo.t;", StringComparison.Ordinal)).Count > 0
             && LivePlanSql.Lint(LivePlanSql.Server[LiveSql.UncommittedPrologue.Length..]).Contains("does not start with a live prologue"),
-            "the Live Plan probe's texts pass the live lint, pick their permission by edition and version, match both the session and its connection, and name DB_NAME() only once, in Azure's permission check: "
+            "the Live Plan probe's texts pass the live lint, pick their permission by edition and version, match both the session and its physical root connection (MARS-safe), and name DB_NAME() only once, in Azure's permission check: "
             + string.Join(", ", planProblems));
         var planMissed = LiveLintNearMisses.Where(miss => LivePlanSql.Lint(LivePlanSql.Server.Replace("SELECT CAST(1 AS int);", miss.Statement, StringComparison.Ordinal)).Count == 0)
             .Select(miss => miss.Name).ToList();
