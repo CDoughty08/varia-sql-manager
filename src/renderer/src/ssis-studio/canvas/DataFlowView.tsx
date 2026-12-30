@@ -3262,7 +3262,7 @@ export default function DataFlowView({
 
   const handleOpenWinFormsComponent = useCallback(async (
     compOrId?: SsisDataFlowComponentDto | string,
-    hooks?: { readonly onOpeningStarted?: () => void }
+    hooks?: { readonly onOpeningStarted?: () => void; readonly ignoreDirtyDocId?: string }
   ) => {
     if (!taskMeta || refuseEdit() || winFormsOpeningRef.current) return
     const liveComps = historyRef.current?.current.components ?? model?.components ?? []
@@ -3290,7 +3290,9 @@ export default function DataFlowView({
     winFormsOpeningRef.current = true
     setWinFormsOpening(true)
     try {
-      const hasDirtyEditors = (ssisStudio.getSnapshot().dirtyDocuments ?? []).some(doc => isSsisEditorDirtyDoc(doc.id, packageGraph.packageId))
+      const hasDirtyEditors = (ssisStudio.getSnapshot().dirtyDocuments ?? []).some(
+        doc => isSsisEditorDirtyDoc(doc.id, packageGraph.packageId) && doc.id !== hooks?.ignoreDirtyDocId
+      )
       if (hasDirtyEditors) {
         const editorsOk = await ssisStudio.confirmPackageEditorsDirty(packageGraph.packageId)
         if (!editorsOk || !mountedRef.current) return

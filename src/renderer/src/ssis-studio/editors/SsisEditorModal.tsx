@@ -113,6 +113,7 @@ export interface SsisEditScriptRequest {
 
 export interface SsisOpenWinFormsHooks {
   readonly onOpeningStarted?: () => void
+  readonly ignoreDirtyDocId?: string
 }
 
 export interface SsisEditorModalProps {
@@ -447,17 +448,21 @@ export default function SsisEditorModal({
     ? 'Opening the Windows SSIS editor…'
     : winFormsDisabledReason
 
-  const launchWinForms = () => {
+  const launchWinForms = (discardOnOpen = false) => {
     if (!onOpenWinForms || openingWinFormsRef.current) return
     openingWinFormsRef.current = true
     setOpeningWinFormsLocal(true)
     let handshakeSignaled = false
     const onOpeningStarted = () => {
       handshakeSignaled = true
+      if (discardOnOpen) clearDirtyState()
       if (mountedRef.current) forceCloseRef.current()
     }
     try {
-      const result = onOpenWinForms({ onOpeningStarted })
+      const result = onOpenWinForms({
+        onOpeningStarted,
+        ...(discardOnOpen ? { ignoreDirtyDocId: editorDocId } : {})
+      })
       if (result && typeof (result as PromiseLike<unknown>).then === 'function') {
         void Promise.resolve(result).finally(() => {
           openingWinFormsRef.current = false
@@ -467,7 +472,10 @@ export default function SsisEditorModal({
         openingWinFormsRef.current = false
         if (mountedRef.current) {
           setOpeningWinFormsLocal(false)
-          if (!handshakeSignaled) forceCloseRef.current()
+          if (!handshakeSignaled) {
+            if (discardOnOpen) clearDirtyState()
+            forceCloseRef.current()
+          }
         }
       }
     } catch {
@@ -482,17 +490,19 @@ export default function SsisEditorModal({
       setPendingAction('openWinForms')
       return
     }
-    launchWinForms()
+    launchWinForms(false)
   }
 
   const confirmPendingAction = () => {
     const action = pendingAction
     setPendingAction(null)
+    if (action === 'openWinForms') {
+      launchWinForms(true)
+      return
+    }
     clearDirtyState()
     if (action === 'toggleView') {
       toggleView()
-    } else if (action === 'openWinForms') {
-      launchWinForms()
     } else if (action === 'close' || action === 'gone' || action === 'notLoaded' || action === 'linking') {
       closeEditor()
     }

@@ -510,13 +510,33 @@ internal sealed class WinFormsEditorRunner
 
         var windowReadyNotified = false;
         var wasForegroundAtClose = false;
+        var capturedExactFormClosing = false;
         var lastTrackedHwnd = IntPtr.Zero;
+        var hookedForms = new List<(Form Form, FormClosingEventHandler Handler)>();
+        void EnsureFormClosingHook(Form form)
+        {
+            for (var h = 0; h < hookedForms.Count; h++)
+            {
+                if (ReferenceEquals(hookedForms[h].Form, form)) return;
+            }
+            FormClosingEventHandler handler = (_, _) =>
+            {
+                if (form.IsHandleCreated)
+                {
+                    wasForegroundAtClose = windowFocus.IsForegroundWindow(form.Handle);
+                    capturedExactFormClosing = true;
+                }
+            };
+            form.FormClosing += handler;
+            hookedForms.Add((form, handler));
+        }
+
         void NotifyWindowReadyOnce(IntPtr hwnd)
         {
             if (windowReadyNotified || hwnd == IntPtr.Zero) return;
             windowReadyNotified = true;
             try { request.OnWindowReady?.Invoke(sessionId); } catch { }
-            if (windowFocus.BringToFront(hwnd))
+            if (windowFocus.BringToFront(hwnd) && !capturedExactFormClosing)
                 wasForegroundAtClose = true;
         }
 
@@ -532,9 +552,11 @@ internal sealed class WinFormsEditorRunner
                 {
                     var hwnd = open.Handle;
                     lastTrackedHwnd = hwnd;
+                    EnsureFormClosingHook(open);
                     modalTracker.UpdateHandle(sessionId, hwnd);
                     NotifyWindowReadyOnce(hwnd);
-                    wasForegroundAtClose = windowFocus.IsForegroundWindow(hwnd);
+                    if (!capturedExactFormClosing)
+                        wasForegroundAtClose = windowFocus.IsForegroundWindow(hwnd);
                     if (cancellationToken.IsCancellationRequested)
                     {
                         windowFocus.RequestClose(hwnd);
@@ -556,7 +578,8 @@ internal sealed class WinFormsEditorRunner
                 lastTrackedHwnd = nativeHwnd;
                 modalTracker.UpdateHandle(sessionId, nativeHwnd);
                 NotifyWindowReadyOnce(nativeHwnd);
-                wasForegroundAtClose = windowFocus.IsForegroundWindow(nativeHwnd);
+                if (!capturedExactFormClosing)
+                    wasForegroundAtClose = windowFocus.IsForegroundWindow(nativeHwnd);
                 if (cancellationToken.IsCancellationRequested)
                     windowFocus.RequestClose(nativeHwnd);
             }
@@ -578,7 +601,7 @@ internal sealed class WinFormsEditorRunner
                 invokeArgs = Array.Empty<object?>();
 
             var edited = editMethod.Invoke(uiInstance, invokeArgs);
-            if (lastTrackedHwnd != IntPtr.Zero && windowFocus.IsForegroundWindow(lastTrackedHwnd))
+            if (!capturedExactFormClosing && lastTrackedHwnd != IntPtr.Zero && windowFocus.IsForegroundWindow(lastTrackedHwnd))
                 wasForegroundAtClose = true;
             var accepted = edited is true;
             return (accepted, accepted ? "OK" : "Cancel", wasForegroundAtClose);
@@ -586,6 +609,10 @@ internal sealed class WinFormsEditorRunner
         finally
         {
             handleWatcher.Stop();
+            for (var h = 0; h < hookedForms.Count; h++)
+            {
+                try { hookedForms[h].Form.FormClosing -= hookedForms[h].Handler; } catch { }
+            }
             modalTracker.SetExcludedOwnerHandle(sessionId, IntPtr.Zero);
             modalTracker.UpdateHandle(sessionId, IntPtr.Zero);
         }

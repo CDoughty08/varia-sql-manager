@@ -110,6 +110,28 @@ describe('WinFormsOverlay non-blocking chip/popover & SsisStudioService WinForms
     expect(onForceClose).toHaveBeenCalledWith('wf-session-1')
   })
 
+  it('auto-expands the collapsed chip popover when quick Bring Dialog to Front fails so warning and Force-Close surface immediately', async () => {
+    const onBringToFront = vi.fn(async () => ({ focused: false, active: true, hasWindow: false }))
+    const onForceClose = vi.fn(async () => ({ closed: true, hadActiveSession: true }))
+
+    const host = mount(createElement(WinFormsOverlay, {
+      sessions: [sampleTaskSession],
+      onBringToFront,
+      onForceClose
+    }))
+
+    expect(host.querySelector('[data-ssis-winforms-popover="true"]')).toBeNull()
+    const quickBring = host.querySelector<HTMLButtonElement>('.ssis-winforms-chip-action')
+    expect(quickBring).not.toBeNull()
+    await act(async () => { quickBring!.click() })
+    expect(onBringToFront).toHaveBeenCalledWith('wf-session-1')
+
+    const popover = host.querySelector('[data-ssis-winforms-popover="true"]')
+    expect(popover).not.toBeNull()
+    expect(popover?.textContent).toContain('still initializing')
+    expect(popover?.textContent).toContain('Force-Close Windows SSIS Editor')
+  })
+
   it('renders multiple concurrent package sessions side by side with per-session controls and Force-Close All', async () => {
     const onBringToFront = vi.fn(async () => ({ focused: true, active: true, hasWindow: true }))
     const onForceClose = vi.fn(async () => ({ closed: true, hadActiveSession: true }))
@@ -322,6 +344,71 @@ describe('Data Flow component WinForms trigger, deferred opening handshake, and 
 
     await act(async () => {
       resolveOpen()
+      await Promise.resolve()
+    })
+  })
+
+  it('passes ignoreDirtyDocId on dirty SsisEditorModal Discard & Open and preserves dirty state if launch cancels before onOpeningStarted', async () => {
+    let capturedHooks: { readonly onOpeningStarted?: () => void; readonly ignoreDirtyDocId?: string } | undefined
+    let resolveLaunch!: () => void
+    const onClose = vi.fn()
+    const onOpenWinForms = vi.fn((hooks?: { readonly onOpeningStarted?: () => void; readonly ignoreDirtyDocId?: string }) => {
+      capturedHooks = hooks
+      return new Promise<void>(resolve => { resolveLaunch = resolve })
+    })
+
+    const host = mount(createElement(SsisEditorModal, {
+      target: {
+        kind: 'component',
+        component: sampleComponent,
+        upstreamColumns: [],
+        forceGeneric: true,
+        onApply: vi.fn()
+      },
+      packageId: 'pkg-df-dirty',
+      connections: [],
+      onOpenWinForms,
+      onClose
+    }))
+
+    // Make modal dirty via Name field edit.
+    const nameInput = host.querySelector<HTMLInputElement>('input[type="text"]')!
+    const nativeSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+    act(() => {
+      nativeSetter.call(nameInput, 'OLE DB Source Renamed')
+      nameInput.dispatchEvent(new Event('input', { bubbles: true }))
+      nameInput.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    expect(host.textContent).toContain('Unsaved')
+
+    // Click Open Windows SSIS Editor -> shows in-footer confirmation first.
+    const wfBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('Open Windows SSIS Editor'))!
+    act(() => { wfBtn.click() })
+    expect(onOpenWinForms).not.toHaveBeenCalled()
+
+    // Click Discard & Open -> launches with ignoreDirtyDocId so parent skips duplicate dirty-editor prompt!
+    const discardBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('Discard & Open'))!
+    act(() => { discardBtn.click() })
+    expect(onOpenWinForms).toHaveBeenCalledTimes(1)
+    expect(capturedHooks?.ignoreDirtyDocId).toBe('ssis-editor:pkg-df-dirty:comp:101')
+    expect(onClose).not.toHaveBeenCalled()
+
+    // If parent save is canceled before onOpeningStarted fires, modal stays open with its Unsaved pill intact!
+    await act(async () => {
+      resolveLaunch()
+      await Promise.resolve()
+    })
+    expect(onClose).not.toHaveBeenCalled()
+    expect(host.textContent).toContain('Unsaved')
+
+    // On a subsequent confirmed open where onOpeningStarted DOES fire, modal closes cleanly.
+    act(() => { wfBtn.click() })
+    const discardBtn2 = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('Discard & Open'))!
+    act(() => { discardBtn2.click() })
+    act(() => { capturedHooks?.onOpeningStarted?.() })
+    expect(onClose).toHaveBeenCalledTimes(1)
+    await act(async () => {
+      resolveLaunch()
       await Promise.resolve()
     })
   })

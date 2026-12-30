@@ -770,6 +770,15 @@ public static class WinFormsHostChecks
         tracker.EndSession("s-pkg2");
         check(!tracker.IsActive, "Tracker returns to inactive after all sessions end");
 
+        // Untagged (null packageKey) sessions fail closed to HostBusy whenever another session is active.
+        check(tracker.TryBeginSession("untagged-1", 150, null, isStream: false) == WinFormsSessionBeginResult.Started, "Tracker starts single untagged session");
+        check(tracker.TryBeginSession("untagged-2", 151, null, isStream: false) == WinFormsSessionBeginResult.HostBusy, "Tracker blocks second untagged session with HostBusy");
+        check(tracker.TryBeginSession("tagged-after-untagged", 152, "pkg-z", isStream: false) == WinFormsSessionBeginResult.HostBusy, "Tracker blocks tagged session while untagged session is active");
+        tracker.EndSession("untagged-1");
+        check(tracker.TryBeginSession("tagged-first", 153, "pkg-z", isStream: false) == WinFormsSessionBeginResult.Started, "Tracker starts tagged session");
+        check(tracker.TryBeginSession("untagged-after-tagged", 154, null, isStream: false) == WinFormsSessionBeginResult.HostBusy, "Tracker blocks untagged session while tagged session is active");
+        tracker.EndSession("tagged-first");
+
         // Bounded cap check (MaxConcurrentSessions)
         for (var i = 0; i < WinFormsModalTracker.MaxConcurrentSessions; i++)
             check(tracker.TryBeginSession($"cap-{i}", 200u + (uint)i, $"pkg-cap-{i}", isStream: false) == WinFormsSessionBeginResult.Started, $"Tracker starts session {i} within cap");

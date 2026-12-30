@@ -1072,8 +1072,10 @@ export default function PackageDesignerTab({
     return ensureAllPackageChangesSaved()
   }, [ensureAllPackageChangesSaved, packageId, ssisStudio])
 
-  const confirmOpenEditors = useCallback(async (): Promise<boolean> => {
-    const hasDirtyEditors = (ssisStudio.getSnapshot().dirtyDocuments ?? []).some(doc => isSsisEditorDirtyDoc(doc.id, packageId))
+  const confirmOpenEditors = useCallback(async (ignoreDirtyDocId?: string): Promise<boolean> => {
+    const hasDirtyEditors = (ssisStudio.getSnapshot().dirtyDocuments ?? []).some(
+      doc => isSsisEditorDirtyDoc(doc.id, packageId) && doc.id !== ignoreDirtyDocId
+    )
     if (hasDirtyEditors) {
       const confirmed = await ssisStudio.confirmPackageEditorsDirty(packageId)
       if (!confirmed || !mountedRef.current) return false
@@ -1085,9 +1087,9 @@ export default function PackageDesignerTab({
     await confirmOpenEditors() && ensureAllPackageChangesSaved(), [confirmOpenEditors, ensureAllPackageChangesSaved])
 
   /** The same for another editor of a task, which gets it as the saved package has it: applying the open editor may have renamed it. */
-  const saveForEditorOf = useCallback(async (exec: SsisExecutableDto): Promise<SsisExecutableDto | null> => {
+  const saveForEditorOf = useCallback(async (exec: SsisExecutableDto, ignoreDirtyDocId?: string): Promise<SsisExecutableDto | null> => {
     const live = (item: SsisExecutableDto) => (historyRef.current && findExecutableAnywhere(historyRef.current.current, item.id)?.executable) ?? item
-    if (!await confirmOpenEditors()) return null
+    if (!await confirmOpenEditors(ignoreDirtyDocId)) return null
     // A task without a DTSID is known by its RefId, which a rename changes once it is saved.
     const applied = live(exec)
     if (!await ensureAllPackageChangesSaved() || !mountedRef.current) return null
@@ -2671,7 +2673,10 @@ export default function PackageDesignerTab({
     }
   }, [execState?.runId, ssisStudio])
 
-  const handleOpenWinFormsEditor = useCallback(async (nodeId?: string, hooks?: { readonly onOpeningStarted?: () => void }) => {
+  const handleOpenWinFormsEditor = useCallback(async (
+    nodeId?: string,
+    hooks?: { readonly onOpeningStarted?: () => void; readonly ignoreDirtyDocId?: string }
+  ) => {
     const id = nodeId ?? (selectedNodes.size === 1 ? [...selectedNodes][0] : undefined)
     if (!id || !activeScope) return
     const exec = findExecutableById(activeScope.state.executables, id)
@@ -2697,7 +2702,7 @@ export default function PackageDesignerTab({
     winFormsOpeningRef.current = true
     setWinFormsOpening(true)
     try {
-      const live = await saveForEditorOf(exec)
+      const live = await saveForEditorOf(exec, hooks?.ignoreDirtyDocId)
       if (!live) return
       hooks?.onOpeningStarted?.()
       const result = await ssisStudio.openWinFormsEditor({

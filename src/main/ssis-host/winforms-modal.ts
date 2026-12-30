@@ -130,7 +130,7 @@ export function grantWin32ForegroundPermission(
   command: string,
   pid: number,
   spawnFn: typeof nodeSpawn = nodeSpawn,
-  timeoutMs = 500
+  timeoutMs = 1500
 ): Promise<boolean> {
   if (!command || !Number.isInteger(pid) || pid <= 0) return Promise.resolve(false)
   return new Promise(resolve => {
@@ -396,7 +396,7 @@ export class WinFormsModalCoordinator {
         forcedPromise.then(value => ({ kind: 'forced' as const, value }))
       ])
 
-      if (raced.kind === 'forced' || handle.forced) {
+      if (raced.kind === 'forced' || handle.forced || handle.cancellingSingle) {
         return raced.kind === 'forced'
           ? raced.value
           : { supported: true, changed: false, cancelled: true, forced: true, dialogResult: 'ForceClosed' }

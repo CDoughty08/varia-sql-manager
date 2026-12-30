@@ -88,12 +88,15 @@ export default function WinFormsOverlay({
       if (res.focused) {
         setFeedback({ tone: 'info', text: 'Brought the Windows SSIS editor to the foreground.' })
       } else if (res.active && !res.hasWindow) {
+        setExpanded(true)
         setFeedback({ tone: 'warn', text: 'The Windows SSIS editor is still initializing. Try again in a moment, or force-close the host if it is stuck.' })
       } else {
+        setExpanded(true)
         setFeedback({ tone: 'warn', text: 'Could not focus the Windows SSIS editor. Use Force-Close Windows SSIS Editor to recover.' })
       }
     } catch (error) {
       if (!aliveRef.current) return
+      setExpanded(true)
       setFeedback({ tone: 'warn', text: error instanceof Error ? error.message : 'Could not reach Varia.SsisHost.' })
     } finally {
       if (aliveRef.current) setBringingId(null)

@@ -1015,6 +1015,95 @@ describe('Windows WinForms Host Orchestration (Node mock sidecar)', () => {
     expect(applyA).not.toHaveBeenCalled()
     expect(applyB).toHaveBeenCalledTimes(1)
     expect(coordinator.activeSessions).toEqual([])
+
+    // Concurrent OK resolution arriving while single-session forceClose(sessionId) is in flight MUST NOT apply XML or steal focus!
+    const raceResolvers = new Map<string, {
+      readonly resolve: (val: { changed: boolean; cancelled: boolean; dialogResult: string; updatedXml?: string; wasForegroundAtClose?: boolean }) => void
+      readonly reqId: number
+    }>()
+    let raceReqId = 50
+    const restoreFocusRace = vi.fn()
+    const applyRaceA = vi.fn(async () => ({ executableCount: 9 }))
+    const applyRaceB = vi.fn(async () => ({ executableCount: 5 }))
+    const raceCoord = new WinFormsModalCoordinator({
+      host: {
+        supported: true,
+        pid: 9002,
+        probe: async () => ({
+          supported: true,
+          arch: 'x64',
+          runtime: '.NET Framework 4.8',
+          dpapiAvailable: true,
+          staReady: true,
+          bands: [{ band: '16.0', sqlVersion: '2022', installed: true }]
+        }),
+        stageSnapshot: vi.fn(),
+        openWinForms: (params, options) => new Promise(resolve => {
+          const reqId = raceReqId++
+          options?.onSent?.(reqId, 1)
+          options?.onEvent?.({ type: 'winforms.windowReady', sessionId: params.sessionId }, 16)
+          raceResolvers.set(params.sessionId!, { resolve, reqId })
+        }),
+        bringWinFormsToFront: vi.fn(),
+        cancel: (_gen, reqId) => {
+          // Simulate host resolving with changed: true + wasForegroundAtClose: true right as CANCEL arrives!
+          for (const [, entry] of raceResolvers) {
+            if (entry.reqId === reqId) {
+              entry.resolve({
+                changed: true,
+                cancelled: false,
+                dialogResult: 'OK',
+                wasForegroundAtClose: true,
+                updatedXml: '<DTS:Executable><!-- raced-edit --></DTS:Executable>'
+              })
+            }
+          }
+        },
+        restart: vi.fn(async () => {}),
+        stop: vi.fn()
+      },
+      captureFocusOwner: () => restoreFocusRace,
+      perSessionCloseGraceMs: 200
+    })
+
+    const rOpenA = raceCoord.open({
+      packageId: 'pkg-race-a',
+      packageName: 'RaceA.dtsx',
+      targetKind: 'task',
+      targetName: 'Task A',
+      targetTypeLabel: 'Execute SQL Task',
+      targetBand: '16.0',
+      taskName: 'Task A',
+      packageXml: '<DTS:Executable />',
+      applyUpdatedXml: applyRaceA
+    })
+    const rOpenB = raceCoord.open({
+      packageId: 'pkg-race-b',
+      packageName: 'RaceB.dtsx',
+      targetKind: 'task',
+      targetName: 'Task B',
+      targetTypeLabel: 'Execute SQL Task',
+      targetBand: '16.0',
+      taskName: 'Task B',
+      packageXml: '<DTS:Executable />',
+      applyUpdatedXml: applyRaceB
+    })
+    await vi.waitFor(() => expect(raceResolvers.size).toBe(2))
+    const [rSessA, rSessB] = raceCoord.activeSessions
+    await raceCoord.forceClose(rSessA!.sessionId)
+    expect(await rOpenA).toEqual({
+      supported: true,
+      changed: false,
+      cancelled: true,
+      forced: true,
+      dialogResult: 'ForceClosed'
+    })
+    expect(applyRaceA).not.toHaveBeenCalled()
+    expect(restoreFocusRace).not.toHaveBeenCalled()
+    expect(raceCoord.activeSessions.map(s => s.packageId)).toEqual(['pkg-race-b'])
+
+    raceResolvers.get(rSessB!.sessionId)!.resolve({ changed: false, cancelled: true, dialogResult: 'Cancel' })
+    await rOpenB
   })
 
   it('emits opening BEFORE readPackageXml() in SsisWinFormsService and caches SsisHostSupervisor.probe() per host generation', async () => {

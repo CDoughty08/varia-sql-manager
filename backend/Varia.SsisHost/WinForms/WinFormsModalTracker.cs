@@ -125,9 +125,12 @@ internal sealed class WinFormsModalTracker
             if (isStream && sessions.Count > 0)
                 return WinFormsSessionBeginResult.HostBusy;
 
+            if (normalizedPkg is null && sessions.Count > 0)
+                return WinFormsSessionBeginResult.HostBusy;
+
             foreach (var existing in sessions.Values)
             {
-                if (existing.IsStream)
+                if (existing.IsStream || existing.PackageKey is null)
                     return WinFormsSessionBeginResult.HostBusy;
                 if (normalizedPkg is not null && string.Equals(existing.PackageKey, normalizedPkg, StringComparison.Ordinal))
                     return WinFormsSessionBeginResult.PackageBusy;
