@@ -4,6 +4,7 @@
 
 ### Changes to everyday use
 
+- When **New Query** takes its target from Object Explorer, an unavailable selection opens a disconnected tab even if another server is connected.
 - **Dual-Dialect Split** keeps the query in File view when a switch would lose leading comments or change the file layout. The unsaved marker and Undo history stay intact.
 - **Run Selection** keeps the original selection when you switch tabs during Connect. Editing the query or changing its target while connecting cancels the run.
 

@@ -53,7 +53,7 @@ function fixture(extraOptions: Pick<FileServiceOptions, 'beforeSave' | 'reviewUn
   const { recentFiles: initialRecent, pickRecent, ...serviceOptions } = extraOptions
   const files = new FileService(doc.documents, queries, api, { autoReload: () => options.autoReload, ...serviceOptions })
   // Focus is in Object Explorer when `explorer.panel` says so; its selection is `explorer.target`.
-  const explorer: { panel: '' | 'explorer'; target?: { connectionId: string; database?: string }; workspace: WorkspaceId } = { panel: '', workspace: 'sql' }
+  const explorer: { panel: '' | 'explorer'; target?: { connectionId: string; database?: string }; selected?: string; workspace: WorkspaceId } = { panel: '', workspace: 'sql' }
   const context = { get: () => contextRecord('win32', { activePanel: explorer.panel, activeWorkspace: explorer.workspace }) }
   const commands = new CommandService({ state: () => context.get() })
   const groups = { groups: [] as EditorGroupSnapshot['groups'], activeGroup: '' }
@@ -62,7 +62,7 @@ function fixture(extraOptions: Pick<FileServiceOptions, 'beforeSave' | 'reviewUn
   const quickInput = pickRecent ? { pick: vi.fn(pickRecent) as never } : undefined
   const contribution = filesContribution({
     files, commands, documents: doc.documents, context, connections,
-    explorer: { queryTarget: () => explorer.target }, editorGroups: { getSnapshot: () => groups },
+    explorer: { queryTarget: () => explorer.target, target: () => explorer.selected ? { connectionId: explorer.selected } as never : undefined }, editorGroups: { getSnapshot: () => groups },
     ...(initialRecent ? { recentFiles: recentStore } : {}),
     ...(quickInput ? { quickInput } : {})
   }, { writeClipboardText: async () => ({ ok: true, value: undefined }), revealSqlFile: async () => ({ ok: true, value: undefined }) })
@@ -217,6 +217,25 @@ describe('file commands', () => {
     await commands.run('file.new')
     expect(documents.active).toMatchObject({ connectionId: 'server-b', database: 'sales', name: 'SQLQuery5.sql' })
   })
+  it('does not inherit an active query or a sole live server over a hidden Explorer selection', async () => {
+    const { documents, commands, explorer, groups, liveConnections, extraConnections } = fixture()
+    liveConnections.push({ ...connectionInfo('server-a'), options: connectionOptions, database: 'Production' })
+    extraConnections.set('hidden', { ...connectionInfo('hidden'), options: connectionOptions, database: 'Dev', inExplorer: false })
+    // The tree can still expose a previous row while the connection is already hidden.
+    explorer.target = { connectionId: 'hidden' }
+    explorer.selected = 'hidden'
+    explorer.panel = 'explorer'
+    await commands.run('file.new')
+    expect(documents.active?.connectionId).toBeUndefined()
+    await commands.run('file.closeAll')
+    explorer.panel = ''
+    explorer.target = undefined
+    groups.groups = [{ id: 'empty', documents: [] }]
+    await commands.run('file.new', { editorGroup: 'empty' })
+    expect(documents.active?.database).toBe('master')
+    expect(documents.active?.connectionId).toBeUndefined()
+  })
+
   it('opens New Query on Object Explorer\'s selected server or the only live connection when no query is open', async () => {
     const { documents, commands, explorer, liveConnections } = fixture()
     const serverA: LiveConnection = { ...connectionInfo('server-a'), options: connectionOptions, database: 'analytics' }
@@ -2192,7 +2211,7 @@ describe('file open focus (UI-006)', () => {
       documents: f.documents,
       context: { get: () => contextRecord('win32', { activeWorkspace: 'sql' }) },
       connections: { get: () => undefined, live: () => [] },
-      explorer: { queryTarget: () => undefined },
+      explorer: { queryTarget: () => undefined, target: () => undefined },
       editorGroups: { getSnapshot: () => f.groups, windowOf: id => id === poppedId ? 'pop-1' : undefined }
     }, { writeClipboardText: async () => ({ ok: true, value: undefined }), revealSqlFile: async () => ({ ok: true, value: undefined }) })
     cleanups.push(() => { popSub.dispose(); popCommands.dispose() })

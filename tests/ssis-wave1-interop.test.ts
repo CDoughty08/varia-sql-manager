@@ -229,7 +229,7 @@ describe('C-03: Popout SQL window commands, keybindings, and context menus while
       commands,
       documents: { getSnapshot: () => ({ documents: [{ id: 'tab-1' }], activeId: 'tab-1' }), get: () => undefined, active: { id: 'tab-1' }, canReopenClosed: () => false, reopenClosed: vi.fn(), defaultDatabase: () => 'master', focusActive: vi.fn() } as never,
       context: { get: () => contextRecord('win32', { activeWorkspace: 'ssis', ssisSolutionOpen: true, hasActiveDocument: true, anyDocumentDirty: true }) },
-      explorer: { queryTarget: () => undefined },
+      explorer: { queryTarget: () => undefined, target: () => undefined },
       connections: { get: () => undefined, live: () => [] },
       ssisStudio: {
         canSaveActive: () => false,
@@ -301,7 +301,7 @@ describe('C-03: Popout SQL window commands, keybindings, and context menus while
       commands,
       documents: { getSnapshot: () => ({ documents: [], activeId: '' }), get: () => undefined, active: undefined, canReopenClosed: () => false, reopenClosed: vi.fn(), defaultDatabase: () => 'master', focusActive: vi.fn() } as never,
       context: { get: () => baseState },
-      explorer: { queryTarget: () => undefined },
+      explorer: { queryTarget: () => undefined, target: () => undefined },
       connections: { get: () => undefined, live: () => [] },
       ssisStudio: ssisService
     }, { writeClipboardText: vi.fn(), revealSqlFile: vi.fn() })
@@ -399,7 +399,7 @@ describe('M-27: Query menu disabled in SSIS Studio, SSIS File > Save/Save All/Cl
       commands,
       documents: { getSnapshot: () => ({ documents: [], activeId: '' }), get: () => undefined, active: undefined, canReopenClosed: () => false, reopenClosed: vi.fn(), defaultDatabase: () => 'master', focusActive: vi.fn() } as never,
       context: { get: () => contextRecord('win32', { activeWorkspace: 'ssis', ssisSolutionOpen: true, hasActiveDocument: true, anyDocumentDirty: true }) },
-      explorer: { queryTarget: () => undefined },
+      explorer: { queryTarget: () => undefined, target: () => undefined },
       connections: { get: () => undefined, live: () => [] },
       ssisStudio
     }, { writeClipboardText: vi.fn(), revealSqlFile: vi.fn() })
