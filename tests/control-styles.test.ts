@@ -290,6 +290,18 @@ describe('shared control styles', () => {
   it('frames New Login\'s Search, Add and Remove like the same buttons on its other pages', () => {
     expect(value('.securables-actions button, .new-login-inline button', 'border-color')).toBe('var(--varia-button-border)')
   })
+  it('aligns Agent select text with text boxes including Chromium’s 4px native inset', () => {
+    expect(value('.property-input', 'padding')).toBe('0 var(--varia-space-2)')
+    expect(value(':where(.agent-step-edit, .agent-schedule-editor) select.property-input', 'padding-inline-start')).toBe('var(--varia-space-1)')
+    for (const group of [
+      '.inspector-pane-flow .property-field-control > select, .inspector-pane-flow select.property-input',
+      '.inspector-pane-flow .agent-job-notify > select',
+      '.agent-job-schedules-main .property-field-control > select, .agent-job-schedules-main select.property-input'
+    ]) {
+      expect(value(group, 'border-inline'), group).toBe('var(--varia-space-0) solid transparent')
+      expect(value(group, 'padding-inline-start'), group).toBe('3px')
+    }
+  })
   it('draws every read-only field alike, apart from the fields that take typing', () => {
     const readOnly = ':is(.new-login-page, .server-file-picker, .create-catalog-dialog) input[readonly], .property-input[readonly], .property-value.restore-to'
     expect([value(readOnly, 'background'), value(readOnly, 'border-color')]).toEqual(['transparent', 'var(--varia-dialog-separatorBackground)'])

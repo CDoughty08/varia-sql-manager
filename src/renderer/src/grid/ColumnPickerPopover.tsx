@@ -530,7 +530,7 @@ const ColumnPickerPopover = memo(function ColumnPickerPopover({
         spellCheck={false}
         maxLength={256}
         label="Filter columns by name or type"
-        placeholder="Filter columns by name or type…"
+        placeholder="Filter columns by name or type"
         clearLabel="Clear column filter"
         value={query}
         onChange={text => { if (!text) setNotice(undefined); updateQuery(text) }}

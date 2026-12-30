@@ -188,7 +188,7 @@ it('keeps the keyboard in Variables and Column Lineage as they turn to another p
     expect(document.activeElement).toBe(filter())
     // Its tabs go with the Data Flow, not the pane.
     // A search with no match: Clear search goes as it is used, which only the panel in the pane knows of.
-    const search = lineage.host.querySelector<HTMLInputElement>('[aria-label="Search pipeline columns"]')!
+    const search = lineage.host.querySelector<HTMLInputElement>('[aria-label="Filter pipeline columns"]')!
     act(() => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, 'zz'); search.dispatchEvent(new Event('input', { bubbles: true })) })
     const clear = [...lineage.host.querySelectorAll('button')].find(button => button.textContent === 'Clear search')!
     clear.focus()

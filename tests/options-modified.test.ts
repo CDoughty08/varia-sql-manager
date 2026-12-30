@@ -54,22 +54,22 @@ describe('Options Modified filter', () => {
     await act(async () => root.render(createElement(WorkbenchProvider, { workbench, children: createElement(ShortcutsProvider, { shortcuts: createFakeShortcutsService(), children: createElement(OptionsDialog, { page: gridPage }) }) })))
     return { updateSettings }
   }
-  const modified = () => [...host.querySelectorAll<HTMLButtonElement>('button')].find(item => item.textContent?.trim().startsWith('Modified ('))!
+  const modified = () => host.querySelector<HTMLButtonElement>('.options-modified-pill')!
   const button = (name: string) => [...host.querySelectorAll<HTMLButtonElement>('button')].find(item => (item.getAttribute('aria-label') ?? item.textContent?.trim()) === name)!
   const outline = () => host.querySelector<HTMLInputElement>('input[role="switch"][data-setting="queryResults.plan.outline"]')!
 
   it('counts only edits not saved yet, not saved values that differ from their defaults', async () => {
     const { updateSettings } = await mount()
     await vi.waitFor(() => expect(host.querySelector('[data-setting="queryResults.plan.outlineWidth"]')).not.toBeNull())
-    expect(modified().textContent).toBe('Modified (0)')
+    expect(modified().textContent).toBe('Modified 0')
     expect(host.querySelector('[data-modified]')).toBeNull()
 
     // An edit is Modified until it is saved; changing it back to the saved value clears it.
     await act(async () => outline().click())
-    expect(modified().textContent).toBe('Modified (1)')
+    expect(modified().textContent).toBe('Modified 1')
     expect(host.querySelector(`[data-page="${gridPage}"]`)?.hasAttribute('data-modified')).toBe(true)
     await act(async () => outline().click())
-    expect(modified().textContent).toBe('Modified (0)')
+    expect(modified().textContent).toBe('Modified 0')
 
     await act(async () => outline().click())
     await act(async () => modified().click())
@@ -80,7 +80,7 @@ describe('Options Modified filter', () => {
     // Apply saves it: nothing is Modified any more.
     await act(async () => button('Apply').click())
     await vi.waitFor(() => expect(updateSettings).toHaveBeenCalledWith({ 'queryResults.plan.outline': false }))
-    await vi.waitFor(() => expect(modified().textContent).toBe('Modified (0)'))
+    await vi.waitFor(() => expect(modified().textContent).toBe('Modified 0'))
     expect(host.textContent).toContain('No unsaved changes.')
   })
 
@@ -93,10 +93,10 @@ describe('Options Modified filter', () => {
     // but the Modified view offers Revert back to the saved True.
     await act(async () => profile()!.click())
     await act(async () => modified().click())
-    expect(modified().textContent).toBe('Modified (1)')
+    expect(modified().textContent).toBe('Modified 1')
     expect(button('Reset Show the column profile panel')).toBeUndefined()
     await act(async () => button('Revert Show the column profile panel').click())
-    expect(modified().textContent).toBe('Modified (0)')
+    expect(modified().textContent).toBe('Modified 0')
     expect(profile()).toBeNull()
 
     // Toggling an edited row back while it has focus keeps it in view until focus moves on or the filter is reopened.
@@ -105,7 +105,7 @@ describe('Options Modified filter', () => {
     await act(async () => modified().click())
     await act(async () => profile()!.focus())
     await act(async () => profile()!.click())
-    expect(modified().textContent).toBe('Modified (0)')
+    expect(modified().textContent).toBe('Modified 0')
     expect(profile()?.checked).toBe(true)
     expect(button('Revert Show the column profile panel')).toBeUndefined()
     await act(async () => modified().click())
@@ -114,7 +114,7 @@ describe('Options Modified filter', () => {
     expect(updateSettings).not.toHaveBeenCalled()
   })
 
-  it('shows Shortcuts and Color theme in Environment search results, and counts each staged shortcut in Modified (N) and tree badges', async () => {
+  it('shows Shortcuts and Color theme in Environment search results, and counts each staged shortcut in Modified N and tree badges', async () => {
     await mount()
     // Searching "Environment" must render both Environment › General's Color theme section and Environment › Shortcuts.
     const searchInput = host.querySelector<HTMLInputElement>('input[aria-label="Search Options"]')!
@@ -125,23 +125,26 @@ describe('Options Modified filter', () => {
     expect(host.querySelector('[aria-label="Color theme mode"]')).not.toBeNull()
     expect(button('Open Shortcuts…')).toBeDefined()
 
-    // Stage 2 shortcut changes (remove Ctrl+N and remove Ctrl+O) and verify Modified (2) matches tree badges and footer.
+    // Stage 2 shortcut changes (remove Ctrl+N and remove Ctrl+O) and verify Modified 2 matches tree badges and footer.
     await act(async () => { button('Open Shortcuts…').click() })
     await act(async () => { button('Remove Ctrl+N').click() })
     const openRow = host.querySelector<HTMLElement>('tr[data-row="file.open:0"]')!
     await act(async () => { openRow.click() })
     await act(async () => { button('Remove Ctrl+O').click() })
     expect(host.textContent).toContain('2 shortcuts pending')
-    expect(modified().textContent).toBe('Modified (2)')
+    expect(modified().textContent).toBe('Modified 2')
 
     // Toggle Modified filter while search "Environment" is still active: tree badge for Shortcuts stays 2.
+    expect(modified().hasAttribute('data-plain')).toBe(true)
+    expect(modified().querySelector('[data-icon="check"]')).toBeNull()
     await act(async () => { modified().click() })
+    expect(modified().querySelector('[data-icon="check"]')).not.toBeNull()
     expect(host.querySelector('[data-page="environment.shortcuts"]')?.getAttribute('data-count')).toBe('2')
 
-    // Clear search while Modified stays active: tree badge for Shortcuts still matches Modified (2).
+    // Clear search while Modified stays active: tree badge for Shortcuts still matches Modified 2.
     await act(async () => { button('Clear search').click() })
     expect(host.querySelector('[data-page="environment.shortcuts"]')?.getAttribute('data-count')).toBe('2')
-    expect(modified().textContent).toBe('Modified (2)')
+    expect(modified().textContent).toBe('Modified 2')
   })
 
   it('updates the description bar on row hover without re-rendering OptionsDialog', async () => {

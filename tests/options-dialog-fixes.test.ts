@@ -321,7 +321,7 @@ describe('OptionsDialog & PropertyGrid fixes (H25, M18, M24, P13b)', () => {
     expect(Boolean(proxyInput.compareDocumentPosition(resetBtn) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true)
 
     // Modified Settings view: Revert button is also keyboard-focusable (no tabIndex=-1).
-    const modifiedBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find(btn => btn.textContent?.startsWith('Modified ('))!
+    const modifiedBtn = host.querySelector<HTMLButtonElement>('.options-modified-pill')!
     await act(async () => { modifiedBtn.click() })
     const revertBtn = host.querySelector<HTMLButtonElement>('button[aria-label^="Revert "]')!
     expect(revertBtn).not.toBeNull()

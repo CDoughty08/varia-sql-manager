@@ -506,7 +506,7 @@ export default function PortabilityDrawer({
         </div>}
 
         <div className="ssis-port-filters">
-          <SearchField className="ssis-port-search" label="Filter portability findings" placeholder="Filter rule, node, or component…" value={searchQuery} onChange={setSearchQuery} />
+          <SearchField className="ssis-port-search" label="Filter portability findings" placeholder="Filter rule, node, or component" value={searchQuery} onChange={setSearchQuery} />
           <select
             className="ssis-port-category-select"
             aria-label="Filter by portability category"

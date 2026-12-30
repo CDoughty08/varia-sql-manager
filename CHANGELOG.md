@@ -66,6 +66,8 @@
 - **Resume Recording looking switched on in Query History:** The button was highlighted while recording was paused. It now looks like any other button, and a Paused label marks the state.
 - **Different clocks in Query History:** The list and the preview now both use the 24-hour clock.
 - **Keyboard focus lost in Query History:** Reset, and Resume Recording in the empty list, now put focus in the filter box.
+- **Filters and search** use shorter prompts. Options and SSIS Studio show counts beside filter labels. Query History and Monaco Advanced mark selected filters with a check.
+- **SQL Server Agent** lines up text in drop-down lists with the text boxes beside them in job properties and schedules.
 - **Keyboard focus lost when comparing plans in Plan History:** Compare plans now puts focus in the first plan list, and Close comparison puts it back on Compare plans.
 - **Query History's SQL narrower than its list:** In a small window the SQL preview now gets more room than the list.
 - **Find covering a match on the first line of a query:** The text now moves down when the current match is behind the Find box, and moves back when Find closes.
