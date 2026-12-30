@@ -4,6 +4,7 @@ import Icon from '../Icon'
 export interface TrustBannerProps {
   /** Compact variant sits inside the Solution Explorer sidebar; full variant sits in the main workspace surface. */
   readonly compact?: boolean
+  /** What is untrusted, named in front of the message. */
   readonly folderLabel?: string
   readonly heading?: string
   readonly message?: ReactNode
@@ -50,7 +51,7 @@ export default function TrustBanner({
       <span className="ssis-trust-banner-icon" aria-hidden="true"><Icon name="warning" /></span>
       <div className="ssis-trust-banner-copy">
         <strong>{heading}</strong>
-        <span>{message ?? defaultMessage}</span>
+        <span>{message ? <>{label ? `"${label}" is untrusted. ` : ''}{message}</> : defaultMessage}</span>
       </div>
     </div>
     {hasActions && <div className="ssis-trust-banner-actions">

@@ -8,6 +8,7 @@ import ConnectionManagersTray from './ConnectionManagersTray'
 import { activeWorkspacesFromSnapshot, solutionById, solutionDisplayName } from './services/workspace-collection'
 import type { SsisSolutionAppearanceTarget } from './services/types'
 import { sortSsisByName } from './sort'
+import { solutionIcon } from './solution-icon'
 
 export interface SolutionOverviewTabProps {
   readonly solutionId?: string
@@ -185,7 +186,6 @@ export default function SolutionOverviewTab({
   onToggleFavorite
 }: SolutionOverviewTabProps) {
   const { platform, ssisStudio, ssisDocuments } = useWorkbench()
-  const workspaces = useServiceSelector(ssisStudio, activeWorkspacesFromSnapshot)
   const workspace = useServiceSelector(ssisStudio, s => {
     const activeList = activeWorkspacesFromSnapshot(s)
     return (solutionId ? solutionById(activeList, solutionId) : undefined) ?? s.workspace
@@ -198,7 +198,7 @@ export default function SolutionOverviewTab({
   const extensions = useServiceSelector(ssisStudio, s => s.extensions)
   const [trayCollapsed, setTrayCollapsed] = useState(false)
   const accent = useConnectionAccent(workspace.color)
-  const displayName = solutionDisplayName(workspace, workspaces)
+  const displayName = solutionDisplayName(workspace)
   const solId = workspace.solutionId
 
   const lockedCount = workspace.projects.filter(p => p.state === 'locked').length
@@ -252,7 +252,7 @@ export default function SolutionOverviewTab({
             {accent && <span className="ssis-overview-stripe" aria-hidden="true" style={{ background: accent }} />}
             <div className="ssis-start-hero">
               <div className="ssis-start-hero-icon" aria-hidden="true">
-                <Icon name={workspace.kind === 'standalone' ? 'file-code' : workspace.kind === 'project' ? 'ssis-project' : 'ssis-solution'} />
+                <Icon name={solutionIcon(workspace.kind)} />
               </div>
               <div className="ssis-start-hero-copy">
                 <div className="ssis-overview-title-row">

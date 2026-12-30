@@ -741,6 +741,7 @@
 
 .ssis-props-picker {
   flex: none;
+  container: ssis-props-picker / inline-size;
   height: 36px;
   display: flex;
   align-items: center;
@@ -772,9 +773,36 @@
   font-size: var(--varia-size-xs);
 }
 
-.ssis-props-picker > .ssis-pane-package {
-  flex: 0 1 auto;
-  max-width: 120px;
+/* Its room is kept also while there is no name, so the list is as wide whichever document is in front. */
+.ssis-props-picker-package {
+  flex: none;
+  width: 16px;
+}
+
+.ssis-props-picker-package > .ssis-pane-package {
+  display: flex;
+  align-items: center;
+  gap: var(--varia-space-1);
+  height: auto;
+  padding: 0;
+}
+
+.ssis-props-picker-package > .ssis-pane-package > [data-icon] {
+  flex: none;
+}
+
+.ssis-props-picker-package > .ssis-pane-package > span:last-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@container ssis-props-picker (width < 480px) {
+  .ssis-props-picker-package > .ssis-pane-package > span:last-child { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); }
+}
+
+@container ssis-props-picker (width >= 480px) {
+  .ssis-props-picker-package { width: 160px; }
 }
 
 .ssis-props-body {

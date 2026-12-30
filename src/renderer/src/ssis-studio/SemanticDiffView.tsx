@@ -1314,7 +1314,7 @@ export default function SemanticDiffView({
               void loadContext(workingBaseRef, { solutionIdOverride: nextId, projectIdOverride: nextProjId })
             }}
           >
-            {workspaces.map(ws => ws.solutionId && <option key={ws.solutionId} value={ws.solutionId}>{solutionDisplayName(ws, workspaces)}</option>)}
+            {workspaces.map(ws => ws.solutionId && <option key={ws.solutionId} value={ws.solutionId}>{solutionDisplayName(ws)}</option>)}
           </select>
         </label>}
         {mode === 'workingTree' && <>

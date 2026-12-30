@@ -610,8 +610,9 @@ export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequ
   >
     <Icon name={pinned ? 'pinned' : 'pin'} />
   </button>
-  const packageElsewhere = target && target.kind !== 'project' && target.packageId
-    ? <PanePackageName pane="properties" packageId={target.packageId} onlyElsewhere />
+  // Beside the list, which names a package itself already, only for what is inside one.
+  const packageElsewhere = target && target.kind !== 'project' && (target.kind !== 'package' || !hasOuterTab) && target.packageId
+    ? <PanePackageName pane="properties" packageId={target.packageId} onlyElsewhere icon={hasOuterTab} />
     : null
 
   return <><PaneKeyboard pane="properties" /><section
@@ -651,7 +652,7 @@ export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequ
       actionIcon={pickerAction?.icon}
       actionTitle={pickerAction?.title}
       onAction={pickerAction?.onAction}
-      trailing={hasOuterTab ? <>{packageElsewhere}{pinButton}<PaneMenuButton workspace="ssis" pane="properties" /></> : undefined}
+      trailing={hasOuterTab ? <><span className="ssis-props-picker-package">{packageElsewhere}</span>{pinButton}<PaneMenuButton workspace="ssis" pane="properties" /></> : undefined}
     />
 
     {/* Main Property Grid Body */}

@@ -216,7 +216,7 @@ export default function NewProjectModal({
       <DialogHeading
         id="ssis-new-project-title"
         title="New SSIS Project"
-        icon="ssis-package"
+        icon="ssis-project"
         closeLabel="Close New SSIS Project"
         disabled={busy}
         onClose={close}
@@ -325,6 +325,21 @@ export default function NewProjectModal({
             </label>
           </div>}
 
+          {/* The fields of a new solution come last, so choosing the other destination moves none of the project's. */}
+          <div className="ssis-ed-options-strip ssis-form-span" role="group" aria-label="Project defaults">
+            <label className="ssis-checkbox-row">
+              <input
+                type="checkbox"
+                checked={cleanGitMode}
+                disabled={busy}
+                onChange={event => setCleanGitMode(event.target.checked)}
+              />
+              <span>
+                Enable Clean-Git defaults (<code>.varia/</code> sidecar layouts, <code>.gitignore</code>, deterministic XML)
+              </span>
+            </label>
+          </div>
+
           {mode === 'newSolution' && <>
             <div className="ssis-form-field ssis-form-span">
               <label htmlFor="ssis-new-solution-name">Solution name</label>
@@ -369,20 +384,6 @@ export default function NewProjectModal({
               {errors.location && <span id="ssis-new-location-error" className="ssis-field-hint is-error" role="alert">{errors.location}</span>}
             </div>
           </>}
-        </div>
-
-        <div className="ssis-ed-options-strip" role="group" aria-label="Project defaults">
-          <label className="ssis-checkbox-row">
-            <input
-              type="checkbox"
-              checked={cleanGitMode}
-              disabled={busy}
-              onChange={event => setCleanGitMode(event.target.checked)}
-            />
-            <span>
-              Enable Clean-Git defaults (<code>.varia/</code> sidecar layouts, <code>.gitignore</code>, deterministic XML)
-            </span>
-          </label>
         </div>
 
         {error && <p ref={errorRef} className="connect-error" role="alert">{error}</p>}

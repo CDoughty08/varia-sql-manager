@@ -117,9 +117,10 @@ function mountSsisDockShell(options?: {
             : undefined
         }),
         beforeClose: options?.beforeClose,
-        onPublishVisibility: (_api, { showing, location }) => {
+        onPublishVisibility: (_api, { showing, location, hasOuterTab }) => {
           const each = <T,>(read: (id: SsisPaneId) => T) => Object.fromEntries(ssisPaneIds.map(id => [id, read(id)])) as Record<SsisPaneId, T>
           f.ssisPanes.set(each(showing), each(location))
+          f.ssisPanes.setOuterTabs?.(each(hasOuterTab))
         }
       })
     })
@@ -698,11 +699,13 @@ describe('DockShell shared outer dock', () => {
     vi.spyOn(window, 'open').mockReturnValue(childWin)
 
     const beforeClose = vi.fn<(_id: SsisPaneId) => Promise<boolean>>(async () => false)
-    const { handleRef } = mountSsisDockShell({ beforeClose, allowPopout: true })
+    const { f, handleRef } = mountSsisDockShell({ beforeClose, allowPopout: true })
     await flushMicrotasks()
 
     act(() => { handleRef.current?.reveal('variables') })
     act(() => { handleRef.current?.moveToWindow('variables') })
+    // Its window always draws a tab with its name and Close, so the pane shows neither itself.
+    expect(f.ssisPanes.hasOuterTab('variables')).toBe(true)
     expect(handleRef.current?.location('variables')).toBe('window')
     expect(childDoc.querySelector('button[aria-label="Move back into main window"] [data-icon]')?.getAttribute('data-icon')).toBe('window-return')
 

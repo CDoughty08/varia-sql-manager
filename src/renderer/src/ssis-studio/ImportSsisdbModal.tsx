@@ -431,7 +431,7 @@ export default function ImportSsisdbModal({
                 disabled={busy}
                 onClick={() => { setSelectedFolder(entry.folderName); setSelectedProject(entry.projectName); setError('') }}
               >
-                <Icon name="ssis-package" />
+                <Icon name="ssis-project" />
                 <span className="ssis-import-catalog-path">/SSISDB/{entry.folderName}/{entry.projectName}</span>
                 <span className="ssis-pill neutral">LSN {entry.revisionLsn}</span>
                 <span className="ssis-pill info">{entry.packageCount} {entry.packageCount === 1 ? 'pkg' : 'pkgs'}</span>

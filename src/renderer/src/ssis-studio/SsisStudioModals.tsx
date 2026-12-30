@@ -227,7 +227,7 @@ export default function SsisStudioModals({ liveConnections }: SsisStudioModalsPr
     {newProjectModalOpen && <NewProjectModal
       initialMode={newProjectMode}
       canAddToSolution={newProjectTargetSolution?.kind === 'solution'}
-      openSolutionName={newProjectTargetSolution?.kind === 'solution' ? solutionDisplayName(newProjectTargetSolution, workspaces) : undefined}
+      openSolutionName={newProjectTargetSolution?.kind === 'solution' ? solutionDisplayName(newProjectTargetSolution) : undefined}
       vaultAvailable={workspace.vaultAvailable}
       onPickFolder={() => ssisStudio.pickProjectFolder()}
       onCreate={async input => {

@@ -31,6 +31,7 @@ import { focusContent, handOnFocus } from './document-focus'
 import SolutionOverviewTab from './SolutionOverviewTab'
 import type { SsisDocument } from './SsisDocumentService'
 import StartPage, { type SsisStartRecentEntry } from './StartPage'
+import { solutionIcon } from './solution-icon'
 
 export interface SsisShellActions {
   readonly active: boolean
@@ -104,7 +105,7 @@ function documentMeta(
   const project = doc.projectId ? projectByIdInWorkspaces(workspaces, doc.projectId) ?? owner.projects.find(p => p.id === doc.projectId) : undefined
   const multi = workspaces.length > 1
   const showSolLabel = multi || Boolean(owner.alias?.trim())
-  const solLabel = solutionDisplayName(owner, workspaces)
+  const solLabel = solutionDisplayName(owner)
   const accentColor = owner.color
   const withSol = (sub: string | undefined): string | undefined => {
     if (!showSolLabel || !solLabel) return sub
@@ -163,7 +164,7 @@ function documentMeta(
         tooltip: withSolTip(doc.name)
       }
     case 'overview': {
-      const icon: IconId = owner.kind === 'standalone' ? 'file-code' : owner.kind === 'project' ? 'ssis-project' : 'ssis-solution'
+      const icon: IconId = solutionIcon(owner.kind)
       return {
         icon,
         iconLabel: 'Solution Overview',
@@ -515,13 +516,13 @@ function SsisWatermark({ group, windowId, restored }: { readonly group?: IWaterm
   if (!restored) return null
   const solutionOpen = workspaces.length > 0
   const loadedCount = workspaces.reduce((sum, ws) => sum + ws.projects.filter(p => p.state === 'loaded').length, 0)
-  const label = solutionDisplayName(workspace, workspaces)
+  const label = solutionDisplayName(workspace)
   return <div className="editor-empty ssis-editor-empty">
     {!windowId && !group && <div className="editor-group-actions"><PaneMenuButton pane="editor" workspace="ssis" /></div>}
     {solutionOpen && <section className="ssis-watermark-solution-bar" aria-label="Open solution quick actions">
       <div className="ssis-watermark-solution-info">
         {accent && <span className="ssis-sol-color-dot" style={{ background: accent }} aria-hidden="true" />}
-        <Icon name={workspace.kind === 'standalone' ? 'file-code' : workspace.kind === 'project' ? 'ssis-project' : 'ssis-solution'} />
+        <Icon name={solutionIcon(workspace.kind)} />
         <strong>{label}</strong>
         {workspaces.length > 1 && <span className="ssis-pill neutral">{workspaces.length} solutions</span>}
         <span className="ssis-watermark-solution-hint">No tabs open</span>

@@ -136,7 +136,7 @@ export default function ConnectionManagersTab({
   return <section className="ssis-cm-tab" aria-label="Connection Managers Studio">
     <div className="ssis-cm-toolbar" role="toolbar" aria-label="Connection Managers actions">
       {!isStandalone && project && <span className="ssis-pill info" title={`Active project: ${project.name}`}>
-        <Icon name="ssis-package" />
+        <Icon name="ssis-project" />
         <span>{project.name}</span>
       </span>}
       <button type="button" className="ui-button primary" onClick={onNewConnection}>

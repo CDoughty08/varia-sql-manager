@@ -8,23 +8,10 @@ export function solutionKeyOf(ws: SsisWorkspaceSnapshot): string {
   return ws.solutionId ?? (ws.kind === 'none' ? '' : `${ws.kind}:${ws.name}:${ws.displayLocation}`)
 }
 
-function folderLabelOf(displayLocation: string | undefined): string {
-  if (!displayLocation) return ''
-  const parts = displayLocation.replace(/\\/g, '/').split('/').filter(Boolean)
-  return parts.length >= 2 ? parts[parts.length - 2]! : ''
-}
-
-export function solutionDisplayName(
-  ws: Pick<SsisWorkspaceSnapshot, 'name' | 'alias'> & { readonly displayLocation?: string },
-  siblings?: readonly (Pick<SsisWorkspaceSnapshot, 'name' | 'alias'> & { readonly displayLocation?: string })[]
-): string {
+/** The one name an open solution is shown under: its alias or name, with main's label while another open one has the same. */
+export function solutionDisplayName(ws: Pick<SsisWorkspaceSnapshot, 'name' | 'alias' | 'folderLabel'>): string {
   const base = ws.alias?.trim() || ws.name
-  if (!siblings || siblings.length < 2) return base
-  const key = base.toLowerCase()
-  const duplicates = siblings.filter(item => (item.alias?.trim() || item.name).toLowerCase() === key).length
-  if (duplicates < 2) return base
-  const folder = folderLabelOf(ws.displayLocation)
-  return folder ? `${base} (${folder})` : base
+  return ws.folderLabel ? `${base} (${ws.folderLabel})` : base
 }
 
 /** Whether a solution's shared scripts and blueprints can be listed and used: both are read through a loaded project. */
@@ -214,6 +201,26 @@ export function connectionViewFor(
   const inProject = listed.filter(view => view.scope === 'project')
   return inProject.find(view => view.relativePath && pathOf(view.relativePath) === pathOf(summary.relativePath))
     ?? inProject.find(view => view.name.toLowerCase() === summary.name.toLowerCase())
+}
+
+/**
+ * The key Solution Explorer marks for an edited connection manager. It goes by the one that was read, whose name the edit may
+ * have changed: a project connection's own row, by id, then file, then name; for one inside a package, the package's row.
+ */
+export function editedConnectionRowKey(
+  project: Pick<SsisProjectSummary, 'id' | 'connectionManagers'> | undefined,
+  target: { readonly connectionId: string; readonly packageId?: string },
+  read: Pick<SsisConnectionManagerView, 'scope' | 'packageId' | 'relativePath' | 'name'>
+): string | undefined {
+  const packageId = target.packageId ?? read.packageId
+  if (read.scope === 'package') return packageId ? `package:${packageId}` : undefined
+  if (!project) return undefined
+  const pathOf = (relativePath: string) => relativePath.replaceAll('\\', '/').toLowerCase()
+  const listed = project.connectionManagers
+  const row = listed.find(item => item.id === target.connectionId)
+    ?? (read.relativePath ? listed.find(item => pathOf(item.relativePath) === pathOf(read.relativePath!)) : undefined)
+    ?? listed.find(item => item.name.toLowerCase() === read.name.toLowerCase())
+  return row && `conn:${project.id}:${row.id}`
 }
 
 export function activeProjectIdInSnapshot(snap: Pick<SsisStudioSnapshot, 'workspace' | 'workspaces' | 'selectedNodeKey'>): string | undefined {

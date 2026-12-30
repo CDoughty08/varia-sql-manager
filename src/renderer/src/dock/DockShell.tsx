@@ -171,8 +171,9 @@ function DockShellInner<
     return !!panel && panel.group.activePanel?.id === id && panel.group.api.isVisible && (!api.hasMaximizedGroup() || panel.group.api.isMaximized())
   }
 
+  /** Whether a tab with the panel's name and its Close shows above it; a window of its own always draws one. */
   function hasOuterTab(api: DockviewApi, id: TPaneId): boolean {
-    if (popoutManager.recordOf(id)) return false
+    if (popoutManager.recordOf(id)) return true
     const panel = api.getPanel(id)
     return Boolean(panel && panel.api.location.type === 'grid' && !panel.group.header.hidden)
   }

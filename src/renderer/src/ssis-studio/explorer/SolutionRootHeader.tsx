@@ -2,17 +2,20 @@ import type { SsisWorkspaceSnapshot } from '../../../../shared/ssis-studio/contr
 import Icon from '../../Icon'
 import { solutionDisplayName } from '../services/workspace-collection'
 import type { SsisSolutionAppearanceTarget } from '../services/types'
+import { solutionIcon } from '../solution-icon'
 import { useRowMenuTarget } from './row-menu-target'
+import { UnsavedDot } from './SolutionTreeRows'
 import { useOptionalConnectionAccent } from './solution-accent'
 
 export interface SolutionRootHeaderProps {
   readonly workspace: SsisWorkspaceSnapshot
-  readonly workspaces?: readonly SsisWorkspaceSnapshot[]
   readonly rootId: string
   readonly nodeKey: string
   readonly expanded: boolean
   readonly selected: boolean
   readonly active: boolean
+  /** The tree hides an unsaved change under this row. */
+  readonly hidesChanges?: boolean
   readonly multiRoot: boolean
   readonly busy: boolean
   readonly tabIndex: number
@@ -32,12 +35,12 @@ export interface SolutionRootHeaderProps {
  */
 export default function SolutionRootHeader({
   workspace,
-  workspaces,
   rootId,
   nodeKey,
   expanded,
   selected,
   active,
+  hidesChanges = false,
   multiRoot,
   busy,
   tabIndex,
@@ -52,12 +55,12 @@ export default function SolutionRootHeader({
 }: SolutionRootHeaderProps) {
   const rowMenuRef = useRowMenuTarget()
   const accent = useOptionalConnectionAccent(workspace.color)
-  const displayName = solutionDisplayName(workspace, workspaces)
+  const displayName = solutionDisplayName(workspace)
   const lockedProjects = workspace.projects.filter(p => p.state === 'locked')
   const titleText = workspace.alias?.trim() && workspace.alias.trim() !== workspace.name
-    ? `${workspace.alias.trim()} (${workspace.name})\n${workspace.displayLocation}`
-    : `${workspace.name}\n${workspace.displayLocation}`
-  const iconName = workspace.kind === 'standalone' ? 'file-code' : workspace.kind === 'project' ? 'ssis-project' : 'ssis-solution'
+    ? `${displayName} (${workspace.name})\n${workspace.displayLocation}`
+    : `${displayName}\n${workspace.displayLocation}`
+  const iconName = solutionIcon(workspace.kind)
   const solId = workspace.solutionId
 
   // One place in the row, on or off: a second click must not land on what moved under the pointer.
@@ -103,6 +106,7 @@ export default function SolutionRootHeader({
     <span className="ssis-tree-lbl ssis-sol-name">{displayName}</span>
 
     <span className="ssis-tree-badges ssis-sol-root-badges" onDoubleClick={event => { event.stopPropagation() }}>
+      {hidesChanges && <UnsavedDot inside />}
       <span className="ssis-tree-acts">
         {solId && onEditAppearance && <button
           type="button"

@@ -10,10 +10,11 @@ import Skeleton from '../../kit/Skeleton'
 import type { SsisExplorerFolderKind, SsisExplorerTarget } from '../../menus/targets'
 import { useMenuTarget } from '../../menus/useMenuTarget'
 import { getSsisCanvasController } from '../canvas/canvas-registry'
-import { allProjectsOf, librariesAvailable, sharedScriptOpenRequest, solutionDisplayName } from '../services/workspace-collection'
+import { allProjectsOf, editedConnectionRowKey, librariesAvailable, sharedScriptOpenRequest, solutionDisplayName } from '../services/workspace-collection'
 import type { SsisSolutionAppearanceTarget } from '../services/types'
+import { solutionIcon } from '../solution-icon'
 import { useOptionalConnectionAccent } from './solution-accent'
-import { buildFilteredSolutions, collectVisibleRowKeys } from './solution-tree-model'
+import { buildFilteredSolutions, collectVisibleRowKeys, parentsOfHiddenChanges } from './solution-tree-model'
 import { RowMenuTargetContext } from './row-menu-target'
 import SolutionRootHeader from './SolutionRootHeader'
 import {
@@ -34,16 +35,14 @@ const noopSubscribe = (): (() => void) => () => {}
 
 function StickySolutionBand({
   workspace,
-  workspaces,
   onJumpToRoot
 }: {
   readonly workspace: SsisWorkspaceSnapshot
-  readonly workspaces: readonly SsisWorkspaceSnapshot[]
   readonly onJumpToRoot: () => void
 }) {
   const accent = useOptionalConnectionAccent(workspace.color)
-  const displayName = solutionDisplayName(workspace, workspaces)
-  const iconName = workspace.kind === 'standalone' ? 'file-code' : workspace.kind === 'project' ? 'ssis-project' : 'ssis-solution'
+  const displayName = solutionDisplayName(workspace)
+  const iconName = solutionIcon(workspace.kind)
   return <button
     type="button"
     className="ssis-sticky-solution-band"
@@ -186,22 +185,12 @@ export default function SolutionTree({
     if (drafts.length === 0) return new Set()
     const keys = new Set<string>()
     const projects = allProjectsOf(openWorkspaces)
-    const normPath = (p: string) => p.replace(/\\/g, '/').toLowerCase()
     for (const draft of drafts) {
       keys.add(draft.targetKey)
       const target = draft.target
-      if (target.kind === 'connection') {
-        const proj = projects.find(p => p.id === target.projectId)
-        const view = draft.value as SsisConnectionManagerView | undefined
-        if (proj && view) {
-          const matched = proj.connectionManagers.find(c =>
-            c.id === target.connectionId
-            || (view.relativePath && normPath(c.relativePath) === normPath(view.relativePath))
-            || c.name.toLowerCase() === view.name.toLowerCase()
-          )
-          if (matched) keys.add(`conn:${proj.id}:${matched.id}`)
-        }
-      }
+      if (target.kind !== 'connection' || !draft.base) continue
+      const row = editedConnectionRowKey(projects.find(p => p.id === target.projectId), target, draft.base as SsisConnectionManagerView)
+      if (row) keys.add(row)
     }
     return keys
   }, [dirtyDraftKeysProp, propertiesStore, draftsRev, openWorkspaces])
@@ -357,6 +346,11 @@ export default function SolutionTree({
     [filteredSolutions, expanded, query]
   )
 
+  const hidingChanges = useMemo(
+    () => parentsOfHiddenChanges(openWorkspaces, dirtyDraftKeys, visibleRowKeys),
+    [openWorkspaces, dirtyDraftKeys, visibleRowKeys]
+  )
+
   const activeTabStopKey = useMemo(() => {
     if (focusedNodeKey && visibleRowKeys.has(focusedNodeKey)) return focusedNodeKey
     if (selectedNodeKey && visibleRowKeys.has(selectedNodeKey)) return selectedNodeKey
@@ -475,7 +469,6 @@ export default function SolutionTree({
   return <RowMenuTargetContext.Provider value={menuTargetRef}><div className="ssis-tree-container">
     {stickyWorkspace && stickyRootId && <StickySolutionBand
       workspace={stickyWorkspace}
-      workspaces={openWorkspaces}
       onJumpToRoot={() => {
         const el = scrollContainerRef.current?.querySelector<HTMLElement>(`[data-ssis-solution-group="${CSS.escape(stickyRootId)}"]`)
         el?.scrollIntoView({ block: 'start', behavior: 'smooth' })
@@ -507,12 +500,12 @@ export default function SolutionTree({
         return <div key={sol.rootId} className="ssis-sol-group" data-ssis-solution-group={sol.rootId} data-ssis-root-id={sol.rootId} role="group">
           <SolutionRootHeader
             workspace={sol.workspace}
-            workspaces={openWorkspaces}
             rootId={sol.rootId}
             nodeKey={solKey}
             expanded={solExpanded}
             selected={selectedNodeKey === solKey}
             active={isSolActive}
+            hidesChanges={hidingChanges.has(solKey)}
             multiRoot={multiRoot}
             busy={busy}
             tabIndex={tabIndexFor(solKey)}
@@ -576,6 +569,7 @@ export default function SolutionTree({
               expanded={expanded}
               selectedNodeKey={selectedNodeKey}
               dirtyDraftKeys={dirtyDraftKeys}
+              hidingChanges={hidingChanges}
               busy={busy}
               tabIndexFor={tabIndexFor}
               onSelectNode={onSelectNode}

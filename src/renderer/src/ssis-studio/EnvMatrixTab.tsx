@@ -57,7 +57,6 @@ export interface EnvMatrixTabProps {
   readonly onOpenSqlScript: (script: string, title: string, connectionId: string, database: string) => void
   readonly onTrustWorkspace: (projectId: string) => void
   readonly onPinEnvPreview: (projectId: string, preview: SsisProjectEnvPreview) => void
-  readonly onConnect?: () => void
   readonly onBeginLongRun?: (connectionId: string, server: string, onRefused: (message: string) => void) => Disposable
   readonly sessionStore?: EnvMatrixSessionStore
 }
@@ -333,7 +332,6 @@ export default function EnvMatrixTab({
   onOpenSqlScript,
   onTrustWorkspace,
   onPinEnvPreview,
-  onConnect,
   onBeginLongRun,
   sessionStore
 }: EnvMatrixTabProps) {
@@ -1593,10 +1591,7 @@ export default function EnvMatrixTab({
       actions={[{
         label: 'Connect to Server…',
         primary: true,
-        run: () => {
-          if (onConnect) onConnect()
-          else void workbench?.commands?.execute('connection.connect', undefined, 'toolbar')
-        }
+        run: () => { void workbench?.commands?.execute('connection.connect', undefined, 'toolbar') }
       }]}
     /> : <div className="ssis-grid-scroll">
       <table className="ssis-studio-grid ssis-env-matrix-grid" aria-label="SSISDB Environment Matrix grid">

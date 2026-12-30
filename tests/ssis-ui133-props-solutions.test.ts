@@ -32,7 +32,7 @@ import { SsisPropertiesStore, type SsisLivePropertySource } from '../src/rendere
 import SsisColumnLineagePane from '../src/renderer/src/ssis-studio/properties/SsisColumnLineagePane'
 import SsisPropertiesPane from '../src/renderer/src/ssis-studio/properties/SsisPropertiesPane'
 import { emptySsisWorkspace, initialSsisStudioSnapshot } from '../src/renderer/src/ssis-studio/services/types'
-import { solutionDisplayName } from '../src/renderer/src/ssis-studio/services/workspace-collection'
+import { editedConnectionRowKey, solutionDisplayName } from '../src/renderer/src/ssis-studio/services/workspace-collection'
 import { createSsisTabAdapter } from '../src/renderer/src/ssis-studio/SsisDocumentPanels'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -209,6 +209,21 @@ describe('Batch 12: SSIS Studio properties, variables, parameters, solutions, se
     expect(host.querySelector('[data-ssis-node-key="project:proj-1"] .dirty-dot')).toBeNull()
     expect(host.querySelector('[data-ssis-node-key="pkg:proj-1:pkg-1"] .dirty-dot')).not.toBeNull()
 
+    // A collapsed parent says that something hidden under it is unsaved, the nearest shown one only; an open one does not repeat it.
+    const inside = () => [...host.querySelectorAll('[aria-label="Contains unsaved changes"]')].map(dot => dot.closest('[data-ssis-node-key]')!.getAttribute('data-ssis-node-key'))
+    const press = (key: string) => act(() => { host.querySelector<HTMLElement>(`[data-ssis-node-key="${key}"]`)!.click() })
+    expect(inside()).toEqual([])
+    press('folder:proj-1:connections')
+    expect(inside()).toEqual(['folder:proj-1:connections'])
+    press('folder:proj-1:packages')
+    expect(inside()).toEqual(['folder:proj-1:connections', 'folder:proj-1:packages'])
+    press('project:proj-1')
+    expect(inside()).toEqual(['project:proj-1'])
+    press('solution:sol-1')
+    expect(inside()).toEqual(['solution:sol-1'])
+    act(() => { properties.revertDraft('conn:proj-1:cm-live-id', { silent: true }); properties.revertDraft('package:pkg-1', { silent: true }) })
+    expect(inside()).toEqual([])
+
     // Forced-colors selected rows keep .dirty-dot visible in HighlightText rather than clearing its background
     expect(stylesCss).toMatch(/:not\([^)]*\.dirty-dot[^)]*\)\s*\{\s*color:\s*HighlightText !important;\s*background-color:\s*transparent !important;/)
     expect(stylesCss).toMatch(/&\s*\.inspector-tab-dot[^}]*&\s*\.dirty-dot\s*\{\s*background:\s*HighlightText;\s*\}/)
@@ -262,6 +277,26 @@ describe('Batch 12: SSIS Studio properties, variables, parameters, solutions, se
     act(() => { cancelBtn.click() })
     expect(document.activeElement).toBe(secretBtn())
 
+    // A refused value keeps the field open and the keyboard in it.
+    act(() => { secretBtn().click() })
+    const refused = host.querySelector<HTMLInputElement>('input[type="password"]')!
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(refused, 'top-secret')
+      refused.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    setSecret.mockRejectedValueOnce(new Error('The backend stopped.'))
+    await act(async () => {
+      refused.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+      // Chromium takes the focus from a control that becomes disabled.
+      refused.blur()
+      for (let i = 0; i < 6; i++) await Promise.resolve()
+    })
+    expect(setSecret).toHaveBeenCalledTimes(1)
+    expect(refused.disabled).toBe(false)
+    expect(document.activeElement).toBe(refused)
+    act(() => { [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent === 'Cancel')!.click() })
+    setSecret.mockClear()
+
     // Set stages secret and returns focus to Replace button
     act(() => { secretBtn().click() })
     const pwdInput2 = host.querySelector<HTMLInputElement>('input[type="password"]')!
@@ -292,6 +327,29 @@ describe('Batch 12: SSIS Studio properties, variables, parameters, solutions, se
     const pills = [...host.querySelectorAll<HTMLElement>('.ssis-env-override-val')]
     expect(pills.map(p => p.title)).toEqual(['Env::BatchName', '[SSISDB Sensitive EnvVar]'])
     expect(stylesCss).toContain('.ssis-params-grid.has-env-preview .ssis-col-param-override { width: 220px; }')
+  })
+
+  it('UI-215: brings the override column into view for an environment that was pinned before the tab opened, once there are rows', async () => {
+    const scrolled = vi.spyOn(HTMLElement.prototype, 'scrollIntoView').mockImplementation(() => {})
+    try {
+      let answer!: (value: unknown) => void
+      mount(createElement(ProjectParamsTab, {
+        projectId: 'proj-1',
+        projectName: 'SalesEtl',
+        ssisdbEnvName: 'Prod',
+        ssisdbOverrides: { BatchName: 'Weekly' },
+        loadParams: () => new Promise(resolve => { answer = resolve as typeof answer }),
+        saveParams: vi.fn(),
+        setSecret: vi.fn()
+      } as never))
+      expect(scrolled).not.toHaveBeenCalled()
+      await act(async () => {
+        answer({ projectId: 'proj-1', projectName: 'SalesEtl', protectionLevel: 'DontSaveSensitive', locked: false, parameters: [{ id: 'p1', name: 'BatchName', dataType: 18, value: 'Nightly', sensitive: false, required: true, description: '', hasValue: true }] })
+        for (let i = 0; i < 6; i++) await Promise.resolve()
+      })
+      expect(scrolled).toHaveBeenCalledTimes(1)
+      expect((scrolled.mock.contexts[0] as HTMLElement).textContent).toBe('SSISDB Override Preview')
+    } finally { scrolled.mockRestore() }
   })
 
   it('UI-200 & UI-302 & UI-330: ConnectionManagersTray & Tab keep fx button whole, move lock beside name, use beaker for Test All, and label card bridge button SQL Workbench', () => {
@@ -352,8 +410,8 @@ describe('Batch 12: SSIS Studio properties, variables, parameters, solutions, se
   })
 
   it('UI-218 & UI-308: EnvMatrixTab uses container-responsive toolbar, sticky overflow, and shared EmptyState with Connect action', () => {
-    const onConnect = vi.fn()
-    const host = mount(createElement(EnvMatrixTab, {
+    const execute = vi.fn()
+    const host = mount(createElement(WorkbenchProvider, { workbench: { commands: { execute } } as never, children: createElement(EnvMatrixTab, {
       projectId: 'proj-1',
       projectName: 'SalesEtl',
       trusted: true,
@@ -363,9 +421,8 @@ describe('Batch 12: SSIS Studio properties, variables, parameters, solutions, se
       onApplySync: vi.fn(),
       onOpenSqlScript: vi.fn(),
       onTrustWorkspace: vi.fn(),
-      onPinEnvPreview: vi.fn(),
-      onConnect
-    }))
+      onPinEnvPreview: vi.fn()
+    }) }))
 
     expect(host.querySelector('.ssis-env-add-label')).not.toBeNull()
     expect(host.querySelector('.ssis-env-count-pill')).not.toBeNull()
@@ -373,12 +430,52 @@ describe('Batch 12: SSIS Studio properties, variables, parameters, solutions, se
     const connectBtn = [...host.querySelectorAll<HTMLButtonElement>('.empty-state button')].find(b => b.textContent?.includes('Connect'))!
     expect(connectBtn.classList.contains('primary')).toBe(true)
     act(() => { connectBtn.click() })
-    expect(onConnect).toHaveBeenCalledTimes(1)
+    expect(execute.mock.calls).toEqual([['connection.connect', undefined, 'toolbar']])
 
     expect(stylesCss).toContain('.ssis-env-matrix-tab { container: ssis-env-matrix / inline-size;')
     expect(stylesCss).toContain('@container ssis-env-matrix (max-width: 560px)')
     expect(stylesCss).toContain('.ssis-env-matrix-tab > .ssis-studio-toolbar > .ssis-toolbar-overflow { position: sticky; right: 0;')
     expect(stylesCss).toContain('.ssis-env-matrix-tab > .ssis-studio-toolbar > .ssis-toolbar-overflow:empty { display: none; }')
+  })
+
+  it('UI-166: marks the connection that was read, not one the edit gives its name to, and the package of a connection inside one', () => {
+    const connectionManagers = [
+      { id: 'row-a', name: 'Alpha', relativePath: 'SalesEtl/Alpha.conmgr', creationName: 'OLEDB', hasSensitive: false },
+      { id: 'row-b', name: 'Beta', relativePath: 'SalesEtl/Beta.conmgr', creationName: 'OLEDB', hasSensitive: false }
+    ]
+    const project = { id: 'proj-1', connectionManagers }
+    const read = (over: Partial<SsisConnectionManagerView>) => makeConnection({ id: 'live', ...over })
+    // The file goes before the name, also where another row comes first in the list, and the path's separators do not matter.
+    expect(editedConnectionRowKey(project, { connectionId: 'live' }, read({ name: 'Alpha', relativePath: 'SalesEtl\\Beta.conmgr' }))).toBe('conn:proj-1:row-b')
+    expect(editedConnectionRowKey(project, { connectionId: 'row-b' }, read({ name: 'Alpha', relativePath: 'SalesEtl/Alpha.conmgr' }))).toBe('conn:proj-1:row-b')
+    expect(editedConnectionRowKey(project, { connectionId: 'live' }, read({ name: 'beta', relativePath: undefined }))).toBe('conn:proj-1:row-b')
+    expect(editedConnectionRowKey(project, { connectionId: 'live' }, read({ name: 'Gone', relativePath: undefined }))).toBeUndefined()
+    // A package connection may share a project connection's name.
+    expect(editedConnectionRowKey(project, { connectionId: 'live', packageId: 'pkg-1' }, read({ scope: 'package', name: 'Alpha', relativePath: undefined }))).toBe('package:pkg-1')
+    expect(editedConnectionRowKey(undefined, { connectionId: 'live' }, read({ scope: 'package', packageId: 'pkg-1' }))).toBe('package:pkg-1')
+
+    // Alpha is being renamed to Beta: only Alpha's row has the dot.
+    const properties = new SsisPropertiesStore()
+    const workspace = makeWorkspace({ projects: [makeProject({ connectionManagers })] })
+    const host = mount(createElement(WorkbenchProvider, {
+      workbench: {
+        ssisStudio: store({ ...initialSsisStudioSnapshot(), workspace, workspaces: [workspace] }),
+        ssisDocuments: { properties }, menuTargets: { register: () => {} }, menus: { menuFor: store(null), register: () => ({ dispose: () => {} }) }
+      } as never,
+      children: createElement(SolutionTree, {
+        workspace, workspaces: [workspace], filter: '', selectedNodeKey: null, busy: false, collapseSeq: 0,
+        onSelectNode: vi.fn(), onLoadProject: vi.fn(), onUnloadProject: vi.fn(), onUnlockProject: vi.fn(), onTrustWorkspace: vi.fn()
+      })
+    }))
+    act(() => { host.querySelector<HTMLElement>('[data-ssis-node-key="folder:proj-1:connections"]')!.click() })
+    const base = read({ name: 'Alpha', relativePath: undefined })
+    act(() => {
+      properties.setDraft({
+        targetKey: 'conn:proj-1:live', target: { kind: 'connection', projectId: 'proj-1', connectionId: 'live', connectionName: 'Alpha' },
+        label: 'Alpha', base, value: { ...base, name: 'Beta' }, dirty: true, saving: false
+      })
+    })
+    expect([...host.querySelectorAll('.dirty-dot')].map(dot => dot.closest('[data-ssis-node-key]')!.getAttribute('data-ssis-node-key'))).toEqual(['conn:proj-1:row-a'])
   })
 
   it('UI-231, UI-301, UI-302 & UI-305: Properties and Column Lineage share header rules, avoid duplicate titles/close when tabbed, show header when alone, and keep toolbox/project icons consistent', () => {
@@ -481,6 +578,12 @@ describe('Batch 12: SSIS Studio properties, variables, parameters, solutions, se
     expect(host.querySelector('.ssis-props-picker .pane-menu')).not.toBeNull()
     // Tabbed Properties still shows PanePackageName inline in the fixed-height picker when its package is not in front
     expect(host.querySelector('.ssis-props-picker .ssis-pane-package')?.textContent).toBe('LoadSales.dtsx')
+    // It names it in room of its own, kept while there is no name to show, so the object list is as wide whichever tab is in front.
+    expect(host.querySelector<HTMLElement>('.ssis-props-picker-package .ssis-pane-package')?.title).toBe('LoadSales.dtsx')
+    act(() => { properties.select({ kind: 'package', projectId: 'proj-1', packageId: 'pkg-1', packageName: 'LoadSales.dtsx' }) })
+    expect(host.querySelector('.ssis-props-picker-package')).not.toBeNull()
+    expect(host.querySelector('.ssis-properties-pane .ssis-pane-package')).toBeNull()
+    expect(propertiesCss).toMatch(/\.ssis-props-picker-package \{\s*flex: none;\s*width: 16px;/)
     expect(host.querySelector('.ssis-column-lineage-pane .pane-header')).toBeNull()
     expect(host.querySelector('.ssis-column-lineage-pane [aria-label="Close Column Lineage"]')).toBeNull()
     expect(host.querySelector('.ssis-lineage-tab-bar .pane-menu')).not.toBeNull()
@@ -548,6 +651,16 @@ describe('Batch 12: SSIS Studio properties, variables, parameters, solutions, se
     expect(host.querySelector('.ssis-search-categories select[aria-label="Filter by project"]')).not.toBeNull()
     expect(stylesCss).not.toMatch(/\.ssis-search-toolbar\s*\{[^}]*flex-wrap:\s*wrap/)
 
+    // Neither row wraps at any width: words give way to shorter ones and to icons, each control keeps its full name, and both modes have the same lists.
+    expect(stylesCss.match(/^\.ssis-search-categories \{[^}]*\}/m)![0]).not.toContain('wrap: wrap')
+    expect(stylesCss).toContain('container: ssis-search / inline-size;')
+    expect([...host.querySelectorAll('.ssis-search-cat-pill')].map(pill => pill.getAttribute('aria-label'))).toEqual(['All', 'SQL', 'Expressions', 'Variables & Params', 'Connections', 'Scripts', 'Components'])
+    expect([...host.querySelectorAll<HTMLElement>('.ssis-search-toolbar [role="radio"]')].map(option => [option.textContent, option.title, option.querySelector('[data-icon]')?.getAttribute('data-icon')])).toEqual([
+      ['Find in Solution', 'Find in Solution', 'ssis-solution'], ['Find All References', 'Find All References', 'references']
+    ])
+    expect(host.querySelector('.ssis-search-categories .ssis-toolbar-field')).toBeNull()
+    expect(host.querySelector<HTMLElement>('.ssis-search-stats')!.dataset.short).toBe('3 matches')
+
     // UI-233: visible stats exclude 'cached' and 'ms', while tooltip includes them
     const stats = host.querySelector<HTMLElement>('.ssis-search-stats')!
     expect(stats.textContent).toBe('3 matches · 10 files')
@@ -608,6 +721,10 @@ describe('Batch 12: SSIS Studio properties, variables, parameters, solutions, se
     const newSolBtn = [...host.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find(b => b.textContent === 'New Solution')!
     act(() => { newSolBtn.click() })
     expect(fieldOrder()).toEqual(['Project name', 'Deployment model', 'Target SQL Server', 'Protection level', 'Solution name', 'Location'])
+    // Project defaults stay above what the mode adds, and a scroll bar has room of its own, so nothing moves or changes width.
+    const defaults = host.querySelector('[aria-label="Project defaults"]')!
+    expect(defaults.compareDocumentPosition(host.querySelector('#ssis-new-solution-name')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(stylesCss).toMatch(/\.ssis-new-project-modal \.ssis-modal-body \{ scrollbar-gutter: stable; padding-right: calc\(var\(--varia-space-4\) - 8px\); \}/)
   })
 
   it('UI-249: SsisWorkspaceRegistry names the missing file when a folder was moved or the file was deleted', async () => {
@@ -703,7 +820,10 @@ describe('Batch 12: SSIS Studio properties, variables, parameters, solutions, se
       expect(trustBtn.textContent).toContain('Trust Folder')
       expect(trustBtn.classList.contains('primary')).toBe(false)
       expect(trustBtn.getAttribute('data-control-variant')).toBe('secondary')
+      expect(banner!.querySelector('strong')?.textContent).toMatch(/^Restricted Mode/)
     }
+    // Each names what is untrusted; Plugins has no one project.
+    expect(hosts.map(host => host.querySelector('.ssis-trust-banner-copy > span')!.textContent!.startsWith('"SalesEtl" is untrusted. '))).toEqual([true, false, true, true])
 
     // SemanticDiffView uses TrustBanner with extraActions when untrusted
     const diffHost = mount(createElement(SemanticDiffView, {
@@ -787,19 +907,19 @@ describe('Batch 12: SSIS Studio properties, variables, parameters, solutions, se
   })
 
   it('UI-322: Duplicate open solutions include their folder name in solutionDisplayName, tabs, tooltips, and compact TrustBanner', () => {
-    const solA = makeWorkspace({ solutionId: 'sol-a', name: 'ContosoEtl', displayLocation: 'folder-a\\ContosoEtl.sln', trusted: true })
-    const solB = makeWorkspace({ solutionId: 'sol-b', name: 'ContosoEtl', displayLocation: 'folder-b\\ContosoEtl.sln', trusted: false, projects: [makeProject({ id: 'proj-b', name: 'SalesEtl', packages: [{ id: 'pkg-b', name: 'LoadSales.dtsx', relativePath: 'SalesEtl/LoadSales.dtsx', entryPoint: true, protectionLevel: 'DontSaveSensitive', executableCount: 1, hasLayoutSidecar: false }] })] })
-    const unique = makeWorkspace({ solutionId: 'sol-c', name: 'NorthwindEtl', displayLocation: 'other\\NorthwindEtl.sln' })
+    const solA = makeWorkspace({ solutionId: 'sol-a', name: 'ContosoEtl', displayLocation: 'src\\ContosoEtl.sln', folderLabel: 'folder-a', trusted: true })
+    const solB = makeWorkspace({ solutionId: 'sol-b', name: 'ContosoEtl', displayLocation: 'src\\ContosoEtl.sln', folderLabel: 'folder-b', trusted: false, projects: [makeProject({ id: 'proj-b', name: 'SalesEtl', packages: [{ id: 'pkg-b', name: 'LoadSales.dtsx', relativePath: 'SalesEtl/LoadSales.dtsx', entryPoint: true, protectionLevel: 'DontSaveSensitive', executableCount: 1, hasLayoutSidecar: false }] })] })
 
-    expect(solutionDisplayName(solA, [solA])).toBe('ContosoEtl')
-    expect(solutionDisplayName(solA, [solA, unique])).toBe('ContosoEtl')
-    expect(solutionDisplayName(solA, [solA, solB])).toBe('ContosoEtl (folder-a)')
-    expect(solutionDisplayName(solB, [solA, solB])).toBe('ContosoEtl (folder-b)')
+    // Main tells them apart; the renderer only shows what it says.
+    expect(solutionDisplayName({ name: 'ContosoEtl' })).toBe('ContosoEtl')
+    expect(solutionDisplayName({ name: 'ContosoEtl', alias: ' Nightly ', folderLabel: 'folder-a' })).toBe('Nightly (folder-a)')
+    expect(solutionDisplayName(solA)).toBe('ContosoEtl (folder-a)')
+    expect(solutionDisplayName(solB)).toBe('ContosoEtl (folder-b)')
 
     // Compact TrustBanner names the folder/solution
     const bannerHost = mount(createElement(TrustBanner, {
       compact: true,
-      folderLabel: solutionDisplayName(solB, [solA, solB]),
+      folderLabel: solutionDisplayName(solB),
       onTrust: vi.fn()
     }))
     expect(bannerHost.textContent).toContain('ContosoEtl (folder-b)')

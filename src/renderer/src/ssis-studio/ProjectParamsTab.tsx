@@ -137,6 +137,7 @@ export default function ProjectParamsTab({
   const [secretDraft, setSecretDraft] = useState('')
   const secretInputRef = useRef<HTMLInputElement | null>(null)
   const secretReturnFocusKeyRef = useRef<string | null>(null)
+  const secretRefusedRef = useRef(false)
   const overrideHeaderRef = useRef<HTMLTableCellElement | null>(null)
   const editSecretDraft = (draft: string) => {
     setSecretDraft(draft)
@@ -162,6 +163,14 @@ export default function ProjectParamsTab({
       .find(btn => btn.closest('tr')?.getAttribute('data-row-key') === returnKey)
     trigger?.focus()
   }, [editingSecretKey])
+
+  // The field is disabled while the value is staged, which takes the focus from it; a refused value is there to correct.
+  useEffect(() => {
+    if (secretBusy || !secretRefusedRef.current) return
+    secretRefusedRef.current = false
+    const input = secretInputRef.current, focused = input?.ownerDocument.activeElement
+    if (input && (!focused || focused === input.ownerDocument.body || input.parentElement?.contains(focused))) input.focus()
+  }, [secretBusy])
 
   const refresh = useCallback(async (force = false) => {
     setEditingSecretKey(null)
@@ -266,17 +275,18 @@ export default function ProjectParamsTab({
     }
   }
 
-  const prevEnvPresetRef = useRef(envPreset)
+  // Once for each preview chosen, also for one that was pinned before the tab opened: then as soon as there are rows.
+  const shownPresetRef = useRef('none')
+  const hasRows = rows.length > 0
   useEffect(() => {
-    const prev = prevEnvPresetRef.current
-    prevEnvPresetRef.current = envPreset
-    if (envPreset !== 'none' && envPreset !== prev) {
-      overrideHeaderRef.current?.scrollIntoView?.({ inline: 'nearest', block: 'nearest' })
-    }
-  }, [envPreset])
+    if (envPreset !== 'none' && (!hasRows || shownPresetRef.current === envPreset)) return
+    shownPresetRef.current = envPreset
+    if (envPreset !== 'none') overrideHeaderRef.current?.scrollIntoView?.({ inline: 'nearest', block: 'nearest' })
+  }, [envPreset, hasRows])
 
   const commitSecretDraft = async (row: EditableParamRow) => {
     const draftToStage = secretDraft
+    secretRefusedRef.current = true
     setSecretBusy(true)
     try {
       const ok = await activeStore.stageSecret(projectId, row.localKey, draftToStage, {
@@ -285,6 +295,7 @@ export default function ProjectParamsTab({
       if (ok) {
         // Clear draft immediately from React state so secret never lingers in renderer memory.
         setSecretDraft('')
+        secretRefusedRef.current = false
         secretReturnFocusKeyRef.current = row.localKey
         setEditingSecretKey(null)
       }

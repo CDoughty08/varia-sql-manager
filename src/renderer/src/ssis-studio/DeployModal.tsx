@@ -674,7 +674,6 @@ export default function DeployModal({
 
         {selectedProject && !selectedProject.trusted && <TrustBanner
           role="alert"
-          heading="Restricted (Untrusted) Workspace"
           folderLabel={selectedProject.name}
           message="Building and deploying to SSISDB are blocked until you trust this workspace folder."
           busy={busy}
@@ -1023,7 +1022,7 @@ export default function DeployModal({
                         setBrowseCatalogOpen(false)
                       }}
                     >
-                      <Icon name="project" />
+                      <Icon name="ssis-project" />
                       <span className="ssis-deploy-catalog-name">{proj.name}</span>
                       <span className="ssis-deploy-catalog-lsn">{`LSN ${proj.objectVersionLsn} · ${proj.packageCount} pkg`}</span>
                     </button>

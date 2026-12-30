@@ -254,7 +254,7 @@ function SsisFooterSegments() {
     {activeSolution.kind !== 'none' && (activeSolution.trusted
       ? <span
           className="ssis-status-segment ssis-status-solution"
-          title={activeSolution.alias ? `${activeSolution.alias} (${activeSolution.name}) — ${activeSolution.displayLocation}` : activeSolution.displayLocation}
+          title={activeSolution.alias ? `${activeLabel} (${activeSolution.name}) — ${activeSolution.displayLocation}` : activeSolution.folderLabel ? `${activeLabel} — ${activeSolution.displayLocation}` : activeSolution.displayLocation}
         >
           {accent && <span className="ssis-sol-color-dot" style={{ backgroundColor: accent }} aria-hidden="true" />}
           <SolutionStatusText name={activeLabel} state="Trusted" />
