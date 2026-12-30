@@ -109,6 +109,7 @@
 - **Menus and window layouts.** The editor menu opened with Shift+F10 shows every command when the window has room. High contrast distinguishes the open menu and unavailable shortcuts. The Window layouts dialog now uses the menu's wording.
 - **Status bar and results.** The status bar counts multiple cursors and hides text controls on plan and deadlock graphs. Update messages, insert mode, disconnecting and result tab selection move fewer neighbouring controls. Dividers, panel headings and footers line up more closely.
 - **Notifications.** Changing Query History recording replaces the previous notice. A successful backend restart shows a warning and lists only actual losses. The bell's hover area fits its icon and the count of waiting notifications has a border.
+- **SSIS Studio dialogs** now use the same footer spacing, background and button height as SQL Workbench. Discard prompts still highlight the warning and focus Keep Editing.
 - **Plan differences with no operator selected:** The Differences pane showed a table of unavailable values. It now asks you to select an operator, and the statement's table is still below.
 - **SSIS Variables** keeps its title and count in narrow docks and beside Overview. Hover over a shortened package name to see it in full.
 - **SSIS package designer** aligns the Event Handlers bar with the toolbox and keeps Save next to its icon. The Data Flow toolbar drops an unused divider, Column Lineage counts components, and script editor labels line up with Execution Tier.

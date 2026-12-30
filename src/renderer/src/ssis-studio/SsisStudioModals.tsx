@@ -4,6 +4,7 @@ import { registerExpressionEditorHook, type SsisExpressionEditorOwner, type Ssis
 import type { SsisEvaluateExpressionInput } from '../../../shared/ssis-studio/expressions'
 import type { SsisWinFormsActiveSession } from '../../../shared/ssis-studio/winforms'
 import { focusToReturn, returnFocusTo } from '../core/focus'
+import DialogFooter from '../kit/DialogFooter'
 import { isBackdropPress } from '../kit/backdrop'
 import ModalPortal from '../kit/ModalPortal'
 import { SnapshotStore } from '../core/store'
@@ -497,15 +498,14 @@ export function DeleteConfirmModal({ kind, name, busy, onCancel, onConfirm }: {
               : <>Delete blueprint <strong>{name}</strong> from the solution? This permanently removes its files. Packages it was inserted into keep their tasks.</>}
         </p>
       </div>
-      <div className="connection-footer dialog-footer">
-        <span />
+      <DialogFooter trailing={<>
         <button type="button" className="ui-button ssis-cm-danger-btn" disabled={busy} onClick={onConfirm}>
           Delete
         </button>
         <button ref={cancelRef} type="button" className="ui-button" data-control-variant="secondary" disabled={busy} onClick={onCancel}>
           Cancel
         </button>
-      </div>
+      </>} />
     </div>
   </div>
 }

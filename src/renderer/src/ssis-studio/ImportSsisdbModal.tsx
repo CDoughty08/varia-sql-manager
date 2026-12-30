@@ -13,6 +13,7 @@ import { useOptionalWorkbench } from '../core/WorkbenchContext'
 import { isLiveConnection } from '../services/connection-availability'
 import type { LiveConnection } from '../services/connections'
 import Icon from '../Icon'
+import DialogFooter from '../kit/DialogFooter'
 import SearchField from '../kit/SearchField'
 import Segmented from '../kit/Segmented'
 import DialogWindow, { closesDialogWindow, DialogHeading } from '../popouts/DialogWindow'
@@ -565,18 +566,15 @@ export default function ImportSsisdbModal({
         </div>}
       </div>
 
-      <div className="ssis-deploy-footer">
-        <div className="ssis-deploy-footer-left" />
-        <div className="ssis-deploy-footer-right">
-          <button type="submit" className="ui-button primary" disabled={!canImport}>
-            <Icon name="ssis-import" />
-            <span>Import &amp; Open Project</span>
-          </button>
-          <button type="button" className="ui-button" data-control-variant="secondary" disabled={importing} onClick={close}>
-            Cancel
-          </button>
-        </div>
-      </div>
+      <DialogFooter wrap trailing={<>
+        <button type="submit" className="ui-button primary" disabled={!canImport}>
+          <Icon name="ssis-import" />
+          <span>Import &amp; Open Project</span>
+        </button>
+        <button type="button" className="ui-button" data-control-variant="secondary" disabled={importing} onClick={close}>
+          Cancel
+        </button>
+      </>} />
     </form>
   </DialogWindow>
 }

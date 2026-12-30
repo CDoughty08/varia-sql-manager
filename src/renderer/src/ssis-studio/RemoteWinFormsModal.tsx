@@ -859,7 +859,8 @@ export default function RemoteWinFormsModal({
       </div>}
 
       <DialogFooter
-        leading={<span className="ssis-rwf-footer-note">
+        wrap
+        status={<span className="ssis-rwf-footer-note">
           {session.mode === 'embedded-stream'
             ? 'Click OK or Cancel inside the streamed Windows SSIS editor to save or discard changes.'
             : 'Mutated .dtsx XML streams back over mTLS HTTP/2 with sensitive buffers zeroed.'}

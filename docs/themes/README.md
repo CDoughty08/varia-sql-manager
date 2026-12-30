@@ -305,6 +305,10 @@ bidirectional-text characters are removed from names, and the window chrome only
   fill and border. Checked and mixed controls take the accent from `body`. Disabled controls and those in high contrast
   keep their native appearance. Text links are `link-button`. Use `kit/ListBox.tsx` for lists whose rows stay in view.
   Chromium draws the selection of a native `select` with several rows in its own blue.
+- Use [DialogFooter](../../src/renderer/src/kit/DialogFooter.tsx) for dialog actions throughout SQL Workbench and SSIS Studio.
+  Both use the same separator and transparent background, `--varia-space-2` vertical padding and `--varia-control`
+  (26 px at the default density) buttons. Keep larger form controls in the dialog body. Use `wrap` for long action groups and `confirm`
+  for an in-place discard question, which adds a warning background and focuses the safe choice.
 - Dialog headings, bodies and footers start `--varia-space-4` from the edge. Give a dialog's width in a
   `.connection-modal.<name>-dialog` rule; `.<name>-dialog` alone loses to the shared width. In every group of actions, a
   document header's too, the button that acts comes first and the one that backs out (**Cancel**, **Close**, **Back** or **Keep Editing**) last; give

@@ -8,6 +8,7 @@ import {
   type SsisPerfSnapshot
 } from '../../../shared/ssis-studio/perf'
 import { focusToReturn, returnFocusTo } from '../core/focus'
+import DialogFooter from '../kit/DialogFooter'
 import { isBackdropPress } from '../kit/backdrop'
 import Icon from '../Icon'
 import { trapFocus } from '../trap-focus'
@@ -420,8 +421,7 @@ export default function SsisPerfImportModal({
         </>}
       </div>
 
-      <div className="connection-footer dialog-footer">
-        <div className="dialog-footer-spacer" />
+      <DialogFooter trailing={<>
         <button
           type="button"
           className="ui-button primary"
@@ -434,7 +434,7 @@ export default function SsisPerfImportModal({
         <button type="button" className="ui-button" data-control-variant="secondary" disabled={importing} onClick={guardedClose}>
           Cancel
         </button>
-      </div>
+      </>} />
     </div>
   </div>
 }

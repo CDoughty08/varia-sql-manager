@@ -25,6 +25,7 @@ import { useOptionalWorkbench } from '../core/WorkbenchContext'
 import { isLiveConnection } from '../services/connection-availability'
 import type { LiveConnection } from '../services/connections'
 import Icon from '../Icon'
+import DialogFooter from '../kit/DialogFooter'
 import SearchField from '../kit/SearchField'
 import DialogWindow, { closesDialogWindow, DialogHeading } from '../popouts/DialogWindow'
 import { trapFocus } from '../trap-focus'
@@ -1233,8 +1234,8 @@ export default function DeployModal({
         </div>}
       </div>
 
-      <div className="ssis-deploy-footer">
-        <div className="ssis-deploy-footer-left">
+      <DialogFooter wrap
+        leading={<div className="ssis-deploy-footer-left">
           <button
             type="button"
             className="ui-button"
@@ -1255,9 +1256,8 @@ export default function DeployModal({
             <Icon name="archive" />
             <span>Export Package Model</span>
           </button>
-        </div>
-
-        <div className="ssis-deploy-footer-right">
+        </div>}
+        trailing={<div className="ssis-deploy-footer-right">
           <button
             type="button"
             className="ui-button"
@@ -1279,8 +1279,8 @@ export default function DeployModal({
           <button type="button" className="ui-button" data-control-variant="secondary" disabled={busy} onClick={close}>
             Close
           </button>
-        </div>
-      </div>
+        </div>}
+      />
     </form>
   </DialogWindow>
 }

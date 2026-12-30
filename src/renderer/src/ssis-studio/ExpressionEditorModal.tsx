@@ -605,7 +605,6 @@ export default function ExpressionEditorModal({
       </div>
 
       <DialogFooter
-        className="ssis-expr-footer"
         confirm={confirmDiscard ? {
           message: 'Closing discards your unsaved expression changes.',
           discardLabel: 'Discard & Close',
