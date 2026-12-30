@@ -41,6 +41,9 @@ public sealed class SsisProject
     public List<SsisProjectPackageEntry> Packages { get; init; } = [];
     public List<SsisProjectConnectionEntry> ConnectionManagers { get; init; } = [];
     public Dictionary<string, string> Properties { get; init; } = new(StringComparer.Ordinal);
+    public Dictionary<string, Dictionary<XName, string>> PropertyAttributes { get; init; } = new(StringComparer.Ordinal);
+    public Dictionary<string, XElement> RawPropertyElements { get; init; } = new(StringComparer.Ordinal);
+    public XElement? EncryptedSsisProjectElement { get; set; }
     public Dictionary<XName, string> UnknownSsisProjectAttributes { get; init; } = [];
     public List<XElement> UnknownSsisProjectElements { get; init; } = [];
     public List<XElement> UnknownTopLevelElements { get; init; } = [];
@@ -138,72 +141,106 @@ public static class SsisProjectSerializer
 
         if (project.DeploymentModel == SsisDeploymentModel.Project)
         {
-            var ssisProject = new XElement(
-                SsisNamespaces.Ssis + "Project",
-                new XAttribute(XNamespace.Xmlns + "SSIS", SsisNamespaces.Ssis.NamespaceName),
-                new XAttribute(SsisNamespaces.Ssis + "ProtectionLevel", project.ProtectionLevel.ToString()));
-
-            var propsEl = new XElement(SsisNamespaces.Ssis + "Properties");
-            var effectiveProps = new Dictionary<string, string>(project.Properties, StringComparer.Ordinal)
+            if (project.EncryptedSsisProjectElement is not null)
             {
-                ["Name"] = project.Name,
-                ["ProtectionLevel"] = project.ProtectionLevel.ToString(),
-            };
-            foreach (var (key, value) in effectiveProps.OrderBy(pair => pair.Key, StringComparer.Ordinal))
-            {
-                propsEl.Add(new XElement(
-                    SsisNamespaces.Ssis + "Property",
-                    new XAttribute(SsisNamespaces.Ssis + "Name", key),
-                    value));
+                // Preserve root-encrypted <SSIS:Project> shell + ciphertext verbatim (EncryptAllWithPassword / EncryptAllWithUserKey)
+                // instead of overwriting it with empty synthetic <SSIS:Properties>/<SSIS:Packages>/<SSIS:ConnectionManagers>.
+                var preservedModelSpecific = new XElement(
+                    "DeploymentModelSpecificContent",
+                    new XElement("Manifest", new XElement(project.EncryptedSsisProjectElement)));
+                root.Add(preservedModelSpecific);
             }
-            ssisProject.Add(propsEl);
-
-            var packagesEl = new XElement(SsisNamespaces.Ssis + "Packages");
-            foreach (var pkg in project.Packages)
+            else
             {
-                var pkgEl = new XElement(
-                    SsisNamespaces.Ssis + "Package",
-                    new XAttribute(SsisNamespaces.Ssis + "Name", pkg.RelativePath.Replace('/', '\\')),
-                    new XAttribute(SsisNamespaces.Ssis + "EntryPoint", pkg.EntryPoint ? "1" : "0"));
-                if (!string.IsNullOrWhiteSpace(pkg.DtsId))
+                var ssisProject = new XElement(
+                    SsisNamespaces.Ssis + "Project",
+                    new XAttribute(XNamespace.Xmlns + "SSIS", SsisNamespaces.Ssis.NamespaceName),
+                    new XAttribute(SsisNamespaces.Ssis + "ProtectionLevel", project.ProtectionLevel.ToString()));
+
+                var propsEl = new XElement(SsisNamespaces.Ssis + "Properties");
+                var effectiveProps = new Dictionary<string, string>(project.Properties, StringComparer.Ordinal)
                 {
-                    pkgEl.Add(new XAttribute(SsisNamespaces.Ssis + "ID", pkg.DtsId));
-                }
-                packagesEl.Add(pkgEl);
-            }
-            ssisProject.Add(packagesEl);
-
-            var connsEl = new XElement(SsisNamespaces.Ssis + "ConnectionManagers");
-            foreach (var conn in project.ConnectionManagers)
-            {
-                var connEl = new XElement(
-                    SsisNamespaces.Ssis + "ConnectionManager",
-                    new XAttribute(SsisNamespaces.Ssis + "Name", conn.RelativePath.Replace('/', '\\')));
-                if (!string.IsNullOrWhiteSpace(conn.DtsId))
+                    ["Name"] = project.Name,
+                    ["ProtectionLevel"] = project.ProtectionLevel.ToString(),
+                };
+                foreach (var (key, value) in effectiveProps.OrderBy(pair => pair.Key, StringComparer.Ordinal))
                 {
-                    connEl.Add(new XAttribute(SsisNamespaces.Ssis + "ID", conn.DtsId));
-                }
-                connsEl.Add(connEl);
-            }
-            ssisProject.Add(connsEl);
+                    if (key is not ("Name" or "ProtectionLevel")
+                        && project.RawPropertyElements.TryGetValue(key, out var rawPropEl)
+                        && string.Equals(value, rawPropEl.Value, StringComparison.Ordinal))
+                    {
+                        propsEl.Add(new XElement(rawPropEl));
+                        continue;
+                    }
 
-            foreach (var (attrName, attrValue) in project.UnknownSsisProjectAttributes)
-            {
-                if (ssisProject.Attribute(attrName) is null)
+                    var propEl = new XElement(
+                        SsisNamespaces.Ssis + "Property",
+                        new XAttribute(SsisNamespaces.Ssis + "Name", key));
+
+                    if (project.PropertyAttributes.TryGetValue(key, out var savedAttrs))
+                    {
+                        foreach (var (attrName, attrValue) in savedAttrs.OrderBy(pair => pair.Key.ToString(), StringComparer.Ordinal))
+                        {
+                            if (attrName.LocalName == "Name" || propEl.Attribute(attrName) is not null)
+                            {
+                                continue;
+                            }
+                            propEl.Add(new XAttribute(attrName, attrValue));
+                        }
+                    }
+
+                    propEl.Value = value;
+                    propsEl.Add(propEl);
+                }
+                ssisProject.Add(propsEl);
+
+                var packagesEl = new XElement(SsisNamespaces.Ssis + "Packages");
+                foreach (var pkg in project.Packages)
                 {
-                    ssisProject.Add(new XAttribute(attrName, attrValue));
+                    var pkgEl = new XElement(
+                        SsisNamespaces.Ssis + "Package",
+                        new XAttribute(SsisNamespaces.Ssis + "Name", pkg.RelativePath.Replace('/', '\\')),
+                        new XAttribute(SsisNamespaces.Ssis + "EntryPoint", pkg.EntryPoint ? "1" : "0"));
+                    if (!string.IsNullOrWhiteSpace(pkg.DtsId))
+                    {
+                        pkgEl.Add(new XAttribute(SsisNamespaces.Ssis + "ID", pkg.DtsId));
+                    }
+                    packagesEl.Add(pkgEl);
                 }
-            }
+                ssisProject.Add(packagesEl);
 
-            foreach (var unknownChild in project.UnknownSsisProjectElements)
-            {
-                ssisProject.Add(new XElement(unknownChild));
-            }
+                var connsEl = new XElement(SsisNamespaces.Ssis + "ConnectionManagers");
+                foreach (var conn in project.ConnectionManagers)
+                {
+                    var connEl = new XElement(
+                        SsisNamespaces.Ssis + "ConnectionManager",
+                        new XAttribute(SsisNamespaces.Ssis + "Name", conn.RelativePath.Replace('/', '\\')));
+                    if (!string.IsNullOrWhiteSpace(conn.DtsId))
+                    {
+                        connEl.Add(new XAttribute(SsisNamespaces.Ssis + "ID", conn.DtsId));
+                    }
+                    connsEl.Add(connEl);
+                }
+                ssisProject.Add(connsEl);
 
-            var modelSpecific = new XElement(
-                "DeploymentModelSpecificContent",
-                new XElement("Manifest", ssisProject));
-            root.Add(modelSpecific);
+                foreach (var (attrName, attrValue) in project.UnknownSsisProjectAttributes)
+                {
+                    if (ssisProject.Attribute(attrName) is null)
+                    {
+                        ssisProject.Add(new XAttribute(attrName, attrValue));
+                    }
+                }
+
+                foreach (var unknownChild in project.UnknownSsisProjectElements)
+                {
+                    ssisProject.Add(new XElement(unknownChild));
+                }
+
+                var modelSpecific = new XElement(
+                    "DeploymentModelSpecificContent",
+                    new XElement("Manifest", ssisProject));
+                root.Add(modelSpecific);
+            }
         }
         else
         {
@@ -348,7 +385,16 @@ public static class SsisProjectSerializer
         var manifest = modelSpecific is not null ? FindLocalElement(modelSpecific, "Manifest") : null;
         var ssisProject = manifest?.Elements().FirstOrDefault(e => e.Name.LocalName == "Project");
 
-        if (ssisProject is not null)
+        if (ssisProject is null)
+        {
+            var directEncryptedManifest = manifest?.Elements()
+                .FirstOrDefault(e => e.Name.LocalName.Equals("EncryptedData", StringComparison.OrdinalIgnoreCase));
+            if (directEncryptedManifest is not null)
+            {
+                project.EncryptedSsisProjectElement = new XElement(directEncryptedManifest);
+            }
+        }
+        else
         {
             var protAttr = FindLocalAttribute(ssisProject, "ProtectionLevel");
             if (SsisEnumParsing.TryParseProtectionLevel(protAttr, out var manifestProt))
@@ -356,85 +402,111 @@ public static class SsisProjectSerializer
                 project.ProtectionLevel = manifestProt;
             }
 
-            var propsEl = FindLocalElement(ssisProject, "Properties");
-            if (propsEl is not null)
+            if (IsRootEncryptedSsisProject(ssisProject, project.ProtectionLevel))
             {
-                foreach (var prop in propsEl.Elements().Where(e => e.Name.LocalName == "Property"))
+                project.EncryptedSsisProjectElement = new XElement(ssisProject);
+            }
+            else
+            {
+                var propsEl = FindLocalElement(ssisProject, "Properties");
+                if (propsEl is not null)
                 {
-                    var propName = FindLocalAttribute(prop, "Name");
-                    if (string.IsNullOrWhiteSpace(propName))
+                    foreach (var prop in propsEl.Elements().Where(e => e.Name.LocalName == "Property"))
+                    {
+                        var propName = FindLocalAttribute(prop, "Name");
+                        if (string.IsNullOrWhiteSpace(propName))
+                        {
+                            continue;
+                        }
+                        project.Properties[propName] = prop.Value;
+
+                        var extraAttrs = new Dictionary<XName, string>();
+                        foreach (var attr in prop.Attributes())
+                        {
+                            if (attr.IsNamespaceDeclaration || attr.Name.LocalName == "Name")
+                            {
+                                continue;
+                            }
+                            extraAttrs[attr.Name] = attr.Value;
+                        }
+                        if (extraAttrs.Count > 0)
+                        {
+                            project.PropertyAttributes[propName] = extraAttrs;
+                        }
+                        if (prop.HasElements)
+                        {
+                            project.RawPropertyElements[propName] = new XElement(prop);
+                        }
+
+                        if (propName == "Name" && !string.IsNullOrWhiteSpace(prop.Value))
+                        {
+                            project.Name = prop.Value;
+                        }
+                        else if (propName == "ProtectionLevel" && SsisEnumParsing.TryParseProtectionLevel(prop.Value, out var propProt))
+                        {
+                            project.ProtectionLevel = propProt;
+                        }
+                    }
+                }
+
+                var packagesEl = FindLocalElement(ssisProject, "Packages");
+                if (packagesEl is not null)
+                {
+                    foreach (var pkgEl in packagesEl.Elements().Where(e => e.Name.LocalName == "Package"))
+                    {
+                        var rel = (FindLocalAttribute(pkgEl, "Name") ?? string.Empty).Replace('\\', '/');
+                        if (string.IsNullOrWhiteSpace(rel))
+                        {
+                            continue;
+                        }
+                        var entryPointAttr = FindLocalAttribute(pkgEl, "EntryPoint")?.Trim();
+                        var entryPoint = entryPointAttr is not null && (entryPointAttr is "1" or "-1" || entryPointAttr.Equals("true", StringComparison.OrdinalIgnoreCase));
+                        var id = FindLocalAttribute(pkgEl, "ID");
+                        project.Packages.Add(new SsisProjectPackageEntry
+                        {
+                            Name = Path.GetFileName(rel),
+                            RelativePath = rel,
+                            DtsId = id,
+                            EntryPoint = entryPoint,
+                        });
+                    }
+                }
+
+                var connsEl = FindLocalElement(ssisProject, "ConnectionManagers");
+                if (connsEl is not null)
+                {
+                    foreach (var connEl in connsEl.Elements().Where(e => e.Name.LocalName == "ConnectionManager"))
+                    {
+                        var rel = (FindLocalAttribute(connEl, "Name") ?? string.Empty).Replace('\\', '/');
+                        if (string.IsNullOrWhiteSpace(rel))
+                        {
+                            continue;
+                        }
+                        var id = FindLocalAttribute(connEl, "ID");
+                        project.ConnectionManagers.Add(new SsisProjectConnectionEntry
+                        {
+                            Name = Path.GetFileName(rel),
+                            RelativePath = rel,
+                            DtsId = id,
+                        });
+                    }
+                }
+
+                foreach (var attr in ssisProject.Attributes())
+                {
+                    if (attr.IsNamespaceDeclaration || attr.Name.LocalName == "ProtectionLevel")
                     {
                         continue;
                     }
-                    project.Properties[propName] = prop.Value;
-                    if (propName == "Name" && !string.IsNullOrWhiteSpace(prop.Value))
-                    {
-                        project.Name = prop.Value;
-                    }
-                    else if (propName == "ProtectionLevel" && SsisEnumParsing.TryParseProtectionLevel(prop.Value, out var propProt))
-                    {
-                        project.ProtectionLevel = propProt;
-                    }
+                    project.UnknownSsisProjectAttributes[attr.Name] = attr.Value;
                 }
-            }
 
-            var packagesEl = FindLocalElement(ssisProject, "Packages");
-            if (packagesEl is not null)
-            {
-                foreach (var pkgEl in packagesEl.Elements().Where(e => e.Name.LocalName == "Package"))
+                foreach (var child in ssisProject.Elements())
                 {
-                    var rel = (FindLocalAttribute(pkgEl, "Name") ?? string.Empty).Replace('\\', '/');
-                    if (string.IsNullOrWhiteSpace(rel))
+                    if (child.Name.LocalName is not ("Properties" or "Packages" or "ConnectionManagers"))
                     {
-                        continue;
+                        project.UnknownSsisProjectElements.Add(new XElement(child));
                     }
-                    var entryPointAttr = FindLocalAttribute(pkgEl, "EntryPoint")?.Trim();
-                    var entryPoint = entryPointAttr is not null && (entryPointAttr is "1" or "-1" || entryPointAttr.Equals("true", StringComparison.OrdinalIgnoreCase));
-                    var id = FindLocalAttribute(pkgEl, "ID");
-                    project.Packages.Add(new SsisProjectPackageEntry
-                    {
-                        Name = Path.GetFileName(rel),
-                        RelativePath = rel,
-                        DtsId = id,
-                        EntryPoint = entryPoint,
-                    });
-                }
-            }
-
-            var connsEl = FindLocalElement(ssisProject, "ConnectionManagers");
-            if (connsEl is not null)
-            {
-                foreach (var connEl in connsEl.Elements().Where(e => e.Name.LocalName == "ConnectionManager"))
-                {
-                    var rel = (FindLocalAttribute(connEl, "Name") ?? string.Empty).Replace('\\', '/');
-                    if (string.IsNullOrWhiteSpace(rel))
-                    {
-                        continue;
-                    }
-                    var id = FindLocalAttribute(connEl, "ID");
-                    project.ConnectionManagers.Add(new SsisProjectConnectionEntry
-                    {
-                        Name = Path.GetFileName(rel),
-                        RelativePath = rel,
-                        DtsId = id,
-                    });
-                }
-            }
-
-            foreach (var attr in ssisProject.Attributes())
-            {
-                if (attr.IsNamespaceDeclaration || attr.Name.LocalName == "ProtectionLevel")
-                {
-                    continue;
-                }
-                project.UnknownSsisProjectAttributes[attr.Name] = attr.Value;
-            }
-
-            foreach (var child in ssisProject.Elements())
-            {
-                if (child.Name.LocalName is not ("Properties" or "Packages" or "ConnectionManagers"))
-                {
-                    project.UnknownSsisProjectElements.Add(new XElement(child));
                 }
             }
         }
@@ -487,6 +559,31 @@ public static class SsisProjectSerializer
         }
 
         return project;
+    }
+
+    private static bool IsRootEncryptedSsisProject(XElement ssisProject, SsisProtectionLevel protectionLevel)
+    {
+        if (!ssisProject.HasElements && !string.IsNullOrWhiteSpace(ssisProject.Value))
+        {
+            if (protectionLevel is SsisProtectionLevel.EncryptAllWithPassword or SsisProtectionLevel.EncryptAllWithUserKey)
+            {
+                return true;
+            }
+            if (ssisProject.Attributes().Any(a =>
+                    !a.IsNamespaceDeclaration
+                    && (a.Name.LocalName.Equals("Salt", StringComparison.OrdinalIgnoreCase)
+                        || a.Name.LocalName.Equals("IV", StringComparison.OrdinalIgnoreCase)
+                        || a.Name.LocalName.Equals("Algorithm", StringComparison.OrdinalIgnoreCase)
+                        || (a.Name.LocalName.Equals("Encrypted", StringComparison.OrdinalIgnoreCase)
+                            && (a.Value == "1" || a.Value.Equals("true", StringComparison.OrdinalIgnoreCase))))))
+            {
+                return true;
+            }
+        }
+
+        return ssisProject.Elements().Any(e => e.Name.LocalName.Equals("EncryptedData", StringComparison.OrdinalIgnoreCase))
+            && FindLocalElement(ssisProject, "Properties") is null
+            && FindLocalElement(ssisProject, "Packages") is null;
     }
 
     private static XElement? FindLocalElement(XElement parent, string localName) =>

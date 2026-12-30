@@ -2095,7 +2095,7 @@ app.whenReady().then(async () => {
   registerFormattingIpc(handle, {
     formattingProfiles,
     formattingTrust,
-    files,
+    getFiles: () => files,
     smokeProfile,
     documentsDir: () => app.getPath('documents'),
     showSaveDialog: opts => pageDialog(window => dialog.showSaveDialog(window, opts), { canceled: true, filePath: '' }),

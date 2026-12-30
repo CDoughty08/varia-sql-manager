@@ -783,7 +783,8 @@ public sealed class DtsxDataFlowPipeline
     private static bool IsSensitiveAttrName(string localName) =>
         localName.Equals("Sensitive", StringComparison.OrdinalIgnoreCase)
         || localName.Equals("Salt", StringComparison.OrdinalIgnoreCase)
-        || localName.Equals("IV", StringComparison.OrdinalIgnoreCase);
+        || localName.Equals("IV", StringComparison.OrdinalIgnoreCase)
+        || localName.Equals("Algorithm", StringComparison.OrdinalIgnoreCase);
 
     private static void RemoveSensitiveAttributes(Dictionary<XName, string> attributes)
     {
@@ -794,10 +795,7 @@ public sealed class DtsxDataFlowPipeline
     }
 
     internal static bool IsSensitiveRootElement(XElement element) =>
-        element.Name == SsisNamespaces.Dts + "Password"
-        || element.Name == SsisNamespaces.Ssis + "Password"
-        || element.Name.LocalName.Equals("EncryptedData", StringComparison.OrdinalIgnoreCase)
-        || ConnectionManagerDocument.IsSensitiveMarked(element);
+        ConnectionManagerDocument.IsSensitiveElement(element);
 
     internal static void StripSensitiveList(List<XElement> elements)
     {

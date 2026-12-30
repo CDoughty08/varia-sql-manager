@@ -219,6 +219,9 @@ export class SshTunnelRunner {
   private readonly platform: NodeJS.Platform
   private readonly readyTimeoutMs: number
   private readonly active = new Set<ActiveSshTunnel>()
+  private readonly inFlightAborts = new Set<AbortController>()
+  private readonly closingTunnels = new Set<Promise<void>>()
+  private closeEpoch = 0
 
   constructor(deps: SshTunnelRunnerDeps = {}) {
     this.spawnFn = deps.spawn ?? spawnProcess
@@ -233,99 +236,131 @@ export class SshTunnelRunner {
   }
 
   async open(config: SshTunnelConfig): Promise<ActiveSshTunnel> {
-    const localPort = config.localPort ?? await this.allocatePort()
-    const args = buildHardenedSshArgs(config, localPort)
-
-    const binary = (config.sshBinary ?? '').trim() || resolveDefaultSshBinary(this.platform)
-    if (!isSafeSshFilePath(binary)) {
-      throw new SshTunnelValidationError('SSH binary path is invalid or points to a prohibited UNC/device path.')
-    }
-
-    const child: ChildProcess = this.spawnFn(binary, [...args], {
-      shell: false,
-      windowsHide: true,
-      stdio: ['ignore', 'ignore', 'pipe'],
-      env: buildScrubbedSshEnv(process.env, this.platform)
-    })
-
-    let stderrText = ''
-    child.stderr?.setEncoding('utf8')
-    child.stderr?.on('data', (chunk: string) => {
-      if (stderrText.length < 4096) stderrText += chunk.slice(0, 4096 - stderrText.length)
-    })
-
-    let resolveClosed!: () => void
-    const closed = new Promise<void>(resolve => { resolveClosed = resolve })
-    let exited = false
-    let exitReason = ''
-
+    const openEpoch = this.closeEpoch
     const readyAbort = new AbortController()
-    const markClosed = (reason: string) => {
-      if (exited) return
-      exited = true
-      exitReason = reason
-      readyAbort.abort()
-      resolveClosed()
-    }
+    this.inFlightAborts.add(readyAbort)
+    try {
+      const localPort = config.localPort ?? await this.allocatePort()
+      if (this.closeEpoch !== openEpoch) {
+        throw new Error(`SSH tunnel to ${config.sshHost} failed: SSH tunnel runner was closed while opening.`)
+      }
+      const args = buildHardenedSshArgs(config, localPort)
 
-    child.once('error', (err: NodeJS.ErrnoException) => {
-      markClosed(err.code === 'ENOENT' ? `OS ssh client was not found at '${binary}'.` : (err.message || 'Failed to spawn ssh.'))
-    })
-    child.once('close', (code, signal) => {
-      const detail = scrubTerminalText(stderrText)
-      markClosed(detail || (signal ? `ssh terminated by ${signal}` : `ssh exited with code ${code ?? -1}`))
-    })
+      const binary = (config.sshBinary ?? '').trim() || resolveDefaultSshBinary(this.platform)
+      if (!isSafeSshFilePath(binary)) {
+        throw new SshTunnelValidationError('SSH binary path is invalid or points to a prohibited UNC/device path.')
+      }
 
-    const tunnel: ActiveSshTunnel = {
-      localHost: '127.0.0.1',
-      localPort,
-      remotePort: config.remotePort,
-      pid: child.pid,
-      closed,
-      close: async () => {
-        this.active.delete(tunnel)
-        if (!exited && child.exitCode === null && child.signalCode === null) {
-          try { child.kill('SIGTERM') } catch { /* ignore */ }
-          const killTimer = setTimeout(() => {
+      const child: ChildProcess = this.spawnFn(binary, [...args], {
+        shell: false,
+        windowsHide: true,
+        stdio: ['ignore', 'ignore', 'pipe'],
+        env: buildScrubbedSshEnv(process.env, this.platform)
+      })
+
+      let stderrText = ''
+      child.stderr?.setEncoding('utf8')
+      child.stderr?.on('data', (chunk: string) => {
+        if (stderrText.length < 4096) stderrText += chunk.slice(0, 4096 - stderrText.length)
+      })
+
+      let resolveClosed!: () => void
+      const closed = new Promise<void>(resolve => { resolveClosed = resolve })
+      let exited = false
+      let exitReason = ''
+
+      const markClosed = (reason: string) => {
+        if (exited) return
+        exited = true
+        exitReason = reason
+        readyAbort.abort()
+        resolveClosed()
+      }
+
+      child.once('error', (err: NodeJS.ErrnoException) => {
+        markClosed(err.code === 'ENOENT' ? `OS ssh client was not found at '${binary}'.` : (err.message || 'Failed to spawn ssh.'))
+      })
+      child.once('close', (code, signal) => {
+        const detail = scrubTerminalText(stderrText)
+        markClosed(detail || (signal ? `ssh terminated by ${signal}` : `ssh exited with code ${code ?? -1}`))
+      })
+
+      let closing = false
+      let closePromise: Promise<void> | undefined
+      const tunnel: ActiveSshTunnel = {
+        localHost: '127.0.0.1',
+        localPort,
+        remotePort: config.remotePort,
+        pid: child.pid,
+        closed,
+        close: () => {
+          closing = true
+          readyAbort.abort()
+          this.active.delete(tunnel)
+          if (closePromise) return closePromise
+          const promise = (async () => {
             if (!exited && child.exitCode === null && child.signalCode === null) {
-              try { child.kill('SIGKILL') } catch { /* ignore */ }
+              try { child.kill('SIGTERM') } catch { /* ignore */ }
+              const killTimer = setTimeout(() => {
+                if (!exited && child.exitCode === null && child.signalCode === null) {
+                  try { child.kill('SIGKILL') } catch { /* ignore */ }
+                }
+              }, 1500)
+              let waitTimer: ReturnType<typeof setTimeout> | undefined
+              try {
+                await Promise.race([
+                  closed,
+                  new Promise<void>(r => { waitTimer = setTimeout(r, 2000) })
+                ])
+              } finally {
+                clearTimeout(killTimer)
+                if (waitTimer !== undefined) clearTimeout(waitTimer)
+              }
             }
-          }, 1500)
-          let waitTimer: ReturnType<typeof setTimeout> | undefined
-          try {
-            await Promise.race([
-              closed,
-              new Promise<void>(r => { waitTimer = setTimeout(r, 2000) })
-            ])
-          } finally {
-            clearTimeout(killTimer)
-            if (waitTimer !== undefined) clearTimeout(waitTimer)
-          }
+          })()
+          closePromise = promise
+          this.closingTunnels.add(promise)
+          void promise.finally(() => { this.closingTunnels.delete(promise) })
+          return promise
         }
       }
-    }
 
-    this.active.add(tunnel)
-    void closed.then(() => { this.active.delete(tunnel) })
-
-    const timeoutHandle = setTimeout(() => readyAbort.abort(), this.readyTimeoutMs)
-    try {
-      await this.probeReady(localPort, readyAbort.signal)
-      if (exited) {
-        throw new Error(exitReason || 'SSH tunnel exited before becoming ready.')
+      if (this.closeEpoch !== openEpoch) {
+        await tunnel.close()
+        throw new Error(`SSH tunnel to ${config.sshHost} failed: SSH tunnel runner was closed while opening.`)
       }
-      return tunnel
-    } catch (error) {
-      await tunnel.close()
-      const detail = exitReason || (error instanceof Error ? error.message : 'Could not establish SSH tunnel.')
-      throw new Error(`SSH tunnel to ${config.sshHost} failed: ${detail}`)
+
+      this.active.add(tunnel)
+      void closed.then(() => { this.active.delete(tunnel) })
+
+      const timeoutHandle = setTimeout(() => readyAbort.abort(), this.readyTimeoutMs)
+      try {
+        await this.probeReady(localPort, readyAbort.signal)
+        if (closing || this.closeEpoch !== openEpoch) {
+          throw new Error('SSH tunnel runner was closed while opening.')
+        }
+        if (exited) {
+          throw new Error(exitReason || 'SSH tunnel exited before becoming ready.')
+        }
+        return tunnel
+      } catch (error) {
+        await tunnel.close()
+        const detail = exitReason || (error instanceof Error ? error.message : 'Could not establish SSH tunnel.')
+        throw new Error(`SSH tunnel to ${config.sshHost} failed: ${detail}`)
+      } finally {
+        clearTimeout(timeoutHandle)
+      }
     } finally {
-      clearTimeout(timeoutHandle)
+      this.inFlightAborts.delete(readyAbort)
     }
   }
 
   async closeAll(): Promise<void> {
+    this.closeEpoch++
+    for (const controller of [...this.inFlightAborts]) {
+      controller.abort()
+    }
     const list = [...this.active]
-    await Promise.allSettled(list.map(t => t.close()))
+    await Promise.allSettled([...list.map(t => t.close()), ...this.closingTunnels])
   }
 }
