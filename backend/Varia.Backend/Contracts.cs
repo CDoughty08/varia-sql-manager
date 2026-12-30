@@ -2317,7 +2317,8 @@ internal sealed record SsisStudioProjectParamsResult(
     string ProtectionLevel,
     bool RequiresPassword,
     bool Locked,
-    List<SsisStudioProjectParamDto> Parameters);
+    List<SsisStudioProjectParamDto> Parameters,
+    bool Unreadable = false);
 
 internal sealed record SsisStudioGetPackageVariablesArgs(
     string SolutionSessionId,

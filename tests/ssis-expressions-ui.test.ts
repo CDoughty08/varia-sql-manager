@@ -1613,6 +1613,23 @@ describe('UI-009: SSIS variable and Project.params validation', () => {
     expect(host.querySelectorAll('[aria-invalid="true"]')).toHaveLength(0)
   })
 
+  it('says that an encrypted Project.params cannot be read instead of showing no parameters, and sends no save', async () => {
+    const params: SsisProjectParamsSnapshot = { projectKey: 'p', protectionLevel: 'EncryptAllWithUserKey', requiresPassword: false, locked: false, unreadable: true, parameters: [] }
+    const saveParams = vi.fn(async () => params)
+    const store = paramsStore(async () => params, saveParams, async () => true)
+    const host = mount(createElement(ProjectParamsTab, { projectId: 'p', projectName: 'SalesETL', loadParams: async () => params, saveParams, setSecret: async () => true, sessionStore: store }))
+    await act(async () => { await Promise.resolve() })
+    expect(host.textContent).toContain('Project.params cannot be read')
+    expect(host.textContent).toContain('Parameters unknown')
+    expect(host.textContent).not.toContain('No project parameters defined yet')
+    expect(host.textContent).not.toContain('0 parameters')
+    expect(host.querySelector<HTMLButtonElement>('button[title="Add Parameter"]')!.disabled).toBe(true)
+    // Not by the button, but by a caller of the store.
+    act(() => { store.addRow('p') })
+    expect(await store.save('p')).toBe(false)
+    expect(saveParams).not.toHaveBeenCalled()
+  })
+
   it('says only the latest refusal, and nothing once a secret that was refused is typed anew', async () => {
     const params: SsisProjectParamsSnapshot = { projectKey: 'p', protectionLevel: 'DontSaveSensitive', requiresPassword: false, locked: false, parameters: [
       { id: '{P1}', name: 'Rows', dataType: 9, dataTypeName: 'Int32', sensitive: false, required: false, hasValue: true, value: '1', description: '' },

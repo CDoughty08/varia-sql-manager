@@ -23,6 +23,7 @@ internal static class SsisExpressionChecks
         CheckUnsavedVariables(check);
         await CheckBackendHandlersAndSecretIsolationAsync(check, json);
         await CheckNewRowUnderAFormerNameAsync(check, json);
+        await SsisUnreadableFileChecks.RunAsync(check, json);
     }
 
     private static void CheckPrecedenceAndShortCircuit(Action<bool, string> check)

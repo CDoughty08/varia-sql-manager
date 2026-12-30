@@ -1194,6 +1194,10 @@ internal static class PackageGraphMapper
             xml = state.PasswordCrypto.DecryptPackageXml(xml, cachedPassword.AsSpan());
             passwordUsed = cachedPassword;
         }
+        else
+        {
+            SsisCiphertext.RequireReadable(doc, Path.GetFileName(resolvedPkg));
+        }
 
         return (DtsxSerializer.Parse(xml), passwordUsed);
     }

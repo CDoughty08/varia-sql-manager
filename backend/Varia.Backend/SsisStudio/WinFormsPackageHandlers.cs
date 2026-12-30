@@ -237,7 +237,7 @@ internal sealed class ApplyPackageXmlHandler(SsisStudioWorkspaceState state) : I
             var hasIncomingProt = WinFormsProtectionInspector.TryReadDeclaredProtectionLevel(incomingDoc, out var incomingProt);
 
             // Never allow WinForms round-trip to downgrade EncryptAllWithUserKey or EncryptSensitiveWithUserKey to plaintext!
-            if (existingIsRootDpapi || (hasExistingProt && existingProt == SsisProtectionLevel.EncryptAllWithUserKey))
+            if (existingIsRootDpapi || SsisCiphertext.IsWholeFile(existingDoc.Root) || (hasExistingProt && existingProt == SsisProtectionLevel.EncryptAllWithUserKey))
             {
                 if (!incomingIsRootDpapi)
                 {
@@ -312,6 +312,7 @@ internal sealed class ApplyPackageXmlHandler(SsisStudioWorkspaceState state) : I
 
         string? effectivePassword = null;
         var existingEncryptedOnDisk = SsisProjectInspector.HasEncryptedXml(existingDoc);
+        if (!existingEncryptedOnDisk) SsisCiphertext.RequireReadable(existingDoc, Path.GetFileName(resolvedPkg));
         var existingRequiresPassword = existingEncryptedOnDisk || (hasExistingProt && SsisProjectInspector.RequiresPassword(existingProt));
         if (existingRequiresPassword)
         {

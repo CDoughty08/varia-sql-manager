@@ -337,11 +337,12 @@ export default function ProjectParamsTab({
   const sensitiveCount = rows.filter(r => r.sensitive).length
   const requiredCount = rows.filter(r => r.required).length
   const protBadge = protectionBadge(protectionLevel)
+  const unreadable = !!snapshot?.unreadable
   const secretsLeftOut = ssisLeavesSecretsOut(protectionLevel)
 
   return <section ref={sectionRef} className="ssis-params-tab" aria-label={`Project Parameters — ${projectName}`}>
     <div className="ssis-studio-toolbar" role="toolbar" aria-label="Project Parameters toolbar">
-      <button type="button" className="ui-button primary" disabled={loading || saving || !loaded || !!snapshot?.locked} title="Add Parameter" onClick={addRow}>
+      <button type="button" className="ui-button primary" disabled={loading || saving || !loaded || !!snapshot?.locked || unreadable} title="Add Parameter" onClick={addRow}>
         <Icon name="add" />
         <span className="ssis-params-add-label">Add Parameter</span>
       </button>
@@ -349,7 +350,7 @@ export default function ProjectParamsTab({
         type="button"
         className={`ui-button${dirty ? ' primary' : ''}`}
         data-control-variant={dirty ? undefined : 'secondary'}
-        disabled={loading || saving || !dirty || !!snapshot?.locked}
+        disabled={loading || saving || !dirty || !!snapshot?.locked || unreadable}
         title={dirty ? 'Save Project.params' : 'Project.params is saved'}
         onClick={() => { void handleSave() }}
       >
@@ -412,6 +413,12 @@ export default function ProjectParamsTab({
       <div>
         <strong>Project.params is encrypted</strong>
         <p>Unlock {projectName} from Solution Explorer before viewing or editing project parameters.</p>
+      </div>
+    </div> : unreadable ? <div className="ssis-empty-state">
+      <Icon name="lock" />
+      <div>
+        <strong>Project.params cannot be read</strong>
+        <p>The whole file is encrypted and Varia cannot decrypt it, so its parameters are not shown and cannot be changed here. If it is encrypted with a user key, open the project in Visual Studio as the Windows user who encrypted it.</p>
       </div>
     </div> : <div className="ssis-grid-scroll">
       <table className={`ssis-studio-grid ssis-params-grid${envPreset !== 'none' ? ' has-env-preview' : ''}`} aria-label="Project Parameters grid">
@@ -680,11 +687,13 @@ export default function ProjectParamsTab({
     </div>}
 
     <footer className="ssis-studio-footer">
-      <span>{rows.length} {rows.length === 1 ? 'parameter' : 'parameters'}</span>
-      <span className="ssis-footer-dot" aria-hidden="true">|</span>
-      <span>{sensitiveCount} sensitive (masked in renderer)</span>
-      <span className="ssis-footer-dot" aria-hidden="true">|</span>
-      <span>{requiredCount} required</span>
+      {unreadable ? <span>Parameters unknown</span> : <>
+        <span>{rows.length} {rows.length === 1 ? 'parameter' : 'parameters'}</span>
+        <span className="ssis-footer-dot" aria-hidden="true">|</span>
+        <span>{sensitiveCount} sensitive (masked in renderer)</span>
+        <span className="ssis-footer-dot" aria-hidden="true">|</span>
+        <span>{requiredCount} required</span>
+      </>}
       <div className="ssis-toolbar-grow" />
       <span>{secretsLeftOut ? `${protectionLevel}: secrets are not saved to the file` : `Protection: ${protectionLevel}`}</span>
     </footer>

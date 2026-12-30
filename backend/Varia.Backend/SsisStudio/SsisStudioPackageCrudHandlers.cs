@@ -157,6 +157,7 @@ internal static class SsisPackageCrudHelpers
             return (xml, true);
         }
 
+        SsisCiphertext.RequireReadable(doc, Path.GetFileName(packagePath));
         return (xml, false);
     }
 
