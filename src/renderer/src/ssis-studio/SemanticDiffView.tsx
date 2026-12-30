@@ -35,12 +35,14 @@ import { buildDataFlowScene } from './canvas/DataFlowGraph'
 import { useSsisPalette } from './canvas/canvas-colors'
 import type { CanvasOverlays } from './canvas/canvas-overlays'
 import type { SsisCanvasColors, SsisCanvasEngine, SsisCanvasOptions } from './canvas/SsisCanvasEngine'
+import { getLoadedCanvasEngine, loadCanvasEngine, type SsisCanvasEngineClass } from './canvas/canvas-engine-loader'
 import BarChoice from './BarChoice'
 import MonacoDiffField from './MonacoDiffField'
 import { SemanticDiffSessionStore } from './diff/SemanticDiffSessionStore'
 import { solutionDisplayName } from './services/workspace-collection'
 import { sortSsisByName } from './sort'
 import ToolbarOverflow from './ToolbarOverflow'
+import TrustBanner from './TrustBanner'
 
 export interface SemanticDiffInitialTarget {
   readonly solutionId?: string
@@ -294,7 +296,7 @@ function DiffCanvasPreview({ mode, surfaceIdentity, controlFlow, dataFlow, selec
     if (!container || webglFailed) return
     let cancelled = false
 
-    void import('./canvas/SsisCanvasEngine').then(({ SsisCanvasEngine: EngineClass }) => {
+    const mountEngine = (EngineClass: SsisCanvasEngineClass) => {
       if (cancelled || !hostRef.current) return
       const cur = latestRef.current
       const options: SsisCanvasOptions = {
@@ -345,9 +347,15 @@ function DiffCanvasPreview({ mode, surfaceIdentity, controlFlow, dataFlow, selec
       engineRef.current = engine
       prevSurfaceIdentityRef.current = surfaceIdentity
       syncEngineToLatest(engine, true)
-    }).catch(() => {
-      if (!cancelled) setWebglFailed(true)
-    })
+    }
+
+    const fail = () => { if (!cancelled) setWebglFailed(true) }
+    const cached = getLoadedCanvasEngine()
+    if (cached) {
+      try { mountEngine(cached) } catch { fail() }
+    } else {
+      void loadCanvasEngine().then(mountEngine).catch(fail)
+    }
 
     return () => {
       cancelled = true
@@ -1445,17 +1453,15 @@ export default function SemanticDiffView({
         </span>
       </div>}
 
-      {context && !context.trusted && mode !== 'localFile' && <div className="ssis-diff-notice" role="status">
-        <Icon name="warning" />
-        <span>Workspace is in Restricted Mode. Git &amp; PR operations require a Trusted Workspace, or switch to Local File for offline diff.</span>
-        {onTrustWorkspace && <button type="button" className="ui-button primary" onClick={() => onTrustWorkspace(activeProjectId)}>
-          <Icon name="workspace-trusted" />
-          <span>Trust Folder</span>
-        </button>}
-        <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => handleSwitchMode('localFile')}>
+      {context && !context.trusted && mode !== 'localFile' && <TrustBanner
+        role="status"
+        folderLabel={activeWorkspace.projects.find(p => p.id === activeProjectId)?.name ?? solutionDisplayName(activeWorkspace)}
+        message="Git & PR operations require a Trusted Workspace, or switch to Local File for offline diff."
+        onTrust={onTrustWorkspace ? () => onTrustWorkspace(activeProjectId) : undefined}
+        extraActions={<button type="button" className="ui-button" data-control-variant="secondary" onClick={() => handleSwitchMode('localFile')}>
           <span>Use Local File Diff</span>
-        </button>
-      </div>}
+        </button>}
+      />}
 
       {error && <div className="ssis-diff-error" role="alert">
         <Icon name="error" />

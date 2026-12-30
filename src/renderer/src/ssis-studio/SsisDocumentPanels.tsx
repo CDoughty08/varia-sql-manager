@@ -31,6 +31,7 @@ import { focusContent, handOnFocus } from './document-focus'
 import SolutionOverviewTab from './SolutionOverviewTab'
 import type { SsisDocument } from './SsisDocumentService'
 import StartPage, { type SsisStartRecentEntry } from './StartPage'
+import { solutionIcon } from './solution-icon'
 
 export interface SsisShellActions {
   readonly active: boolean
@@ -163,7 +164,7 @@ function documentMeta(
         tooltip: withSolTip(doc.name)
       }
     case 'overview': {
-      const icon: IconId = owner.kind === 'standalone' ? 'file-code' : owner.kind === 'project' ? 'ssis-package' : 'ssis-solution'
+      const icon: IconId = solutionIcon(owner.kind)
       return {
         icon,
         iconLabel: 'Solution Overview',
@@ -521,7 +522,7 @@ function SsisWatermark({ group, windowId, restored }: { readonly group?: IWaterm
     {solutionOpen && <section className="ssis-watermark-solution-bar" aria-label="Open solution quick actions">
       <div className="ssis-watermark-solution-info">
         {accent && <span className="ssis-sol-color-dot" style={{ background: accent }} aria-hidden="true" />}
-        <Icon name={workspace.kind === 'standalone' ? 'file-code' : workspace.kind === 'project' ? 'ssis-package' : 'ssis-solution'} />
+        <Icon name={solutionIcon(workspace.kind)} />
         <strong>{label}</strong>
         {workspaces.length > 1 && <span className="ssis-pill neutral">{workspaces.length} solutions</span>}
         <span className="ssis-watermark-solution-hint">No tabs open</span>

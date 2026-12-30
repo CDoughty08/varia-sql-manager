@@ -32,8 +32,8 @@ export interface SsisCanvasCommandHandler {
   stopExecution?(): void
   autoLayout(): void
   renameSelected(nodeId?: string): void
-  toggleDisable(nodeId?: string): void
-  setDisabled?(disabled: boolean, nodeId?: string): void
+  toggleDisable(nodeId?: string, constraintId?: string): void
+  setDisabled?(disabled: boolean, nodeId?: string, constraintId?: string): void
   toggleCollapse(nodeId?: string): void
   setCollapsed?(collapsed: boolean, nodeId?: string): void
   setConstraintValue(value: SsisConstraintValue, constraintId?: string): void
@@ -253,6 +253,7 @@ export interface SsisDataFlowSlotProps {
   readonly focusComponentSeq?: number
   readonly focusOpenEditor?: boolean
   readonly onDirtyStateChange?: (hasDirty: boolean) => void
+  readonly onDataFlowSaved?: (taskId: string, taskRefId: string | undefined, componentCount: number) => void
   readonly flushDirtySessionsRef?: { current: (() => Promise<boolean>) | null }
   readonly externalReloadSeq?: number
   readonly onRunPackage?: () => void

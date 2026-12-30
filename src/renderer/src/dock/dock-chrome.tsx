@@ -86,6 +86,7 @@ export interface DockShellProps<
       showing: (id: TPaneId) => boolean
       selected: (id: TPaneId) => boolean
       location: (id: TPaneId) => PaneLocation
+      hasOuterTab: (id: TPaneId) => boolean
       recordOf: (id: string) => DockPopoutRecord<TPopoutPaneId> | undefined
     }
   ) => void

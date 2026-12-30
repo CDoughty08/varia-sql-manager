@@ -31,7 +31,7 @@ internal sealed class StaDispatcher : IDisposable
         thread.SetApartmentState(ApartmentState.STA);
         thread.Start();
         if (!ready.Wait(TimeSpan.FromSeconds(10)))
-            throw new TimeoutException("STA WinForms dispatcher failed to initialize.");
+            throw new TimeoutException("The Windows SSIS editor host failed to start.");
         Exception? error;
         lock (gate) error = startupError;
         if (error is not null)

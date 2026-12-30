@@ -7,7 +7,6 @@ import type { SsisDataFlowColumnDto, SsisDataFlowComponentDto } from '../../../.
 import {
   applyOleDbDestinationConfig,
   applyOleDbSourceConfig,
-  formatDfConnectionManagerId,
   isCanonicalLineageId,
   oleDbDestAccessModes,
   oleDbSourceAccessModes,
@@ -21,6 +20,7 @@ import {
 } from '../../../../shared/ssis-studio/editor-codecs'
 import Icon from '../../Icon'
 import MonacoSqlField from './MonacoSqlField'
+import DfConnectionSelect, { findDfConnection } from './DfConnectionSelect'
 import ObjectNameField, { useObjectNameCheck, type SsisNameProblem } from './ObjectNameField'
 import TabLabel from '../../kit/TabLabel'
 import { useItemState, useRegisterSsisEditorApply } from './editor-apply-context'
@@ -45,6 +45,7 @@ export default function OleDbEditor(props: OleDbEditorProps) {
 function OleDbSourceForm({ component, connections, nameProblem, onApply, onCancel, onDirtyChange }: OleDbEditorProps) {
   const [tab, setTab] = useState<'connection' | 'columns'>('connection')
   const [config, setConfig] = useItemState<OleDbSourceConfig>(() => parseOleDbSourceConfig(component))
+  const stored = useMemo(() => parseOleDbSourceConfig(component), [component])
   const nameCheck = useObjectNameCheck(config.name, nameProblem, () => setTab('connection'))
   const [timeoutText, setTimeoutText] = useItemState(() => String(parseOleDbSourceConfig(component).commandTimeout))
   const buildUpdated = () => applyOleDbSourceConfig(component, config)
@@ -55,19 +56,9 @@ function OleDbSourceForm({ component, connections, nameProblem, onApply, onCance
   }
   useRegisterSsisEditorApply(handleSave, buildUpdated)
 
-  const oleDbConnections = connections.filter(c => c.kind === 'oledb' || c.kind === 'custom')
-  const pickerConns = oleDbConnections.length > 0 ? oleDbConnections : connections
+  const pickerConns = connections.filter(c => c.kind === 'oledb' || c.kind === 'custom')
 
-  const matchedConnection = useMemo(() => {
-    const ref = config.connectionManagerRef.trim().toLowerCase()
-    const id = (config.connectionManagerId ?? '').trim().toLowerCase()
-    if (!ref && !id) return undefined
-    return connections.find(c => {
-      const fullRef = `${c.scope === 'project' ? 'Project' : 'Package'}.ConnectionManagers[${c.name}]`.toLowerCase()
-      return (ref && (fullRef === ref || c.name.toLowerCase() === ref || c.dtsId.toLowerCase() === ref))
-        || (id && (formatDfConnectionManagerId(c).toLowerCase() === id || c.dtsId.toLowerCase() === id))
-    })
-  }, [config.connectionManagerRef, config.connectionManagerId, connections])
+  const matchedConnection = useMemo(() => findDfConnection(config, connections), [config, connections])
 
   return <div className="ssis-ed-shell">
     <div className="ssis-ed-tabs" role="tablist" aria-label="OLE DB Source sections">
@@ -88,29 +79,15 @@ function OleDbSourceForm({ component, connections, nameProblem, onApply, onCance
           <ObjectNameField label="Source Name" ariaLabel="OLE DB Source Name" value={config.name} check={nameCheck} onChange={name => setConfig(prev => ({ ...prev, name }))} />
           <label className="ssis-ed-field">
             <span className="ssis-ed-label">OLE DB Connection Manager</span>
-            <select
-              className="ui-field"
-              aria-label="OLE DB Source Connection Manager"
-              value={config.connectionManagerRef}
-              onChange={e => {
-                const ref = e.target.value
-                const matched = pickerConns.find(c => `${c.scope === 'project' ? 'Project' : 'Package'}.ConnectionManagers[${c.name}]` === ref)
-                setConfig(prev => ({
-                  ...prev,
-                  connectionManagerRef: ref,
-                  connectionManagerId: matched ? formatDfConnectionManagerId(matched) : undefined
-                }))
-              }}
-            >
-              <option value="">(Select Connection Manager)</option>
-              {pickerConns.map(c => {
-                const ref = `${c.scope === 'project' ? 'Project' : 'Package'}.ConnectionManagers[${c.name}]`
-                return <option key={c.id} value={ref}>{c.name} ({c.scope})</option>
-              })}
-              {config.connectionManagerRef && !pickerConns.some(c => `${c.scope === 'project' ? 'Project' : 'Package'}.ConnectionManagers[${c.name}]` === config.connectionManagerRef) && (
-                <option value={config.connectionManagerRef}>{config.connectionManagerRef}</option>
-              )}
-            </select>
+            <DfConnectionSelect
+              ariaLabel="OLE DB Source Connection Manager"
+              emptyText={pickerConns.length > 0 ? '(Select Connection Manager)' : '(No OLE DB connection managers)'}
+              connections={connections}
+              offered={pickerConns}
+              stored={stored}
+              value={config}
+              onChange={next => setConfig(prev => ({ ...prev, ...next }))}
+            />
           </label>
         </div>
 
@@ -254,6 +231,7 @@ function OleDbSourceForm({ component, connections, nameProblem, onApply, onCance
 function OleDbDestinationForm({ component, upstreamColumns, connections, nameProblem, onApply, onCancel, onDirtyChange }: OleDbEditorProps) {
   const [tab, setTab] = useState<'connection' | 'mappings'>('connection')
   const [config, setConfig] = useItemState<OleDbDestinationConfig>(() => parseOleDbDestinationConfig(component))
+  const stored = useMemo(() => parseOleDbDestinationConfig(component), [component])
   const nameCheck = useObjectNameCheck(config.name, nameProblem, () => setTab('connection'))
   const [commitSizeText, setCommitSizeText] = useItemState(() => String(parseOleDbDestinationConfig(component).fastLoadMaxInsertCommitSize))
   const buildUpdated = () => applyOleDbDestinationConfig(component, config)
@@ -264,19 +242,9 @@ function OleDbDestinationForm({ component, upstreamColumns, connections, namePro
   }
   useRegisterSsisEditorApply(handleSave, buildUpdated)
 
-  const oleDbConnections = connections.filter(c => c.kind === 'oledb' || c.kind === 'custom')
-  const pickerConns = oleDbConnections.length > 0 ? oleDbConnections : connections
+  const pickerConns = connections.filter(c => c.kind === 'oledb' || c.kind === 'custom')
 
-  const matchedConnection = useMemo(() => {
-    const ref = config.connectionManagerRef.trim().toLowerCase()
-    const id = (config.connectionManagerId ?? '').trim().toLowerCase()
-    if (!ref && !id) return undefined
-    return connections.find(c => {
-      const fullRef = `${c.scope === 'project' ? 'Project' : 'Package'}.ConnectionManagers[${c.name}]`.toLowerCase()
-      return (ref && (fullRef === ref || c.name.toLowerCase() === ref || c.dtsId.toLowerCase() === ref))
-        || (id && (formatDfConnectionManagerId(c).toLowerCase() === id || c.dtsId.toLowerCase() === id))
-    })
-  }, [config.connectionManagerRef, config.connectionManagerId, connections])
+  const matchedConnection = useMemo(() => findDfConnection(config, connections), [config, connections])
 
   const isFastLoadMode = config.accessMode === 'FastLoad' || config.accessMode === 'OpenRowsetFromVariableFastLoad'
   const isVariableMode = config.accessMode === 'OpenRowsetFromVariable' || config.accessMode === 'OpenRowsetFromVariableFastLoad'
@@ -342,29 +310,15 @@ function OleDbDestinationForm({ component, upstreamColumns, connections, namePro
           <ObjectNameField label="Destination Name" ariaLabel="OLE DB Destination Name" value={config.name} check={nameCheck} onChange={name => setConfig(prev => ({ ...prev, name }))} />
           <label className="ssis-ed-field">
             <span className="ssis-ed-label">OLE DB Connection Manager</span>
-            <select
-              className="ui-field"
-              aria-label="OLE DB Destination Connection Manager"
-              value={config.connectionManagerRef}
-              onChange={e => {
-                const ref = e.target.value
-                const matched = pickerConns.find(c => `${c.scope === 'project' ? 'Project' : 'Package'}.ConnectionManagers[${c.name}]` === ref)
-                setConfig(prev => ({
-                  ...prev,
-                  connectionManagerRef: ref,
-                  connectionManagerId: matched ? formatDfConnectionManagerId(matched) : undefined
-                }))
-              }}
-            >
-              <option value="">(Select Connection Manager)</option>
-              {pickerConns.map(c => {
-                const ref = `${c.scope === 'project' ? 'Project' : 'Package'}.ConnectionManagers[${c.name}]`
-                return <option key={c.id} value={ref}>{c.name} ({c.scope})</option>
-              })}
-              {config.connectionManagerRef && !pickerConns.some(c => `${c.scope === 'project' ? 'Project' : 'Package'}.ConnectionManagers[${c.name}]` === config.connectionManagerRef) && (
-                <option value={config.connectionManagerRef}>{config.connectionManagerRef}</option>
-              )}
-            </select>
+            <DfConnectionSelect
+              ariaLabel="OLE DB Destination Connection Manager"
+              emptyText={pickerConns.length > 0 ? '(Select Connection Manager)' : '(No OLE DB connection managers)'}
+              connections={connections}
+              offered={pickerConns}
+              stored={stored}
+              value={config}
+              onChange={next => setConfig(prev => ({ ...prev, ...next }))}
+            />
           </label>
         </div>
 

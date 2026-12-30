@@ -53,10 +53,10 @@ export function buildSingleExecOverflowItems(opts: SingleExecOverflowOptions): r
       },
       {
         id: 'winforms',
-        label: 'Open Native SSIS Editor (WinForms)…',
+        label: 'Open Windows SSIS Editor…',
         icon: 'ssis-host' as const,
         disabled: !opts.winFormsSupported || !opts.projectTrusted || opts.winFormsSessionActive,
-        title: opts.winFormsDisabledReason ?? 'Open the native Windows SSIS WinForms editor (IDtsTaskUI) in Varia.SsisHost',
+        title: opts.winFormsDisabledReason ?? 'Open the Windows SSIS editor (IDtsTaskUI) in Varia.SsisHost',
         onSelect: opts.onOpenWinForms
       }
     ] : []),

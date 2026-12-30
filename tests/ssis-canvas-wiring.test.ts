@@ -37,7 +37,7 @@ import { liveSourceKeyForDataFlow, liveSourceKeyForPackage, SsisPropertiesStore 
 
 interface Placed extends Rect { readonly id: string }
 interface Line { readonly id: string; readonly mid: { readonly x: number; readonly y: number } }
-interface FakeEngine { readonly options: SsisCanvasOptions; drawn: readonly Line[]; items: readonly Placed[]; selected: ReadonlySet<string>; lines: ReadonlySet<string>; readonly cameras: Camera[]; readonly runReveals: number; readonly fits: number; readonly revealPending: boolean; readonly runActive: boolean; readonly statuses?: Readonly<Record<string, string>>; readonly heat?: unknown; readonly dropContainer: string | null }
+interface FakeEngine { readonly options: SsisCanvasOptions; drawn: readonly Line[]; items: readonly Placed[]; selected: ReadonlySet<string>; lines: ReadonlySet<string>; readonly cameras: Camera[]; readonly runReveals: number; readonly redraws: number; readonly fits: number; readonly revealPending: boolean; readonly runActive: boolean; readonly statuses?: Readonly<Record<string, string>>; readonly heat?: unknown; readonly dropContainer: string | null }
 const engines = vi.hoisted((): FakeEngine[] => [])
 /** While `held`, a canvas is not laid out, like that of a tab in the background. `release` shows it. */
 const layout = vi.hoisted(() => ({ held: false, waiting: [] as (() => void)[] }))
@@ -50,6 +50,7 @@ vi.mock('../src/renderer/src/ssis-studio/canvas/SsisCanvasEngine', () => ({
     drawn: readonly Line[] = []
     readonly cameras: Camera[] = []
     runReveals = 0
+    redraws = 0
     fits = 0
     revealPending = false
     runActive = false
@@ -68,6 +69,8 @@ vi.mock('../src/renderer/src/ssis-studio/canvas/SsisCanvasEngine', () => ({
       else queueMicrotask(start)
     }
     isReady() { return this.ready }
+    canDraw() { return true }
+    colors() {}
     getCamera() { return { x: 0, y: 0, scale: 1 } }
     getViewportSize() { return { width: 320, height: 240 } }
     setCamera(camera: Camera) { this.cameras.push(camera) }
@@ -77,6 +80,7 @@ vi.mock('../src/renderer/src/ssis-studio/canvas/SsisCanvasEngine', () => ({
     cancelRunReveal() { this.revealPending = false }
     zoomToFit() { this.fits++ }
     setRunActive(active: boolean) { this.runActive = active }
+    redraw() { this.redraws++ }
     update(scene: SsisCanvasOptions['scene'], selected: ReadonlySet<string>, lines: ReadonlySet<string>, _mode?: unknown, statuses?: Readonly<Record<string, string>>, _icon?: unknown, _tip?: unknown, heat?: unknown) { this.statuses = statuses; this.heat = heat; this.options.scene = scene; this.items = scene.nodes; this.drawn = scene.constraints; this.selected = selected; this.lines = lines }
     updateDataFlow(scene: { components: readonly Placed[]; paths: readonly Line[] }, selected: ReadonlySet<string>, lines: ReadonlySet<string>) { this.items = scene.components; this.drawn = scene.paths; this.selected = selected; this.lines = lines }
     hitTestClient() { return { kind: 'canvas' } }
@@ -2384,6 +2388,35 @@ describe('a package that is read again after it changed on disk', () => {
     expect(properties.target).toMatchObject(designer === 'Data Flow' ? { kind: 'dfComponent', componentId: 'b' } : { kind: 'executable', executableId: 'b' })
   })
 
+  it('shows a Data Flow canvas with its diagram, not with the empty drawing before it is read', async () => {
+    let read = (_flow: typeof flow) => {}
+    const waiting = new Promise<typeof flow>(resolve => { read = resolve })
+    const { host, engine } = await mountDesigner('Data Flow', nightly, 0, { studio: { loadDataFlow: () => waiting } })
+    const undrawn = () => host.querySelector('.ssis-canvas-shell')!.hasAttribute('data-undrawn')
+    act(() => engine.options.onDrawn!())
+    expect(undrawn()).toBe(true)
+    await act(async () => { read(flow) })
+    expect(undrawn()).toBe(true)
+    act(() => engine.options.onDrawn!())
+    expect(undrawn()).toBe(false)
+  })
+
+  it('shows a Data Flow again at once when the user goes back to it while another one is still being read', async () => {
+    const other = task('other', 'Other', 'DataFlow')
+    const { host, engine, changeView } = await mountDesigner('Data Flow', nightly, 2, { studio: { loadDataFlow: ({ taskId }: { taskId: string }) => taskId === 'other' ? new Promise(() => {}) : Promise.resolve(flow) }, view: { dataFlowTasks: [loadTask, other] } })
+    const undrawn = () => host.querySelector('.ssis-canvas-shell')!.hasAttribute('data-undrawn')
+    act(() => engine.options.onDrawn!())
+    expect(undrawn()).toBe(false)
+    await act(async () => { changeView({ activeTaskId: 'other' }) })
+    expect(undrawn()).toBe(true)
+    const { redraws } = engine
+    await act(async () => { changeView({ activeTaskId: flowId }) })
+    // The diagram did not change, so the canvas has to be asked for the drawing.
+    expect(engine.redraws).toBeGreaterThan(redraws)
+    act(() => engine.options.onDrawn!())
+    expect(undrawn()).toBe(false)
+  })
+
   const theProject: SsisPropertyTarget = { kind: 'project', projectId: 'project', projectName: 'Nightly' }
   // Only the package stands for the empty canvas of the Control Flow; the others leave the selection as it is.
   it.each([
@@ -2793,6 +2826,14 @@ describe('an open editor with changes', () => {
     await press(button)
     await vi.waitFor(() => expect(start).toHaveBeenCalledTimes(1))
     expect(savePackageGraph.mock.calls[0]![0].executables[1]!.objectName).toBe('Prepare Again')
+  })
+
+  it('names the untrusted folder in the metadata refresh drawer', async () => {
+    const { host, press } = await mountDesigner('Data Flow', nightly, 2, {
+      snapshot: { workspace: { kind: 'standalone', name: 'Nightly.dtsx', folderLabel: 'alpha', displayLocation: 'Nightly.dtsx', trusted: false, projects: [], hostState: { supported: false, state: { status: 'unsupported', reason: 'windows-only' } } } }
+    })
+    await press('Refresh Metadata')
+    expect(host.querySelector('.ssis-df-refresh-drawer .ssis-trust-banner-copy > span')?.textContent).toMatch(/^"Nightly\.dtsx \(alpha\)" is untrusted\. Metadata Refresh never auto-runs/)
   })
 
   it.each(['Control Flow', 'Data Flow'] as const)('is asked about before an extension\'s editor opens from the %s, which gets the new name', async designer => {
@@ -3435,7 +3476,7 @@ describe('an open editor with changes', () => {
     // The other view starts from what was applied too.
     await press('Properties Grid')
     expect([...editors()[0]!.querySelectorAll('input')].map(input => input.value)).toContain('Renamed')
-    await press('Native View')
+    await press('Editor View')
     expect(field(label).value).toBe('Renamed')
 
     await retype(label, name)

@@ -695,7 +695,7 @@ describe('main\'s side of the check', () => {
     'remote dialog': async (studio: SsisStudioService, answer = 'cancel') => {
       await studio.openRemoteExtensionEditor(nativeInput)
       await studio.openRemoteWinFormsFromExtension('embedded-stream')
-      expect(studio.getSnapshot().remoteWinFormsSession).toMatchObject({ status: 'completed', statusMessage: answer === 'overwrite' ? 'Saved changes from native WinForms editor.' : ssisNotSavedMessage })
+      expect(studio.getSnapshot().remoteWinFormsSession).toMatchObject({ status: 'completed', statusMessage: answer === 'overwrite' ? 'Saved changes from the Windows SSIS editor.' : ssisNotSavedMessage })
     },
     'extension editor': async (studio: SsisStudioService, answer = 'cancel') => {
       await studio.openRemoteExtensionEditor(nativeInput)

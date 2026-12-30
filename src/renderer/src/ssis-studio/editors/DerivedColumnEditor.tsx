@@ -261,7 +261,7 @@ export default function DerivedColumnEditor({
               <tr>
                 <th>Column Name</th>
                 <th>Derived Column Action</th>
-                <th>SSIS Expression</th>
+                <th className="ssis-ed-dc-expr-col">SSIS Expression</th>
                 <th>Data Type</th>
                 <th>Len / Prec / Scale / CP</th>
                 <th>Error / Truncation</th>
@@ -291,6 +291,7 @@ export default function DerivedColumnEditor({
                     <select
                       className="ui-field ssis-ed-action-select"
                       aria-label="Derived column action"
+                      title={row.action === 'add' ? 'Add as new column' : `Replace '${row.replaceColumnName || row.name}'`}
                       value={actionVal}
                       onChange={event => handleActionChange(row, event.target.value)}
                     >
@@ -303,13 +304,14 @@ export default function DerivedColumnEditor({
                       )}
                     </select>
                   </td>
-                  <td>
+                  <td className="ssis-ed-dc-expr-col">
                     <div className="ssis-ed-expr-cell">
                       <input
                         type="text"
                         className="ui-field ssis-ed-mono"
                         aria-label="Derived column expression"
                         placeholder="[GrossAmt] - [CostAmt]"
+                        title={row.expression || undefined}
                         value={row.expression}
                         onChange={event => updateEntry(row.id, { expression: event.target.value })}
                       />
@@ -328,6 +330,7 @@ export default function DerivedColumnEditor({
                     <select
                       className="ui-field ssis-ed-type-select"
                       aria-label="Derived column data type"
+                      title={ssisDataTypes.find(d => d.code === row.dataType)?.label ?? formatSsisDataTypeOptionLabel(row.dataType)}
                       value={row.dataType}
                       onChange={event => {
                         const nextType = event.target.value

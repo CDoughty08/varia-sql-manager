@@ -24,9 +24,11 @@ const windowsReservedNames = new Set([
 
 export class SsisPathViolationError extends Error {
   readonly code = 'SSIS_PATH_VIOLATION' as const
-  constructor(message: string) {
+  readonly fsCode?: string
+  constructor(message: string, fsCode?: string) {
     super(message)
     this.name = 'SsisPathViolationError'
+    if (fsCode) this.fsCode = fsCode
   }
 }
 
@@ -342,8 +344,9 @@ export async function canonicalizeWorkspaceRoot(rootPath: string, deps: SsisPath
   let canonical: string
   try {
     canonical = await rp(rootPath)
-  } catch {
-    throw new SsisPathViolationError('Workspace root directory does not exist or could not be canonicalized.')
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | undefined)?.code
+    throw new SsisPathViolationError('Workspace root directory does not exist or could not be canonicalized.', code === 'ENOENT' || code === 'ENOTDIR' ? code : undefined)
   }
 
   validateRawPathSyntax(canonical, true, platform)
@@ -960,11 +963,28 @@ export class SsisWorkspaceRegistry {
     const parentDir = dirname(candidatePath)
     const fileName = basename(candidatePath)
     validatePathSegment(fileName)
-    const canonicalRoot = await canonicalizeWorkspaceRoot(parentDir, this.deps)
+    let canonicalRoot: string
+    try {
+      canonicalRoot = await canonicalizeWorkspaceRoot(parentDir, this.deps)
+    } catch (error) {
+      if (error instanceof SsisPathViolationError && (error.fsCode === 'ENOENT' || error.fsCode === 'ENOTDIR')) {
+        throw new SsisPathViolationError(`${fileName}: The file does not exist.`, error.fsCode)
+      }
+      throw error
+    }
     const canonicalPath = await resolveContainedPath(canonicalRoot, fileName, this.deps)
     const st = this.deps.stat ?? (p => stat(p))
-    const info = await st(canonicalPath).catch(() => null)
-    if (!info || !info.isFile()) {
+    let info
+    try {
+      info = await st(canonicalPath)
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | undefined)?.code
+      if (code === 'ENOENT' || code === 'ENOTDIR') {
+        throw new SsisPathViolationError(`${fileName}: The file does not exist.`, code)
+      }
+      throw new SsisPathViolationError('Selected target is not a regular file.', code)
+    }
+    if (!info.isFile()) {
       throw new SsisPathViolationError('Selected target is not a regular file.')
     }
 

@@ -20,7 +20,7 @@ import { asFailure } from './failure'
 
 export class SsisUntrustedWorkspaceError extends Error {
   readonly code = 'SSIS_UNTRUSTED_WORKSPACE'
-  constructor(message = 'This SSIS workspace is in Restricted Mode. Trust the workspace folder before opening native Windows WinForms editors.') {
+  constructor(message = 'This SSIS workspace is in Restricted Mode. Trust the workspace folder before opening Windows SSIS editors.') {
     super(message)
     this.name = 'SsisUntrustedWorkspaceError'
   }
@@ -88,7 +88,7 @@ export class SsisWinFormsService {
       return {
         supported: false,
         reason: 'windows-only',
-        message: 'Native Windows SSIS editors (IDtsTaskUI / IDtsComponentUI) require Windows with a local SQL Server Integration Services runtime.'
+        message: 'Windows SSIS editors (IDtsTaskUI / IDtsComponentUI) require Windows with a local SQL Server Integration Services runtime.'
       }
     }
 
@@ -160,7 +160,7 @@ export class SsisWinFormsService {
         return {
           supported: false,
           reason: 'host-unavailable',
-          message: res.message ?? 'Remote WinForms editing is unavailable on the selected remote host.'
+          message: res.message ?? 'The remote Windows SSIS editor is unavailable on the selected remote host.'
         }
       }
       return {
@@ -253,14 +253,14 @@ export function registerSsisStudioWinFormsIpc(deps: SsisStudioWinFormsIpcDeps): 
     })
   }
 
-  register('varia:ssis-studio-winforms-state', () => winforms.getActiveSession(), 'Could not read native WinForms editor state.')
+  register('varia:ssis-studio-winforms-state', () => winforms.getActiveSession(), 'Could not read the state of the Windows SSIS editor.')
 
   register('varia:ssis-studio-winforms-open', async arg => {
     const input = ssisOpenWinFormsSchema.parse(arg)
     return winforms.open(input)
-  }, 'Could not open native Windows SSIS editor.')
+  }, 'Could not open the Windows SSIS editor.')
 
-  register('varia:ssis-studio-winforms-bring-to-front', () => winforms.bringToFront(), 'Could not bring native SSIS dialog to front.')
+  register('varia:ssis-studio-winforms-bring-to-front', () => winforms.bringToFront(), 'Could not bring the Windows SSIS editor to front.')
 
   register('varia:ssis-studio-winforms-force-close', () => winforms.forceClose(), 'Could not force-close Windows SSIS host.')
 }

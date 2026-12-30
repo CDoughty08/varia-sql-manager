@@ -232,6 +232,7 @@ describe('SSIS Studio visual user guide and SSDT compatibility matrix', () => {
 
       const treeHtml = render(enabled, createElement(SsisCleanGitTreeVisual))
       expect(treeHtml).toContain('SalesEtl.sln')
+      expect(treeHtml).toContain('data-icon="ssis-project"')
       expect(treeHtml).toContain('SalesDW/OrdersLoad.dtsx')
       expect(treeHtml).toContain('shared-scripts/AuditLogger/')
       expect(treeHtml).toContain('blueprints/StagingLoad/')

@@ -8,6 +8,7 @@ import ConnectionManagersTray from './ConnectionManagersTray'
 import { activeWorkspacesFromSnapshot, solutionById, solutionDisplayName } from './services/workspace-collection'
 import type { SsisSolutionAppearanceTarget } from './services/types'
 import { sortSsisByName } from './sort'
+import { solutionIcon } from './solution-icon'
 
 export interface SolutionOverviewTabProps {
   readonly solutionId?: string
@@ -92,7 +93,7 @@ function ProjectCard({
     <div className="ssis-project-card-top">
       <div className="ssis-project-card-name">
         <span className={`ssis-tree-ico state-${project.state}`} aria-hidden="true">
-          <Icon name={locked ? 'lock' : project.state === 'unloaded' ? 'circle-slash' : project.state === 'error' ? 'warning' : 'ssis-package'} />
+          <Icon name={locked ? 'lock' : project.state === 'unloaded' ? 'circle-slash' : project.state === 'error' ? 'warning' : 'ssis-project'} />
         </span>
         <strong title={project.name}>{project.name}</strong>
         {project.startup && <span className="ssis-pill accent">Startup</span>}
@@ -251,7 +252,7 @@ export default function SolutionOverviewTab({
             {accent && <span className="ssis-overview-stripe" aria-hidden="true" style={{ background: accent }} />}
             <div className="ssis-start-hero">
               <div className="ssis-start-hero-icon" aria-hidden="true">
-                <Icon name={workspace.kind === 'standalone' ? 'file-code' : workspace.kind === 'project' ? 'ssis-package' : 'ssis-solution'} />
+                <Icon name={solutionIcon(workspace.kind)} />
               </div>
               <div className="ssis-start-hero-copy">
                 <div className="ssis-overview-title-row">

@@ -38,6 +38,8 @@ import {
   ssisPaneMenuButton,
   ssisClosePaneButton,
   ssisPaneTab,
+  searchDockFaults,
+  shortSearchCategories,
   ssisTreeFit,
   statusBar,
   statusBell,
@@ -1428,7 +1430,7 @@ try {
   if (process.env.VARIA_SSIS_PROPS_SCREENSHOT_DIR) {
     await execSqlWin.screenshot({ path: join(process.env.VARIA_SSIS_PROPS_SCREENSHOT_DIR, 'ssis-properties-modal-grid-dark.png') })
   }
-  await modalGridDialog.getByRole('button', { name: 'Native View', exact: true }).click()
+  await modalGridDialog.getByRole('button', { name: 'Editor View', exact: true }).click()
   // The first key typed into the editor stays.
   const taskName = execSqlDialog.getByLabel('Execute SQL Task Name', { exact: true })
   await taskName.focus()
@@ -1828,10 +1830,15 @@ try {
   const searchResults = searchDock.getByRole('region', { name: 'Search results' })
   await expect(searchResults).toContainText('Prepare Staging', { timeout: 15_000 })
   expect(await searchResults.textContent()).not.toContain('SUPER_SECRET_NEVER_EXPOSE_98765')
+  // In a side pane, the bottom pane and one of a wide window: everything in view and readable, and the category names whole where they fit.
+  const searchDockWidths = [278, 332, 414, 670, 830, 1130]
+  expect(await searchDockFaults(searchDock, searchDockWidths)).toEqual([])
+  expect(await shortSearchCategories(searchDock, 830)).toEqual([])
   await searchDock.getByRole('radio', { name: 'Find All References', exact: true }).click()
   await searchDock.getByLabel('Symbol to find references for', { exact: true }).fill('WarehouseSql')
   await searchDock.getByRole('button', { name: 'Find', exact: true }).click()
   await expect(searchResults).toContainText('WarehouseSql', { timeout: 15_000 })
+  expect(await searchDockFaults(searchDock, searchDockWidths)).toEqual([])
   console.log('SSIS Studio smoke [9/12]: Solution-Wide Search (Ctrl+Shift+F) & Find All References verified.')
 
   // 9b. Outer DockShell panes, workspace-scoped PaneMenuButton, Window menu & Reset Default Layout (PR 1).
@@ -2279,6 +2286,19 @@ try {
   const loadSalesMultiTab = ssisDocumentTab(page, /LoadSales\.dtsx/).first()
   await expect(refreshOpsTab).toBeVisible({ timeout: 15_000 })
   await expect(loadSalesMultiTab).toBeVisible({ timeout: 15_000 })
+
+  // The lists of both solutions and their projects fit beside the search's categories and its count too.
+  await page.keyboard.press('ControlOrMeta+Shift+f')
+  await searchDock.getByRole('radio', { name: 'Find in Solution', exact: true }).click()
+  await solutionSearch.fill('staging.Sales')
+  await searchDock.getByRole('button', { name: 'Find', exact: true }).click()
+  await expect(searchResults).toContainText('Prepare Staging', { timeout: 15_000 })
+  await expect(searchDock.getByRole('combobox')).toHaveCount(2)
+  expect(await searchDockFaults(searchDock, searchDockWidths)).toEqual([])
+  expect(await shortSearchCategories(searchDock, 1130)).toEqual([])
+  await ssisPaneMenuButton(page, 'search').click()
+  await openMenus(page).first().getByRole('menuitem', { name: 'Close', exact: true }).click()
+  await expect(searchDock).toBeHidden()
 
   // Assign distinct color, alias & favorite to ContosoEtl via Solution Explorer context menu.
   await solutionRoots.filter({ hasText: 'ContosoEtl' }).first().click({ button: 'right' })

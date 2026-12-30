@@ -19,11 +19,11 @@ describe('SSIS Studio icons', () => {
 
     const bars = [read('canvas/PackageDesignerTab.tsx'), read('canvas/DataFlowView.tsx')]
     for (const bar of bars) {
-      for (const text of ['Edit', 'Configure…']) expect(new Set(buttonIcons(bar, text)), text).toEqual(new Set([edit]))
+      for (const text of ['Edit…', 'Configure…']) expect(new Set(buttonIcons(bar, text)), text).toEqual(new Set([edit]))
       expect(new Set(buttonIcons(bar, 'Properties'))).toEqual(new Set([properties]))
       expect(new Set(buttonIcons(bar, 'Rename'))).toEqual(new Set(['']))
     }
-    expect(buttonIcons(bars[0]!, 'Edit…')).toEqual([edit])
+    expect(buttonIcons(bars[0]!, 'Edit…')).toEqual([edit, edit])
     // The header of Properties has one for a connection and one for an item of a diagram.
     expect([...read('properties/SsisPropertiesPane.tsx').matchAll(/label: 'Edit…',\n\s*icon: '([^']+)'/g)].map(match => match[1])).toEqual([edit, edit])
     expect(buttonIcons(read('ConnectionManagersTray.tsx'), 'Properties')).toEqual([properties])

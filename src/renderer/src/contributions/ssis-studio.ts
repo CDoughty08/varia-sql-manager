@@ -5,6 +5,7 @@ import type { QuickInputService } from '../quickinput/QuickInputService'
 import { getSsisCanvasController, triggerSsisDataViewerFind } from '../ssis-studio/canvas/canvas-registry'
 import type { SsisDocumentService } from '../ssis-studio/SsisDocumentService'
 import type { SsisStudioService } from '../ssis-studio/SsisStudioService'
+import { solutionIcon } from '../ssis-studio/solution-icon'
 import { activeWorkspacesFromSnapshot, allProjectsOf, librariesAvailable, sharedScriptForNodeKey, sharedScriptOpenRequest } from '../ssis-studio/services/workspace-collection'
 
 function projectIdFrom(args: CommandArgs | undefined, ssisStudio: SsisStudioService): string | undefined {
@@ -182,7 +183,7 @@ export function ssisStudioContribution({
             label: entry.alias?.trim() || entry.name,
             description: entry.alias?.trim() ? `${entry.name} · ${entry.displayPath}` : entry.displayPath,
             tooltip: entry.displayPath,
-            icon: entry.kind === 'dtsx' ? 'file-code' : entry.kind === 'dtproj' ? 'ssis-package' : 'ssis-solution'
+            icon: solutionIcon(entry.kind)
           })),
           onDidAccept: item => { void ssisStudio.openRecent(item.id, 'add') }
         })
@@ -615,16 +616,28 @@ export function ssisStudioContribution({
       run: args => {
         const target = ssisCanvasOf(args)
         const ctrl = getSsisCanvasController(target?.packageId)
-        if (ctrl?.setDisabled) ctrl.setDisabled(true, target?.nodeId)
-        else ctrl?.toggleDisable(target?.nodeId)
+        if (ctrl?.setDisabled) {
+          if (target?.constraintId) ctrl.setDisabled(true, target.nodeId, target.constraintId)
+          else ctrl.setDisabled(true, target?.nodeId)
+        } else if (target?.constraintId) {
+          ctrl?.toggleDisable(target.nodeId, target.constraintId)
+        } else {
+          ctrl?.toggleDisable(target?.nodeId)
+        }
       }
     }),
     commands.register('ssisCanvas.enable', {
       run: args => {
         const target = ssisCanvasOf(args)
         const ctrl = getSsisCanvasController(target?.packageId)
-        if (ctrl?.setDisabled) ctrl.setDisabled(false, target?.nodeId)
-        else ctrl?.toggleDisable(target?.nodeId)
+        if (ctrl?.setDisabled) {
+          if (target?.constraintId) ctrl.setDisabled(false, target.nodeId, target.constraintId)
+          else ctrl.setDisabled(false, target?.nodeId)
+        } else if (target?.constraintId) {
+          ctrl?.toggleDisable(target.nodeId, target.constraintId)
+        } else {
+          ctrl?.toggleDisable(target?.nodeId)
+        }
       }
     }),
     commands.register('ssisCanvas.collapseContainer', {
