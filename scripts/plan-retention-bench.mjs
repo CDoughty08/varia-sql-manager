@@ -61,7 +61,7 @@ try {
     return {
       viewers: viewers.length, visible: viewers.filter(visible).length,
       sizes,
-      parsed: viewers.filter(view => view.querySelector('select[aria-label="Plan statement"]:enabled')).length,
+      parsed: viewers.filter(view => view.querySelector('select[aria-label="Plan Statement"]:enabled')).length,
       operators: sizes.reduce((a, b) => a + b, 0),
       canvases: viewers.filter(view => view.querySelector('[aria-label="Query plan canvas"] canvas')).length,
       drawn: viewers.filter(view => Array.from(view.querySelectorAll('[aria-label="Query plan canvas"] canvas')).some(visible)).length,
@@ -174,7 +174,7 @@ try {
           if (!swaps && screenshots) await page.screenshot({ path: join(root, label + '-loaded.png') })
           swaps++
         }
-        await expect(view.getByRole('combobox', { name: 'Plan statement', exact: true })).toBeEnabled()
+        await expect(view.getByRole('combobox', { name: 'Plan Statement', exact: true })).toBeEnabled()
         visited.add((await read()).sizes[i])
       }
     }

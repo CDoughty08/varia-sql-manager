@@ -68,7 +68,7 @@ function PromotePreflightPanel({ state, model, draft, editable, service, goTo }:
       const stepKey = finding.stepKey
       return <select
         className="property-input agent-preflight-select"
-        aria-label={`Remap database for step ${finding.stepNumber ?? ''}`}
+        aria-label={`Remap Database for Step ${finding.stepNumber ?? ''}`}
         defaultValue=""
         onChange={event => { if (event.target.value) service.updateStep(state.id, stepKey, { databaseName: event.target.value }) }}
       >
@@ -89,14 +89,14 @@ function PromotePreflightPanel({ state, model, draft, editable, service, goTo }:
       return <>
         {eligibleProxies.length > 0 && <select
           className="property-input agent-preflight-select"
-          aria-label={`Map proxy for step ${finding.stepNumber ?? ''}`}
+          aria-label={`Map Proxy for Step ${finding.stepNumber ?? ''}`}
           defaultValue=""
           onChange={event => { const id = Number(event.target.value); if (id > 0) service.updateStep(state.id, stepKey, { proxyId: id }) }}
         >
           <option value="">Map to destination proxy…</option>
           {eligibleProxies.map(proxy => <option key={proxy.id} value={proxy.id}>{proxy.name}</option>)}
         </select>}
-        <button type="button" onClick={() => service.acceptPromoteServiceAccount(state.id, stepKey)}>Use Agent Service Account</button>
+        <button type="button" onClick={() => service.acceptPromoteServiceAccount(state.id, stepKey)}>Use Agent service account</button>
       </>
     }
     if (finding.category === 'operator' && finding.notifyKind && finding.notifyKind !== 'eventLog') {
@@ -107,7 +107,7 @@ function PromotePreflightPanel({ state, model, draft, editable, service, goTo }:
       return <>
         {operators.length > 0 && <select
           className="property-input agent-preflight-select"
-          aria-label={`Map ${kind} operator`}
+          aria-label={kind === 'email' ? 'Map Email Operator' : kind === 'page' ? 'Map Page Operator' : 'Map Net Send Operator'}
           defaultValue=""
           onChange={event => { if (event.target.value) service.updateDraft(state.id, { [opKey]: event.target.value } as Partial<AgentJobDraft>) }}
         >
@@ -126,7 +126,7 @@ function PromotePreflightPanel({ state, model, draft, editable, service, goTo }:
     }
     if (finding.id.startsWith('proxy:unsupported:') && finding.stepKey) {
       const stepKey = finding.stepKey
-      return <button type="button" onClick={() => service.acceptPromoteServiceAccount(state.id, stepKey)}>Use Agent Service Account</button>
+      return <button type="button" onClick={() => service.acceptPromoteServiceAccount(state.id, stepKey)}>Use Agent service account</button>
     }
     if (finding.category === 'steps' && finding.id.startsWith('step:kept:unreachable:') && finding.stepKey) {
       const stepKey = finding.stepKey
@@ -147,7 +147,7 @@ function PromotePreflightPanel({ state, model, draft, editable, service, goTo }:
       return <>
         <select
           className="property-input agent-preflight-select"
-          aria-label="Map job category"
+          aria-label="Map Job Category"
           defaultValue=""
           onChange={event => { if (event.target.value) service.updateDraft(state.id, { category: event.target.value }) }}
         >
@@ -186,7 +186,7 @@ function PromotePreflightPanel({ state, model, draft, editable, service, goTo }:
   return <section className="agent-copy-group agent-preflight" aria-label="Destination preflight checks" data-ready={report.ready ? '' : undefined}>
     <div className="agent-preflight-head">
       <div className="agent-preflight-title">
-        <h3>Destination Preflight</h3>
+        <h3>Destination preflight</h3>
         <span className="field-note">
           {promote.sourceServer} ({agentPlatformShortLabels[promote.sourcePlatform]}) → {state.server} ({agentPlatformShortLabels[report.destinationPlatform]})
         </span>

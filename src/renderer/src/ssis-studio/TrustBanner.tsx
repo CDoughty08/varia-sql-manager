@@ -65,7 +65,7 @@ export default function TrustBanner({
         onClick={event => { if (event.detail <= 1) onTrust() }}
       >
         <Icon name="workspace-trusted" />
-        <span>Trust Folder</span>
+        <span>Trust folder</span>
       </button>}
       {extraActions}
     </div>}

@@ -92,9 +92,9 @@ describe('SsisEnvironmentEditor & SsisParameterBindings UI behavior', () => {
     }
     const { fixture, container, choose } = await openEditor('environment', envModel)
 
-    // 1. Select sensitive variable ApiSecret -> open Edit value -> value input MUST be empty (never prefilled) and password type.
+    // 1. Select sensitive variable ApiSecret -> open Edit Value -> value input MUST be empty (never prefilled) and password type.
     choose('ApiSecret')
-    const editValueBtn = [...container.querySelectorAll<HTMLButtonElement>('button')].find(btn => btn.textContent?.includes('Edit value'))!
+    const editValueBtn = [...container.querySelectorAll<HTMLButtonElement>('button')].find(btn => btn.textContent?.includes('Edit Value'))!
     act(() => { editValueBtn.click() })
 
     const editPanel = container.querySelector<HTMLElement>('[aria-label="Edit variable value"]')!
@@ -113,19 +113,19 @@ describe('SsisEnvironmentEditor & SsisParameterBindings UI behavior', () => {
     act(() => { cancelBtn.click() })
 
     // 3. Open Clone Environment -> sensitive values must NOT be prefilled, and Clone button stays disabled until every sensitive var is filled or skipped.
-    const cloneToolbarBtn = [...container.querySelectorAll<HTMLButtonElement>('button')].find(btn => btn.textContent === 'Clone environment…')!
+    const cloneToolbarBtn = [...container.querySelectorAll<HTMLButtonElement>('button')].find(btn => btn.textContent === 'Clone Environment…')!
     act(() => { cloneToolbarBtn.click() })
 
     const clonePanel = container.querySelector<HTMLElement>('[aria-label="Clone environment"]')!
     expect(clonePanel).not.toBeNull()
-    const apiSecretInput = clonePanel.querySelector<HTMLInputElement>('input[aria-label="Sensitive value for ApiSecret"]')!
-    const dbTokenInput = clonePanel.querySelector<HTMLInputElement>('input[aria-label="Sensitive value for DbToken"]')!
+    const apiSecretInput = clonePanel.querySelector<HTMLInputElement>('input[aria-label="Sensitive Value for ApiSecret"]')!
+    const dbTokenInput = clonePanel.querySelector<HTMLInputElement>('input[aria-label="Sensitive Value for DbToken"]')!
     expect(apiSecretInput.value).toBe('')
     expect(dbTokenInput.value).toBe('')
     expect(clonePanel.textContent).not.toContain('SHOULD_NEVER_PREFILL')
     expect(clonePanel.textContent).not.toContain('ALSO_NEVER_PREFILL')
 
-    const cloneSubmitBtn = () => [...clonePanel.querySelectorAll<HTMLButtonElement>('button')].find(btn => btn.textContent === 'Clone environment')!
+    const cloneSubmitBtn = () => [...clonePanel.querySelectorAll<HTMLButtonElement>('button')].find(btn => btn.textContent === 'Clone Environment')!
     expect(cloneSubmitBtn().disabled).toBe(true)
 
     // Provide value for ApiSecret only -> still disabled because DbToken has neither a value nor Skip.
@@ -245,7 +245,7 @@ describe('SsisEnvironmentEditor & SsisParameterBindings UI behavior', () => {
     ))
 
     const rowButtons = [...container.querySelectorAll<HTMLButtonElement>('[data-testid="mock-local-grid"] button')]
-    const editBindingBtn = () => [...container.querySelectorAll<HTMLButtonElement>('button')].find(btn => btn.textContent?.includes('Edit binding'))!
+    const editBindingBtn = () => [...container.querySelectorAll<HTMLButtonElement>('button')].find(btn => btn.textContent?.includes('Edit Binding'))!
     const radios = () => [...container.querySelectorAll<HTMLInputElement>('[role="radiogroup"] input[type="radio"]')]
 
     // 1. DefaultParam (valueSet: false) -> Design default radio checked.
@@ -396,7 +396,7 @@ describe('SsisEnvironmentEditor & SsisParameterBindings UI behavior', () => {
       expect(form.textContent).toContain('Edit value: Variable_38')
       expect(document.activeElement).toBe(input)
       expect([input.type, input.value]).toEqual(['password', ''])
-      expect(button(form, 'Save value').disabled).toBe(true)
+      expect(button(form, 'Save Value').disabled).toBe(true)
       expect(container.textContent).not.toContain('NEVER_PREFILL')
       act(() => { setInputValue(input, 'replacement-secret') })
       expect(fixture.ssisProperties.scriptText(documentId)).not.toContain('replacement-secret')
@@ -460,7 +460,7 @@ describe('SsisEnvironmentEditor & SsisParameterBindings UI behavior', () => {
     expect(fixture.api.executeSsis).not.toHaveBeenCalled()
     // A later selection cannot retarget a question that already names the variable.
     pickVariable(container, 0)
-    const answer = button(question, 'Delete variable')
+    const answer = button(question, 'Delete Variable')
     await act(async () => { answer.focus(); answer.click(); await settled() })
     expect(fixture.api.executeSsis).toHaveBeenCalledTimes(1)
     expect(fixture.api.executeSsis.mock.calls[0][0].action).toEqual({ verb: 'deleteEnvironmentVariable', folder: 'Finance', environment: 'Prod', variableName: 'Variable_39' })
@@ -506,17 +506,17 @@ describe('SsisEnvironmentEditor & SsisParameterBindings UI behavior', () => {
   })
 
   it.each([
-    ['environment', 'Add variable', '[aria-label="Add environment variable"]', 'input'],
-    ['environment', 'Edit value', '[aria-label="Edit variable value"]', 'input'],
-    ['environment', 'Edit property', '[aria-label="Edit variable property"]', 'select'],
-    ['environment', 'Clone environment…', '[aria-label="Clone environment"]', 'input'],
-    ['environment', 'Delete environment', '[aria-label="Delete environment"]', 'button:not(.danger)'],
-    ['project', 'Edit binding…', '[aria-label="Edit parameter binding"]', 'input:checked'],
-    ['references', 'Add reference', '[aria-label="Add reference"]', 'input'],
-    ['references', 'Remove', '[aria-label="Remove reference"]', 'button:not(.danger)'],
-    ['folder', 'New environment…', '[aria-label="New environment"]', 'input'],
-    ['folder', 'New folder…', '[aria-label="New folder"]', 'input'],
-    ['catalog', 'New folder…', '[aria-label="New folder"]', 'input']
+    ['environment', 'Add Variable', '[aria-label="Add environment variable"]', 'input'],
+    ['environment', 'Edit Value', '[aria-label="Edit variable value"]', 'input'],
+    ['environment', 'Edit Property', '[aria-label="Edit variable property"]', 'select'],
+    ['environment', 'Clone Environment…', '[aria-label="Clone environment"]', 'input'],
+    ['environment', 'Delete Environment', '[aria-label="Delete Environment"]', 'button:not(.danger)'],
+    ['project', 'Edit Binding…', '[aria-label="Edit parameter binding"]', 'input:checked'],
+    ['references', 'Add Reference', '[aria-label="Add reference"]', 'input'],
+    ['references', 'Remove', '[aria-label="Remove Reference"]', 'button:not(.danger)'],
+    ['folder', 'New Environment…', '[aria-label="New environment"]', 'input'],
+    ['folder', 'New Folder…', '[aria-label="New folder"]', 'input'],
+    ['catalog', 'New Folder…', '[aria-label="New folder"]', 'input']
   ] as const)('opens the %s panel of %s with focus in it, also when it is chosen again, which keeps what was typed, and Escape returns focus to the button', async (view, command, panel, field) => {
     const { container, choose, open } = await openEditor(view)
     const row = { environment: 'Port', project: 'Server', references: 'Test', folder: undefined, catalog: undefined }[view]
@@ -525,7 +525,7 @@ describe('SsisEnvironmentEditor & SsisParameterBindings UI behavior', () => {
     let trigger!: HTMLButtonElement, initial: string | undefined
     for (let turn = 0; turn < 2; turn++) {
       trigger = open(command)
-      if (command === 'Clone environment…' || command === 'Delete environment') {
+      if (command === 'Clone Environment…' || command === 'Delete Environment') {
         expect(environmentActions(container).contains(trigger)).toBe(true)
         expect(container.querySelector(panel)!.closest('[data-section="variables"]')).toBeNull()
       }
@@ -556,14 +556,14 @@ describe('SsisEnvironmentEditor & SsisParameterBindings UI behavior', () => {
   it('keeps every value of a form chosen again, and starts over for another variable or parameter', async () => {
     const secrets = { ...environment, variables: [...environment.variables, { name: 'Token', type: 'String', sensitive: true }] }
     const clone = await openEditor('environment', secrets)
-    clone.open('Clone environment…')
-    const secret = () => clone.container.querySelector<HTMLInputElement>('[aria-label="Sensitive value for Token"]')!
+    clone.open('Clone Environment…')
+    const secret = () => clone.container.querySelector<HTMLInputElement>('[aria-label="Sensitive Value for Token"]')!
     act(() => { setInputValue(secret(), 's3cret') })
     await act(async () => { await clone.fixture.commands.execute('ssis.cloneEnvironment', { tabId: clone.documentId }, 'palette'); await settled() })
     expect(secret().value).toBe('s3cret')
 
     const value = (container: HTMLElement) => container.querySelector<HTMLInputElement>('form input:is([type="text"], [type="password"])')!
-    for (const [view, command, names, initial] of [['environment', 'Edit value', ['Port', 'Token'], ['1433', '']], ['project', 'Edit binding…', ['Server', 'Token'], ['sql-prod', 'Token']]] as const) {
+    for (const [view, command, names, initial] of [['environment', 'Edit Value', ['Port', 'Token'], ['1433', '']], ['project', 'Edit Binding…', ['Server', 'Token'], ['sql-prod', 'Token']]] as const) {
       const { container, choose, open } = await openEditor(view, secrets)
       for (const at of [0, 1, 0]) {
         choose(names[at])
@@ -583,8 +583,8 @@ describe('SsisEnvironmentEditor & SsisParameterBindings UI behavior', () => {
       expect([...bar.querySelectorAll('button')].every(item => item.disabled)).toBe(true)
       if (view === 'environment') {
         const actions = environmentActions(container)
-        expect(button(actions, 'Clone environment…').disabled).toBe(true)
-        expect(button(actions, 'Delete environment').disabled).toBe(true)
+        expect(button(actions, 'Clone Environment…').disabled).toBe(true)
+        expect(button(actions, 'Delete Environment').disabled).toBe(true)
         expect(button(actions, 'Refresh').disabled).toBe(false)
       }
     }
@@ -592,11 +592,11 @@ describe('SsisEnvironmentEditor & SsisParameterBindings UI behavior', () => {
 
   // The menu and the palette open the panel and then show the document, whose own first control must not take focus from it.
   it.each([
-    ['environment', 'ssis.cloneEnvironment', 'Clone environment', 'Clone environment…'],
-    ['folder', 'ssis.newEnvironment', 'New environment', 'New environment…'],
-    ['folder', 'ssis.newFolder', 'New folder', 'New folder…'],
-    ['project', 'ssis.editParameterBinding', 'Edit parameter binding', 'Edit binding…'],
-    ['catalog', 'ssis.newFolder', 'New folder', 'New folder…']
+    ['environment', 'ssis.cloneEnvironment', 'Clone environment', 'Clone Environment…'],
+    ['folder', 'ssis.newEnvironment', 'New environment', 'New Environment…'],
+    ['folder', 'ssis.newFolder', 'New folder', 'New Folder…'],
+    ['project', 'ssis.editParameterBinding', 'Edit parameter binding', 'Edit Binding…'],
+    ['catalog', 'ssis.newFolder', 'New folder', 'New Folder…']
   ] as const)('keeps focus in the panel when %s runs %s on the document already open', async (view, command, label, opener) => {
     const { fixture, documentId, container, choose } = await openEditor(view)
     if (view === 'project') choose('Server')
@@ -642,7 +642,7 @@ describe('SsisEnvironmentEditor & SsisParameterBindings UI behavior', () => {
       show()
     }
     choose('Server')
-    open('Edit binding…')
+    open('Edit Binding…')
     const literal = document.activeElement
     expect(panel('Edit parameter binding').contains(literal)).toBe(true)
     await run('ssis.addReference')
@@ -652,9 +652,9 @@ describe('SsisEnvironmentEditor & SsisParameterBindings UI behavior', () => {
     act(() => { (literal as HTMLElement).focus() })
     await run('ssis.removeReference')
     expect(panel('Edit parameter binding')).not.toBeNull()
-    expect(document.activeElement).toBe(button(panel('Remove reference'), 'Cancel'))
+    expect(document.activeElement).toBe(button(panel('Remove Reference'), 'Cancel'))
     // Showing the document again leaves the user in the form they went back to, and returns there from elsewhere.
-    const apply = button(panel('Edit parameter binding'), 'Apply binding')
+    const apply = button(panel('Edit parameter binding'), 'Apply Binding')
     act(() => { apply.focus() })
     show()
     expect(document.activeElement).toBe(apply)
@@ -662,13 +662,13 @@ describe('SsisEnvironmentEditor & SsisParameterBindings UI behavior', () => {
     show()
     expect(panel('Edit parameter binding').contains(document.activeElement)).toBe(true)
     await run('ssis.removeReference')
-    expect(document.activeElement).toBe(button(panel('Remove reference'), 'Cancel'))
+    expect(document.activeElement).toBe(button(panel('Remove Reference'), 'Cancel'))
   })
 
   it.each([
-    ['folder', 'New environment…', 'Create environment', { verb: 'createEnvironment', folder: 'Finance', environment: 'Nightly' }],
-    ['folder', 'New folder…', 'Create folder', { verb: 'createFolder', folder: 'Nightly' }],
-    ['catalog', 'New folder…', 'Create folder', { verb: 'createFolder', folder: 'Nightly' }]
+    ['folder', 'New Environment…', 'Create Environment', { verb: 'createEnvironment', folder: 'Finance', environment: 'Nightly' }],
+    ['folder', 'New Folder…', 'Create Folder', { verb: 'createFolder', folder: 'Nightly' }],
+    ['catalog', 'New Folder…', 'Create Folder', { verb: 'createFolder', folder: 'Nightly' }]
   ] as const)('creates from the %s page\'s %s form on submit, keeping focus in it while the write runs', async (view, command, submit, action) => {
     const { fixture, container, open } = await openEditor(view)
     const write = deferred<Awaited<ReturnType<typeof fixture.api.executeSsis>>>()
@@ -754,7 +754,7 @@ describe('SsisEnvironmentEditor & SsisParameterBindings UI behavior', () => {
   })
 
   it('reserves space for write status without adding a toolbar row', async () => {
-    for (const [view, command] of [['environment', 'Delete variable'], ['folder', 'New folder…'], ['project', 'Edit binding…']] as const) {
+    for (const [view, command] of [['environment', 'Delete Variable'], ['folder', 'New Folder…'], ['project', 'Edit Binding…']] as const) {
       const { fixture, documentId, container } = await openEditor(view)
       const bar = view === 'environment' ? variableBar(container) : container.querySelector('[role="toolbar"]')!
       const items = () => [...bar.children].map(item => item.tagName === 'DIV' ? item.className : item.textContent)
@@ -769,7 +769,7 @@ describe('SsisEnvironmentEditor & SsisParameterBindings UI behavior', () => {
     }
   })
 
-  it('names its verbs in one case, and draws the ones that delete in the error colour, a running write\'s Stop too', async () => {
+  it('names its toolbar actions in title case, and draws the ones that delete in the error colour, a running write\'s Stop too', async () => {
     const { fixture, documentId, container } = await openEditor('environment')
     const toolbar = variableBar(container), header = environmentActions(container)
     const errorColoured = (bar = toolbar) => {
@@ -777,11 +777,10 @@ describe('SsisEnvironmentEditor & SsisParameterBindings UI behavior', () => {
       return [...bar.querySelectorAll('button')].filter(item => rules.some(rule => item.matches(rule.selector))).map(item => item.textContent)
     }
     const words = [...toolbar.querySelectorAll('button')].map(item => item.textContent!)
-    expect(words).toEqual(['Add variable', 'Edit value', 'Edit property', 'Delete variable'])
-    expect([...header.querySelectorAll('button')].map(item => item.textContent)).toEqual(['Clone environment…', 'Delete environment', 'Refresh'])
-    expect(words.filter(text => /^\S.*\s[A-Z]/.test(text))).toEqual([])
-    expect(errorColoured()).toEqual(['Delete variable'])
-    expect(errorColoured(header)).toEqual(['Delete environment'])
+    expect(words).toEqual(['Add Variable', 'Edit Value', 'Edit Property', 'Delete Variable'])
+    expect([...header.querySelectorAll('button')].map(item => item.textContent)).toEqual(['Clone Environment…', 'Delete Environment', 'Refresh'])
+    expect(errorColoured()).toEqual(['Delete Variable'])
+    expect(errorColoured(header)).toEqual(['Delete Environment'])
     fixture.api.executeSsis.mockReturnValueOnce(deferred<Awaited<ReturnType<typeof fixture.api.executeSsis>>>().promise)
     act(() => { void fixture.ssisProperties.runCatalogAction(documentId, { verb: 'createFolder', folder: 'Nightly' }, 'Create folder Nightly') })
     expect(errorColoured(container.querySelector<HTMLElement>('.document-facts-row')!)).toContain('Stop')
@@ -793,10 +792,10 @@ describe('SsisEnvironmentEditor & SsisParameterBindings UI behavior', () => {
     const variables = (count: number, value: string): SsisEnvironmentModel['variables'] => Array.from({ length: count }, (_, index) => ({ name: `V${index}`, type: 'String', sensitive: false, value }))
     const clone = async (model: SsisEnvironmentModel) => {
       const { container, open } = await openEditor('environment', model)
-      open('Clone environment…')
+      open('Clone Environment…')
       const panel = container.querySelector<HTMLElement>('form[aria-label="Clone environment"]')!
       const status = () => [...panel.children].filter(item => item.matches('.ssis-exec-table-wrap ~ .ssis-properties-note')).map(item => item.textContent)
-      return { panel, status, submit: button(panel, 'Clone environment') }
+      return { panel, status, submit: button(panel, 'Clone Environment') }
     }
     const many = await clone({ ...environment, variables: variables(ssisLimits.cloneVariables + 1, '1') })
     expect(many.submit.disabled).toBe(false)
@@ -813,8 +812,8 @@ describe('SsisEnvironmentEditor & SsisParameterBindings UI behavior', () => {
   it('moves focus from a question\'s answer to Cancel while its write runs', async () => {
     const { fixture, container, open } = await openEditor('environment')
     fixture.api.executeSsis.mockReturnValueOnce(deferred<Awaited<ReturnType<typeof fixture.api.executeSsis>>>().promise)
-    open('Delete environment')
-    const question = container.querySelector('[role="alertdialog"]')!, answer = button(question, 'Delete environment')
+    open('Delete Environment')
+    const question = container.querySelector('[role="alertdialog"]')!, answer = button(question, 'Delete Environment')
     act(() => { answer.focus(); answer.click() })
     expect(answer.disabled).toBe(true)
     expect(document.activeElement).toBe(button(question, 'Cancel'))
@@ -823,9 +822,9 @@ describe('SsisEnvironmentEditor & SsisParameterBindings UI behavior', () => {
 
   it('submits a panel as a form, so Enter in a field runs its command, and never an incomplete one', async () => {
     const { fixture, container, open } = await openEditor('environment')
-    open('Add variable')
+    open('Add Variable')
     const form = container.querySelector<HTMLFormElement>('form[aria-label="Add environment variable"]')!
-    expect(button(form, 'Create variable').type).toBe('submit')
+    expect(button(form, 'Create Variable').type).toBe('submit')
     expect(button(form, 'Cancel').type).toBe('button')
     const submit = () => act(async () => { form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); await settled() })
     await submit()
@@ -848,7 +847,7 @@ describe('SsisEnvironmentEditor & SsisParameterBindings UI behavior', () => {
     const field = (id: string) => container.querySelector<HTMLInputElement>(`input[id$="${id}"]`)!
     /** The line under the field, whether the field is marked, and whether the form can be submitted. */
     const read = (id: string) => [field(id).parentElement!.querySelector('p')?.textContent, field(id).getAttribute('aria-invalid'), container.querySelector<HTMLButtonElement>('form button[type="submit"]')!.disabled]
-    open('Add variable')
+    open('Add Variable')
     act(() => { setInputValue(field('-var-name'), 'BatchSize') })
     // A type that takes any text keeps the line, empty, so choosing another type moves nothing.
     expect([...read('-var-value'), field('-var-value').parentElement!.querySelectorAll('p.property-field-reserve').length]).toEqual(['', null, false, 1])
@@ -871,12 +870,12 @@ describe('SsisEnvironmentEditor & SsisParameterBindings UI behavior', () => {
 
     act(() => button(container, 'Cancel').click())
     choose('Limit')
-    open('Edit value')
+    open('Edit Value')
     act(() => { setInputValue(field('-edit-val'), '1.5') })
     expect(read('-edit-val')).toEqual([whole, 'true', true])
     act(() => button(container, 'Cancel').click())
-    open('Clone environment…')
-    const secret = container.querySelector<HTMLInputElement>('[aria-label="Sensitive value for Limit"]')!
+    open('Clone Environment…')
+    const secret = container.querySelector<HTMLInputElement>('[aria-label="Sensitive Value for Limit"]')!
     // Spaces are text too, which the server takes for no number.
     for (const text of ['abc', '  ']) {
       act(() => { setInputValue(secret, text) })
@@ -886,20 +885,20 @@ describe('SsisEnvironmentEditor & SsisParameterBindings UI behavior', () => {
 
     const bindings = await openEditor('project')
     bindings.choose('Port')
-    bindings.open('Edit binding…')
+    bindings.open('Edit Binding…')
     act(() => { [...bindings.container.querySelectorAll<HTMLInputElement>('input[type="radio"]')][1].click() })
     const literal = bindings.container.querySelector<HTMLInputElement>('input[id$="-bind-literal"]')!
     act(() => { setInputValue(literal, 'abc') })
-    expect([literal.getAttribute('aria-invalid'), button(bindings.container, 'Apply binding').disabled]).toEqual(['true', true])
+    expect([literal.getAttribute('aria-invalid'), button(bindings.container, 'Apply Binding').disabled]).toEqual(['true', true])
     act(() => { setInputValue(literal, '1433') })
-    expect([literal.getAttribute('aria-invalid'), button(bindings.container, 'Apply binding').disabled]).toEqual([null, false])
+    expect([literal.getAttribute('aria-invalid'), button(bindings.container, 'Apply Binding').disabled]).toEqual([null, false])
   })
 
-  it('asks before Reset to default erases a stored sensitive value, with Cancel focused, and only then', async () => {
+  it('asks before Reset to Default erases a stored sensitive value, with Cancel focused, and only then', async () => {
     const { fixture, container, choose, open } = await openEditor('project')
-    const question = () => container.querySelector<HTMLElement>('[role="alertdialog"][aria-label="Reset to default"]')
+    const question = () => container.querySelector<HTMLElement>('[role="alertdialog"][aria-label="Reset to Default"]')
     choose('Password')
-    const trigger = open('Reset to default')
+    const trigger = open('Reset to Default')
     expect(question()!.textContent).toContain('Password')
     expect(document.activeElement).toBe(button(question()!, 'Cancel'))
     expect(fixture.api.executeSsis).not.toHaveBeenCalled()
@@ -907,30 +906,30 @@ describe('SsisEnvironmentEditor & SsisParameterBindings UI behavior', () => {
     expect(question()).toBeNull()
     expect(document.activeElement).toBe(trigger)
     // The question keeps its parameter when the selection moves.
-    open('Reset to default')
+    open('Reset to Default')
     choose('Server')
-    await act(async () => { button(question()!, 'Erase value and reset').click(); await settled() })
+    await act(async () => { button(question()!, 'Erase Value and Reset').click(); await settled() })
     expect(fixture.api.executeSsis.mock.calls.map(call => call[0].action)).toEqual([expect.objectContaining({ verb: 'clearObjectParameterValue', parameterName: 'Password' })])
     expect(question()).toBeNull()
     // A plain value and a binding show what they were, so they reset at once.
     for (const name of ['Server', 'Token']) {
       choose(name)
-      await act(async () => { open('Reset to default'); await settled() })
+      await act(async () => { open('Reset to Default'); await settled() })
       expect(question()).toBeNull()
     }
     expect(fixture.api.executeSsis).toHaveBeenCalledTimes(3)
   })
 
-  it('asks the same before Edit binding applies Design default over a stored sensitive value', async () => {
+  it('asks the same before Edit Binding applies Design default over a stored sensitive value', async () => {
     const { fixture, documentId, container, choose, open } = await openEditor('project')
-    const question = () => container.querySelector<HTMLElement>('[role="alertdialog"][aria-label="Reset to default"]')
+    const question = () => container.querySelector<HTMLElement>('[role="alertdialog"][aria-label="Reset to Default"]')
     const form = () => container.querySelector<HTMLFormElement>('form[aria-label="Edit parameter binding"]')
     const applyDefault = async () => {
       act(() => { form()!.querySelector<HTMLInputElement>('input[type="radio"]')!.click() })
       await act(async () => { form()!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); await settled() })
     }
     choose('Password')
-    const trigger = open('Edit binding…')
+    const trigger = open('Edit Binding…')
     // The question is about the form's parameter, not the one selected since.
     choose('Server')
     await applyDefault()
@@ -945,24 +944,24 @@ describe('SsisEnvironmentEditor & SsisParameterBindings UI behavior', () => {
     // A plain value and a binding to a variable show what they were, so they are cleared at once.
     for (const name of ['Server', 'Token']) {
       choose(name)
-      open('Edit binding…')
+      open('Edit Binding…')
       await applyDefault()
       expect(question()).toBeNull()
     }
     expect(fixture.api.executeSsis.mock.calls.map(call => call[0].action)).toEqual(['Server', 'Token'].map(parameterName => expect.objectContaining({ verb: 'clearObjectParameterValue', parameterName })))
   })
 
-  it('shows either the Reset question or the binding form, and Apply binding never erases what the question was about', async () => {
+  it('shows either the Reset question or the binding form, and Apply Binding never erases what the question was about', async () => {
     const { fixture, container, choose, open } = await openEditor('project')
     const shown = () => [...container.querySelectorAll('[data-catalog-panel]')].map(panel => panel.getAttribute('aria-label'))
     choose('Password')
-    open('Edit binding…')
-    open('Reset to default')
-    expect(shown()).toEqual(['Reset to default'])
-    open('Edit binding…')
+    open('Edit Binding…')
+    open('Reset to Default')
+    expect(shown()).toEqual(['Reset to Default'])
+    open('Edit Binding…')
     expect(shown()).toEqual(['Edit parameter binding'])
     act(() => { setInputValue(container.querySelector('input[type="password"]')!, 'fresh') })
-    await act(async () => { button(container, 'Apply binding').click(); await settled() })
+    await act(async () => { button(container, 'Apply Binding').click(); await settled() })
     expect(fixture.api.executeSsis.mock.calls.map(call => call[0].action)).toEqual([expect.objectContaining({ verb: 'setObjectParameterValue', parameterName: 'Password', valueType: 'V', value: 'fresh' })])
   })
 
@@ -971,7 +970,7 @@ describe('SsisEnvironmentEditor & SsisParameterBindings UI behavior', () => {
     const gone = [project.parameters.filter(item => item.name !== 'Password'), project.parameters.map(item => item.name === 'Password' ? { ...item, valueSet: false } : item)]
     for (const parameters of gone) {
       choose('Password')
-      open('Reset to default')
+      open('Reset to Default')
       expect(fixture.ssisProperties.get(documentId)?.catalogEditor?.scriptAction).toMatchObject({ verb: 'clearObjectParameterValue', parameterName: 'Password' })
       refresh({ ...project, parameters })
       expect(container.querySelector('[role="alertdialog"]')).toBeNull()

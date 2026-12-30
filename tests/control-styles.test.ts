@@ -112,7 +112,7 @@ describe('shared control styles', () => {
   })
   it('gives the list and button of Client Statistics the shared control height', () => {
     const pane = readFileSync('src/renderer/src/statistics/ClientStatisticsPane.tsx', 'utf8')
-    expect(pane).toContain('<select className="ui-field" aria-label="Statistics execution"')
+    expect(pane).toContain('<select className="ui-field" aria-label="Statistics Execution"')
     expect(pane).toMatch(/<button type="button" className="ui-button"[^\n]*Reset Statistics/)
     expect(base.filter(({ selector }) => /\.client-statistics-tools.*(?:select|button)/.test(selector))).toEqual([])
   })
@@ -786,7 +786,7 @@ describe('shared control styles', () => {
     // Capitals are for the headers of menus and pickers, for tags and for pills.
     const capitals = allRules.filter(({ declarations }) => declarations.some(({ property, value }) => property === 'text-transform' && value === 'uppercase')).map(({ selector }) => selector)
     expect(capitals.filter(selector => /\b(?:h[1-6]|legend)$|-(?:title|heading|eyebrow|subhead|cat|label)$/.test(selector))).toEqual([])
-    expect(capitals.filter(selector => /-(?:head|header|hdr)$/.test(selector))).toEqual(['.plan-menu-header', '.results-choice-head', '.intellisense-popover-section-head', '.compare-group-head', '.multi-target-section-head', '.ssis-port-target-menu-hdr'])
+    expect(capitals.filter(selector => /-(?:head|header|hdr)$/.test(selector))).toEqual(['.plan-menu-header', '.results-choice-head', '.ssis-port-target-menu-hdr'])
     // Buttons and notes on a heading's line do not take its weight.
     for (const selector of ['.agent-steps-view', '.agent-flow-head button', '.agent-flow-sec-right']) expect(value(selector, 'font-weight'), selector).toBe('normal')
   })

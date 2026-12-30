@@ -313,9 +313,9 @@ function StepsDiffView({ documentId, view, onSelectStep, onSideBySide }: {
         <div className="agent-job-diff-command-head">
           <strong>Step command diff</strong>
           <span className="field-note mono">{selected.monacoLanguage.toUpperCase()}</span>
-          <Segmented id={`job-diff-${documentId}-layout`} label="Command diff layout" value={view.sideBySide ? 'split' : 'inline'}
+          <Segmented id={`job-diff-${documentId}-layout`} label="Command Diff Layout" value={view.sideBySide ? 'split' : 'inline'}
             onChange={value => onSideBySide(value === 'split')}
-            segments={[{ value: 'split', label: 'Side by side' }, { value: 'inline', label: 'Inline' }]} />
+            segments={[{ value: 'split', label: 'Side by Side' }, { value: 'inline', label: 'Inline' }]} />
         </div>
         <StepCommandDiffViewport
           step={selected}
@@ -451,7 +451,7 @@ export default function JobDiffDocument({ documentId }: { readonly documentId: s
           onClick={() => jobDiff.toggleDifferencesOnly(documentId)}
           title="Show only fields and items that differ between the two servers"
         >
-          <Icon name="filter" /><span>Differences only</span>
+          <Icon name="filter" /><span>Differences Only</span>
         </button>
         {view.section === 'steps' && <>
           <button
@@ -506,7 +506,7 @@ export default function JobDiffDocument({ documentId }: { readonly documentId: s
       </div>}
 
       {hasDiff && view.section === 'notifications' && <div className="agent-job-diff-scroll">
-        <div className="agent-eyebrow">Operator Notifications &amp; Cleanup</div>
+        <div className="agent-eyebrow">Operator notifications &amp; cleanup</div>
         <FieldDiffTable rows={diff.notifications} leftTitle={leftCol} rightTitle={rightCol} differencesOnly={view.differencesOnly} ariaLabel="Notification differences" />
         <div className="agent-eyebrow agent-job-diff-section-eyebrow">Alerts</div>
         {(() => {

@@ -497,7 +497,7 @@ try {
   await expect(ranked).toHaveCount(0)
   await banner().getByRole('button', { name: 'Reconnect All', exact: true }).click()
   // The focus goes to the page in front, which has only its View until its queries are back.
-  await expect(page.getByRole('combobox', { name: 'Query Store view', exact: true }).or(ranked).and(page.locator(':focus'))).toHaveCount(1)
+  await expect(page.getByRole('combobox', { name: 'Query Store View', exact: true }).or(ranked).and(page.locator(':focus'))).toHaveCount(1)
   await expect(lostServerRows(page).filter({ hasText: 'pages-server' })).toHaveCount(0)
   await expect(ranked).toBeVisible()
   await expect.poll(async () => (await calls()).filter(call => call.generation === 8 && call.method === 'queryStore.query').map(call => call.params.operation)).toEqual(expect.arrayContaining(['overview', 'ranked']))

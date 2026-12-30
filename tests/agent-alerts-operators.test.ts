@@ -203,7 +203,7 @@ describe("the operator document's and grid's shared rules", () => {
     expect(gridStep('Home', false, { row: 2, column: 1 }, 3, 2)).toEqual({ row: 2, column: 0 })
     expect(gridStep('a', false, { row: 0, column: 0 }, 3, 2)).toBeUndefined()
   })
-  it('says why Send test e-mail is unavailable', () => {
+  it('says why Send Test E-mail is unavailable', () => {
     const model = operatorModel(), draft = initialAgentOperatorDraft(model)
     expect(testBlocked(model, draft, 0)).toBeUndefined()
     expect(testBlocked(operatorModel({ sysadmin: false }), draft, 0)).toContain('sysadmin')
@@ -478,7 +478,7 @@ describe('the Operators and notifications grid', () => {
     expect(executes()[2]).toMatchObject({ target: { kind: 'agentAlert', name: 'Error 823' }, agentAlert: { notifications: [{ name: 'Backup', change: 'delete' }] } })
     expect(executes()).toHaveLength(3)
   })
-  it('waits for unsaved cell changes before Delete operator and Add recommended alerts', async () => {
+  it('waits for unsaved cell changes before Delete operator and Add Recommended Alerts', async () => {
     const { operatorsDocuments, executes } = opened()
     const id = operatorsDocuments.open('c1', { kind: 'agent' })
     await settled()

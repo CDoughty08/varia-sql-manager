@@ -428,6 +428,22 @@ internal static class ActivityMemoryChecks
             disposedReader, ActivityPlanSql.Live.Columns, 128, () => throw new ObjectDisposedException("SqlCommand"), CancellationToken.None).ConfigureAwait(false);
         check(disposedAborted && disposedReader.Disposed && disposedRows.Count == 1 && disposedRows[0][4] is SessionActions.OversizedPlanText { Utf8Bytes: > 128 },
             "ReadSequentialPlanRowAsync swallows ObjectDisposedException from Cancel() on oversized abort");
+
+        using var cancelledCts = new CancellationTokenSource();
+        cancelledCts.Cancel();
+        var cancelReader = new FakeSequentialPlanReader(
+            ActivityPlanSql.Live.Columns,
+            [0, DateTime.UtcNow, sqlConnGuid, "SalesDb", "<ShowPlanXML/>"],
+            disposeError: disposeSqlEx);
+        var cancelThrewOce = false;
+        try
+        {
+            await SessionActions.ReadSequentialPlanRowAsync(
+                cancelReader, ActivityPlanSql.Live.Columns, 1024, () => { }, cancelledCts.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) { cancelThrewOce = true; }
+        check(cancelThrewOce && cancelReader.Disposed,
+            "ReadSequentialPlanRowAsync throws OperationCanceledException and disposes reader cleanly (swallowing cancel SqlException) when token is already cancelled");
     }
 
     private static async Task BufferPoolOfflineAsync(Action<bool, string> check)

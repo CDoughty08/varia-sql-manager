@@ -592,7 +592,7 @@ describe('QOL-12: Pinned Baselines & Cross-Tab Comparison', () => {
     f.compare.dispose()
   })
 
-  it('renders ComparePopover with This tab, Pinned Baselines (N) with inline Rename/Unpin, and Open Results from Other Tabs including Load into Memory action', async () => {
+  it('renders ComparePopover with This tab, Pinned baselines (N) with inline Rename/Unpin, and Open results from other tabs including Load into Memory action', async () => {
     const f = makeFixture()
     const [k1, k2] = f.loadTab('t1', 'q1', [
       descriptor(1, { index: 0, columns: [col('Id'), col('Name', 'nvarchar')], name: 'Before' }),
@@ -620,9 +620,9 @@ describe('QOL-12: Pinned Baselines & Cross-Tab Comparison', () => {
     const dialog = document.querySelector<HTMLElement>('[role="dialog"][aria-label="Compare"]')!
     expect(dialog).not.toBeNull()
     expect(dialog.textContent).toContain('This tab')
-    expect(dialog.textContent).toContain('Pinned Baselines (1)')
+    expect(dialog.textContent).toContain('Pinned baselines (1)')
     expect(dialog.textContent).toContain('Release 1.0')
-    expect(dialog.textContent).toContain('Open Results from Other Tabs')
+    expect(dialog.textContent).toContain('Open results from other tabs')
     expect(dialog.textContent).toContain('Staging · Prod')
     expect(dialog.textContent).toContain('Windowed BigQuery')
     // As in This tab, the rows end the name's line, with no second line when every column pairs.
@@ -638,7 +638,7 @@ describe('QOL-12: Pinned Baselines & Cross-Tab Comparison', () => {
     expect(loadIntoMemory).toHaveBeenCalledWith('t3', f.results.getSnapshot().t3.sets[0].key, { returnFailure: true })
 
     // Inline unpin removes the baseline cleanly
-    const unpinBtn = dialog.querySelector<HTMLButtonElement>('button[aria-label="Unpin baseline Release 1.0"]')!
+    const unpinBtn = dialog.querySelector<HTMLButtonElement>('button[aria-label="Unpin Baseline Release 1.0"]')!
     await act(async () => { unpinBtn.click() })
     expect(f.unpinBaseline).toHaveBeenCalledTimes(1)
     expect(f.compare.getSnapshot().baselines).toHaveLength(0)
@@ -726,11 +726,11 @@ describe('QOL-12: Pinned Baselines & Cross-Tab Comparison', () => {
     expect(container.textContent).toContain('Tiny Baseline A')
     expect(container.textContent).toContain('Tiny Baseline B')
 
-    const releaseBtn = container.querySelector<HTMLButtonElement>('button[aria-label="Release baseline Tiny Baseline A"]')!
+    const releaseBtn = container.querySelector<HTMLButtonElement>('button[aria-label="Release Baseline Tiny Baseline A"]')!
     act(() => { releaseBtn.click() })
     expect(onRelease).toHaveBeenCalledWith(901)
 
-    const releaseAllBtn = [...container.querySelectorAll<HTMLButtonElement>('.memory-close-all')].find(b => b.textContent === 'Release all')!
+    const releaseAllBtn = [...container.querySelectorAll<HTMLButtonElement>('.memory-close-all')].find(b => b.textContent === 'Release All')!
     act(() => { releaseAllBtn.click() })
     expect(onReleaseAll).toHaveBeenCalledWith([901, 902])
 
@@ -839,7 +839,7 @@ describe('QOL-12: Pinned Baselines & Cross-Tab Comparison', () => {
 
     const dialog = document.querySelector<HTMLElement>('[role="dialog"][aria-label="Compare"]')!
     // H3: Clicking Rename renders input OUTSIDE <label>, commits once on Enter + blur, and surfaces errors
-    const renameBtn = dialog.querySelector<HTMLButtonElement>('button[aria-label="Rename baseline Orig"]')!
+    const renameBtn = dialog.querySelector<HTMLButtonElement>('button[aria-label="Rename Baseline Orig"]')!
     act(() => { renameBtn.click() })
     const input = dialog.querySelector<HTMLInputElement>('.compare-baseline-rename')!
     expect(input).not.toBeNull()
@@ -852,11 +852,11 @@ describe('QOL-12: Pinned Baselines & Cross-Tab Comparison', () => {
     })
     expect(document.querySelector('[role="dialog"][aria-label="Compare"]')).not.toBeNull()
     expect(dialog.querySelector('.compare-baseline-rename')).toBeNull()
-    expect(document.activeElement).toBe(dialog.querySelector('button[aria-label="Rename baseline Orig"]'))
+    expect(document.activeElement).toBe(dialog.querySelector('button[aria-label="Rename Baseline Orig"]'))
 
     // Enter + blur commits ONLY ONCE and displays backend error in status region
     f.renameBaseline.mockResolvedValueOnce({ ok: false, error: 'Duplicate baseline name.' })
-    act(() => { dialog.querySelector<HTMLButtonElement>('button[aria-label="Rename baseline Orig"]')!.click() })
+    act(() => { dialog.querySelector<HTMLButtonElement>('button[aria-label="Rename Baseline Orig"]')!.click() })
     const input2 = dialog.querySelector<HTMLInputElement>('.compare-baseline-rename')!
     await act(async () => {
       input2.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
@@ -923,14 +923,14 @@ describe('QOL-12: Pinned Baselines & Cross-Tab Comparison', () => {
         onRename
       }))
     })
-    act(() => { container.querySelector<HTMLButtonElement>('button[aria-label="Rename baseline Alpha"]')!.click() })
+    act(() => { container.querySelector<HTMLButtonElement>('button[aria-label="Rename Baseline Alpha"]')!.click() })
     const editInput = container.querySelector<HTMLInputElement>('.memory-baseline-input')!
     const esc = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
     await act(async () => { editInput.dispatchEvent(esc); await Promise.resolve() })
     expect(esc.defaultPrevented).toBe(true)
-    expect(document.activeElement).toBe(container.querySelector('button[aria-label="Rename baseline Alpha"]'))
+    expect(document.activeElement).toBe(container.querySelector('button[aria-label="Rename Baseline Alpha"]'))
 
-    act(() => { container.querySelector<HTMLButtonElement>('button[aria-label="Rename baseline Alpha"]')!.click() })
+    act(() => { container.querySelector<HTMLButtonElement>('button[aria-label="Rename Baseline Alpha"]')!.click() })
     await act(async () => {
       container.querySelector<HTMLFormElement>('.memory-baseline-edit')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
       await Promise.resolve()
@@ -952,14 +952,14 @@ describe('QOL-12: Pinned Baselines & Cross-Tab Comparison', () => {
       }))
     })
     renderRows()
-    const firstRelease = container.querySelector<HTMLButtonElement>('button[aria-label="Release baseline Alpha"]')!
+    const firstRelease = container.querySelector<HTMLButtonElement>('button[aria-label="Release Baseline Alpha"]')!
     firstRelease.focus()
     act(() => { firstRelease.click() })
-    expect(document.activeElement).toBe(container.querySelector('button[aria-label="Release baseline Beta"]'))
+    expect(document.activeElement).toBe(container.querySelector('button[aria-label="Release Baseline Beta"]'))
     expect(onFocusFallback).not.toHaveBeenCalled()
 
     // Releasing the last remaining baseline invokes onFocusFallback across N -> 0 transition
-    const lastRelease = container.querySelector<HTMLButtonElement>('button[aria-label="Release baseline Beta"]')!
+    const lastRelease = container.querySelector<HTMLButtonElement>('button[aria-label="Release Baseline Beta"]')!
     lastRelease.focus()
     act(() => { lastRelease.click() })
     expect(onFocusFallback).toHaveBeenCalledTimes(1)
@@ -1099,7 +1099,7 @@ describe('QOL-12: Pinned Baselines & Cross-Tab Comparison', () => {
     // Failed unpin keeps baseline listed AND shows the backend error in status region (not silently dropped)
     f.unpinBaseline.mockResolvedValueOnce({ ok: false, error: 'Baseline could not be released.' })
     const dialog = document.querySelector<HTMLElement>('[role="dialog"][aria-label="Compare"]')!
-    const unpinBtn = dialog.querySelector<HTMLButtonElement>('button[aria-label="Unpin baseline Keep Me"]')!
+    const unpinBtn = dialog.querySelector<HTMLButtonElement>('button[aria-label="Unpin Baseline Keep Me"]')!
     await act(async () => { unpinBtn.click(); await Promise.resolve() })
     expect(f.compare.getSnapshot().baselines).toHaveLength(1)
     expect(dialog.querySelector('[role="status"]')?.textContent).toContain('Baseline could not be released.')

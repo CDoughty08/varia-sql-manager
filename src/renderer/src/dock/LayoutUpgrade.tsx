@@ -92,7 +92,7 @@ export function LayoutUpgradeDetails({ report, previousFocus, close }: { report:
         <button className="ui-button" data-control-variant="secondary" onClick={() => {
           close()
           requestFrame(() => { void commands.execute('help.openGuide', { guideId: 'results' }, 'toolbar') })
-        }}>Results guide</button>
+        }}>Results Guide</button>
         <button className="ui-button" data-control-variant="secondary" autoFocus onClick={close}>Close</button>
       </>} />
     </section>

@@ -805,7 +805,7 @@ describe('PR 7E — SemanticDiffView & MonacoDiffField UI', () => {
     expect(counts.map(count => count.textContent)).toEqual(['+1 added', '~1 modified', '-0 removed'])
     expect(counts.map(count => count.querySelector('.ssis-diff-count-word')?.textContent)).toEqual([' added', ' modified', ' removed'])
 
-    const bar = host.querySelector<HTMLElement>('.ssis-diff-tree-hdr[data-overflow-toolbar]')!, list = bar.querySelector<HTMLSelectElement>('select[aria-label="Filter semantic changes"]')!
+    const bar = host.querySelector<HTMLElement>('.ssis-diff-tree-hdr[data-overflow-toolbar]')!, list = bar.querySelector<HTMLSelectElement>('select[aria-label="Filter Semantic Changes"]')!
     expect(bar.querySelector('[data-overflow-choice] [role="radiogroup"]')).not.toBeNull()
     expect([...list.options].map(option => option.textContent)).toEqual(['All', 'Added', 'Modified', 'Removed'])
     act(() => { list.value = 'added'; list.dispatchEvent(new Event('change', { bubbles: true })) })
@@ -844,7 +844,7 @@ describe('PR 7E — SemanticDiffView & MonacoDiffField UI', () => {
     expect(css).toMatch(/@container ssis-code-diff \(width < 800px\) \{[^@]*\.ssis-diff-monaco-sides \{ order: 1; flex: 1 0 100%; \}/)
   })
 
-  it('shows inline Unlock to Diff prompt when ENCRYPTED_PACKAGE_LOCKED is returned', () => {
+  it('shows inline Unlock to diff prompt when ENCRYPTED_PACKAGE_LOCKED is returned', () => {
     const unlockSpy = vi.fn()
     const container = mount(createElement(SemanticDiffView, {
       workspace: { ...emptySsisWorkspace(), kind: 'project', name: 'Secure', trusted: true },

@@ -963,7 +963,7 @@ export class QueryHintController implements Disposable {
             kind: 'describeSchema',
             line: lineNumber, column, statement: true, priority: values['textEditor.queryHints.describeSchema.priority'],
             icon: values['textEditor.queryHints.appearance.icons'] ? 'symbol-structure' : undefined,
-            label: (full ? 'Describe output schema' : 'Describe schema') + (details ? ' · SQL Server' : '') + '…',
+            label: (full ? 'Describe Output Schema' : 'Describe Schema') + (details ? ' · SQL Server' : '') + '…',
             evidence: 'Ask before sending the entire document to SQL Server for output metadata',
             action: actions.push(() => describe.describe(owner)) - 1
           })
@@ -1034,7 +1034,7 @@ export class QueryHintController implements Disposable {
         if (params && slot.parameters && !slot.parameters.proof && !slot.parameters.verified.has(start)) continue
         const mode = values['textEditor.queryHints.run.label']
         const kind = anchor.kind.toUpperCase()
-        const label = mode === 'short' ? 'Run' : mode === 'statement' ? 'Run this statement' : 'Run ' + kind
+        const label = mode === 'short' ? 'Run' : mode === 'statement' ? 'Run This Statement' : 'Run ' + kind
         const detailed = values['textEditor.queryHints.run.detail'] === 'detailed'
         items.push({ kind: 'run', line, column, statement: true, label: detailed ? label + ' · column ' + column : label,
           evidence: 'Review ' + kind + ' at line ' + line + ', column ' + column + ' before execution',
@@ -1314,7 +1314,7 @@ export class QueryHintController implements Disposable {
     const current = binding && facts && facts === this.service.get(binding.model, slot) && facts.version === binding.model.getVersionId()
     const limited = current && facts.items.length > this.deps.settings.getSnapshot().values['textEditor.queryHints.maxItems']
     const reason = current ? facts.reasons[0] : undefined
-    const message = limited ? 'This analysis exceeds Maximum items to display in Query Hints options.' : reason && inspectionReason[reason]
+    const message = limited ? 'This analysis exceeds Maximum Items to Display in Query Hints options.' : reason && inspectionReason[reason]
     if (!view?.inspect()) {
       onMissing?.(slot.layoutLimited ? 'The query hint cache is full. Close another editor and try again.' : message)
       return false
@@ -1477,7 +1477,7 @@ export class QueryHintController implements Disposable {
       try { if (await runs.openGrid(id, run.queryId, current, Number(choice))) return } catch { /* No provider details. */ }
       if (current() && runs.current(id, run.queryId)) notifications.notify({ severity: 'info', message: 'These results are no longer available.' })
     }
-    if (this.pick(slot, 'View results from this run', choices, open)) slot.batchPicker = { run, current }
+    if (this.pick(slot, 'View Results from This Run', choices, open)) slot.batchPicker = { run, current }
   }
 
   private pickKind(slot: Slot, title: string, choose: (id: ActiveHintId) => void) {

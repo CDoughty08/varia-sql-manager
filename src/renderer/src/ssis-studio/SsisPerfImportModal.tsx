@@ -294,7 +294,7 @@ export default function SsisPerfImportModal({
             <label className="ssis-perf-field">
               <span>SQL Server Connection</span>
               <select
-                aria-label="SQL Server connection"
+                aria-label="SQL Server Connection"
                 value={connectionId}
                 onChange={event => {
                   setConnectionId(event.target.value)
@@ -310,7 +310,7 @@ export default function SsisPerfImportModal({
             <label className="ssis-perf-field">
               <span>SSISDB Folder</span>
               {folders.length > 0 ? <select
-                aria-label="SSISDB folder"
+                aria-label="SSISDB Folder"
                 value={folderName}
                 onChange={event => {
                   const nextFolder = event.target.value
@@ -325,7 +325,7 @@ export default function SsisPerfImportModal({
                 {folders.map(f => <option key={f.folderId} value={f.name}>{f.name}</option>)}
               </select> : <input
                 type="text"
-                aria-label="SSISDB folder"
+                aria-label="SSISDB Folder"
                 placeholder={catalogLoading ? 'Loading folders…' : 'Folder name'}
                 value={folderName}
                 onChange={event => setFolderName(event.target.value)}
@@ -335,7 +335,7 @@ export default function SsisPerfImportModal({
             <label className="ssis-perf-field">
               <span>SSISDB Project</span>
               {projectsInFolder.length > 0 ? <select
-                aria-label="SSISDB project"
+                aria-label="SSISDB Project"
                 value={projectName}
                 onChange={event => {
                   setProjectName(event.target.value)
@@ -347,7 +347,7 @@ export default function SsisPerfImportModal({
                 {projectsInFolder.map(p => <option key={p.projectId} value={p.name}>{p.name}</option>)}
               </select> : <input
                 type="text"
-                aria-label="SSISDB project"
+                aria-label="SSISDB Project"
                 placeholder="Project name"
                 value={projectName}
                 onChange={event => setProjectName(event.target.value)}
@@ -358,7 +358,7 @@ export default function SsisPerfImportModal({
               <span>Package (.dtsx)</span>
               <input
                 type="text"
-                aria-label="SSISDB package name"
+                aria-label="Package (.dtsx) in SSISDB"
                 value={pkgName}
                 onChange={event => setPkgName(event.target.value)}
               />

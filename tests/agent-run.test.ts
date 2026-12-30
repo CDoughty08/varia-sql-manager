@@ -180,7 +180,7 @@ describe('a fixed SQL Server Agent run', () => {
     expect(second.disposed).toBe(false)
   })
 
-  it('keeps run details read only and offers Refresh and View activity when the live budget is exhausted', async () => {
+  it('keeps run details read only and offers Refresh and View Activity when the live budget is exhausted', async () => {
     const { id, agentRuns, state, markup, deliver, current, jobActivity } = opened()
     await deliver([run(40, 1, true)], [step(40, 40, 1, { stepMessage: 'Data loaded' })])
     const rendered = markup()
@@ -194,7 +194,7 @@ describe('a fixed SQL Server Agent run', () => {
     expect(current().disposed).toBe(true)
     expect(state().status).toBe('unavailable')
     expect(markup()).toContain('Memory budget reached.')
-    expect(markup()).toContain('View activity')
+    expect(markup()).toContain('View Activity')
     const view = vi.spyOn(jobActivity, 'viewRunActivity').mockReturnValue('activity')
     agentRuns.viewActivity(id)
     expect(view).toHaveBeenCalledWith('c1', job, name)

@@ -261,7 +261,7 @@ try {
   await expect(tile('Blocked Sessions')).toHaveAccessibleName(/^Blocked Sessions: 0/)
   // View as table, from the chart's title row, gives several rows their room in the plot's place.
   const waitingChart = charts().locator(':scope > *').first()
-  const showTable = waitingChart.getByRole('button', { name: 'View as table', exact: true })
+  const showTable = waitingChart.getByRole('button', { name: 'View as Table', exact: true })
   const plot = await box(waitingChart.getByRole('img'))
   await page.mouse.move(plot.x + plot.width - 4, plot.y + plot.height / 2)
   await expect(chartTooltip(waitingChart)).toBeVisible()
@@ -271,7 +271,7 @@ try {
   await showTable.click()
   const waitingTable = chartTable(waitingChart)
   await expect.poll(async () => { const [grid, row] = await Promise.all([waitingTable.boundingBox(), gridCell(waitingTable, 0, 0).boundingBox()]); return Math.floor((grid.height - row.height) / row.height) }).toBeGreaterThanOrEqual(3)
-  await waitingChart.getByRole('button', { name: 'View as chart', exact: true }).click()
+  await waitingChart.getByRole('button', { name: 'View as Chart', exact: true }).click()
   await expect(waitingTable).toHaveCount(0)
   // The fact line names what the connection reported.
   await expect(monitor().getByRole('definition').first()).toHaveText('activity-server')
@@ -290,7 +290,7 @@ try {
   console.log('Tiles passed: values with units after two samples, two charts open, all eight open at once, and blocking tints its tile.')
 
   step = 'pause'
-  const pickerLeft = async () => (await box(monitor().getByLabel('Refresh interval', { exact: true }))).x, pickerBefore = await pickerLeft()
+  const pickerLeft = async () => (await box(monitor().getByLabel('Refresh Interval', { exact: true }))).x, pickerBefore = await pickerLeft()
   await monitor().getByRole('button', { name: 'Pause', exact: true }).click()
   await expect(monitor().getByRole('button', { name: 'Resume', exact: true })).toBeVisible()
   await expect(livePill(monitor())).toHaveText('Paused')
@@ -310,12 +310,12 @@ try {
   console.log('Pause passed: no samples while paused, Refresh Now disabled, Resume samples again.')
 
   step = 'interval and window'
-  await monitor().getByLabel('Refresh interval', { exact: true }).selectOption('1')
+  await monitor().getByLabel('Refresh Interval', { exact: true }).selectOption('1')
   await expect.poll(async () => (await calls('live.update')).some(call => call.params.probes?.some(probe => probe.probe === 'activity.overview' && probe.intervalMs === 1000))).toBe(true)
   await expect(livePill(monitor())).toHaveText('Live · every 1 s')
   // The chart window is one choice, a picker as the interval is.
-  await monitor().getByLabel('Chart window', { exact: true }).selectOption({ label: 'Last 5 min' })
-  await expect(monitor().getByLabel('Chart window', { exact: true })).toHaveValue('5')
+  await monitor().getByLabel('Chart Window', { exact: true }).selectOption({ label: 'Last 5 min' })
+  await expect(monitor().getByLabel('Chart Window', { exact: true })).toHaveValue('5')
   // A chart's name changes at most every 5 s, which is also the default wait.
   await expect(charts().locator('canvas').first()).toHaveAttribute('aria-label', /over the last 5 minutes$/, { timeout: 15000 })
   // F5 in the monitor refreshes it.
@@ -333,8 +333,8 @@ try {
   await expect.poll(async () => (await viewOf(id)).status).toBe('live')
   // The monitor kept its choices while another tab showed.
   await expect(chartTitles()).toHaveText(['Waiting Tasks', 'Database I/O'])
-  await expect(monitor().getByLabel('Refresh interval', { exact: true })).toHaveValue('1')
-  await expect(monitor().getByLabel('Chart window', { exact: true })).toHaveValue('5')
+  await expect(monitor().getByLabel('Refresh Interval', { exact: true })).toHaveValue('1')
+  await expect(monitor().getByLabel('Chart Window', { exact: true })).toHaveValue('5')
   console.log('Tab switch passed: hidden, the monitor paused; shown again, it resumed with its charts, interval and window.')
 
   step = 'sessions'
@@ -356,7 +356,7 @@ try {
   await expect(monitor().getByText(/^1 session · 1 filter on/)).toBeVisible()
   await filters.getByRole('radio', { name: 'All', exact: true }).click()
   // The Show chips are chips too: Varia's own shows the Object Explorer pool session.
-  const showVaria = filters.getByRole('group', { name: 'Show', exact: true }).getByRole('button', { name: "Varia's own", exact: true })
+  const showVaria = filters.getByRole('group', { name: 'Show', exact: true }).getByRole('button', { name: "Varia's Own", exact: true })
   await showVaria.click()
   await expect(showVaria).toHaveAttribute('aria-pressed', 'true')
   await expect(monitor().getByText(/^4 sessions · system sessions hidden$/)).toBeVisible()
@@ -371,14 +371,14 @@ try {
   await expect(livePlan).toBeEnabled()
   await expect(cachedPlan).toBeEnabled()
   // The filter box matches the text columns once typing settles.
-  await filters.getByRole('searchbox', { name: 'Filter sessions', exact: true }).fill('billing')
+  await filters.getByRole('searchbox', { name: 'Filter Sessions', exact: true }).fill('billing')
   await expect(monitor().getByText(/^1 session · 1 filter on/)).toBeVisible()
   await expect(sessionsGrid.getByRole('gridcell', { name: 'app_billing', exact: true })).toBeVisible()
   await expect(livePlan).toBeDisabled()
   await expect(cachedPlan).toBeDisabled()
   await expect(sessionsGrid.getByRole('gridcell', { selected: true })).toHaveCount(0)
-  await filters.getByRole('button', { name: 'Clear filters', exact: true }).click()
-  await expect(filters.getByRole('searchbox', { name: 'Filter sessions', exact: true })).toHaveValue('')
+  await filters.getByRole('button', { name: 'Clear Filters', exact: true }).click()
+  await expect(filters.getByRole('searchbox', { name: 'Filter Sessions', exact: true })).toHaveValue('')
   // A facet column's header has the results grid's funnel: its popover lists the values with their counts from the
   // facets, and OK sends the ticked values to the backend as the source's args. A column the source cannot filter has none.
   await expect(monitor().getByText(/^3 sessions/)).toBeVisible()
@@ -398,9 +398,9 @@ try {
   await columnHeader('Database').locator(gridPart.funnelButton).click()
   const funnel = page.getByRole('dialog', { name: 'Filter Database', exact: true })
   await expect(funnel.getByRole('option', { name: 'SalesDb (2)', exact: true })).toBeChecked()
-  await expect(funnel.getByRole('searchbox', { name: 'Search values', exact: true })).toBeFocused()
+  await expect(funnel.getByRole('searchbox', { name: 'Search Values', exact: true })).toBeFocused()
   await page.screenshot({ path: join('artifacts', 'activity-monitor-sessions.png') })
-  await funnel.getByRole('option', { name: /^Untick all \(/ }).click()
+  await funnel.getByRole('option', { name: /^Untick All \(/ }).click()
   await funnel.getByRole('option', { name: 'BillingDb (1)', exact: true }).check()
   await funnel.getByRole('button', { name: 'OK', exact: true }).click()
   await expect(funnel).toHaveCount(0)
@@ -426,7 +426,7 @@ try {
   // The grid's keys are Query Output's catalogue commands (outputGridFocus): Find in Results (Ctrl+F) moves to the pane's
   // filter box, since a live view has no Find of its own.
   await page.keyboard.press(`${mod}+F`)
-  await expect(filters.getByRole('searchbox', { name: 'Filter sessions', exact: true })).toBeFocused()
+  await expect(filters.getByRole('searchbox', { name: 'Filter Sessions', exact: true })).toBeFocused()
   // A chosen value the facets no longer list (Blocked leaves no BillingDb row) stays listed, ticked, so it can be taken
   // off; a press outside closes the popover unchanged.
   await filters.getByRole('radio', { name: 'Blocked', exact: true }).click()
@@ -438,7 +438,7 @@ try {
   // At the line's left end: the popover covers its middle.
   await monitor().getByText(/^0 sessions · 2 filters on/).click({ position: { x: 4, y: 4 } })
   await expect(funnel).toHaveCount(0)
-  await filters.getByRole('button', { name: 'Clear filters', exact: true }).click()
+  await filters.getByRole('button', { name: 'Clear Filters', exact: true }).click()
   await expect(monitor().getByText(/^3 sessions/)).toBeVisible()
   await expect(columnHeader('Database').locator(gridPart.funnelOn)).toHaveCount(0)
   // Unticking one value of several leaves just that one out (an excluding filter), so values the facets never listed pass.
@@ -449,7 +449,7 @@ try {
   await loginFunnel.getByRole('button', { name: 'OK', exact: true }).click()
   await expect(monitor().getByText(/^2 sessions · 1 filter on/)).toBeVisible()
   await expect.poll(async () => (await calls('live.update')).some(call => (text => text.includes('"column":"login","values":["app_billing"]') && text.includes('"exclude":true'))(JSON.stringify(call.params.args ?? {})))).toBe(true)
-  await filters.getByRole('button', { name: 'Clear filters', exact: true }).click()
+  await filters.getByRole('button', { name: 'Clear Filters', exact: true }).click()
   await expect(monitor().getByText(/^3 sessions/)).toBeVisible()
   // The toolbar keeps to one row in a pane 800 px wide (two panes side by side): its chips are dense, the Show chips are
   // chips (no raw checkboxes), and what does not fit scrolls sideways behind arrows rather than wrap.
@@ -465,7 +465,7 @@ try {
   await expect(filters.getByRole('checkbox')).toHaveCount(0)
   // In a pane 330 px wide (a monitor split in a small window) the chosen view is whole, and the filter box, an icon there,
   // opens over the choices without moving them.
-  const filterBox = filters.getByRole('searchbox', { name: 'Filter sessions', exact: true })
+  const filterBox = filters.getByRole('searchbox', { name: 'Filter Sessions', exact: true })
   await filters.evaluate(element => { element.style.width = '330px' })
   for (const view of ['Blocked', 'All']) {
     const option = filters.getByRole('radio', { name: view, exact: true })
@@ -551,7 +551,7 @@ try {
   await expect(categories.getByRole('gridcell', { name: 'Idle', exact: true })).toHaveCount(0)
   // Hide benign waits off: the backend filters the next sample, and Idle shows.
   const refreshNow = monitor().getByRole('button', { name: 'Refresh Now', exact: true })
-  await waitTools.getByRole('button', { name: 'Hide benign waits', exact: true }).click()
+  await waitTools.getByRole('button', { name: 'Hide Benign Waits', exact: true }).click()
   await expect.poll(async () => (await calls('live.update')).some(call => JSON.stringify(call.params.args ?? {}).includes('{"table":"waitTypes","hideBenign":false}'))).toBe(true)
   await refreshNow.click()
   await expect(monitor().getByText('5 wait categories', { exact: true })).toBeVisible(nextSample)
@@ -564,7 +564,7 @@ try {
   await expect(monitor().getByText('5 wait types', { exact: true })).toBeVisible()
   expect((await calls('live.update')).filter(call => call.params.args).length).toBe(argsBefore)
   const hideOnUpdates = (await calls('live.update')).length
-  await waitTools.getByRole('button', { name: 'Hide benign waits', exact: true }).click()
+  await waitTools.getByRole('button', { name: 'Hide Benign Waits', exact: true }).click()
   await expect.poll(async () => (await calls('live.update')).length).toBeGreaterThan(hideOnUpdates)
   await refreshNow.click()
   await expect(monitor().getByText('4 wait types · benign waits hidden', { exact: true })).toBeVisible(nextSample)
@@ -657,7 +657,7 @@ try {
   await expect(detailsGrid('Transactions')).toHaveAttribute('aria-label', /^Transactions, 1 row, 7 columns/)
   await copyGrid(detailsGrid('Transactions'))
   await expect.poll(readClipboard).toBe(['ID\tName\tType\tState\tDatabase\tBegin time\tLog used (bytes)', '90211\tuser_transaction\treadWrite\tactive\tSalesDb\t2026-11-09 08:00:05.000\t2,048'].join(eol))
-  await details.getByRole('button', { name: 'Load locks', exact: true }).click()
+  await details.getByRole('button', { name: 'Load Locks', exact: true }).click()
   await expect(detailsGrid('Locks')).toHaveAttribute('aria-label', /^Locks, 1 row, 5 columns/)
   await copyGrid(detailsGrid('Locks'))
   await expect.poll(readClipboard).toBe(['Resource\tDatabase\tMode\tStatus\tCount', 'KEY\tSalesDb\tX\tGRANT\t1'].join(eol))
@@ -674,7 +674,7 @@ try {
   await (await sessionMenu(active, 'BillingDb')).getByRole('menuitem', { name: /^Details…/ }).click()
   const billing = monitor().getByRole('dialog', { name: /^Session 66/ })
   await expect(billing.getByText('app_billing', { exact: true }).first()).toBeVisible()
-  await billing.getByRole('button', { name: 'Close details', exact: true }).click()
+  await billing.getByRole('button', { name: 'Close Details', exact: true }).click()
   await expect(billing).toHaveCount(0)
   // From Blocking: the lead blocker, named by its hidden identity columns, as Kill would name it.
   await writeFile(join(control, 'activity-blocked'), '')
@@ -789,7 +789,7 @@ try {
   // The first sample has no window: its rows go by total CPU. Query is the first column, in view at any width.
   const queryAt = row => recent.locator(gridCellSelector(row, 0))
   await expect(queryAt(0)).toHaveText(/^SELECT c\.CustomerId/)
-  const rankBy = monitor().getByRole('radiogroup', { name: 'Rank by', exact: true })
+  const rankBy = monitor().getByRole('radiogroup', { name: 'Rank By', exact: true })
   await expect(rankBy.getByRole('radio', { name: 'CPU', exact: true })).toHaveAttribute('aria-checked', 'true')
   // Refresh Now brings a sample with rates (the first has none, so every rate ties), still by CPU.
   const beforeRefresh = (await calls('live.update')).length
@@ -811,7 +811,7 @@ try {
   await expect(monitor().getByText('3 queries by query hash · Varia\'s own hidden', { exact: true })).toBeVisible()
   expect((await calls('live.update')).slice(rankUpdates).some(call => call.params.refresh)).toBe(false)
   // Varia's own queries are left out until the Show chip lists them, in their place in the order; no chip or row area moves.
-  const ownQueries = monitor().getByRole('tabpanel', { name: 'Recent Expensive Queries', exact: true }).getByRole('button', { name: "Varia's own", exact: true })
+  const ownQueries = monitor().getByRole('tabpanel', { name: 'Recent Expensive Queries', exact: true }).getByRole('button', { name: "Varia's Own", exact: true })
   const gridTop = (await recent.boundingBox()).y
   await ownQueries.click()
   await expect(ownQueries).toHaveAttribute('aria-pressed', 'true')
@@ -892,7 +892,7 @@ try {
   await expect(monitor().getByText(/400\.00 MB cached/)).toBeVisible()
   await firstTabs.getByRole('tab', { name: 'Sessions', exact: true }).click()
   // So is what a filter that matches nothing says, with its button.
-  const sessionFilter = monitor().getByRole('searchbox', { name: 'Filter sessions', exact: true })
+  const sessionFilter = monitor().getByRole('searchbox', { name: 'Filter Sessions', exact: true })
   await sessionFilter.fill('matches nothing')
   const noSessions = monitor().getByText('No sessions match the filters.', { exact: true })
   await expect(noSessions).toBeVisible()
@@ -943,8 +943,8 @@ try {
   await first.getByRole('tab', { name: 'Sessions', exact: true }).click()
   // The filter box and Clear filters never scroll away: a filter that is on always shows.
   const filterRow = monitor().getByRole('toolbar', { name: 'Sessions filters', exact: true })
-  for (const control of [filterRow.getByRole('searchbox', { name: 'Filter sessions', exact: true }), filterRow.getByRole('button', { name: 'Clear filters', exact: true })]) await expect(control).toBeInViewport({ ratio: 0.995 })
-  expect((await box(filterRow.getByRole('button', { name: 'Clear filters', exact: true }).locator('[data-icon]'))).width, 'the Clear filters icon').toBeGreaterThan(10)
+  for (const control of [filterRow.getByRole('searchbox', { name: 'Filter Sessions', exact: true }), filterRow.getByRole('button', { name: 'Clear Filters', exact: true })]) await expect(control).toBeInViewport({ ratio: 0.995 })
+  expect((await box(filterRow.getByRole('button', { name: 'Clear Filters', exact: true }).locator('[data-icon]'))).width, 'the Clear filters icon').toBeGreaterThan(10)
   const secondPicked = await secondTabs.getByRole('tab', { selected: true }).textContent()
   await secondTabs.getByRole('tab', { name: 'TempDB & Memory', exact: true }).click()
   // The strip scrolls by whole pixels and tabs are as wide as their text, so a fraction of one may stay outside.

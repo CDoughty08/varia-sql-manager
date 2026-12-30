@@ -12,7 +12,7 @@ export function proxySignInStatus(state: ProxySignInState | undefined, server?: 
     : `Kept for ${state.user}${at} until Varia SQL Manager quits: the operating system has no key store to protect a saved sign-in.`
   if (server === state.proxy) return kept
   return server !== undefined
-    ? `${kept} It is not sent to ${server}, which Proxy server names now: save the sign-in again for it.`
+    ? `${kept} It is not sent to ${server}, which Proxy Server names now: save the sign-in again for it.`
     : `${kept} It answers only ${state.proxy}, which no route uses now: save the sign-in again for the system's proxies.`
 }
 
@@ -79,7 +79,7 @@ export function ProxySignInSection({ server: typed, usesServer }: { readonly ser
     </div>
     <div className="options-grid">
       <div className="options-form-row">
-        <div className="options-row-meta"><div className="options-row-title"><label className="options-label" htmlFor="proxy-sign-in-user">User name</label></div></div>
+        <div className="options-row-meta"><div className="options-row-title"><label className="options-label" htmlFor="proxy-sign-in-user">User Name</label></div></div>
         <div className="options-row-controls">
           <input id="proxy-sign-in-user" ref={userField} className="ui-field options-control options-text" type="text" spellCheck={false} autoComplete="off" maxLength={proxySignInLimits.userChars}
             placeholder="user or DOMAIN\user" value={user} readOnly={busy} onChange={event => setUser(event.target.value)} onKeyDown={onKeyDown} />
@@ -97,7 +97,7 @@ export function ProxySignInSection({ server: typed, usesServer }: { readonly ser
         <p className="options-hint">{message || proxySignInStatus(state, server)}</p>
         <p className="visually-hidden" role="status">{message}</p>
         <div className="options-row-controls">
-          <button type="button" className="ui-button" data-control-variant="secondary" data-control-size="dense" disabled={busy || !user.trim()} onClick={event => { remember(event); save() }}>Save sign-in</button>
+          <button type="button" className="ui-button" data-control-variant="secondary" data-control-size="dense" disabled={busy || !user.trim()} onClick={event => { remember(event); save() }}>Save Sign-In</button>
           <button type="button" className="ui-button" data-control-variant="secondary" data-control-size="dense" disabled={busy || !state || (state.kept === 'none' && !state.locked)} onClick={event => { remember(event); void run(() => window.varia?.removeProxySignIn?.()) }}>Remove</button>
         </div>
       </div>

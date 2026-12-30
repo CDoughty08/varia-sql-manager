@@ -133,15 +133,15 @@ interface Props {
 type Field = { key: keyof AdvancedConnectionOptions; label: string; choices?: readonly string[]; min?: number; max?: number; boolean?: boolean; maxLength?: number }
 type SqlAdvancedDraft = Partial<Record<keyof AdvancedConnectionOptions, { readonly raw: string; readonly badInput?: boolean }>>
 const sections: { title: string; fields: Field[] }[] = [
-  { title: 'Common', fields: [{ key: 'commandTimeout', label: 'Command timeout (seconds)', min: 0, max: 86400 }, { key: 'connectTimeout', label: 'Connect timeout (seconds)', min: 0, max: 3600 }] },
-  { title: 'Always Encrypted', fields: [{ key: 'columnEncryption', label: 'Enable Always Encrypted', boolean: true }, { key: 'secureEnclaves', label: 'Enable secure enclaves', boolean: true }, { key: 'attestationProtocol', label: 'Attestation protocol', choices: ['None', 'HGS', 'AAS'] }, { key: 'enclaveAttestationUrl', label: 'Enclave attestation URL', maxLength: 2048 }] },
-  { title: 'Advanced', fields: [{ key: 'multipleActiveResultSets', label: 'Multiple active result sets', boolean: true }, { key: 'networkProtocol', label: 'Network library', choices: ['default', 'tcp', 'np', 'lpc'] }, { key: 'packetSize', label: 'Packet size', min: 512, max: 32767 }, { key: 'transactionBinding', label: 'Transaction binding', choices: ['Implicit Unbind', 'Explicit Unbind'] }, { key: 'typeSystemVersion', label: 'Type system version', choices: ['Latest', 'SQL Server 2008', 'SQL Server 2005', 'SQL Server 2000'] }] },
-  { title: 'Connection resiliency', fields: [{ key: 'connectRetryCount', label: 'Connect retry count', min: 0, max: 255 }, { key: 'connectRetryInterval', label: 'Connect retry interval (seconds)', min: 1, max: 60 }] },
-  { title: 'Context', fields: [{ key: 'applicationName', label: 'Application name' }, { key: 'workstationId', label: 'Workstation ID' }] },
-  { title: 'Initialization', fields: [{ key: 'applicationIntent', label: 'Application intent', choices: ['ReadWrite', 'ReadOnly'] }, { key: 'currentLanguage', label: 'Current language' }] },
+  { title: 'Common', fields: [{ key: 'commandTimeout', label: 'Command Timeout (seconds)', min: 0, max: 86400 }, { key: 'connectTimeout', label: 'Connect Timeout (seconds)', min: 0, max: 3600 }] },
+  { title: 'Always Encrypted', fields: [{ key: 'columnEncryption', label: 'Enable Always Encrypted', boolean: true }, { key: 'secureEnclaves', label: 'Enable Secure Enclaves', boolean: true }, { key: 'attestationProtocol', label: 'Attestation Protocol', choices: ['None', 'HGS', 'AAS'] }, { key: 'enclaveAttestationUrl', label: 'Enclave Attestation URL', maxLength: 2048 }] },
+  { title: 'Advanced', fields: [{ key: 'multipleActiveResultSets', label: 'Multiple Active Result Sets', boolean: true }, { key: 'networkProtocol', label: 'Network Library', choices: ['default', 'tcp', 'np', 'lpc'] }, { key: 'packetSize', label: 'Packet Size', min: 512, max: 32767 }, { key: 'transactionBinding', label: 'Transaction Binding', choices: ['Implicit Unbind', 'Explicit Unbind'] }, { key: 'typeSystemVersion', label: 'Type System Version', choices: ['Latest', 'SQL Server 2008', 'SQL Server 2005', 'SQL Server 2000'] }] },
+  { title: 'Connection resiliency', fields: [{ key: 'connectRetryCount', label: 'Connect Retry Count', min: 0, max: 255 }, { key: 'connectRetryInterval', label: 'Connect Retry Interval (seconds)', min: 1, max: 60 }] },
+  { title: 'Context', fields: [{ key: 'applicationName', label: 'Application Name' }, { key: 'workstationId', label: 'Workstation ID' }] },
+  { title: 'Initialization', fields: [{ key: 'applicationIntent', label: 'Application Intent', choices: ['ReadWrite', 'ReadOnly'] }, { key: 'currentLanguage', label: 'Current Language' }] },
   { title: 'Replication', fields: [{ key: 'replication', label: 'Replication', boolean: true }] },
-  { title: 'Security', fields: [{ key: 'ipAddressPreference', label: 'IP address preference', choices: ['IPv4First', 'IPv6First', 'UsePlatformDefault'] }, { key: 'serverCertificate', label: 'Server certificate (file path)', maxLength: 1024 }] },
-  { title: 'Source', fields: [{ key: 'attachDbFilename', label: 'Attach DB filename', maxLength: 1024 }, { key: 'failoverPartner', label: 'Failover partner', maxLength: 256 }, { key: 'failoverPartnerSpn', label: 'Failover partner SPN', maxLength: 512 }, { key: 'multiSubnetFailover', label: 'Multi subnet failover', boolean: true }, { key: 'serverSpn', label: 'Server SPN', maxLength: 512 }, { key: 'userInstance', label: 'User instance', boolean: true }] }
+  { title: 'Security', fields: [{ key: 'ipAddressPreference', label: 'IP Address Preference', choices: ['IPv4First', 'IPv6First', 'UsePlatformDefault'] }, { key: 'serverCertificate', label: 'Server Certificate (file path)', maxLength: 1024 }] },
+  { title: 'Source', fields: [{ key: 'attachDbFilename', label: 'Attach DB Filename', maxLength: 1024 }, { key: 'failoverPartner', label: 'Failover Partner', maxLength: 256 }, { key: 'failoverPartnerSpn', label: 'Failover Partner SPN', maxLength: 512 }, { key: 'multiSubnetFailover', label: 'Multi Subnet Failover', boolean: true }, { key: 'serverSpn', label: 'Server SPN', maxLength: 512 }, { key: 'userInstance', label: 'User Instance', boolean: true }] }
 ]
 
 /**
@@ -260,7 +260,7 @@ function SqlAdvancedPanel({ value, draft: invalidDraft, edited, errors, shownErr
 
   return <div className="connect-advanced-panel">
     <div className="connect-advanced-toolbar">
-      <SearchField className="connect-advanced-filter" label="Filter advanced properties" placeholder="Filter advanced properties" value={filter} disabled={locked} onChange={setFilter} />
+      <SearchField className="connect-advanced-filter" label="Filter Advanced Properties" placeholder="Filter Advanced Properties" value={filter} disabled={locked} onChange={setFilter} />
       <button type="button" className="ui-button" data-control-variant="secondary" data-control-size="dense" aria-pressed={modifiedOnly} disabled={locked} onClick={() => setModifiedOnly(current => !current)}>Modified {count}</button>
       <button type="button" className="ui-button" data-control-variant="secondary" data-control-size="dense" disabled={locked || (count === 0 && Object.keys(invalidDraft).length === 0)} onClick={onReset}>Reset</button>
     </div>
@@ -2100,8 +2100,8 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
         </span>
       </button>
       <span className="connection-row-actions">
-        <button type="button" className="ui-button icon-button favorite-button" data-profile-id={profile.id} aria-label={`${profile.favorite ? 'Unfavorite' : 'Favorite'} ${name}`} title={profile.favorite ? 'Remove from favorites' : 'Add to favorites'} disabled={locked} onClick={() => { pendingFavoriteFocus.current = profile.id; void saveBigQuery(!profile.favorite, profile) }}><Icon name={profile.favorite ? 'star-full' : 'star-empty'} /></button>
-        <button type="button" className="ui-button icon-button" aria-label={`Remove saved ${name}`} title="Remove saved connection" disabled={locked} onClick={event => { if (event.detail < 2) void removeBigQuery(profile) }}><Icon name="close" /></button>
+        <button type="button" className="ui-button icon-button favorite-button" data-profile-id={profile.id} aria-label={`${profile.favorite ? 'Unfavorite' : 'Favorite'} ${name}`} title={profile.favorite ? 'Remove from Favorites' : 'Add to Favorites'} disabled={locked} onClick={() => { pendingFavoriteFocus.current = profile.id; void saveBigQuery(!profile.favorite, profile) }}><Icon name={profile.favorite ? 'star-full' : 'star-empty'} /></button>
+        <button type="button" className="ui-button icon-button" aria-label={`Remove Saved ${name}`} title="Remove Saved Connection" disabled={locked} onClick={event => { if (event.detail < 2) void removeBigQuery(profile) }}><Icon name="close" /></button>
       </span>
     </div>
   }
@@ -2124,8 +2124,8 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
         </span>
       </button>
       <span className="connection-row-actions">
-        <button type="button" className="ui-button icon-button favorite-button" data-profile-id={profile.id} aria-label={`${profile.favorite ? 'Unfavorite' : 'Favorite'} ${name}`} title={profile.favorite ? 'Remove from favorites' : 'Add to favorites'} disabled={locked} onClick={() => { pendingFavoriteFocus.current = profile.id; void saveProfile(!profile.favorite, undefined, profile) }}><Icon name={profile.favorite ? 'star-full' : 'star-empty'} /></button>
-        <button type="button" className="ui-button icon-button" aria-label={`Remove saved ${name}`} title="Remove saved connection" disabled={locked} onClick={event => { if (event.detail < 2) void remove(profile) }}><Icon name="close" /></button>
+        <button type="button" className="ui-button icon-button favorite-button" data-profile-id={profile.id} aria-label={`${profile.favorite ? 'Unfavorite' : 'Favorite'} ${name}`} title={profile.favorite ? 'Remove from Favorites' : 'Add to Favorites'} disabled={locked} onClick={() => { pendingFavoriteFocus.current = profile.id; void saveProfile(!profile.favorite, undefined, profile) }}><Icon name={profile.favorite ? 'star-full' : 'star-empty'} /></button>
+        <button type="button" className="ui-button icon-button" aria-label={`Remove Saved ${name}`} title="Remove Saved Connection" disabled={locked} onClick={event => { if (event.detail < 2) void remove(profile) }}><Icon name="close" /></button>
       </span>
     </div>
   }
@@ -2223,7 +2223,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
 
   return <DialogWindow kind="connect" onClose={requestClose} raise={raise}>
     <form ref={setDialogRef} data-connect-dialog style={formStyle} className={'connection-modal connect-dialog' + (dialogWidth <= connectRailLimits.stackBelow ? ' is-stacked' : '')} role="dialog" aria-labelledby="connect-title" aria-modal={reviewOpen ? undefined : 'true'} aria-hidden={reviewOpen || undefined} tabIndex={-1} inert={!!sourcePrompt || reviewOpen || !!confirmClose} onSubmit={(event: FormEvent) => { event.preventDefault(); if (changePasswordPrompt) void submitChangePassword(); else if (isBigQuery) void connectBigQuery(); else void connect() }} onKeyDown={trap}>
-      <DialogHeading id="connect-title" title="Connect" closeLabel="Close connection dialog" disabled={locked} onClose={requestClose} />
+      <DialogHeading id="connect-title" title="Connect" closeLabel="Close Connection Dialog" disabled={locked} onClose={requestClose} />
       <div className="connect-panes">
         <div ref={sourcesPane} className="connect-sources-pane" onKeyDown={sourcesKey}>
           <div className="connect-sources-header">
@@ -2231,7 +2231,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
               <div className="connection-tabs" role="tablist" aria-label="Connection sources">{(['history', 'browse'] as const).map(value => <button type="button" className="page-tab" role="tab" key={value} aria-selected={tab === value} aria-controls="connection-sources" disabled={locked} onClick={() => setTab(value)}><TabLabel text={value === 'history' ? 'History' : 'Browse'} /></button>)}</div>
               <button type="button" className="ui-button" data-control-variant="secondary" data-control-size="dense" disabled={locked} title="Clear form for a new connection" onClick={reset}>Reset</button>
             </div>
-            <SearchField className="connection-filter" inputRef={filterInput} label="Filter connections" placeholder="Filter connections" maxLength={256} value={filter} onChange={setFilter}
+            <SearchField className="connection-filter" inputRef={filterInput} label="Filter Connections" placeholder="Filter Connections" maxLength={256} value={filter} onChange={setFilter}
               // While a connection opens or is tested, Escape stops that instead (`trap`).
               onKeyDown={event => { if (event.key === 'Enter' || (event.key === 'Escape' && locked)) event.preventDefault() }} />
           </div>
@@ -2257,10 +2257,10 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
               {bigQueryLists.account.state === 'ok' && bigQueryLists.projects.length > 0 && <p className="field-note">Projects visible to {bigQueryLists.account.account.account}.</p>}
             </> : tab === 'history' ? <>
               <div className="connect-folders-bar">
-                <button ref={newFolderButtonRef} type="button" className="ui-button connect-new-folder-btn" data-control-variant="secondary" data-control-size="dense" disabled={locked} aria-label="New connection folder" onClick={() => { if (creatingFolder) cancelCreateFolder(); else { setCreatingFolder(true); setNewFolderName(''); setFolderNameError(''); setRenamingFolderId(undefined) } }}><Icon name="add" /><span>Folder</span></button>
+                <button ref={newFolderButtonRef} type="button" className="ui-button connect-new-folder-btn" data-control-variant="secondary" data-control-size="dense" disabled={locked} aria-label="New Connection Folder" onClick={() => { if (creatingFolder) cancelCreateFolder(); else { setCreatingFolder(true); setNewFolderName(''); setFolderNameError(''); setRenamingFolderId(undefined) } }}><Icon name="add" /><span>Folder</span></button>
               </div>
               {creatingFolder && <div className="connect-folder-form">
-                <input className="ui-field connect-folder-input" aria-label="New folder name" placeholder="Folder name…" maxLength={80} value={newFolderName} autoFocus {...folderNameInvalid} onChange={event => { setNewFolderName(event.target.value); setFolderNameError('') }} onKeyDown={event => {
+                <input className="ui-field connect-folder-input" aria-label="New Folder Name" placeholder="Folder Name…" maxLength={80} value={newFolderName} autoFocus {...folderNameInvalid} onChange={event => { setNewFolderName(event.target.value); setFolderNameError('') }} onKeyDown={event => {
                   if (event.key === 'Enter') { event.preventDefault(); event.stopPropagation(); submitNewFolder() }
                   else if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); cancelCreateFolder() }
                 }} />
@@ -2275,7 +2275,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
                 if (isRenaming) {
                   return <div key={folder.id} className={'connect-folder-section connect-folder-renaming' + (isDropTarget ? ' connect-folder-drop-active' : '')}>
                     <div className="connect-folder-rename">
-                      <input className="ui-field connect-folder-input" aria-label={`Rename folder ${folder.name}`} maxLength={80} value={renameFolderName} autoFocus {...folderNameInvalid} onChange={event => { setRenameFolderName(event.target.value); setFolderNameError('') }} onKeyDown={event => {
+                      <input className="ui-field connect-folder-input" aria-label={`Rename Folder ${folder.name}`} maxLength={80} value={renameFolderName} autoFocus {...folderNameInvalid} onChange={event => { setRenameFolderName(event.target.value); setFolderNameError('') }} onKeyDown={event => {
                         if (event.key === 'Enter') { event.preventDefault(); event.stopPropagation(); submitRenameFolder() }
                         else if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); cancelRenameFolder() }
                       }} />
@@ -2283,7 +2283,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
                       <button type="button" className="ui-button" data-control-variant="secondary" data-control-size="dense" onClick={cancelRenameFolder}>Cancel</button>
                       {folderNameNote}
                     </div>
-                    {!folder.collapsed && profileRows(items, filterQuery ? 'No matching connections in this folder' : 'Drag a connection here or assign it in Labels & Custom Properties.', { folderId: folder.id, keys: folderKeys })}
+                    {!folder.collapsed && profileRows(items, filterQuery ? 'No matching connections in this folder' : 'Drag a connection here or assign it in Labels & custom properties.', { folderId: folder.id, keys: folderKeys })}
                   </div>
                 }
                 const isLastDrop = folderDropTarget === 'folders-end' && folderIndex === groupedHistory.groups.length - 1
@@ -2322,22 +2322,22 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
                     onDragEnd={clearFolderDrag}>
                     <span className="connect-folder-title" title={folder.name}><Icon name={folder.collapsed ? 'folder' : 'folder-opened'} /><span className="connect-folder-name">{folder.name}</span><span className="connect-folder-count">({items.length})</span></span>
                     <span className="connect-folder-actions" onClick={event => event.stopPropagation()}>
-                      <button type="button" className="ui-button icon-button" aria-label={`Rename folder ${folder.name}`} title="Rename folder" disabled={locked} onClick={() => { setRenamingFolderId(folder.id); setRenameFolderName(folder.name); setFolderNameError(''); setCreatingFolder(false) }}><Icon name="edit" /></button>
-                      <button type="button" className="ui-button icon-button" aria-label={`Delete folder ${folder.name}`} title="Delete folder (connections move to ungrouped)" disabled={locked} onClick={event => { if (event.detail < 2) deleteFolder(folder.id, folderIndex) }}><Icon name="trash" /></button>
+                      <button type="button" className="ui-button icon-button" aria-label={`Rename Folder ${folder.name}`} title="Rename Folder" disabled={locked} onClick={() => { setRenamingFolderId(folder.id); setRenameFolderName(folder.name); setFolderNameError(''); setCreatingFolder(false) }}><Icon name="edit" /></button>
+                      <button type="button" className="ui-button icon-button" aria-label={`Delete Folder ${folder.name}`} title="Delete Folder (connections move to ungrouped)" disabled={locked} onClick={event => { if (event.detail < 2) deleteFolder(folder.id, folderIndex) }}><Icon name="trash" /></button>
                     </span>
                   </Summary>
-                  {profileRows(items, filterQuery ? 'No matching connections in this folder' : 'Drag a connection here or assign it in Labels & Custom Properties.', { folderId: folder.id, keys: folderKeys })}
+                  {profileRows(items, filterQuery ? 'No matching connections in this folder' : 'Drag a connection here or assign it in Labels & custom properties.', { folderId: folder.id, keys: folderKeys })}
                 </details>
               })}
               <div className={'connect-ungrouped-drop' + (folderDropTarget === 'ungrouped' ? ' connect-folder-drop-active' : '')}
                 onDragOver={belowFoldersDragOver} onDrop={belowFoldersDrop}>
                 <details open><Summary>Favorites ({favorite.length})</Summary>{profileRows(favorite, filterQuery && hasFavorites ? 'No matching favorite connections' : 'No favorite connections')}</details>
                 {savedOnly.length > 0 && <details open><Summary>Saved ({savedOnly.length})</Summary>{profileRows(savedOnly, '')}</details>}
-                <details open><Summary>Recent Connections ({recent.length})</Summary>{profileRows(recent, filterQuery && hasRecent ? 'No matching recent connections' : 'No recent connections')}</details>
+                <details open><Summary>Recent connections ({recent.length})</Summary>{profileRows(recent, filterQuery && hasRecent ? 'No matching recent connections' : 'No recent connections')}</details>
               </div>
             </> : <>
-              <div className="browse-toolbar"><label htmlFor="browse-scope">Server source</label><select className="ui-field" id="browse-scope" value={scope} disabled={locked} onChange={event => { browseRequest.current++; setBrowseBusy(false); setBrowseNote(''); setScope(event.target.value as typeof scope) }}><option value="local">Local</option><option value="network">Network</option><option value="registered">Registered Servers</option></select>{scope !== 'registered' && <button className="ui-button" data-control-variant="secondary" type="button" disabled={browseBusy || locked} onClick={() => void browse(scope)}>Refresh</button>}</div>
-              {scope === 'registered' ? <>{profileRows(filtered.filter(profile => profile.registered).map(sql => ({ sql })), filterQuery && hasRegistered ? 'No matching registered servers.' : 'No registered servers. Use Register server to add one.')}<p className="field-note">Registered servers are saved in Varia on this computer.</p></> : <>
+              <div className="browse-toolbar"><label htmlFor="browse-scope">Server Source</label><select className="ui-field" id="browse-scope" value={scope} disabled={locked} onChange={event => { browseRequest.current++; setBrowseBusy(false); setBrowseNote(''); setScope(event.target.value as typeof scope) }}><option value="local">Local</option><option value="network">Network</option><option value="registered">Registered Servers</option></select>{scope !== 'registered' && <button className="ui-button" data-control-variant="secondary" type="button" disabled={browseBusy || locked} onClick={() => void browse(scope)}>Refresh</button>}</div>
+              {scope === 'registered' ? <>{profileRows(filtered.filter(profile => profile.registered).map(sql => ({ sql })), filterQuery && hasRegistered ? 'No matching registered servers.' : 'No registered servers. Use Register Server to add one.')}<p className="field-note">Registered servers are saved in Varia on this computer.</p></> : <>
                 {browseBusy && <p className="connection-empty">Discovering {scope} servers…</p>}
                 {matchingServers.map(server => <button type="button" className="discovered-server" disabled={locked} key={server.server} onClick={() => { labelsOf.forget('displayName'); changeServer(server.server, { database: '', password: '', displayName: '' }) }}><Icon name="server" /><span>{server.server}</span><small>{server.version}</small></button>)}
                 {!browseBusy && !servers.length && <p className="connection-empty">No servers found. You can type a server name.</p>}
@@ -2364,13 +2364,13 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
         <div className="connect-form-pane">
           <div className="connect-form-header">
             <div className="connect-engine-row">
-              <Segmented id="connect-server-type" label="Server type" manual segments={serverTypeSegments} value={serverType.type} disabled={locked} onChange={type => changeServerType(type as ProviderId)} />
+              <Segmented id="connect-server-type" label="Server Type" manual segments={serverTypeSegments} value={serverType.type} disabled={locked} onChange={type => changeServerType(type as ProviderId)} />
               <div className="connect-header-actions">
                 {isBigQuery
-                  ? <button className="ui-button" data-control-variant="secondary" data-control-size="dense" type="button" title={activeAdvancedError || undefined} {...advancedBlocked} disabled={locked || !loaded || !ready} onClick={() => void saveBigQuery(!bigQuerySelected?.favorite)}><Icon name={bigQuerySelected?.favorite ? 'star-full' : 'star-empty'} />{bigQuerySelected?.favorite ? 'Remove favorite' : 'Add favorite'}</button>
+                  ? <button className="ui-button" data-control-variant="secondary" data-control-size="dense" type="button" title={activeAdvancedError || undefined} {...advancedBlocked} disabled={locked || !loaded || !ready} onClick={() => void saveBigQuery(!bigQuerySelected?.favorite)}><Icon name={bigQuerySelected?.favorite ? 'star-full' : 'star-empty'} />{bigQuerySelected?.favorite ? 'Remove Favorite' : 'Add Favorite'}</button>
                   : <>
-                      <button className="ui-button" data-control-variant="secondary" data-control-size="dense" type="button" title={activeAdvancedError || undefined} {...advancedBlocked} disabled={locked || !loaded || !authReady || !!sqlAdvancedError} onClick={() => void saveProfile(!selected?.favorite)}><Icon name={selected?.favorite ? 'star-full' : 'star-empty'} />{selected?.favorite ? 'Remove favorite' : 'Add favorite'}</button>
-                      <button className="ui-button" data-control-variant="secondary" data-control-size="dense" type="button" title={activeAdvancedError || undefined} {...advancedBlocked} disabled={locked || !loaded || !authReady || !!sqlAdvancedError} onClick={() => void saveProfile(undefined, !selected?.registered)}>{selected?.registered ? 'Unregister server' : 'Register server'}</button>
+                      <button className="ui-button" data-control-variant="secondary" data-control-size="dense" type="button" title={activeAdvancedError || undefined} {...advancedBlocked} disabled={locked || !loaded || !authReady || !!sqlAdvancedError} onClick={() => void saveProfile(!selected?.favorite)}><Icon name={selected?.favorite ? 'star-full' : 'star-empty'} />{selected?.favorite ? 'Remove Favorite' : 'Add Favorite'}</button>
+                      <button className="ui-button" data-control-variant="secondary" data-control-size="dense" type="button" title={activeAdvancedError || undefined} {...advancedBlocked} disabled={locked || !loaded || !authReady || !!sqlAdvancedError} onClick={() => void saveProfile(undefined, !selected?.registered)}>{selected?.registered ? 'Unregister Server' : 'Register Server'}</button>
                     </>}
               </div>
             </div>
@@ -2394,7 +2394,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
                         <label htmlFor="connect-password">Password</label>
                         <div className="property-input-action">
                           <input className="ui-field" id="connect-password" type={showPassword && !!options.password ? 'text' : 'password'} autoComplete="off" disabled={locked || !!changePasswordPrompt} maxLength={1024} value={options.password ?? ''} {...hasSavedPassword ? { placeholder: '••••••••', 'aria-describedby': 'connect-password-saved' } : options.password ? saveNote ? { 'aria-describedby': 'connect-password-save-note' } : {} : savedPasswordRejected ? { 'aria-describedby': 'connect-password-rejected' } : {}} onChange={event => { if (!event.target.value) setShowPassword(false); update({ password: event.target.value }) }} />
-                          <button type="button" className="ui-button icon-button" data-control-variant="secondary" aria-label={showPassword ? 'Hide password' : 'Show password'} title={showPassword ? 'Hide password' : 'Show password'} disabled={locked || !!changePasswordPrompt || !options.password} onClick={() => setShowPassword(current => !current)}><Icon name="eye" /></button>
+                          <button type="button" className="ui-button icon-button" data-control-variant="secondary" aria-label={showPassword ? 'Hide Password' : 'Show Password'} title={showPassword ? 'Hide Password' : 'Show Password'} disabled={locked || !!changePasswordPrompt || !options.password} onClick={() => setShowPassword(current => !current)}><Icon name="eye" /></button>
                         </div>
                         {hasSavedPassword && <span id="connect-password-saved" className="visually-hidden">A saved password will be used. Type to replace it.</span>}
                       </div>
@@ -2429,7 +2429,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
                             <label htmlFor="connect-current-password">Current Password</label>
                             <div className="property-input-action">
                               <input className="ui-field" id="connect-current-password" type={showCurrentPassword && !!currentPasswordInput ? 'text' : 'password'} autoComplete="current-password" disabled={changingPassword} maxLength={1024} value={currentPasswordInput} {...passwordProblem('current')} onChange={event => { if (!event.target.value) setShowCurrentPassword(false); setCurrentPasswordInput(event.target.value); setChangePasswordNote(undefined); setChangePasswordError('') }} />
-                              <button type="button" className="ui-button icon-button" data-control-variant="secondary" aria-label={showCurrentPassword ? 'Hide current password' : 'Show current password'} title={showCurrentPassword ? 'Hide current password' : 'Show current password'} disabled={changingPassword || !currentPasswordInput} onClick={() => setShowCurrentPassword(current => !current)}><Icon name="eye" /></button>
+                              <button type="button" className="ui-button icon-button" data-control-variant="secondary" aria-label={showCurrentPassword ? 'Hide Current Password' : 'Show Current Password'} title={showCurrentPassword ? 'Hide Current Password' : 'Show Current Password'} disabled={changingPassword || !currentPasswordInput} onClick={() => setShowCurrentPassword(current => !current)}><Icon name="eye" /></button>
                             </div>
                           </div>}
                           {changeUsesSavedCurrent && <div className="property-row"><span /><p className="field-note">Using the saved password as the current password.</p></div>}
@@ -2437,14 +2437,14 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
                             <label htmlFor="connect-new-password">New Password</label>
                             <div className="property-input-action">
                               <input className="ui-field" id="connect-new-password" type={showNewPassword && !!newPasswordInput ? 'text' : 'password'} autoComplete="new-password" disabled={changingPassword} maxLength={128} value={newPasswordInput} {...passwordProblem('new')} onChange={event => { if (!event.target.value) setShowNewPassword(false); setNewPasswordInput(event.target.value); setChangePasswordNote(undefined); setChangePasswordError('') }} />
-                              <button type="button" className="ui-button icon-button" data-control-variant="secondary" aria-label={showNewPassword ? 'Hide new password' : 'Show new password'} title={showNewPassword ? 'Hide new password' : 'Show new password'} disabled={changingPassword || !newPasswordInput} onClick={() => setShowNewPassword(current => !current)}><Icon name="eye" /></button>
+                              <button type="button" className="ui-button icon-button" data-control-variant="secondary" aria-label={showNewPassword ? 'Hide New Password' : 'Show New Password'} title={showNewPassword ? 'Hide New Password' : 'Show New Password'} disabled={changingPassword || !newPasswordInput} onClick={() => setShowNewPassword(current => !current)}><Icon name="eye" /></button>
                             </div>
                           </div>
                           <div className="property-row">
                             <label htmlFor="connect-confirm-password">Confirm New Password</label>
                             <div className="property-input-action">
                               <input className="ui-field" id="connect-confirm-password" type={showConfirmPassword && !!confirmPasswordInput ? 'text' : 'password'} autoComplete="new-password" disabled={changingPassword} maxLength={128} value={confirmPasswordInput} {...passwordProblem('confirm')} onChange={event => { if (!event.target.value) setShowConfirmPassword(false); setConfirmPasswordInput(event.target.value); setChangePasswordNote(undefined); setChangePasswordError('') }} />
-                              <button type="button" className="ui-button icon-button" data-control-variant="secondary" aria-label={showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'} title={showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'} disabled={changingPassword || !confirmPasswordInput} onClick={() => setShowConfirmPassword(current => !current)}><Icon name="eye" /></button>
+                              <button type="button" className="ui-button icon-button" data-control-variant="secondary" aria-label={showConfirmPassword ? 'Hide Confirm Password' : 'Show Confirm Password'} title={showConfirmPassword ? 'Hide Confirm Password' : 'Show Confirm Password'} disabled={changingPassword || !confirmPasswordInput} onClick={() => setShowConfirmPassword(current => !current)}><Icon name="eye" /></button>
                             </div>
                           </div>
                           {/* Kept while it is empty: what it says never moves the buttons below. */}
@@ -2462,11 +2462,11 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
                       </section>}
                     </>}
                     {authNote && <div className="property-row"><span /><p className="field-note" id="connect-auth-note">{authNote}</p></div>}
-                    <div className="property-row"><label htmlFor="connect-database">Database Name</label><div className="property-input-action"><input className="ui-field" id="connect-database" list="available-databases" maxLength={128} disabled={locked} placeholder="<default>" value={options.database} onFocus={() => { if (!databasesNeedBrowser && dbLoadedKey.current !== databasesKey(currentOptions.current)) void loadDatabases() }} onChange={event => update({ database: event.target.value })} /><button ref={databasesButton} className="ui-button icon-button" data-control-variant="secondary" type="button" aria-label={databasesSigningIn ? 'Stop loading databases' : 'Load databases'} title={databasesSigningIn ? 'Stop loading databases' : activeAdvancedError || (databasesNeedBrowser ? 'Load databases from this server (signs in with your web browser)' : 'Load databases from this server')} {...advancedBlocked} disabled={locked || !databasesSigningIn && (dbBusy || !authReady || !!sqlAdvancedError)} onClick={event => { if (!databasesSigningIn) void loadDatabases(); else if (event.detail < 2) stopDatabases() /* not the second press of the double-click that started it */ }}><Icon name={databasesSigningIn ? 'debug-stop' : dbBusy ? 'loading' : 'refresh'} spin={dbBusy && !databasesSigningIn} /></button></div><datalist id="available-databases"><option value="" label="<default>" />{databases.map(database => <option key={database.name} value={database.name} />)}</datalist></div>
+                    <div className="property-row"><label htmlFor="connect-database">Database Name</label><div className="property-input-action"><input className="ui-field" id="connect-database" list="available-databases" maxLength={128} disabled={locked} placeholder="<default>" value={options.database} onFocus={() => { if (!databasesNeedBrowser && dbLoadedKey.current !== databasesKey(currentOptions.current)) void loadDatabases() }} onChange={event => update({ database: event.target.value })} /><button ref={databasesButton} className="ui-button icon-button" data-control-variant="secondary" type="button" aria-label={databasesSigningIn ? 'Stop Loading Databases' : 'Load Databases'} title={databasesSigningIn ? 'Stop Loading Databases' : activeAdvancedError || (databasesNeedBrowser ? 'Load databases from this server (signs in with your web browser)' : 'Load databases from this server')} {...advancedBlocked} disabled={locked || !databasesSigningIn && (dbBusy || !authReady || !!sqlAdvancedError)} onClick={event => { if (!databasesSigningIn) void loadDatabases(); else if (event.detail < 2) stopDatabases() /* not the second press of the double-click that started it */ }}><Icon name={databasesSigningIn ? 'debug-stop' : dbBusy ? 'loading' : 'refresh'} spin={dbBusy && !databasesSigningIn} /></button></div><datalist id="available-databases"><option value="" label="<default>" />{databases.map(database => <option key={database.name} value={database.name} />)}</datalist></div>
                     {/* The list loads as the field takes focus: its line is always there, and only a failure's words need more. */}
                     <div className="property-row connect-note-row"><span /><NoteSpace notes={[databasesNeedBrowser ? databasesSignIn : databasesLoading, noDatabases]}><div><LoadStatus note={dbBusy ? { text: databasesSigningIn ? databasesSignIn : databasesLoading } : dbNote} />{!dbBusy && dbDetails && <FailureDetails details={dbDetails} />}</div></NoteSpace></div>
                     <fieldset className="property-section connect-security-group">
-                      <legend>TLS &amp; Certificate Security</legend>
+                      <legend>TLS &amp; certificate security</legend>
                       <div className="property-grid">
                         <div className="property-row"><label htmlFor="connect-encrypt">Encrypt</label><select className="ui-field" id="connect-encrypt" value={options.encrypt ?? 'mandatory'} disabled={locked} onChange={event => update({ encrypt: event.target.value as ConnectionOptions['encrypt'] })}><option value="optional">Optional</option><option value="mandatory">Mandatory</option><option value="strict">Strict</option></select></div>
                         <div className="property-row"><span /><label className="checkbox-label"><input type="checkbox" checked={options.encrypt !== 'strict' && options.trustServerCertificate} disabled={locked || options.encrypt === 'strict'} onChange={event => update({ trustServerCertificate: event.target.checked })} /><span>Trust server certificate</span></label></div>
@@ -2475,8 +2475,8 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
                     </fieldset>
                   </>}
                 </div>
-                <fieldset id="connect-custom" className="property-section custom-properties" aria-label="Labels & Custom Properties">
-                  <legend>Labels &amp; Custom Properties</legend>
+                <fieldset id="connect-custom" className="property-section custom-properties" aria-label="Labels & custom properties">
+                  <legend>Labels &amp; custom properties</legend>
                   <div className="property-grid">
                     <div className="property-row"><label htmlFor="connect-name">Name</label><input className="ui-field" id="connect-name" maxLength={128} disabled={locked} value={labelled.displayName ?? ''} placeholder="Optional connection name" onChange={event => labelEdit({ displayName: event.target.value })} /></div>
                     <div className="property-row">
@@ -2484,14 +2484,14 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
                       <div className="connect-swatches">
                         {palette.map(([name, color]) => {
                           const selectedSwatch = (labelled.color ?? '').toLowerCase() === color.toLowerCase()
-                          return <button key={name} type="button" className="connect-swatch-btn" aria-label={`${name} connection color`} aria-pressed={selectedSwatch} title={name} disabled={locked} style={{ backgroundColor: color ? theme.accent(color) ?? 'var(--varia-connection-default)' : 'var(--varia-connection-default)' }} onClick={() => labelEdit({ color: color || undefined })}>{selectedSwatch && <Icon name="check" />}</button>
+                          return <button key={name} type="button" className="connect-swatch-btn" aria-label={`${name} Connection Color`} aria-pressed={selectedSwatch} title={name} disabled={locked} style={{ backgroundColor: color ? theme.accent(color) ?? 'var(--varia-connection-default)' : 'var(--varia-connection-default)' }} onClick={() => labelEdit({ color: color || undefined })}>{selectedSwatch && <Icon name="check" />}</button>
                         })}
-                        <CustomConnectionColor id="connect-color-custom" label="Custom connection color" stored={labelled.color} active={active} disabled={locked} onChange={color => labelEdit({ color })} />
+                        <CustomConnectionColor id="connect-color-custom" label="Custom Connection Color" stored={labelled.color} active={active} disabled={locked} onChange={color => labelEdit({ color })} />
                       </div>
                     </div>
                     <div className="property-row"><label htmlFor="connect-environment">Environment</label><EnvironmentField id="connect-environment" controlClassName="ui-field" value={labelled.environment} disabled={locked} onChange={environment => labelEdit({ environment })} /></div>
                     {foldersState.folders.length > 0 && <div className="property-row"><label htmlFor="connect-folder">Folder</label><select className="ui-field" id="connect-folder" disabled={locked || !activeMemberKey} value={activeFolderId} onChange={event => { const nextFolder = event.target.value; clearOutcome(); if (isBigQuery) setBigQueryFolderDraft(nextFolder); else setSqlFolderDraft(nextFolder) }}><option value="">None (Ungrouped)</option>{foldersState.folders.map(folder => <option key={folder.id} value={folder.id}>{folder.name}</option>)}</select></div>}
-                    <div className="property-row"><label htmlFor="connect-auto-reconnect">Reconnect on startup</label><select className="ui-field" id="connect-auto-reconnect" disabled={locked} value={isBigQuery ? bigQueryReconnect : autoReconnect} onChange={event => { const value = event.target.value as ConnectionDetails['autoReconnect']; if (isBigQuery) { bigQueryLabelsOf.edit(['autoReconnect'], labelPlace(bigQuery.project)); bigQueryUpdate({}); setBigQueryReconnect(value) } else { ownLabels(['autoReconnect']); markEdited(); clearOutcome(); setAutoReconnect(value) } }}><option value="inherit">Use global default</option><option value="on">On</option><option value="off">Off</option></select></div>
+                    <div className="property-row"><label htmlFor="connect-auto-reconnect">Reconnect on Startup</label><select className="ui-field" id="connect-auto-reconnect" disabled={locked} value={isBigQuery ? bigQueryReconnect : autoReconnect} onChange={event => { const value = event.target.value as ConnectionDetails['autoReconnect']; if (isBigQuery) { bigQueryLabelsOf.edit(['autoReconnect'], labelPlace(bigQuery.project)); bigQueryUpdate({}); setBigQueryReconnect(value) } else { ownLabels(['autoReconnect']); markEdited(); clearOutcome(); setAutoReconnect(value) } }}><option value="inherit">Use global default</option><option value="on">On</option><option value="off">Off</option></select></div>
                     <div className="property-row"><span /><label className="checkbox-label" htmlFor="connect-read-only"><input id="connect-read-only" type="checkbox" disabled={locked} checked={!!labelled.readOnly} onChange={event => labelEdit({ readOnly: event.target.checked })} /><span>Open tabs read-only by default</span></label></div>
                   </div>
                 </fieldset>
@@ -2504,10 +2504,10 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
                   <span className="field-note">Preview generated by SqlClient (password omitted).</span>
                   <button type="button" className="ui-button" data-control-variant="secondary" data-control-size="dense" title={activeAdvancedError || undefined} {...advancedBlocked} disabled={!preview || !authReady || !!sqlAdvancedError || !options.server.trim()} onClick={copyPreview}>{copiedString ? 'Copied' : 'Copy'}</button>
                 </div>
-                <textarea className="ui-field" aria-label="Connection string preview" readOnly value={preview || 'Preparing connection string…'} />
+                <textarea className="ui-field" aria-label="Connection String Preview" readOnly value={preview || 'Preparing connection string…'} />
                 <div className="connect-paste-box">
                   <label htmlFor="connect-paste-string">Paste Connection String</label>
-                  <textarea id="connect-paste-string" className="ui-field" aria-label="Paste connection string" disabled={locked} placeholder="Server=tcp:server.database.windows.net,1433;Initial Catalog=SalesLedger;User ID=reader;Encrypt=True;" value={pasteInput} onChange={event => setPasteInput(event.target.value)} />
+                  <textarea id="connect-paste-string" className="ui-field" aria-label="Paste Connection String" disabled={locked} placeholder="Server=tcp:server.database.windows.net,1433;Initial Catalog=SalesLedger;User ID=reader;Encrypt=True;" value={pasteInput} onChange={event => setPasteInput(event.target.value)} />
                   <div className="connect-paste-actions">
                     <span className="field-note">Passwords are never imported automatically.</span>
                     <button type="button" className="ui-button" data-control-variant="secondary" data-control-size="dense" disabled={locked || !pasteInput.trim()} onClick={applyParsedString}>Parse &amp; Fill Form</button>

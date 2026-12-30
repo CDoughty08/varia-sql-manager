@@ -162,6 +162,6 @@ it('puts the Tracked Queries search in its list\'s header', async () => {
   const rankedHead = view.host.querySelector('.qs-ranked-pane .qs-pane-head')!
   expect(toolbar.querySelector('.qs-search-form')).toBeNull()
   expect(rankedHead.querySelector('.qs-search-form')).not.toBeNull()
-  expect(rankedHead.querySelector('input[aria-label="Query ID or SQL text"]')).not.toBeNull()
+  expect(rankedHead.querySelector('input[aria-label="Query ID or SQL Text"]')).not.toBeNull()
   expect([...rankedHead.querySelectorAll('button')].some(b => b.textContent === 'Find')).toBe(true)
 })

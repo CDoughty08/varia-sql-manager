@@ -146,7 +146,7 @@ describe('OptionsDialog & PropertyGrid fixes (H25, M18, M24, P13b)', () => {
 
     await mountOptions('environment.shortcuts', { shortcuts })
     // Stage first shortcut change (switch mapping scheme from ssms -> vscode or remove a binding).
-    const schemeSelect = host.querySelector<HTMLSelectElement>('select[aria-label="Mapping scheme"]')!
+    const schemeSelect = host.querySelector<HTMLSelectElement>('select[aria-label="Mapping Scheme"]')!
     expect(schemeSelect).not.toBeNull()
     await act(async () => {
       schemeSelect.value = 'vscode'
@@ -512,7 +512,7 @@ describe('OptionsDialog & PropertyGrid fixes (H25, M18, M24, P13b)', () => {
     await act(async () => { treeItem('textEditor').click() })
     await act(async () => { treeItem('textEditor.queryHints').click() })
     await act(async () => { treeItem('textEditor.queryHints.inline').click() })
-    await act(async () => { footerButton('Reset hint')!.click() })
+    await act(async () => { footerButton('Reset Hint')!.click() })
     await act(async () => { treeItem('environment.autoRecover').click() })
     expect([keep().value, keep().getAttribute('aria-invalid')]).toEqual(['9999', 'true'])
     await act(async () => { footerButton('Reset Page')!.click() })
@@ -547,23 +547,23 @@ describe('OptionsDialog & PropertyGrid fixes (H25, M18, M24, P13b)', () => {
     expect(panel()).toMatch(/^SQL Formatting/)
     const rule = host.querySelector('[data-rule="maxLineWidth"]')!
     await act(async () => { rule.dispatchEvent(new PointerEvent('pointerover', { bubbles: true })) })
-    expect(panel()).toMatch(/^Max line widthLayout rule\. Allowed: 40 to 240 cols\./)
+    expect(panel()).toMatch(/^Max Line WidthLayout rule\. Allowed: 40 to 240 cols\./)
     await act(async () => { rule.dispatchEvent(new PointerEvent('pointerout', { bubbles: true, relatedTarget: host })) })
     expect(panel()).toMatch(/^SQL Formatting/)
     const policy = host.querySelector('[data-setting="textEditor.sqlFormatting.parseFailurePolicy"]')!.closest('.options-form-row')!
     await act(async () => { policy.dispatchEvent(new PointerEvent('pointerover', { bubbles: true })) })
-    expect(panel()).toMatch(/^Parse failure policy/)
+    expect(panel()).toMatch(/^Parse Failure Policy/)
     await act(async () => { policy.dispatchEvent(new PointerEvent('pointerout', { bubbles: true, relatedTarget: host })) })
 
     // The rule with the focus stays described once the pointer leaves it; a setting under the pointer comes first.
     await act(async () => { rule.querySelector('input')!.focus() })
     await act(async () => { rule.dispatchEvent(new PointerEvent('pointerover', { bubbles: true })) })
     await act(async () => { rule.dispatchEvent(new PointerEvent('pointerout', { bubbles: true, relatedTarget: host })) })
-    expect(panel()).toMatch(/^Max line width/)
+    expect(panel()).toMatch(/^Max Line Width/)
     await act(async () => { policy.dispatchEvent(new PointerEvent('pointerover', { bubbles: true })) })
-    expect(panel()).toMatch(/^Parse failure policy/)
+    expect(panel()).toMatch(/^Parse Failure Policy/)
     await act(async () => { policy.dispatchEvent(new PointerEvent('pointerout', { bubbles: true, relatedTarget: host })) })
-    expect(panel()).toMatch(/^Max line width/)
+    expect(panel()).toMatch(/^Max Line Width/)
     await act(async () => { rule.querySelector('input')!.blur() })
     expect(panel()).toMatch(/^SQL Formatting/)
   })
@@ -616,7 +616,7 @@ describe('OptionsDialog & PropertyGrid fixes (H25, M18, M24, P13b)', () => {
 
   it('moves through the color theme cards with the arrow keys, from one tab stop', async () => {
     await mountOptions('environment.general')
-    const cards = () => [...host.querySelectorAll<HTMLButtonElement>(`[role="radiogroup"][aria-label="Color theme mode"] [role="radio"]`)]
+    const cards = () => [...host.querySelectorAll<HTMLButtonElement>(`[role="radiogroup"][aria-label="Color Theme Mode"] [role="radio"]`)]
     const key = (key: string) => act(async () => { document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })) })
     const at = () => [cards().findIndex(card => card.getAttribute('aria-checked') === 'true'), cards().findIndex(card => card.tabIndex === 0), cards().indexOf(document.activeElement as HTMLButtonElement)]
     expect(cards().filter(card => card.tabIndex === 0)).toHaveLength(1)
@@ -634,7 +634,7 @@ describe('OptionsDialog & PropertyGrid fixes (H25, M18, M24, P13b)', () => {
 
   it('moves past the tab style cards without choosing one, so customized values stay until Enter, Space or a click', async () => {
     await mountOptions('textEditor.editorTabAndStatusBar')
-    const cards = () => [...host.querySelectorAll<HTMLButtonElement>('[role="radiogroup"][aria-label="Active tab emphasis style"] [role="radio"]')]
+    const cards = () => [...host.querySelectorAll<HTMLButtonElement>('[role="radiogroup"][aria-label="Active Tab Emphasis Style"] [role="radio"]')]
     const wash = () => host.querySelector<HTMLInputElement>('input[data-setting="textEditor.editorTab.activeWashOpacity"]')!
     const key = (key: string) => act(async () => { document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })) })
     const chosen = () => cards().findIndex(card => card.getAttribute('aria-checked') === 'true')
@@ -678,9 +678,9 @@ describe('OptionsDialog & PropertyGrid fixes (H25, M18, M24, P13b)', () => {
       const press = async (button: HTMLElement) => { await act(async () => { button.focus() }); await act(async () => { button.click(); await Promise.resolve(); settle() }); return document.activeElement }
       await act(async () => { setInputValue(input(), 'C:/Z') })
       expect(await press(named('Add Folder'))).toBe(input())
-      expect(await press(named('Remove allowed folder C:/X'))).toBe(named('Remove allowed folder C:/Y'))
-      expect(await press(named('Remove allowed folder C:/Z'))).toBe(named('Remove allowed folder C:/Y'))
-      expect(await press(named('Remove allowed folder C:/Y'))).toBe(input())
+      expect(await press(named('Remove Allowed Folder C:/X'))).toBe(named('Remove Allowed Folder C:/Y'))
+      expect(await press(named('Remove Allowed Folder C:/Z'))).toBe(named('Remove Allowed Folder C:/Y'))
+      expect(await press(named('Remove Allowed Folder C:/Y'))).toBe(input())
 
       expect(await press(named('Save Policy'))).toBe(host)
       await act(async () => { save.resolve(status()) })
@@ -701,7 +701,7 @@ describe('OptionsDialog & PropertyGrid fixes (H25, M18, M24, P13b)', () => {
   it('chooses the run mode of the Remote Execution Host with the arrow keys, and asks for the account only a service has', async () => {
     // Without its IPC the section shows the fallback policy, which runs in the user's session.
     await act(async () => { root.render(createElement(SsisRemoteHostSection, { platform: 'win32' })) })
-    const cards = () => [...host.querySelectorAll<HTMLButtonElement>('[role="radiogroup"][aria-label="Host run mode"] [role="radio"]')]
+    const cards = () => [...host.querySelectorAll<HTMLButtonElement>('[role="radiogroup"][aria-label="Host Run Mode"] [role="radio"]')]
     const checked = () => cards().map(card => card.getAttribute('aria-checked'))
     expect(checked()).toEqual(['true', 'false'])
     expect(host.querySelector('#ssis-rhost-account')).toBeNull()
@@ -721,13 +721,17 @@ describe('OptionsDialog & PropertyGrid fixes (H25, M18, M24, P13b)', () => {
     expect(await press(footerButton('Apply')!)).toBe(footerButton('OK'))
     expect(footerButton('Apply')!.disabled).toBe(true)
     // Its Reset button goes once the row has its default.
-    expect(await press(host.querySelector<HTMLElement>('[aria-label="Reset Keep AutoRecover information for"]')!)).toBe(field('keepDays'))
+    expect(await press(host.querySelector<HTMLElement>('[aria-label="Reset Keep AutoRecover Information For"]')!)).toBe(field('keepDays'))
 
     await act(async () => { treeItem('environment.general').click() })
     const recent = host.querySelector<HTMLInputElement>('.options-page input[type="number"]')!
     await act(async () => { setInputValue(recent, '12') })
     const pill = host.querySelector<HTMLElement>('.options-modified-pill')!
     await act(async () => { pill.click() })
+    const crumb = () => host.querySelector<HTMLElement>('.options-search-crumb')!
+    const modifiedBack = await press(crumb()) as HTMLElement
+    expect(modifiedBack.textContent).toBe('Back to All Modified Settings')
+    expect(await press(modifiedBack)).toBe(crumb())
     const reverts = () => [...host.querySelectorAll<HTMLElement>('button[aria-label^="Revert "]')]
     expect(reverts()).toHaveLength(2)
     const second = reverts()[1]
@@ -737,9 +741,8 @@ describe('OptionsDialog & PropertyGrid fixes (H25, M18, M24, P13b)', () => {
     await act(async () => { pill.click() })
 
     await act(async () => { setInputValue(host.querySelector<HTMLInputElement>('[data-options-search] input, input[data-options-search]')!, 'time-out') })
-    const crumb = () => host.querySelector<HTMLElement>('.options-search-crumb')!
     const back = await press(crumb()) as HTMLElement
-    expect(back.textContent).toBe('Back to all search results')
+    expect(back.textContent).toBe('Back to All Search Results')
     expect(await press(back)).toBe(crumb())
   })
 
@@ -803,9 +806,9 @@ describe('OptionsDialog & PropertyGrid fixes (H25, M18, M24, P13b)', () => {
     const version = control<HTMLSelectElement>('targetServerVersion')
     await act(async () => { version.value = '130'; version.dispatchEvent(new Event('change', { bubbles: true })) })
     await act(async () => { match.click() })
-    await act(async () => { setInputValue(host.querySelector<HTMLInputElement>('[data-options-search] input, input[data-options-search]')!, 'Script for server version') })
+    await act(async () => { setInputValue(host.querySelector<HTMLInputElement>('[data-options-search] input, input[data-options-search]')!, 'Script for Server Version') })
     expect([...host.querySelectorAll('.options-page [data-setting]')]).toEqual([control('targetServerVersion')])
-    const reset = host.querySelector<HTMLElement>('[aria-label="Reset Script for server version"]')!
+    const reset = host.querySelector<HTMLElement>('[aria-label="Reset Script for Server Version"]')!
     await act(async () => { reset.focus() })
     await act(async () => { reset.click() })
     expect(document.activeElement).toBe(host.querySelector('.options-search-crumb'))
@@ -820,7 +823,7 @@ describe('OptionsDialog & PropertyGrid fixes (H25, M18, M24, P13b)', () => {
     await act(async () => { version.value = '130'; version.dispatchEvent(new Event('change', { bubbles: true })) })
     await act(async () => { match.click() })
     expect(version.disabled).toBe(true)
-    const reset = host.querySelector<HTMLElement>('[aria-label="Reset Script for server version"]')!
+    const reset = host.querySelector<HTMLElement>('[aria-label="Reset Script for Server Version"]')!
     await act(async () => { reset.focus() })
     await act(async () => { reset.click() })
     expect(version.value).toBe('160')
@@ -838,7 +841,7 @@ describe('OptionsDialog & PropertyGrid fixes (H25, M18, M24, P13b)', () => {
     expect(production.selectedOptions[0].text).toBe('Recommended')
     expect(production.getAttribute('aria-description')).toContain('unscoped DML, destructive DDL, dynamic SQL and statements that could not be parsed')
     // Search shows rows of several pages, so each says it.
-    await act(async () => { setInputValue(host.querySelector<HTMLInputElement>('[data-options-search] input, input[data-options-search]')!, 'Production connections') })
+    await act(async () => { setInputValue(host.querySelector<HTMLInputElement>('[data-options-search] input, input[data-options-search]')!, 'Production Connections') })
     expect(host.querySelector('.options-row-title .options-badge')?.textContent).toBe('Next execution')
   })
 
@@ -1380,12 +1383,12 @@ describe('OptionsDialog & PropertyGrid fixes (H25, M18, M24, P13b)', () => {
       })
       expect(profileSelect.title).toBe(longName)
       expect(host.querySelector<HTMLSelectElement>('#sql-fmt-extends-select')!.title).toBe('Varia Calm Pro')
-      expect(host.querySelector<HTMLSelectElement>('[aria-label="Global default formatting profile"]')!.title).toBe(longName)
-      expect(host.querySelector<HTMLSelectElement>('[aria-label="T-SQL default formatting profile"]')!.title).toBe(longName)
+      expect(host.querySelector<HTMLSelectElement>('[aria-label="Global Default Formatting Profile"]')!.title).toBe(longName)
+      expect(host.querySelector<HTMLSelectElement>('[aria-label="T-SQL Default Formatting Profile"]')!.title).toBe(longName)
 
       const renameButton = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('Rename'))!
       await act(async () => { renameButton.click() })
-      const renameInput = document.querySelector<HTMLInputElement>('input[aria-label="Rename profile"]')!
+      const renameInput = document.querySelector<HTMLInputElement>('input[aria-label="Rename Profile"]')!
       expect(renameInput).not.toBeNull()
       expect(renameInput.selectionStart).toBe(0)
       expect(renameInput.selectionEnd).toBe(longName.length)

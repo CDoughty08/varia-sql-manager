@@ -468,7 +468,7 @@ describe('Dual Dockview root preservation & PixiJS ticker pause', () => {
     expect(text).toContain('Import from SSISDB / .ispac')
     expect(text).toContain('Open Standalone .dtsx')
     expect(text).toContain('No recent solutions or projects yet')
-    expect(text).toContain('Local Toolchain & Runtime Readiness')
+    expect(text).toContain('Local toolchain & runtime readiness')
     expect(text).toContain('.NET 11 SDK (MSBuild)')
     expect(text).toContain('Varia.SsisHost (net48 x64)')
     // Nothing has looked for the SDK or the runtime yet, so neither card claims to be ready.

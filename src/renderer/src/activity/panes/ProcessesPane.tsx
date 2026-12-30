@@ -82,7 +82,7 @@ export default function ProcessesPane({ state, handle, snapshot, facts, labelled
       <button type="button" className="activity-tool icon-only" disabled={activeFilters(filter) === 0 && !drafting}
         onMouseDown={event => event.preventDefault()}
         onClick={clearFilters}
-        aria-label="Clear filters" title="Clear filters: the view, the filter box and the column filters">
+        aria-label="Clear Filters" title="Clear filters: the view, the filter box and the column filters">
         <Icon name="clear-all" />
       </button>
       <PlanTools state={state} rows={sessionRows} />
@@ -126,6 +126,6 @@ function FilterBox({ id, value, clearSeq, onCommit, onDraft }: { readonly id: st
   const keyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.key === 'Enter') { event.preventDefault(); onCommit(draft) }
   }
-  return <SearchField id={`activity-${id}-processes-filter`} className="activity-filter-box" label="Filter sessions" spellCheck={false} placeholder="Filter sessions" value={draft} maxLength={activityLimits.filterText}
-    title={`Filter sessions${draft ? `: ${draft}` : ''}\nMatches ${(sessions.textColumns ?? []).map(columnCaption).join(', ')}`} onChange={change} onKeyDown={keyDown} onBlur={() => { if (draft !== value) onCommit(draft) }} />
+  return <SearchField id={`activity-${id}-processes-filter`} className="activity-filter-box" label="Filter Sessions" spellCheck={false} placeholder="Filter Sessions" value={draft} maxLength={activityLimits.filterText}
+    title={`Filter Sessions${draft ? `: ${draft}` : ''}\nMatches ${(sessions.textColumns ?? []).map(columnCaption).join(', ')}`} onChange={change} onKeyDown={keyDown} onBlur={() => { if (draft !== value) onCommit(draft) }} />
 }

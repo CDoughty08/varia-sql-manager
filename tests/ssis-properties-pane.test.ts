@@ -528,7 +528,7 @@ describe('SsisPropertiesPane & ProjectParamsTab integration', () => {
 
     // What the package cannot take is said, however it was typed.
     accepted = true
-    await act(async () => { [...host.querySelectorAll('button')].find(item => item.getAttribute('aria-label') === 'Edit expression for Expression')!.click(); await Promise.resolve() })
+    await act(async () => { [...host.querySelectorAll('button')].find(item => item.getAttribute('aria-label') === 'Edit Expression for Expression')!.click(); await Promise.resolve() })
     expect(host.querySelector('[role="alert"]')?.textContent).toBe('Expression: Too long.')
     const field = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Expression"]')!
     act(() => {
@@ -1273,7 +1273,7 @@ describe('PR 2 round-1 review regression guards', () => {
       dispDf = store.registerLiveSource(dfLive)
       store.select({ kind: 'executable', packageId: 'pkg-1', projectId: 'proj-1', executableId: 'exec-1', executableName: 'Exec SQL A' })
     })
-    const pickerSelect = host.querySelector('select[aria-label="Inspected SSIS object"]') as HTMLSelectElement
+    const pickerSelect = host.querySelector('select[aria-label="Inspected SSIS Object"]') as HTMLSelectElement
     expect([...pickerSelect.options].some(o => o.textContent?.includes('OLE DB Source'))).toBe(true)
     // Choosing one there tells the open designer to select it too, but not while pinned.
     const choose = (value: string) => act(() => { pickerSelect.value = value; pickerSelect.dispatchEvent(new Event('change', { bubbles: true })) })
@@ -1293,7 +1293,7 @@ describe('PR 2 round-1 review regression guards', () => {
     act(() => {
       store.select({ kind: 'constraint', packageId: 'pkg-1', projectId: 'proj-1', constraintId: 'pc-1', constraintName: 'Constraint' })
     })
-    const fxBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Edit expression for Expression"]')!
+    const fxBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Edit Expression for Expression"]')!
     expect(fxBtn).not.toBeNull()
     await act(async () => { fxBtn.click(); await Promise.resolve() })
     expect(history.current.precedenceConstraints[0]!.expression).toBe('@[User::Rows] > 0')

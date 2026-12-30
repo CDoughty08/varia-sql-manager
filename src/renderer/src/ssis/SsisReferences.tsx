@@ -16,7 +16,7 @@ import { idleReferences } from './SsisPropertiesService'
 
 /** The section's words, in one place for its tests. */
 export const referencesText = {
-  add: 'Add reference',
+  add: 'Add Reference',
   remove: 'Remove',
   empty: 'This project references no environments. Add one to run its packages with an environment\'s variables.',
   bound: (count: number, cut = false) => `${cut ? 'At least ' : ''}${formatCount(count)} ${count === 1 ? 'parameter is' : 'parameters are'} bound to environment variables.`,
@@ -186,7 +186,7 @@ function AddPanel({ documentId, model }: { readonly documentId: string; readonly
         {choice && model.truncated && <div className="ssis-properties-note">{referencesText.partial}</div>}</div>
     </div>
     <div className="ssis-references-actions">
-      <button type="button" className="primary" disabled={!choice || taken || !service.canEditReferences(documentId)} onClick={() => void service.confirmAddReference(documentId)}>Add reference</button>
+      <button type="button" className="primary" disabled={!choice || taken || !service.canEditReferences(documentId)} onClick={() => void service.confirmAddReference(documentId)}>Add Reference</button>
       <button type="button" onClick={() => service.closeReferencePanels(documentId)}>Cancel</button>
     </div>
   </div>
@@ -199,8 +199,8 @@ function RemoveQuestion({ documentId, model, referenceId }: { readonly documentI
   const reference = model.references.find(item => item.id === referenceId)
   if (!reference) return null
   const lost = lostByRemoving(model, referenceId)
-  return <CatalogQuestion documentId={documentId} label="Remove reference" opened={documents[documentId]?.references.opened} onClose={() => service.closeReferencePanels(documentId)}
-    onSubmit={() => void service.confirmRemoveReference(documentId)} submitLabel="Remove reference" submitDisabled={!service.canEditReferences(documentId)}>
+  return <CatalogQuestion documentId={documentId} label="Remove Reference" opened={documents[documentId]?.references.opened} onClose={() => service.closeReferencePanels(documentId)}
+    onSubmit={() => void service.confirmRemoveReference(documentId)} submitLabel="Remove Reference" submitDisabled={!service.canEditReferences(documentId)}>
     <p><strong>{referencesText.removeQuestion(displayText(referenceName(reference)))}</strong></p>
     {lost.length ? <><p>{referencesText.removeLoses(lost.length)}</p><ul>{lost.map(binding => <li key={bindingName(binding)}><bdi>{displayText(bindingName(binding))}</bdi> (variable <code>{displayText(binding.variable)}</code>)</li>)}</ul><p>{referencesText.removeKeeps}</p></>
       : <p>{referencesText.removeSafe}</p>}

@@ -93,7 +93,7 @@ const managerInputId = (documentId: string, objectType: 20 | 30, name: string) =
 const overrideInputId = (documentId: string, rowId: string) => `${documentId}-override-${rowId}`
 const customLoggingInputId = (documentId: string) => `${documentId}-custom-logging`
 /** The field's label, by which the list of needed values names it too. */
-const customLevelName = 'Customized level'
+const customLevelName = 'Customized Level'
 const dumpCodeInputId = (documentId: string) => `${documentId}-dump-code`
 
 /** What the run still needs, in the order its pages list it, each once: a required secret a preset left out is one entry. */
@@ -105,7 +105,7 @@ function neededValues(state: SsisExecutePackageState, missing: readonly MissingP
     advancedNeeded.push({ key: 'advanced:customLogging', name: customLevelName, secret: false, invalid: false, tab: 'advanced', inputId: customLoggingInputId(state.id) })
   }
   if (state.draft.dumpOnEvent && !isValidDumpEventCode(state.draft.dumpEventCode)) {
-    advancedNeeded.push({ key: 'advanced:dumpEventCode', name: 'Event code', secret: false, invalid: true, tab: 'advanced', inputId: dumpCodeInputId(state.id) })
+    advancedNeeded.push({ key: 'advanced:dumpEventCode', name: 'Event Code', secret: false, invalid: true, tab: 'advanced', inputId: dumpCodeInputId(state.id) })
   }
   return [
     ...[
@@ -116,7 +116,7 @@ function neededValues(state: SsisExecutePackageState, missing: readonly MissingP
         key: parameterOverrideKey(objectType, parameter.name), name: parameter.name, tab: 'connections' as const, inputId: managerInputId(state.id, objectType, parameter.name), manager: `${group.objectType}:${group.name}`
       }))).filter(item => needs(item.key)),
       ...state.draft.propertyOverrides.filter(row => state.pendingPresetPropertySecretIds.includes(row.id))
-        .map(row => ({ key: `override:${row.id}`, name: row.path || 'Property override', tab: 'advanced' as const, inputId: overrideInputId(state.id, row.id) }))
+        .map(row => ({ key: `override:${row.id}`, name: row.path || 'Property Override', tab: 'advanced' as const, inputId: overrideInputId(state.id, row.id) }))
     ].map(item => ({ ...item, secret: item.tab === 'advanced' || secrets.has(item.key), invalid: invalid.has(item.key) })),
     ...advancedNeeded
   ]
@@ -170,11 +170,11 @@ function ParametersTab({ state, model, service, regular, invalid, reference, rev
   if (regular.length === 0) return <EmptyState icon="symbol-parameter" title="No parameters" detail="This package and its project declare no regular parameters." />
   return <div className="ssis-exec-panel" ref={root}>
     <div className="ssis-exec-toolbar" style={{ '--ssis-exec-count': `${formatCount(regular.length).length}ch` } as CSSProperties}>
-      <SearchField className="ssis-exec-search" placeholder="Filter parameters" label="Filter parameters" spellCheck={false} value={search} onChange={setSearch} />
-      <Chip label="Overridden only" count={overrideCount} pressed={overriddenOnly} onToggle={() => setOverriddenOnly(!overriddenOnly)} />
-      <button type="button" className="ssis-tool" disabled={state.executing || (overrideCount === 0 && regularPendingSecretKeys.length === 0)} onClick={resetRegular}><Icon name="discard" />Reset overrides</button>
+      <SearchField className="ssis-exec-search" placeholder="Filter parameters" label="Filter Parameters" spellCheck={false} value={search} onChange={setSearch} />
+      <Chip label="Overridden Only" count={overrideCount} pressed={overriddenOnly} onToggle={() => setOverriddenOnly(!overriddenOnly)} />
+      <button type="button" className="ssis-tool" disabled={state.executing || (overrideCount === 0 && regularPendingSecretKeys.length === 0)} onClick={resetRegular}><Icon name="discard" />Reset Overrides</button>
     </div>
-    {rows.length === 0 ? <EmptyState icon="filter" title="No matching parameters" detail="Adjust the search text or clear Overridden only." />
+    {rows.length === 0 ? <EmptyState icon="filter" title="No matching parameters" detail="Adjust the search text or clear Overridden Only." />
       : <div className="properties-table ssis-exec-table-wrap" tabIndex={0}>
         <table className="object-dialog-grid ssis-exec-table" aria-label="Package and project parameters">
           <thead>
@@ -215,7 +215,7 @@ function ParametersTab({ state, model, service, regular, invalid, reference, rev
                   {needsSecret
                     ? <button type="button" className="ssis-tool" disabled={state.executing}
                         title="Skip the preset's secret and keep the catalog or default value"
-                        onClick={() => service.dismissPendingPresetSecret(state.id, key)}>Use default</button>
+                        onClick={() => service.dismissPendingPresetSecret(state.id, key)}>Use Default</button>
                     : <button type="button" className="ssis-tool" disabled={!overridden || state.executing} onClick={() => service.setOverride(state.id, key, undefined)}>Reset</button>}
                 </td>
               </tr>
@@ -305,7 +305,7 @@ function ConnectionManagersTab({ state, model, service, groups, invalid, referen
                   {needsSecret
                     ? <button type="button" className="ssis-tool" disabled={state.executing}
                         title="Skip the preset's secret and keep the catalog or default value"
-                        onClick={() => service.dismissPendingPresetSecret(state.id, key)}>Use default</button>
+                        onClick={() => service.dismissPendingPresetSecret(state.id, key)}>Use Default</button>
                     : <button type="button" className="ssis-tool" disabled={!overridden || state.executing} onClick={() => service.setOverride(state.id, key, undefined)}>Reset</button>}
                 </td>
               </tr>
@@ -347,7 +347,7 @@ function AdvancedTab({ state, model, service, reveal, onRevealed }: RevealProps 
     <section className="ssis-exec-section" aria-label="Logging">
       <h3 className="properties-group-title">Logging</h3>
       <div className="properties-fields">
-        <PropertyField id={loggingId} label="Logging level:">
+        <PropertyField id={loggingId} label="Logging Level:">
           <select id={loggingId} className="property-input" disabled={state.executing} value={draft.loggingLevel}
             onChange={event => update({ loggingLevel: Number(event.target.value) })}>
             {loggingLevels.map(level => <option key={level.code} value={level.code}>{level.label}</option>)}
@@ -378,7 +378,7 @@ function AdvancedTab({ state, model, service, reveal, onRevealed }: RevealProps 
         <span>Dump on events</span>
       </label>
       {draft.dumpOnEvent && <div className="properties-fields">
-        <PropertyField id={dumpCodeId} label="Event code:" error={dumpCodeInvalid ? 'Enter one or more hex (0x…) or integer event codes separated by semicolons.' : undefined}>
+        <PropertyField id={dumpCodeId} label="Event Code:" error={dumpCodeInvalid ? 'Enter one or more hex (0x…) or integer event codes separated by semicolons.' : undefined}>
           <input id={dumpCodeId} className="property-input" type="text" maxLength={256} placeholder="0xC0010001;0x80040E4D" spellCheck={false} disabled={state.executing}
             value={draft.dumpEventCode} onChange={event => update({ dumpEventCode: event.target.value })} />
         </PropertyField>
@@ -396,7 +396,7 @@ function AdvancedTab({ state, model, service, reveal, onRevealed }: RevealProps 
         ? <p className="field-note">{onlineWorkers === undefined ? 'Scale Out is available on this server.' : `${onlineWorkers} Scale Out ${onlineWorkers === 1 ? 'worker' : 'workers'} online.`}</p>
         : <p className="field-note">Scale Out is not available on this server.</p>}
       {draft.runInScaleOut && <div className="properties-fields">
-        <PropertyField id={retryId} label="Retry count:">
+        <PropertyField id={retryId} label="Retry Count:">
           <input id={retryId} className="property-input" type="number" min={0} max={100} disabled={state.executing} value={draft.retryCount}
             onChange={event => update({ retryCount: Math.max(0, Math.min(100, Number.parseInt(event.target.value || '0', 10) || 0)) })} />
         </PropertyField>
@@ -409,7 +409,7 @@ function AdvancedTab({ state, model, service, reveal, onRevealed }: RevealProps 
         <h3 className="properties-group-title">Property overrides</h3>
         <button type="button" ref={addOverride} className="ssis-tool" disabled={state.executing || draft.propertyOverrides.length >= ssisLimits.executePropertyOverrides}
           onClick={() => { adding.current = true; service.addPropertyOverride(state.id) }}>
-          <Icon name="add" />Add override
+          <Icon name="add" />Add Override
         </button>
       </div>
       {draft.propertyOverrides.length === 0
@@ -418,7 +418,7 @@ function AdvancedTab({ state, model, service, reveal, onRevealed }: RevealProps 
           <table className="object-dialog-grid ssis-exec-table" aria-label="Property overrides">
             <thead>
               <tr>
-                <th scope="col">Property path</th>
+                <th scope="col">Property Path</th>
                 <th scope="col">Value</th>
                 <th scope="col" data-wrap="never" data-column="word">Sensitive</th>
                 <th scope="col" data-wrap="never" data-column="action">Action</th>
@@ -430,12 +430,12 @@ function AdvancedTab({ state, model, service, reveal, onRevealed }: RevealProps 
                 return <tr key={row.id} data-missing={needsSecret ? true : undefined}>
                 <td>
                   <input type="text" className="property-input ssis-exec-input" spellCheck={false} maxLength={ssisLimits.propertyPath} disabled={state.executing}
-                    placeholder="\Package\…" aria-label="Property path" value={row.path}
+                    placeholder="\Package\…" aria-label="Property Path" value={row.path}
                     onChange={event => service.updatePropertyOverride(state.id, row.id, { path: event.target.value })} />
                 </td>
                 <td>
                   <input id={overrideInputId(state.id, row.id)} type={row.sensitive ? 'password' : 'text'} className="property-input ssis-exec-input" spellCheck={false} autoComplete="off" maxLength={ssisLimits.value} disabled={state.executing}
-                    aria-label="Override value" aria-invalid={needsSecret || undefined}
+                    aria-label="Override Value" aria-invalid={needsSecret || undefined}
                     placeholder={needsSecret ? 'Secret required from preset' : undefined}
                     value={row.value}
                     onChange={event => service.updatePropertyOverride(state.id, row.id, { value: event.target.value })} />
@@ -700,7 +700,7 @@ export default function SsisExecutePackage({ documentId }: { readonly documentId
   }
 
   const verbs: Verb[] = [
-    { command: 'ssis.runExecutePackage', args: { tabId: documentId }, label: running ? 'Start another execution' : 'Execute', emphasis: 'primary' },
+    { command: 'ssis.runExecutePackage', args: { tabId: documentId }, label: running ? 'Start Another Execution' : 'Execute', emphasis: 'primary' },
     { command: 'ssis.refreshExecutePackage', args: { tabId: documentId }, label: 'Refresh' }
   ]
 
@@ -722,7 +722,7 @@ export default function SsisExecutePackage({ documentId }: { readonly documentId
   const overrideCount = Object.keys(state.draft.overrides).length
   const facts: Fact[] = model ? [
     { label: 'Parameters', value: `${partitioned.parameters.length}` },
-    { label: 'Connection managers', value: `${partitioned.connectionManagers.length}` },
+    { label: 'Connection Managers', value: `${partitioned.connectionManagers.length}` },
     { label: 'Runtime', value: state.draft.use32bit ? '32-bit' : '64-bit' },
     // Last, where the width its count may grow to is kept (styles.css) without showing.
     { label: 'Overrides', value: `${overrideCount}` }
@@ -782,7 +782,7 @@ export default function SsisExecutePackage({ documentId }: { readonly documentId
             onChange={event => service.updateDraft(documentId, { useEnvironment: event.target.checked })} />
           <span>Environment</span>
         </label>
-        <select id={envId} className="property-input ssis-exec-env" aria-label="Environment reference"
+        <select id={envId} className="property-input ssis-exec-env" aria-label="Environment Reference"
           disabled={state.executing || !state.draft.useEnvironment || model.references.length === 0}
           value={state.draft.referenceId ?? ''}
           onChange={event => service.updateDraft(documentId, { referenceId: event.target.value ? Number(event.target.value) : null })}>
@@ -808,12 +808,12 @@ export default function SsisExecutePackage({ documentId }: { readonly documentId
           </button>
           {presetsOpen && (() => {
             const portalTarget = presetsTriggerRef.current?.ownerDocument?.body ?? (typeof document !== 'undefined' ? document.body : null)
-            const popover = <div ref={presetsPopoverRef} id={presetsId} className="state-chip-popover ssis-exec-presets-popover" role="dialog" aria-label="Parameter presets"
+            const popover = <div ref={presetsPopoverRef} id={presetsId} className="state-chip-popover ssis-exec-presets-popover" role="dialog" aria-label="Parameter Presets"
               style={popoverPos ? { top: `${popoverPos.top}px`, left: `${popoverPos.left}px` } : undefined}
               onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closePresets(true) } }}>
               <div className="ssis-exec-presets-save">
                 <input type="text" className="property-input" maxLength={ssisPresetLimits.presetNameChars}
-                  placeholder="New preset name…" aria-label="Preset name" value={presetNameInput}
+                  placeholder="Preset Name…" aria-label="Preset Name" value={presetNameInput}
                   onChange={event => setPresetNameInput(event.target.value)}
                   onKeyDown={event => {
                     if (event.key === 'Enter' && !missingEnvironment && presetNameInput.trim().length > 0) {
@@ -841,7 +841,7 @@ export default function SsisExecutePackage({ documentId }: { readonly documentId
                             {secretCount > 0 ? ` · ${secretCount} secret${secretCount === 1 ? '' : 's'}` : ''}
                           </span>
                         </button>
-                        <button type="button" className="ssis-tool" aria-label={`Delete preset ${preset.name}`}
+                        <button type="button" className="ssis-tool" aria-label={`Delete Preset ${preset.name}`}
                           onClick={() => void service.deletePreset(documentId, preset.id)}>
                           <Icon name="trash" />
                         </button>
@@ -897,7 +897,7 @@ export default function SsisExecutePackage({ documentId }: { readonly documentId
 
   return <DocumentFrame id={`ssis-execute-${documentId}`} title={displayText(state.package)} subtitle="Execute Package"
     tools={service.hasOtherStart(state)
-      ? <button type="button" className="ssis-tool" onClick={() => service.open(state)}>Review previous start</button>
+      ? <button type="button" className="ssis-tool" onClick={() => service.open(state)}>Review Previous Start</button>
       : running && <button type="button" className="ssis-tool" onClick={() => openRun(running)}>Running #{running}</button>}
     crumbs={crumbs} state={<span className="ssis-exec-state">{headerState}</span>} verbs={verbs} facts={facts} banner={banner} body={body}
     frame={frame} onFrame={onFrame} attributes={{ 'data-ssis-execute': documentId }}

@@ -642,7 +642,7 @@ describe("the job document's Steps page", () => {
     // Without the API (a test workbench) the step says so; a T-SQL step never asks.
     jobDocuments.updateStep(id, 's1', { subsystem: 'CmdExec' })
     expect(await jobDocuments.loadStepScript(id, 's1')).toBeUndefined()
-    expect(jobDocuments.get(id)?.stepFile).toMatchObject({ key: 's1', failure: 'Load from file is not available here.' })
+    expect(jobDocuments.get(id)?.stepFile).toMatchObject({ key: 's1', failure: 'Load from File is not available here.' })
     Object.assign(fixture.api, { openAgentStepScript: open })
     expect(await jobDocuments.loadStepScript(id, 's2')).toBeUndefined()
     expect(open).not.toHaveBeenCalled()
@@ -832,7 +832,7 @@ describe("the job document's Steps page", () => {
     expect(commands.isEnabled('agentJob.moveStepDown', { tabId: id })).toBe(false)
     await commands.execute('agentJob.moveStepUp', { tabId: id }, 'keybinding')
     expect(keys(jobDocuments, id)).toEqual(['s2', 's3', 's1'])
-    // A Flow step menu's Move up and Move down act on the menu's step, as its other items do, not on the selected one.
+    // A Flow step menu's Move Up and Move Down act on the menu's step, as its other items do, not on the selected one.
     const target = { kind: 'agentStep', tabId: id, key: 's2' } as const
     expect(jobDocuments.selectedStep(id)?.key).toBe('s3')
     expect(commands.isEnabled('agentJob.moveStepUp', { tabId: id, target })).toBe(false)
@@ -862,41 +862,41 @@ describe("the job document's Steps page", () => {
     expect(jobDocuments.get(id)?.draft?.steps.steps[1]).toMatchObject({ onFail: 4, onFailTarget: 's1' })
     jobDocuments.setStepAction(id, 's1', 'fail', 1)
     expect(jobDocuments.get(id)?.draft?.steps.steps[0]).toMatchObject({ onFail: 1, onFailTarget: undefined })
-    // Add step after: just below the step, selected.
+    // Add Step After: just below the step, selected.
     jobDocuments.addStepAfter(id, 's1', 'CmdExec')
     expect(keys(jobDocuments, id)).toEqual(['s1', 'n1', 's2', 's3'])
     expect(jobDocuments.selectedStep(id)).toMatchObject({ key: 'n1', subsystem: 'CmdExec' })
-    // Make Start step and the last step's Quit, as the Flow checks offer them.
+    // Make Start Step and the last step's Quit, as the Flow checks offer them.
     jobDocuments.applyFlowFix(id, 's2', { kind: 'makeStart' })
     expect(jobDocuments.get(id)?.draft?.steps.startKey).toBe('s2')
     jobDocuments.applyFlowFix(id, 's3', { kind: 'quit', which: 'success', success: false })
     expect(jobDocuments.get(id)?.draft?.steps.steps[3]).toMatchObject({ key: 's3', onSuccess: 2 })
-    // Start job at this step: a saved step by its saved name; a new one cannot be started yet.
+    // Start Job at This Step: a saved step by its saved name; a new one cannot be started yet.
     expect(jobDocuments.canStartAtStep(id, 'n1')).toBe(false)
     expect(jobDocuments.canStartAtStep(id, 's2')).toBe(true)
     await jobDocuments.startAtStep(id, 's2')
     expect(executes().at(-1)).toMatchObject({ action: 'startJob', stepName: 'Load' })
   })
-  it('opens the step menu with On success, On failure and Add step after from the draft on Windows and Linux, and pickers on macOS', async () => {
+  it('opens the step menu with On Success, On Failure and Add Step After from the draft on Windows and Linux, and pickers on macOS', async () => {
     const { jobDocuments, menus, commands, quickInput } = opened(stepped())
     const id = jobDocuments.openJob('c1', 'Nightly load')
     await settled()
     const target = { kind: 'agentStep', tabId: id, key: 's2' } as const
     const items = menus.resolve('agent.steps.context', target)
     const titles = (list: typeof items) => list.map(item => item.kind === 'separator' ? '-' : item.title)
-    expect(titles(items)).toEqual(['Edit step', 'Start job at this step', 'Make Start step', '-', 'On success', 'On failure', '-', 'Add step after', 'Move up', 'Move down', '-', 'Delete step'])
-    const failure = items.find(item => item.kind === 'submenu' && item.title === 'On failure')
-    if (failure?.kind !== 'submenu') throw new Error('no On failure submenu')
-    expect(titles(failure.items)).toEqual(['Go to the next step (3 · Notify)', '-', 'Go to step 1: Extract', 'Go to step 3: Notify', '-', 'Quit the job reporting success', 'Quit the job reporting failure'])
-    expect(failure.items.filter(item => item.kind === 'command' && item.checked).map(item => item.kind === 'command' && item.title)).toEqual(['Quit the job reporting failure'])
+    expect(titles(items)).toEqual(['Edit Step', 'Start Job at This Step', 'Make Start Step', '-', 'On Success', 'On Failure', '-', 'Add Step After', 'Move Up', 'Move Down', '-', 'Delete Step'])
+    const failure = items.find(item => item.kind === 'submenu' && item.title === 'On Failure')
+    if (failure?.kind !== 'submenu') throw new Error('no On Failure submenu')
+    expect(titles(failure.items)).toEqual(['Go to the Next Step (3 · Notify)', '-', 'Go to Step 1: Extract', 'Go to Step 3: Notify', '-', 'Quit the Job Reporting Success', 'Quit the Job Reporting Failure'])
+    expect(failure.items.filter(item => item.kind === 'command' && item.checked).map(item => item.kind === 'command' && item.title)).toEqual(['Quit the Job Reporting Failure'])
     // Picking an item sets the action on the menu's step, not the selected one.
-    const goTo = failure.items.find(item => item.kind === 'command' && item.title === 'Go to step 1: Extract')
+    const goTo = failure.items.find(item => item.kind === 'command' && item.title === 'Go to Step 1: Extract')
     if (goTo?.kind !== 'command') throw new Error('no item')
     expect(jobDocuments.selectedStep(id)?.key).toBe('s1')
     await commands.execute(goTo.id, goTo.args, 'menu')
     expect(jobDocuments.get(id)?.draft?.steps.steps[1]).toMatchObject({ key: 's2', onFail: 4, onFailTarget: 's1' })
-    const add = items.find(item => item.kind === 'submenu' && item.title === 'Add step after')
-    if (add?.kind !== 'submenu') throw new Error('no Add step after submenu')
+    const add = items.find(item => item.kind === 'submenu' && item.title === 'Add Step After')
+    if (add?.kind !== 'submenu') throw new Error('no Add Step After submenu')
     expect(titles(add.items)).toEqual(['T-SQL', 'PowerShell', 'CmdExec', 'SSIS'])
     const cmd = add.items.find(item => item.kind === 'command' && item.title === 'CmdExec')
     if (cmd?.kind !== 'command') throw new Error('no CmdExec')
@@ -916,17 +916,17 @@ describe("the job document's Steps page", () => {
     jobDocuments.openStepEditor(scratch, left()[0]!)
     jobDocuments.deleteStepOf(scratch, left()[0]!)
     expect([left(), jobDocuments.get(scratch)?.stepEditor]).toEqual([[], undefined])
-    // The picker lists the same choices (macOS's On failure…, and a port dropped on empty space).
+    // The picker lists the same choices (macOS's On Failure…, and a port dropped on empty space).
     await commands.execute('agentJob.pickStepOnFailure', { tabId: id, target }, 'menu')
-    expect(quickInput.getSnapshot()).toMatchObject({ visible: true, ariaLabel: 'Step 2: On failure' })
+    expect(quickInput.getSnapshot()).toMatchObject({ visible: true, ariaLabel: 'Step 2: On Failure' })
   })
   it('places macOS\'s step pickers where Windows and Linux have the submenus', async () => {
     const fixture = workbenchFixture({ platform: 'darwin' })
     cleanups.push(() => fixture.dispose())
     const items = fixture.menus.resolve('agent.steps.context', { kind: 'agentStep', tabId: 'none', key: 's1' })
-    expect(items.map(item => item.kind === 'separator' ? '-' : item.title)).toEqual(['Edit step', 'Start job at this step', 'Make Start step', '-', 'On success…', 'On failure…', '-', 'Add step after…', 'Move up', 'Move down', '-', 'Delete step'])
+    expect(items.map(item => item.kind === 'separator' ? '-' : item.title)).toEqual(['Edit Step', 'Start Job at This Step', 'Make Start Step', '-', 'On Success…', 'On Failure…', '-', 'Add Step After…', 'Move Up', 'Move Down', '-', 'Delete Step'])
   })
-  it('keeps the step menu\'s edits, Enter and the drop picker with the backend lost; Start job at this step needs it', () => {
+  it('keeps the step menu\'s edits, Enter and the drop picker with the backend lost; Start Job at This Step needs it', () => {
     const local = ['agentJob.editStep', 'agentJob.makeStartStep', 'agentJob.setStepAction', 'agentJob.pickStepOnSuccess', 'agentJob.pickStepOnFailure',
       'agentJob.addStepAfter', 'agentJob.pickStepToAdd', 'agentJob.deleteStep', 'agentJob.moveStepUp', 'agentJob.moveStepDown'] as const
     const lost = { activeDocumentIsAgentJob: true, backendReady: false }

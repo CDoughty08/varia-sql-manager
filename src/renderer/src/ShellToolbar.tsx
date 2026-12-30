@@ -50,7 +50,7 @@ export default function StandardToolbar({ covered = false }: { readonly covered?
   return <div className="header-toolbar" role="toolbar" aria-label="Standard" inert={covered}>
     <ToolButton id="connection.connect" icon="plug" name="Connect" title="Connect to Server…" />
     <span className="toolbar-divider" aria-hidden="true" />
-    <ToolButton id="file.new" icon="new-file" name="New query" title="New Query" />
+    <ToolButton id="file.new" icon="new-file" name="New Query" title="New Query" />
     <ToolButton id="file.open" icon="folder-opened" name="Open" title="Open File…" fold={2} />
     <ToolButton id="file.save" icon="save" name="Save" title="Save" dirty={dirty} fold={2} />
     <ToolButton id="file.saveAll" icon="save-all" name="Save All" title="Save All" fold={1} />

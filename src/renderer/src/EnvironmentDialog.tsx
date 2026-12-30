@@ -45,7 +45,7 @@ export function EnvironmentField({ id, value, disabled, controlClassName, onChan
       {environmentPresets.map(preset => <option key={preset} value={preset}>{preset}</option>)}
       <option value="custom">Custom…</option>
     </select>
-    {custom && <input id={`${id}-custom`} className={controlClassName} aria-label="Custom environment label" placeholder="Label, such as UAT" maxLength={maxEnvironmentLength} disabled={disabled} autoComplete="off" spellCheck={false}
+    {custom && <input id={`${id}-custom`} className={controlClassName} aria-label="Custom Environment Label" placeholder="Label, such as UAT" maxLength={maxEnvironmentLength} disabled={disabled} autoComplete="off" spellCheck={false}
       value={value ?? ''} onChange={event => emit(event.target.value)} />}
   </div>
 }

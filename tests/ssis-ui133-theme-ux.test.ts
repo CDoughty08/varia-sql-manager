@@ -181,7 +181,7 @@ describe('UI-559 (#1787): Zero-shift trust controls in Overview card and no in-f
 
     const trustTile = host.querySelector('[role="group"][aria-label*="Workspace trust"]')
     expect(trustTile).not.toBeNull()
-    const trustBtn = [...trustTile!.querySelectorAll('button')].find(b => b.textContent?.includes('Trust Folder'))!
+    const trustBtn = [...trustTile!.querySelectorAll('button')].find(b => b.textContent?.includes('Trust folder'))!
     expect(trustBtn).not.toBeNull()
     expect(trustBtn.disabled).toBe(false)
     act(() => { trustBtn.click() })
@@ -191,7 +191,7 @@ describe('UI-559 (#1787): Zero-shift trust controls in Overview card and no in-f
     studioSnap = makeStudioSnap({ ...untrustedWorkspace, trusted: true })
     act(() => { for (const fn of listeners) fn() })
     const trustedTile = host.querySelector('[role="group"][aria-label*="Workspace trust"]')
-    const trustedBtn = [...trustedTile!.querySelectorAll('button')].find(b => b.textContent?.includes('Trust Folder'))!
+    const trustedBtn = [...trustedTile!.querySelectorAll('button')].find(b => b.textContent?.includes('Trust folder'))!
     expect(trustedBtn).not.toBeNull()
     expect(trustedBtn.disabled).toBe(true)
   })

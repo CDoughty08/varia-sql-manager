@@ -125,7 +125,7 @@ describe('saved profile startup reconnect preference', () => {
     const profiles = aliases(), view = await mount(undefined, { profiles, initial: profiles[1].options })
     expect(view.select().value).toBe('on')
     if (action === 'save') {
-      await act(async () => view.button('Add favorite').click())
+      await act(async () => view.button('Add Favorite').click())
       expect(view.saveConnectionProfile).toHaveBeenLastCalledWith(expect.objectContaining({ id: profiles[1].id, autoReconnect: 'on' }))
     }
     await act(async () => view.button('Connect').click())
@@ -160,7 +160,7 @@ describe('saved profile startup reconnect preference', () => {
     const selected = profile(policy === 'off' ? 'Off profile' : 'On profile', policy === 'off' ? 1 : 2, policy)
     const view = await mount(undefined, { initial: selected.options })
     expect(view.select().value).toBe(policy)
-    await act(async () => view.button('Add favorite').click())
+    await act(async () => view.button('Add Favorite').click())
     expect(view.saveConnectionProfile).toHaveBeenLastCalledWith(expect.objectContaining({ autoReconnect: policy }))
     await act(async () => view.button('Connect').click())
     expect(view.api.connect).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ autoReconnect: policy }))
@@ -209,7 +209,7 @@ describe('saved profile startup reconnect preference', () => {
     expect(view.saveConnectionProfile).toHaveBeenLastCalledWith(expect.objectContaining({ id: id(1), autoReconnect: 'off', favorite: false }))
     expect(view.select().value).toBe('on')
     await view.preference('off')
-    await act(async () => view.button('Register server').click())
+    await act(async () => view.button('Register Server').click())
     expect(view.saveConnectionProfile).toHaveBeenLastCalledWith(expect.objectContaining({ id: id(2), autoReconnect: 'off', registered: true }))
     await act(async () => view.button('Connect').click())
     expect(view.api.connect).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ mode: 'interactive', autoReconnect: 'off' }))
@@ -361,11 +361,11 @@ describe('saving connection details', () => {
   it("closes without saving on Don't Save, and without asking when nothing changed or the edits are saved", async () => {
     const saved = profile('Off profile', 1, 'off'), view = await mount(undefined, { profiles: [saved] })
     await view.choose('Off profile')
-    await act(async () => view.button('Close connection dialog').click())
+    await act(async () => view.button('Close Connection Dialog').click())
     expect(prompt()).toBeNull()
     expect(view.closed).toHaveBeenCalledTimes(1)
     await pick(view, '#connect-name', 'Renamed')
-    await act(async () => view.button('Close connection dialog').click())
+    await act(async () => view.button('Close Connection Dialog').click())
     await act(async () => promptButton("Don't Save").click())
     expect(view.closed).toHaveBeenCalledTimes(2)
     expect(view.saveConnectionProfile).not.toHaveBeenCalled()
@@ -379,7 +379,7 @@ describe('saving connection details', () => {
   it('leaves a live connection-only label alone when a save changes no labels', async () => {
     const saved = profile('Off profile', 1, 'off'), view = await mount(undefined, { profiles: [saved], beforeRender: live(saved.options, { ...detailsOf(saved.options, 'off'), environment: 'Staging' }) })
     await view.choose('Off profile')
-    await act(async () => view.button('Register server').click())
+    await act(async () => view.button('Register Server').click())
     await act(async () => view.button('Unfavorite Off profile').click())
     expect(view.saveConnectionProfile).toHaveBeenCalledTimes(2)
     expect(view.connections.get(id(50))).toMatchObject({ environment: 'Staging' })
@@ -412,7 +412,7 @@ describe('saving connection details', () => {
   it('saves other settings on a prefilled form as a new entry instead of overwriting the one it began from', async () => {
     const saved = profile('Off profile', 1, 'off'), view = await mount(undefined, { profiles: [saved], initial: saved.options })
     await pick(view, '#connect-database', 'OtherDb')
-    await act(async () => view.button('Add favorite').click())
+    await act(async () => view.button('Add Favorite').click())
     expect(view.saveConnectionProfile.mock.calls.at(-1)?.[0].id).toBeUndefined()
   })
 
@@ -550,8 +550,8 @@ describe('saving connection details', () => {
   it('stops the attempt when Escape is pressed in the filter box, and keeps the filter', async () => {
     const view = await mount()
     await view.choose('Off profile')
-    await pick(view, 'input[aria-label="Filter connections"]', 'Off')
-    const filter = view.host.querySelector<HTMLInputElement>('input[aria-label="Filter connections"]')!
+    await pick(view, 'input[aria-label="Filter Connections"]', 'Off')
+    const filter = view.host.querySelector<HTMLInputElement>('input[aria-label="Filter Connections"]')!
     const escape = () => act(async () => { filter.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })) })
     const answer = deferred<Awaited<ReturnType<VariaApi['connect']>>>()
     view.api.connect.mockImplementationOnce(() => answer.promise)
@@ -731,7 +731,7 @@ describe('Save and Test Connection', () => {
     let answer!: (value: Awaited<ReturnType<VariaApi['discoverDatabases']>>) => void
     const calls = vi.fn<VariaApi['discoverDatabases']>(() => new Promise(resolve => { answer = resolve }))
     ;(window as unknown as { varia: VariaApi }).varia.discoverDatabases = calls
-    await act(async () => view.button('Load databases').click())
+    await act(async () => view.button('Load Databases').click())
     await act(async () => view.button('Test Connection').click())
     expect(calls).toHaveBeenCalledOnce()
     // Load databases finds the remembered password rejected: the form forgets it, and Test does not sign in again
@@ -742,7 +742,7 @@ describe('Save and Test Connection', () => {
     expect(notice(view)).toEqual(['The saved password was rejected, so it has been removed. Enter the password.', 'warning', true])
     // With a typed password, Test signs in once Load databases has finished.
     await type(view, '#connect-password', 'typed')
-    await act(async () => view.button('Load databases').click())
+    await act(async () => view.button('Load Databases').click())
     await act(async () => view.button('Test Connection').click())
     expect(calls).toHaveBeenCalledTimes(2)
     await act(async () => answer({ ok: true, value: [] }))
@@ -751,7 +751,7 @@ describe('Save and Test Connection', () => {
     await act(async () => answer({ ok: true, value: [] }))
     expect(text(view)).toContain('Connected to server-7')
     // Stop while Test waits cancels the Load databases quietly and sends no Test.
-    await act(async () => view.button('Load databases').click())
+    await act(async () => view.button('Load Databases').click())
     const loading = calls.mock.calls[3][1]?.requestId
     await act(async () => view.button('Test Connection').click())
     await act(async () => view.button('Stop').click())
@@ -792,8 +792,8 @@ describe('Save and Test Connection', () => {
     expect(text(view)).not.toContain('Saved to History.')
     await press('Reset')
     await save()
-    await press('New connection folder')
-    await pick(view, 'input[aria-label="New folder name"]', 'Production')
+    await press('New Connection Folder')
+    await pick(view, 'input[aria-label="New Folder Name"]', 'Production')
     await press('Create')
     expect(text(view)).not.toContain('Saved to History.')
     await save()
@@ -802,12 +802,12 @@ describe('Save and Test Connection', () => {
     expect(text(view)).not.toContain('Saved to History.')
     await press('Reset')
     await save()
-    await press('Rename folder Production')
+    await press('Rename Folder Production')
     await pick(view, '.connect-folder-input', 'Live')
     await act(async () => view.host.querySelector<HTMLButtonElement>('.connect-folder-input ~ .primary')!.click())
     expect(text(view)).not.toContain('Saved to History.')
     await save()
-    await press('Delete folder Live')
+    await press('Delete Folder Live')
     expect(text(view)).not.toContain('Saved to History.')
     // So does an Advanced value out of range, though it never reaches the options.
     await save()
@@ -825,7 +825,7 @@ describe('Save and Test Connection', () => {
     await act(async () => held.resolve({ ok: false, error: 'Canceled.', code: 'CANCELLED' }))
     expect(text(view)).toContain('Test canceled.')
     discover({ ok: true, value: [] })
-    await press('Load databases')
+    await press('Load Databases')
     expect(text(view)).not.toContain('Test canceled.')
   })
 
@@ -857,14 +857,14 @@ describe('Save and Test Connection', () => {
     await act(async () => remember(view).click())
     expect(room()).toContain(row().querySelector('.field-note')!.textContent)
     discover({ ok: true, value: [] })
-    await act(async () => view.button('Load databases').click())
+    await act(async () => view.button('Load Databases').click())
     const databases = [...view.host.querySelectorAll('.connect-note-space')].find(item => item.textContent?.includes('No databases are visible'))!
     expect([...databases.querySelectorAll('[data-note]')].map(item => item.getAttribute('data-note'))).toContain(databases.querySelector('.field-note')!.textContent)
     // A list that did not load is a warning beside the field, in the same line.
     const note = () => databases.querySelector('.field-note')!
     expect([note().getAttribute('data-tone'), note().querySelector('[data-icon]')]).toEqual([null, null])
     discover({ ok: false, error: 'Login failed.', code: 'SQL_ERROR' })
-    await act(async () => view.button('Load databases').click())
+    await act(async () => view.button('Load Databases').click())
     expect(note().textContent).toBe('Could not load databases: Login failed. You can enter a database name manually.')
     expect([note().getAttribute('data-tone'), note().querySelector('[data-icon="warning"]') !== null]).toEqual(['warning', true])
     // The room is not read out, and says nothing to anyone.
@@ -899,16 +899,16 @@ describe('Save and Test Connection', () => {
   it('shows one folder name field at a time', async () => {
     const view = await mount(), fields = () => [...view.host.querySelectorAll('.connect-folder-input')].map(field => field.getAttribute('aria-label'))
     const press = (name: string) => act(async () => view.button(name).click())
-    await press('New connection folder')
-    await pick(view, 'input[aria-label="New folder name"]', 'Production')
+    await press('New Connection Folder')
+    await pick(view, 'input[aria-label="New Folder Name"]', 'Production')
     await press('Create')
-    await press('New connection folder')
-    expect(fields()).toEqual(['New folder name'])
-    await press('Rename folder Production')
+    await press('New Connection Folder')
+    expect(fields()).toEqual(['New Folder Name'])
+    await press('Rename Folder Production')
     expect(fields()).toHaveLength(1)
-    expect(fields()).not.toContain('New folder name')
-    await press('New connection folder')
-    expect(fields()).toEqual(['New folder name'])
+    expect(fields()).not.toContain('New Folder Name')
+    await press('New Connection Folder')
+    expect(fields()).toEqual(['New Folder Name'])
   })
 
   it('warns when Save could not keep what was asked, and only then', async () => {
@@ -1061,7 +1061,7 @@ describe('Save and Test Connection', () => {
     await act(async () => view.button('Cancel').click())
     await act(async () => promptButton('Save').click())
     expect(view.saveConnectionProfile).not.toHaveBeenCalled()
-    expect(view.host.querySelector('.connect-outcome')!.textContent!.split('Packet size must be between 512 and 32767.')).toHaveLength(2)
+    expect(view.host.querySelector('.connect-outcome')!.textContent!.split('Packet Size must be between 512 and 32767.')).toHaveLength(2)
     await vi.waitFor(() => expect(document.activeElement?.id).toBe('advanced-packetSize'))
   })
 
@@ -1070,7 +1070,7 @@ describe('Save and Test Connection', () => {
     cleanups.push(() => vi.useRealTimers())
     const view = await mount()
     await act(async () => view.button('Connection String').click())
-    const preview = view.host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Connection string preview"]')!
+    const preview = view.host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Connection String Preview"]')!
     await act(async () => { await vi.advanceTimersByTimeAsync(199) })
     expect(window.varia.previewConnection).not.toHaveBeenCalled()
     expect(preview.value).toBe('Preparing connection string…')
@@ -1159,7 +1159,7 @@ describe('Save and Test Connection', () => {
     expect(document.activeElement?.id).toBe('connect-database')
 
     view = await open(); held = hold()
-    await act(async () => { view.button('Load databases').focus(); view.button('Load databases').click() })
+    await act(async () => { view.button('Load Databases').focus(); view.button('Load Databases').click() })
     await act(async () => held.resolve(refused))
     expect(document.activeElement?.id).toBe('connect-password')
 
@@ -1228,7 +1228,7 @@ describe('Save and Test Connection', () => {
     const noteRow = () => panel.querySelector('.connect-note-row')
     expect([notes(), !!noteRow()]).toEqual([[], true])
     // Each field is as wide before its text can be shown: its button is there, off.
-    const eyes = () => ['new', 'confirm'].map(name => view.button(`Show ${name} password`).disabled)
+    const eyes = () => ['New', 'Confirm'].map(name => view.button(`Show ${name} Password`).disabled)
     expect(eyes()).toEqual([true, true])
     await setValue('#connect-new-password', 'N')
     expect(eyes()).toEqual([false, true])
@@ -1367,7 +1367,7 @@ describe('Save and Test Connection', () => {
     expect(view.host.querySelector('.connect-change-password-error')?.textContent).toContain("Login failed for user 'reader'.")
     expect(view.host.querySelector('.connect-change-password')?.textContent).not.toContain('Using the saved password as the current password.')
     // Entering current password + updated Database Name merges Database Name and succeeds.
-    const eye = () => view.button('Show current password').disabled
+    const eye = () => view.button('Show Current Password').disabled
     expect(eye()).toBe(true)
     await setValue('#connect-current-password', 'TypedCurrent#1')
     expect(eye()).toBe(false)
@@ -1762,7 +1762,7 @@ describe('the lines kept for notes', () => {
     const before = rows()
     expect(before.filter(name => name.includes('connect-note-row')).length).toBeGreaterThanOrEqual(2)
     // The field is as wide before its text can be shown: the button is there, off.
-    const eye = () => view.button('Show password')
+    const eye = () => view.button('Show Password')
     expect([eye().disabled, eye().parentElement!.contains(view.host.querySelector('#connect-password'))]).toEqual([true, true])
     await pick(view, '#connect-password', 'typed')
     expect(eye().disabled).toBe(false)
@@ -1845,7 +1845,7 @@ describe('closing with a new, unsaved connection', () => {
     await type(view, '#connect-name', 'Edited')
     const remaining = view.profiles().filter(value => value.options.displayName !== 'Off profile')
     ;(window as unknown as { varia: VariaApi }).varia.removeConnectionProfile = vi.fn<VariaApi['removeConnectionProfile']>(async () => ({ ok: true, value: { library: { version: 1, profiles: remaining }, savedPasswords: [] } }))
-    await act(async () => view.button('Remove saved Off profile').click())
+    await act(async () => view.button('Remove Saved Off profile').click())
     await act(async () => view.button('Cancel').click())
     expect(prompt()).toBeNull()
     expect(view.closed).toHaveBeenCalledOnce()
@@ -1883,11 +1883,11 @@ describe('Connect v2 sidebar deduplication, filter clear and Undo', () => {
       filter.dispatchEvent(new Event('input', { bubbles: true }))
     })
     expect(choices()).toEqual(['Primary Prod'])
-    await act(async () => view.button('Clear search').click())
+    await act(async () => view.button('Clear Search').click())
     expect(filter.value).toBe('')
     expect(choices()).toEqual(['Primary Prod', 'Staging Db'])
     ;(window as unknown as { varia: VariaApi }).varia.removeConnectionProfile = vi.fn<VariaApi['removeConnectionProfile']>(async () => ({ ok: true, value: { library: { version: 1, profiles: [fav] }, savedPasswords: [] } }))
-    await act(async () => view.button('Remove saved Staging Db').click())
+    await act(async () => view.button('Remove Saved Staging Db').click())
     expect(choices()).toEqual(['Primary Prod'])
     view.saveConnectionProfile.mockResolvedValueOnce({ ok: true, value: { library: { version: 1, profiles: [fav, recentOnly] }, savedPasswords: [] } })
     await act(async () => view.button('Undo').click())
@@ -1926,7 +1926,7 @@ describe('Connect v2 sidebar deduplication, filter clear and Undo', () => {
       await pick(view, '#connect-auth', 'sql')
       await pick(view, '#connect-user', 'report_user')
       await pick(view, '#connect-password', 'typed-secret')
-      await act(async () => view.button('Remove saved Second').click())
+      await act(async () => view.button('Remove Saved Second').click())
       await act(async () => view.button('Undo').click())
       expect(notice(view)[0]).toBe('Restored Second.')
       expect(row(view, 'Second')).toBeDefined()
@@ -1934,7 +1934,7 @@ describe('Connect v2 sidebar deduplication, filter clear and Undo', () => {
       await act(async () => view.button('Reset').click())
       // The form of the removed entry itself goes back to being that entry.
       await view.choose('First')
-      await act(async () => view.button('Remove saved First').click())
+      await act(async () => view.button('Remove Saved First').click())
       await act(async () => view.button('Undo').click())
       expect(row(view, 'First').closest('.connection-list-row')!.classList.contains('selected')).toBe(true)
     })
@@ -1948,7 +1948,7 @@ describe('Connect v2 sidebar deduplication, filter clear and Undo', () => {
       await pick(view, '#connect-user', 'report_user')
       await pick(view, '#connect-password', 'typed-secret')
       await pick(view, '#connect-name', 'Renamed')
-      await act(async () => view.button('Remove saved First').click())
+      await act(async () => view.button('Remove Saved First').click())
       await act(async () => view.button('Undo').click())
       expect(notice(view)[0]).toBe('Restored First.')
       expect(['#connect-server', '#connect-user', '#connect-password', '#connect-name'].map(value)).toEqual(['server-1', 'report_user', 'typed-secret', 'Renamed'])
@@ -1971,12 +1971,12 @@ describe('Connect v2 sidebar deduplication, filter clear and Undo', () => {
       await view.choose('Alpha')
       await pick(view, '#connect-name', 'Renamed')
       // The second press of a double-click lands on the row that slid under the pointer.
-      await mouse(view.button('Remove saved Beta'), 'click', 1)
-      await mouse(view.button('Remove saved Alpha'), 'click', 2)
+      await mouse(view.button('Remove Saved Beta'), 'click', 1)
+      await mouse(view.button('Remove Saved Alpha'), 'click', 2)
       expect([!!row(view, 'Beta'), !!row(view, 'Alpha')]).toEqual([false, true])
       await act(async () => view.button('Undo').click())
       expect([notice(view)[0], !!row(view, 'Beta'), typed()]).toEqual(['Restored Beta.', true, ['varia-alpha', 'Renamed']])
-      await act(async () => view.button('Remove saved Alpha').click())
+      await act(async () => view.button('Remove Saved Alpha').click())
       await act(async () => view.button('Undo').click())
       expect([notice(view)[0], typed()]).toEqual(['Restored Alpha.', ['varia-alpha', 'Renamed']])
       expect(row(view, 'Alpha').closest('.connection-list-row')!.classList.contains('selected')).toBe(true)
@@ -2059,8 +2059,8 @@ describe('Connect v2 sidebar deduplication, filter clear and Undo', () => {
         view.connectionFolders.assignConnection(keys[1], alpha); view.connectionFolders.assignConnection(keys[0], alpha)
       })
       const before = view.connectionFolders.getSnapshot()
-      await mouse(view.button('Delete folder Alpha'), 'click', 1)
-      await mouse(view.button('Delete folder Beta'), 'click', 2)
+      await mouse(view.button('Delete Folder Alpha'), 'click', 1)
+      await mouse(view.button('Delete Folder Beta'), 'click', 2)
       expect(names()).toEqual(['Beta', 'Gamma'])
       expect(notice(view)[0]).toBe('Deleted Alpha. Undo')
       await act(async () => view.button('Undo').click())
@@ -2069,15 +2069,15 @@ describe('Connect v2 sidebar deduplication, filter clear and Undo', () => {
       expect(view.connectionFolders.getSnapshot()).toMatchObject(members)
       expect(notice(view)[0]).toBe('Restored Alpha.')
       // A name taken meanwhile (Object Explorer shares the folders) is said, and nothing changes.
-      await act(async () => view.button('Delete folder Alpha').click())
+      await act(async () => view.button('Delete Folder Alpha').click())
       await act(async () => { view.connectionFolders.createFolder('alpha') })
       await act(async () => view.button('Undo').click())
       expect(names()).toEqual(['Beta', 'Gamma', 'alpha'])
       expect(text(view)).toContain('Could not restore Alpha. A folder with this name already exists.')
       // Nor does the second press of a double-click remove the connection that slid under the pointer.
       removable(view, profiles)
-      await mouse(view.button('Remove saved First'), 'click', 1)
-      await mouse(view.button('Remove saved Second'), 'click', 2)
+      await mouse(view.button('Remove Saved First'), 'click', 1)
+      await mouse(view.button('Remove Saved Second'), 'click', 2)
       expect(row(view, 'Second')).toBeDefined()
     })
   })
@@ -2091,23 +2091,23 @@ describe('Connect v2 sidebar deduplication, filter clear and Undo', () => {
     expect(calls).not.toHaveBeenCalled()
     for (const stop of ['button', 'Escape']) {
       vi.mocked(view.api.cancelConnectionRequests).mockClear()
-      await act(async () => view.button('Load databases').click())
+      await act(async () => view.button('Load Databases').click())
       const requestId = calls.mock.calls.at(-1)![1]?.requestId
       expect(text(view)).toContain('Loading databases… Complete the sign-in in your web browser.')
-      expect(view.button('Stop loading databases').disabled).toBe(false)
-      if (stop === 'button') await act(async () => view.button('Stop loading databases').click())
+      expect(view.button('Stop Loading Databases').disabled).toBe(false)
+      if (stop === 'button') await act(async () => view.button('Stop Loading Databases').click())
       else await act(async () => database.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })))
       expect(view.api.cancelConnectionRequests).toHaveBeenCalledWith([requestId])
       expect(text(view)).toContain('Loading databases canceled.')
-      expect(view.button('Load databases').disabled).toBe(false)
+      expect(view.button('Load Databases').disabled).toBe(false)
       expect([prompt(), view.closed.mock.calls.length]).toEqual([null, 0])
     }
     // A double-click on Load databases starts one sign-in: its second press lands on Stop, which it does not mean.
     vi.mocked(view.api.cancelConnectionRequests).mockClear()
-    await mouse(view.button('Load databases'), 'click', 1)
-    await mouse(view.button('Stop loading databases'), 'click', 2)
+    await mouse(view.button('Load Databases'), 'click', 1)
+    await mouse(view.button('Stop Loading Databases'), 'click', 2)
     expect([calls.mock.calls.length, vi.mocked(view.api.cancelConnectionRequests).mock.calls.length]).toEqual([3, 0])
-    await mouse(view.button('Stop loading databases'), 'click', 1)
+    await mouse(view.button('Stop Loading Databases'), 'click', 1)
     expect(view.api.cancelConnectionRequests).toHaveBeenCalledTimes(1)
     // Other sign-ins still load the list on focus.
     await pick(view, '#connect-auth', 'windows')
@@ -2209,25 +2209,25 @@ describe('Connect v2 sidebar deduplication, filter clear and Undo', () => {
     expect(view.button('Modified 0').textContent).toBe('Modified 0')
     // One message, above the footer whose buttons it disables, that the field and the buttons point at.
     const alerts = [...view.host.querySelectorAll('[role="alert"]')].filter(alert => alert.textContent)
-    expect(alerts.map(alert => [alert.id, !!alert.closest('.connect-outcome'), alert.textContent])).toEqual([['connect-advanced-error', true, 'Packet size must be between 512 and 32767.']])
+    expect(alerts.map(alert => [alert.id, !!alert.closest('.connect-outcome'), alert.textContent])).toEqual([['connect-advanced-error', true, 'Packet Size must be between 512 and 32767.']])
     expect(view.host.querySelector('#connect-advanced-error[data-tone="error"] [data-icon="error"]')).not.toBeNull()
-    for (const described of [view.host.querySelector('#advanced-packetSize')!, view.button('Connect'), view.button('Save'), view.button('Test Connection'), view.button('Add favorite'), view.button('Register server')]) expect(described.getAttribute('aria-describedby')).toBe('connect-advanced-error')
-    for (const blocked of ['Connect', 'Save', 'Test Connection', 'Add favorite', 'Register server']) expect(view.button(blocked).title).toBe('Packet size must be between 512 and 32767.')
+    for (const described of [view.host.querySelector('#advanced-packetSize')!, view.button('Connect'), view.button('Save'), view.button('Test Connection'), view.button('Add Favorite'), view.button('Register Server')]) expect(described.getAttribute('aria-describedby')).toBe('connect-advanced-error')
+    for (const blocked of ['Connect', 'Save', 'Test Connection', 'Add Favorite', 'Register Server']) expect(view.button(blocked).title).toBe('Packet Size must be between 512 and 32767.')
     // Another action's error stands beside it: Connect is still off because of the field.
     view.saveConnectionProfile.mockResolvedValueOnce({ ok: false, error: 'The disk is full.' })
     await act(async () => view.host.querySelector<HTMLButtonElement>('button[aria-label^="Unfavorite"], button[aria-label^="Favorite"]')!.click())
     expect(view.host.querySelector('.connect-failure')?.textContent).toContain('The disk is full.')
-    expect(view.host.querySelector('#connect-advanced-error')?.textContent).toBe('Packet size must be between 512 and 32767.')
+    expect(view.host.querySelector('#connect-advanced-error')?.textContent).toBe('Packet Size must be between 512 and 32767.')
     // Switching tabs keeps the validation guard active and surfaces the warning in the outcome area.
     await act(async () => view.button('Connection Properties').click())
     expect(view.button('Connect').disabled).toBe(true)
-    expect(view.host.querySelector('.connect-outcome [role="alert"]')?.textContent).toContain('Packet size must be between 512 and 32767.')
+    expect(view.host.querySelector('.connect-outcome [role="alert"]')?.textContent).toContain('Packet Size must be between 512 and 32767.')
     const refusal = (name: string) => [view.button(name).disabled, view.button(name).title, view.button(name).getAttribute('aria-describedby')]
-    expect(refusal('Load databases')).toEqual([true, 'Packet size must be between 512 and 32767.', 'connect-advanced-error'])
+    expect(refusal('Load Databases')).toEqual([true, 'Packet Size must be between 512 and 32767.', 'connect-advanced-error'])
     // Connection String preview must not send invalid Advanced options to main.
     await act(async () => view.button('Connection String').click())
-    await vi.waitFor(() => expect(view.host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Connection string preview"]')!.value).toContain('Packet size must be between 512 and 32767.'))
-    expect(refusal('Copy')).toEqual([true, 'Packet size must be between 512 and 32767.', 'connect-advanced-error'])
+    await vi.waitFor(() => expect(view.host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Connection String Preview"]')!.value).toContain('Packet Size must be between 512 and 32767.'))
+    expect(refusal('Copy')).toEqual([true, 'Packet Size must be between 512 and 32767.', 'connect-advanced-error'])
     expect(previewConnection).not.toHaveBeenCalled()
     // Switching back keeps the typed invalid text; fixing it re-enables Connect and commits the valid value.
     await act(async () => view.button('Advanced').click())
@@ -2250,23 +2250,23 @@ describe('Connect v2 sidebar deduplication, filter clear and Undo', () => {
       expect(checks).toHaveLength(1)
       return checks[0].parentElement
     }
-    const red = view.button('Red connection color')
-    expect(check()).toBe(view.button('Default connection color'))
+    const red = view.button('Red Connection Color')
+    expect(check()).toBe(view.button('Default Connection Color'))
     await act(async () => { red.click(); picker.focus() })
     expect(document.activeElement).toBe(picker)
     expect(check()).toBe(red)
-    expect(picker.getAttribute('aria-label')).toBe('Custom connection color')
+    expect(picker.getAttribute('aria-label')).toBe('Custom Connection Color')
     await pick(view, '#connect-color-custom', '#101010')
     await act(async () => { red.focus() })
     expect(document.activeElement).toBe(red)
     expect(check()).toBe(picker.parentElement)
-    expect(picker.getAttribute('aria-label')).toBe('Custom connection color, selected')
+    expect(picker.getAttribute('aria-label')).toBe('Custom Connection Color, selected')
     expect(view.host.querySelector('.connect-swatch-btn[aria-pressed="true"]')).toBeNull()
     await act(async () => view.button('Save').click())
     expect(view.saveConnectionProfile).toHaveBeenLastCalledWith(expect.objectContaining({ options: expect.objectContaining({ color: '#101010' }) }))
-    await act(async () => view.button('Default connection color').click())
-    expect(check()).toBe(view.button('Default connection color'))
-    expect(picker.getAttribute('aria-label')).toBe('Custom connection color')
+    await act(async () => view.button('Default Connection Color').click())
+    expect(check()).toBe(view.button('Default Connection Color'))
+    expect(picker.getAttribute('aria-label')).toBe('Custom Connection Color')
   })
 
   it('uses connectionPickerColor, accurate saved-password wording, and live target subscription for the live dot', async () => {
@@ -2304,7 +2304,7 @@ describe('Connect v2 sidebar deduplication, filter clear and Undo', () => {
     const saved = { ...profile('Deferred Fav', 22, 'inherit'), favorite: false, saved: true }
     const view = await mount(undefined, { profiles: [saved] })
     await view.choose('Deferred Fav')
-    const favButton = view.button('Add favorite')
+    const favButton = view.button('Add Favorite')
     favButton.getClientRects = () => [{} as DOMRect] as unknown as DOMRectList
     favButton.focus()
     expect(document.activeElement).toBe(favButton)
@@ -2316,7 +2316,7 @@ describe('Connect v2 sidebar deduplication, filter clear and Undo', () => {
     expect(document.activeElement).toBe(dialogEl)
     const updated = { ...saved, favorite: true }
     await act(async () => pending.resolve({ ok: true, value: { library: { version: 1, profiles: [updated] }, savedPasswords: [] } }))
-    expect(document.activeElement).toBe(view.button('Remove favorite'))
+    expect(document.activeElement).toBe(view.button('Remove Favorite'))
   })
   it('filters SQL Server and BigQuery connections by environment name/badge and engine, and shows zero-match empty states', async () => {
     const prodFav: ConnectionProfile = { id: id(30), options: { ...connectionDefaults('win32'), server: 'db-alpha', displayName: 'Primary', environment: 'Production' }, favorite: true, registered: true }
@@ -2327,7 +2327,7 @@ describe('Connect v2 sidebar deduplication, filter clear and Undo', () => {
     expect(sqlRowText(customRecent)).toContain('QA-East')
 
     const view = await mount(undefined, { profiles: [prodFav, devRecent, customRecent] })
-    const filterInput = view.host.querySelector<HTMLInputElement>('input[aria-label="Filter connections"]')!
+    const filterInput = view.host.querySelector<HTMLInputElement>('input[aria-label="Filter Connections"]')!
     const setFilter = async (text: string) => {
       await act(async () => {
         Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(filterInput, text)
@@ -2411,7 +2411,7 @@ describe('Connect v2 sidebar deduplication, filter clear and Undo', () => {
 
   it('keeps long folder names ellipsized with visible count and title, and reserves Advanced badge space at 0 (UI-196, UI-227)', async () => {
     const view = await mount()
-    await act(async () => view.button('New connection folder').click())
+    await act(async () => view.button('New Connection Folder').click())
     const longName = 'A folder with a really rather long name for the finance department servers'
     await pick(view, '.connect-folder-input', longName)
     await act(async () => view.button('Create').click())
@@ -2442,7 +2442,7 @@ describe('Connect v2 sidebar deduplication, filter clear and Undo', () => {
     const view = await mount()
     await pick(view, '#connect-server', 'sql-one')
     ;(window.varia as unknown as { discoverDatabases: VariaApi['discoverDatabases'] }).discoverDatabases = vi.fn(async () => ({ ok: true as const, value: [{ name: 'master', state: 'ONLINE', isSystem: true, isSnapshot: false }] }))
-    await act(async () => view.button('Load databases').click())
+    await act(async () => view.button('Load Databases').click())
     expect(text(view)).toContain('1 database available.')
     expect(text(view)).not.toContain('1 databases available.')
   })

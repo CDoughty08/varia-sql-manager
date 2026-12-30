@@ -150,12 +150,12 @@ function PickerDialog({ open, service }: { open: OpenServerFilePicker; service: 
         </div>}
       </div>
     </div>
-    <div className="property-row"><label htmlFor={`${id}-selected`}>Selected path</label><input id={`${id}-selected`} readOnly value={selectedFolder(open) ?? ''} spellCheck={false} /></div>
-    {types && <div className="property-row"><label htmlFor={`${id}-types`}>Files of type</label>
+    <div className="property-row"><label htmlFor={`${id}-selected`}>Selected Path</label><input id={`${id}-selected`} readOnly value={selectedFolder(open) ?? ''} spellCheck={false} /></div>
+    {types && <div className="property-row"><label htmlFor={`${id}-types`}>Files of Type</label>
       <select id={`${id}-types`} value={open.allFiles ? 'all' : 'purpose'} onChange={event => service.setAllFiles(event.target.value === 'all')}>
         <option value="purpose">{types}</option><option value="all">{allFilesType}</option>
       </select></div>}
-    <div className="property-row"><label htmlFor={`${id}-name`}>{open.purpose === 'folder' ? 'Folder name' : 'File name'}</label>
+    <div className="property-row"><label htmlFor={`${id}-name`}>{open.purpose === 'folder' ? 'Folder Name' : 'File Name'}</label>
       <input id={`${id}-name`} value={open.fileName} maxLength={actionLimits.serverPath} spellCheck={false} autoComplete="off" onChange={event => service.setFileName(event.target.value)} /></div>
   </SubDialog>
 }

@@ -636,7 +636,7 @@ describe('column profile panel', () => {
     expect(bar.getAttribute('aria-hidden')).toBe('true')
     expect([...bar.children].map(part => part.className)).toEqual(['changed', 'soft', 'added', 'same'])
     // The value statistics wait behind the toggle, which says whether it is on.
-    const toggle = [...view.container.querySelectorAll('button')].find(button => button.textContent === 'Show value statistics')!
+    const toggle = [...view.container.querySelectorAll('button')].find(button => button.textContent === 'Show Value Statistics')!
     expect(toggle.getAttribute('aria-pressed')).toBe('false')
     expect(view.nulls('c1')).toBeUndefined()
     expect(view.container.textContent).not.toContain('Values shown')
@@ -708,7 +708,7 @@ describe('column profile panel', () => {
     const compared = { match: { mode: 'columns', columns: ['C0'] }, same: 5, changed: 1, added: 0, removed: 0, columnChanges: [{ changed: 0, soft: 0 }, { changed: 1, soft: 0 }] }
     const view = fixture(2, 'e1', undefined, { kind: 'diff', label: 'Differences: Result 1 → Result 2', number: 3 }, compared)
     const panel = view.container.querySelector('.profile-panel')!
-    const toggle = [...view.container.querySelectorAll('button')].find(button => button.textContent === 'Show value statistics')!
+    const toggle = [...view.container.querySelectorAll('button')].find(button => button.textContent === 'Show Value Statistics')!
     const measureSpy = vi.spyOn(profileMotion, 'measureCards')
     const playSpy = vi.spyOn(profileMotion, 'playCardMoves')
 
@@ -858,7 +858,7 @@ describe('column profile selection peek', () => {
     expect(view.panel.commands.execute).toHaveBeenCalledWith('output.toggleProfileSelectedColumns', { tabId: 't', outputQueryId: undefined }, 'toolbar')
     expect(toggle.getAttribute('aria-pressed')).toBe('true')
     expect(names(view.cards())).toEqual(['c1', 'c2'])
-    expect(view.strip()).toBe('2 of 6 columnsShow all')
+    expect(view.strip()).toBe('2 of 6 columnsShow All')
     view.panel.select(columns('e1', 4, 4))
     expect(names(view.cards())).toEqual(['c4'])
     // Profiles were asked for every column, so the list changes without a request.

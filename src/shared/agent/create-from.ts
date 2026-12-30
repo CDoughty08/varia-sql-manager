@@ -35,11 +35,11 @@ export const createFromText = {
   replaceTitle: 'Replace across the copy',
   replaceScope: 'names, commands, file paths and package paths',
   replaceFind: 'Find',
-  replaceWith: 'Replace with',
+  replaceWith: 'Replace With',
   matchCase: 'Match case',
   preview: (count: number, more: boolean) => count === 0 ? 'No match' : `Preview ${more ? 'the first ' : ''}${count} ${count === 1 ? 'match' : 'matches'}`,
   previewHint: 'Each match is shown before it is applied, and stays editable afterwards.',
-  apply: (count: number) => `Replace ${count} ${count === 1 ? 'match' : 'matches'}`,
+  apply: (count: number) => `Replace ${count} ${count === 1 ? 'Match' : 'Matches'}`,
   applied: (count: number) => `Replaced ${count} ${count === 1 ? 'match' : 'matches'}.`,
   replaceTooMany: `Only the first ${createFromLimits.replaceMatches} matches are listed; apply them, then preview again for the rest.`,
   replaceStale: 'The copy changed since the preview: preview again.',
@@ -47,8 +47,8 @@ export const createFromText = {
   ownerSource: (owner: string) => `The source's owner is ${owner}.`,
   enableWhenSaved: 'Enable when saved',
   enableHint: 'Off by default, so the copy cannot run alongside the source by accident.',
-  editCommand: 'Edit command',
-  changePackage: 'Change package',
+  editCommand: 'Edit Command',
+  changePackage: 'Change Package',
   setItNow: 'Set it now',
   noSteps: 'The source has no steps.',
   schedulesTitle: 'Schedules',
@@ -329,16 +329,16 @@ export function createFromCompare(
       ['Type', stepTypeShort(from.subsystem), stepTypeShort(step.subsystem)],
       ['Database', from.databaseName, step.databaseName],
       ['Command', from.command, step.command],
-      ['Output file', from.outputFileName, step.outputFileName],
-      ['Run as', proxyName(sourceProxies, from.proxyId), proxyName(copyProxies, step.proxyId)],
+      ['Output File', from.outputFileName, step.outputFileName],
+      ['Run As', proxyName(sourceProxies, from.proxyId), proxyName(copyProxies, step.proxyId)],
       ['Retries', `${from.retryAttempts}, ${from.retryInterval} min apart`, `${step.retryAttempts}, ${step.retryInterval} min apart`],
-      ['On success', flowText(sourceSteps, from, 'onSuccess'), flowText(steps, step, 'onSuccess')],
-      ['On failure', flowText(sourceSteps, from, 'onFail'), flowText(steps, step, 'onFail')]
+      ['On Success', flowText(sourceSteps, from, 'onSuccess'), flowText(steps, step, 'onSuccess')],
+      ['On Failure', flowText(sourceSteps, from, 'onFail'), flowText(steps, step, 'onFail')]
     ]
     for (const [field, before, after] of pairs) if (before !== after) rows.push({ group, field, source: field === 'Command' ? firstLine(before) : before || createFromText.none, copy: field === 'Command' ? firstLine(after) : after || createFromText.none })
   })
   const startOf = (value: AgentJobDraft) => { const at = value.steps.steps.findIndex(step => step.key === value.steps.startKey); return at >= 0 ? `Step ${at + 1} '${value.steps.steps[at]!.name}'` : createFromText.none }
-  if (startOf(base) !== startOf(draft)) rows.push({ group: 'Job', field: 'Start step', source: startOf(base), copy: startOf(draft) })
+  if (startOf(base) !== startOf(draft)) rows.push({ group: 'Job', field: 'Start Step', source: startOf(base), copy: startOf(draft) })
   for (const record of source.model.schedules ?? []) {
     const choice = copyScheduleChoice(draft.schedules, record, { crossServer })
     if (choice === 'share') continue

@@ -277,7 +277,7 @@ describe('SSIS Studio PR 2A UI & Dirty Close Guard', () => {
     const trustHost = mount(createElement(TrustBanner, { folderLabel: 'ContosoAnalytics', onTrust }))
     expect(trustHost.textContent).toContain('ContosoAnalytics')
     // The second click of a double-click whose first one moved the banner under the pointer trusts nothing.
-    const trustButton = [...trustHost.querySelectorAll('button')].find(b => b.textContent === 'Trust Folder')!
+    const trustButton = [...trustHost.querySelectorAll('button')].find(b => b.textContent === 'Trust folder')!
     act(() => { trustButton.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 2 })) })
     expect(onTrust).not.toHaveBeenCalled()
     act(() => { trustButton.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 })) })

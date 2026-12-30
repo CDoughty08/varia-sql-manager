@@ -412,7 +412,7 @@ describe('The Schedules grid', () => {
     cleanups.unshift(() => { act(() => root.unmount()); host.remove() })
     const settle = async () => { await act(async () => { for (let turn = 0; turn < 10; turn++) await new Promise(resolve => setImmediate(resolve)) }) }
     await settle()
-    const attach = () => host.querySelector('select[aria-label="Attach a job"]')
+    const attach = () => host.querySelector('select[aria-label="Attach a Job"]')
     const retry = () => [...host.querySelectorAll('button')].find(button => button.textContent === 'Read again')
     // While the read is under way nothing is offered; once it lists Mine, Other mine can be attached.
     let finish: (value: unknown) => void = () => {}
@@ -421,7 +421,7 @@ describe('The Schedules grid', () => {
     expect(attach()).toBeNull()
     await act(async () => { finish({ ok: true, value: { agentSchedules: { ...below, schedules: [], scheduleJobs: [own] }, elapsedMs: 1 } }) })
     await settle()
-    expect([...attach()!.querySelectorAll('option')].map(option => option.textContent)).toEqual(['Attach a job…', 'Other mine'])
+    expect([...attach()!.querySelectorAll('option')].map(option => option.textContent)).toEqual(['Attach a Job…', 'Other mine'])
     // A failed read (here a Refresh's) offers Read again and Attach; Read again lists the jobs.
     jobsRead = async () => ({ ok: false, code: 'SQL_ERROR', error: 'Refused.' })
     await act(async () => { fixture.schedules.refresh(id) })

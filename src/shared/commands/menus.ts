@@ -199,9 +199,9 @@ export const submenus: Readonly<Record<SubmenuId, SubmenuDescriptor>> = {
   // A Search Objects hit's names, from src/shared/explorer/search.ts' `searchHitNames`.
   'search.copy': { title: 'Copy', nativeId: 'search.copy', placements: [{ menu: 'search.hit.context', group: '5_copy', order: 1, mnemonic: 'c' }] },
   // A job step's menu in the Steps section's Flow view (mock rx-flow-menu): SSMS's four actions with "Go to step N: name" for every other step.
-  'agent.steps.success': { title: 'On success', nativeId: 'agent.steps.success', dynamic: 'agentStepSuccess', placements: [{ menu: 'agent.steps.context', group: '2_actions', order: 1, mnemonic: 'o', platforms: ['win32', 'linux'] }] },
-  'agent.steps.failure': { title: 'On failure', nativeId: 'agent.steps.failure', dynamic: 'agentStepFailure', placements: [{ menu: 'agent.steps.context', group: '2_actions', order: 2, mnemonic: 'f', platforms: ['win32', 'linux'] }] },
-  'agent.steps.add': { title: 'Add step after', nativeId: 'agent.steps.add', dynamic: 'agentStepAdd', placements: [{ menu: 'agent.steps.context', group: '3_order', order: 1, mnemonic: 'a', platforms: ['win32', 'linux'] }] }
+  'agent.steps.success': { title: 'On Success', nativeId: 'agent.steps.success', dynamic: 'agentStepSuccess', placements: [{ menu: 'agent.steps.context', group: '2_actions', order: 1, mnemonic: 'o', platforms: ['win32', 'linux'] }] },
+  'agent.steps.failure': { title: 'On Failure', nativeId: 'agent.steps.failure', dynamic: 'agentStepFailure', placements: [{ menu: 'agent.steps.context', group: '2_actions', order: 2, mnemonic: 'f', platforms: ['win32', 'linux'] }] },
+  'agent.steps.add': { title: 'Add Step After', nativeId: 'agent.steps.add', dynamic: 'agentStepAdd', placements: [{ menu: 'agent.steps.context', group: '3_order', order: 1, mnemonic: 'a', platforms: ['win32', 'linux'] }] }
 }
 /** The deepest a submenu may nest below a menu, so at most four menu levels are ever open. */
 export const maxSubmenuDepth = 3

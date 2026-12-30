@@ -406,7 +406,7 @@ export const tableSpecs: { readonly [T in ActivityTable]: TableSpec } = {
       c('maxWaitMs', 'Max Wait (ms)', 'bigint', 'ms', true, 'The longest wait since SQL Server started.'),
       c('currentWaiters', 'Current Waiters', 'int', 'count', true, 'Tasks waiting on it now.'),
       c('cumulativeSeconds', 'Cumulative (sec)', 'decimal', 's', true, 'Wait time less signal wait since SQL Server started or the statistics were cleared.'),
-      c('benign', 'Benign', 'bool', '', true, 'A wait for work: on Varia\'s benign list or in Query Store\'s Idle category. It never counts in Waiting Tasks, and Hide benign waits hides it.')
+      c('benign', 'Benign', 'bool', '', true, 'A wait for work: on Varia\'s benign list or in Query Store\'s Idle category. It never counts in Waiting Tasks, and Hide Benign Waits hides it.')
     ]
   },
   files: {
@@ -663,15 +663,15 @@ export const viewChipNotes: { readonly [V in ViewChip]: string } = {
 }
 export const sessionToggles = {
   showSystem: { title: 'System sessions', label: 'System', note: 'Show system sessions (background tasks such as the checkpoint and the lock monitor).', setting: 'activityMonitor.showSystemSessions', default: false },
-  showVaria: { title: 'Varia\'s own', label: 'Varia\'s own', note: 'Show Varia\'s own sessions (this monitor\'s and Varia\'s other connections).', setting: 'activityMonitor.showVariaSessions', default: false }
+  showVaria: { title: 'Varia\'s Own', label: 'Varia\'s Own', note: 'Show Varia\'s own sessions (this monitor\'s and Varia\'s other connections).', setting: 'activityMonitor.showVariaSessions', default: false }
 } as const
 /** Recent Expensive Queries' toggle: the queries whose text starts with the comment Varia's background reads carry (backend OwnSql.cs). */
 export const queryToggles = {
-  showVaria: { title: 'Varia\'s own', label: 'Varia\'s own', note: 'Show the queries Varia runs itself to monitor and browse the server.', default: false }
+  showVaria: { title: 'Varia\'s Own', label: 'Varia\'s Own', note: 'Show the queries Varia runs itself to monitor and browse the server.', default: false }
 } as const
 /** Resource Waits' toggle (both of its tables): leaves out benign rows, the Idle category and its wait types. */
 export const waitToggles = {
-  hideBenign: { title: 'Hide benign waits', tables: ['waitCategories', 'waitTypes'], default: true }
+  hideBenign: { title: 'Hide Benign Waits', tables: ['waitCategories', 'waitTypes'], default: true }
 } as const satisfies { readonly [toggle: string]: { readonly title: string; readonly tables: readonly ActivityTable[]; readonly default: boolean } }
 
 /** Data File I/O's views (one at a time). Over threshold uses the latency thresholds the files filter carries (the
@@ -799,7 +799,7 @@ export const waitExceptions: readonly { readonly name: string; readonly category
 /**
  * Categories every wait type of which is benign: Query Store's Idle (LAZYWRITER_SLEEP, LOGMGR_QUEUE, SLEEP_%, ...), which
  * accrue about 11 s of wait per second on an idle SQL Server 2025. A benign wait never counts in Waiting Tasks, is never
- * charted, and Hide benign waits hides it.
+ * charted, and Hide Benign Waits hides it.
  */
 export const benignCategories: readonly string[] = ['idle']
 /**

@@ -1,7 +1,7 @@
 # Progress for operations on a whole result
 
 Sorts, filters, column profiles, pivots, comparisons, distinct values, Copy and Save run in the backend over the
-whole result. For large results these operations can take several seconds. Open **Output progress** in the query’s
+whole result. For large results these operations can take several seconds. Open **Output Progress** in the query’s
 output toolbar to see what is running and cancel an operation. The panel opens over the grid so its rows stay in
 place. Each query has its own progress panel.
 
@@ -38,7 +38,7 @@ nothing touches the grid's paint path.
 - **At the start** the sort arrow turns or the filter chip changes. The grid keeps the previous view until its
   replacement is ready.
 - **After 300 ms** a bar appears along the top of the grid. A ring on the column’s sort button or filter funnel
-  shows the percentage. Open **Output progress** for the operation, result, phase, meter, percentage and **Cancel**.
+  shows the percentage. Open **Output Progress** for the operation, result, phase, meter, percentage and **Cancel**.
   Elapsed time appears after ten seconds.
 - **Without a known total** the bar slides and the ring spins until the backend reports a percentage.
 - **Fast operations** that finish within 300 ms normally show no progress. Once shown, progress stays visible for
@@ -51,7 +51,7 @@ nothing touches the grid's paint path.
 - **Copy** and **Save** show rows processed in the progress panel. A new Copy replaces a running one.
   A second Save is refused (`JOB_BUSY`).
 - **Cancel** in the panel or **Escape** in the grid stops the operation. A cancelled or failed sort or filter
-  leaves the previous view in place. Open **Output progress** to read the outcome.
+  leaves the previous view in place. Open **Output Progress** to read the outcome.
 
 ## Held off and live
 
@@ -63,7 +63,7 @@ While a sort or filter runs, the following controls wait for that grid only.
 **Sort Text By** waits for all sorts and filters in its own query tab.
 
 These controls stay focusable with `aria-disabled` and an explanation. A click shows progress immediately,
-pulses the **Output progress** button once and explains why the action must wait; a held sort button or funnel says so in its
+pulses the **Output Progress** button once and explains why the action must wait; a held sort button or funnel says so in its
 tooltip too. It never queues another request. Otherwise the controls dim only after 300 ms.
 
 You can still scroll, select, read, copy the previous view, find values or resize columns. Other results, the editor
@@ -78,6 +78,6 @@ Cancel and failure release the controls.
 - The grid’s bar and the panel’s meter use `role="progressbar"`. They expose a percentage when one is available
   and omit the value while progress is indeterminate. The grid uses `aria-busy` while the backend builds a view.
 - A polite live region in the query announces the start and outcome once. It skips intermediate percentages.
-- Open **Output progress** and press **Tab** to reach **Cancel**. **Escape** in the progress panel closes it.
+- Open **Output Progress** and press **Tab** to reach **Cancel**. **Escape** in the progress panel closes it.
   **Escape** in the grid cancels the operation.
 - Reduced motion stops the slide and spin. Forced colours use Highlight for the fill.

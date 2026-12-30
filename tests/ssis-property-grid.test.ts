@@ -263,6 +263,7 @@ describe('SsisPropertyGrid', () => {
     expect(catBtn.getAttribute('aria-pressed')).toBe('true')
     expect(azBtn.getAttribute('aria-pressed')).toBe('false')
     expect(host.querySelectorAll('.ssis-props-category').length).toBeGreaterThanOrEqual(4)
+    expect([...host.querySelectorAll('.ssis-props-cat-title')].map(title => title.textContent)).toContain('Custom attributes')
 
     // Collapse General category
     const generalHdr = [...host.querySelectorAll<HTMLButtonElement>('.ssis-props-cat-hdr')].find(b => b.textContent?.includes('General'))!
@@ -282,14 +283,14 @@ describe('SsisPropertyGrid', () => {
     expect(labels).toEqual(sorted)
   })
 
-  it('filters with Filter properties, Modified chip, and Expressions (fx) chip with accurate counts', () => {
+  it('filters with Filter Properties, Modified chip, and Expressions (fx) chip with accurate counts', () => {
     const { host } = mount(createElement(SsisPropertyGrid, {
       descriptors: sampleDescriptors(),
       targetKey: 't1',
       onChange: vi.fn()
     }))
 
-    const chips = [...host.querySelectorAll<HTMLButtonElement>('[role="radiogroup"][aria-label="Filter properties"] [role="radio"]')]
+    const chips = [...host.querySelectorAll<HTMLButtonElement>('[role="radiogroup"][aria-label="Filter Properties"] [role="radio"]')]
     const allChip = chips.find(b => b.textContent?.includes('All'))!
     const modChip = chips.find(b => b.textContent?.includes('Modified'))!
     const fxChip = host.querySelector<HTMLButtonElement>('button[aria-label*="Expressions"]')!
@@ -315,7 +316,7 @@ describe('SsisPropertyGrid', () => {
 
     // Back to All and search by XML key / expression / label
     act(() => { allChip.click() })
-    const search = host.querySelector<HTMLInputElement>('input[aria-label="Filter properties"]')!
+    const search = host.querySelector<HTMLInputElement>('input[aria-label="Filter Properties"]')!
     act(() => { setFieldValue(search, 'MSDTC') })
     expect(host.querySelectorAll('.ssis-props-row')).toHaveLength(0)
 
@@ -430,7 +431,7 @@ describe('SsisPropertyGrid', () => {
     expect(onEditExpression).toHaveBeenCalledWith(expect.objectContaining({ id: 'exec:delayValidation' }))
 
     // Inline fx trigger button also calls onEditExpression
-    const nameFxBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Edit expression for Name"]')!
+    const nameFxBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Edit Expression for Name"]')!
     act(() => { nameFxBtn.click() })
     expect(onEditExpression).toHaveBeenCalledWith(expect.objectContaining({ id: 'exec:objectName' }))
 
@@ -442,7 +443,7 @@ describe('SsisPropertyGrid', () => {
       onEditExpression,
       onFocusDescriptor
     }))
-    expect(descBox.textContent).toContain('Property Description')
+    expect(descBox.textContent).toContain('Property description')
   })
 
   it('shows long text whole in a tooltip and in one line at rest, unspelled, and drops a refused value\'s message with its object', () => {
@@ -575,8 +576,8 @@ describe('SsisPropertyGrid', () => {
     expect(onRemoveCustom).toHaveBeenCalledWith(expect.objectContaining({ id: 'customAttr:DTS:Owner', xmlKey: 'DTS:Owner' }))
 
     // Error path keeps inputs and renders role="alert"; typing into value input clears alert, Escape clears both
-    const keyInput = host.querySelector<HTMLInputElement>('input[aria-label="New attribute name"]')!
-    const valInput = host.querySelector<HTMLInputElement>('input[aria-label="New attribute value"]')!
+    const keyInput = host.querySelector<HTMLInputElement>('input[aria-label="New Attribute Name"]')!
+    const valInput = host.querySelector<HTMLInputElement>('input[aria-label="New Attribute Value"]')!
     const addBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('Add Attribute'))!
 
     act(() => {
@@ -633,7 +634,7 @@ describe('SsisPropertyGrid', () => {
     expect(exprInput.readOnly).toBe(false)
 
     // Inline fx trigger is available and opens the Expression Editor
-    const fxBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Edit expression for Expression"]')!
+    const fxBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Edit Expression for Expression"]')!
     expect(fxBtn).not.toBeNull()
     act(() => { fxBtn.click() })
     expect(onEditExpression).toHaveBeenCalledWith(expect.objectContaining({ id: 'pc:expression' }))
@@ -679,13 +680,13 @@ describe('GenericPropertyGrid modal wrapper', () => {
     expect(onDirtyChange).toHaveBeenCalledWith(true)
 
     // Bind fx expression on Description
-    const descFxBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Edit expression for Description"]')!
+    const descFxBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Edit Expression for Description"]')!
     await act(async () => { descFxBtn.click(); await Promise.resolve() })
     expect(host.querySelector('.ssis-props-fx-strip')?.textContent).toBe('fx = @[User::DynamicDesc]')
 
     // Add a custom attribute
-    const keyInput = host.querySelector<HTMLInputElement>('input[aria-label="New attribute name"]')!
-    const valInput = host.querySelector<HTMLInputElement>('input[aria-label="New attribute value"]')!
+    const keyInput = host.querySelector<HTMLInputElement>('input[aria-label="New Attribute Name"]')!
+    const valInput = host.querySelector<HTMLInputElement>('input[aria-label="New Attribute Value"]')!
     const addBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('Add Attribute'))!
     act(() => {
       setFieldValue(keyInput, 'DTS:BatchId')

@@ -63,7 +63,7 @@ const activeOf = (item: QueuedCostPrompt): ActiveCostPrompt => item.kind === 'si
  * The cost prompt for BigQuery work that belongs to no query tab (docs/bigquery.md, Cost): Script As, a definition, the
  * index's billed build. It shows over the main window, as a modal. A query tab's prompt is `QueryCostPrompt`, over its
  * own editor. Supports both single-project prompts and aggregated multi-project Cross-Engine prompts so multiple projects
- * never stack N sequential modals. Opens with focus on Cancel and is announced as an alert dialog; Cost settings… opens
+ * never stack N sequential modals. Opens with focus on Cancel and is announced as an alert dialog; Cost Settings… opens
  * Tools › Options there.
  */
 export default function BigQueryCostPrompt() {
@@ -263,7 +263,7 @@ function ActivePrompt({ active, onBeforeInitialFocus, inline, takeFocus = true, 
     return <SubDialog title={text.title} okLabel="Run" alert describedBy={describedBy} className="bigquery-cost-prompt"
       manageReturnFocus={false} onBeforeInitialFocus={onBeforeInitialFocus} inline={inline} takeFocus={takeFocus} labelPrefix={labelPrefix}
       onOk={() => costPrompts.answer(active.id, runAnswer(text.scopes))} onCancel={() => costPrompts.answer(active.id, { run: false })}
-      status={<button type="button" className="link-button" onClick={settings}>Cost settings…</button>}>
+      status={<button type="button" className="link-button" onClick={settings}>Cost Settings…</button>}>
       <div id={describedBy} ref={bodyRef} className="bigquery-cost-copy">
         <p className="bigquery-cost-sentence">{text.sentence}</p>
         <p className="field-note">{text.note}</p>
@@ -276,7 +276,7 @@ function ActivePrompt({ active, onBeforeInitialFocus, inline, takeFocus = true, 
   return <SubDialog title={text.title} okLabel="Run" alert describedBy={describedBy} className="bigquery-cost-prompt bigquery-cost-prompt-multi"
     manageReturnFocus={false} onBeforeInitialFocus={onBeforeInitialFocus} inline={inline} takeFocus={takeFocus} labelPrefix={labelPrefix}
     onOk={() => costPrompts.answer(active.id, runAnswer(text.scopes))} onCancel={() => costPrompts.answer(active.id, { run: false })}
-    status={<button type="button" className="link-button" onClick={settings}>Cost settings…</button>}>
+    status={<button type="button" className="link-button" onClick={settings}>Cost Settings…</button>}>
     <div id={describedBy} ref={bodyRef} className="bigquery-cost-copy">
       {text.sentence && <p className="bigquery-cost-sentence">{text.sentence}</p>}
       <ul className="bigquery-cost-project-list">

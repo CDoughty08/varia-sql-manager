@@ -89,7 +89,7 @@ describe('a grid document of SSIS Studio', () => {
     const marked = () => [...host.querySelectorAll<HTMLInputElement>('input[aria-invalid="true"]')].map(input => input.closest('tr')!.querySelector('select')!.selectedOptions[0]!.textContent + '.' + input.value)
     // The same name in another scope is no duplicate.
     expect(marked()).toEqual([])
-    type('Variable name RowThreshold', 'batchdate')
+    type('Variable Name RowThreshold', 'batchdate')
     expect(marked()).toEqual(['LoadSales.BatchDate', 'LoadSales.batchdate'])
     expect(toasts()).toEqual([])
 
@@ -102,7 +102,7 @@ describe('a grid document of SSIS Studio', () => {
     expect(host.querySelector('[role="alert"]')?.textContent).toBe(message)
     expect(banners()).toBe(0)
 
-    type('Variable name batchdate', 'BatchEnd')
+    type('Variable Name batchdate', 'BatchEnd')
     expect([marked(), toasts()]).toEqual([[], []])
     await press('Save')
     expect(saveVariables).toHaveBeenCalledTimes(1)
@@ -110,8 +110,8 @@ describe('a grid document of SSIS Studio', () => {
   })
 
   it.each([
-    ['variable', 'Variable name RowThreshold', 'Variable name ', 'Filter package variables', 'Save', (save: () => Promise<never>) => createElement(VariablesDock, { projectId: 'p', packageId: 'pkg', packageName: 'LoadSales', loadVariables: async () => variables, saveVariables: save })],
-    ['parameter', 'Parameter name BatchName', 'Parameter name ', 'Filter project parameters', 'Save Changes', (save: () => Promise<never>) => createElement(ProjectParamsTab, { projectId: 'p', projectName: 'SalesEtl', loadParams: async () => batchParams, saveParams: save, setSecret: async () => true })]
+    ['variable', 'Variable Name RowThreshold', 'Variable Name ', 'Filter Package Variables', 'Save', (save: () => Promise<never>) => createElement(VariablesDock, { projectId: 'p', packageId: 'pkg', packageName: 'LoadSales', loadVariables: async () => variables, saveVariables: save })],
+    ['parameter', 'Parameter Name BatchName', 'Parameter Name ', 'Filter Project Parameters', 'Save Changes', (save: () => Promise<never>) => createElement(ProjectParamsTab, { projectId: 'p', projectName: 'SalesEtl', loadParams: async () => batchParams, saveParams: save, setSecret: async () => true })]
   ])('asks for the name of a %s without one before anything is sent, and keeps its field in sight', async (kind, field, cleared, filter, saveLabel, element) => {
     const save = vi.fn(async (): Promise<never> => { throw new Error('Sent.') })
     const { host, type, press } = await mount(element(save))
@@ -139,7 +139,7 @@ describe('a grid document of SSIS Studio', () => {
     cleanups.push(() => store.dispose())
     const { host, type } = await mount(createElement(VariablesDock, { projectId: 'p', packageId: 'pkg', packageName: 'LoadSales', loadVariables: async () => variables, saveVariables, sessionStore: store }))
     const invalid = () => host.querySelector<HTMLInputElement>('input[aria-invalid="true"]')
-    type('Variable name RowThreshold', 'BatchDate')
+    type('Variable Name RowThreshold', 'BatchDate')
     act(() => { if (filter === 'zzz') store.setFilter('pkg', filter); else store.setScopeFilter('pkg', filter) })
     expect(invalid()).toBeNull()
     await act(async () => { expect(await saveByKey()).toBe(false) })
@@ -155,11 +155,11 @@ describe('a grid document of SSIS Studio', () => {
     const saveVariables = vi.fn(async () => variables)
     const { host, type, press } = await mount(createElement(VariablesDock, { projectId: 'p', packageId: 'pkg', packageName: 'LoadSales', loadVariables: async () => variables, saveVariables }))
     await press('Add Variable')
-    type('Variable name Variable_1', 'BatchDate')
-    act(() => host.querySelector<HTMLElement>('input[aria-label="Filter package variables"]')!.focus())
+    type('Variable Name Variable_1', 'BatchDate')
+    act(() => host.querySelector<HTMLElement>('input[aria-label="Filter Package Variables"]')!.focus())
     await press('Save')
     expect(saveVariables).not.toHaveBeenCalled()
-    const names = [...host.querySelectorAll<HTMLInputElement>('input[aria-label^="Variable name"]')]
+    const names = [...host.querySelectorAll<HTMLInputElement>('input[aria-label^="Variable Name"]')]
     expect(names.map(input => [input.value, input.getAttribute('aria-invalid')])).toEqual([['BatchDate', 'true'], ['RowThreshold', null], ['BatchDate', null], ['BatchDate', 'true']])
     expect(document.activeElement).toBe(names.at(-1))
   })
@@ -168,11 +168,11 @@ describe('a grid document of SSIS Studio', () => {
     const saveParams = vi.fn(async () => batchParams)
     const { host, type, press } = await mount(createElement(ProjectParamsTab, { projectId: 'p', projectName: 'SalesEtl', loadParams: async () => batchParams, saveParams, setSecret: async () => true }))
     await press('Add Parameter')
-    type('Parameter name NewParam_1', 'batchname')
-    act(() => host.querySelector<HTMLElement>('input[aria-label="Filter project parameters"]')!.focus())
+    type('Parameter Name NewParam_1', 'batchname')
+    act(() => host.querySelector<HTMLElement>('input[aria-label="Filter Project Parameters"]')!.focus())
     await press('Save Changes')
     expect(saveParams).not.toHaveBeenCalled()
-    const names = [...host.querySelectorAll<HTMLInputElement>('input[aria-label^="Parameter name"]')]
+    const names = [...host.querySelectorAll<HTMLInputElement>('input[aria-label^="Parameter Name"]')]
     expect(names.map(input => [input.value, input.getAttribute('aria-invalid')])).toEqual([['BatchName', 'true'], ['batchname', 'true']])
     expect(document.activeElement).toBe(names[1])
     expect(toasts()).toEqual([{ severity: 'error', message: 'There is more than one parameter batchname. Rename or remove all but one.' }])
@@ -190,14 +190,14 @@ describe('a grid document of SSIS Studio', () => {
   })
 
   it.each([
-    ['variable', 'Variable name', { ...variables, variables: [variables.variables[0]!, { ...variables.variables[1]!, id: '1', dtsId: '{1}' }] }, 'BatchDate', 'RowThreshold', (snapshot: unknown) => createElement(VariablesDock, { projectId: 'p', packageId: 'pkg', packageName: 'LoadSales', loadVariables: async () => snapshot as SsisPackageVariablesSnapshot, saveVariables: async () => snapshot as SsisPackageVariablesSnapshot })],
-    ['parameter', 'Parameter name', { ...batchParams, parameters: [batchParams.parameters[0]!, { ...batchParams.parameters[0]!, name: 'BatchSize' }] }, 'BatchName', 'BatchSize', (snapshot: unknown) => createElement(ProjectParamsTab, { projectId: 'p', projectName: 'SalesEtl', loadParams: async () => snapshot as SsisProjectParamsSnapshot, saveParams: async () => snapshot as SsisProjectParamsSnapshot, setSecret: async () => true })]
-  ])('edits and deletes one %s of two that a file holds with one id', async (kind, label, snapshot, first, second, element) => {
+    ['variable', 'Variable Name', 'Delete Variable User::BatchDate', { ...variables, variables: [variables.variables[0]!, { ...variables.variables[1]!, id: '1', dtsId: '{1}' }] }, 'BatchDate', 'RowThreshold', (snapshot: unknown) => createElement(VariablesDock, { projectId: 'p', packageId: 'pkg', packageName: 'LoadSales', loadVariables: async () => snapshot as SsisPackageVariablesSnapshot, saveVariables: async () => snapshot as SsisPackageVariablesSnapshot })],
+    ['parameter', 'Parameter Name', 'Delete Parameter BatchName', { ...batchParams, parameters: [batchParams.parameters[0]!, { ...batchParams.parameters[0]!, name: 'BatchSize' }] }, 'BatchName', 'BatchSize', (snapshot: unknown) => createElement(ProjectParamsTab, { projectId: 'p', projectName: 'SalesEtl', loadParams: async () => snapshot as SsisProjectParamsSnapshot, saveParams: async () => snapshot as SsisProjectParamsSnapshot, setSecret: async () => true })]
+  ])('edits and deletes one %s of two that a file holds with one id', async (_kind, label, remove, snapshot, first, second, element) => {
     const { host, type } = await mount(element(snapshot))
     const names = () => [...host.querySelectorAll<HTMLInputElement>(`input[aria-label^="${label}"]`)].map(input => input.value)
     type(`${label} ${second}`, 'Changed')
     expect(names()).toEqual([first, 'Changed'])
-    act(() => host.querySelector<HTMLButtonElement>(`button[aria-label^="Delete ${kind}"]`)!.click())
+    act(() => host.querySelector<HTMLButtonElement>(`button[aria-label="${remove}"]`)!.click())
     expect(names()).toEqual(['Changed'])
   })
 
@@ -207,7 +207,7 @@ describe('a grid document of SSIS Studio', () => {
     const store = new ProjectParamsSessionStore({ loadParams: async () => batchParams, saveParams, setSecret: async () => true, registerDirtyDocument: (_doc, save) => { saveByKey = save; return { dispose() {} } }, markDocumentClean() {} })
     cleanups.push(() => store.dispose())
     const { host, type } = await mount(createElement(ProjectParamsTab, { projectId: 'p', projectName: 'SalesEtl', loadParams: async () => batchParams, saveParams, setSecret: async () => true, sessionStore: store }))
-    type('Parameter name BatchName', '')
+    type('Parameter Name BatchName', '')
     expect(document.activeElement).toBe(document.body)
     const scrolled: Element[] = []
     vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(function (this: Element) { if (this.matches('input')) scrolled.push(this) })
@@ -222,8 +222,8 @@ describe('a grid document of SSIS Studio', () => {
 
   const oneVariable = { ...variables, variables: [variables.variables[0]!] } as SsisPackageVariablesSnapshot
   it.each([
-    ['variable', 'Delete variable User::BatchDate', 'Save', (load: () => Promise<never>, save: () => Promise<never>, onConfirmDirtyReload: () => Promise<boolean>) => createElement(VariablesDock, { projectId: 'p', packageId: 'pkg', packageName: 'LoadSales', loadVariables: load, saveVariables: save, onConfirmDirtyReload }), oneVariable],
-    ['parameter', 'Delete parameter BatchName', 'Save Changes', (load: () => Promise<never>, save: () => Promise<never>, onConfirmDirtyReload: () => Promise<boolean>) => createElement(ProjectParamsTab, { projectId: 'p', projectName: 'SalesEtl', loadParams: load, saveParams: save, setSecret: async () => true, onConfirmDirtyReload }), batchParams]
+    ['variable', 'Delete Variable User::BatchDate', 'Save', (load: () => Promise<never>, save: () => Promise<never>, onConfirmDirtyReload: () => Promise<boolean>) => createElement(VariablesDock, { projectId: 'p', packageId: 'pkg', packageName: 'LoadSales', loadVariables: load, saveVariables: save, onConfirmDirtyReload }), oneVariable],
+    ['parameter', 'Delete Parameter BatchName', 'Save Changes', (load: () => Promise<never>, save: () => Promise<never>, onConfirmDirtyReload: () => Promise<boolean>) => createElement(ProjectParamsTab, { projectId: 'p', projectName: 'SalesEtl', loadParams: load, saveParams: save, setSecret: async () => true, onConfirmDirtyReload }), batchParams]
   ])('offers no Retry that would read the last deleted %s back when saving fails', async (_kind, remove, saveLabel, element, snapshot) => {
     const load = vi.fn(async () => snapshot as never), save = vi.fn(async (): Promise<never> => { throw new Error('Access is denied.') })
     const { host, press, button } = await mount(element(load, save, async () => false))
@@ -240,7 +240,7 @@ describe('a grid document of SSIS Studio', () => {
   it('keeps a failed save in one toast while the document is in front, until it is dismissed', async () => {
     const saveVariables = async () => { throw new Error('The package is read-only.') }
     const { type, press, unmount } = await mount(createElement(VariablesDock, { projectId: 'p', packageId: 'pkg', packageName: 'LoadSales', loadVariables: async () => variables, saveVariables }))
-    type('Variable name RowThreshold', 'Rows')
+    type('Variable Name RowThreshold', 'Rows')
     await press('Save')
     await press('Save')
     expect(toasts().map(toast => toast.message)).toEqual([expect.stringContaining('The package is read-only.')])
@@ -267,8 +267,8 @@ describe('a grid document of SSIS Studio', () => {
   })
 
   it.each([
-    ['variables', 'Loading variables…', 'Filter package variables', (read: () => Promise<unknown>) => createElement(VariablesDock, { projectId: 'p', packageId: 'pkg', packageName: 'LoadSales', loadVariables: read as never, saveVariables: async () => variables })],
-    ['parameters', 'Loading Project.params…', 'Parameter name BatchName', (read: () => Promise<unknown>) => createElement(ProjectParamsTab, { projectId: 'p', projectName: 'SalesEtl', loadParams: read as never, saveParams: async () => batchParams, setSecret: async () => true })]
+    ['variables', 'Loading variables…', 'Filter Package Variables', (read: () => Promise<unknown>) => createElement(VariablesDock, { projectId: 'p', packageId: 'pkg', packageName: 'LoadSales', loadVariables: read as never, saveVariables: async () => variables })],
+    ['parameters', 'Loading Project.params…', 'Parameter Name BatchName', (read: () => Promise<unknown>) => createElement(ProjectParamsTab, { projectId: 'p', projectName: 'SalesEtl', loadParams: read as never, saveParams: async () => batchParams, setSecret: async () => true })]
   ])('keeps the focus on Retry while the %s are read again, and hands it on once they are there', async (name, loadingText, field, element) => {
     const reads: { resolve: (value: unknown) => void; reject: (error: Error) => void }[] = []
     const { host, button, press } = await mount(element(() => new Promise((resolve, reject) => { reads.push({ resolve, reject }) })), name === 'variables' ? name : undefined)
@@ -303,8 +303,8 @@ describe('a grid document of SSIS Studio', () => {
     cleanups.push(() => vi.restoreAllMocks())
     const { host, type } = await mount(createElement(VariablesDock, { projectId: 'p', packageId: 'pkg', packageName: 'LoadSales', loadVariables: async () => variables, saveVariables: vi.fn(async () => variables) }))
     host.className = 'workspace-layer'
-    act(() => host.querySelector<HTMLInputElement>('input[aria-label="Variable name RowThreshold"]')!.focus())
-    type('Variable name RowThreshold', 'a]')
+    act(() => host.querySelector<HTMLInputElement>('input[aria-label="Variable Name RowThreshold"]')!.focus())
+    type('Variable Name RowThreshold', 'a]')
     const message = host.querySelector('.ssis-grid-name-field [role="alert"]')!
     expect([message.getAttribute('popover'), shown, scrolled]).toEqual(['manual', [message], []])
     await act(async () => { host.dataset.workspaceHidden = 'true'; await new Promise(resolve => setImmediate(resolve)) })
@@ -345,16 +345,16 @@ describe('a grid document of SSIS Studio', () => {
     const saveParams = async () => { if (fail) throw new Error('Access is denied.'); return params }
     const { host, type, press, button, banners } = await mount(createElement(ProjectParamsTab, { projectId: 'p', projectName: 'SalesEtl', loadParams: async () => params, saveParams, setSecret: async () => true }))
     const table = host.querySelector('.ssis-grid-scroll')!, above = table.previousElementSibling
-    type('Parameter name BatchName', 'Batch')
+    type('Parameter Name BatchName', 'Batch')
     await press('Save Changes')
     expect(button('Saved')).toBeDefined()
     expect([toasts(), banners(), table.previousElementSibling === above]).toEqual([[], 0, true])
 
     fail = true
-    type('Parameter name BatchName', 'Batch')
+    type('Parameter Name BatchName', 'Batch')
     await press('Save Changes')
     expect(toasts()).toEqual([{ severity: 'error', message: 'Access is denied.' }])
-    type('Parameter name Batch', 'BatchId')
+    type('Parameter Name Batch', 'BatchId')
     expect(toasts()).toEqual([])
 
     await press('Set Secret')

@@ -565,6 +565,7 @@ export class ScriptBuildRunner {
   private readonly dotnetCommand: string
   private readonly posixKillGraceMs: number
   private disposed = false
+  private killEpoch = 0
 
   constructor(private readonly options: ScriptBuildRunnerOptions) {
     this.platform = options.platform ?? process.platform
@@ -592,6 +593,7 @@ export class ScriptBuildRunner {
   async runTierABuild(rawRequest: SsisScriptBuildRequest): Promise<SsisScriptBuildResult> {
     const startedAt = Date.now()
     const request = ssisScriptBuildRequestSchema.parse(rawRequest)
+    const startKillEpoch = this.killEpoch
 
     if (this.disposed || this.consumePreCancelled(request.buildId)) {
       return {
@@ -617,6 +619,21 @@ export class ScriptBuildRunner {
       } catch {
         trusted = false
       }
+      if (this.disposed || this.killEpoch !== startKillEpoch || this.consumePreCancelled(request.buildId)) {
+        this.consumePreCancelled(request.buildId)
+        return {
+          ok: false,
+          buildId: request.buildId,
+          code: 'BUILD_CANCELLED',
+          error: this.disposed ? 'Script build runner is shutting down.' : 'SSIS script build was canceled.',
+          cancelled: true,
+          durationMs: Date.now() - startedAt,
+          stdout: '',
+          stderr: '',
+          outputTruncated: false,
+          diagnostics: []
+        }
+      }
       if (!trusted) {
         return {
           ok: false,
@@ -634,12 +651,14 @@ export class ScriptBuildRunner {
       // Defense-in-depth: ensure staged project & NuGet.config stay strictly contained inside stagingDir.
       const projectInStage = await isContainedWithinStaging(request.stagingDir, request.projectFilePath, this.platform)
       const nugetInStage = await isContainedWithinStaging(request.stagingDir, request.nuGetConfigPath, this.platform)
-      if (!projectInStage || !nugetInStage) {
+      if (this.disposed || this.killEpoch !== startKillEpoch || this.consumePreCancelled(request.buildId)) {
+        this.consumePreCancelled(request.buildId)
         return {
           ok: false,
           buildId: request.buildId,
-          code: 'BUILD_FAILED',
-          error: 'Staged script project or NuGet.config path escapes the ephemeral staging directory.',
+          code: 'BUILD_CANCELLED',
+          error: this.disposed ? 'Script build runner is shutting down.' : 'SSIS script build was canceled.',
+          cancelled: true,
           durationMs: Date.now() - startedAt,
           stdout: '',
           stderr: '',
@@ -647,15 +666,12 @@ export class ScriptBuildRunner {
           diagnostics: []
         }
       }
-
-      // Re-check disposed and pre-start cancel AFTER async trust/realpath awaits so a concurrent cancel or killAll never spawns dotnet.
-      if (this.disposed || this.consumePreCancelled(request.buildId)) {
+      if (!projectInStage || !nugetInStage) {
         return {
           ok: false,
           buildId: request.buildId,
-          code: 'BUILD_CANCELLED',
-          error: this.disposed ? 'Script build runner is shutting down.' : 'SSIS script build was canceled.',
-          cancelled: true,
+          code: 'BUILD_FAILED',
+          error: 'Staged script project or NuGet.config path escapes the ephemeral staging directory.',
           durationMs: Date.now() - startedAt,
           stdout: '',
           stderr: '',
@@ -836,6 +852,7 @@ export class ScriptBuildRunner {
   async runTierBBuild(rawRequest: SsisScriptTierBBuildRequest): Promise<SsisScriptBuildResult> {
     const startedAt = Date.now()
     const request = ssisScriptTierBBuildRequestSchema.parse(rawRequest)
+    const startKillEpoch = this.killEpoch
 
     if (this.disposed || this.consumePreCancelled(request.buildId)) {
       return {
@@ -860,6 +877,21 @@ export class ScriptBuildRunner {
       } catch {
         trusted = false
       }
+      if (this.disposed || this.killEpoch !== startKillEpoch || this.consumePreCancelled(request.buildId)) {
+        this.consumePreCancelled(request.buildId)
+        return {
+          ok: false,
+          buildId: request.buildId,
+          code: 'BUILD_CANCELLED',
+          error: this.disposed ? 'Script build runner is shutting down.' : 'SSIS script build was canceled.',
+          cancelled: true,
+          durationMs: Date.now() - startedAt,
+          stdout: '',
+          stderr: '',
+          outputTruncated: false,
+          diagnostics: []
+        }
+      }
       if (!trusted) {
         return {
           ok: false,
@@ -880,12 +912,14 @@ export class ScriptBuildRunner {
       const shimInStage = shouldBuildShim
         ? await isContainedWithinStaging(request.stagingDir, request.shimProjectFilePath!, this.platform)
         : true
-      if (!workerInStage || !nugetInStage || !shimInStage) {
+      if (this.disposed || this.killEpoch !== startKillEpoch || this.consumePreCancelled(request.buildId)) {
+        this.consumePreCancelled(request.buildId)
         return {
           ok: false,
           buildId: request.buildId,
-          code: 'BUILD_FAILED',
-          error: 'Staged Tier B project or NuGet.config path escapes the ephemeral staging directory.',
+          code: 'BUILD_CANCELLED',
+          error: this.disposed ? 'Script build runner is shutting down.' : 'SSIS script build was canceled.',
+          cancelled: true,
           durationMs: Date.now() - startedAt,
           stdout: '',
           stderr: '',
@@ -893,14 +927,12 @@ export class ScriptBuildRunner {
           diagnostics: []
         }
       }
-
-      if (this.disposed || this.consumePreCancelled(request.buildId)) {
+      if (!workerInStage || !nugetInStage || !shimInStage) {
         return {
           ok: false,
           buildId: request.buildId,
-          code: 'BUILD_CANCELLED',
-          error: this.disposed ? 'Script build runner is shutting down.' : 'SSIS script build was canceled.',
-          cancelled: true,
+          code: 'BUILD_FAILED',
+          error: 'Staged Tier B project or NuGet.config path escapes the ephemeral staging directory.',
           durationMs: Date.now() - startedAt,
           stdout: '',
           stderr: '',
@@ -1146,10 +1178,14 @@ export class ScriptBuildRunner {
     return killed
   }
 
-  /** Kills all active build process trees unconditionally (called on `will-quit` and renderer reset). */
+  /** Kills all active and pending build process trees unconditionally (called on `will-quit` and renderer reset). */
   async killAll(markDisposed = false): Promise<void> {
+    this.killEpoch++
     if (markDisposed) {
       this.disposed = true
+    }
+    for (const buildId of [...this.pending.keys()]) {
+      this.rememberPreCancelled(buildId)
     }
     const entries = [...this.active.values()]
     await Promise.allSettled(entries.map(async entry => {

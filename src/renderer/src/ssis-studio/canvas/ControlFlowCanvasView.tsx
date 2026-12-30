@@ -436,7 +436,7 @@ export default function ControlFlowCanvasView({
     return {
       id: node.id,
       initialName: node.executable.objectName,
-      ariaLabel: 'Executable name',
+      ariaLabel: 'Executable Name',
       worldRect,
       existingSiblingNames: findSiblingExecutableNames(executables, node.id)
     }
@@ -846,7 +846,7 @@ export default function ControlFlowCanvasView({
       <span>WebGL canvas context was unavailable.</span>
       <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => setRetryCount(c => c + 1)}>
         <Icon name="refresh" />
-        <span>Retry Canvas</span>
+        <span>Retry canvas</span>
       </button>
     </div>}
 

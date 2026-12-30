@@ -160,13 +160,13 @@ try {
   await grid().locator(gridPart.row, { has: page.locator(gridPart.cell, { hasText: /^108$/ }) }).locator(gridPart.cell).nth(2).click({ button: 'right' })
   const operationsMenu = menuNamed('Integration Services Operations')
   await expect(operationsMenu).toBeVisible()
-  expect(await menuItemNames(operationsMenu)).toEqual(['Open', 'Open in tab', 'Compare With…', 'Open beside', 'Stop Operation', 'Copy', 'Copy with Headers', 'Refresh', 'Pause'])
+  expect(await menuItemNames(operationsMenu)).toEqual(['Open', 'Open in Tab', 'Compare With…', 'Open Beside', 'Stop Operation', 'Copy', 'Copy with Headers', 'Refresh', 'Pause'])
   await operationsMenu.getByRole('menuitem', { name: 'Stop Operation', exact: true }).click()
   const question = page.getByRole('alertdialog', { name: 'Stop Operation', exact: true })
   await expect(question).toContainText('Stop Daily.dtsx? It stops after its current work.')
   await expect(question).toContainText('server-a')
   await expect(question).toContainText('Execution #108')
-  await expect(question.getByRole('button', { name: 'Keep running', exact: true })).toBeFocused()
+  await expect(question.getByRole('button', { name: 'Keep Running', exact: true })).toBeFocused()
   // The question floats over the page: the rows stay where they are.
   expect(await gridTop()).toBe(restingTop)
   await page.keyboard.press('Escape')
@@ -197,7 +197,7 @@ try {
   await expect.poll(async () => (await rows()).find(row => row.id === '108')?.status).toBe('Canceled')
   // A kind chip reads the window again: only the deployment. Chosen, it is checked, and no chip moves, nor its row's label.
   const filterGroup = frame().getByRole('group', { name: 'Filters', exact: true })
-  const filterControls = [filterGroup.getByLabel('Folder', { exact: true }), filterGroup.getByLabel('Window', { exact: true }), filterGroup.getByRole('button', { name: 'Clear filters', exact: true })]
+  const filterControls = [filterGroup.getByLabel('Folder', { exact: true }), filterGroup.getByLabel('Window', { exact: true }), filterGroup.getByRole('button', { name: 'Clear Filters', exact: true })]
   for (const control of filterControls) await expect(control).toBeVisible()
   const filterHeights = await Promise.all(filterControls.map(control => control.evaluate(node => node.getBoundingClientRect().height)))
   expect(new Set(filterHeights).size).toBe(1)
@@ -223,15 +223,15 @@ try {
   await page.keyboard.press('Enter')
   await expect.poll(async () => (await operationsUpdates()).at(-1)?.args).toEqual({ folder: 'Fin', prefix: true, windowHours: 24, limit: 1000 })
   await expect.poll(async () => { const shown = await rows(); return shown.length > 0 && shown.every(row => row.folder === 'Finance') }).toBe(true)
-  // A filter nothing passes says so, and Clear filters brings every operation back.
+  // A filter nothing passes says so, and Clear Filters brings every operation back.
   await frame().getByLabel('Caller', { exact: true }).fill('nobody')
   await page.keyboard.press('Enter')
   await expect(frame().getByText('No operations match the filters', { exact: true })).toBeVisible()
-  await frame().getByRole('button', { name: 'Clear filters', exact: true }).first().click()
+  await frame().getByRole('button', { name: 'Clear Filters', exact: true }).first().click()
   await expect.poll(async () => (await operationsUpdates()).at(-1)?.args).toEqual({ windowHours: 24, limit: 1000 })
   await expect(frame().getByLabel('Folder', { exact: true })).toHaveValue('')
   await expect.poll(async () => (await rows()).some(row => row.id === '101')).toBe(true)
-  console.log('Filters passed: kinds, tiles and names read the window again, and Clear filters shows everything.')
+  console.log('Filters passed: kinds, tiles and names read the window again, and Clear Filters shows everything.')
 
   step = 'slow filters'
   // On a view that updates once a minute a filter still applies at once: new args read the window again in the backend, never
@@ -254,7 +254,7 @@ try {
   await expect(frame()).toContainText('Folder, Project and Package match whole names. Check Names start with to match names that start with the text.')
   await frame().getByRole('checkbox', { name: 'Names start with', exact: true }).check()
   await expect.poll(ids, { timeout: 10000 }).toBe('108,103,102')
-  await frame().getByRole('button', { name: 'Clear filters', exact: true }).first().click()
+  await frame().getByRole('button', { name: 'Clear Filters', exact: true }).first().click()
   await expect.poll(async () => (await rows()).some(row => row.id === '101'), { timeout: 10000 }).toBe(true)
   expect(await page.evaluate(() => window.varia.updateSettings({ 'integrationServices.operationsRefreshSeconds': 1 }))).toMatchObject({ ok: true })
   await expect(frame()).toContainText(/Live · every 1 s/)
@@ -585,7 +585,7 @@ try {
 
   step = 'independent execution tabs'
   await selectOperation('103')
-  await verb('Open in tab').click()
+  await verb('Open in Tab').click()
   // The run takes the focus once it is read, wherever its tab is placed.
   const runMessages = localGrid(page, 'Messages')
   await expect(runMessages).toBeFocused()
@@ -594,7 +594,7 @@ try {
   await expect(documentFrame(page, 'Execution 103')).toContainText('Failed at Load facts')
   await documentTab(page, 'Operations - server-a').click()
   await selectOperation('103')
-  await verb('Open beside').click()
+  await verb('Open Beside').click()
   await expect(documentFrame(page, 'Execution 103')).toBeVisible()
   await expect(frame()).toBeVisible()
   await expect(runMessages).toBeFocused()
@@ -631,11 +631,11 @@ try {
   const preview = page.getByRole('region', { name: 'Preview of execution 103', exact: true })
   await expect(preview).toContainText('Failed at Load facts')
   await expect(preview.getByRole('button', { name: 'Open in SSIS Studio', exact: true }).first()).toBeEnabled()
-  await expect(preview.getByRole('button', { name: 'Open in tab', exact: true })).toBeEnabled()
+  await expect(preview.getByRole('button', { name: 'Open in Tab', exact: true })).toBeEnabled()
   // The preview's verbs are the run page's: a finished run has nothing to stop. Close stays at the pane's top right.
   await expect(preview.getByRole('button', { name: 'Refresh', exact: true })).toBeEnabled()
   await expect(preview.getByRole('button', { name: 'Stop Operation', exact: true })).toHaveCount(0)
-  const paneBox = await preview.boundingBox(), closeAt = await preview.getByRole('button', { name: 'Close preview', exact: true }).boundingBox()
+  const paneBox = await preview.boundingBox(), closeAt = await preview.getByRole('button', { name: 'Close Preview', exact: true }).boundingBox()
   expect(paneBox.x + paneBox.width - closeAt.x - closeAt.width).toBeLessThan(32)
   expect(closeAt.y - paneBox.y).toBeLessThan(32)
   await expect(frame()).toBeVisible()
@@ -656,11 +656,11 @@ try {
   await selectOperation('103')
   await expect(preview).toBeVisible()
   await size(920, 760)
-  await page.getByRole('button', { name: 'Choose another execution' }).click()
+  await page.getByRole('button', { name: 'Choose Another Execution' }).click()
   await expect(frame()).toBeVisible()
-  await page.getByRole('button', { name: 'Return to execution #103' }).click()
+  await page.getByRole('button', { name: 'Return to Execution #103' }).click()
   await expect(preview).toBeVisible()
-  const previewTools = preview.getByRole('button', { name: /^(Compare with Previous Succeeded|Compare With…|All runs)$/ })
+  const previewTools = preview.getByRole('button', { name: /^(Compare with Previous Succeeded|Compare With…|All Runs)$/ })
   await expect(previewTools).toHaveCount(3)
   await expect.poll(async () => {
     const bounds = await preview.boundingBox()
@@ -670,11 +670,11 @@ try {
       return rect.width > 0 && rect.left >= x && rect.right <= x + width
     }), bounds)
   }).toBe(true)
-  await preview.getByRole('button', { name: 'Close preview' }).click()
+  await preview.getByRole('button', { name: 'Close Preview' }).click()
   await expect(frame()).toBeVisible()
   // In a narrow, short window the rows have most of the page: the filters fold, and nothing leads back to a preview not open.
   await size(1024, 700)
-  await expect(page.getByRole('button', { name: /^(?:Choose another execution|Select an execution)/ })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: /^(?:Choose Another Execution|Select an execution)/ })).toHaveCount(0)
   await expect.poll(async () => (await grid().boundingBox())?.height ?? 0).toBeGreaterThan(300)
   const rowsBox = await grid().boundingBox()
   await page.getByRole('button', { name: 'Filters, 1 on', exact: true }).click()
@@ -684,10 +684,10 @@ try {
   await page.keyboard.press('Escape')
   await expect(folded).toHaveCount(0)
   await size(1440, 900)
-  // UI-015: Open beside from a preview splits the group narrow, keeping the list visible beside the opened run tab.
+  // UI-015: Open Beside from a preview splits the group narrow, keeping the list visible beside the opened run tab.
   await selectOperation('103')
   await expect(preview).toContainText('Failed at Load facts')
-  await preview.getByRole('button', { name: 'Open beside', exact: true }).click()
+  await preview.getByRole('button', { name: 'Open Beside', exact: true }).click()
   const besideRun = documentFrame(page, 'Execution 103')
   await expect(besideRun).toContainText('Failed at Load facts')
   await expect(besideRun.getByRole('grid', { name: /^Messages/ })).toBeFocused()
@@ -695,7 +695,7 @@ try {
   await expect(frame()).toBeVisible()
   await expect(grid()).toBeVisible()
   await expect(preview).toHaveCount(0)
-  await expect(page.getByRole('button', { name: 'Choose another execution', exact: true })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Choose Another Execution', exact: true })).toHaveCount(0)
   await expect(page.getByText('This execution is open in its own tab.')).toHaveCount(0)
   const [splitGridBox, besideRunBox] = await Promise.all([grid().boundingBox(), besideRun.boundingBox()])
   expect(splitGridBox.width).toBeGreaterThan(200)
@@ -705,12 +705,12 @@ try {
   await selectOperation('102')
   const preview102 = page.getByRole('region', { name: 'Preview of execution 102', exact: true })
   await expect(preview102).toContainText('Load facts')
-  await page.getByRole('button', { name: 'Choose another execution', exact: true }).click()
+  await page.getByRole('button', { name: 'Choose Another Execution', exact: true }).click()
   // The previewed run's row brings its preview back, for Space as for a click.
   await expect(grid()).toBeFocused()
   await page.keyboard.press('Space')
   await expect(preview102).toBeVisible()
-  await page.getByRole('button', { name: 'Choose another execution', exact: true }).click()
+  await page.getByRole('button', { name: 'Choose Another Execution', exact: true }).click()
   await expect(grid()).toBeVisible()
   // A half-width list keeps all five counts on one row, including Canceled.
   const counts = frame().getByRole('group', { name: 'Operation counts', exact: true }).getByRole('button')
@@ -718,7 +718,7 @@ try {
   expect(await counts.evaluateAll(tiles => new Set(tiles.map(tile => tile.getBoundingClientRect().top)).size)).toBe(1)
   expect(await counts.evaluateAll(tiles => tiles.every(tile => tile.scrollWidth <= tile.clientWidth))).toBe(true)
   // The way back to 102 goes with the first press on 103, and no row moves: the second press of a slow double-click is on 103 too.
-  const wayBack = page.getByRole('button', { name: 'Return to execution #102', exact: true }), owned = grid().locator(gridPart.cell, { hasText: /^103$/ })
+  const wayBack = page.getByRole('button', { name: 'Return to Execution #102', exact: true }), owned = grid().locator(gridPart.cell, { hasText: /^103$/ })
   await expect(wayBack).toBeVisible()
   let ownedAt
   await expect.poll(async () => { const last = ownedAt; ownedAt = await owned.boundingBox(); return !!ownedAt && JSON.stringify(ownedAt) === JSON.stringify(last) }).toBe(true)
@@ -737,7 +737,7 @@ try {
   await size(1200, 800)
   await page.getByRole('button', { name: 'Close Daily.dtsx #103 - server-a', exact: true }).click()
   await expect(runTab).toHaveCount(0)
-  await expect(page.getByRole('button', { name: 'Return to execution #103', exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Return to Execution #103', exact: true })).toBeVisible()
   await expect(grid()).toBeVisible()
   // Its row previews it again, as any other run's does.
   await selectOperation('103')
@@ -746,18 +746,18 @@ try {
   await size(1440, 900)
   await expect(preview).toContainText('Failed at Load facts')
   await expect(grid()).toBeVisible()
-  // Open beside from another row's menu keeps the list too: the run previewed stays a button away, not in the list's place.
+  // Open Beside from another row's menu keeps the list too: the run previewed stays a button away, not in the list's place.
   await grid().locator(gridPart.row, { has: page.locator(gridPart.cell, { hasText: /^102$/ }) }).locator(gridPart.cell).nth(2).click({ button: 'right' })
   await expect(operationsMenu).toBeVisible()
-  await operationsMenu.getByRole('menuitem', { name: 'Open beside', exact: true }).click()
+  await operationsMenu.getByRole('menuitem', { name: 'Open Beside', exact: true }).click()
   await expect(documentFrame(page, 'Execution 102').getByRole('grid', { name: /^Messages/ })).toBeFocused()
-  await expect(page.getByRole('button', { name: 'Return to execution #103', exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Return to Execution #103', exact: true })).toBeVisible()
   await expect(grid()).toBeVisible()
   await expect(preview).toHaveCount(0)
   await page.getByRole('button', { name: 'Close Daily.dtsx #102 - server-a', exact: true }).click()
   await expect(documentFrame(page, 'Execution 102')).toHaveCount(0)
   await expect(preview).toContainText('Failed at Load facts')
-  await preview.getByRole('button', { name: 'Close preview', exact: true }).click()
+  await preview.getByRole('button', { name: 'Close Preview', exact: true }).click()
   await expect(preview).toHaveCount(0)
 
   step = 'stop on a run page'
@@ -780,7 +780,7 @@ try {
   await size(1440, 900)
   await expect.poll(async () => (await previewStop.boundingBox()).x).toBe(wideAt)
   await expect.poll(besideStop).toBe(true)
-  await question.getByRole('button', { name: 'Keep running', exact: true }).click()
+  await question.getByRole('button', { name: 'Keep Running', exact: true }).click()
   await expect(question).toHaveCount(0)
   // At a laptop's width the list beside the preview is narrow: what its header holds before a stop, for the check below.
   await size(1330, 800)
@@ -801,7 +801,7 @@ try {
   await mkdir(resolve(control, 'hold'), { recursive: true })
   await writeFile(resolve(control, 'hold', 'ssis.execute'), '')
   await stop.click()
-  await expect(question.getByRole('button', { name: 'Keep running', exact: true })).toBeFocused()
+  await expect(question.getByRole('button', { name: 'Keep Running', exact: true })).toBeFocused()
   expect(await layout()).toEqual(settled)
   // Another tab in front takes the question back rather than leaving it pending, and the verb asks again.
   await page.keyboard.press('Control+Tab')
@@ -812,7 +812,7 @@ try {
   await expect(question).toHaveCount(0)
   await stop.click()
   // So does SSIS Studio over it.
-  await expect(question.getByRole('button', { name: 'Keep running', exact: true })).toBeFocused()
+  await expect(question.getByRole('button', { name: 'Keep Running', exact: true })).toBeFocused()
   await page.keyboard.press(`${mod}+Shift+W`)
   await expect(question).toHaveCount(0)
   await page.keyboard.press(`${mod}+Shift+W`)
@@ -889,7 +889,7 @@ try {
   await form.evaluate(document => { document.style.maxWidth = '500px' })
   await form.getByRole('button', { name: 'Script', exact: true }).click()
   // The Presets popover stays at its button as the page scrolls, and goes with it.
-  const presets = form.getByRole('button', { name: 'Presets', exact: true }), saved = page.getByRole('dialog', { name: 'Parameter presets', exact: true })
+  const presets = form.getByRole('button', { name: 'Presets', exact: true }), saved = page.getByRole('dialog', { name: 'Parameter Presets', exact: true })
   await presets.click()
   const gap = async () => { const button = await presets.boundingBox(); return Math.round((await saved.boundingBox()).y - button.y - button.height) }
   const before = [await gap(), (await presets.boundingBox()).y]
@@ -900,7 +900,7 @@ try {
   await expect(saved).toHaveCount(0)
   await form.getByRole('tab', { name: 'Advanced', exact: true }).click()
   const overrides = form.getByRole('region', { name: 'Property overrides', exact: true })
-  const addOverride = overrides.getByRole('button', { name: 'Add override', exact: true })
+  const addOverride = overrides.getByRole('button', { name: 'Add Override', exact: true })
   const removeOverride = overrides.getByRole('button', { name: 'Remove', exact: true })
   await addOverride.click()
   await addOverride.click()

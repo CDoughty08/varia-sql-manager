@@ -1606,7 +1606,7 @@ describe('P1-26, P2-02, P2-04, P2-08: Interactive SchemaPropagationDrawer, Colum
         }))
       })
       // Switch to Warnings filter (safe-1 is still selected but now hidden!)
-      const filters = [...host.querySelectorAll<HTMLButtonElement>('[aria-label="Filter propagation changes by severity"] [role="radio"]')]
+      const filters = [...host.querySelectorAll<HTMLButtonElement>('[aria-label="Filter Propagation Changes by Severity"] [role="radio"]')]
       expect(filters.map(button => button.textContent)).toEqual(['All 2', 'Safe 1', 'Warnings 1', 'Breaking 0'])
       const warnBtn = filters.find(button => button.textContent === 'Warnings 1')!
       act(() => { warnBtn.click() })

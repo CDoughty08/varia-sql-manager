@@ -11,9 +11,9 @@ export type HintStyle = keyof typeof hintStyles
 const sizes = [11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32] as const
 const opacities = [70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100] as const
 export const sharedHintText = {
-  style: choice('Hint style', hintStyles, 'softFill'),
-  fontSize: range('Hint font size', sizes[0], sizes.at(-1)!, 12, 'px'),
-  opacity: range('Text opacity', opacities[0], opacities.at(-1)!, 85, '%')
+  style: choice('Hint Style', hintStyles, 'softFill'),
+  fontSize: range('Hint Font Size', sizes[0], sizes.at(-1)!, 12, 'px'),
+  opacity: range('Text Opacity', opacities[0], opacities.at(-1)!, 85, '%')
 }
 
 // Build an ordered list directly. Enumerating integer-like object keys would put Inherit last.
@@ -36,10 +36,10 @@ const color = (label: string) => ({
 
 export const hintAppearanceControls = {
   style: choice('Style', { inherit: 'Inherit', ...hintStyles }, 'inherit'),
-  fontSize: inheritedRange('Font size', sizes, ' px'),
-  opacity: inheritedRange('Text opacity', opacities, '%'),
-  darkColor: color('Dark theme color'),
-  lightColor: color('Light theme color')
+  fontSize: inheritedRange('Font Size', sizes, ' px'),
+  opacity: inheritedRange('Text Opacity', opacities, '%'),
+  darkColor: color('Dark Theme Color'),
+  lightColor: color('Light Theme Color')
 }
 export type HintAppearanceOption = keyof typeof hintAppearanceControls
 export const hintAppearanceOptions: readonly HintAppearanceOption[] = Object.keys(hintAppearanceControls) as HintAppearanceOption[]

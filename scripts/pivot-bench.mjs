@@ -140,9 +140,9 @@ async function prepare(name, sql, sets, group, { rows = reported, before, asColu
   if (name === 'rowSize') await expect(show('Row Size')).toHaveAttribute('aria-pressed', 'true')
   await expect(pivotSource(page)).toHaveText('Result 1')
   // A re-run keeps the draft where the columns still fit: start each case from an empty one.
-  for (const remove of await panel.getByRole('button', { name: /^Remove row group / }).all()) await remove.click()
-  await panel.getByRole('combobox', { name: 'Column group', exact: true }).selectOption(asColumn ? { label: group } : '')
-  if (!asColumn) await panel.getByRole('combobox', { name: 'Add row group', exact: true }).selectOption({ label: group })
+  for (const remove of await panel.getByRole('button', { name: /^Remove Row Group / }).all()) await remove.click()
+  await panel.getByRole('combobox', { name: 'Column Group', exact: true }).selectOption(asColumn ? { label: group } : '')
+  if (!asColumn) await panel.getByRole('combobox', { name: 'Add Row Group', exact: true }).selectOption({ label: group })
   await expect(buildButton()).toBeEnabled({ timeout: 120000 })
   step = name + ': builds'
   return queryMs
@@ -195,11 +195,11 @@ try {
   await pivotCase('search', narrow(reported, 40) + String.fromCharCode(10) + narrow(reported, 40), 2, 'status', {
     detail: 'the reported shape with a results search for "1" active',
     before: async () => {
-      await resultsToolbar(page).getByRole('textbox', { name: 'Search results', exact: true }).fill('1')
-      await expect(resultsToolbar(page).getByRole('button', { name: 'Next match', exact: true })).toBeEnabled({ timeout: 30000 })
+      await resultsToolbar(page).getByRole('textbox', { name: 'Search Results', exact: true }).fill('1')
+      await expect(resultsToolbar(page).getByRole('button', { name: 'Next Match', exact: true })).toBeEnabled({ timeout: 30000 })
     }
   })
-  if (!only) await resultsToolbar(page).getByRole('textbox', { name: 'Search results', exact: true }).fill('')
+  if (!only) await resultsToolbar(page).getByRole('textbox', { name: 'Search Results', exact: true }).fill('')
   if (!only || only === 'repeat') {
     await prepare('repeat', narrow(reported, 40) + '\n' + narrow(reported, 40), 2, 'status')
     const repeated = await builds(40)
@@ -233,8 +233,8 @@ try {
     })
     const before = await taskSeconds(), started = Date.now()
     for (let i = 0; i < 20; i++) {
-      await panel.getByRole('button', { name: /^Remove row group / }).click()
-      await panel.getByRole('combobox', { name: 'Add row group', exact: true }).selectOption({ label: 'status' })
+      await panel.getByRole('button', { name: /^Remove Row Group / }).click()
+      await panel.getByRole('combobox', { name: 'Add Row Group', exact: true }).selectOption({ label: 'status' })
     }
     const taskMs = (await taskSeconds() - before) * 1000, wallMs = Date.now() - started
     const marks = await page.evaluate(() => { window.__panelBench.stop = true; return window.__panelBench })

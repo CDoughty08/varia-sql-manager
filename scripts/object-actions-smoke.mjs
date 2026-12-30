@@ -225,7 +225,7 @@ try {
   await resizeWindow(application, page, ...sizeBefore)
   await expect(objectDialogWarnings(dialog())).toHaveText(['Referenced by foreign key FK_Items_Lines on dbo.Items; the DROP fails until it is dropped.'])
   // Script › Script Action to Clipboard puts the action's script there; the dialog stays open, as in SSMS.
-  await dialog().getByRole('button', { name: 'Script options', exact: true }).click()
+  await dialog().getByRole('button', { name: 'Script Options', exact: true }).click()
   await dialog().getByRole('option', { name: 'Script Action to Clipboard', exact: true }).click()
   await expect.poll(clipboard).toBe(scriptText('Lines'))
   await expect(dialog()).toBeVisible()
@@ -288,12 +288,12 @@ try {
     expect((await vitals.boundingBox()).width).toBe(railWidth)
     await inspectorTab(table(), 'Overview').click()
     await expect(propertyFact(vitals, 'Compression')).toHaveText('Page')
-    await vitals.getByRole('button', { name: 'Hide Vitals panel', exact: true }).click()
+    await vitals.getByRole('button', { name: 'Hide Vitals Panel', exact: true }).click()
     await inspectorTab(table(), 'Storage & Layout').click()
     await expect(vitals).toBeHidden()
     await inspectorTab(table(), 'Overview').click()
     await expect(vitals).toBeHidden()
-    await table().getByRole('button', { name: 'Show Vitals panel', exact: true }).click()
+    await table().getByRole('button', { name: 'Show Vitals Panel', exact: true }).click()
     await expect(propertyFact(vitals, 'Compression')).toHaveText('Page')
     expect((await vitals.boundingBox()).width).toBe(railWidth)
     // Permissions & RLS is a natural-height page grid: Ctrl+A then Ctrl+Shift+C copy it with headers as a results grid does.
@@ -311,7 +311,7 @@ try {
     // Overview holds Editable Options (Lock escalation and Change Tracking).
     await inspectorTab(table(), 'Overview').click()
     await expect(tableVerb('Apply')).toBeDisabled()
-    const escalation = table().getByRole('radiogroup', { name: 'Lock escalation', exact: true })
+    const escalation = table().getByRole('radiogroup', { name: 'Lock Escalation', exact: true })
     await expect(escalation.getByRole('radio', { name: 'Table', exact: true })).toHaveAttribute('aria-checked', 'true')
     await escalation.getByRole('radio', { name: 'Disable', exact: true }).click()
     await expect(tableVerb('Apply · 1')).toBeEnabled()
@@ -409,7 +409,7 @@ try {
   await expect(properties().getByLabel('Collation', { exact: true })).toBeFocused()
   await expect(sectionList().getByRole('button', { name: 'Options' })).toHaveAttribute('aria-current', 'location')
   // A short enum is a segmented control: one tab stop, and the arrows choose as they move.
-  const recovery = properties().getByRole('radiogroup', { name: 'Recovery model', exact: true })
+  const recovery = properties().getByRole('radiogroup', { name: 'Recovery Model', exact: true })
   await expect(recovery.getByRole('radio', { name: 'Full', exact: true })).toHaveAttribute('aria-checked', 'true')
   await expect(recovery.locator('[tabindex="0"]')).toHaveCount(1)
   await recovery.getByRole('radio', { name: 'Simple', exact: true }).click()
@@ -559,12 +559,12 @@ try {
   await expect(properties().getByRole('table')).toHaveCount(0)
   await sectionList().getByRole('button', { name: 'Files' }).click()
   const owner = page.getByRole('dialog', { name: 'Select Database Owner', exact: true })
-  await properties().getByRole('button', { name: 'Browse for the owner', exact: true }).click()
+  await properties().getByRole('button', { name: 'Browse for the Owner', exact: true }).click()
   await expect(owner.getByLabel('Logins:', { exact: true })).toBeFocused()
   await page.keyboard.press('Escape')
   await expect(owner).toHaveCount(0)
   await expect(properties()).toBeVisible()
-  await properties().getByRole('button', { name: 'Browse for the owner', exact: true }).click()
+  await properties().getByRole('button', { name: 'Browse for the Owner', exact: true }).click()
   // The chosen login has the theme's selection, not the browser's own list blue, while the list has the focus.
   const chosenLogin = owner.getByRole('option', { selected: true })
   await expect(chosenLogin).toHaveText('sa')
@@ -640,7 +640,7 @@ try {
     await expect(createDialog()).toBeVisible()
   }
   await openCreate()
-  const clr = createDialog().getByLabel('Enable CLR Integration', { exact: true })
+  const clr = createDialog().getByLabel('Enable CLR integration', { exact: true })
   const password = createDialog().getByLabel('Password', { exact: true }), retype = createDialog().getByLabel('Retype Password', { exact: true })
   await expect(clr).not.toBeChecked()
   await expect(clr).toBeEnabled()
@@ -713,7 +713,7 @@ try {
   const picker = () => page.getByRole('dialog', { name: 'Locate Backup File - server-a', exact: true })
   const pickerTree = () => picker().getByRole('tree', { name: 'Select the file', exact: true })
   const item = name => pickerTree().getByRole('treeitem', { name, exact: true })
-  const fileName = () => picker().getByLabel('File name', { exact: true })
+  const fileName = () => picker().getByLabel('File Name', { exact: true })
   const answers = () => page.evaluate(() => window.__variaServerFiles.answers())
   await explorerTree(page).focus()
   expect(await page.evaluate(() => window.__variaServerFiles.pick('backup'))).toBe(true)
@@ -726,7 +726,7 @@ try {
   await expect(item('C:\\')).toHaveAttribute('aria-description', '212 GB free')
   await expect(item('AppData.bak')).toHaveAttribute('aria-description', '15 MB, modified 2026-10-12 14:03')
   await expect(item('readme.txt')).toHaveCount(0)
-  await expect(picker().getByLabel('Files of type', { exact: true })).toHaveText(/Backup Files\(\*\.bak;\*\.trn\)/)
+  await expect(picker().getByLabel('Files of Type', { exact: true })).toHaveText(/Backup Files\(\*\.bak;\*\.trn\)/)
   expect((await stubCalls('actions.describe')).filter(call => call.dialog === 'serverFiles').map(call => call.files)).toEqual([{ purpose: 'backup' }, { purpose: 'backup', path: stubServerFiles.backupFolder }])
   // A default folder shows its own name beside its tag; its full path stays its accessible name.
   await expect(item(stubServerFiles.backupFolder).getByText('Backup', { exact: true })).toBeVisible()
@@ -734,7 +734,7 @@ try {
   await picker().getByRole('button', { name: 'Cancel', exact: true }).focus()
   await page.keyboard.press('Tab')
   await expect(pickerTree()).toBeFocused()
-  await picker().getByLabel('Selected path', { exact: true }).focus()
+  await picker().getByLabel('Selected Path', { exact: true }).focus()
   await page.keyboard.press('Shift+Tab')
   await expect(pickerTree()).toBeFocused()
   // Folders come first, by name: Empty, Nightly, Slow, then the files.
@@ -752,7 +752,7 @@ try {
   await page.keyboard.press('ArrowRight')
   await expect(item('Sales.bak')).toHaveAttribute('aria-selected', 'true')
   await expect(fileName()).toHaveValue('Sales.bak')
-  await expect(picker().getByLabel('Selected path', { exact: true })).toHaveValue(stubServerFiles.backupFolder + 'Nightly\\')
+  await expect(picker().getByLabel('Selected Path', { exact: true })).toHaveValue(stubServerFiles.backupFolder + 'Nightly\\')
   // Under forced colours the selected row is Highlight, as Object Explorer's is; the others are not.
   await page.emulateMedia({ forcedColors: 'active' })
   const highlight = await page.evaluate(() => {
@@ -798,7 +798,7 @@ try {
   // What the folder holds is in view, not only its own row.
   await expect(item('Old.bak')).toBeInViewport({ ratio: 1 })
   await expect(pickerTree()).not.toHaveAttribute('aria-busy', 'true')
-  await picker().getByLabel('Files of type', { exact: true }).selectOption({ label: 'All Files(*.*)' })
+  await picker().getByLabel('Files of Type', { exact: true }).selectOption({ label: 'All Files(*.*)' })
   await expect(item('readme.txt')).toBeVisible()
   await expect(item('Old.bak')).toBeVisible()
   await page.keyboard.press('Escape')
@@ -853,7 +853,7 @@ try {
   await expect(newDatabase()).toBeVisible()
   await expect(documentTab(page, 'New Database')).toHaveAttribute('aria-selected', 'true')
   await expect(documentCrumbs(newDatabase())).toHaveText(['server-a', 'Databases'])
-  const databaseName = newDatabase().getByLabel('Database name', { exact: true })
+  const databaseName = newDatabase().getByLabel('Database Name', { exact: true })
   await expect(databaseName).toBeFocused()
   await expect(newVerb('OK')).toBeDisabled()
   await databaseName.fill('Sales')
@@ -915,13 +915,13 @@ try {
   const autogrowth = page.getByRole('dialog', { name: 'Change Autogrowth for Sales', exact: true })
   await expect(autogrowth).toBeVisible()
   await autogrowth.getByLabel('In Percent', { exact: true }).check()
-  await autogrowth.getByLabel('File growth in percent', { exact: true }).fill('10')
+  await autogrowth.getByLabel('File Growth in Percent', { exact: true }).fill('10')
   await autogrowth.getByRole('button', { name: 'OK', exact: true }).click()
   await expect(autogrowth).toHaveCount(0)
   await expect(newFiles().getByRole('row').nth(1)).toContainText('By 10 percent, Unlimited')
   // The path's "…" opens Locate Folder on the server; Escape leaves the path as it was.
   const locateFolder = () => page.getByRole('dialog', { name: 'Locate Folder - server-a', exact: true })
-  await newFiles().getByRole('button', { name: 'Browse for the path of Sales', exact: true }).click()
+  await newFiles().getByRole('button', { name: 'Browse for the Path of Sales', exact: true }).click()
   await expect(locateFolder()).toBeVisible()
   await page.keyboard.press('Escape')
   await expect(locateFolder()).toHaveCount(0)
@@ -973,7 +973,7 @@ try {
   await chooseNewDatabase()
   const secondDatabase = documentFrame(page, 'New Database (2)')
   await expect(documentTab(page, 'New Database (2)')).toHaveAttribute('aria-selected', 'true')
-  const secondName = secondDatabase.getByLabel('Database name', { exact: true })
+  const secondName = secondDatabase.getByLabel('Database Name', { exact: true })
   await expect(secondName).toBeFocused()
   await secondName.fill('Sales3')
   await page.keyboard.press('Control+S')
@@ -1000,13 +1000,13 @@ try {
   /** Add… through Locate Database Files: typing the file name and Enter, double-clicking it, or Escape (nothing added). */
   async function addDatabase(file, how = 'enter') {
     await addButton().click()
-    await expect(dataPicker().getByLabel('Selected path', { exact: true })).toHaveValue(stubServerFiles.dataFolder)
+    await expect(dataPicker().getByLabel('Selected Path', { exact: true })).toHaveValue(stubServerFiles.dataFolder)
     await expect(dataPicker().getByRole('treeitem', { name: file, exact: true })).toBeVisible()
     if (how === 'double') await dataPicker().getByRole('treeitem', { name: file, exact: true }).dblclick()
-    else if (how === 'escape') await dataPicker().getByLabel('File name', { exact: true }).press('Escape')
+    else if (how === 'escape') await dataPicker().getByLabel('File Name', { exact: true }).press('Escape')
     else {
-      await dataPicker().getByLabel('File name', { exact: true }).fill(file)
-      await dataPicker().getByLabel('File name', { exact: true }).press('Enter')
+      await dataPicker().getByLabel('File Name', { exact: true }).fill(file)
+      await dataPicker().getByLabel('File Name', { exact: true }).press('Enter')
     }
     await expect(dataPicker()).toHaveCount(0)
     // Focus comes back to Add…, which stays enabled while the file is read, so it never falls out of the modal.
@@ -1076,7 +1076,7 @@ try {
   await attachDialog().getByLabel('Current File Path for D:\\Old\\Hr_log.ldf', { exact: true }).focus()
   await page.keyboard.press('Tab')
   await page.keyboard.press('Tab')
-  await expect(attachDialog().getByRole('button', { name: 'Remove the selected log file', exact: true })).toBeFocused()
+  await expect(attachDialog().getByRole('button', { name: 'Remove the Selected Log File', exact: true })).toBeFocused()
   await page.keyboard.press('Enter')
   await expect(detailsGrid('Hr').getByRole('row')).toHaveCount(2)
   // The removed row's place is taken, and so is focus: it never drops out of the modal.
@@ -1098,7 +1098,7 @@ try {
     { name: 'Sales', owner: 'app_owner', files: salesFiles, rebuildLog: false }, { name: 'Hr', files: [stubServerFiles.dataFolder + 'Hr.mdf'], rebuildLog: true }])
   await page.screenshot({ path: resolve('artifacts', 'object-actions-attach-failed-dark.png') })
   await attachDialog().getByLabel('Attach As for ' + stubServerFiles.dataFolder + 'Hr.mdf', { exact: true }).focus()
-  await attachDialog().getByRole('button', { name: 'Remove the selected database', exact: true }).click()
+  await attachDialog().getByRole('button', { name: 'Remove the Selected Database', exact: true }).click()
   await expect(databasesGrid().getByRole('row')).toHaveCount(2)
   await expect(attachDialog().getByLabel('Attach As for ' + salesMdf, { exact: true })).toBeFocused()
   // New Database (5b) made a Sales already, so this one is attached as SalesCopy.
@@ -1116,7 +1116,7 @@ try {
   const restoreSection = (title, name = 'AppData') => frameSection(restoreFrame(name), title)
   expect(await page.evaluate(() => window.__variaRestore.open('AppData'))).toEqual(expect.any(String))
   await expect(documentTab(page, 'Restore Database - AppData')).toBeVisible()
-  const restoreTo = restoreSection('General').getByRole('textbox', { name: 'Restore to:', exact: true })
+  const restoreTo = restoreSection('General').getByRole('textbox', { name: 'Restore To:', exact: true })
   await expect(restoreTo).toHaveText('The last backup taken (2026-10-29 13:00:00)')
   await expect(restoreSection('General').getByRole('checkbox', { checked: true })).toHaveCount(3)
   const restoreSource = restoreSection('General').getByRole('combobox', { name: 'Database:', exact: true }).first()
@@ -1126,7 +1126,7 @@ try {
   await expect(restoreTo).toHaveCSS('font-size', '12px')
   expect((await restoreTo.boundingBox()).height).toBeLessThanOrEqual(32)
   // The grid's checkboxes take clicks only while Manual Selection is checked; its scroller is a named tab stop.
-  const manual = restoreSection('General').getByRole('checkbox', { name: 'Manual Selection', exact: true })
+  const manual = restoreSection('General').getByRole('checkbox', { name: 'Manual selection', exact: true })
   const setBoxes = restoreSection('General').getByRole('region', { name: 'Backup sets to restore:', exact: true }).getByRole('checkbox')
   await expect(setBoxes).toHaveCount(3)
   for (const box of await setBoxes.all()) await expect(box).toBeDisabled()
@@ -1154,7 +1154,7 @@ try {
   expect(differentialMark.width).toBeLessThan(fullMark.width)
   expect(logMark.width).toBeGreaterThanOrEqual(2.5)
   // Marks at the window's ends show whole: inside the track.
-  const trackBox = await timeline.getByRole('slider', { name: 'Point in time', exact: true }).boundingBox()
+  const trackBox = await timeline.getByRole('slider', { name: 'Point in Time', exact: true }).boundingBox()
   for (const mark of [fullMark, differentialMark, logMark]) expect(mark.x + mark.width).toBeLessThanOrEqual(trackBox.x + trackBox.width + 0.5)
   await expect(timeline.locator(part.restoreTimelineSwatch)).toHaveCount(4)
   // Under forced colours the marks, the band and the legend's samples take system colours that differ from Canvas.
@@ -1170,7 +1170,7 @@ try {
   for (const fill of [...forcedFills.marks.slice(0, 3), forcedFills.swatch]) expect(fill, JSON.stringify(forcedFills)).not.toBe(forcedFills.background)
   await page.emulateMedia({ forcedColors: 'none' })
   await timeline.getByLabel('Timeline Interval:', { exact: true }).selectOption({ label: 'Hour' })
-  const slider = timeline.getByRole('slider', { name: 'Point in time', exact: true })
+  const slider = timeline.getByRole('slider', { name: 'Point in Time', exact: true })
   await slider.focus()
   await slider.press('Home')
   await expect(slider).toHaveAttribute('aria-valuetext', '2026-10-29 12:00:00')
@@ -1186,8 +1186,8 @@ try {
   await pointTime.getByRole('spinbutton', { name: 'Minutes', exact: true }).focus()
   await page.keyboard.type('05')
   await expect(slider).toHaveAttribute('aria-valuetext', '2026-10-29 12:05:00')
-  await pointTime.getByRole('button', { name: 'Choose a time', exact: true }).click()
-  const pointPicker = page.getByRole('dialog', { name: 'Choose a time', exact: true })
+  await pointTime.getByRole('button', { name: 'Choose a Time', exact: true }).click()
+  const pointPicker = page.getByRole('dialog', { name: 'Choose a Time', exact: true })
   // Typing 05 completed the minutes and moved on, so the picker opens on the seconds.
   await expect(pointPicker.getByRole('listbox', { name: 'Seconds', exact: true })).toBeFocused()
   await page.keyboard.press('ArrowLeft')
@@ -1217,12 +1217,12 @@ try {
   await restoreSection('General', 'master').getByRole('radio', { name: 'Device', exact: true }).click()
   await restoreSection('General', 'master').getByRole('button', { name: 'Select backup devices', exact: true }).click()
   const devicesDialog = page.getByRole('dialog', { name: 'Select backup devices', exact: true })
-  expect((await devicesDialog.getByRole('listbox', { name: 'Backup media:', exact: true }).boundingBox()).height).toBeGreaterThanOrEqual(150)
+  expect((await devicesDialog.getByRole('listbox', { name: 'Backup Media:', exact: true }).boundingBox()).height).toBeGreaterThanOrEqual(150)
   const mediaLabel = name => devicesDialog.getByText(name, { exact: true }).evaluate(label => {
     const { fontSize, color } = getComputedStyle(label)
     return [fontSize, color]
   })
-  expect(await mediaLabel('Backup media:')).toEqual(await mediaLabel('Backup media type:'))
+  expect(await mediaLabel('Backup Media:')).toEqual(await mediaLabel('Backup Media Type:'))
   await devicesDialog.getByRole('button', { name: 'Cancel', exact: true }).click()
   await expect(devicesDialog).toHaveCount(0)
   // The tab names the destination, as the frame's title does.
@@ -1359,7 +1359,7 @@ try {
   const filesFrame = documentFrame(page, filesTitle)
   const filesSection = title => frameSection(filesFrame, title)
   await expect(filesSection('Files')).toHaveCount(0)
-  await expect(filesSection('General').getByRole('combobox', { name: 'To database:', exact: true })).toHaveValue('AppData')
+  await expect(filesSection('General').getByRole('combobox', { name: 'To Database:', exact: true })).toHaveValue('AppData')
   const backupSetsGrid = filesSection('General').getByRole('region', { name: 'Select the backup sets to restore:', exact: true })
   await expect(backupSetsGrid.getByRole('row')).toHaveCount(4)
   const logBox = backupSetsGrid.getByRole('checkbox', { name: 'Restore AppData-Log (2026-10-29 13:00:00)', exact: true })
@@ -1427,11 +1427,11 @@ try {
   await expect(passwordField(loginDialog(), 'Password')).toBeDisabled()
   // Their labels grey with them, as the option checkboxes' do.
   const labelColor = locator => locator.evaluate(input => getComputedStyle(input.labels[0]).color)
-  expect(await labelColor(passwordField(loginDialog(), 'Password')), 'a disabled password row\'s label is dimmed').not.toBe(await labelColor(loginDialog().getByRole('textbox', { name: 'Login name', exact: true })))
+  expect(await labelColor(passwordField(loginDialog(), 'Password')), 'a disabled password row\'s label is dimmed').not.toBe(await labelColor(loginDialog().getByRole('textbox', { name: 'Login Name', exact: true })))
   // The dialog opens ready for the name. Below it, every field stays where it is whichever kind is chosen.
-  const loginName = () => loginDialog().getByRole('textbox', { name: 'Login name', exact: true })
+  const loginName = () => loginDialog().getByRole('textbox', { name: 'Login Name', exact: true })
   await expect(loginName()).toBeFocused()
-  const fieldsBelow = () => Promise.all([loginDialog().getByRole('checkbox', { name: 'Enforce password policy', exact: true }), ...['Certificate name', 'Default database'].map(name => loginDialog().getByRole('combobox', { name, exact: true }))]
+  const fieldsBelow = () => Promise.all([loginDialog().getByRole('checkbox', { name: 'Enforce password policy', exact: true }), ...['Certificate Name', 'Default Database'].map(name => loginDialog().getByRole('combobox', { name, exact: true }))]
     .map(async field => (await field.boundingBox()).y))
   const belowBefore = await fieldsBelow()
   for (const name of ['Microsoft Entra authentication', 'Mapped to asymmetric key', 'Windows authentication']) {
@@ -1448,13 +1448,13 @@ try {
   expect(await loginName().boundingBox()).toEqual(nameBox)
   await loginDialog().getByRole('radio', { name: 'SQL Server authentication', exact: true }).check()
   await expect(loginDialog().getByLabel('Password', { exact: true }), 'only the Password field is named Password').toHaveCount(1)
-  await loginDialog().getByRole('textbox', { name: 'Login name', exact: true }).fill('app_reader')
+  await loginDialog().getByRole('textbox', { name: 'Login Name', exact: true }).fill('app_reader')
   await passwordField(loginDialog(), 'Password').fill(typed)
-  await passwordField(loginDialog(), 'Confirm password').fill(typed)
+  await passwordField(loginDialog(), 'Confirm Password').fill(typed)
   await expect(loginDialog().getByText('Passwords match.', { exact: true })).toBeVisible()
   expect(await fieldsBelow(), 'choosing a kind and matching passwords move no field').toEqual(belowBefore)
   // However long the password is, it stops before those words.
-  const passwordEnd = await passwordField(loginDialog(), 'Confirm password').evaluate(input => input.getBoundingClientRect().right - parseFloat(getComputedStyle(input).paddingRight))
+  const passwordEnd = await passwordField(loginDialog(), 'Confirm Password').evaluate(input => input.getBoundingClientRect().right - parseFloat(getComputedStyle(input).paddingRight))
   expect(passwordEnd, 'the password ends before Passwords match').toBeLessThanOrEqual((await loginDialog().getByText('Passwords match.', { exact: true }).boundingBox()).x)
   // The narrow frame (1024 × 768 at 150 %): General, taller than the dialog, scrolls inside it above OK, and the password
   // fields line up with Login name.
@@ -1479,13 +1479,13 @@ try {
   const loginPage = objectDialogPage(loginDialog())
   const loginOk = loginDialog().getByRole('button', { name: 'OK', exact: true })
   const narrowLogin = async () => {
-    const boxes = await Promise.all([loginPage, loginOk, loginDialog().getByRole('textbox', { name: 'Login name', exact: true }), passwordField(loginDialog(), 'Password')].map(locator => locator.boundingBox()))
+    const boxes = await Promise.all([loginPage, loginOk, loginDialog().getByRole('textbox', { name: 'Login Name', exact: true }), passwordField(loginDialog(), 'Password')].map(locator => locator.boundingBox()))
     if (boxes.some(box => !box)) return 'not laid out'
     const [shown, ok, name, secret] = boxes
     return { above: shown.y + shown.height <= ok.y + 1, scrolls: await loginPage.evaluate(element => element.scrollHeight > element.clientHeight), aligned: Math.abs(name.x - secret.x) <= 1 }
   }
   await expect.poll(narrowLogin, 'the narrow frame: General ends above OK and scrolls, and Password lines up with Login name').toEqual({ above: true, scrolls: true, aligned: true })
-  const language = loginDialog().getByRole('combobox', { name: 'Default language', exact: true })
+  const language = loginDialog().getByRole('combobox', { name: 'Default Language', exact: true })
   await language.scrollIntoViewIfNeeded()
   await expect(language).toBeInViewport()
   const [languageBox, loginOkBox] = await Promise.all([language.boundingBox(), loginOk.boundingBox()])
@@ -1641,7 +1641,7 @@ try {
   await expect(explicitGrid.getByRole('checkbox', { name: 'Deny ALTER', exact: true })).toBeChecked()
   await loginDialog().getByRole('button', { name: 'General', exact: true }).click()
   expect(await passwordField(loginDialog(), 'Password').evaluate(input => [input.type, input.value.length])).toEqual(['password', typed.length])
-  await loginDialog().getByRole('button', { name: 'Script options', exact: true }).click()
+  await loginDialog().getByRole('button', { name: 'Script Options', exact: true }).click()
   await page.getByRole('option', { name: 'Script Action to Clipboard', exact: true }).click()
   await expect.poll(clipboard).toContain('PASSWORD=<password>')
   expect(await clipboard()).not.toContain(typed)
@@ -1660,7 +1660,7 @@ try {
   expect((await stubCalls('actions.describe')).filter(call => call.dialog === 'loginDatabaseRoles').map(call => call.target.name), 'each database\'s roles are read once').toEqual(['AppData', 'master'])
   expect(await stubCalls('actions.execute').then(calls => calls.filter(call => call.action === 'createLogin'))).toEqual([])
   // The server's password policy refuses "Weak": even from another page, the dialog opens General, focuses Password, says why, and keeps the password typed.
-  for (const label of ['Password', 'Confirm password']) await passwordField(loginDialog(), label).fill('Weak')
+  for (const label of ['Password', 'Confirm Password']) await passwordField(loginDialog(), label).fill('Weak')
   await loginDialog().getByRole('button', { name: 'Securables', exact: true }).click()
   await loginDialog().getByRole('button', { name: 'OK', exact: true }).click()
   await expect(loginDialog().getByRole('alert')).toContainText('Password validation failed.')
@@ -1668,7 +1668,7 @@ try {
   expect(await passwordField(loginDialog(), 'Password').inputValue()).toBe('Weak')
   expect((await stubCalls('actions.execute')).at(-1)).toMatchObject({ action: 'createLogin', secrets: { password: 'Weak' } })
   // "Held" waits as on a lock: Stop takes Cancel's place, and its answer says Stopped and lists the steps.
-  for (const label of ['Password', 'Confirm password']) await passwordField(loginDialog(), label).fill('Held')
+  for (const label of ['Password', 'Confirm Password']) await passwordField(loginDialog(), label).fill('Held')
   await loginDialog().getByRole('button', { name: 'OK', exact: true }).click()
   await expect(objectDialogProgress(loginDialog())).toHaveText('Executing')
   await expect(loginDialog().getByRole('button', { name: 'Cancel', exact: true })).toHaveCount(0)
@@ -1678,7 +1678,7 @@ try {
   await expect(loginDialog().getByRole('list', { name: 'Steps', exact: true }).getByRole('listitem')).toHaveCount(7)
   await expect(loginDialog().getByRole('list', { name: 'Steps', exact: true }).getByRole('listitem').last()).toContainText('Deny a permission')
   // A password the policy takes: the dialog closes, and Logins lists the login and selects it.
-  for (const label of ['Password', 'Confirm password']) await passwordField(loginDialog(), label).fill(typed)
+  for (const label of ['Password', 'Confirm Password']) await passwordField(loginDialog(), label).fill(typed)
   await loginDialog().getByRole('button', { name: 'OK', exact: true }).click()
   await expect(loginDialog()).toHaveCount(0)
   expect((await stubCalls('actions.execute')).at(-1)).toMatchObject({ action: 'createLogin', target: { kind: 'server' }, secrets: { password: typed }, serverRoles: ['dbcreator'], status: { connect: 'grant', enabled: true },
@@ -1687,13 +1687,13 @@ try {
   expect(await menuOf('server-a', 'Security', 'Logins')).toContain('New Login…')
   await chooseExplorerMenuItem(page, ['server-a', 'Security', 'Logins'], 'New Login…')
   await expect(loginDialog()).toBeVisible()
-  await expect(loginDialog().getByRole('textbox', { name: 'Login name', exact: true })).toHaveValue('')
+  await expect(loginDialog().getByRole('textbox', { name: 'Login Name', exact: true })).toHaveValue('')
   // Enter in Confirm password is OK; when the policy refuses the password, focus returns to Password (running disabled the
   // field it was in), so Escape still cancels.
   await loginDialog().getByRole('radio', { name: 'SQL Server authentication', exact: true }).check()
-  await loginDialog().getByRole('textbox', { name: 'Login name', exact: true }).fill('app_writer')
-  for (const label of ['Password', 'Confirm password']) await passwordField(loginDialog(), label).fill('Weak')
-  await passwordField(loginDialog(), 'Confirm password').press('Enter')
+  await loginDialog().getByRole('textbox', { name: 'Login Name', exact: true }).fill('app_writer')
+  for (const label of ['Password', 'Confirm Password']) await passwordField(loginDialog(), label).fill('Weak')
+  await passwordField(loginDialog(), 'Confirm Password').press('Enter')
   await expect(loginDialog().getByRole('alert')).toContainText('Password validation failed.')
   await expect(passwordField(loginDialog(), 'Password')).toBeFocused()
   await page.keyboard.press('Escape')
@@ -1739,12 +1739,12 @@ try {
   await page.screenshot({ path: resolve('artifacts', 'object-actions-check-names-dark.png') })
   await checkNames.getByRole('button', { name: 'OK', exact: true }).click()
   await expect(checkNames).toHaveCount(0)
-  await expect(loginDialog().getByRole('textbox', { name: 'Login name', exact: true })).toHaveValue('contoso\\ann')
+  await expect(loginDialog().getByRole('textbox', { name: 'Login Name', exact: true })).toHaveValue('contoso\\ann')
   // Map to Credential: its list and Add wait for the box; a credential mapped already greys Add.
-  const credentialList = loginDialog().getByRole('combobox', { name: 'Credential to map', exact: true })
+  const credentialList = loginDialog().getByRole('combobox', { name: 'Credential to Map', exact: true })
   const addCredentialButton = loginDialog().getByRole('button', { name: 'Add', exact: true })
   await expect(credentialList).toBeDisabled()
-  await loginDialog().getByRole('checkbox', { name: 'Map to Credential', exact: true }).check()
+  await loginDialog().getByRole('checkbox', { name: 'Map to credential', exact: true }).check()
   await credentialList.selectOption('Vault')
   await addCredentialButton.click()
   await expect(addCredentialButton).toBeDisabled()
@@ -1759,18 +1759,18 @@ try {
   // Mapped to certificate: its list (master's), nothing chosen until the user picks one, no defaults, no Search…, and the note
   // that such a login cannot connect.
   await loginDialog().getByRole('radio', { name: 'Mapped to certificate', exact: true }).check()
-  const certificateList = loginDialog().getByRole('combobox', { name: 'Certificate name', exact: true })
+  const certificateList = loginDialog().getByRole('combobox', { name: 'Certificate Name', exact: true })
   await expect(certificateList).toHaveValue('')
   await expect(certificateList).toBeEnabled()
   await certificateList.selectOption('AppSigning')
-  await expect(loginDialog().getByRole('combobox', { name: 'Asymmetric key name', exact: true })).toBeDisabled()
-  await expect(loginDialog().getByRole('combobox', { name: 'Default database', exact: true })).toBeDisabled()
+  await expect(loginDialog().getByRole('combobox', { name: 'Asymmetric Key Name', exact: true })).toBeDisabled()
+  await expect(loginDialog().getByRole('combobox', { name: 'Default Database', exact: true })).toBeDisabled()
   await expect(loginDialog().getByRole('button', { name: 'Search…', exact: true })).toBeDisabled()
   await expect(loginDialog().getByRole('list', { name: 'Authentication notes', exact: true })).toContainText('cannot connect to SQL Server')
   await loginDialog().getByRole('radio', { name: 'Mapped to asymmetric key', exact: true }).check()
   await expect(loginDialog().getByRole('list', { name: 'Authentication notes', exact: true })).toContainText('master has no asymmetric key.')
   await loginDialog().getByRole('radio', { name: 'Mapped to certificate', exact: true }).check()
-  await loginDialog().getByRole('textbox', { name: 'Login name', exact: true }).fill('app_signer')
+  await loginDialog().getByRole('textbox', { name: 'Login Name', exact: true }).fill('app_signer')
   await page.screenshot({ path: resolve('artifacts', 'object-actions-new-login-kinds-dark.png') })
   await loginDialog().getByRole('button', { name: 'User Mapping', exact: true }).click()
   await mappingGrid.getByRole('checkbox', { name: 'Map AppData', exact: true }).check()
@@ -1893,8 +1893,8 @@ try {
   // The hand-off is for a new password: focus is in Password, whose note says so.
   await expect(passwordField(propertiesDialog('Locked'), 'Password')).toBeFocused()
   await expect(passwordField(propertiesDialog('Locked'), 'Password')).toHaveAccessibleDescription('Type a new password to unlock the login.')
-  await expect(propertiesDialog('Locked').getByRole('textbox', { name: 'Login name', exact: true })).toHaveValue('Locked')
-  await expect(propertiesDialog('Locked').getByRole('textbox', { name: 'Login name', exact: true })).not.toBeEditable()
+  await expect(propertiesDialog('Locked').getByRole('textbox', { name: 'Login Name', exact: true })).toHaveValue('Locked')
+  await expect(propertiesDialog('Locked').getByRole('textbox', { name: 'Login Name', exact: true })).not.toBeEditable()
   await propertiesDialog('Locked').getByRole('button', { name: 'Status', exact: true }).click()
   const lockedOut = propertiesDialog('Locked').getByRole('checkbox', { name: 'Login is locked out', exact: true })
   await expect(lockedOut).not.toBeChecked()
@@ -1910,7 +1910,7 @@ try {
   expect((await stubCalls('actions.execute')).length).toBe(beforeHandOff)
   await propertiesDialog('Locked').getByRole('button', { name: 'General', exact: true }).click()
   const unlockTyped = 'Unlock-Q7w-' + Date.now().toString(36)
-  for (const label of ['Password', 'Confirm password']) await passwordField(propertiesDialog('Locked'), label).fill(unlockTyped)
+  for (const label of ['Password', 'Confirm Password']) await passwordField(propertiesDialog('Locked'), label).fill(unlockTyped)
   await propertiesDialog('Locked').getByRole('button', { name: 'OK', exact: true }).click()
   await expect(propertiesDialog('Locked')).toHaveCount(0)
   expect((await stubCalls('actions.execute')).at(-1)).toEqual({ action: 'loginProperties', connectionId: expect.any(String), requestId: expect.any(String), target: { kind: 'login', name: 'Locked' },
@@ -1944,12 +1944,12 @@ try {
   await chooseLogin('Retired', 'Properties')
   await expect(objectDialogProgress(propertiesDialog('Retired'))).toHaveText('Ready')
   expect(await propertiesDialog('Retired').getByRole('navigation', { name: 'Select a page', exact: true }).getByRole('button').allTextContents()).toEqual(['General', 'Server Roles', 'User Mapping', 'Securables', 'Status'])
-  await expect(propertiesDialog('Retired').getByRole('textbox', { name: 'Login name', exact: true })).toHaveValue('Retired')
+  await expect(propertiesDialog('Retired').getByRole('textbox', { name: 'Login Name', exact: true })).toHaveValue('Retired')
   await expect(passwordField(propertiesDialog('Retired'), 'Password')).toHaveValue('')
   await expect(propertiesDialog('Retired').getByRole('checkbox', { name: 'Specify old password', exact: true })).not.toBeChecked()
-  await expect(passwordField(propertiesDialog('Retired'), 'Old password')).toBeDisabled()
-  await expect(propertiesDialog('Retired').getByRole('combobox', { name: 'Default language', exact: true })).toHaveValue('us_english')
-  await propertiesDialog('Retired').getByRole('combobox', { name: 'Default language', exact: true }).selectOption('Deutsch')
+  await expect(passwordField(propertiesDialog('Retired'), 'Old Password')).toBeDisabled()
+  await expect(propertiesDialog('Retired').getByRole('combobox', { name: 'Default Language', exact: true })).toHaveValue('us_english')
+  await propertiesDialog('Retired').getByRole('combobox', { name: 'Default Language', exact: true }).selectOption('Deutsch')
   await propertiesDialog('Retired').getByRole('button', { name: 'Status', exact: true }).click()
   await expect(propertiesDialog('Retired').getByRole('radiogroup', { name: 'Permission to connect to database engine', exact: true }).getByRole('radio', { name: 'Deny', exact: true })).toBeChecked()
   await expect(propertiesDialog('Retired').getByRole('radiogroup', { name: 'Login', exact: true }).getByRole('radio', { name: 'Enabled', exact: true })).toBeChecked()
@@ -1995,10 +1995,10 @@ try {
   // A Windows group: General names its kind, which the authentication choices do not; Status greys Disabled with the reason.
   await chooseLogin('CONTOSO\\Ops', 'Properties')
   await expect(objectDialogProgress(propertiesDialog('CONTOSO\\Ops'))).toHaveText('Ready')
-  await expect(propertiesDialog('CONTOSO\\Ops').getByRole('textbox', { name: 'Login name', exact: true })).toHaveAccessibleDescription('Windows group')
+  await expect(propertiesDialog('CONTOSO\\Ops').getByRole('textbox', { name: 'Login Name', exact: true })).toHaveAccessibleDescription('Windows group')
   // Map to Credential (D2e): a credential added in Mapped Credentials is all Script sends.
-  await propertiesDialog('CONTOSO\\Ops').getByRole('checkbox', { name: 'Map to Credential', exact: true }).check()
-  await propertiesDialog('CONTOSO\\Ops').getByRole('combobox', { name: 'Credential to map', exact: true }).selectOption('Vault')
+  await propertiesDialog('CONTOSO\\Ops').getByRole('checkbox', { name: 'Map to credential', exact: true }).check()
+  await propertiesDialog('CONTOSO\\Ops').getByRole('combobox', { name: 'Credential to Map', exact: true }).selectOption('Vault')
   await propertiesDialog('CONTOSO\\Ops').getByRole('button', { name: 'Add', exact: true }).click()
   const opsTabs = await tabs().count()
   await propertiesDialog('CONTOSO\\Ops').getByRole('button', { name: 'Script', exact: true }).click()
@@ -2041,8 +2041,8 @@ try {
   // A partial run (the language changes, then the server's policy refuses "Weak") opens General at Password and reloads the login,
   // which forgets what Effective read: returning to Securables, still on Held, shows the fresh read.
   await appUser.getByRole('button', { name: 'General', exact: true }).click()
-  await appUser.getByRole('combobox', { name: 'Default language', exact: true }).selectOption('Deutsch')
-  for (const label of ['Password', 'Confirm password']) await passwordField(appUser, label).fill('Weak')
+  await appUser.getByRole('combobox', { name: 'Default Language', exact: true }).selectOption('Deutsch')
+  for (const label of ['Password', 'Confirm Password']) await passwordField(appUser, label).fill('Weak')
   await appUser.getByRole('button', { name: 'Securables', exact: true }).click()
   await appUser.getByRole('tab', { name: 'Effective', exact: true }).click()
   await expect(effectiveList.getByRole('listitem')).toHaveText(['IMPERSONATE'])
@@ -2054,8 +2054,8 @@ try {
   await expect(effectiveList.getByRole('listitem')).toHaveText(['IMPERSONATE'])
   expect((await stubCalls('actions.describe')).filter(call => call.dialog === 'loginEffectivePermissions').at(-1)).toMatchObject({ target: { name: 'AppUser' }, securable: { type: 'login', name: 'Held' } })
   await appUser.getByRole('button', { name: 'General', exact: true }).click()
-  await appUser.getByRole('combobox', { name: 'Default language', exact: true }).selectOption('us_english')
-  for (const label of ['Password', 'Confirm password']) await passwordField(appUser, label).fill('')
+  await appUser.getByRole('combobox', { name: 'Default Language', exact: true }).selectOption('us_english')
+  for (const label of ['Password', 'Confirm Password']) await passwordField(appUser, label).fill('')
   await appUser.getByRole('button', { name: 'Securables', exact: true }).click()
   await appUser.getByRole('tab', { name: 'Explicit', exact: true }).click()
   await expect(ownExplicit.getByRole('checkbox', { name: 'With Grant IMPERSONATE', exact: true })).toBeChecked()
@@ -2094,7 +2094,7 @@ try {
   }
   await expect(systemDialog.getByRole('radiogroup', { name: 'Login', exact: true }).getByRole('radio', { name: 'Enabled', exact: true })).toBeDisabled()
   await systemDialog.getByRole('button', { name: 'General', exact: true }).click()
-  await expect(systemDialog.getByRole('combobox', { name: 'Default language', exact: true })).toBeDisabled()
+  await expect(systemDialog.getByRole('combobox', { name: 'Default Language', exact: true })).toBeDisabled()
   await expect(systemDialog.getByRole('button', { name: 'OK', exact: true })).toBeDisabled()
   await systemDialog.getByRole('button', { name: 'Cancel', exact: true }).click()
   await expect(systemDialog).toHaveCount(0)
@@ -2150,7 +2150,7 @@ try {
   await expect(dropUsers()).toHaveAccessibleDescription('Users that own schemas or other securables, or have granted permissions, are kept. Transfer or revoke those first, then delete the users in each database.')
   await dropUsers().check()
   const tabsBeforeScript = await tabs().count()
-  await dialog().getByRole('button', { name: 'Script options', exact: true }).click()
+  await dialog().getByRole('button', { name: 'Script Options', exact: true }).click()
   await dialog().getByRole('option', { name: 'Script Action to New Query Window', exact: true }).click()
   await expect(tabs()).toHaveCount(tabsBeforeScript + 1)
   const loginIdentity = { sid: '01', created: '2026-01-02T03:04:05.000' }
@@ -2215,7 +2215,7 @@ try {
   const offlineDialog = () => page.getByRole('dialog', { name: 'Take Database Offline - AppData', exact: true })
   const onlineDialog = () => page.getByRole('dialog', { name: 'Bring Database Online - AppData', exact: true })
   const stateCells = dialog => dialog.getByRole('grid', { name: 'Databases', exact: true }).locator('tbody td')
-  const dropBox = () => offlineDialog().getByLabel('Drop All Active Connections', { exact: true })
+  const dropBox = () => offlineDialog().getByLabel('Drop all active connections', { exact: true })
   const okButton = dialog => dialog.getByRole('button', { name: 'OK', exact: true })
   /** The row's Status chip shows its whole label: its width is the column's CSS share, never the font's. */
   const statusChipFits = async dialog => {
@@ -2247,7 +2247,7 @@ try {
   await dropBox().check()
   await expect(okButton(offlineDialog())).toBeEnabled()
   await expect(stateCells(offlineDialog()).nth(2)).toHaveText('Ready')
-  await offlineDialog().getByRole('button', { name: 'Script options', exact: true }).click()
+  await offlineDialog().getByRole('button', { name: 'Script Options', exact: true }).click()
   await offlineDialog().getByRole('option', { name: 'Script Action to Clipboard', exact: true }).click()
   await expect.poll(clipboard).toBe(offlineScript(true))
   expect((await stubCalls('actions.script')).at(-1)).toMatchObject({ action: 'takeOffline', target: { kind: 'database', name: 'AppData' }, dropConnections: true })
@@ -2285,7 +2285,7 @@ try {
   await expect(offlineDialog().getByRole('button', { name: 'Close', exact: true })).toBeFocused()
   // Only Close is left to act: Script and its options are greyed.
   await expect(offlineDialog().getByRole('button', { name: 'Script', exact: true })).toBeDisabled()
-  await expect(offlineDialog().getByRole('button', { name: 'Script options', exact: true })).toBeDisabled()
+  await expect(offlineDialog().getByRole('button', { name: 'Script Options', exact: true })).toBeDisabled()
   await page.screenshot({ path: resolve('artifacts', 'object-actions-take-offline-success-dark.png') })
   await page.keyboard.press('Enter')
   await expect(offlineDialog()).toHaveCount(0)
@@ -2449,7 +2449,7 @@ try {
   await expect(retention.getByRole('row')).toHaveCount(3)
   await expect(retention.getByRole('row', { name: /Nightly/ })).toContainText('4 a day')
   // Enter in Older than asks, as Delete history… does, instead of pressing OK.
-  await agentPropertiesDialog().getByRole('textbox', { name: 'Older than', exact: true }).press('Enter')
+  await agentPropertiesDialog().getByRole('textbox', { name: 'Older Than', exact: true }).press('Enter')
   await expect(agentPropertiesDialog()).toHaveCount(1)
   const purgeConfirm = agentPropertiesDialog().getByRole('group', { name: 'Confirm Delete old history now', exact: true })
   // The cut-off is the stub server's clock advanced by the time the dialog has been open, so its seconds vary.
@@ -2458,7 +2458,7 @@ try {
   const confirmedCutoff = /from before (2026-03-03) (10:\d\d:\d\d)/.exec(await purgeQuestion.innerText())
   await expect(purgeConfirm.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused()
   await page.screenshot({ path: resolve('artifacts', 'object-actions-agent-properties-dark.png') })
-  await purgeConfirm.getByRole('button', { name: 'Delete history', exact: true }).click()
+  await purgeConfirm.getByRole('button', { name: 'Delete History', exact: true }).click()
   await expect(agentPropertiesDialog().getByRole('status').filter({ hasText: 'Deleted the history.' })).toContainText('500 history entries purged.')
   expect((await stubCalls('actions.execute')).at(-1)).toMatchObject({ action: 'agentProperties', target: { kind: 'agent' }, agentPurge: { count: 4, unit: 2, before: `${confirmedCutoff?.[1]}T${confirmedCutoff?.[2]}` } })
   await expect(agentPropertiesDialog().getByText('now 400 rows', { exact: true })).toBeVisible()
@@ -2475,8 +2475,8 @@ try {
   // its files stay on the server, with Copy paths.
   const detachDialog = () => page.getByRole('dialog', { name: 'Detach Database - AppData', exact: true })
   const detachRow = () => detachDialog().getByRole('grid', { name: 'Databases to detach', exact: true }).locator('tbody td')
-  const detachDrop = () => detachDialog().getByLabel('Drop Connections', { exact: true })
-  const detachStatistics = () => detachDialog().getByLabel('Update Statistics', { exact: true })
+  const detachDrop = () => detachDialog().getByLabel('Drop connections', { exact: true })
+  const detachStatistics = () => detachDialog().getByLabel('Update statistics', { exact: true })
   const filePaths = detachFiles.map(file => file.path)
   await application.evaluate((_electron, sessions) => { globalThis.variaStub.sessions = sessions }, stubSessions)
   await task('Detach…', ['Bring Online'])
@@ -2504,14 +2504,14 @@ try {
   await expect(detachDialog().getByRole('grid', { name: 'Sessions', exact: true })).toBeVisible()
   await expect(objectDialogProgress(detachDialog())).toHaveText('Ready')
   expect((await stubCalls('actions.execute')).length).toBe(executesBefore)
-  await detachDialog().getByRole('button', { name: 'Script options', exact: true }).click()
+  await detachDialog().getByRole('button', { name: 'Script Options', exact: true }).click()
   await detachDialog().getByRole('option', { name: 'Script Action to Clipboard', exact: true }).click()
   await expect.poll(clipboard).toBe(detachScript(true, true))
   expect((await stubCalls('actions.script')).at(-1)).toMatchObject({ action: 'detach', target: { kind: 'database', name: 'AppData' }, dropConnections: true, updateStatistics: true })
   const scriptCopied = detachDialog().getByRole('status').filter({ hasText: 'Script copied to the clipboard.' })
   await expect(scriptCopied).toBeVisible()
   // The dialog's Copy paths replaces the script on the clipboard, one path per line.
-  await detachDialog().getByRole('button', { name: 'Copy paths', exact: true }).click()
+  await detachDialog().getByRole('button', { name: 'Copy Paths', exact: true }).click()
   await expect.poll(clipboard).toBe(filePaths.join('\n'))
   await expect(detachDialog().getByRole('status').filter({ hasText: `Copied ${filePaths.length} paths.` })).toBeVisible()
   await expect(scriptCopied).toBeHidden()

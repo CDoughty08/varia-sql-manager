@@ -12,12 +12,12 @@ export const liveDataSettings = [
     description: 'Pauses queries for tabs hidden by another tab or a maximized group, and for minimized windows. Turn this off to keep those views running. Switching to SSIS Studio alone keeps selected docked views refreshing every 30 seconds or less often, even past the stop delay.'
   },
   {
-    key: 'liveData.pauseAfterSeconds', page: 'environment.liveData', group: 'Hidden views', label: 'Pause after hidden for', type: 'integer', min: 1, max: 60, default: 2, unit: 'seconds',
+    key: 'liveData.pauseAfterSeconds', page: 'environment.liveData', group: 'Hidden views', label: 'Pause After Hidden For', type: 'integer', min: 1, max: 60, default: 2, unit: 'seconds',
     enabledBy: 'liveData.pauseWhenHidden', keywords: ['live', 'pause', 'hidden', 'delay', 'seconds'],
     description: 'How long a live view stays hidden before its queries stop, so switching tabs for a moment loses no samples.'
   },
   {
-    key: 'liveData.stopAfterHiddenMinutes', page: 'environment.liveData', group: 'Hidden views', label: 'Stop after hidden for', type: 'integer', min: 1, max: 60, default: 5, unit: 'minutes',
+    key: 'liveData.stopAfterHiddenMinutes', page: 'environment.liveData', group: 'Hidden views', label: 'Stop After Hidden For', type: 'integer', min: 1, max: 60, default: 5, unit: 'minutes',
     enabledBy: 'liveData.pauseWhenHidden', keywords: ['live', 'stop', 'hidden', 'session', 'minutes', 'dormant'],
     description: 'How long a paused, hidden live view keeps its subscription before it ends it and frees what the backend holds for it. Showing the view again starts a new subscription; its history is kept.'
   },
@@ -27,18 +27,18 @@ export const liveDataSettings = [
     description: 'While Object Explorer shows, reads each connected server\'s database states, restore progress, running SQL Server Agent jobs and availability group health every few seconds, on one session of its own per server, and each BigQuery connection\'s running jobs (a free job listing, never a query), and shows them as chips on the nodes. It pauses while Object Explorer or the window is hidden, and never reloads the tree. While it is off, nodes show only what their list said when it loaded.'
   },
   {
-    key: 'liveData.historyMinutes', page: 'environment.liveData', group: 'Charts', label: 'Keep chart history for', type: 'integer', min: 5, max: 120, default: 60, unit: 'minutes',
+    key: 'liveData.historyMinutes', page: 'environment.liveData', group: 'Charts', label: 'Keep Chart History For', type: 'integer', min: 5, max: 120, default: 60, unit: 'minutes',
     keywords: ['live', 'history', 'chart', 'minutes', 'memory'],
     description: 'How far back each live view\'s charts reach. History is kept in memory only (at most 7,200 samples a chart, 4 MiB a view and 32 MiB in all; the newest samples are kept), never on disk, and is lost when the window reloads.'
   },
   {
-    key: 'liveData.fleetMaxServers', page: 'environment.liveData', group: 'Fleet Job Activity', label: 'Servers read at once', type: 'integer',
+    key: 'liveData.fleetMaxServers', page: 'environment.liveData', group: 'Fleet Job Activity', label: 'Servers Read at Once', type: 'integer',
     min: fleetLimits.minMaxServers, max: fleetLimits.maxServersCap, default: fleetLimits.defaultMaxServers, unit: 'servers',
     keywords: ['live', 'agent', 'fleet', 'jobs', 'servers', 'cap', 'limit', 'max', 'active', 'budget'],
     description: 'How many connected servers Fleet Job Activity Monitor reads at once (1 to 24, default 16). It lists the servers it does not read.'
   },
   {
-    key: 'liveData.fleetPollIntervalSeconds', page: 'environment.liveData', group: 'Fleet Job Activity', label: 'Refresh every', type: 'integer',
+    key: 'liveData.fleetPollIntervalSeconds', page: 'environment.liveData', group: 'Fleet Job Activity', label: 'Refresh Every', type: 'integer',
     min: fleetLimits.minPollIntervalMs / 1_000, max: fleetLimits.maxPollIntervalMs / 1_000, default: fleetLimits.defaultPollIntervalMs / 1_000, unit: 'seconds',
     keywords: ['live', 'agent', 'fleet', 'jobs', 'poll', 'interval', 'refresh', 'seconds'],
     description: 'How often Fleet Job Activity Monitor reads each server\'s jobs (15 to 300 seconds, default 15 seconds). Whether SQL Server Agent runs is read every 30 seconds or slower.'

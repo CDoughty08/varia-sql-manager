@@ -46,7 +46,7 @@ const details = (patch: Partial<JobHistoryDetails['job']> = {}, children: JobHis
 })
 
 /** Where each control is drawn: happy-dom lays nothing out, and a question opens beside the control it belongs to. */
-const places: Record<string, number> = { 'More job actions': 700, 'Cancel Job': 300 }
+const places: Record<string, number> = { 'More Job Actions': 700, 'Cancel Job': 300 }
 function setup() {
   const box = (element: Element) => element.matches('[data-document-frame]') ? new DOMRect(0, 0, 1000, 600) : new DOMRect(places[element.getAttribute('aria-label') ?? element.textContent?.trim() ?? ''] ?? 0, 50, 24, 24)
   vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) { return box(this) })
@@ -65,7 +65,7 @@ function setup() {
   }
   const pane = () => host.querySelector<HTMLElement>('[aria-label="Job details"]')
   const actions = () => [...pane()!.querySelectorAll<HTMLButtonElement>('[aria-label="Job actions"] button')]
-  const more = () => actions().find(button => button.getAttribute('aria-label') === 'More job actions')!
+  const more = () => actions().find(button => button.getAttribute('aria-label') === 'More Job Actions')!
   const headerDetails = () => [...host.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent?.trim() === 'Details')!
   const openMore = async () => { await act(async () => { more().focus(); more().click() }) }
   const item = (label: string) => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(value => value.textContent?.includes(label))
@@ -75,7 +75,7 @@ function setup() {
   return { ...fixture, grid, host, show, pane, actions, more, headerDetails, openMore, item, choose, question }
 }
 
-describe("Job History's details pane", () => {
+describe("Job history's details pane", () => {
   it('shows the usual actions as buttons, the rest under More, and Details pressed while it is open', async () => {
     const view = setup(), id = view.jobHistory.open('bq1')
     view.api.bigQueryJob.mockResolvedValue({ ok: true, value: details({ statement: 'MERGE' }) })
@@ -86,7 +86,7 @@ describe("Job History's details pane", () => {
     await act(async () => view.headerDetails().click())
     await settled()
     expect(view.headerDetails().getAttribute('aria-pressed')).toBe('true')
-    expect(view.actions().map(button => button.textContent || button.getAttribute('aria-label'))).toEqual(['Open Results', 'View Query Plan', 'Open SQL', 'More job actions'])
+    expect(view.actions().map(button => button.textContent || button.getAttribute('aria-label'))).toEqual(['Open Results', 'View Query Plan', 'Open SQL', 'More Job Actions'])
     await view.openMore()
     expect(view.more().getAttribute('aria-expanded')).toBe('true')
     expect(view.item('Re-run')?.getAttribute('aria-disabled')).not.toBe('true')
@@ -95,7 +95,7 @@ describe("Job History's details pane", () => {
     await view.choose('Re-run')
     expect(view.question()?.textContent).toContain('Re-run job job_1')
     expect(view.question()?.style.left).toBe('700px')
-    await act(async () => view.host.querySelector<HTMLButtonElement>('[aria-label="Close details"]')!.click())
+    await act(async () => view.host.querySelector<HTMLButtonElement>('[aria-label="Close Details"]')!.click())
     expect(view.pane()).toBeNull()
     expect(view.headerDetails().getAttribute('aria-pressed')).toBe('false')
   })
@@ -108,7 +108,7 @@ describe("Job History's details pane", () => {
     await settled()
     await act(async () => view.headerDetails().click())
     await settled()
-    expect(view.actions().map(button => button.textContent || button.getAttribute('aria-label'))).toEqual(['Re-attach', 'View Query Plan', 'Open SQL', 'More job actions'])
+    expect(view.actions().map(button => button.textContent || button.getAttribute('aria-label'))).toEqual(['Re-attach', 'View Query Plan', 'Open SQL', 'More Job Actions'])
     await view.openMore()
     await view.choose('Cancel Job')
     expect(view.question()?.textContent).toContain('Cancel job job_1')

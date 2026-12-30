@@ -580,8 +580,8 @@ describe('a container of the Control Flow', () => {
   })
 
   it.each([
-    ['an Execute SQL Task', 'b', 'Parameter Mapping', 'Add Parameter', 'Parameter variable name'],
-    ['a Foreach Loop', 'each', 'Variable Mappings', 'Add Mapping', 'Mapped variable']
+    ['an Execute SQL Task', 'b', 'Parameter Mapping', 'Add Parameter', 'Parameter Variable Name'],
+    ['a Foreach Loop', 'each', 'Variable Mappings', 'Add Mapping', 'Mapped Variable']
   ])('offers the variables of the package in %s, unsaved ones included', async (_name, id, tab, add, label) => {
     const each = { ...task('each', 'Each', 'ForEachLoop'), creationName: 'STOCK:FOREACHLOOP', isContainer: true }
     const variable = (name: string) => ({ namespace: 'User', name, dataType: 8, dataTypeName: 'String', readOnly: false })
@@ -727,7 +727,7 @@ describe.each(designers)('the $designer designer', ({ designer, toolbox, minimap
       const source = () => controlFlow ? [...editor()!.querySelectorAll<HTMLElement>('[role="radio"]')].find(card => card.getAttribute('aria-checked') === 'true')?.textContent : editor()!.querySelector<HTMLSelectElement>('select[aria-label="Script Source"]')!.value
       const choose = async (sourcePath: string) => {
         if (controlFlow) await act(async () => { [...editor()!.querySelectorAll<HTMLElement>('[role="radio"]')].find(card => card.textContent?.includes('Link Shared Script'))!.click() })
-        const list = editor()!.querySelector<HTMLSelectElement>(`select[aria-label="${controlFlow ? 'Shared Script to link' : 'Script Source'}"]`)!
+        const list = editor()!.querySelector<HTMLSelectElement>(`select[aria-label="${controlFlow ? 'Shared Script to Link' : 'Script Source'}"]`)!
         await act(async () => { list.value = sourcePath; list.dispatchEvent(new Event('change', { bubbles: true })) })
       }
       const footer = (name: string) => act(async () => { [...editor()!.querySelectorAll<HTMLElement>('.ssis-ed-footer button')].find(button => button.textContent === name)!.click() })
@@ -773,7 +773,7 @@ describe.each(designers)('the $designer designer', ({ designer, toolbox, minimap
 
     it('shows the linked one that is not among the shared scripts any more, and can be another one', async () => {
       const { editor, choose, footer, linkSharedScript } = await openEditor(false, undefined, 'shared-scripts/Gone')
-      const list = () => editor()!.querySelector<HTMLSelectElement>(`select[aria-label="${controlFlow ? 'Shared Script to link' : 'Script Source'}"]`)!
+      const list = () => editor()!.querySelector<HTMLSelectElement>(`select[aria-label="${controlFlow ? 'Shared Script to Link' : 'Script Source'}"]`)!
       await vi.waitFor(() => expect(list().value).toBe('shared-scripts/Gone'))
       expect(list().selectedOptions[0]!.textContent).toContain('shared-scripts/Gone')
       expect(editor()!.textContent).not.toContain('Not linked yet.')
@@ -845,7 +845,7 @@ describe.each(designers)('the $designer designer', ({ designer, toolbox, minimap
       await act(async () => { answer(); await Promise.resolve() })
       await act(async () => {})
       expect(source()).toContain(controlFlow ? 'Link Shared Script' : 'shared-scripts/Clean')
-      expect(editor()!.querySelector<HTMLSelectElement>(`select[aria-label="${controlFlow ? 'Shared Script to link' : 'Script Source'}"]`)!.value).toBe('shared-scripts/Clean')
+      expect(editor()!.querySelector<HTMLSelectElement>(`select[aria-label="${controlFlow ? 'Shared Script to Link' : 'Script Source'}"]`)!.value).toBe('shared-scripts/Clean')
       expect(editor()!.textContent).toContain('Not linked yet.')
     })
 
@@ -1466,7 +1466,7 @@ describe.each(designers)('the $designer designer', ({ designer, toolbox, minimap
       await vi.waitFor(() => expect(linkSharedScript).toHaveBeenCalledTimes(1))
       await press('Delete Handler')
       expect(host.querySelector('.ssis-eh-delete')).not.toBeNull()
-      const event = host.querySelector<HTMLSelectElement>('select[aria-label="Event handler type"]')!
+      const event = host.querySelector<HTMLSelectElement>('select[aria-label="Event Handler Type"]')!
       await act(async () => { event.value = [...event.options].find(option => option.value !== event.value)!.value; event.dispatchEvent(new Event('change', { bubbles: true })) })
       await press('Create Handler')
       expect(host.querySelector('.ssis-eh-delete')).toBeNull()
@@ -2879,7 +2879,7 @@ describe('an open editor with changes', () => {
     await edit(host, 'b')
     await type('Renamed')
     const open = async () => {
-      await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"][aria-label="More actions"]')!.click() })
+      await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"][aria-label="More Actions"]')!.click() })
       await act(async () => { [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(item => item.textContent?.includes('Edit Extension Properties'))!.click() })
     }
     await open()
@@ -3665,7 +3665,7 @@ describe('an open editor with changes', () => {
     const field = nameField()
     changeView({ dataFlowTasks: [], activeTaskId: null })
     await act(async () => {})
-    expect(host.textContent).toContain('No Data Flow Tasks Yet')
+    expect(host.textContent).toContain('No Data Flow Tasks yet')
     expect(nameField()).toBe(field)
     expect(field.value).toBe('Typed before')
     expect(await close()).toBe(false)

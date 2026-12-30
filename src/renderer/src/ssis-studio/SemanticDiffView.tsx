@@ -387,7 +387,7 @@ function DiffCanvasPreview({ mode, surfaceIdentity, controlFlow, dataFlow, selec
       <div className="ssis-diff-legend" aria-label="Diff overlay legend">
         <span className="ssis-diff-legend-chip is-added" title="Added"><Icon name="add" /><span className="ssis-diff-legend-label">Added</span></span>
         <span className="ssis-diff-legend-chip is-modified" title="Modified"><Icon name="edit" /><span className="ssis-diff-legend-label">Modified</span></span>
-        <span className="ssis-diff-legend-chip is-removed" title="Removed (Ghost)"><Icon name="remove" /><span className="ssis-diff-legend-label">Removed (Ghost)</span></span>
+        <span className="ssis-diff-legend-chip is-removed" title="Removed (ghost)"><Icon name="remove" /><span className="ssis-diff-legend-label">Removed (ghost)</span></span>
       </div>
       <div className="ssis-diff-canvas-actions">
         <ZoomControls store={zoomStore} disabled={webglFailed} onZoom={factor => engineRef.current?.zoom(factor)}
@@ -1295,11 +1295,11 @@ export default function SemanticDiffView({
           <Icon name="git-compare" />
           <strong>{gitDiffTitle}</strong>
           {context?.currentBranch && <span className="ssis-pill neutral ssis-diff-branch">{context.currentBranch}</span>}
-          {diffResult?.hintsLoaded && <span className="ssis-pill info" title="Loaded .varia/component-hints.json (Layer 4)">Hints Active</span>}
-          {diffResult?.wasEncrypted && <span className="ssis-pill warn" title="Sensitive values redacted"><Icon name="lock" />Secrets Redacted</span>}
+          {diffResult?.hintsLoaded && <span className="ssis-pill info" title="Loaded .varia/component-hints.json (Layer 4)">Hints active</span>}
+          {diffResult?.wasEncrypted && <span className="ssis-pill warn" title="Sensitive values redacted"><Icon name="lock" />Secrets redacted</span>}
         </div>
         <div className="ssis-diff-header-actions">
-          <Segmented id={`${refsListId}-mode`} label="Diff comparison mode" manual scroll value={mode} segments={diffModes} onChange={next => handleSwitchMode(next as SsisDiffMode)} />
+          <Segmented id={`${refsListId}-mode`} label="Diff Comparison Mode" manual scroll value={mode} segments={diffModes} onChange={next => handleSwitchMode(next as SsisDiffMode)} />
         </div>
       </div>
 
@@ -1307,7 +1307,7 @@ export default function SemanticDiffView({
         {workspaces && workspaces.length > 1 && <label className="ssis-diff-field">
           <span>Solution</span>
           <select
-            aria-label="Diff solution"
+            aria-label="Diff Solution"
             value={activeSolutionId ?? ''}
             onChange={event => {
               const nextId = event.target.value || undefined
@@ -1328,9 +1328,9 @@ export default function SemanticDiffView({
         </label>}
         {mode === 'workingTree' && <>
           <label className="ssis-diff-field">
-            <span>Compare against</span>
+            <span>Compare Against</span>
             <select
-              aria-label="Working tree base revision"
+              aria-label="Compare Against (Working Tree Base Revision)"
               value={workingBaseRef}
               onChange={event => {
                 const next = event.target.value
@@ -1353,7 +1353,7 @@ export default function SemanticDiffView({
             <input
               type="text"
               list={refsListId}
-              aria-label="Base branch or ref"
+              aria-label="Base Branch or Ref"
               value={branchBaseRef}
               onChange={event => setBranchBaseRef(event.target.value)}
               placeholder="main"
@@ -1365,7 +1365,7 @@ export default function SemanticDiffView({
             <input
               type="text"
               list={refsListId}
-              aria-label="Head branch or ref"
+              aria-label="Head Branch or Ref"
               value={branchHeadRef}
               onChange={event => setBranchHeadRef(event.target.value)}
               placeholder="feature/my-etl"
@@ -1389,7 +1389,6 @@ export default function SemanticDiffView({
             <span>GitHub / GHE PR URL or #N</span>
             <input
               type="text"
-              aria-label="Pull Request URL or number"
               data-testid="ssis-diff-pr-input"
               value={prInput}
               onChange={event => setPrInput(event.target.value)}
@@ -1397,10 +1396,9 @@ export default function SemanticDiffView({
             />
           </label>
           <label className="ssis-diff-field is-compact">
-            <span>Base override (optional)</span>
+            <span>Base Override (optional)</span>
             <input
               type="text"
-              aria-label="Optional PR base branch override"
               value={prBaseOverride}
               onChange={event => setPrBaseOverride(event.target.value)}
               placeholder="auto"
@@ -1419,7 +1417,7 @@ export default function SemanticDiffView({
           </button>
           <span className="ssis-diff-arrow" aria-hidden="true"><Icon name="arrow-right" /></span>
           {workspacePackages.length > 0 && <select
-            aria-label="Comparison target package"
+            aria-label="Comparison Target Package"
             value={localTargetPackageKey}
             onChange={event => {
               setLocalTargetPackageKey(event.target.value)
@@ -1461,7 +1459,7 @@ export default function SemanticDiffView({
         message="Git & PR operations require a Trusted Workspace, or switch to Local File for offline diff."
         onTrust={onTrustWorkspace ? () => onTrustWorkspace(activeProjectId) : undefined}
         extraActions={<button type="button" className="ui-button" data-control-variant="secondary" onClick={() => handleSwitchMode('localFile')}>
-          <span>Use Local File Diff</span>
+          <span>Use local file diff</span>
         </button>}
       />}
 
@@ -1490,11 +1488,11 @@ export default function SemanticDiffView({
       railOpen={mode !== 'localFile'}
       rail={<>
         <div className="ssis-diff-files-hdr">
-          <span>Changed SSIS Files</span>
+          <span>Changed SSIS files</span>
           <span className="ssis-pill neutral">{activeChangedFiles.length}</span>
         </div>
         <div className="ssis-diff-files-search">
-          <SearchField label="Filter changed SSIS files" placeholder="Filter .dtsx, .params, .cs" value={fileFilter} onChange={setFileFilter} />
+          <SearchField label="Filter Changed SSIS Files" placeholder="Filter .dtsx, .params, .cs" value={fileFilter} onChange={setFileFilter} />
         </div>
         <div className="ssis-diff-files-list" role="listbox" aria-label="Changed files list">
           {activeChangedFiles.length === 0 ? <div className="ssis-diff-empty-list">
@@ -1532,7 +1530,7 @@ export default function SemanticDiffView({
             : <EmptyState icon="git-compare" title="No SSIS file selected"
               detail="Choose a changed file to compare its control flow, data flow lineage, SQL, scripts, parameters and connection managers." /> : diffResult.locked && diffResult.lockedCode === 'ENCRYPTED_PACKAGE_LOCKED' ? <div className="ssis-diff-locked-state" data-testid="ssis-diff-locked-prompt">
           <Icon name="lock" />
-          <strong>Package Encrypted (EncryptAllWithPassword)</strong>
+          <strong>Package encrypted (EncryptAllWithPassword)</strong>
           <p>{diffResult.lockedMessage || 'Unlock this project to decrypt the package in memory and view its semantic diff (inner sensitive values stay redacted).'}</p>
           {onUnlockProject && (diffResult.projectId ?? activeProjectId) && <button
             type="button"
@@ -1540,7 +1538,7 @@ export default function SemanticDiffView({
             onClick={() => onUnlockProject(diffResult.projectId ?? activeProjectId!)}
           >
             <Icon name="unlock" />
-            <span>Unlock to Diff</span>
+            <span>Unlock to diff</span>
           </button>}
         </div> : <>
           <div className="ssis-diff-summary-bar">
@@ -1578,7 +1576,7 @@ export default function SemanticDiffView({
                 return copy
               })}
               height={460}
-              ariaLabel="Script diff editor"
+              ariaLabel="Script Diff Editor"
             />
           </div> : <div className="ssis-diff-content-stack">
             {(diffResult.controlFlowCanvas || diffResult.dataFlowCanvases.length > 0) && <ResizableDock
@@ -1645,9 +1643,9 @@ export default function SemanticDiffView({
                 maxShare={0.42}
                 rail={<>
                   <div className="ssis-diff-tree-hdr" data-overflow-toolbar="">
-                    <span className="ssis-diff-tree-title">Semantic Changes</span>
-                    <BarChoice label="Filter semantic changes" value={changeFilter} options={changeFilters} onChange={next => setChangeFilter(next as typeof changeFilter)}>
-                      <Segmented id={`${refsListId}-changes`} label="Filter semantic changes" value={changeFilter} segments={changeFilters} onChange={next => setChangeFilter(next as typeof changeFilter)} />
+                    <span className="ssis-diff-tree-title">Semantic changes</span>
+                    <BarChoice label="Filter Semantic Changes" value={changeFilter} options={changeFilters} onChange={next => setChangeFilter(next as typeof changeFilter)}>
+                      <Segmented id={`${refsListId}-changes`} label="Filter Semantic Changes" value={changeFilter} segments={changeFilters} onChange={next => setChangeFilter(next as typeof changeFilter)} />
                     </BarChoice>
                     <ToolbarOverflow />
                   </div>
@@ -1700,7 +1698,7 @@ export default function SemanticDiffView({
                     <div className="ssis-diff-section-bar">
                       <span className="ssis-diff-section-title">
                         <Icon name="table" />
-                        <span>Structured Property Changes</span>
+                        <span>Structured property changes</span>
                       </span>
                       <span className="ssis-diff-section-hint">Click a row to highlight · Use Monaco Diff toggle for character diffing</span>
                     </div>
@@ -1818,7 +1816,7 @@ export default function SemanticDiffView({
                       height={scalarProps.length > 0 ? 240 : 300}
                       ariaLabel={`Diff for ${monacoTargetProp.label}`}
                       onClose={manualMonacoProp ? () => setManualMonacoPropPath(null) : undefined}
-                      closeLabel={manualMonacoProp ? (codeProps.length > 0 ? 'Return to code diff' : 'Close Monaco diff') : undefined}
+                      closeLabel={manualMonacoProp ? (codeProps.length > 0 ? 'Return to Code Diff' : 'Close Monaco Diff') : undefined}
                     />
                   </div>}
                 </>}

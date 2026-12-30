@@ -361,7 +361,7 @@ export default function SolutionOverviewTab({
                   onClick={() => onTrustWorkspace(solId ? { solutionId: solId } : undefined)}
                 >
                   <Icon name="workspace-trusted" />
-                  <span>Trust Folder</span>
+                  <span>Trust folder</span>
                 </button>
               </div>
             </Tile>
@@ -370,7 +370,7 @@ export default function SolutionOverviewTab({
 
           {workspace.kind === 'standalone' && workspace.standalonePackage ? <section className="ssis-start-section" aria-label="Standalone package">
             <div className="ssis-section-header">
-              <h2>Standalone Package</h2>
+              <h2>Standalone package</h2>
             </div>
             <div className="ssis-project-cards">
               <article className="ssis-project-card">
@@ -402,7 +402,7 @@ export default function SolutionOverviewTab({
             </div>
           </section> : <section className="ssis-start-section" aria-label="Projects in solution">
             <div className="ssis-section-header">
-              <h2>Solution Projects</h2>
+              <h2>Solution projects</h2>
             </div>
             <div className="ssis-project-cards">
               {sortSsisByName(workspace.projects).map(project => <ProjectCard

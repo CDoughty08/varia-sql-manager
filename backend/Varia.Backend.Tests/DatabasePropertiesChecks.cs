@@ -169,7 +169,7 @@ internal static class DatabasePropertiesChecks
     private static void Plans(Action<bool, string> check)
     {
         string Refusal(DatabaseChangesDto changes, string database = "AppData", DatabaseAlter.Facts? facts = null) => DatabaseAlter.Plan(Catalog, database, changes, false, facts ?? Facts2022).Refusal ?? "";
-        check(Refusal(Options(("recoveryModel", "FULL")), "tempdb") == "SQL Server does not allow changing Recovery model on tempdb."
+        check(Refusal(Options(("recoveryModel", "FULL")), "tempdb") == "SQL Server does not allow changing Recovery Model on tempdb."
             && Refusal(Options(("readOnly", "true")), "master") == "SQL Server does not allow changing Database Read-Only on master."
             && Refusal(new(Owner: "sa"), "model") == "SQL Server does not allow changing the owner of model." && Refusal(new(Owner: "sa"), "msdb") == ""
             && Refusal(Options(("compatibilityLevel", "170"))) == "This server does not offer compatibility level 170."

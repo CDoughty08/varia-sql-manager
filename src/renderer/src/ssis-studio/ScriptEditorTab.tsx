@@ -1429,7 +1429,7 @@ export default function ScriptEditorTab({
       glyphMargin: true,
       readOnly: startFile?.readOnly ?? false,
       readOnlyMessage: { value: 'Auto-generated wrapper file is read-only. Edit ScriptMain.cs or shared libraries instead.' },
-      ariaLabel: `C# script editor: ${rec.session.scriptName}`
+      ariaLabel: `C# Script Editor: ${rec.session.scriptName}`
     })
     editorRef.current = instance
     const editorRegistration = activeStore.registerEditor(instance)
@@ -1678,7 +1678,7 @@ export default function ScriptEditorTab({
         <span className="ssis-script-title-icon" aria-hidden="true"><Icon name="ssis-script" /></span>
         <strong className="ssis-script-title">{session.scriptName}</strong>
         <span className="ssis-pill neutral">{session.kind === 'scriptComponent' ? 'Script Component' : 'Script Task'}</span>
-        <Segmented id={`${choiceId}-tier`} label="Script execution tier" scroll manual value={session.tier} busy={switchingTier || building}
+        <Segmented id={`${choiceId}-tier`} label="Script Execution Tier" scroll manual value={session.tier} busy={switchingTier || building}
           onChange={next => { void handleSetTier(next as SsisScriptTier, next === 'tierB' ? deliveryMode : undefined) }} segments={[
             { value: 'tierA', label: 'Tier A · net472', title: 'Tier A: Native .NET Framework 4.7.2 assembly bundled with embedded AssemblyResolve' },
             { value: 'tierB', label: `Tier B · ${defaultTierBDisplayName} Proxy`, title: `Tier B: Out-of-process ${defaultTierBDisplayName} Script Proxy over CurrentUser-DACL Named Pipe (10k-row batching)` }
@@ -1695,7 +1695,7 @@ export default function ScriptEditorTab({
           <Icon name={deliveryMode === 'proxyPath' ? 'workspace-trusted' : 'lock'} />
           <span>{deliveryMode === 'proxyPath' ? '$Project::ProxyPath' : 'Verified Cache (SHA-256)'}</span>
         </button>}
-        {session.tier === 'tierB' && <Segmented id={`${choiceId}-runtime`} label="Tier B runtime deployment" scroll manual value={runtimeDeployment} busy={switchingTier || building}
+        {session.tier === 'tierB' && <Segmented id={`${choiceId}-runtime`} label="Tier B Runtime Deployment" scroll manual value={runtimeDeployment} busy={switchingTier || building}
           onChange={next => { void handleSetTier('tierB', deliveryMode, next as SsisRuntimeDeploymentMode) }} segments={[
             { value: 'frameworkDependent', label: 'Framework-Dependent', title: `Framework-Dependent: lightweight worker .dll using ${tierBDisplayName} runtime installed on the SQL Server host` },
             { value: 'selfContained', label: 'Self-Contained (win-x64)', title: 'Self-Contained (win-x64): publishes a single-file worker .exe — zero .NET runtime required on the SQL Server host' }
@@ -1706,7 +1706,7 @@ export default function ScriptEditorTab({
           title={openedFromPackageTask ? `Linked shared script (${session.sourcePath})` : `Shared script (${session.sourcePath})`}
         >
           <Icon name="link" />
-          <span>{effectiveUsageSummary || (openedFromPackageTask ? 'Linked Shared Script' : 'Shared Script')}</span>
+          <span>{effectiveUsageSummary || (openedFromPackageTask ? 'Linked shared script' : 'Shared script')}</span>
         </span>}
         {!session.trusted && <span className="ssis-pill warn">
           <Icon name="warning" />
@@ -1858,7 +1858,7 @@ export default function ScriptEditorTab({
               ref={addFileBtnRef}
               type="button"
               className="ssis-script-head-btn"
-              aria-label="Add C# file"
+              aria-label="Add C# File"
               title="Create a new .cs source file in this script folder"
               onClick={() => {
                 if (addFileOpen) {
@@ -1893,7 +1893,7 @@ export default function ScriptEditorTab({
               ref={addFileInputRef}
               type="text"
               className="ui-field ssis-ed-mono"
-              aria-label="New C# file name"
+              aria-label="New C# File Name"
               placeholder="Helper.cs"
               value={newFileName}
               maxLength={64}
@@ -1955,7 +1955,7 @@ export default function ScriptEditorTab({
                 ref={addNugetBtnRef}
                 type="button"
                 className="ssis-script-head-btn"
-                aria-label="Add NuGet package"
+                aria-label="Add NuGet Package"
                 title="Add a NuGet package reference (restores at build time via dotnet restore)"
                 disabled={updatingRefs}
                 onClick={() => {
@@ -1976,7 +1976,7 @@ export default function ScriptEditorTab({
                 ref={addLibBtnRef}
                 type="button"
                 className="ssis-script-head-btn"
-                aria-label="Link shared library"
+                aria-label="Link Shared Library"
                 title="Link a solution-local C# library (.csproj) with live Roslyn F12 support"
                 disabled={updatingRefs}
                 onClick={() => { void handleOpenAddLib() }}
@@ -2004,7 +2004,7 @@ export default function ScriptEditorTab({
               ref={addNugetInputRef}
               type="text"
               className="ui-field ssis-ed-mono"
-              aria-label="NuGet package ID"
+              aria-label="NuGet Package ID"
               placeholder="Package ID (e.g. CsvHelper)"
               value={nugetId}
               maxLength={128}
@@ -2018,7 +2018,7 @@ export default function ScriptEditorTab({
             <input
               type="text"
               className="ui-field ssis-ed-mono"
-              aria-label="NuGet package version"
+              aria-label="NuGet Package Version"
               placeholder="Version (e.g. 33.0.1)"
               value={nugetVersion}
               maxLength={64}
@@ -2096,7 +2096,7 @@ export default function ScriptEditorTab({
                 : <select
                   ref={addLibSelectRef}
                   className="ui-field ssis-ed-mono"
-                  aria-label="Shared C# library"
+                  aria-label="Shared C# Library"
                   value={selectedLibPath}
                   disabled={updatingRefs}
                   onChange={event => setSelectedLibPath(event.target.value)}
@@ -2139,7 +2139,7 @@ export default function ScriptEditorTab({
             {resolvedApi?.updateScriptManifestReferences && <button
               type="button"
               className="ssis-script-ref-rm"
-              aria-label={`Remove NuGet package ${pkg.id}`}
+              aria-label={`Remove NuGet Package ${pkg.id}`}
               title={`Remove ${pkg.id}`}
               disabled={updatingRefs}
               onClick={() => { void handleRemoveNuGet(pkg.id) }}
@@ -2159,7 +2159,7 @@ export default function ScriptEditorTab({
             {resolvedApi?.updateScriptManifestReferences && <button
               type="button"
               className="ssis-script-ref-rm"
-              aria-label={`Remove shared library ${lib.name}`}
+              aria-label={`Remove Shared Library ${lib.name}`}
               title={`Unlink ${lib.name}`}
               disabled={updatingRefs}
               onClick={() => { void handleRemoveSharedLib(lib.projectId, lib.name) }}
@@ -2181,7 +2181,7 @@ export default function ScriptEditorTab({
         {sharedGroups.length > 0 && <div className="ssis-script-files-section">
           <div className="ssis-script-files-heading is-shared">
             <Icon name="folder-library" />
-            <span>Shared Libraries ({sharedGroups.length})</span>
+            <span>Shared libraries ({sharedGroups.length})</span>
           </div>
           {sharedGroups.map(group => <div key={group.projectId} className="ssis-script-lib-group">
             <div className="ssis-script-lib-name" title={group.rootRelativePath}>
@@ -2242,7 +2242,7 @@ export default function ScriptEditorTab({
           </span>}
           {activeFile?.isSharedLibrary && <span className="ssis-pill info">
             <Icon name="folder-library" />
-            <span>Shared Library: {activeFile.projectName}</span>
+            <span>Shared library: {activeFile.projectName}</span>
           </span>}
           <span className="ssis-script-crumb-spacer" />
           <span className="ssis-script-crumb-meta">
@@ -2336,7 +2336,7 @@ export default function ScriptEditorTab({
               {buildOutcome.warnings.length > 0 && <div className="ssis-script-native-warnings" role="alert">
                 <div className="ssis-script-native-warnings-head">
                   <Icon name="warning" />
-                  <strong>Native / Mixed-Mode DLL Warnings ({buildOutcome.warnings.length})</strong>
+                  <strong>Native / mixed-mode DLL warnings ({buildOutcome.warnings.length})</strong>
                 </div>
                 <ul>
                   {buildOutcome.warnings.map((warn, i) => <li key={`${warn.code}:${warn.assemblyName}:${i}`}>

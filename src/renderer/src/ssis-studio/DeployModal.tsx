@@ -334,8 +334,8 @@ export default function DeployModal({
   }, [allTierBScripts.length, combinedWarnings, missingProxyPathNotice])
   const selfContainedWarningsHeading = nonRuntimeWarnings.length > 0
     && nonRuntimeWarnings.every(w => w.includes('$Project::ProxyPath'))
-    ? 'Tier B ProxyPath Configuration Notice'
-    : 'Build & Deployment Warnings'
+    ? 'Tier B ProxyPath configuration notice'
+    : 'Build & deployment warnings'
 
   const catalogFolders = catalogState?.catalogAvailable ? catalogState.folders : []
   const hasLiveCatalogPicker = catalogFolders.length > 0
@@ -684,7 +684,7 @@ export default function DeployModal({
         {selectedConnection && windowsAuthBlocked && <div className="ssis-deploy-banner tone-err" role="alert">
           <Icon name="shield" />
           <div className="ssis-deploy-banner-copy">
-            <strong>Error 27123 — Windows Authentication Required (WINDOWS_AUTH_REQUIRED)</strong>
+            <strong>Error 27123 — Windows authentication required (WINDOWS_AUTH_REQUIRED)</strong>
             <span>{windowsAuthMessage}</span>
           </div>
         </div>}
@@ -692,7 +692,7 @@ export default function DeployModal({
         {isUserKeyLevel(protectionLevel) && <div className="ssis-deploy-banner tone-warn" role="status">
           <Icon name="lock" />
           <div className="ssis-deploy-banner-copy">
-            <strong>DPAPI UserKey Fails Closed Off-Windows / Without DPAPI</strong>
+            <strong>DPAPI UserKey fails closed off-Windows / without DPAPI</strong>
             <span>Cross-platform <code>.ispac</code> builds refuse <code>{protectionLevel}</code>. Select <code>DontSaveSensitive</code>, <code>ServerStorage</code>, or a password protection level.</span>
           </div>
         </div>}
@@ -701,7 +701,7 @@ export default function DeployModal({
           <Icon name="warning" />
           <div className="ssis-deploy-banner-copy">
             <strong>
-              {`Tier B .NET Script Runtime Prerequisite (${frameworkDependentTierB.length} script${frameworkDependentTierB.length === 1 ? '' : 's'})`}
+              {`Tier B .NET script runtime prerequisite (${frameworkDependentTierB.length} script${frameworkDependentTierB.length === 1 ? '' : 's'})`}
             </strong>
             <span>
               Framework-dependent scripts: {frameworkDependentTierB.map(s => `${s.scriptName} (${s.targetFramework})`).join(', ')}.
@@ -733,7 +733,7 @@ export default function DeployModal({
         {allTierBScripts.length === 0 && nonRuntimeWarnings.length > 0 && <div className="ssis-deploy-banner tone-warn" role="status">
           <Icon name="info" />
           <div className="ssis-deploy-banner-copy">
-            <strong>Build &amp; Deployment Warnings</strong>
+            <strong>Build &amp; deployment warnings</strong>
             {nonRuntimeWarnings.map(w => <span key={w}>{w}</span>)}
           </div>
         </div>}
@@ -741,7 +741,7 @@ export default function DeployModal({
         {crossFolderDuplicates.length > 0 && <div className="ssis-deploy-banner tone-warn ssis-deploy-dup-banner" role="alert">
           <Icon name="warning" />
           <div className="ssis-deploy-banner-copy">
-            <strong>Project Already Exists in Another SSISDB Folder</strong>
+            <strong>Project already exists in another SSISDB folder</strong>
             <span>
               {crossFolderDuplicates.length === 1
                 ? <>
@@ -781,7 +781,7 @@ export default function DeployModal({
 
         <div className="ssis-form-grid">
           <div className="ssis-form-field">
-            <label htmlFor="ssis-deploy-project">SSIS project</label>
+            <label htmlFor="ssis-deploy-project">SSIS Project</label>
             <select
               ref={setProjectSelectEl}
               id="ssis-deploy-project"
@@ -810,7 +810,7 @@ export default function DeployModal({
           <div className="ssis-deploy-picker-grid ssis-form-span">
             <div className="ssis-form-field">
               <div className="ssis-deploy-label-row">
-                <label htmlFor="ssis-deploy-folder">SSISDB folder</label>
+                <label htmlFor="ssis-deploy-folder">SSISDB Folder</label>
                 {hasLiveCatalogPicker && <button
                   type="button"
                   className={`ssis-deploy-browse-btn${browseCatalogOpen ? ' is-open' : ''}`}
@@ -853,13 +853,13 @@ export default function DeployModal({
                       {`${f.name} (${formatProjectCount(f.projects.length)})`}
                     </option>
                   ))}
-                  <option value={CREATE_NEW_FOLDER_SENTINEL}>+ Create new folder…</option>
+                  <option value={CREATE_NEW_FOLDER_SENTINEL}>+ Create New Folder…</option>
                 </select>
                 {showNewFolderInput && <input
                   ref={newFolderInputRef}
                   id="ssis-deploy-new-folder"
                   type="text"
-                  aria-label="New SSISDB folder name"
+                  aria-label="New SSISDB Folder Name"
                   placeholder="Enter new SSISDB folder name"
                   value={folderName}
                   disabled={busy}
@@ -892,7 +892,7 @@ export default function DeployModal({
 
             <div className="ssis-form-field">
               <div className="ssis-deploy-label-row">
-                <label htmlFor="ssis-deploy-target-project">SSISDB project name</label>
+                <label htmlFor="ssis-deploy-target-project">SSISDB Project Name</label>
                 {catalogState?.catalogAvailable && (matchedCatalogProject
                   ? <span className="ssis-pill neutral ssis-deploy-target-badge">
                     {`Updates LSN ${matchedCatalogProject.objectVersionLsn}`}
@@ -929,13 +929,13 @@ export default function DeployModal({
                       {`${p.name} (existing · LSN ${p.objectVersionLsn})`}
                     </option>
                   ))}
-                  <option value={NEW_PROJECT_NAME_SENTINEL}>+ New project name…</option>
+                  <option value={NEW_PROJECT_NAME_SENTINEL}>+ New Project Name…</option>
                 </select>
                 {showNewProjectInput && <input
                   ref={newProjectInputRef}
                   id="ssis-deploy-new-project"
                   type="text"
-                  aria-label="New SSISDB project name"
+                  aria-label="New SSISDB Project Name"
                   placeholder={selectedProject?.name || 'Enter SSISDB project name'}
                   value={targetProjectName}
                   disabled={busy}
@@ -968,7 +968,7 @@ export default function DeployModal({
 
           {browseCatalogOpen && hasLiveCatalogPicker && <div className="ssis-deploy-catalog-panel ssis-form-span" role="region" aria-label="SSISDB Catalog Browser">
             <div className="ssis-deploy-catalog-head">
-              <SearchField className="ssis-deploy-catalog-search" label="Filter SSISDB folders and projects" placeholder="Filter SSISDB folders and projects" value={catalogSearch} autoComplete="off" spellCheck={false}
+              <SearchField className="ssis-deploy-catalog-search" label="Filter SSISDB Folders and Projects" placeholder="Filter SSISDB folders and projects" value={catalogSearch} autoComplete="off" spellCheck={false}
                 onChange={text => {
                   setCatalogSearch(text)
                   setSearchCollapsedFolders(new Set())
@@ -1034,7 +1034,7 @@ export default function DeployModal({
           </div>}
 
           <div className="ssis-form-field">
-            <label htmlFor="ssis-deploy-protection">Built .ispac protection level</label>
+            <label htmlFor="ssis-deploy-protection">Built .ispac Protection Level</label>
             <select
               id="ssis-deploy-protection"
               value={protectionLevel}
@@ -1057,7 +1057,7 @@ export default function DeployModal({
           </div>
 
           <div className="ssis-form-field">
-            <label htmlFor="ssis-deploy-config">Build configuration</label>
+            <label htmlFor="ssis-deploy-config">Build Configuration</label>
             <select
               id="ssis-deploy-config"
               value={configuration}
@@ -1075,7 +1075,7 @@ export default function DeployModal({
           </div>
 
           {isPasswordLevel(protectionLevel) && <div className="ssis-form-field ssis-form-span">
-            <label htmlFor="ssis-deploy-password">Archive encryption password</label>
+            <label htmlFor="ssis-deploy-password">Archive Encryption Password</label>
             <div className="ssis-password-row">
               <input
                 id="ssis-deploy-password"
@@ -1119,10 +1119,10 @@ export default function DeployModal({
           </div>
         </div>
 
-        <section className="ssis-diff-section" aria-label="Pre-Deploy Diff">
+        <section className="ssis-diff-section" aria-label="Pre-deploy diff">
           <div className="ssis-diff-header">
             <div className="ssis-diff-title-row">
-              <strong>Pre-Deploy Diff</strong>
+              <strong>Pre-deploy diff</strong>
               {diff && <span className={`ssis-pill ${diff.isNewProject ? 'info' : 'neutral'}`}>
                 {diff.isNewProject
                   ? 'New SSISDB project'
@@ -1189,7 +1189,7 @@ export default function DeployModal({
         {exportResult && <div className="ssis-deploy-banner tone-info" role="status">
           <Icon name="package" />
           <div className="ssis-deploy-banner-copy">
-            <strong>Package Deployment Exported to {exportResult.displayOutput}</strong>
+            <strong>Package deployment exported to {exportResult.displayOutput}</strong>
             <span>
               {exportResult.packageNames.length} .dtsx package(s)
               {exportResult.displayDtsConfig ? ` · ${exportResult.displayDtsConfig}` : ''}
@@ -1228,7 +1228,7 @@ export default function DeployModal({
         {error && <div className="ssis-deploy-banner tone-err" role="alert">
           <Icon name="error" />
           <div className="ssis-deploy-banner-copy">
-            <strong>Deployment Notice</strong>
+            <strong>Deployment notice</strong>
             <span>{error}</span>
           </div>
         </div>}

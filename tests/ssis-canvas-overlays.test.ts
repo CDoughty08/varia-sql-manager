@@ -335,7 +335,7 @@ const inContainer = (condition: string) => {
 
 describe('the save state of a designer', () => {
   const render = (props: Partial<Parameters<typeof DesignerSaveState>[0]>) => createElement(DesignerSaveState, {
-    dirty: false, dirtyLabel: 'Unsaved Data Flow', dirtyTitle: 'unsaved', cleanLabel: 'Data Flow Clean', cleanTitle: 'clean', layoutSaving: false, ...props
+    dirty: false, dirtyLabel: 'Unsaved Data Flow', dirtyTitle: 'unsaved', cleanLabel: 'Data Flow clean', cleanTitle: 'clean', layoutSaving: false, ...props
   })
 
   it('says nothing about a quick layout save, reserves its width and reads one text', () => {
@@ -343,20 +343,20 @@ describe('the save state of a designer', () => {
     const host = document.body.appendChild(document.createElement('div'))
     const root = createRoot(host)
     const reserved = () => [...host.querySelectorAll('[data-reserve]')].map(item => item.getAttribute('data-reserve')).sort()
-    const all = ['Data Flow Clean', 'Linking script…', 'Saving layout…', 'Unsaved Data Flow']
+    const all = ['Data Flow clean', 'Linking script…', 'Saving layout…', 'Unsaved Data Flow']
     act(() => root.render(render({})))
-    expect(host.textContent).toBe('Data Flow Clean')
+    expect(host.textContent).toBe('Data Flow clean')
     expect(host.querySelector('.ssis-pill.ok')).not.toBeNull()
     expect(reserved()).toEqual(all)
     act(() => root.render(render({ layoutSaving: true })))
     act(() => { vi.advanceTimersByTime(900) })
-    expect(host.textContent).toBe('Data Flow Clean')
+    expect(host.textContent).toBe('Data Flow clean')
     act(() => { vi.advanceTimersByTime(200) })
     expect(host.textContent).toBe('Saving layout…')
     expect(host.querySelector('.ssis-pill.neutral')).not.toBeNull()
     expect(reserved()).toEqual(all)
     act(() => root.render(render({})))
-    expect(host.textContent).toBe('Data Flow Clean')
+    expect(host.textContent).toBe('Data Flow clean')
     act(() => root.render(render({ dirty: true, layoutSaving: true })))
     expect(host.textContent).toBe('Unsaved Data Flow')
     expect(host.querySelector('.ssis-pill.neutral')).not.toBeNull()
@@ -448,7 +448,7 @@ describe('designer layout rules', () => {
     expect(inContainer('ssis-designer (max-width: 439px)')).toMatch(/\.ssis-run-package > span:not\(\.codicon\) \{ position: absolute;/)
     expect(inContainer('ssis-designer (max-width: 299px)')).toContain('.ssis-designer-bar > .ssis-bar-sep')
     expect(inContainer('ssis-designer (max-width: 299px)')).toContain('.ssis-studio-run-bar { padding-inline: var(--varia-space-1); }')
-    // The timer is there from the start: with every button folded it gives way before More actions does, whatever the width.
+    // The timer is there from the start: with every button folded it gives way before More Actions does, whatever the width.
     expect(css).toMatch(/\.ssis-studio-run-bar:not\([^{]*\{[^@]*& > \.ssis-run-timer \{ flex-shrink: 10000; min-width: 0; overflow: hidden; \}/)
     expect(readFileSync('src/renderer/src/ssis-studio/RunBar.tsx', 'utf8')).toMatch(/\{\.\.\.overflowFigure\}\s*className="ssis-run-timer"/)
     expect(inContainer('ssis-designer (max-width: 239px)')).toMatch(/\[aria-label="Toggle SSIS Toolbox"\] \{ display: none; \}\s*\.ssis-bar-spacer \{ min-width: 0; \}\s*\.ssis-studio-run-bar > \.ssis-run-status-chip:not\(\.ssis-attach-chip\) \{ position: absolute;/)
@@ -460,14 +460,14 @@ describe('designer layout rules', () => {
     expect(rule('.ssis-gantt-dock > .empty-state')).toMatch(/flex: 1;.*justify-content: safe center;/)
   })
 
-  it('keeps More actions in the Data Flow bar of the narrowest half', () => {
+  it('keeps More Actions in the Data Flow bar of the narrowest half', () => {
     const narrow = inContainer('ssis-df-view (max-width: 299px)')
     expect(narrow).toContain('.ssis-df-bar { padding: 0 var(--varia-space-1); }')
     expect(narrow).toContain('.ssis-df-bar > .ssis-bar-sep { display: none; }')
     expect(narrow).toContain('.ssis-df-task-picker { min-width: 64px; }')
   })
 
-  it('folds the parameter bar into More actions instead of scrolling it', () => {
+  it('folds the parameter bar into More Actions instead of scrolling it', () => {
     const source = readFileSync('src/renderer/src/ssis-studio/ProjectParamsTab.tsx', 'utf8')
     const bar = source.slice(source.indexOf('aria-label="Project Parameters toolbar"'))
     expect(bar.slice(0, bar.indexOf('\n    </div>'))).toMatch(/<ToolbarOverflow \/>\s*$/)
@@ -486,9 +486,9 @@ describe('designer layout rules', () => {
     expect(row).not.toContain('overflow')
     // Name, bar and the actions that fold; what is not listed never does.
     for (const [file, bar, folding] of [
-      ['ExecutionOutputLog', 'ssis-exec-log-toolbar', ['Expand all groups', 'Collapse all groups', 'Copy visible execution output', 'Clear execution output']],
-      ['ProblemsPanel', 'ssis-problems-toolbar', ["'Validate'}", 'Re-lint', 'Clear live validation results']],
-      ['ExecutionTimelineDock', 'ssis-gantt-summary', ['aria-label="Critical Path"', 'aria-label="Heat Map"', 'aria-label="Import SSISDB Run"', 'aria-label="Clear performance telemetry"']],
+      ['ExecutionOutputLog', 'ssis-exec-log-toolbar', ['Expand All Groups', 'Collapse All Groups', 'Copy Visible Execution Output', 'Clear Execution Output']],
+      ['ProblemsPanel', 'ssis-problems-toolbar', ["'Validate'}", 'Re-lint', 'Clear Live Validation Results']],
+      ['ExecutionTimelineDock', 'ssis-gantt-summary', ['aria-label="Critical Path"', 'aria-label="Heat Map"', 'aria-label="Import SSISDB Run"', 'aria-label="Clear Performance Telemetry"']],
       ['DataViewerPanel', 'ssis-dv-bar', ['>Next Buffer<', '>Detach<', 'Find in Data Viewer"', '>Transpose<', "'Export'}"]]
     ] as const) {
       const source = readFileSync(`src/renderer/src/ssis-studio/${file}.tsx`, 'utf8'), from = source.indexOf(`className="${bar}"`)
@@ -775,7 +775,7 @@ describe('designer layout rules', () => {
       })
     }
     expect(untitled).toEqual([])
-    expect(titled).toEqual(expect.arrayContaining(['Target SQL Server connection', 'Filter by solution', 'Filter variables by scope', 'Active Data Flow Task', 'Event handler type', 'Inspected SSIS object']))
+    expect(titled).toEqual(expect.arrayContaining(['Target SQL Server Connection', 'Filter by Solution', 'Filter Variables by Scope', 'Active Data Flow Task', 'Event Handler Type', 'Inspected SSIS Object']))
   })
 
   it('gives the expression preview one height', () => {

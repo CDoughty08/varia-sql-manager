@@ -142,7 +142,7 @@ describe('MultiExecuteDialog', () => {
 
     await act(async () => { more.click() })
     expect(form().querySelectorAll('.multi-exec-target-chip')).toHaveLength(10)
-    const fewer = button('Show fewer')!
+    const fewer = button('Show Fewer')!
     expect(fewer.getAttribute('aria-expanded')).toBe('true')
 
     await act(async () => { fewer.click() })
@@ -242,7 +242,7 @@ describe('MultiExecuteDialog', () => {
     })
   })
 
-  it('disables Coordinated Transaction on BigQuery permanent DDL and pre-checks Pre-flight Dry Run + Sequential rollout', async () => {
+  it('disables Coordinated Transaction on BigQuery permanent DDL and pre-checks Pre-flight dry run + Sequential rollout', async () => {
     const estimator = vi.fn<BigQueryDryRunEstimator>(async () => ({ ok: true, value: { bytesProcessed: 2 * GiB } }))
     const { form, radio, checkbox, onConfirm } = await mountDialog({
       tabId: 'tab-4',
@@ -259,7 +259,7 @@ describe('MultiExecuteDialog', () => {
     expect(form().querySelector('.multi-exec-banner')?.textContent).toContain('permanent BigQuery DDL')
     expect(form().querySelector('.multi-exec-banner')?.textContent).toContain('Line 1: CREATE')
 
-    expect(checkbox('Pre-flight Dry Run (free)')?.checked).toBe(true)
+    expect(checkbox('Pre-flight dry run (free)')?.checked).toBe(true)
     expect(checkbox('Sequential rollout')?.checked).toBe(true)
     expect(checkbox('Stop on first batch error')).toBeUndefined()
 
@@ -290,7 +290,7 @@ describe('MultiExecuteDialog', () => {
     exportMount.unmount()
 
     // Dynamic emulator detection via dry-run `faked: true` disables transaction even for DML,
-    // moves focus from the now-disabled transaction radio to Fire and Forget, and disables Pre-flight Dry Run.
+    // moves focus from the now-disabled transaction radio to Fire and Forget, and disables Pre-flight dry run.
     const emuMount = await mountDialog({
       tabId: 'tab-6',
       provider: 'bigquery',
@@ -302,8 +302,8 @@ describe('MultiExecuteDialog', () => {
     expect(emuMount.radio('transaction').disabled).toBe(true)
     expect(emuMount.radio('fireAndForget').checked).toBe(true)
     expect(document.activeElement).toBe(emuMount.radio('fireAndForget'))
-    expect(emuMount.checkbox('Pre-flight Dry Run (free)')?.disabled).toBe(true)
-    expect(emuMount.checkbox('Pre-flight Dry Run (free)')?.checked).toBe(false)
+    expect(emuMount.checkbox('Pre-flight dry run (free)')?.disabled).toBe(true)
+    expect(emuMount.checkbox('Pre-flight dry run (free)')?.checked).toBe(false)
     expect(emuMount.form().querySelector('.multi-exec-banner')?.textContent).toContain('emulator')
     expect(emuMount.form().textContent).toContain('Emulator (0 B)')
 
@@ -314,7 +314,7 @@ describe('MultiExecuteDialog', () => {
     expect(emuMount.onCancel).toHaveBeenCalledTimes(1)
     emuMount.unmount()
 
-    // Dynamic emulator detection during SELECT (already in fireAndForget mode) still unchecks/disables Pre-flight Dry Run.
+    // Dynamic emulator detection during SELECT (already in fireAndForget mode) still unchecks/disables Pre-flight dry run.
     const selectDryRun = deferred<ApiResult<BigQueryDryRunResult>>()
     const selectMount = await mountDialog({
       tabId: 'tab-6b',
@@ -324,15 +324,15 @@ describe('MultiExecuteDialog', () => {
       prices: true
     }, { estimateBigQuery: vi.fn<BigQueryDryRunEstimator>(() => selectDryRun.promise) })
     expect(selectMount.radio('fireAndForget').checked).toBe(true)
-    expect(selectMount.checkbox('Pre-flight Dry Run (free)')?.checked).toBe(true)
-    expect(selectMount.checkbox('Pre-flight Dry Run (free)')?.disabled).toBe(false)
+    expect(selectMount.checkbox('Pre-flight dry run (free)')?.checked).toBe(true)
+    expect(selectMount.checkbox('Pre-flight dry run (free)')?.disabled).toBe(false)
     await act(async () => {
       selectDryRun.resolve({ ok: true, value: { bytesProcessed: 0, faked: true } })
       await Promise.resolve()
     })
     await flush()
-    expect(selectMount.checkbox('Pre-flight Dry Run (free)')?.disabled).toBe(true)
-    expect(selectMount.checkbox('Pre-flight Dry Run (free)')?.checked).toBe(false)
+    expect(selectMount.checkbox('Pre-flight dry run (free)')?.disabled).toBe(true)
+    expect(selectMount.checkbox('Pre-flight dry run (free)')?.checked).toBe(false)
     await act(async () => { selectMount.form().querySelector<HTMLButtonElement>('button[type="submit"]')!.click() })
     expect(selectMount.onConfirm).toHaveBeenCalledWith({
       mode: 'fireAndForget',
@@ -343,7 +343,7 @@ describe('MultiExecuteDialog', () => {
     })
     selectMount.unmount()
 
-    // Static emulator target metadata starts with Pre-flight Dry Run disabled and unchecked.
+    // Static emulator target metadata starts with Pre-flight dry run disabled and unchecked.
     const staticEmuMount = await mountDialog({
       tabId: 'tab-6c',
       provider: 'bigquery',
@@ -352,8 +352,8 @@ describe('MultiExecuteDialog', () => {
       prices: true
     }, { estimateBigQuery: estimator })
     await flush()
-    expect(staticEmuMount.checkbox('Pre-flight Dry Run (free)')?.disabled).toBe(true)
-    expect(staticEmuMount.checkbox('Pre-flight Dry Run (free)')?.checked).toBe(false)
+    expect(staticEmuMount.checkbox('Pre-flight dry run (free)')?.disabled).toBe(true)
+    expect(staticEmuMount.checkbox('Pre-flight dry run (free)')?.checked).toBe(false)
     await act(async () => { staticEmuMount.form().querySelector<HTMLButtonElement>('button[type="submit"]')!.click() })
     expect(staticEmuMount.onConfirm).toHaveBeenCalledWith({
       mode: 'fireAndForget',
@@ -570,7 +570,7 @@ describe('MultiExecuteDialog', () => {
     expect(onConfirm).toHaveBeenCalledTimes(1)
   })
 
-  it('R2 Finding 13: moves focus to Fire and Forget radio if Pre-flight Dry Run checkbox was focused when dynamic emulator detection disables it', async () => {
+  it('R2 Finding 13: moves focus to Fire and Forget radio if Pre-flight dry run checkbox was focused when dynamic emulator detection disables it', async () => {
     const dryRun = deferred<ApiResult<BigQueryDryRunResult>>()
     const { radio, checkbox, onCancel } = await mountDialog({
       tabId: 'tab-emu-focus',
@@ -580,7 +580,7 @@ describe('MultiExecuteDialog', () => {
       prices: true
     }, { estimateBigQuery: vi.fn<BigQueryDryRunEstimator>(() => dryRun.promise) })
 
-    const preflight = checkbox('Pre-flight Dry Run (free)')!
+    const preflight = checkbox('Pre-flight dry run (free)')!
     expect(preflight.disabled).toBe(false)
     preflight.focus()
     expect(document.activeElement).toBe(preflight)
@@ -1072,7 +1072,7 @@ describe('BigQueryCostPrompt (single + multi-project Cross-Engine)', () => {
     expect(costPrompts.getSnapshot().pending?.request.connection).toBe('solo-analytics')
     expect(costPrompts.getSnapshot().pendingMulti).toBeUndefined()
     const singleDialog = document.body.querySelector<HTMLFormElement>('form.bigquery-cost-prompt')!
-    const settingsBtn = [...singleDialog.querySelectorAll('button')].find(btn => btn.textContent?.trim() === 'Cost settings…')!
+    const settingsBtn = [...singleDialog.querySelectorAll('button')].find(btn => btn.textContent?.trim() === 'Cost Settings…')!
     await act(async () => { settingsBtn.click() })
     await expect(queuedSingle).resolves.toEqual({ run: false })
     expect(execute).toHaveBeenCalledWith('preferences.options', { setting: 'queryExecution.bigQuery.costPrompt' }, 'toolbar')
@@ -1135,7 +1135,7 @@ describe('BigQueryCostPrompt (single + multi-project Cross-Engine)', () => {
     expect(triggerFocusCount).toBeGreaterThanOrEqual(1)
   })
 
-  it('R4 D3 #1: Cost settings… synchronously unmounts the modal via flushSync before CommandService.execute checks modalOpen()', async () => {
+  it('R4 D3 #1: Cost Settings… synchronously unmounts the modal via flushSync before CommandService.execute checks modalOpen()', async () => {
     const costPrompts = new CostPromptService()
     const commands = new CommandService({ modalOpen })
     let modalOpenDuringHandler: boolean | undefined
@@ -1160,7 +1160,7 @@ describe('BigQueryCostPrompt (single + multi-project Cross-Engine)', () => {
       })
     })
     expect(modalOpen()).toBe(true)
-    const singleSettingsBtn = [...document.body.querySelectorAll('button')].find(btn => btn.textContent?.trim() === 'Cost settings…')!
+    const singleSettingsBtn = [...document.body.querySelectorAll('button')].find(btn => btn.textContent?.trim() === 'Cost Settings…')!
     await act(async () => { singleSettingsBtn.click() })
     await expect(single).resolves.toEqual({ run: false })
     expect(optionsRun).toHaveBeenCalledTimes(1)
@@ -1180,7 +1180,7 @@ describe('BigQueryCostPrompt (single + multi-project Cross-Engine)', () => {
       })
     })
     expect(modalOpen()).toBe(true)
-    const multiSettingsBtn = [...document.body.querySelectorAll('button')].find(btn => btn.textContent?.trim() === 'Cost settings…')!
+    const multiSettingsBtn = [...document.body.querySelectorAll('button')].find(btn => btn.textContent?.trim() === 'Cost Settings…')!
     await act(async () => { multiSettingsBtn.click() })
     await expect(multi).resolves.toEqual({ run: false })
     expect(optionsRun).toHaveBeenCalledTimes(1)
@@ -1414,8 +1414,8 @@ describe('BigQueryCostPrompt (single + multi-project Cross-Engine)', () => {
     expect(document.getElementById(descId)?.classList.contains('multi-exec-scroll')).toBe(false)
     expect(document.getElementById(descId)?.textContent).toContain('Prompted on every multi-target execute.')
 
-    // R9b D3 #5: Disabled Pre-flight Dry Run checkbox label & pending Submit button carry explanatory titles.
-    const preflightLabel = [...form.querySelectorAll<HTMLLabelElement>('label.checkbox-label')].find(l => l.textContent?.includes('Pre-flight Dry Run'))!
+    // R9b D3 #5: Disabled Pre-flight dry run checkbox label & pending Submit button carry explanatory titles.
+    const preflightLabel = [...form.querySelectorAll<HTMLLabelElement>('label.checkbox-label')].find(l => l.textContent?.includes('Pre-flight dry run'))!
     expect(preflightLabel.title).toContain('emulator')
     const submitBtn = form.querySelector<HTMLButtonElement>('button[type="submit"]')!
     expect(submitBtn.disabled).toBe(true)
@@ -1440,7 +1440,7 @@ describe('BigQueryCostPrompt (single + multi-project Cross-Engine)', () => {
     await expect(prompt).resolves.toBeUndefined()
   })
 
-  it('R9b D3 #4: Cost settings… still opens Options when a second BigQueryCostPrompt is queued behind the active one', async () => {
+  it('R9b D3 #4: Cost Settings… still opens Options when a second BigQueryCostPrompt is queued behind the active one', async () => {
     const costPrompts = new CostPromptService()
     const optionsRun = vi.fn()
     const commands = new CommandService({
@@ -1460,7 +1460,7 @@ describe('BigQueryCostPrompt (single + multi-project Cross-Engine)', () => {
       p2 = costPrompts.ask({ prompt: { kind: 'threshold', bytes: 30 * GiB }, connection: 'bq-2', thresholdBytes: 10 * GiB, prices: true })
     })
 
-    const settingsBtn = [...document.body.querySelectorAll<HTMLButtonElement>('button')].find(btn => btn.textContent?.trim() === 'Cost settings…')!
+    const settingsBtn = [...document.body.querySelectorAll<HTMLButtonElement>('button')].find(btn => btn.textContent?.trim() === 'Cost Settings…')!
     await act(async () => { settingsBtn.click() })
     await expect(p1).resolves.toEqual({ run: false })
     expect(optionsRun).toHaveBeenCalledWith({ setting: 'queryExecution.bigQuery.costPrompt' })
@@ -1790,7 +1790,7 @@ describe('BigQueryCostPrompt (single + multi-project Cross-Engine)', () => {
       prices: true,
       executionTimeoutSeconds: 0
     })
-    expect(zero.form().textContent).toContain('Default 5-minute (300 s) timeout applies when Execution time-out is 0')
+    expect(zero.form().textContent).toContain('Default 5-minute (300 s) timeout applies when Execution Time-Out is 0')
     zero.unmount()
 
     const explicit = await mountDialog({
@@ -1832,7 +1832,7 @@ describe('BigQueryCostPrompt (single + multi-project Cross-Engine)', () => {
     expect(sqlText).toContain('Partial failure')
     expect(sqlText).toContain('Commit in doubt')
     expect(sqlText).toContain('measured per target')
-    expect(sqlText).toContain('Execution time-out applies per target once it starts')
+    expect(sqlText).toContain('Execution Time-Out applies per target once it starts')
     sqlDialog.unmount()
 
     const bqEstimator = vi.fn<BigQueryDryRunEstimator>(async () => ({ ok: true, value: { bytesProcessed: 1024 } }))

@@ -83,7 +83,7 @@ export async function checkClientStatistics(page, expect, run, live, app) {
   for (const item of ['Sort Ascending', 'Sort Descending', 'Clear Sort']) expect(items).not.toContain(item)
   await page.keyboard.press('Escape')
   await run(sql); await show()
-  await expect(page.getByLabel('Statistics execution')).toHaveValue(/.+/)
+  await expect(page.getByLabel('Statistics Execution')).toHaveValue(/.+/)
   await expect(header('Previous (run 1)')).toBeVisible({ timeout: 15000 })
   // A stub without optional statistics cannot contribute to the mean.
   await expect(header(`Average (${live ? 2 : 0} runs)`)).toBeVisible()
@@ -92,12 +92,12 @@ export async function checkClientStatistics(page, expect, run, live, app) {
   if (live) expect(copied.row('Server round trips')[2]).toBe('0')
   if (!live) {
     // Switching to new results unmounts the report. An older sample keeps its selection across remounts.
-    await page.getByLabel('Statistics execution').selectOption({ index: 0 })
+    await page.getByLabel('Statistics Execution').selectOption({ index: 0 })
     await expect(header('Run 1')).toBeVisible()
     await gridCell(table, 2, 1).click()
     const kept = await gridCell(table, 2, 1).elementHandle()
     await run(sql); await show()
-    await expect(page.getByLabel('Statistics execution').getByRole('option')).toHaveCount(3)
+    await expect(page.getByLabel('Statistics Execution').getByRole('option')).toHaveCount(3)
     await expect(header('Run 1')).toBeVisible()
     expect(await kept.evaluate(element => element.isConnected)).toBe(false)
     await expect(gridCell(table, 2, 1)).toHaveAttribute('aria-selected', 'true')
@@ -106,7 +106,7 @@ export async function checkClientStatistics(page, expect, run, live, app) {
     // would not restore the original scroll position.
     const height = (await outputPane(page).boundingBox()).height
     await sizeOutput(page, 400)
-    const execution = page.getByLabel('Statistics execution')
+    const execution = page.getByLabel('Statistics Execution')
     const choice = await execution.inputValue()
     const scrolled = () => table.locator(gridPart.scroller).evaluate(element => element.scrollTop)
     const selected = gridCell(table, copied.labels.length - 3, 1)
@@ -118,7 +118,7 @@ export async function checkClientStatistics(page, expect, run, live, app) {
     await expect.poll(scrolled).toBeGreaterThan(0)
     const top = await scrolled(), original = await activeDocumentName(page)
     const previous = await table.elementHandle()
-    await toolbarButton(page, 'New query').click()
+    await toolbarButton(page, 'New Query').click()
     await expect(documentTab(page, original)).toHaveAttribute('aria-selected', 'false')
     await expect.poll(() => previous.evaluate(element => element.isConnected)).toBe(false)
     await expect(table).toHaveCount(0)
