@@ -9,6 +9,7 @@ import { markWhenItFits, ownDiffEditor, updateDiffLayout } from '../diff/own-dif
 import { editorFontFamily } from '../fonts'
 import Icon from '../Icon'
 import { Chip, ChipGroup } from '../kit/Chip'
+import { DocumentHeader } from '../kit/DocumentFrame'
 import ScrollStrip from '../kit/ScrollStrip'
 import EmptyState from '../kit/EmptyState'
 import { formatClock, formatDateClock } from '../kit/format'
@@ -461,10 +462,10 @@ export default function QueryHistoryPanel({ documentId }: { readonly documentId:
   const rovingTargetId = state.selectedId ?? state.entries[0]?.id
 
   return <section className="qh-panel" data-query-history={documentId} aria-label="Local Query History">
-    <header className="qh-header">
-      <div className="qh-header-left">
-        <Icon name="history" />
-        <h2 className="qh-title">Query History</h2>
+    <DocumentHeader
+      id={`query-history-${documentId}`}
+      title="Query History"
+      state={<ScrollStrip className="qh-header-left" label="Query History status" role="group" overlapSteps>
         <span
           className="status-pill"
           data-tone="neutral"
@@ -506,8 +507,8 @@ export default function QueryHistoryPanel({ documentId }: { readonly documentId:
             <span>Paused</span>
           </span>
         )}
-      </div>
-      <div className="qh-header-actions">
+      </ScrollStrip>}
+      tools={<div className="qh-header-actions">
         <button
           type="button"
           className="document-verb"
@@ -570,8 +571,8 @@ export default function QueryHistoryPanel({ documentId }: { readonly documentId:
             </button>
           </div>
         </StateChipPopover>
-      </div>
-    </header>
+      </div>}
+    />
 
     <ScrollStrip className="qh-filters" label="Query History filters">
       <SearchField

@@ -15918,15 +15918,23 @@ button.ui-button.query-bar-action.query-lock-button[data-blocked]:hover:not(:dis
 .scroll-strip-end { display: flex; flex: none; align-items: center; gap: var(--varia-space-2); padding-inline: var(--varia-space-2) var(--varia-space-3); white-space: nowrap; }
 
 /* Local Query Execution History (QueryHistoryPanel.tsx & QueryHistoryOptionsSection.tsx). */
-.qh-panel { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 0; background: var(--varia-editor-background); color: var(--varia-foreground); }
-.qh-header { display: flex; flex-wrap: nowrap; align-items: center; justify-content: space-between; gap: var(--varia-space-2); height: var(--varia-bar); flex-shrink: 0; padding: 0 var(--varia-space-3); border-bottom: 1px solid var(--varia-panel-border); background: var(--varia-sideBar-background); overflow: hidden; container-type: inline-size; }
+.qh-panel { display: flex; container-type: inline-size; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 0; background: var(--varia-editor-background); color: var(--varia-foreground); }
+.qh-panel .document-header { flex-wrap: nowrap; border-bottom: 1px solid var(--varia-panel-border); }
+.qh-panel .document-heading { flex: 1 1 0; flex-wrap: nowrap; }
+.scroll-strip.qh-header-left { flex: 1 1 0; align-self: center; min-width: min(50%, 10em); height: var(--varia-control); border: 0; background: transparent; }
+.qh-header-left .scroll-strip-content { padding: 0; }
+/* At split widths the counts get a fixed row. Give the arrows room for overlapping steps even in a 240px pane. */
+@container (max-width: 500px) {
+  .qh-panel .document-header { display: grid; grid-template-columns: minmax(0, 1fr) auto; }
+  .qh-panel .document-heading { display: contents; }
+  .qh-panel .document-actions { grid-column: 2; grid-row: 1; }
+  .scroll-strip.qh-header-left { grid-column: 1 / -1; grid-row: 2; margin-inline: calc(-1 * var(--varia-space-2)); }
+}
 /* A narrow history keeps its counts whole and shows its verbs as icons, named in their tooltips, as Activity Monitor does. */
 @container (max-width: 760px) {
   .qh-header-actions .document-verb { position: relative; justify-content: center; width: var(--varia-control); padding: 0; }
   .qh-header-actions .document-verb-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 }
-.qh-header-left { display: flex; flex-wrap: nowrap; align-items: center; gap: var(--varia-space-2); min-width: 0; overflow: hidden; white-space: nowrap; }
-.qh-title { margin: 0; font-size: var(--varia-size-md); line-height: var(--varia-line-md); font-weight: 600; color: var(--varia-foreground); flex-shrink: 0; }
 .qh-header-actions { display: flex; flex-wrap: nowrap; align-items: center; gap: var(--varia-space-1); flex-shrink: 0; }
 .qh-clear-popover { width: 300px; padding: var(--varia-space-3); }
 .qh-clear-copy { margin: 0 0 var(--varia-space-2); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); color: var(--varia-editorWidget-foreground); }
@@ -15996,16 +16004,25 @@ button.ui-button.query-bar-action.query-lock-button[data-blocked]:hover:not(:dis
 /* Query Store Dashboard (QOL-18) — Calm Pro zero-shift layout */
 .qs-root { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 0; background: var(--varia-editor-background); color: var(--varia-foreground); overflow: hidden; }
 .qs-plan-bar .scroll-strip-content, .qs-chart-header .scroll-strip-content { justify-content: space-between; }
-.qs-toolbar-group { display: flex; flex: none; flex-wrap: nowrap; align-items: center; gap: var(--varia-space-2); }
+.qs-toolbar-group { display: flex; flex: none; flex-wrap: nowrap; align-items: center; gap: var(--varia-space-1); }
 .qs-control { display: inline-flex; align-items: center; gap: var(--varia-space-1); font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); flex-shrink: 0; }
 .qs-control select, .qs-compare-picker select { height: var(--varia-control); padding: 0 var(--varia-space-2); border: 1px solid var(--varia-input-border); border-radius: var(--varia-radius-sm); background: var(--varia-input-background); color: var(--varia-input-foreground); font-size: var(--varia-size-xs); }
 .qs-control-label { font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
 .qs-search-form { display: inline-flex; align-items: center; gap: var(--varia-space-1); flex: 0 1 auto; min-width: 0; }
 .qs-search-field { width: 200px; max-width: 100%; }
-/* Long names give way to the filters. The limit follows the document's width alone (94ch is what the words of the four filters, the status
-   and Refresh need beside the badge in any font, 370px their boxes), so choosing a view never moves the View list. */
-.qs-db-badge { display: inline-flex; flex: none; max-width: max(13em, 100cqi - 94ch - 370px); align-items: center; gap: var(--varia-space-1); font-size: var(--varia-size-xs); color: var(--varia-foreground); white-space: nowrap; }
-.qs-db-badge > span { min-width: calc-size(max-content, min(size, 5em)); max-width: 20em; overflow: hidden; text-overflow: ellipsis; }
+/* One toolbar row at every width. Reserve the same space for all four filters even on Overview, so choosing a view never moves View. */
+.qs-toolbar .scroll-strip-content { padding-inline-start: var(--varia-space-4); }
+.qs-toolbar .qs-control select { padding-inline: var(--varia-space-1); }
+.qs-toolbar .document-header { padding: 0; max-width: max(18em, 100cqi - 94ch - 372px); font-size: var(--varia-size-xs); }
+.qs-toolbar .document-heading { flex: 1 1 auto; flex-wrap: nowrap; }
+.qs-toolbar .document-crumbs ol { flex-wrap: nowrap; }
+.qs-toolbar .document-crumbs li { flex-shrink: 1; }
+.qs-toolbar .document-title { flex: none; }
+/* In a narrow split, leave space for the scrolling filters and keep both pinned buttons named. */
+@container (max-width: 360px) {
+  .qs-toolbar .scroll-strip-end { gap: 0; padding-inline: 0; }
+  .qs-toolbar .status-pill-label { display: none; }
+}
 .qs-btn { display: inline-flex; align-items: center; gap: var(--varia-space-1); height: var(--varia-control); padding: 0 var(--varia-space-2); border: 1px solid var(--varia-button-border); border-radius: var(--varia-radius-sm); background: transparent; color: var(--varia-button-secondaryForeground); font-size: var(--varia-size-xs); cursor: pointer; white-space: nowrap; flex-shrink: 0; }
 .qs-btn:hover:not(:disabled) { background: var(--varia-button-secondaryHoverBackground); color: var(--varia-button-secondaryHoverForeground); }
 .qs-btn[aria-pressed="true"], .qs-btn[aria-pressed="true"]:hover:not(:disabled) { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); transition: none; }
