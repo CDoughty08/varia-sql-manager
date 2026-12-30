@@ -844,10 +844,14 @@ function openRecent(id: string): Promise<OpenedFiles> {
   })
 }
 
-/** Asks the page to close, as the window's close button and a quit do; the request outlives a reload or crash. */
-function requestClose(intent: CloseIntent): void {
+function armClose(intent: CloseIntent): void {
   closePending = true
   closeIntent = mergeCloseIntent(closeIntent, intent)
+}
+
+/** Asks the page to close, as the window's close button and a quit do; the request outlives a reload or crash. */
+function requestClose(intent: CloseIntent): void {
+  armClose(intent)
   if (rendererReady) command('window.close')
 }
 
@@ -1935,6 +1939,14 @@ app.whenReady().then(async () => {
     // The quit stopped: the kept tabs' record drops it held apply now.
     releaseQuitJobs()
     if (rendererReady) { closePending = false; closeIntent = undefined; updater?.disarm() }
+  })
+  // Custom-menu Exit/Quit starts in the renderer; arm the same closePending, closeIntent and popouts.holdClose()
+  // state as requestClose('quit') before renderer prompts open. If main already started a close (e.g. macOS window
+  // close), preserve its intent.
+  ipcMain.handle('varia:begin-close', event => {
+    if (!trusted(event)) return
+    if (closeApproved || !rendererReady || closePending) return
+    armClose('quit')
   })
   handle('varia:updates-state', () => requireUpdater().state)
   handle('varia:updates-check', () => requireUpdater().check(true))

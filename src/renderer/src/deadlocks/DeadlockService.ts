@@ -1,4 +1,4 @@
-import type { VariaApi } from '../../../shared/contracts'
+import type { ApiResult, VariaApi } from '../../../shared/contracts'
 import type { DeadlockListEntry, DeadlocksGetResult, DeadlocksListResult } from '../../../shared/deadlocks/schema'
 import { pageTitle, recentDeadlocksTitle } from '../../../shared/page-title'
 import type { NotificationService } from '../core/notifications'
@@ -37,6 +37,7 @@ interface CachedXmlEntry {
   readonly memoryBytes: number
   readonly timestampUtc?: string
   readonly source?: 'ring_buffer' | 'xel'
+  readonly result: DeadlocksGetResult
 }
 
 type DeadlockApi = Pick<VariaApi, 'deadlocksList' | 'deadlocksGet' | 'cancelActivity'>
@@ -131,6 +132,16 @@ export class DeadlockService extends SnapshotStore<DeadlocksSnapshot> implements
     return doc.id
   }
 
+  private touchCachedGraph(tabId: string, deadlockId: string): CachedXmlEntry | undefined {
+    const cacheMap = this.loadedGraphs.get(tabId)
+    const cached = cacheMap?.get(deadlockId)
+    if (cached && cacheMap) {
+      cacheMap.delete(deadlockId)
+      cacheMap.set(deadlockId, cached)
+    }
+    return cached
+  }
+
   async refresh(tabId: string): Promise<void> {
     const tab = this.get(tabId)
     if (!tab || this.disposed) return
@@ -140,7 +151,12 @@ export class DeadlockService extends SnapshotStore<DeadlocksSnapshot> implements
     this.inFlightList.set(tabId, requestId)
     this.updateTab(tabId, { loading: true, error: undefined })
 
-    const response = await this.api.deadlocksList({ requestId, connectionId: tab.connectionId })
+    let response: ApiResult<DeadlocksListResult>
+    try {
+      response = await this.api.deadlocksList({ requestId, connectionId: tab.connectionId })
+    } catch (failure) {
+      response = { ok: false, error: failure instanceof Error ? failure.message : 'Could not read recent deadlocks.' }
+    }
     if (this.disposed) return
     if (this.inFlightList.get(tabId) !== requestId) {
       // Only reset loading if no superseding list request is active.
@@ -194,6 +210,11 @@ export class DeadlockService extends SnapshotStore<DeadlocksSnapshot> implements
       ...(nextSelected ? {} : { detail: undefined })
     })
     if (nextSelected) {
+      const currentDetail = this.get(tabId)?.detail
+      if (currentDetail?.deadlockId === nextSelected && !currentDetail.loading && !currentDetail.error && currentDetail.result?.state === 'present') {
+        this.touchCachedGraph(tabId, nextSelected)
+        return
+      }
       const entry = listResult.entries.find(e => e.id === nextSelected)
       void this.select(tabId, nextSelected, entry)
     } else {
@@ -209,26 +230,19 @@ export class DeadlockService extends SnapshotStore<DeadlocksSnapshot> implements
     // request can never race in and overwrite a newly selected (possibly cached) deadlock.
     this.cancelGet(tabId)
 
-    const cacheMap = this.loadedGraphs.get(tabId)
-    const cached = cacheMap?.get(deadlockId)
-    if (cached && cacheMap) {
-      // Refresh LRU recency on cache hit.
-      cacheMap.delete(deadlockId)
-      cacheMap.set(deadlockId, cached)
+    if (tab.selectedId === deadlockId && tab.detail?.deadlockId === deadlockId && !tab.detail.loading && !tab.detail.error && tab.detail.result?.state === 'present') {
+      this.touchCachedGraph(tabId, deadlockId)
+      return
+    }
+
+    const cached = this.touchCachedGraph(tabId, deadlockId)
+    if (cached) {
       this.updateTab(tabId, {
         selectedId: deadlockId,
         detail: {
           deadlockId,
           loading: false,
-          result: {
-            state: 'present',
-            deadlockId,
-            timestampUtc: cached.timestampUtc,
-            source: cached.source,
-            xml: cached.xml,
-            xmlBytes: cached.xmlBytes,
-            elapsedMs: 0
-          }
+          result: cached.result
         }
       })
       return
@@ -242,12 +256,17 @@ export class DeadlockService extends SnapshotStore<DeadlocksSnapshot> implements
     })
 
     const source = entry?.source ?? tab.listResult?.entries.find(e => e.id === deadlockId)?.source
-    const response = await this.api.deadlocksGet({
-      requestId,
-      connectionId: tab.connectionId,
-      deadlockId,
-      ...(source ? { source } : {})
-    })
+    let response: ApiResult<DeadlocksGetResult>
+    try {
+      response = await this.api.deadlocksGet({
+        requestId,
+        connectionId: tab.connectionId,
+        deadlockId,
+        ...(source ? { source } : {})
+      })
+    } catch (failure) {
+      response = { ok: false, error: failure instanceof Error ? failure.message : 'Could not load deadlock graph.' }
+    }
     if (this.disposed || this.inFlightGet.get(tabId) !== requestId) return
     this.inFlightGet.delete(tabId)
     if (this.get(tabId)?.selectedId !== deadlockId) return
@@ -266,7 +285,16 @@ export class DeadlockService extends SnapshotStore<DeadlocksSnapshot> implements
         xmlBytes,
         memoryBytes: Math.max(xmlBytes, result.xml.length * 2),
         timestampUtc: result.timestampUtc,
-        source: result.source
+        source: result.source,
+        result: {
+          state: 'present',
+          deadlockId,
+          timestampUtc: result.timestampUtc,
+          source: result.source,
+          xml: result.xml,
+          xmlBytes,
+          elapsedMs: 0
+        }
       })
     }
     this.updateTab(tabId, {

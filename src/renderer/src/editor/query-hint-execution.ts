@@ -109,6 +109,7 @@ export async function reviewAndRun(owner: Owner, tools: RunTools, review: Statem
     const destination = [server, doc.database].filter(Boolean).join(' / ')
     if (!server?.trim() || /[\p{Cc}\p{Bidi_Control}\p{Cs}\u2028\u2029]/u.test(destination)) { refuse(); return }
     pending = {
+      tabId: id,
       title: 'Review ' + kind, action: 'Run Statement', target: (provider === 'bigquery' ? 'BigQuery' : 'SQL Server') + ' · ' + destination,
       detail: 'Line ' + start.lineNumber + ', column ' + start.column +
         (expanded ? ' · ' + (anchor.verifiedRead ? 'Verified read' : 'This statement may change data or call external resources.') : ''),

@@ -90,6 +90,12 @@ export class SafetyGuardService implements Disposable {
           if (this.markedTabs.has(tabId)) this.clearMarkers(tabId)
         }
       }
+      for (const tabId of [...this.markedTabs]) {
+        if (!snapshot[tabId]?.readOnlyBlocked?.statements.length) this.clearMarkers(tabId)
+      }
+      for (const tabId of [...this.contentSubs.keys()]) {
+        if (!snapshot[tabId]?.readOnlyBlocked?.statements.length) this.unwatchTabContent(tabId)
+      }
     })
     this.subscriptions.push(
       { dispose: unsubDocs },

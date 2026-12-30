@@ -589,6 +589,21 @@ function OutputPane(props: Props) {
   const [, profileChanged] = useReducer((n: number) => n + 1, 0)
   const livePlan = useServiceSelector(queryPlans, snapshot => snapshot[tabId])
   const tab = useServiceSelector(results, snapshot => tabId ? snapshot[tabId] : undefined)
+  const provenanceConnectionId = useServiceSelector(queries, snapshot => {
+    const run = tabId ? snapshot[tabId]?.provenance : undefined
+    return run && tab && run.queryId === tab.queryId ? run.connectionId : undefined
+  })
+  const bigQueryConnectionId = useServiceSelector(connections, list => {
+    const isLiveBigQuery = (id: string | undefined) => {
+      if (!id) return false
+      const conn = list.find(item => item.id === id)
+      return !!conn && !conn.lost && (!conn.lifecycle || conn.lifecycle.state === 'connected') && conn.providerId === 'bigquery'
+    }
+    return (isLiveBigQuery(provenanceConnectionId) ? provenanceConnectionId : undefined)
+      ?? (isLiveBigQuery(target?.connectionId) ? target?.connectionId : undefined)
+      ?? provenanceConnectionId
+      ?? target?.connectionId
+  })
   const estimated = useServiceSelector(queries, snapshot => snapshot[tabId]?.estimated)
   const statisticsCount = useServiceSelector(queries.statistics, snapshot => snapshot[tabId]?.length ?? 0)
   // The dock stays selected behind SSIS even though the expensive viewer unmounts.
@@ -751,7 +766,7 @@ function OutputPane(props: Props) {
         : hasBigQueryPlan(tab) && plans.length === 0
           ? <BigQueryPlanViewer
               key={`${tab!.summary!.job!.jobId}|${tab!.summary!.job!.location ?? ''}`}
-              connectionId={target?.connectionId}
+              connectionId={bigQueryConnectionId}
               jobId={tab!.summary!.job!.jobId}
               location={tab!.summary!.job!.location}
             />

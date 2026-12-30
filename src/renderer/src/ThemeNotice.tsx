@@ -13,7 +13,7 @@ const noticeKey = (state: ThemeState) => `${state.noticeId}\n${state.notice ?? '
  * Theme problems from the main process: renders nothing at rest, and surfaces a status-bar chip + auto-opened pinned
  * floating popover when a theme fell back (alert) or reported warnings (status).
  */
-export default function ThemeNotice() {
+export default function ThemeNotice({ onFocusLost }: { readonly onFocusLost?: () => void }) {
   const { theme, notifications } = useWorkbench()
   const state = useServiceSnapshot(theme)
   const [dismissed, setDismissed] = useState<string>()
@@ -44,6 +44,7 @@ export default function ThemeNotice() {
     align="end"
     dismissOnOutsideClick={false}
     dismissOnModal={false}
+    onFocusLost={onFocusLost}
     triggerClassName="theme-notice-chip"
     triggerTitle={state.notice ?? 'Theme notice'}
     triggerContent={<><Icon name={state.fallback ? 'error' : 'warning'} /><span>{state.fallback ? 'Theme fallback' : 'Theme notice'}</span></>}

@@ -191,7 +191,7 @@ const clampRatio = (ratio: number) => Number.isFinite(ratio) ? Math.round(Math.m
 export const monitorTitle = (server: string) => pageTitle('Activity Monitor', server)
 
 export interface ActivityMonitorServiceOptions extends CustomDocumentTargetOptions {
-  readonly documents: Pick<DocumentService, 'openCustom' | 'registerProvider' | 'get' | 'activate' | 'getSnapshot' | 'focusActive'>
+  readonly documents: Pick<DocumentService, 'openCustom' | 'registerProvider' | 'get' | 'activate' | 'getSnapshot' | 'focusActive'> & Partial<Pick<DocumentService, 'subscribe'>>
   readonly connections: Pick<ConnectionService, 'get'> & Partial<Pick<ConnectionService, 'subscribe'>>
   readonly live: { open(spec: LiveSpec, owner: LiveOwner): LiveHandle }
   /** What a monitor's subscription follows: its tab (documentOwner in the app). */
@@ -260,6 +260,7 @@ export class ActivityMonitorService extends SnapshotStore<ActivityMonitorSnapsho
   private readonly lastServerFacts = new Map<string, readonly { readonly label: string; readonly value: string }[]>()
   private readonly registration: Disposable
   private readonly connectionsSubscription?: () => void
+  private readonly documentsSubscription?: () => void
   private readonly contextStore = new (class extends SnapshotStore<ActivityContextState> { set(value: ActivityContextState) { this.publish(value) } clear() { this.clearListeners() } })({ byDocument: {} })
   /** Each monitor's session panes' row actions, the last focused first: what Details and Kill from the palette act on. */
   private readonly sessionRows = new Map<string, LiveRowActions[]>()
@@ -276,14 +277,41 @@ export class ActivityMonitorService extends SnapshotStore<ActivityMonitorSnapsho
     super({ monitors: {} })
     this.targetBindings = new CustomDocumentTargets(options)
     this.registration = options.documents.registerProvider(this)
-    this.connectionsSubscription = options.connections.subscribe?.(() => {
-      for (const id of Object.keys(this.getSnapshot().monitors)) {
-        if (this.live(id)) continue
-        if (this.planRequests.has(id) || this.get(id)?.planBusy) this.cancelPlan(id)
-        if (this.bufferPoolRequests.has(id)) this.cancelBufferPoolSnapshot(id)
-        this.cancelBufferPoolConfirm(id)
+    const sync = () => { try { this.syncConnections() } catch (failure) { onUnexpectedError(failure) } }
+    this.connectionsSubscription = options.connections.subscribe?.(sync)
+    this.documentsSubscription = options.documents.subscribe?.(sync)
+  }
+
+  private syncConnections(): void {
+    if (this.disposed) return
+    for (const id of Object.keys(this.getSnapshot().monitors)) {
+      if (this.live(id)) {
+        if (!this.handles.has(id)) {
+          this.startView(id)
+          const current = this.get(id)
+          if (current && this.handles.has(id)) this.put({ ...current, generation: current.generation + 1 })
+        }
+        continue
       }
-    })
+      if (this.detailsRequests.has(id)) this.cancelDetails(id)
+      const current = this.get(id)
+      if (current?.details?.status === 'loading') {
+        this.put({
+          ...current,
+          details: {
+            ...current.details,
+            status: 'failed',
+            locks: current.details.locks === 'loading' ? 'none' : current.details.locks,
+            error: 'Details is not available: the monitor has no connection.'
+          }
+        })
+      }
+      const afterDetails = this.get(id)
+      if (afterDetails?.kill) this.put({ ...afterDetails, kill: undefined })
+      if (this.planRequests.has(id) || this.get(id)?.planBusy) this.cancelPlan(id)
+      if (this.bufferPoolRequests.has(id)) this.cancelBufferPoolSnapshot(id)
+      this.cancelBufferPoolConfirm(id)
+    }
   }
 
   /** The monitors' context keys (activityPaused, activitySplit) for the active document. */
@@ -384,7 +412,7 @@ export class ActivityMonitorService extends SnapshotStore<ActivityMonitorSnapsho
 
   private startView(id: string): void {
     const state = this.get(id), connectionId = this.options.documents.get(id)?.connectionId
-    if (!state || !connectionId || !this.live(id)) return
+    if (!state || !connectionId || !this.live(id) || this.handles.has(id)) return
     // A paused monitor subscribes paused (Retry while paused): pausing after it opened would let a sample run first.
     const owner = this.options.owner(id)
     const handle = this.options.live.open({ connectionId, source: 'activity', args: monitorArgs(state), probes: probeSettings(state), ...state.paused ? { paused: true } : {} }, { ...owner, connectionId: () => this.live(id) ? this.options.documents.get(id)?.connectionId : undefined })
@@ -764,7 +792,7 @@ export class ActivityMonitorService extends SnapshotStore<ActivityMonitorSnapsho
   /** Subscribes again (Retry after an error, or after the view ended): history starts over with a new handle. */
   retry(id: string): void {
     const state = this.get(id)
-    if (!state) return
+    if (!state || !this.live(id)) return
     this.cancelPlan(id)
     this.cancelBufferPoolSnapshot(id)
     this.handles.get(id)?.dispose()
@@ -908,6 +936,7 @@ export class ActivityMonitorService extends SnapshotStore<ActivityMonitorSnapsho
     this.sessionRows.clear()
     this.factsStore.clear()
     this.connectionsSubscription?.()
+    this.documentsSubscription?.()
     this.registration.dispose()
     this.clearListeners()
     this.contextStore.clear()

@@ -384,7 +384,7 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
     if (ids.length === 0 || !this.api.cancelQueryStore) return
     const batchSize = queryStoreLimits.maxCancelIds
     for (let i = 0; i < ids.length; i += batchSize) {
-      void this.api.cancelQueryStore(ids.slice(i, i + batchSize))
+      void Promise.resolve(this.api.cancelQueryStore(ids.slice(i, i + batchSize))).catch(() => {})
     }
   }
 
@@ -552,7 +552,7 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
     const reconnected: string[] = []
     for (const [docId, doc] of this.docs) {
       const conn = live.get(doc.connectionId)
-      const isLost = !conn || !!conn.lost
+      const isLost = !conn || !!conn.lost || (!!conn.lifecycle && conn.lifecycle.state !== 'connected')
       if (isLost && !doc.disconnected) {
         this.docs.set(docId, { ...this.detach(doc), environment: conn?.environment ?? doc.environment })
         changed = true
@@ -630,7 +630,7 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
       environment: conn?.environment,
       serverMajor,
       engineEdition,
-      disconnected: conn?.lost ? true : false,
+      disconnected: Boolean(conn && (conn.lost || (conn.lifecycle && conn.lifecycle.state !== 'connected'))),
       view,
       window: '1h',
       metric: 'duration',
@@ -732,12 +732,17 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
     const { requestId, untrack } = this.beginSlotRequest(documentId, 'overview')
     this.updateDoc(documentId, { loadingOverview: true, overviewError: undefined })
     try {
-      const response = await this.api.queryStoreQuery({
-        connectionId: doc.connectionId,
-        requestId,
-        database: doc.database,
-        operation: 'overview'
-      })
+      let response: ApiResult<QueryStoreQueryResult>
+      try {
+        response = await this.api.queryStoreQuery({
+          connectionId: doc.connectionId,
+          requestId,
+          database: doc.database,
+          operation: 'overview'
+        })
+      } catch (failure) {
+        response = { ok: false, error: failure instanceof Error ? failure.message : 'Could not load Query Store overview.' }
+      }
       if (!this.isCurrentGen(documentId + ':overview', gen)) return
       if (!response.ok) {
         this.updateDoc(documentId, {
@@ -803,19 +808,24 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
       const parsedId = doc.view === 'tracked' && /^\d+$/.test(trimmed) ? Number.parseInt(trimmed, 10) : undefined
       const queryId = parsedId !== undefined && Number.isSafeInteger(parsedId) && parsedId > 0 ? parsedId : undefined
       const searchText = doc.view === 'tracked' && queryId === undefined && trimmed.length > 0 ? trimmed : undefined
-      const response = await this.api.queryStoreQuery({
-        connectionId: doc.connectionId,
-        requestId,
-        database: doc.database,
-        operation: 'ranked',
-        view: doc.view === 'overview' ? 'regressed' : doc.view,
-        window: doc.window,
-        metric: doc.metric,
-        statistic: doc.statistic,
-        top: 200,
-        ...queryId !== undefined ? { queryId } : {},
-        ...searchText !== undefined ? { searchText } : {}
-      })
+      let response: ApiResult<QueryStoreQueryResult>
+      try {
+        response = await this.api.queryStoreQuery({
+          connectionId: doc.connectionId,
+          requestId,
+          database: doc.database,
+          operation: 'ranked',
+          view: doc.view === 'overview' ? 'regressed' : doc.view,
+          window: doc.window,
+          metric: doc.metric,
+          statistic: doc.statistic,
+          top: 200,
+          ...queryId !== undefined ? { queryId } : {},
+          ...searchText !== undefined ? { searchText } : {}
+        })
+      } catch (failure) {
+        response = { ok: false, error: failure instanceof Error ? failure.message : 'Could not load Query Store queries.' }
+      }
       if (!this.isCurrentGen(documentId + ':ranked', gen)) return
       if (!response.ok) {
         this.updateDoc(documentId, {
@@ -909,16 +919,21 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
     const { requestId, untrack } = this.beginSlotRequest(documentId, 'detail')
     this.updateDoc(documentId, { loadingDetail: true, detailError: undefined })
     try {
-      const response = await this.api.queryStoreQuery({
-        connectionId: doc.connectionId,
-        requestId,
-        database: doc.database,
-        operation: 'detail',
-        window: doc.window,
-        metric: doc.metric,
-        statistic: doc.statistic,
-        queryId
-      })
+      let response: ApiResult<QueryStoreQueryResult>
+      try {
+        response = await this.api.queryStoreQuery({
+          connectionId: doc.connectionId,
+          requestId,
+          database: doc.database,
+          operation: 'detail',
+          window: doc.window,
+          metric: doc.metric,
+          statistic: doc.statistic,
+          queryId
+        })
+      } catch (failure) {
+        response = { ok: false, error: failure instanceof Error ? failure.message : 'Could not load query detail.' }
+      }
       if (!this.isCurrentGen(documentId + ':detail', gen)) return
       if (!response.ok) {
         this.nextGen(documentId + ':planXml')
@@ -1018,14 +1033,19 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
       ? this.beginSlotRequest(documentId, slot)
       : (() => { const id = crypto.randomUUID(); return { requestId: id, untrack: this.trackRequest(documentId, id) } })()
     try {
-      const response = await this.api.queryStoreQuery({
-        connectionId: doc.connectionId,
-        requestId,
-        database: doc.database,
-        operation: 'planXml',
-        queryId,
-        planId
-      })
+      let response: ApiResult<QueryStoreQueryResult>
+      try {
+        response = await this.api.queryStoreQuery({
+          connectionId: doc.connectionId,
+          requestId,
+          database: doc.database,
+          operation: 'planXml',
+          queryId,
+          planId
+        })
+      } catch (failure) {
+        response = { ok: false, error: failure instanceof Error ? failure.message : 'Could not load plan XML.' }
+      }
       if (!response.ok) return { error: { code: 'SQL_ERROR', message: response.error, retryable: true } }
       if (response.value.error || !response.value.plan) {
         return { error: response.value.error ?? { code: 'NOT_FOUND', message: 'Plan XML was not found.', retryable: false } }
@@ -1248,7 +1268,12 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
       script: { ...doc.script, open: true, action, queryId, planId, content: { state: 'loading' }, notice: undefined }
     })
     const req = buildQueryStorePlanAction(action, doc.connectionId, doc.database, queryId, planId)
-    const response = await this.api.scriptObjectAction(req)
+    let response: ApiResult<ActionScriptResult>
+    try {
+      response = await this.api.scriptObjectAction(req)
+    } catch (failure) {
+      response = { ok: false, error: failure instanceof Error ? failure.message : 'Could not generate T-SQL script.' }
+    }
     if (!this.isCurrentGen(documentId + ':script', gen)) return
     const latest = this.docs.get(documentId)
     if (!latest) return
@@ -1284,7 +1309,12 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
     }
     if (destination === 'clipboard') {
       if (!this.api.writeClipboardText) return
-      const res = await this.api.writeClipboardText(text)
+      let res: ApiResult<unknown> | undefined
+      try {
+        res = await this.api.writeClipboardText(text)
+      } catch {
+        return
+      }
       if (res && !res.ok) return
       const latest = this.docs.get(documentId)
       if (latest && latest.script.content.state === 'ready' && latest.script.content.text === text) {
@@ -1293,7 +1323,12 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
       return
     }
     if (destination === 'file' && this.deps.files) {
-      const saved = await this.deps.files.saveCopy(`QueryStore_Plan_${doc.script.planId ?? ''}.sql`, text, 'sql')
+      let saved: unknown
+      try {
+        saved = await this.deps.files.saveCopy(`QueryStore_Plan_${doc.script.planId ?? ''}.sql`, text, 'sql')
+      } catch {
+        return
+      }
       if (!saved) return
       const latest = this.docs.get(documentId)
       if (latest && latest.script.content.state === 'ready' && latest.script.content.text === text) {
@@ -1308,7 +1343,12 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
     this.updateDoc(documentId, { executingAction: true })
     try {
       const req = buildQueryStorePlanAction(action, doc.connectionId, doc.database, queryId, planId)
-      const response = await this.api.executeObjectAction(req)
+      let response: ApiResult<ActionExecuteResult>
+      try {
+        response = await this.api.executeObjectAction(req)
+      } catch (failure) {
+        response = { ok: false, error: failure instanceof Error ? failure.message : 'Could not execute Query Store plan action.' }
+      }
       if (!response.ok) {
         this.deps.notifications?.notify({ severity: 'error', key: `queryStore.action.${action}`, message: response.error })
         return false

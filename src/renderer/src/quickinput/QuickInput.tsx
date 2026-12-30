@@ -1,7 +1,8 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FocusEvent, type KeyboardEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { environmentTag } from '../../../shared/environments'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
+import { isNode } from '../core/focus'
 import EnvironmentTag from '../EnvironmentTag'
 import Icon from '../Icon'
 import Keybinding from '../Keybinding'
@@ -76,7 +77,7 @@ export default function QuickInput() {
 
 function Widget({ view, surface }: { view: QuickInputView; surface: Document }) {
   const { quickInput, platform } = useWorkbench()
-  const root = useRef<HTMLDivElement>(null), input = useRef<HTMLInputElement>(null), list = useRef<HTMLDivElement>(null)
+  const root = useRef<HTMLDivElement>(null), input = useRef<HTMLInputElement>(null), list = useRef<HTMLDivElement>(null), actionLink = useRef<HTMLButtonElement>(null)
   const composing = useRef(false)
   /** The session a row was pressed in: a click that began in an earlier picker accepts nothing. */
   const pressed = useRef<number | undefined>(undefined)
@@ -96,6 +97,11 @@ function Widget({ view, surface }: { view: QuickInputView; surface: Document }) 
     // Only a new request moves the selection; a prefix change from typing must leave the caret alone.
   }, [view.input])
   useLayoutEffect(() => { if (input.current && input.current.ownerDocument.activeElement !== input.current) input.current.focus({ preventScroll: true }) }, [view.session, view.input.version, surface])
+  useLayoutEffect(() => {
+    if (input.current && (!surface.activeElement || surface.activeElement === surface.body)) {
+      input.current.focus({ preventScroll: true })
+    }
+  }, [view.message, surface])
   // The active row is always scrolled into the list (and so rendered), which keeps aria-activedescendant resolvable.
   useLayoutEffect(() => {
     const element = list.current
@@ -131,11 +137,40 @@ function Widget({ view, surface }: { view: QuickInputView; surface: Document }) 
 
   function keyDown(event: KeyboardEvent<HTMLInputElement>) {
     const { key, ctrlKey, altKey, metaKey, shiftKey, repeat, keyCode } = event
-    const action = quickInputKeyAction({ key, ctrlKey, altKey, metaKey, shiftKey, repeat, keyCode, isComposing: event.nativeEvent.isComposing }, platform)
+    const isComposing = event.nativeEvent.isComposing
+    // Let the container handle Tab (to cycle cleanly to an action link when present) and Escape uniformly.
+    if (!isComposing && keyCode !== 229 && (key === 'Tab' || key === 'Escape')) return
+    const action = quickInputKeyAction({ key, ctrlKey, altKey, metaKey, shiftKey, repeat, keyCode, isComposing }, platform)
     if (action.move) quickInput.move(action.move, Math.min(visibleRows, rows.length))
     else if (action.accept) quickInput.accept()
     else if (action.cancel) quickInput.hide('cancel')
     if (action.handled) { event.preventDefault(); event.stopPropagation() }
+  }
+
+  function containerKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return
+    if (event.key === 'Escape') {
+      event.preventDefault()
+      event.stopPropagation()
+      quickInput.hide('cancel')
+      return
+    }
+    if (event.key === 'Tab') {
+      event.preventDefault()
+      event.stopPropagation()
+      if (event.ctrlKey || event.altKey || event.metaKey) return
+      const link = actionLink.current
+      if (!link) return
+      const target = event.target === link ? input.current : link
+      target?.focus({ preventScroll: true })
+    }
+  }
+
+  function handleBlur(event: FocusEvent<HTMLElement>) {
+    const next = event.relatedTarget
+    if (isNode(next) && root.current?.contains(next)) return
+    // Switching to another OS app leaves the widget open; clicking elsewhere in any Varia window closes it.
+    if (event.currentTarget.ownerDocument.hasFocus() || windows.all().some(win => win.document?.hasFocus?.())) quickInput.hide('blur')
   }
 
   const windowed = rows.length > windowedAbove
@@ -172,6 +207,7 @@ function Widget({ view, surface }: { view: QuickInputView; surface: Document }) 
 
   const activePlacement = isAnchorLiveOn(view.anchor, surface) ? placement : undefined
   return <div ref={root} className="quick-input" role="dialog" aria-label={view.title ?? view.ariaLabel} style={activePlacement ? { left: activePlacement.left, right: 'auto', top: activePlacement.top, margin: 0 } : undefined}
+    onKeyDown={containerKeyDown}
     // Clicks inside the widget keep focus in the input (rows accept on click); the input itself still places the caret.
     onMouseDown={event => { if (event.target !== input.current) event.preventDefault() }}>
     {view.title && <div className="quick-input-title">{view.title}</div>}
@@ -183,12 +219,7 @@ function Widget({ view, surface }: { view: QuickInputView; surface: Document }) 
         onCompositionStart={() => { composing.current = true }}
         onCompositionEnd={event => { composing.current = false; quickInput.filter(event.currentTarget.value) }}
         onKeyDown={keyDown}
-        onBlur={event => {
-          const next = event.relatedTarget
-          if (next && root.current?.contains(next as Node)) return
-          // Switching to another OS app leaves the widget open; clicking elsewhere in any Varia window closes it.
-          if (event.currentTarget.ownerDocument.hasFocus() || windows.all().some(win => win.document?.hasFocus?.())) quickInput.hide('blur')
-        }} />
+        onBlur={handleBlur} />
     </div>
     <div className={`quick-input-progress${view.busy ? ' busy' : ''}`} />
     <div ref={list} id="quick-input-list" className="quick-input-list" role="listbox" aria-label={view.ariaLabel} aria-busy={view.loading || undefined}
@@ -202,7 +233,7 @@ function Widget({ view, surface }: { view: QuickInputView; surface: Document }) 
     <div className={`quick-input-message${view.message?.severity === 'error' ? ' error' : ''}`} aria-live="polite">{view.message && <span key={messageKey(view.message)}>
       {view.message.text}
       {view.message.action && <>
-        <button type="button" className="quick-input-message-link" onClick={() => view.message?.action?.run()}>{view.message.action.label}</button>
+        <button ref={actionLink} type="button" className="quick-input-message-link" onBlur={handleBlur} onClick={() => view.message?.action?.run()}>{view.message.action.label}</button>
         {view.message.action.suffix}
       </>}
     </span>}</div>
