@@ -1,6 +1,7 @@
 import { useCallback, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { grantStatement, serverStatePermission } from '../../../shared/activity/catalog'
 import { parseDeadlockXml } from '../../../shared/deadlocks/parser'
+import { recentDeadlocksTitle } from '../../../shared/page-title'
 import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
 import DocumentFrame from '../kit/DocumentFrame'
@@ -191,7 +192,7 @@ export default function RecentDeadlocksDocument({ documentId }: { readonly docum
     return <div className="deadlock-recent-layout">
       <aside className="deadlock-recent-list" aria-label="Recent deadlocks">
         <div className="deadlock-recent-list-head">
-          <span title={listResult?.sourceUsed === 'both' ? 'Read from the ring buffer and the latest .xel file' : undefined}>Recent Deadlocks ({entries.length}{listResult?.truncated ? '+' : ''})</span>
+          <span title={listResult?.sourceUsed === 'both' ? 'Read from the ring buffer and the latest .xel file' : undefined}>Events ({entries.length}{listResult?.truncated ? '+' : ''})</span>
         </div>
         <div className="deadlock-recent-items" role="listbox" aria-label="Deadlock events" onKeyDown={handleListKeyDown}>
           {entries.map((entry, index) => {
@@ -258,7 +259,7 @@ export default function RecentDeadlocksDocument({ documentId }: { readonly docum
   const label = connection?.displayName || server
   return <DocumentFrame
     id={`deadlocks-${documentId}`}
-    title="Deadlock Graph Viewer"
+    title={recentDeadlocksTitle}
     crumbs={[{ label, title: label === server ? server : `${label}\n${server}` }]}
     tools={headerTools}
     attributes={{ 'data-deadlocks-document': documentId }}

@@ -5,7 +5,7 @@ using Varia.Ssis.Core;
 
 namespace Varia.Ssis.Runner;
 
-internal sealed record RunnerSubsetResult(
+public sealed record RunnerSubsetResult(
     string EffectiveXml,
     IReadOnlyList<string> SelectedExecutableIds,
     IReadOnlyList<string> SkippedExecutableIds);
@@ -14,7 +14,7 @@ internal sealed record RunnerSubsetResult(
 /// In-memory package XML encryption guards (fail-closed DPAPI UserKey 1/4 &amp; missing password 2/3)
 /// and partial subset / single-container mutator matching <c>Varia.SsisHost</c>.
 /// </summary>
-internal static class RunnerSubsetMutator
+public static class RunnerSubsetMutator
 {
     private const string DtsNamespace = "www.microsoft.com/SqlServer/Dts";
     private const int MaxDepth = 64;
@@ -55,7 +55,7 @@ internal static class RunnerSubsetMutator
 
         // ProtectionLevel=3 (EncryptAllWithPassword) and ProtectionLevel=4 (EncryptAllWithUserKey)
         // wrap the entire .dtsx in a root <EncryptedData> element instead of <DTS:Executable>.
-        if (string.Equals(root.LocalName, "EncryptedData", StringComparison.Ordinal))
+        if (string.Equals(root.LocalName, "EncryptedData", StringComparison.OrdinalIgnoreCase))
         {
             var hasPasswordMarkers = HasSaltAndIvAttributes(root);
             if (!hasPasswordMarkers)
@@ -73,7 +73,7 @@ internal static class RunnerSubsetMutator
             return;
         }
 
-        var prot = ReadProtectionLevel(root);
+        var hasExplicitProt = TryReadProtectionLevel(root, out var prot);
         if (prot is SsisProtectionLevel.EncryptSensitiveWithUserKey or SsisProtectionLevel.EncryptAllWithUserKey)
         {
             throw new RunnerRequestException(
@@ -82,16 +82,33 @@ internal static class RunnerSubsetMutator
         }
 
         var (hasAnyEncrypted, hasUserKeyEncrypted) = InspectEncryptedNodes(doc);
-        if (hasUserKeyEncrypted && prot is not (SsisProtectionLevel.EncryptSensitiveWithPassword or SsisProtectionLevel.EncryptAllWithPassword))
+        if (hasUserKeyEncrypted)
         {
             throw new RunnerRequestException(
                 RunnerErrorCodes.UnsupportedProtectionLevel,
                 "Package contains DPAPI UserKey encrypted elements which are unsupported. Re-save with EncryptSensitiveWithPassword or DontSaveSensitive.");
         }
 
-        if (prot is SsisProtectionLevel.EncryptSensitiveWithPassword or SsisProtectionLevel.EncryptAllWithPassword)
+        if (hasAnyEncrypted)
         {
-            if (hasAnyEncrypted && string.IsNullOrEmpty(packagePassword))
+            if (prot is SsisProtectionLevel.DontSaveSensitive or SsisProtectionLevel.ServerStorage)
+            {
+                if (string.IsNullOrEmpty(packagePassword))
+                {
+                    throw new RunnerRequestException(
+                        RunnerErrorCodes.PasswordRequired,
+                        hasExplicitProt
+                            ? $"Package declares ProtectionLevel '{prot}' but contains unexpected encrypted content. Re-save the package cleanly with EncryptSensitiveWithPassword or DontSaveSensitive."
+                            : "Package omits ProtectionLevel and contains encrypted content. Provide the package password or re-save with an explicit ProtectionLevel.");
+                }
+                throw new RunnerRequestException(
+                    RunnerErrorCodes.UnsupportedProtectionLevel,
+                    hasExplicitProt
+                        ? $"Package declares ProtectionLevel '{prot}' but contains unexpected encrypted elements. Re-save with EncryptSensitiveWithPassword or DontSaveSensitive."
+                        : "Package omits ProtectionLevel but contains encrypted elements. Re-save with EncryptSensitiveWithPassword or DontSaveSensitive.");
+            }
+
+            if (string.IsNullOrEmpty(packagePassword))
             {
                 throw new RunnerRequestException(
                     RunnerErrorCodes.PasswordRequired,
@@ -158,14 +175,14 @@ internal static class RunnerSubsetMutator
         }
     }
 
-    private static void ValidateAuxiliaryXmlEncryptionFailClosed(string xml, string entryName, string? packagePassword)
+    public static void ValidateAuxiliaryXmlEncryptionFailClosed(string xml, string entryName, string? packagePassword)
     {
         if (string.IsNullOrWhiteSpace(xml)) return;
         var doc = LoadHardenedXml(xml);
         var root = doc.DocumentElement;
         if (root is null) return;
 
-        if (string.Equals(root.LocalName, "EncryptedData", StringComparison.Ordinal))
+        if (string.Equals(root.LocalName, "EncryptedData", StringComparison.OrdinalIgnoreCase))
         {
             if (!HasSaltAndIvAttributes(root))
             {
@@ -182,7 +199,7 @@ internal static class RunnerSubsetMutator
             return;
         }
 
-        var prot = ReadProtectionLevel(root);
+        var hasExplicitProt = TryReadProtectionLevel(root, out var prot);
         if (prot is SsisProtectionLevel.EncryptSensitiveWithUserKey or SsisProtectionLevel.EncryptAllWithUserKey)
         {
             throw new RunnerRequestException(
@@ -191,17 +208,26 @@ internal static class RunnerSubsetMutator
         }
 
         var (hasAnyEncrypted, hasUserKeyEncrypted) = InspectEncryptedNodes(doc);
-        if (hasUserKeyEncrypted && prot is not (SsisProtectionLevel.EncryptSensitiveWithPassword or SsisProtectionLevel.EncryptAllWithPassword))
+        if (hasUserKeyEncrypted)
         {
             throw new RunnerRequestException(
                 RunnerErrorCodes.UnsupportedProtectionLevel,
                 $"Project entry '{entryName}' contains DPAPI UserKey encrypted elements, which are unsupported.");
         }
-        if (hasAnyEncrypted && string.IsNullOrEmpty(packagePassword))
+        if (hasAnyEncrypted)
         {
-            throw new RunnerRequestException(
-                RunnerErrorCodes.PasswordRequired,
-                $"Project entry '{entryName}' contains encrypted elements and requires a password.");
+            if (string.IsNullOrEmpty(packagePassword))
+            {
+                throw new RunnerRequestException(
+                    RunnerErrorCodes.PasswordRequired,
+                    $"Project entry '{entryName}' contains encrypted elements and requires a password.");
+            }
+            if (hasExplicitProt && prot is SsisProtectionLevel.DontSaveSensitive or SsisProtectionLevel.ServerStorage)
+            {
+                throw new RunnerRequestException(
+                    RunnerErrorCodes.UnsupportedProtectionLevel,
+                    $"Project entry '{entryName}' declares ProtectionLevel '{prot}' but contains unexpected encrypted elements.");
+            }
         }
     }
 
@@ -234,7 +260,7 @@ internal static class RunnerSubsetMutator
         foreach (XmlNode node in doc.GetElementsByTagName("*"))
         {
             if (node is not XmlElement el) continue;
-            if (string.Equals(el.LocalName, "EncryptedData", StringComparison.Ordinal))
+            if (string.Equals(el.LocalName, "EncryptedData", StringComparison.OrdinalIgnoreCase))
             {
                 hasAny = true;
                 if (!HasSaltAndIvAttributes(el)) hasUserKey = true;
@@ -442,7 +468,7 @@ internal static class RunnerSubsetMutator
         return text.Length > 0 && text[0] == '\uFEFF' ? text[1..] : text;
     }
 
-    private static SsisProtectionLevel ReadProtectionLevel(XmlElement root)
+    private static bool TryReadProtectionLevel(XmlElement root, out SsisProtectionLevel level)
     {
         var raw = GetDtsAttr(root, "ProtectionLevel");
         if (string.IsNullOrWhiteSpace(raw))
@@ -458,10 +484,17 @@ internal static class RunnerSubsetMutator
             }
         }
         if (int.TryParse(raw, out var code) && Enum.IsDefined(typeof(SsisProtectionLevel), code))
-            return (SsisProtectionLevel)code;
+        {
+            level = (SsisProtectionLevel)code;
+            return true;
+        }
         if (!string.IsNullOrWhiteSpace(raw) && Enum.TryParse<SsisProtectionLevel>(raw, ignoreCase: true, out var parsed))
-            return parsed;
-        return SsisProtectionLevel.DontSaveSensitive;
+        {
+            level = parsed;
+            return true;
+        }
+        level = SsisProtectionLevel.DontSaveSensitive;
+        return false;
     }
 
     private static XmlDocument LoadHardenedXml(string xml)

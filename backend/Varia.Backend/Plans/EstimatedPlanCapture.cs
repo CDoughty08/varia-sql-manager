@@ -153,9 +153,9 @@ internal static class EstimatedPlanCapture
     }
 
     private static RequestException TooLarge() => new("TOO_LARGE", "Estimated plans are limited to 64 XML documents and 2,097,152 total XML characters. Estimate a smaller selection.");
-    private static void Cancel(SqlCommand command)
+    internal static void Cancel(SqlCommand command)
     {
         try { command.Cancel(); }
-        catch (Exception error) when (error is SqlException or InvalidOperationException) { }
+        catch (Exception error) when (error is SqlException or InvalidOperationException or ObjectDisposedException) { }
     }
 }

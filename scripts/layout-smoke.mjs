@@ -5,7 +5,7 @@ import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promis
 import { resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import {
-  aimGuide, backendReady, closePaneButton, dockEmpty, editorText, emptyState, emptyStateDetail, emptyStateIcon, emptyStateTitle, layoutError, movePane, outputPane, outputSash, outputViews, outputPosition, editorSurface, closeDocumentButton, helpPage, toasts, pane as paneOf, paneMenuButton, paneTab,
+  aimGuide, backendReady, closePaneButton, dockEmpty, dockPopoutBack, editorText, emptyState, emptyStateDetail, emptyStateIcon, emptyStateTitle, layoutError, movePane, outputPane, outputSash, outputViews, outputPosition, editorSurface, closeDocumentButton, helpPage, toasts, pane as paneOf, paneMenuButton, paneTab,
   part, primaryAction, expectDialogSpacing, expectEditorShown, editorTextbox, editorScrollableAncestors } from './fixtures/ui.mjs'
 
 await mkdir('artifacts', { recursive: true })
@@ -83,13 +83,37 @@ async function windowStateChecks() {
   const restored = await placement(), bounds = await mainBounds()
   if (restored.outcome === 'sizeOnly') expect([bounds.width, bounds.height]).toEqual([placed.width, placed.height])
   else { expect(restored.outcome).toBe('restored'); expect(bounds).toEqual(placed) }
-  // A corrupt file is kept aside and the window opens at the default place.
+  // Redock while SQL stays hidden until quit. Wait for the popout to reach disk first, so an older docked
+  // layout cannot pass this check if the hidden workspace skips its final write.
+  await movePane(page, 'explorer', 'right')
+  await expect.poll(async () => await x('explorer') > await x('editor')).toBe(true)
+  const [explorerWindow] = await Promise.all([
+    application.waitForEvent('window', { timeout: 30000 }), movePane(page, 'explorer', 'window')
+  ])
+  await expect(paneOf(explorerWindow, 'explorer')).toBeVisible()
+  await expect(pane('explorer')).toHaveCount(0)
+  await expect.poll(async () => (await preferences()).current.windows?.flatMap(item => item.panes) ?? []).toContain('explorer')
+  const studio = page.getByRole('tablist', { name: 'Workspace Switcher' }).getByRole('tab', { name: 'SSIS Studio' })
+  await studio.click()
+  await expect(pane('editor')).toBeHidden()
+  await dockPopoutBack(explorerWindow)
+  await expect(studio).toHaveAttribute('aria-selected', 'true')
+  await expect(pane('editor')).toBeHidden()
   await application.close()
+  const redocked = await preferences()
+  expect(redocked.current.panels.explorer.id).toBe('explorer')
+  expect(redocked.current.windows ?? []).toEqual([])
+
+  // A corrupt window placement file is kept aside. The workspace layout still restores at the default place.
   await writeFile(windowStatePath, '{"version":1,"main":{"x":"left"}}')
   application = await electron.launch(windowStateLaunch)
   await ready()
   expect((await placement()).outcome).toBe('default')
   expect((await readdir(profile)).some(name => name.startsWith('window-state.json.invalid-'))).toBe(true)
+  await expect(pane('explorer')).toBeVisible()
+  await expect.poll(async () => await x('explorer') > await x('editor')).toBe(true)
+  expect(application.windows()).toHaveLength(1)
+  console.log('Layout checks: Object Explorer returns docked after moving it back and quitting from SSIS Studio.')
   console.log('Layout checks: the main window reopens where it was closed, a place on a missing monitor lands on a display, and a corrupt place opens at the default.')
 }
 async function text() { return editorText(page) }

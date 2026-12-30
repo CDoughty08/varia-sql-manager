@@ -402,7 +402,7 @@ public sealed class RpcModeHandler : IDisposable
                     skippedIds = mutated.SkippedExecutableIds;
                 }
 
-                packageToRun = DtsxSerializer.Parse(effectiveXml);
+                packageToRun = DtsxSerializer.Parse(effectiveXml, SsisXmlLimits.LargePackage);
             }
             else
             {
@@ -411,19 +411,19 @@ public sealed class RpcModeHandler : IDisposable
                 var decrypted = SsisEngineExecutor.DecryptOrReadIspac(ms, packagePassword);
 
                 projectParams = !string.IsNullOrEmpty(decrypted.ProjectParamsXml)
-                    ? ProjectParamsSerializer.Parse(decrypted.ProjectParamsXml)
+                    ? ProjectParamsSerializer.Parse(decrypted.ProjectParamsXml, SsisXmlLimits.LargePackage)
                     : null;
                 var connsList = new List<ConnectionManagerDocument>();
                 foreach (var (_, conmgrXml) in decrypted.ConnectionManagers)
                 {
-                    connsList.Add(ConnectionManagerSerializer.Parse(conmgrXml));
+                    connsList.Add(ConnectionManagerSerializer.Parse(conmgrXml, SsisXmlLimits.LargePackage));
                 }
                 projectConns = connsList;
 
                 var pkgMap = new Dictionary<string, DtsxPackage>(StringComparer.OrdinalIgnoreCase);
                 foreach (var (entryName, pkgXml) in decrypted.Packages)
                 {
-                    pkgMap[entryName] = DtsxSerializer.Parse(pkgXml);
+                    pkgMap[entryName] = DtsxSerializer.Parse(pkgXml, SsisXmlLimits.LargePackage);
                 }
                 projectPackages = pkgMap;
 
@@ -994,7 +994,7 @@ public sealed class RpcModeHandler : IDisposable
                 if (xml.Length > 0 && xml[0] == '\uFEFF') xml = xml[1..];
                 RunnerSubsetMutator.ValidatePackageEncryptionFailClosed(xml, packagePassword);
                 var decryptedXml = DecryptPackageXmlIfNeeded(xml, packagePassword);
-                pkg = DtsxSerializer.Parse(decryptedXml);
+                pkg = DtsxSerializer.Parse(decryptedXml, SsisXmlLimits.LargePackage);
             }
             else
             {
@@ -1005,7 +1005,7 @@ public sealed class RpcModeHandler : IDisposable
                 var conns = new List<ConnectionManagerDocument>();
                 foreach (var (_, conmgrXml) in decrypted.ConnectionManagers)
                 {
-                    conns.Add(ConnectionManagerSerializer.Parse(conmgrXml));
+                    conns.Add(ConnectionManagerSerializer.Parse(conmgrXml, SsisXmlLimits.LargePackage));
                 }
                 projectConns = conns;
 
@@ -1025,7 +1025,7 @@ public sealed class RpcModeHandler : IDisposable
                         RunnerErrorCodes.NotFound,
                         $"Package entry '{packageEntryName}' was not found inside the .ispac archive.");
                 }
-                pkg = DtsxSerializer.Parse(matchedXml);
+                pkg = DtsxSerializer.Parse(matchedXml, SsisXmlLimits.LargePackage);
             }
 
             var report = SsisPortabilityAnalyzer.Analyze(pkg, new SsisPortabilityContext(ProjectConnectionManagers: projectConns));

@@ -10,6 +10,7 @@ import type {
 import type { SsisConnectionManagerView } from '../../../shared/ssis-studio/connections'
 import { formatDfConnectionManagerId } from '../../../shared/ssis-studio/editor-codecs'
 import { focusToReturn, returnFocusTo } from '../core/focus'
+import DialogFooter from '../kit/DialogFooter'
 import { isBackdropPress } from '../kit/backdrop'
 import Icon from '../Icon'
 import { trapFocus } from '../trap-focus'
@@ -543,7 +544,7 @@ export default function BlueprintInstantiateModal({
         </div>}
       </div>
 
-      <div className="ssis-bp-footer">
+      <DialogFooter trailing={<>
         <button
           type="submit"
           className="ui-button primary"
@@ -555,7 +556,7 @@ export default function BlueprintInstantiateModal({
         <button type="button" className="ui-button" data-control-variant="secondary" disabled={busy} onClick={close}>
           Cancel
         </button>
-      </div>
+      </>} />
     </form>
   </div>
 }

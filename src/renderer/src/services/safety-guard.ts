@@ -138,6 +138,23 @@ export class SafetyGuardService implements Disposable {
     if (guard && !guard.current()) return { allowed: false }
     if (guard && !this.deps.api.classifySafety) return { allowed: false, unverified: true }
 
+    const capturedRevision = this.deps.documents.revision(tabId)
+    const capturedDatabase = doc.database
+    const capturedReadOnlyLock = !!doc.readOnlyLock
+    const capturedGeneration = connection!.generation
+    const capturedEnvironment = connection!.environment
+    const isStillCurrent = (): boolean => {
+      if (this.disposed || signal.aborted || (guard && !guard.current())) return false
+      const current = this.deps.documents.get(tabId)
+      if (!current || current.multiMode || current.connectionId !== connection!.id) return false
+      if (current.database !== capturedDatabase || !!current.readOnlyLock !== capturedReadOnlyLock) return false
+      if (this.deps.documents.revision(tabId) !== capturedRevision) return false
+      const live = this.deps.connections.get(connection!.id)
+      return isLiveConnection(live as ConnectionAvailability | undefined)
+        && live!.generation === capturedGeneration
+        && live!.environment === capturedEnvironment
+    }
+
     const safety = safetySettingsOf(this.deps.settings.getSnapshot().values)
     const allowDeclareInReadOnly = !guard?.cte && safety['queryExecution.safety.allowDeclareInReadOnly']
     const classifySafety = this.deps.api.classifySafety
@@ -168,7 +185,7 @@ export class SafetyGuardService implements Disposable {
         ...guard?.cte && { ctePreviewRows: guard.cte.rows }
       }
       const classified = await classifySafety(request)
-      if (this.disposed || signal.aborted || guard && !guard.current()) return { allowed: false }
+      if (!isStillCurrent()) return { allowed: false }
       if (guard && (!classified.ok || !matchesRunClassification(classified.value, provider, guard.kind, classifyStartLine)))
         return { allowed: false, unverified: true }
       // Preview coordinates cannot create or clear markers on the source document.
@@ -228,7 +245,7 @@ export class SafetyGuardService implements Disposable {
       startLine: classifyStartLine,
       allowDeclareInReadOnly
     })
-    if (this.disposed || signal.aborted || guard && !guard.current()) return { allowed: false }
+    if (!isStillCurrent()) return { allowed: false }
     if (guard && (!classified.ok || !matchesRunClassification(classified.value, provider, guard.kind, classifyStartLine)))
       return { allowed: false, unverified: true }
     let flagged: ClassifiedStatement[] = []
@@ -276,7 +293,6 @@ export class SafetyGuardService implements Disposable {
     ) ? targetDbOrProject : undefined
 
     const label = connection!.displayName || connection!.server
-    const capturedRevision = this.deps.documents.revision(tabId)
     const proceed = await this.deps.safetyPrompts.ask({
       tabId,
       groups: [{
@@ -287,15 +303,9 @@ export class SafetyGuardService implements Disposable {
         statements: flagged
       }],
       ...requireTypedName ? { requireTypedName } : {}
-    }, signal, () => {
-      const current = this.deps.documents.get(tabId)
-      return !this.disposed && (!guard || guard.current())
-        && !!current
-        && current.connectionId === connection!.id
-        && this.deps.documents.revision(tabId) === capturedRevision
-    })
+    }, signal, isStillCurrent)
 
-    return { allowed: proceed && (!guard || guard.current()) }
+    return { allowed: proceed && isStillCurrent() }
   }
 
   private applyMarkers(tabId: string, statements: readonly ClassifiedStatement[]): void {

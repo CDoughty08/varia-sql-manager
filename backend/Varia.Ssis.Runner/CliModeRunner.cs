@@ -179,20 +179,20 @@ public static class CliModeRunner
                 var decrypted = SsisEngineExecutor.DecryptOrReadIspac(ms, password);
 
                 projectParams = !string.IsNullOrEmpty(decrypted.ProjectParamsXml)
-                    ? ProjectParamsSerializer.Parse(decrypted.ProjectParamsXml)
+                    ? ProjectParamsSerializer.Parse(decrypted.ProjectParamsXml, SsisXmlLimits.LargePackage)
                     : null;
 
                 var conns = new List<ConnectionManagerDocument>();
                 foreach (var (_, conmgrXml) in decrypted.ConnectionManagers)
                 {
-                    conns.Add(ConnectionManagerSerializer.Parse(conmgrXml));
+                    conns.Add(ConnectionManagerSerializer.Parse(conmgrXml, SsisXmlLimits.LargePackage));
                 }
                 projectConns = conns;
 
                 var pkgMap = new Dictionary<string, DtsxPackage>(StringComparer.OrdinalIgnoreCase);
                 foreach (var (entryName, pkgXml) in decrypted.Packages)
                 {
-                    pkgMap[entryName] = DtsxSerializer.Parse(pkgXml);
+                    pkgMap[entryName] = DtsxSerializer.Parse(pkgXml, SsisXmlLimits.LargePackage);
                 }
                 projectPackages = pkgMap;
 
@@ -258,7 +258,7 @@ public static class CliModeRunner
                 }
 
                 var decryptedXml = mayBeEncrypted ? RpcModeHandler.DecryptPackageXmlIfNeeded(xml, password) : xml;
-                package = DtsxSerializer.Parse(decryptedXml);
+                package = DtsxSerializer.Parse(decryptedXml, SsisXmlLimits.LargePackage);
                 if (!mayBeEncrypted && package.ProtectionLevel != SsisProtectionLevel.DontSaveSensitive)
                 {
                     // Re-verify via authoritative DOM inspector (handles omitted ProtectionLevel and SQL-2008 <DTS:Property> elements cleanly).

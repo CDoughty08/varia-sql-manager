@@ -171,6 +171,7 @@ describe('Multi-server query sample', () => {
 describe('SSIS Studio workflow sample', () => {
   it('describes Restricted Mode and Trusted Tier A / Tier B outcomes accurately', () => {
     expect(ssisStudioSampleSummary('restricted')).toMatchObject({ canInspectAndLint: true, canBuildAndDeploy: false })
+    expect(ssisStudioSampleSummary('restricted').guidance).toContain('Working Tree, Branch vs Branch and PR Link modes')
     expect(ssisStudioSampleSummary('trustedTierA')).toMatchObject({ canInspectAndLint: true, canBuildAndDeploy: true })
     expect(ssisStudioSampleSummary('trustedTierA').scriptRuntime).toContain('4.7.2')
     expect(ssisStudioSampleSummary('trustedTierB')).toMatchObject({ canInspectAndLint: true, canBuildAndDeploy: true })
@@ -241,6 +242,9 @@ describe('SSIS Studio visual user guide and SSDT compatibility matrix', () => {
       const trustOnHtml = render(enabled, createElement(SsisTrustModeVisual))
       const trustOffHtml = render(disabled, createElement(SsisTrustModeVisual))
       expect(trustOnHtml).toContain('Restricted Mode: ContosoEtl')
+      expect(trustOnHtml).toContain('Git Diff (except Local File)')
+      expect(trustOnHtml).toContain('Git Diff in Local File mode')
+      expect(trustOnHtml).toContain('the Windows SSIS editor')
       expect(trustOnHtml).toContain('Blocked until trusted')
       expect(trustOnHtml).toContain('Enable SSIS Studio workspace setting (On)')
       expect(trustOffHtml).toContain('Enable SSIS Studio workspace setting (Off)')
@@ -278,7 +282,7 @@ describe('SSIS Studio visual user guide and SSDT compatibility matrix', () => {
       expect(analyzeHtml).toContain('SSIS001')
       expect(analyzeHtml).toContain('SQL-DEV')
       expect(analyzeHtml).toContain('SQL-PROD')
-      expect(analyzeHtml).toContain('4-Layer Semantic Git')
+      expect(analyzeHtml).toContain('Git Diff in four layers')
       expect(analyzeHtml).toContain('[Encrypted value unchanged]')
 
       const deployHtml = render(enabled, createElement(SsisDeployPipelineVisual))
@@ -368,7 +372,7 @@ describe('contextual references', () => {
     expect(lessonCommand('editor.moveToNewWindow', 'win32', defaultSettings).path).toBe('Query tab context menu › Move into New Window')
     expect(lessonCommand('output.copy', 'win32', defaultSettings).path).toBe('Results context menu › Copy')
     expect(lessonCommand('explorer.newMultiServerQuery', 'win32', defaultSettings).path).toBe('Object Explorer context menu › New Multi-Server Query')
-    expect(lessonCommand('ssisStudio.compareGitDiff', 'win32', defaultSettings).path).toBe('SSIS Solution Explorer context menu › Compare with Git HEAD / Branch / PR…')
+    expect(lessonCommand('ssisStudio.compareGitDiff', 'win32', defaultSettings).path).toBe('SSIS Solution Explorer context menu › Git Diff…')
     expect(lessonCommand('ssisCanvas.attachDataViewer', 'win32', defaultSettings).path).toBe('SSIS Canvas context menu › Attach Data Viewer')
     expect(settingValueLabel('queryResults.grid.copyColumnHeaders', { ...defaultSettings, 'queryResults.grid.copyColumnHeaders': true })).toBe('On')
   })

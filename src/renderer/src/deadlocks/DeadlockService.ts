@@ -1,5 +1,6 @@
 import type { ApiResult, VariaApi } from '../../../shared/contracts'
 import type { DeadlockListEntry, DeadlocksGetResult, DeadlocksListResult } from '../../../shared/deadlocks/schema'
+import { pageTitle, recentDeadlocksTitle } from '../../../shared/page-title'
 import type { NotificationService } from '../core/notifications'
 import { SnapshotStore } from '../core/store'
 import type { Disposable } from '../core/types'
@@ -118,7 +119,7 @@ export class DeadlockService extends SnapshotStore<DeadlocksSnapshot> implements
     }
 
     const server = connection.displayName || connection.server
-    const doc = this.documents.openCustom('deadlocks', `Deadlocks - ${server}`, connectionId, '')
+    const doc = this.documents.openCustom('deadlocks', pageTitle(recentDeadlocksTitle, server), connectionId, '')
     this.targetBindings.bind(doc.id, connectionId)
     const initial: DeadlockTabState = {
       id: doc.id,

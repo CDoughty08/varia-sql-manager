@@ -672,6 +672,7 @@ export default function RemoteExtensionEditorModal({
       </div>
 
       <DialogFooter
+        wrap
         leading={<div className="ssis-ext-tier2-wrap" title={tier2WinFormsTooltip}>
           <button
             type="button"

@@ -16,6 +16,7 @@ import {
   removeCustomExecutableAttribute,
   type SsisPropertyDescriptor
 } from '../../../../shared/ssis-studio/properties'
+import DialogFooter from '../../kit/DialogFooter'
 import Icon from '../../Icon'
 import { missingLoopCondition } from './FieldProblem'
 import { unlistedSettingsNote } from './editor-router'
@@ -200,7 +201,7 @@ function GenericExecutableGrid({
       addCustomLabel="Add Attribute"
     />
 
-    <div className="ssis-ed-footer">
+    <DialogFooter className="ssis-ed-footer" wrap>
       {!executable.isContainer && onOpenWinForms && <button
         type="button"
         className="ui-button"
@@ -212,13 +213,13 @@ function GenericExecutableGrid({
         <Icon name="ssis-host" />
         <span>Open Windows SSIS Editor…</span>
       </button>}
-      <div className="ssis-ed-spacer" />
+      <span className="dialog-footer-spacer" />
       <button type="button" className="ui-button primary" {...applyButton}>
         <Icon name="check" />
         <span>Apply Changes</span>
       </button>
       <button type="button" className="ui-button" data-control-variant="secondary" onClick={onCancel}>Cancel</button>
-    </div>
+    </DialogFooter>
   </div>
 }
 
@@ -278,13 +279,12 @@ function GenericDataFlowGrid({
       checkValue={checkValue}
     />
 
-    <div className="ssis-ed-footer">
-      <div className="ssis-ed-spacer" />
+    <DialogFooter className="ssis-ed-footer" trailing={<>
       <button type="button" className="ui-button primary" {...applyButton}>
         <Icon name="check" />
         <span>Apply Changes</span>
       </button>
       <button type="button" className="ui-button" data-control-variant="secondary" onClick={onCancel}>Cancel</button>
-    </div>
+    </>} />
   </div>
 }

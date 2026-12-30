@@ -4,6 +4,7 @@ import type {
   SsisWinFormsBringToFrontResult,
   SsisWinFormsForceCloseResult
 } from '../../../shared/ssis-studio/winforms'
+import DialogFooter from '../kit/DialogFooter'
 import Icon from '../Icon'
 import { trapFocus } from '../trap-focus'
 
@@ -167,7 +168,7 @@ export default function WinFormsOverlay({
         </div>}
       </div>
 
-      <div className="connection-footer ssis-winforms-footer">
+      <DialogFooter wrap>
         <button
           type="button"
           className="ui-button ssis-winforms-danger"
@@ -188,7 +189,7 @@ export default function WinFormsOverlay({
           <Icon name="window" />
           <span>{bringing ? 'Focusing…' : 'Bring Dialog to Front'}</span>
         </button>
-      </div>
+      </DialogFooter>
     </div>
   </div>
 }

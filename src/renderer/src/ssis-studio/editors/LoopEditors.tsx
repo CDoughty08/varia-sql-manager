@@ -18,6 +18,7 @@ import {
 import type { SsisExecutableDto, SsisPropertyExpressionDto } from '../../../../shared/ssis-studio/graph'
 import { hasPropertyExpression } from '../../../../shared/ssis-studio/properties'
 import Icon from '../../Icon'
+import DialogFooter from '../../kit/DialogFooter'
 import TabLabel from '../../kit/TabLabel'
 import FieldProblem, { missingLoopCondition, useRequiredExpression } from './FieldProblem'
 import type { SsisScriptVariableOption } from './SsisEditorModal'
@@ -179,14 +180,13 @@ export function ForLoopEditor({
       </div>
     </div>
 
-    <div className="ssis-ed-footer">
-      <div className="ssis-ed-spacer" />
+    <DialogFooter className="ssis-ed-footer" trailing={<>
       <button type="button" className="ui-button primary" onClick={handleSave}>
         <Icon name="check" />
         <span>Apply Changes</span>
       </button>
       <button type="button" className="ui-button" data-control-variant="secondary" onClick={onCancel}>Cancel</button>
-    </div>
+    </>} />
   </div>
 }
 
@@ -738,13 +738,12 @@ export function ForEachLoopEditor({
       </div>}
     </div>
 
-    <div className="ssis-ed-footer">
-      <div className="ssis-ed-spacer" />
+    <DialogFooter className="ssis-ed-footer" trailing={<>
       <button type="button" className="ui-button primary" onClick={handleSave}>
         <Icon name="check" />
         <span>Apply Changes</span>
       </button>
       <button type="button" className="ui-button" data-control-variant="secondary" onClick={onCancel}>Cancel</button>
-    </div>
+    </>} />
   </div>
 }

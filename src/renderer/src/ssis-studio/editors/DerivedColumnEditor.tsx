@@ -16,6 +16,7 @@ import {
   type SsisErrorDisposition
 } from '../../../../shared/ssis-studio/editor-codecs'
 import type { SsisExpressionVariableRef } from '../../../../shared/ssis-studio/expression-hook'
+import DialogFooter from '../../kit/DialogFooter'
 import Icon from '../../Icon'
 import { uniqueName } from './unique-name'
 import ObjectNameField, { useObjectNameCheck, type SsisNameProblem } from './ObjectNameField'
@@ -444,13 +445,12 @@ export default function DerivedColumnEditor({
       </div>
     </div>
 
-    <div className="ssis-ed-footer">
-      <div className="ssis-ed-spacer" />
+    <DialogFooter className="ssis-ed-footer" trailing={<>
       <button type="button" className="ui-button primary" onClick={handleSave}>
         <Icon name="check" />
         <span>Apply Changes</span>
       </button>
       <button type="button" className="ui-button" data-control-variant="secondary" onClick={onCancel}>Cancel</button>
-    </div>
+    </>} />
   </div>
 }

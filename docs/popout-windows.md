@@ -11,7 +11,7 @@ Object Explorer is the SQL Workbench panel that can pop out. In SSIS Studio you 
 Variables, Find in Solution, Properties and Column Lineage to a separate window. The two workspaces share a
 limit of 16 panel popouts.
 
-Document tabs that can pop out into full-Dockview **OS editor popout windows** (sharing the global 16-window editor cap): SQL text tabs (queries, Multi-Server and Cross-Engine SELECT tabs, XML/JSON/plan values) and SSIS Studio document tabs (`.dtsx` packages, C# scripts, `Project.params`, `Env Matrix`, `Connections`, `Overview`, and `Semantic Diff`) — see [OS query popout windows](#os-query-popout-windows) and [Editor groups](editor-groups.md). Each child window is tagged with its owning workspace in `WindowRegistry` so shortcuts, context menus, drags, and `DialogWindow` parenting route to the focused window's workspace without flipping the main window's menubar; popped-out `.dtsx` canvases share `PixiCanvasHost`'s global WebGL context budget (`MAX_LIVE_WEBGL_CONTEXTS = 10`) alongside SQL execution plans and Agent flows and stay live when the main window switches to SQL Workbench.
+Document tabs that can pop out into full-Dockview **OS editor popout windows** (sharing the global 16-window editor cap): SQL text tabs (queries, Multi-Server and Cross-Engine SELECT tabs, XML/JSON/plan values) and SSIS Studio document tabs (`.dtsx` packages, C# scripts, `Project.params`, `Env Matrix`, `Connections`, `Overview`, and `Git Diff`) — see [OS query popout windows](#os-query-popout-windows) and [Editor groups](editor-groups.md). Each child window is tagged with its owning workspace in `WindowRegistry` so shortcuts, context menus, drags, and `DialogWindow` parenting route to the focused window's workspace without flipping the main window's menubar; popped-out `.dtsx` canvases share `PixiCanvasHost`'s global WebGL context budget (`MAX_LIVE_WEBGL_CONTEXTS = 10`) alongside SQL execution plans and Agent flows and stay live when the main window switches to SQL Workbench.
 
 ## Trust model
 
@@ -139,6 +139,10 @@ at most once across the dock and windows. On restore, a window whose bounds no l
 panels dock back. A moved or resized window is saved within a second. The close flow's last write keeps the windows:
 popouts the close itself takes (a quit closes every window, in any order) change nothing, unless the close is cancelled,
 when their panels dock back.
+
+A panel you move back returns to its own workspace, even while the main window shows the other one. Closing
+the separate window returns all its panels. Closing a panel's tab closes just that panel. Varia remembers these
+changes across a restart. Moving or resizing a separate window leaves its hidden workspace's grid alone.
 
 ## Main window place
 

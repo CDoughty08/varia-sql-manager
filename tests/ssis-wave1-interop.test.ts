@@ -646,6 +646,229 @@ describe('H-01 & H-04 & H-08: SsisStudioService teardown, Roslyn reset, modal wo
     expect(switched).toEqual(['ssis', 'ssis', 'ssis', 'ssis', 'ssis', 'ssis'])
   })
 
+  async function runningTab(answer: 'stop' | 'keepRunning' | 'cancel', startExecution?: () => Promise<unknown>) {
+    let emit!: (event: SsisExecutionEvent) => void
+    const confirmAction = vi.fn(async () => ({ ok: true as const, value: answer }))
+    const renamePackage = vi.fn(), deletePackage = vi.fn()
+    const confirmClose = vi.fn(async () => ({ ok: true as const, value: 'discard' as 'discard' | 'cancel' }))
+    const stopExecution = vi.fn(async ({ runId }: { runId: string }) => ({ ok: true as const, value: { runId, stopped: true, found: true } }))
+    const workspace = makeWorkspace()
+    const project = workspace.projects[0]!
+    const service = new SsisStudioService({
+      platform: 'win32', confirmClose, confirmAction,
+      ssisStudio: {
+        getWorkspace: async () => ({ ok: true, value: { ...workspace, projects: [{ ...project, packages: [
+          ...project.packages, { ...project.packages[0], id: 'pkg-2', name: 'Other.dtsx', relativePath: 'Other.dtsx' }
+        ] }] } }),
+        listRecent: async () => ({ ok: true, value: [] }),
+        listVault: async () => ({ ok: true, value: { entries: [] } }),
+        onWorkspaceChanged: () => () => {},
+        onRecentChanged: () => () => {},
+        onExecutionEvent: (cb: typeof emit) => { emit = cb; return () => {} },
+        startExecution, stopExecution, renamePackage, deletePackage
+      } as never
+    })
+    cleanups.push(() => service.dispose())
+    await vi.waitFor(() => expect(service.getSnapshot().workspace.kind).toBe('solution'))
+    const start = (runId: string, packageId = 'pkg-1') => emit({
+      type: 'started', runId, packageId, packageName: packageId === 'pkg-1' ? 'Load.dtsx' : 'Other.dtsx',
+      scope: 'package', targetBand: '16.0', ssisHostPid: 1234, skippedExecutableIds: []
+    })
+    service.openPackage({ id: 'pkg-1', name: 'Load.dtsx', projectId: 'proj-1' })
+    if (!startExecution) start('run-1')
+    return { service, start, emit, confirmAction, confirmClose, stopExecution, renamePackage, deletePackage }
+  }
+
+  it.each(['cancel', 'keepRunning', 'stop'] as const)('asks before closing a running package tab and honors %s for that run alone', async answer => {
+    const { service, start, confirmAction, stopExecution } = await runningTab(answer)
+    start('run-2', 'pkg-2')
+    const before = service.getSnapshot()
+    expect(await service.closePackageGuarded('pkg-1')).toBe(answer !== 'cancel')
+    expect(confirmAction).toHaveBeenCalledWith({ prompt: 'ssisCloseRunningTab', facts: { name: 'Load.dtsx' } })
+    const snapshot = service.getSnapshot()
+    expect(snapshot.openPackages).toHaveLength(answer === 'cancel' ? 1 : 0)
+    expect(snapshot.executionsByPackage['pkg-2']?.status).toBe('running')
+    if (answer === 'stop') {
+      expect(stopExecution.mock.calls).toEqual([[{ runId: 'run-1' }]])
+      expect(snapshot.executionsByPackage['pkg-1']?.status).toBe('cancelled')
+    } else {
+      expect(stopExecution).not.toHaveBeenCalled()
+      expect(snapshot.executionsByPackage['pkg-1']).toEqual(before.executionsByPackage['pkg-1'])
+      expect(snapshot.perfByPackage['pkg-1']).toEqual(before.perfByPackage['pkg-1'])
+    }
+  })
+
+  it('keeps the tab and dirty changes when stopping fails and does not stop if the dirty question is canceled', async () => {
+    const { service, confirmClose, stopExecution } = await runningTab('stop')
+    const reg = service.registerDirtyDocument({ id: 'pkg:pkg-1', name: 'Load.dtsx', projectId: 'proj-1', revision: 1 }, async () => true)
+    cleanups.push(() => reg.dispose())
+    confirmClose.mockResolvedValueOnce({ ok: true, value: 'cancel' })
+    expect(await service.closePackageGuarded('pkg-1')).toBe(false)
+    expect(stopExecution).not.toHaveBeenCalled()
+    stopExecution.mockResolvedValueOnce({ ok: true, value: { runId: 'run-1', stopped: false, found: true } })
+    expect(await service.closePackageGuarded('pkg-1')).toBe(false)
+    expect(service.getSnapshot().executionsByPackage['pkg-1']?.status).toBe('running')
+    expect(service.getSnapshot().openPackages).toHaveLength(1)
+    expect(service.getSnapshot().dirtyDocuments.map(doc => doc.id)).toEqual(['pkg:pkg-1'])
+    expect(service.getSnapshot().error).toMatch(/stop/i)
+    expect(await service.stopPackageRun('pkg-1', 'run-1')).toBe(true)
+    expect(service.getSnapshot().error).toBe('')
+  })
+
+  it('protects the package identity while running with the tab closed, even for an already open menu', async () => {
+    const { service, stopExecution, renamePackage, deletePackage } = await runningTab('keepRunning')
+    expect(await service.closePackageGuarded('pkg-1')).toBe(true)
+    await service.renamePackage({ packageId: 'pkg-1', projectId: 'proj-1', newName: 'Renamed' })
+    expect(await service.deletePackage('proj-1', 'pkg-1', 'Load.dtsx')).toBe(false)
+    expect(renamePackage).not.toHaveBeenCalled()
+    expect(deletePackage).not.toHaveBeenCalled()
+    expect(stopExecution).not.toHaveBeenCalled()
+    expect(service.getSnapshot().executionsByPackage['pkg-1']?.status).toBe('running')
+    expect(await service.stopPackageRun('pkg-1', 'run-1')).toBe(true)
+    expect(service.canChangePackageIdentity('pkg-1')).toBe(true)
+  })
+
+  it('uses Cancel for Enter and Escape on a running tab', () => {
+    const box = actionPromptBox({ prompt: 'ssisCloseRunningTab', facts: { name: 'Load.dtsx' } })
+    expect(box.buttons).toEqual(['Stop and Close', 'Keep Running and Close', 'Cancel'])
+    expect(box.answers).toEqual(['stop', 'keepRunning', 'cancel'])
+    expect(box.defaultId).toBe(2)
+    expect(box.cancelId).toBe(2)
+    expect(box.message).toContain('Load.dtsx')
+  })
+
+  it('keeps accepting output after the tab closes, until Stop on that same run', async () => {
+    const { service, stopExecution } = await runningTab('keepRunning')
+    expect(await service.closePackageGuarded('pkg-1')).toBe(true)
+    const log = { type: 'log' as const, runId: 'run-1', packageId: 'pkg-1',
+      entries: [{ seq: 1, timestamp: '', level: 'info' as const, source: 'pkg', message: 'After close' }] }
+    service.applyExecutionEvent(log)
+    expect(service.getSnapshot().executionsByPackage['pkg-1']?.logs).toContainEqual(log.entries[0])
+    expect(await service.stopPackageRun('pkg-1', 'wrong-run')).toBe(false)
+    expect(stopExecution).not.toHaveBeenCalled()
+    expect(await service.stopPackageRun('pkg-1', 'run-1')).toBe(true)
+    service.applyExecutionEvent(log)
+    expect(service.getSnapshot().executionsByPackage['pkg-1']?.status).toBe('cancelled')
+    expect(service.getSnapshot().executionsByPackage['pkg-1']?.logs).toHaveLength(1)
+    expect(service.getSnapshot().openPackages).toHaveLength(0)
+  })
+
+  it('shares an outstanding stop with the toolbar and allows another attempt after a failure', async () => {
+    const { service, stopExecution } = await runningTab('stop')
+    let reject!: (error: Error) => void
+    stopExecution.mockImplementationOnce(() => new Promise((_resolve, fail) => { reject = fail }))
+    const first = service.stopPackageRun('pkg-1', 'run-1')
+    const second = service.stopPackageRun('pkg-1', 'run-1')
+    const toolbar = service.stopLocalExecution('run-1')
+    reject(new Error('Stop failed'))
+    await expect(toolbar).rejects.toThrow('Stop failed')
+    expect(await Promise.all([first, second])).toEqual([false, false])
+    expect(stopExecution).toHaveBeenCalledOnce()
+    expect(service.getSnapshot().error).toBe('Stop failed')
+    expect(await service.stopPackageRun('pkg-1', 'run-1')).toBe(true)
+    expect(stopExecution).toHaveBeenCalledTimes(2)
+    expect(service.getSnapshot().error).toBe('')
+  })
+
+  it('shares a pending Explorer Stop with a bulk shutdown', async () => {
+    const { service, stopExecution } = await runningTab('stop')
+    let finish!: () => void
+    stopExecution.mockImplementationOnce(({ runId }) => new Promise(resolve => {
+      finish = () => resolve({ ok: true, value: { runId, stopped: true, found: true } })
+    }))
+    const explorer = service.stopPackageRun('pkg-1', 'run-1')
+    const closing = service.deactivate()
+    finish()
+    await Promise.all([explorer, closing])
+    expect(stopExecution).toHaveBeenCalledOnce()
+  })
+
+  it('does not show a late stop error on a replacement run', async () => {
+    const { service, start, stopExecution } = await runningTab('stop')
+    stopExecution.mockImplementationOnce(async () => {
+      start('replacement')
+      throw new Error('Late failure')
+    })
+    const error = service.getSnapshot().error
+    expect(await service.stopPackageRun('pkg-1', 'run-1')).toBe(false)
+    expect(service.getSnapshot().executionsByPackage['pkg-1']?.runId).toBe('replacement')
+    expect(service.getSnapshot().error).toBe(error)
+  })
+
+  it('retains final output queued while waiting for Stop even without a completion event', async () => {
+    const { service, emit, stopExecution } = await runningTab('stop')
+    stopExecution.mockImplementationOnce(async ({ runId }) => {
+      emit({ type: 'log', runId, packageId: 'pkg-1',
+        entries: [{ seq: 1, timestamp: '', level: 'info', source: 'pkg', message: 'Stopping' }] })
+      return { ok: true, value: { runId, stopped: true, found: true } }
+    })
+    expect(await service.closePackageGuarded('pkg-1')).toBe(true)
+    const run = service.getSnapshot().executionsByPackage['pkg-1']
+    expect(run?.status).toBe('cancelled')
+    expect(run?.logs.map(entry => entry.message)).toEqual(['Stopping'])
+  })
+
+  it('waits for a pending launch, asks once and keeps the starting run on Cancel', async () => {
+    let respond!: (result: unknown) => void
+    const launch = vi.fn<() => Promise<unknown>>().mockImplementationOnce(() => new Promise(resolve => { respond = resolve }))
+      .mockRejectedValue(new Error('Duplicate start reached main'))
+    const { service, confirmAction } = await runningTab('cancel', launch)
+    const linked = vi.spyOn(service.packageLinks, 'whenNoneLeft')
+    const launching = service.startLocalExecution({ packageId: 'pkg-1', scope: 'package', pauseAtStart: false }, 'Load.dtsx')
+    await expect(service.startLocalExecution({ packageId: 'pkg-1', scope: 'package', pauseAtStart: false }, 'Load.dtsx')).rejects.toThrow(/already starting/)
+    expect(launch).toHaveBeenCalledOnce()
+    expect(service.canChangePackageIdentity('pkg-1')).toBe(false)
+    const closing = service.closePackageGuarded('pkg-1')
+    expect(await service.closePackageGuarded('pkg-1')).toBe(false)
+    await vi.waitFor(() => expect(linked).toHaveBeenCalledWith('pkg-1'))
+    expect(confirmAction).not.toHaveBeenCalled()
+    respond({ ok: true, value: { supported: true, packageId: 'pkg-1', packageName: 'Load.dtsx', scope: 'package', runId: 'launch', pauseAtStart: false, targetBand: '16.0' } })
+    await launching
+    expect(await closing).toBe(false)
+    expect(confirmAction).toHaveBeenCalledOnce()
+    expect(service.getSnapshot().executionsByPackage['pkg-1']?.status).toBe('starting')
+    expect(service.getSnapshot().openPackages).toHaveLength(1)
+  })
+
+  it('preserves a natural completion during the prompt and skips Stop', async () => {
+    const { service, confirmAction, stopExecution } = await runningTab('stop')
+    confirmAction.mockImplementationOnce(async () => {
+      service.applyExecutionEvent({ type: 'completed', packageId: 'pkg-1', runId: 'run-1', status: 'succeeded',
+        elapsedMs: 15, errorCount: 0, warningCount: 0, droppedEvents: 0, message: 'Done' })
+      return { ok: true, value: 'stop' }
+    })
+    expect(await service.closePackageGuarded('pkg-1')).toBe(true)
+    expect(stopExecution).not.toHaveBeenCalled()
+    expect(service.getSnapshot().executionsByPackage['pkg-1']?.status).toBe('succeeded')
+  })
+
+  it('restores pending discards on Cancel and refuses to lose edits made during a question', async () => {
+    const { service, confirmAction } = await runningTab('cancel')
+    const onStay = vi.fn()
+    const edit = (revision: number) => service.registerDirtyDocument({ id: 'pkg:pkg-1', name: 'Load.dtsx', revision }, async () => true, { onStay })
+    edit(1)
+    expect(await service.closePackageGuarded('pkg-1')).toBe(false)
+    expect(onStay).toHaveBeenCalledOnce()
+    confirmAction.mockImplementationOnce(async () => {
+      edit(2)
+      return { ok: true, value: 'keepRunning' }
+    })
+    expect(await service.closePackageGuarded('pkg-1')).toBe(false)
+    expect(service.getSnapshot().dirtyDocuments[0]?.revision).toBe(2)
+    expect(service.getSnapshot().openPackages).toHaveLength(1)
+  })
+
+  it('does not apply a stale tab answer to a replacement run', async () => {
+    const { service, start, confirmAction, stopExecution } = await runningTab('stop')
+    confirmAction.mockImplementationOnce(async () => {
+      start('new-run')
+      return { ok: true, value: 'stop' }
+    })
+    expect(await service.closePackageGuarded('pkg-1')).toBe(false)
+    expect(stopExecution).not.toHaveBeenCalled()
+    expect(service.getSnapshot().executionsByPackage['pkg-1']?.runId).toBe('new-run')
+  })
+
   it('confirms before stopping active SSIS runs on close/unload/launch and keeps runs alive if launch fails', async () => {
     let execListener: ((event: SsisExecutionEvent) => void) | undefined
     const confirmAction = vi.fn(async () => ({ ok: true as const, value: 'cancel' as const }))

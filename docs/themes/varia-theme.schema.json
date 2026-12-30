@@ -1453,8 +1453,8 @@
         },
         "documentTabs.modifiedIndicator": {
           "$ref": "#/definitions/value",
-          "description": "(Varia) Dot that marks a query with unsaved changes. Default $textMuted (Dark #9298a4, Light #5c6370).",
-          "markdownDescription": "(Varia) Dot that marks a query with unsaved changes. Default `$textMuted` (Dark `#9298a4`, Light `#5c6370`)."
+          "description": "(Varia) Dot marking unsaved changes on document tabs and the Save button. Default $textMuted (Dark #9298a4, Light #5c6370).",
+          "markdownDescription": "(Varia) Dot marking unsaved changes on document tabs and the Save button. Default `$textMuted` (Dark `#9298a4`, Light `#5c6370`)."
         },
         "breadcrumb.foreground": {
           "$ref": "#/definitions/value",

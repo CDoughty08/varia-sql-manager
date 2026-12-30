@@ -1,4 +1,4 @@
-import { windows } from './windows'
+import { visibleModalsIn, windows } from './windows'
 
 /**
  * A modal dialog owns the keyboard and the workbench behind it: keys, menus, and the palette do not act while one is open.
@@ -7,17 +7,17 @@ import { windows } from './windows'
  */
 export const modalOpen = (): boolean => {
   if (typeof document === 'undefined') return false
-  if (document.querySelector('[aria-modal="true"]')) return true
+  if (visibleModalsIn(document).length > 0) return true
   const active = windows.activeDocument()
-  return !!active && active !== document && !!active.querySelector('[aria-modal="true"]')
+  return !!active && active !== document && visibleModalsIn(active).length > 0
 }
 
 /** The modal dialog the user is in: a dialog window's while the user is in it (one may be open over the main window too), else the top one over the main window. */
 export function openModal(): Element | undefined {
   if (typeof document === 'undefined') return undefined
   const active = windows.activeDocument()
-  const inWindow = active && active !== document ? [...active.querySelectorAll('[aria-modal="true"]')].at(-1) : undefined
-  return inWindow ?? [...document.querySelectorAll('[aria-modal="true"]')].at(-1)
+  const inWindow = active && active !== document ? visibleModalsIn(active).at(-1) : undefined
+  return inWindow ?? visibleModalsIn(document).at(-1)
 }
 
 /** Transient surfaces that take focus only while open (the quick input and the menus): closing them gives focus back. */

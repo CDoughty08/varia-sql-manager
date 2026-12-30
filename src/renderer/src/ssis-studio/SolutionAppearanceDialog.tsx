@@ -27,9 +27,10 @@ const colorPalette: readonly (readonly [string, string])[] = [
   ...connectionPresets.map(preset => [preset.label, preset.stored] as const)
 ]
 
+const fallbackThemeSnapshot = { active: resolveBuiltin('dark') }
 const fallbackThemeStore = {
   subscribe: (): (() => void) => () => {},
-  getSnapshot: () => ({ active: resolveBuiltin('dark') })
+  getSnapshot: () => fallbackThemeSnapshot
 }
 
 const hexColorPattern = /^#[0-9a-fA-F]{6}$/

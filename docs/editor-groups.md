@@ -153,6 +153,9 @@ Last Query, or results while focus is in the results pane):
   button go to the list's first and last tab, and the arrows, Home and End move through it. Row counts and scroll positions are independent per shelf and group.
   Stacks can grow until every tab fits, with no window-height cap; a header taller than its group scrolls vertically
   (Ctrl+scroll still changes the height), and keyboard selection and rename reveal the tab.
+- **Tab names.** Monitoring tabs name the page first, followed by its target, as in **Query Store - Sales - server-a**.
+  In SSIS Studio, **Project.params**, **Env Matrix** and **Connections** show the project on the second line, before any solution alias.
+  The tooltip and tab lists keep the full name.
 - **Disconnected queries** show their connection's name (the server's when it has none), as the query and status bars do, and an
   unplugged icon in place of the session chip; the tab's tooltip and description say Disconnected. A preset environment
   such as PROD is never cut short there: a long name gives way. Database Properties, Table Properties, New Database and Restore
@@ -164,7 +167,8 @@ Last Query, or results while focus is in the results pane):
   `query-bigquery`, and `query-cross-engine` for cross-engine compare tabs) with optional dialect tinting, and emphasize
   the active tab in both single and split groups via customizable styles (`abCombined` default, `bottomBar`, `accentWash`,
   `floatingPill`, `leftBar`, `contrastSplit`, or `baseline`) configured in **Tools › Options › Text Editor › Editor Tab
-  and Status Bar**. The style applies in both workspaces and in their separate windows.
+  and Status Bar**. The default underline is 2 px thick, with a gap below the environment tag and session ID.
+  Varia keeps any thickness you saved. The style applies in both workspaces and in their separate windows.
 - **Closing the panel.** The editor's panel menu (the **⋯** button at the right end of the top tab strip, or its panel tab
   when Panel Tabs are shown) says **Close Query Editor Panel** (**Close SSIS Editor Panel** in SSIS Studio): it hides the panel with every open document in it, while **Close** on a tab closes one.
 - **Pins** stay first in their group's order (`EditorAreaController.keepPinsFirst`, after every layout change and
@@ -207,7 +211,7 @@ Last Query, or results while focus is in the results pane):
 
 - **OS editor popout windows.** SQL text documents (SQL queries, Multi-Server and Cross-Engine SELECT tabs, and XML/JSON/plan
   values) and SSIS Studio document tabs (`.dtsx` packages, C# scripts, `Project.params`, `Env Matrix`, `Connections`,
-  `Overview`, and `Semantic Diff`) can open in independent OS windows via **Move Editor into New Window** (tab menu **Move into New Window**) or
+  `Overview`, and `Git Diff`) can open in independent OS windows via **Move Editor into New Window** (tab menu **Move into New Window**) or
   tear-off drag past a window edge (docs/popout-windows.md), sharing the global 16-window editor popout cap; **Move Editor into Next/Previous Group** moves tabs across
   already-open groups and windows within the same workspace, **Move Editor Back into Main Window** (tab menu **Move Back into Main Window**)
   returns a single tab, and the **Move window back into main window** button at the right end of the window's top tab strip docks the entire window
@@ -264,6 +268,9 @@ replaces that layout, and the dialog says so.
 those panels and any Explorer window. Both actions leave query groups, OS query windows and output preferences
 alone. A layout with both panels closed stays empty. Choose **Open Query Editor** or **Open Object Explorer**
 in the empty workspace, or reopen either panel from the Window menu.
+
+If you move Object Explorer back while SSIS Studio is in front, it docks in the SQL workspace. You can quit
+without switching back. Object Explorer will be there the next time you open the SQL workspace.
 
 When a panel closes or moves into a window of its own, the keyboard goes to a panel that still shows, the query first, or
 to the empty workspace's first button. A panel you open or move has it. Resetting or loading a layout leaves it in the panel

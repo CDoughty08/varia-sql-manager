@@ -19,6 +19,7 @@ import { ColumnLineageStore } from '../src/renderer/src/ssis-studio/properties/c
 import PaneKeyboard from '../src/renderer/src/ssis-studio/properties/PaneKeyboard'
 import { useDataFlowLineagePane, type DataFlowLineagePane } from '../src/renderer/src/ssis-studio/properties/useDataFlowLineagePane'
 import { stylesheetRules } from './fixtures/css-rules'
+import { childWindow } from './fixtures/dock-child'
 import { workbenchFixture } from './fixtures/workbench'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -53,7 +54,7 @@ function mountSsisDockShell(options?: {
     attachWindow: vi.fn(() => ({ dispose: vi.fn() }))
   })
   cleanups.push(f.dispose)
-  const saveLayouts = vi.fn(async () => ({ ok: true as const, value: undefined }))
+  const saveLayouts = vi.fn(async (_state: SsisLayoutState) => ({ ok: true as const, value: undefined }))
   const loadLayouts = vi.fn(async () => ({
     ok: true as const,
     value: { state: { version: 1 as const, current: options?.initialLayout ?? null, saved: [...(options?.saved ?? [])] } }
@@ -73,12 +74,13 @@ function mountSsisDockShell(options?: {
   }
   cleanups.push(unmount)
 
-  act(() => {
+  const setHidden = (hidden: boolean) => act(() => {
     const shell = createElement(WorkbenchProvider, {
       workbench: f as unknown as Workbench,
       children: createElement(DockShell<SsisPaneId, SsisPopoutPaneId, SsisWorkspaceLayout, SsisLayoutState>, {
         ref: handleRef,
         workspace: 'ssis',
+        hidden,
         rootClass: 'ssis-studio-shell dock-shell',
         dockClassName: 'dock-workbench ssis-outer-dock',
         paneIds: ssisPaneIds,
@@ -111,9 +113,11 @@ function mountSsisDockShell(options?: {
           minimumHeight: id === 'editor' ? 180 : 160,
           initialWidth: id === 'solutionExplorer' ? 278 : undefined,
           initialHeight: id === 'variables' || id === 'search' ? 240 : undefined,
-          position: api.getPanel('editor')
-            ? { referencePanel: 'editor', direction: id === 'solutionExplorer' ? 'left' : 'below' }
-            : undefined
+          position: id === 'search' && api.getPanel('variables')
+            ? { referencePanel: 'variables', direction: 'within' }
+            : api.getPanel('editor')
+              ? { referencePanel: 'editor', direction: id === 'solutionExplorer' ? 'left' : 'below' }
+              : undefined
         }),
         beforeClose: options?.beforeClose,
         onPublishVisibility: (_api, { showing, location, hasOuterTab }) => {
@@ -125,7 +129,8 @@ function mountSsisDockShell(options?: {
     })
     root.render(options?.strict ? createElement(StrictMode, null, shell) : shell)
   })
-  return { f, host, handleRef, loadLayouts, saveLayouts, unmount }
+  setHidden(false)
+  return { f, host, handleRef, loadLayouts, saveLayouts, setHidden, unmount }
 }
 
 /** Gives each of `panes` a button to hold the keyboard. */
@@ -139,21 +144,6 @@ function paneButtons(host: HTMLElement, panes: Partial<Record<SsisPaneId, string
 const drawFrames = async () => {
   await flushMicrotasks()
   for (let frame = 0; frame < 6; frame++) await act(() => new Promise<void>(done => { nextFrame(done) }))
-}
-/** A child window of the page; `fire` runs what listens for an event on it. */
-function childWindow() {
-  const page = document.implementation.createHTMLDocument('Popout'), listeners = new Map<string, Set<(event: Event) => void>>()
-  const state = { closed: false, front: false }
-  const view = {
-    document: page, get closed() { return state.closed }, innerWidth: 600, innerHeight: 400, screenX: 100, screenY: 100,
-    addEventListener: (type: string, listener: (event: Event) => void) => { listeners.set(type, (listeners.get(type) ?? new Set()).add(listener)) },
-    removeEventListener: (type: string, listener: (event: Event) => void) => { listeners.get(type)?.delete(listener) },
-    requestAnimationFrame: (callback: FrameRequestCallback) => window.requestAnimationFrame(callback), cancelAnimationFrame: (handle: number) => window.cancelAnimationFrame(handle),
-    close: () => { state.closed = true }, focus: vi.fn()
-  } as unknown as Window
-  Object.defineProperty(page, 'defaultView', { value: view, configurable: true })
-  page.hasFocus = () => state.front
-  return { view, page, state, fire: (type: string) => { for (const listener of [...listeners.get(type) ?? []]) listener(new Event(type)) } }
 }
 
 /** Nothing is laid out here: each docked group is where the sizes in the dock put it now, and all else is the whole dock. */
@@ -263,7 +253,7 @@ describe('DockShell shared outer dock', () => {
       await press('Undo')
       await flushMicrotasks()
       expect(names()).toEqual(['First', 'Second', 'Third'])
-      expect((saveLayouts.mock.calls.at(-1) as unknown as [SsisLayoutState])[0].saved.map(layout => layout.name)).toEqual(['First', 'Second', 'Third'])
+      expect(saveLayouts.mock.lastCall![0].saved.map(layout => layout.name)).toEqual(['First', 'Second', 'Third'])
     })
 
     it('starts at Import when there is nothing to load, and says how panels move', async () => {
@@ -274,10 +264,15 @@ describe('DockShell shared outer dock', () => {
     })
   })
 
-  it('fits its panels into a window narrower than their least widths, and saves and gives back the widths they had', async () => {
+  function observeDockResizes() {
     const observed = new Map<Element, () => void>()
     vi.stubGlobal('ResizeObserver', class { constructor(private readonly callback: () => void) {} observe(element: Element) { observed.set(element, this.callback) } unobserve() {} disconnect() {} })
     cleanups.push(() => vi.unstubAllGlobals())
+    return observed
+  }
+
+  it('fits its panels into a window narrower than their least widths, and saves and gives back the widths they had', async () => {
+    const observed = observeDockResizes()
     const { host, handleRef, saveLayouts } = mountSsisDockShell()
     await flushMicrotasks()
     const dock = handleRef.current!, api = dock.getApi()!, shell = host.querySelector('.ssis-studio-shell')!
@@ -294,7 +289,7 @@ describe('DockShell shared outer dock', () => {
     resize(711)
     expect([api.width, all()]).toEqual([711, 711])
     await dock.flush()
-    const saved = (saveLayouts.mock.calls.at(-1) as unknown as [SsisLayoutState])[0].current!.grid
+    const saved = saveLayouts.mock.lastCall![0].current!.grid
     expect((saved.root.data as { data: { initialWidth?: number } }[]).map(({ data }) => data.initialWidth)).toEqual([own[0], undefined, own[2]])
     expect(saved.width).toBe(711)
     resize(1440)
@@ -496,6 +491,122 @@ describe('DockShell shared outer dock', () => {
     await press('Done')
     expect(document.activeElement).toBe(buttons.get('solutionExplorer'))
   })
+  describe('saving a popout while SSIS Studio is hidden', () => {
+    async function hiddenSsisPopout() {
+      const child = childWindow()
+      vi.spyOn(window, 'open').mockReturnValue(child.view)
+      const initialLayout: SsisWorkspaceLayout = {
+        ...defaultSsisLayout(1000, 600),
+        windows: [{ id: crypto.randomUUID(), panes: ['variables', 'search'], active: 'variables', bounds: { x: 100, y: 100, width: 600, height: 400 } }]
+      }
+      const { handleRef, saveLayouts, setHidden } = mountSsisDockShell({ allowPopout: true, initialLayout })
+      await flushMicrotasks()
+      const api = handleRef.current!.getApi()!
+      act(() => api.layout(1000, 600))
+      setHidden(true)
+      const dock = handleRef.current!
+      expect([dock.location('variables'), dock.location('search')]).toEqual(['window', 'window'])
+      saveLayouts.mockClear()
+      const saved = async (closing = false) => {
+        await dock.flush(closing)
+        expect(saveLayouts).toHaveBeenCalled()
+        return parseSsisLayout(saveLayouts.mock.lastCall![0].current)
+      }
+      return { api, child, dock, initialLayout, saved, setHidden }
+    }
+
+    it.each(['normal', 'minimized', 'minimized across saves'])('persists both panels together below the editor when the window closes (%s)', async mode => {
+      const observed = observeDockResizes()
+      const { api, child, dock, initialLayout, saved } = await hiddenSsisPopout()
+      if (mode !== 'normal') act(() => api.layout(0, 0))
+      if (mode === 'minimized across saves') {
+        act(() => dock.moveToMainWindow('variables'))
+        await saved()
+      }
+      act(() => { child.state.closed = true; child.fire('pagehide') })
+      expect([dock.location('variables'), dock.location('search')]).toEqual(['grid', 'grid'])
+      const layout = await saved()
+      expect(layout.windows).toBeUndefined()
+      expect(layout.grid.root.data).toMatchObject([{}, { data: [{ size: 360 }, { size: 240, data: { views: ['variables', 'search'] } }] }, {}])
+      const shell = document.querySelector('.ssis-studio-shell')!
+      Object.defineProperties(shell, { clientWidth: { value: 1000 }, clientHeight: { value: 600 } })
+      act(() => { api.layout(1000, 600); observed.get(shell)!() })
+      expect(api.getPanel('variables')!.group.api.height).toBe(240)
+      expect(Object.keys(layout.panels).sort()).toEqual([...Object.keys(initialLayout.panels), 'variables', 'search'].sort())
+    })
+
+    it.each(['quit', 'grow', 'squeeze and quit', 'squeeze and grow'])('keeps a changed column width when only the height is constrained (%s)', async action => {
+      const observed = observeDockResizes()
+      const { api, child, saved, setHidden } = await hiddenSsisPopout()
+      const shell = document.querySelector('.ssis-studio-shell')!
+      const resize = (height: number, width = 1000) => {
+        Object.defineProperties(shell, { clientWidth: { value: width, configurable: true }, clientHeight: { value: height, configurable: true } })
+        act(() => { api.layout(width, height); observed.get(shell)!() })
+      }
+      act(() => { api.layout(0, 0); child.state.closed = true; child.fire('pagehide') })
+      await saved()
+      resize(300)
+      setHidden(false)
+      await flushMicrotasks()
+      const properties = api.getPanel('properties')!.group.api
+      const squeezed = action.startsWith('squeeze'), grow = action.endsWith('grow')
+      act(() => {
+        if (!squeezed) return properties.setSize({ width: 300 })
+        const sizes = Object.entries({ solutionExplorer: 400, editor: 320, properties: 280 })
+        for (const [id, width] of [...sizes, ...sizes]) api.getPanel(id)!.group.api.setSize({ width })
+      })
+      if (action !== 'squeeze and quit') await flushMicrotasks()
+      expect(properties.width).toBe(squeezed ? 280 : 300)
+      if (grow) resize(600, 1300)
+      const next = await saved(true)
+      const right = squeezed && !grow ? { size: 280, data: { initialWidth: 332 } } : { size: squeezed ? 332 : 300 }
+      expect(next.grid.root.data).toMatchObject([{}, { data: [{}, { size: 240 }] }, right])
+      expect(properties.width).toBe(right.size)
+    })
+
+    it.each(['activate', 'move'])('saves a native %s in a short dock after a return', async action => {
+      const { api, child, saved, setHidden } = await hiddenSsisPopout()
+      act(() => { api.layout(1000, 300); child.state.closed = true; child.fire('pagehide') })
+      const first = await saved()
+      setHidden(false)
+      await flushMicrotasks()
+      const variables = api.getPanel('variables')!
+      act(() => {
+        if (action === 'activate') variables.api.setActive()
+        else variables.api.moveTo({ group: api.getPanel('properties')!.group, position: 'center' })
+      })
+      const next = await saved(true)
+      expect(next.grid).not.toEqual(first.grid)
+      const bottom = action === 'activate' ? { activeView: 'variables' } : { views: ['search'] }
+      const right = action === 'activate' ? {} : { views: ['properties', 'variables'] }
+      expect(next.grid.root.data).toMatchObject([{}, { data: [{}, { data: bottom }] }, { data: right }])
+    })
+
+    it('persists one panel back in the grid and keeps the other active in its window', async () => {
+      const { child, dock, initialLayout, saved } = await hiddenSsisPopout()
+      act(() => dock.moveToMainWindow('variables'))
+      expect([dock.location('variables'), dock.location('search')]).toEqual(['grid', 'window'])
+      expect(child.state.closed).toBe(false)
+      const layout = await saved()
+      expect(layout.windows).toEqual([{ ...initialLayout.windows![0], panes: ['search'], active: 'search' }])
+      expect(Object.keys(layout.panels).sort()).toEqual([...Object.keys(initialLayout.panels), 'variables'].sort())
+    })
+
+    it('keeps the saved grid when only the window size and tab selection change', async () => {
+      const { api, child, dock, initialLayout, saved } = await hiddenSsisPopout()
+      act(() => {
+        api.layout(1200, 720)
+        Object.assign(child.view, { innerWidth: 740 })
+        child.fire('resize')
+        dock.reveal('search')
+      })
+      expect(api.width).toBe(1200)
+      const layout = await saved()
+      expect(layout.windows).toMatchObject([{ active: 'search', panes: ['variables', 'search'], bounds: { width: 740 } }])
+      expect(layout.grid).toEqual(initialLayout.grid)
+    })
+  })
+
   it('keeps the keyboard in a window whose panel closes beside another, and in the main window once a window is gone', async () => {
     const child = childWindow()
     vi.spyOn(window, 'open').mockReturnValue(child.view)
