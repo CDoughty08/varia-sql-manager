@@ -72,6 +72,8 @@ public sealed class RemoteAppSessionService : IAsyncDisposable
     public const string DefaultPipeName = "Varia.SsisRemoteHost.RemoteWinForms";
     public static readonly TimeSpan DefaultSessionTtl = TimeSpan.FromSeconds(60);
     public static readonly TimeSpan DefaultCompletedRetentionTtl = TimeSpan.FromSeconds(120);
+    public static readonly TimeSpan DefaultPipeHandshakeTimeout = TimeSpan.FromSeconds(15);
+    public static readonly TimeSpan DefaultPipeWriteTimeout = TimeSpan.FromSeconds(30);
     public const int MaxPackageXmlBytes = 16 * 1024 * 1024;
     public const long MaxSessionRequestBytes = 24L * 1024 * 1024;
     public const int MaxActiveSessions = 16;
@@ -90,6 +92,8 @@ public sealed class RemoteAppSessionService : IAsyncDisposable
     private readonly TimeSpan sessionTtl;
     private readonly TimeSpan completedRetentionTtl;
     private readonly TimeSpan claimedMaxDuration;
+    private readonly TimeSpan pipeHandshakeTimeout;
+    private readonly TimeSpan pipeWriteTimeout;
 
     private readonly object sessionCreateGate = new();
     private readonly ConcurrentDictionary<string, RemoteAppSessionEntry> sessions = new(StringComparer.Ordinal);
@@ -106,7 +110,10 @@ public sealed class RemoteAppSessionService : IAsyncDisposable
         TimeProvider? timeProvider = null,
         string? pipeName = null,
         TimeSpan? sessionTtl = null,
-        TimeSpan? completedRetentionTtl = null)
+        TimeSpan? completedRetentionTtl = null,
+        TimeSpan? pipeHandshakeTimeout = null,
+        TimeSpan? pipeWriteTimeout = null,
+        TimeSpan? claimedMaxDuration = null)
     {
         this.policy = policy ?? throw new ArgumentNullException(nameof(policy));
         this.audit = audit ?? throw new ArgumentNullException(nameof(audit));
@@ -115,7 +122,9 @@ public sealed class RemoteAppSessionService : IAsyncDisposable
         this.pipeName = string.IsNullOrWhiteSpace(pipeName) ? DefaultPipeName : pipeName.Trim();
         this.sessionTtl = sessionTtl ?? DefaultSessionTtl;
         this.completedRetentionTtl = completedRetentionTtl ?? DefaultCompletedRetentionTtl;
-        claimedMaxDuration = TimeSpan.FromSeconds(Math.Max(60, policy.MaxRunDurationSeconds));
+        this.claimedMaxDuration = claimedMaxDuration ?? TimeSpan.FromSeconds(Math.Max(60, policy.MaxRunDurationSeconds));
+        this.pipeHandshakeTimeout = pipeHandshakeTimeout ?? DefaultPipeHandshakeTimeout;
+        this.pipeWriteTimeout = pipeWriteTimeout ?? DefaultPipeWriteTimeout;
     }
 
     public string PipeName => pipeName;
@@ -428,7 +437,11 @@ public sealed class RemoteAppSessionService : IAsyncDisposable
         RemoteAppSessionEntry? claimedEntry = null;
         try
         {
-            claimBytes = await ReadLengthPrefixedAsync(pipeStream, 16 * 1024, ct).ConfigureAwait(false);
+            // Phase 1: Bound the initial claim frame read and any early error replies with pipeHandshakeTimeout.
+            using var handshakeScope = CreateTimeoutScope(ct, pipeHandshakeTimeout);
+            var handshakeCt = handshakeScope.Token;
+
+            claimBytes = await ReadLengthPrefixedAsync(pipeStream, 16 * 1024, handshakeCt).ConfigureAwait(false);
             if (claimBytes is null)
                 return new RemoteAppPipeClaimResult(false, "EMPTY_CLAIM", "Client closed pipe before sending sessionId.");
 
@@ -441,13 +454,13 @@ public sealed class RemoteAppSessionService : IAsyncDisposable
                 : null;
             if (string.IsNullOrWhiteSpace(sessionId))
             {
-                await WritePipeErrorAsync(pipeStream, "INVALID_CLAIM", "Missing sessionId.", ct).ConfigureAwait(false);
+                await WritePipeErrorAsync(pipeStream, "INVALID_CLAIM", "Missing sessionId.", handshakeCt).ConfigureAwait(false);
                 return new RemoteAppPipeClaimResult(false, "INVALID_CLAIM", "Missing sessionId.");
             }
 
             if (!sessions.TryGetValue(sessionId, out var entry))
             {
-                await WritePipeErrorAsync(pipeStream, "SESSION_NOT_FOUND", "Session was not found.", ct).ConfigureAwait(false);
+                await WritePipeErrorAsync(pipeStream, "SESSION_NOT_FOUND", "Session was not found.", handshakeCt).ConfigureAwait(false);
                 return new RemoteAppPipeClaimResult(false, "SESSION_NOT_FOUND", "Session was not found.");
             }
 
@@ -460,7 +473,7 @@ public sealed class RemoteAppSessionService : IAsyncDisposable
                     "denied",
                     clientThumbprint: entry.ClientThumbprint,
                     reason: "Named Pipe peer Windows SID did not match the session's bound user SID.");
-                await WritePipeErrorAsync(pipeStream, "SID_MISMATCH", "Peer Windows user SID does not match this RemoteApp session.", ct).ConfigureAwait(false);
+                await WritePipeErrorAsync(pipeStream, "SID_MISMATCH", "Peer Windows user SID does not match this RemoteApp session.", handshakeCt).ConfigureAwait(false);
                 return new RemoteAppPipeClaimResult(false, "SID_MISMATCH", "Peer Windows user SID mismatch.");
             }
 
@@ -470,7 +483,7 @@ public sealed class RemoteAppSessionService : IAsyncDisposable
                 Interlocked.CompareExchange(ref entry.State, StateExpiredOrCancelled, StatePending);
                 entry.Completion.TrySetResult(new RemoteAppSessionAwaitOutcome(false, 410, "SESSION_EXPIRED", "RemoteApp session expired before claim."));
                 RemoveAndDispose(sessionId, entry);
-                await WritePipeErrorAsync(pipeStream, "SESSION_EXPIRED", "RemoteApp session has expired.", ct).ConfigureAwait(false);
+                await WritePipeErrorAsync(pipeStream, "SESSION_EXPIRED", "RemoteApp session has expired.", handshakeCt).ConfigureAwait(false);
                 return new RemoteAppPipeClaimResult(false, "SESSION_EXPIRED", "Session expired.");
             }
 
@@ -478,7 +491,7 @@ public sealed class RemoteAppSessionService : IAsyncDisposable
             if (Interlocked.CompareExchange(ref entry.State, StateClaimed, StatePending) != StatePending)
             {
                 audit.Record("remoteapp.pipe.replay", "denied", clientThumbprint: entry.ClientThumbprint, reason: "Attempted replay of already-claimed RemoteApp sessionId.");
-                await WritePipeErrorAsync(pipeStream, "SESSION_ALREADY_CLAIMED", "RemoteApp sessionId has already been claimed.", ct).ConfigureAwait(false);
+                await WritePipeErrorAsync(pipeStream, "SESSION_ALREADY_CLAIMED", "RemoteApp sessionId has already been claimed.", handshakeCt).ConfigureAwait(false);
                 return new RemoteAppPipeClaimResult(false, "SESSION_ALREADY_CLAIMED", "Session already claimed.");
             }
 
@@ -488,8 +501,14 @@ public sealed class RemoteAppSessionService : IAsyncDisposable
             var (packageXml, packagePassword) = entry.TakeAndZeroSensitivePayload();
             if (packageXml is null)
             {
-                await WritePipeErrorAsync(pipeStream, "SESSION_ALREADY_CLAIMED", "Session payload was already consumed.", ct).ConfigureAwait(false);
+                await WritePipeErrorAsync(pipeStream, "SESSION_ALREADY_CLAIMED", "Session payload was already consumed.", handshakeCt).ConfigureAwait(false);
                 return new RemoteAppPipeClaimResult(false, "SESSION_ALREADY_CLAIMED", "Session payload already consumed.");
+            }
+
+            using var sessionLinkedCts = entry.TryCreateLinkedPipeCts(ct);
+            if (sessionLinkedCts is null)
+            {
+                return new RemoteAppPipeClaimResult(false, "SESSION_EXPIRED", "Session was disposed before job handoff.");
             }
 
             var jobPayload = new Dictionary<string, object?>(StringComparer.Ordinal)
@@ -510,12 +529,22 @@ public sealed class RemoteAppSessionService : IAsyncDisposable
             if (entry.ComponentName is not null) jobPayload["componentName"] = entry.ComponentName;
 
             jobBytes = RemoteProtocolV2.EncodeMap(jobPayload, zeroBuffer: true);
-            await WriteLengthPrefixedAsync(pipeStream, jobBytes, ct).ConfigureAwait(false);
+
+            // Phase 2: Bound writing the job frame with pipeWriteTimeout (linked to session lifetime & host shutdown).
+            using (var writeScope = CreateTimeoutScope(sessionLinkedCts.Token, pipeWriteTimeout))
+            {
+                await WriteLengthPrefixedAsync(pipeStream, jobBytes, writeScope.Token).ConfigureAwait(false);
+            }
             CryptographicOperations.ZeroMemory(jobBytes);
             jobBytes = null;
 
-            // Wait for Varia.SsisHost.exe to return the WinForms OK/Cancel outcome over the same pipe.
-            resultBytes = await ReadLengthPrefixedAsync(pipeStream, MaxPackageXmlBytes + 256 * 1024, ct).ConfigureAwait(false);
+            // Phase 3: Bound waiting for Varia.SsisHost.exe to return the WinForms OK/Cancel outcome with claimedMaxDuration
+            // AND session lifetime cancellation (so AwaitSessionAsync timeout/cancellation or PurgeExpiredSessions immediately
+            // unblocks a stalled pipe worker and disposes the NamedPipeServerStream).
+            using (var resultScope = CreateTimeoutScope(sessionLinkedCts.Token, claimedMaxDuration))
+            {
+                resultBytes = await ReadLengthPrefixedAsync(pipeStream, MaxPackageXmlBytes + 256 * 1024, resultScope.Token).ConfigureAwait(false);
+            }
             if (resultBytes is null)
             {
                 var closedOutcome = new RemoteAppSessionAwaitOutcome(
@@ -567,6 +596,28 @@ public sealed class RemoteAppSessionService : IAsyncDisposable
 
             CompleteSessionAndScheduleEviction(entry, successOutcome);
             return new RemoteAppPipeClaimResult(true, null, null);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            if (claimedEntry is not null)
+            {
+                audit.Record(
+                    "remoteapp.pipe.timeout",
+                    "error",
+                    clientThumbprint: claimedEntry.ClientThumbprint,
+                    reason: "Named Pipe client I/O timed out or session was terminated.");
+                CompleteSessionAndScheduleEviction(
+                    claimedEntry,
+                    new RemoteAppSessionAwaitOutcome(false, 408, "PIPE_TIMEOUT", "RemoteApp Named Pipe client timed out or session ended."));
+            }
+            else
+            {
+                audit.Record(
+                    "remoteapp.pipe.timeout",
+                    "denied",
+                    reason: "Named Pipe client stalled before completing session claim handshake.");
+            }
+            return new RemoteAppPipeClaimResult(false, "PIPE_TIMEOUT", "Named Pipe I/O timed out or session ended.");
         }
         catch (Exception ex)
         {
@@ -714,7 +765,7 @@ public sealed class RemoteAppSessionService : IAsyncDisposable
                             var peerSid = TryGetPipeClientUserSid(connected.SafePipeHandle);
                             await HandlePipeClientStreamAsync(connected, peerSid, ct).ConfigureAwait(false);
                         }
-                    }, ct);
+                    }, CancellationToken.None);
                 }
                 catch (OperationCanceledException)
                 {
@@ -2451,9 +2502,40 @@ public sealed class RemoteAppSessionService : IAsyncDisposable
         }
     }
 
+    private PipeTimeoutScope CreateTimeoutScope(CancellationToken outerCt, TimeSpan timeout)
+    {
+        var cts = CancellationTokenSource.CreateLinkedTokenSource(outerCt);
+        ITimer? timer = null;
+        if (timeout > TimeSpan.Zero && timeout != Timeout.InfiniteTimeSpan)
+        {
+            timer = timeProvider.CreateTimer(
+                static state =>
+                {
+                    var target = (CancellationTokenSource)state!;
+                    try { target.Cancel(); } catch (ObjectDisposedException) { }
+                },
+                cts,
+                timeout,
+                Timeout.InfiniteTimeSpan);
+        }
+        return new PipeTimeoutScope(cts, timer);
+    }
+
+    private readonly struct PipeTimeoutScope(CancellationTokenSource cts, ITimer? timer) : IDisposable
+    {
+        public CancellationToken Token => cts.Token;
+
+        public void Dispose()
+        {
+            timer?.Dispose();
+            cts.Dispose();
+        }
+    }
+
     private sealed class RemoteAppSessionEntry : IDisposable
     {
         private readonly object payloadGate = new();
+        private readonly CancellationTokenSource sessionLifetimeCts = new();
         private byte[]? packageXmlUtf8;
         private byte[]? packagePasswordUtf8;
         private ITimer? expiryTimer;
@@ -2509,6 +2591,15 @@ public sealed class RemoteAppSessionService : IAsyncDisposable
         public int State;
         public TaskCompletionSource<RemoteAppSessionAwaitOutcome> Completion { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public CancellationTokenSource? TryCreateLinkedPipeCts(CancellationToken outerCt)
+        {
+            lock (payloadGate)
+            {
+                if (entryDisposed) return null;
+                return CancellationTokenSource.CreateLinkedTokenSource(outerCt, sessionLifetimeCts.Token);
+            }
+        }
 
         public (string? PackageXml, string? PackagePassword) TakeAndZeroSensitivePayload()
         {
@@ -2576,9 +2667,14 @@ public sealed class RemoteAppSessionService : IAsyncDisposable
         {
             ITimer? toDisposeExpiry;
             ITimer? toDisposeCleanup;
+            var shouldDisposeLifetimeCts = false;
             lock (payloadGate)
             {
-                entryDisposed = true;
+                if (!entryDisposed)
+                {
+                    entryDisposed = true;
+                    shouldDisposeLifetimeCts = true;
+                }
                 toDisposeExpiry = expiryTimer;
                 expiryTimer = null;
                 toDisposeCleanup = completionCleanupTimer;
@@ -2596,6 +2692,11 @@ public sealed class RemoteAppSessionService : IAsyncDisposable
             }
             toDisposeExpiry?.Dispose();
             toDisposeCleanup?.Dispose();
+            if (shouldDisposeLifetimeCts)
+            {
+                try { sessionLifetimeCts.Cancel(); } catch (ObjectDisposedException) { }
+                sessionLifetimeCts.Dispose();
+            }
         }
     }
 }

@@ -26,6 +26,7 @@ internal static class RemoteAppSessionChecks
         await CheckLiveMtlsEndpointsSidPipeAtomicSingleUseAndExpiryAsync(check).ConfigureAwait(false);
         await CheckActiveAwaitExpiryTimerAndSession0BridgeRejectionAsync(check).ConfigureAwait(false);
         await CheckTier2BUserKeyForwardingAndTier2ARejectionAsync(check).ConfigureAwait(false);
+        await CheckHungPipeTimeoutsAndSessionLifecycleCancellationAsync(check).ConfigureAwait(false);
         if (OperatingSystem.IsWindows())
         {
             CheckWindowsPipeAclExcludesBroadPrincipals(check);
@@ -640,6 +641,114 @@ internal static class RemoteAppSessionChecks
         }
     }
 
+    private static async Task CheckHungPipeTimeoutsAndSessionLifecycleCancellationAsync(Action<bool, string> check)
+    {
+        var temp = Path.Combine(Path.GetTempPath(), $"varia-remoteapp-ui541-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(temp);
+        try
+        {
+            var policy = new RemotePolicyConfig
+            {
+                DataDirectory = temp,
+                AllowRemoteWinForms = true,
+                MappedUserSid = ValidUserSidA
+            }.Validate();
+            var rdsProbe = new StaticSessionEnvProbe(new SessionEnvironmentInfo(0, true, false, IsWindowsServer: true, IsRdsRemoteAppSupported: true));
+            using var audit = new RemoteAuditLogger(Path.Combine(temp, "audit-ui541.jsonl"));
+            var clock = new TestTimeProvider(new DateTimeOffset(2026, 6, 1, 0, 0, 0, TimeSpan.Zero));
+            await using var service = new RemoteAppSessionService(
+                policy,
+                audit,
+                rdsProbe,
+                clock,
+                pipeHandshakeTimeout: TimeSpan.FromSeconds(10),
+                pipeWriteTimeout: TimeSpan.FromSeconds(10),
+                claimedMaxDuration: TimeSpan.FromSeconds(30));
+
+            var thumb = new string('9', 64);
+
+            static async Task WaitForActiveTimerAsync(TestTimeProvider testClock)
+            {
+                var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+                while (testClock.ActiveTimerCount == 0 && DateTime.UtcNow < deadline)
+                {
+                    await Task.Yield();
+                }
+            }
+
+            // 1. Hung pipe client stalls before sending claim frame -> advancing fake clock past pipeHandshakeTimeout cancels cleanly.
+            {
+                var c2s = new Pipe();
+                var s2c = new Pipe();
+                using var serverStream = new DuplexPipeStream(c2s.Reader.AsStream(), s2c.Writer.AsStream());
+                var handleTask = service.HandlePipeClientStreamAsync(serverStream, ValidUserSidA, CancellationToken.None);
+
+                await WaitForActiveTimerAsync(clock).ConfigureAwait(false);
+                clock.Advance(TimeSpan.FromSeconds(11));
+
+                var claimRes = await handleTask.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+                check(!claimRes.Accepted && claimRes.ErrorCode == "PIPE_TIMEOUT",
+                    $"UI-541: Hung pipe client stalled before claim frame times out cleanly with PIPE_TIMEOUT (got {claimRes.ErrorCode})");
+            }
+
+            // 2. Claimed pipe client stalls waiting to send WinForms outcome; cancelling AwaitSessionAsync immediately unblocks the pipe worker!
+            {
+                var created = service.CreateSession(thumb, "127.0.0.1", MakeValidCreateReq());
+                check(created.Succeeded && created.SessionId is not null, "UI-541: Created session for AwaitSessionAsync cancel test");
+
+                var c2s = new Pipe();
+                var s2c = new Pipe();
+                using var serverStream = new DuplexPipeStream(c2s.Reader.AsStream(), s2c.Writer.AsStream());
+                using var clientStream = new DuplexPipeStream(s2c.Reader.AsStream(), c2s.Writer.AsStream());
+                var handleTask = service.HandlePipeClientStreamAsync(serverStream, ValidUserSidA, CancellationToken.None);
+
+                using var awaitCts = new CancellationTokenSource();
+                var awaitTask = service.AwaitSessionAsync(thumb, "127.0.0.1", created.SessionId!, timeoutSeconds: 60, awaitCts.Token);
+
+                // Complete claim handshake and receive job payload, then stall indefinitely without sending a result frame.
+                var claimBytes = RemoteProtocolV2.EncodeMap(new Dictionary<string, object?> { ["sessionId"] = created.SessionId! });
+                await RemoteAppSessionService.WriteLengthPrefixedAsync(clientStream, claimBytes, CancellationToken.None).ConfigureAwait(false);
+                var jobBytes = await RemoteAppSessionService.ReadLengthPrefixedAsync(clientStream, 16 * 1024 * 1024, CancellationToken.None).ConfigureAwait(false);
+                check(jobBytes is not null, "UI-541: Pipe client received job payload before stalling");
+
+                awaitCts.Cancel();
+                var awaitRes = await awaitTask.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+                var pipeRes = await handleTask.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+                check(!awaitRes.Succeeded && awaitRes.ErrorCode == "CANCELLED"
+                    && !pipeRes.Accepted && pipeRes.ErrorCode == "PIPE_TIMEOUT"
+                    && service.ActiveSessionCount == 0,
+                    $"UI-541: Cancelling AwaitSessionAsync immediately unblocks stalled claimed pipe worker (await={awaitRes.ErrorCode}, pipe={pipeRes.ErrorCode}, active={service.ActiveSessionCount})");
+            }
+
+            // 3. Claimed pipe client stalls past claimedMaxDuration without any awaiter -> fake clock advance cancels pipe worker cleanly!
+            {
+                var created = service.CreateSession(thumb, "127.0.0.1", MakeValidCreateReq());
+                check(created.Succeeded && created.SessionId is not null, "UI-541: Created session for claimedMaxDuration test");
+
+                var c2s = new Pipe();
+                var s2c = new Pipe();
+                using var serverStream = new DuplexPipeStream(c2s.Reader.AsStream(), s2c.Writer.AsStream());
+                using var clientStream = new DuplexPipeStream(s2c.Reader.AsStream(), c2s.Writer.AsStream());
+                var handleTask = service.HandlePipeClientStreamAsync(serverStream, ValidUserSidA, CancellationToken.None);
+
+                var claimBytes = RemoteProtocolV2.EncodeMap(new Dictionary<string, object?> { ["sessionId"] = created.SessionId! });
+                await RemoteAppSessionService.WriteLengthPrefixedAsync(clientStream, claimBytes, CancellationToken.None).ConfigureAwait(false);
+                _ = await RemoteAppSessionService.ReadLengthPrefixedAsync(clientStream, 16 * 1024 * 1024, CancellationToken.None).ConfigureAwait(false);
+
+                await WaitForActiveTimerAsync(clock).ConfigureAwait(false);
+                clock.Advance(TimeSpan.FromSeconds(31));
+
+                var pipeRes = await handleTask.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+                check(!pipeRes.Accepted && pipeRes.ErrorCode == "PIPE_TIMEOUT",
+                    $"UI-541: Claimed pipe stalled past claimedMaxDuration exits cleanly with PIPE_TIMEOUT (got {pipeRes.ErrorCode})");
+            }
+        }
+        finally
+        {
+            try { Directory.Delete(temp, recursive: true); } catch { }
+        }
+    }
+
     [SupportedOSPlatform("windows")]
     private static async Task CheckRealWindowsLoopbackNamedPipeSidAndSquatDefenseAsync(Action<bool, string> check)
     {
@@ -756,6 +865,14 @@ internal static class RemoteAppSessionChecks
         private readonly object gate = new();
         private readonly List<ManualTimer> timers = [];
         private DateTimeOffset now = initial;
+
+        public int ActiveTimerCount
+        {
+            get
+            {
+                lock (gate) return timers.Count(t => !t.Disposed);
+            }
+        }
 
         public override DateTimeOffset GetUtcNow()
         {
