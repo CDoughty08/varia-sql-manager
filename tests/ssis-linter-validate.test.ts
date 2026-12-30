@@ -244,12 +244,12 @@ describe('PR 8C — ProblemsPanel interpolated Validate diagnostics & banner pol
     const bothSourceRows = rows.filter(r => r.textContent?.includes('Validate') && r.textContent?.includes('Linter'))
     expect(bothSourceRows).toHaveLength(4)
 
-    // Severity counts reflect merged rows (Warnings (3), not Warnings (6)).
-    expect(el.textContent).toContain('All (6)')
-    expect(el.textContent).toContain('Warnings (3)')
-    expect(el.textContent).toContain('Info (3)')
-    expect(el.textContent).toContain('Linter (4)')
-    expect(el.textContent).toContain('Validate (6)')
+    // Severity counts reflect merged rows (Warnings 3, not Warnings 6).
+    expect(el.textContent).toContain('All 6')
+    expect(el.textContent).toContain('Warnings 3')
+    expect(el.textContent).toContain('Info 3')
+    expect(el.textContent).toContain('Linter 4')
+    expect(el.textContent).toContain('Validate 6')
 
     // Filtering to a single-source row (e.g. searching PORT001) keeps has-merged-sources so columns never shift horizontally.
     const searchInput = el.querySelector<HTMLInputElement>('input[aria-label="Filter problems"]')!
@@ -267,7 +267,7 @@ describe('PR 8C — ProblemsPanel interpolated Validate diagnostics & banner pol
     })
 
     // Filtering by Linter still shows the 4 merged rows; Validate shows all 6.
-    const linterBtn = [...el.querySelectorAll<HTMLButtonElement>('button[role="radio"]')].find(b => b.textContent?.includes('Linter (4)'))!
+    const linterBtn = [...el.querySelectorAll<HTMLButtonElement>('button[role="radio"]')].find(b => b.textContent?.includes('Linter 4'))!
     act(() => { linterBtn.click() })
     expect(el.querySelectorAll('[role="listitem"]')).toHaveLength(4)
 

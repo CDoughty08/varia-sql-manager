@@ -18,6 +18,8 @@ import type { SsisStartRecentEntry } from './StartPage'
 import { useSsisErrorToast } from './use-ssis-error-toast'
 import { useSsisDocumentSync } from './useSsisDocumentSync'
 
+const emptyActionPanes = ['solutionExplorer'] as const
+
 export interface SsisStudioShellProps {
   /** Whether SSIS Studio is the currently active workspace root; layout persistence is suppressed while inactive. */
   readonly active: boolean
@@ -412,8 +414,7 @@ export default function SsisStudioShell({
       paneIds={ssisPaneIds}
       paneTitles={ssisPaneTitles}
       canPopOut={isSsisPopoutPane}
-      emptyActionLabel="Open Solution Explorer"
-      emptyActionPane="solutionExplorer"
+      emptyActionPanes={emptyActionPanes}
       layoutManagerTitle="SSIS Studio layouts"
       layoutManagerPlaceholder="e.g. Package debugging"
       hidden={!active}

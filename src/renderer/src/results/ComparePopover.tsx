@@ -513,7 +513,7 @@ function CompareResultsPopover({ tabId, tab, picker }: { tabId: string; tab: Tab
       </div>
       <div className="compare-body">
         {totalTargets === 0 && remoteOtherTabs.length === 0 && <p className="compare-note">No other result of this run shares a column with {name}.</p>}
-        {list && showSearch && <SearchField className="compare-search" value={filter} placeholder="Filter results…" label="Filter results to compare"
+        {list && showSearch && <SearchField className="compare-search" value={filter} placeholder="Filter results" label="Filter results to compare"
           spellCheck={false} autoComplete="off" onChange={setFilter} />}
         {list && <fieldset className="compare-targets">
           <legend className="visually-hidden">Compare {name} with</legend>

@@ -275,7 +275,7 @@ export default function RemoteHostsModal({
           onClick={() => { setView('list'); setLocalError('') }}
         >
           <Icon name="server" />
-          <TabLabel text={`Paired Hosts (${snapshot.hosts.length})`} />
+          <TabLabel text={`Paired Hosts ${snapshot.hosts.length}`} />
         </button>
         <button
           type="button"

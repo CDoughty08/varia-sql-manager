@@ -54,7 +54,7 @@ import SsisCandidate from '../agent/SsisCandidate'
 import SsisOperations from '../ssis/SsisOperations'
 import SsisProperties from '../ssis/SsisProperties'
 import { EditorAreaController } from './EditorAreaController'
-import QueryPopoutWindow from './QueryPopoutWindow'
+import QueryPopoutWindow, { queryPopoutTitle } from './QueryPopoutWindow'
 import ServerDropLayer from './ServerDropLayer'
 import { DocumentTab, tabDialect, tabTooltip, useSqlTabMarks } from './SqlDocumentTab'
 import { AreaContext, SqlEditorHost, type Area } from './SqlEditorHost'
@@ -286,7 +286,7 @@ export function createSqlTabAdapter(workbench: Workbench, sqlHost: SqlEditorHost
     onGroupRemoved: (windowId, groupId) => { sqlHost.onGroupRemoved(windowId, groupId) },
     onPaneStateChanged: () => { sqlHost.followStatus() },
     onRestorePrunePane: (windowId, api) => { sqlHost.prunePane(windowId, api) },
-    popoutWindowTitle: activeDoc => activeDoc ? `${activeDoc.dirty ? '* ' : ''}${activeDoc.name} — Varia SQL Manager` : 'Query editor — Varia SQL Manager',
+    popoutWindowTitle: queryPopoutTitle,
     popoutRootAttributes: windowId => ({ 'data-query-popout': windowId }),
     renderPanel: (_id, { api }) => <DocumentPanel api={api} />,
     renderTab: (_id, { props }) => <DocumentTab {...props} />,

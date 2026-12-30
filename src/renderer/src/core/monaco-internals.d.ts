@@ -1,6 +1,10 @@
-// Monaco modules the public API does not export. Only input-mode.ts and monaco-icons.ts in this folder import them, and
-// tests/editor-status.test.ts (the input mode) and tests/monaco-keybindings.test.ts (the icon modules) check their shape, so an upgrade
-// that changes them fails a test rather than the editor.
+// Monaco internals used by the workbench. Editor status, windows, theme service and keybinding tests check them on upgrades.
+declare module 'monaco-editor/editor/standalone/common/themes.js' {
+  type Theme = import('monaco-editor/editor/editor.api.js').editor.IStandaloneThemeData
+  export const hc_black: Theme
+  export const hc_light: Theme
+}
+
 declare module 'monaco-editor/editor/common/inputMode.js' {
   /** Insert or overtype: one mode for every editor, which the cursor reads as it types. */
   export const InputMode: unknown

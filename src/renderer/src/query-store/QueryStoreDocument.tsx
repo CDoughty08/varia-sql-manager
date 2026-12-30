@@ -503,7 +503,7 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
                       <SearchField
                         className="qs-search-field"
                         label="Query ID or SQL text"
-                        placeholder="Query ID or SQL text…"
+                        placeholder="Query ID or SQL text"
                         maxLength={queryStoreLimits.maxSearchChars}
                         value={doc.searchText}
                         onChange={text => queryStore.setSearchText(documentId, text)}

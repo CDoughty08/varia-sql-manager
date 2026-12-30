@@ -439,9 +439,11 @@ describe('PR 5B — RunBar, ExecutionOutputDock & AttachDebuggerBanner UI', () =
       onClose: vi.fn()
     }))
 
-    expect(dockHost.textContent).toContain('142,800 rows')
+    const number = new Intl.NumberFormat().format
+    const rows = `${number(142_800)} rows`
+    expect(dockHost.textContent).toContain(rows)
     const filters = dockHost.querySelectorAll<HTMLButtonElement>('[role="radiogroup"][aria-label="Output event filters"] [role="radio"]')
-    expect([...filters].map(button => button.textContent)).toEqual(['All (4)', 'Errors (1)', 'Warnings (1)', 'Info (1)', 'Row Counts (1)'])
+    expect([...filters].map(button => button.textContent)).toEqual([`All ${number(4)}`, `Errors ${number(1)}`, `Warnings ${number(1)}`, `Info ${number(1)}`, `Row Counts ${number(1)}`])
     expect([...filters].map(button => button.tabIndex)).toEqual([0, -1, -1, -1, -1])
     act(() => {
       filters[0]!.focus()
@@ -453,7 +455,7 @@ describe('PR 5B — RunBar, ExecutionOutputDock & AttachDebuggerBanner UI', () =
     expect(dockHost.textContent).not.toContain('Started task.')
 
     act(() => { filters[4]!.click() })
-    expect(dockHost.textContent).toContain('142,800 rows')
+    expect(dockHost.textContent).toContain(rows)
     expect(dockHost.textContent).not.toContain('Access denied.')
   })
 
@@ -1705,13 +1707,13 @@ describe('PR 8F — ExecutionOutputLog Grouped/Flat tree, Smart Auto-Expand, Jum
     const empty = render({}), full = render({ entries, perfSnapshot, trimmedCount: 1_234 })
     const number = new Intl.NumberFormat().format
     const total = number(entries.length), runs = number(386_537)
-    expect(reserved(empty)).toEqual(['All', 'Errors', 'Warnings', 'Info', 'Row Counts'].map(name => `${name} (${total})`))
+    expect(reserved(empty)).toEqual(['All', 'Errors', 'Warnings', 'Info', 'Row Counts'].map(name => `${name} ${total}`))
     expect(reserved(full)).toEqual(reserved(empty))
     expect(empty.textContent).not.toContain('left out')
     const list = (host: HTMLElement) => host.querySelector<HTMLSelectElement>('select[aria-label="Output event filters"]')!
-    expect(list(empty).style.width).toContain(`${`Row Counts (${total})`.length}ch`)
+    expect(list(empty).style.width).toContain(`${`Row Counts ${total}`.length}ch`)
     expect(list(full).style.width).toBe(list(empty).style.width)
-    expect(filters(full).map(item => item.textContent)).toEqual([`All (${total})`, `Errors (${number(0)})`, `Warnings (${number(0)})`, `Info (${number(1_999)})`, `Row Counts (${number(1)})`])
+    expect(filters(full).map(item => item.textContent)).toEqual([`All ${total}`, `Errors ${number(0)}`, `Warnings ${number(0)}`, `Info ${number(1_999)}`, `Row Counts ${number(1)}`])
     expect([...list(full).options].map(item => item.textContent)).toEqual(filters(full).map(item => item.textContent))
     expect(full.querySelector(`[title="${runs} loop iterations"]`)?.textContent).toBe(`${runs} runs`)
     expect(full.textContent).toContain(`${total} events`)

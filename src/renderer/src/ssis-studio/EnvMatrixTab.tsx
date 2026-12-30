@@ -1548,31 +1548,31 @@ export default function EnvMatrixTab({
 
     {mergedMatrix && summary && <div className="ssis-env-filter-bar" role="region" aria-label="Matrix status filters">
       <button type="button" className={`ssis-filter-pill${statusFilter === 'all' ? ' is-active' : ''}`} onClick={() => setStatusFilter('all')}>
-        All ({statusRowCounts.all})
+        All {statusRowCounts.all}
       </button>
       <button type="button" className={`ssis-filter-pill tone-ok${statusFilter === 'Matched' ? ' is-active' : ''}`} onClick={() => setStatusFilter('Matched')}>
-        Matched ({statusRowCounts.Matched})
+        Matched {statusRowCounts.Matched}
       </button>
       <button type="button" className={`ssis-filter-pill tone-accent${statusFilter === 'OverrideActive' ? ' is-active' : ''}`} onClick={() => setStatusFilter('OverrideActive')}>
-        Override ({statusRowCounts.OverrideActive})
+        Override {statusRowCounts.OverrideActive}
       </button>
       <button type="button" className={`ssis-filter-pill tone-error${statusFilter === 'MissingRequired' ? ' is-active' : ''}`} onClick={() => setStatusFilter('MissingRequired')}>
-        Missing Req ({statusRowCounts.MissingRequired})
+        Missing Req {statusRowCounts.MissingRequired}
       </button>
       <button type="button" className={`ssis-filter-pill tone-error${statusFilter === 'TypeMismatch' ? ' is-active' : ''}`} onClick={() => setStatusFilter('TypeMismatch')}>
-        Type Mismatch ({statusRowCounts.TypeMismatch})
+        Type Mismatch {statusRowCounts.TypeMismatch}
       </button>
       <button type="button" className={`ssis-filter-pill tone-warn${statusFilter === 'SensitivityMismatch' ? ' is-active' : ''}`} onClick={() => setStatusFilter('SensitivityMismatch')}>
-        Sens. Mismatch ({statusRowCounts.SensitivityMismatch})
+        Sens. Mismatch {statusRowCounts.SensitivityMismatch}
       </button>
       <button type="button" className={`ssis-filter-pill tone-neutral${statusFilter === 'UnreferencedLocalParam' ? ' is-active' : ''}`} onClick={() => setStatusFilter('UnreferencedLocalParam')}>
-        Unreferenced ({statusRowCounts.UnreferencedLocalParam})
+        Unreferenced {statusRowCounts.UnreferencedLocalParam}
       </button>
       <button type="button" className={`ssis-filter-pill tone-info${statusFilter === 'OrphanEnvVariable' ? ' is-active' : ''}`} onClick={() => setStatusFilter('OrphanEnvVariable')}>
-        Orphan Vars ({statusRowCounts.OrphanEnvVariable})
+        Orphan Vars {statusRowCounts.OrphanEnvVariable}
       </button>
       <div className="ssis-toolbar-grow" />
-      <SearchField className="ssis-toolbar-search" label="Filter environment matrix rows" placeholder="Filter parameters…" value={searchFilter} onChange={setSearchFilter} />
+      <SearchField className="ssis-toolbar-search" label="Filter environment matrix rows" placeholder="Filter parameters" value={searchFilter} onChange={setSearchFilter} />
     </div>}
 
     {!trusted && <TrustBanner

@@ -19,6 +19,7 @@ Switching tabs while the entry loads cancels navigation, even if you return to t
 
 ## Filtering, preview, and actions
 
+The selected status has a check mark. Turn on **Pinned** to show only pinned entries with that status. Its pin changes to a check mark.
 In a narrow pane, use the arrows at either end of the filter, action or details row to see the remaining items.
 
 - **Search:** Matches server names, databases/datasets, environment tags, error summaries, and full SQL text (loading individual encrypted payloads lazily on demand).

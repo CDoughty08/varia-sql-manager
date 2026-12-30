@@ -260,8 +260,8 @@ function SqlAdvancedPanel({ value, draft: invalidDraft, edited, errors, shownErr
 
   return <div className="connect-advanced-panel">
     <div className="connect-advanced-toolbar">
-      <SearchField className="connect-advanced-filter" label="Filter advanced properties" placeholder="Filter advanced properties…" value={filter} disabled={locked} onChange={setFilter} />
-      <button type="button" className="ui-button" data-control-variant="secondary" data-control-size="dense" aria-pressed={modifiedOnly} disabled={locked} onClick={() => setModifiedOnly(current => !current)}>Modified ({count})</button>
+      <SearchField className="connect-advanced-filter" label="Filter advanced properties" placeholder="Filter advanced properties" value={filter} disabled={locked} onChange={setFilter} />
+      <button type="button" className="ui-button" data-control-variant="secondary" data-control-size="dense" aria-pressed={modifiedOnly} disabled={locked} onClick={() => setModifiedOnly(current => !current)}>Modified {count}</button>
       <button type="button" className="ui-button" data-control-variant="secondary" data-control-size="dense" disabled={locked || (count === 0 && Object.keys(invalidDraft).length === 0)} onClick={onReset}>Reset</button>
     </div>
     {visibleSections.length === 0

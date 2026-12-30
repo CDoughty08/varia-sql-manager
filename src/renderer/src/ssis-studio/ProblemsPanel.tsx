@@ -6,6 +6,8 @@ import {
   countMergedDiagnostics,
   diagnosticTargetLabel,
   mergeSsisDiagnostics,
+  ssisDiagnosticsLimits,
+  ssisDiagnosticSources,
   type SsisDiagnosticItem,
   type SsisDiagnosticSeverity,
   type SsisDiagnosticSource
@@ -130,7 +132,8 @@ export default function ProblemsPanel({
 
   const hasMergedSources = useMemo(() => combined.some(entry => entry.sources.length > 1), [combined])
 
-  const counted = (value: string, name: string, count: number) => ({ value, label: `${name} (${count})`, widest: `${name} (999)` })
+  const maxProblems = ssisDiagnosticsLimits.maxDiagnostics * ssisDiagnosticSources.length
+  const counted = (value: string, name: string, count: number) => ({ value, label: `${name} ${count}`, widest: `${name} ${maxProblems}` })
   const severities = [
     counted('all', 'All', counts.total),
     counted('error', 'Errors', counts.errors),
@@ -235,7 +238,7 @@ export default function ProblemsPanel({
         linter.json
       </span>}
 
-      <SearchField className="ssis-exec-search-box" label="Filter problems" placeholder="Filter problems…" value={search} onChange={setSearch} />
+      <SearchField className="ssis-exec-search-box" label="Filter problems" placeholder="Filter problems" value={search} onChange={setSearch} />
 
       <button
         type="button"

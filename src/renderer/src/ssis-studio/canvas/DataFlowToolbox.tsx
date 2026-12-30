@@ -177,7 +177,7 @@ const DataFlowToolbox = memo(function DataFlowToolbox({
     </div>
 
     <div className="ssis-toolbox-search-row">
-      <SearchField label="Filter Data Flow components" placeholder="Filter components, library & extensions…" value={filter} onChange={setFilter} />
+      <SearchField label="Filter Data Flow components" placeholder="Filter components, library & extensions" value={filter} onChange={setFilter} />
     </div>
 
     <div className="ssis-toolbox-scroll" role="list" aria-label="Data Flow sources, transforms, and destinations">

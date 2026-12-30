@@ -184,7 +184,7 @@ export default function VariablesDock({
 
   const scopes: readonly SsisPackageScopeView[] = snapshot?.scopes ?? []
   const scopeFilters = [
-    { value: 'all', label: `All Scopes (${scopes.length})` },
+    { value: 'all', label: `All Scopes ${scopes.length}` },
     { value: 'kind:package', label: 'Package Scope' },
     { value: 'kind:container', label: 'Containers' },
     { value: 'kind:dataFlow', label: 'Data Flow' },
@@ -319,7 +319,7 @@ export default function VariablesDock({
           </select>
         </label>
 
-        <SearchField data-pane-focus className="ssis-dock-search" label="Filter package variables" placeholder="Filter variables…" value={filter} onChange={text => activeStore.setFilter(packageId, text)} />
+        <SearchField data-pane-focus className="ssis-dock-search" label="Filter package variables" placeholder="Filter variables" value={filter} onChange={text => activeStore.setFilter(packageId, text)} />
 
         <label {...overflowItem} className="ssis-sys-toggle">
           <input

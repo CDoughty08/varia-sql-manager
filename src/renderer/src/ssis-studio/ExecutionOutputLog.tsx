@@ -759,7 +759,7 @@ export default function ExecutionOutputLog({
   }, [entries])
   const more = (shown: number, total: number, noun: string) => total > shown ? `${shown.toLocaleString()} buffered ${noun} (${total.toLocaleString()} total observed)` : undefined
   // Each has room for the count of a full log, so the bar and what folds in it stay the same while the log fills.
-  const counted = (value: OutputFilter, name: string, count: number, title?: string) => ({ value, title, label: `${name} (${count.toLocaleString()})`, widest: `${name} (${fullLogCount})` })
+  const counted = (value: OutputFilter, name: string, count: number, title?: string) => ({ value, title, label: `${name} ${count.toLocaleString()}`, widest: `${name} ${fullLogCount}` })
   const filters = [
     counted('all', 'All', entries.length),
     counted('error', 'Errors', bufferedCounts.errors, more(bufferedCounts.errors, errorCount, 'errors')),
@@ -992,7 +992,7 @@ export default function ExecutionOutputLog({
 
       <div className="ssis-bar-spacer" />
 
-      <SearchField className="ssis-exec-search-box" label="Filter execution output" placeholder="Filter events…" value={search} onChange={setSearch} />
+      <SearchField className="ssis-exec-search-box" label="Filter execution output" placeholder="Filter events" value={search} onChange={setSearch} />
 
       <button
         type="button"

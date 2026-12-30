@@ -130,7 +130,7 @@ describe('gesture rows follow the page', () => {
 
 describe('MouseView', () => {
   const render = (props: Partial<Parameters<typeof MouseView>[0]> = {}) =>
-    renderToStaticMarkup(createElement(MouseView, { draft: draft(), onChange: () => {}, platform: 'linux', search: '', ...props }))
+    renderToStaticMarkup(createElement(MouseView, { draft: draft(), onChange: () => {}, onClearFilters: () => {}, platform: 'linux', search: '', ...props }))
   it('draws a dropdown per remappable row, locks fixed rows with their reason, and links the editor setting', () => {
     const html = render({ draft: draft({ 'explorer.dropServerName': 'alt' }), onOpenPage: () => {} })
     expect(html).toContain('aria-label="Insert Server Name: modifier"')
@@ -169,6 +169,8 @@ describe('MouseView', () => {
     expect(render({ multiCursorModifier: 'alt' })).toContain('<span class="mouse-binding-text">Alt+Click · Text Editor › General</span>')
   })
   it('says when nothing matches the search', () => {
-    expect(render({ search: 'no such gesture' })).toBe('<p class="mouse-empty" role="status">No gestures match.</p>')
+    const empty = render({ search: 'no such gesture' })
+    expect(empty).toContain('role="status">No gestures match.')
+    expect(empty).toContain('>Clear filters</button>')
   })
 })
