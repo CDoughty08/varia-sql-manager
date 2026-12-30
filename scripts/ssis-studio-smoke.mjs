@@ -948,6 +948,8 @@ try {
   await projDescInput.press('Enter')
   const propsSaveBtn = propsPane.getByRole('button', { name: 'Save', exact: true })
   await expect(propsSaveBtn).toBeVisible()
+  await expect(propsSaveBtn).toHaveAttribute('data-control-variant', 'secondary')
+  await expect(propsPane.getByRole('button', { name: 'Revert', exact: true })).toBeEnabled()
   await propsSaveBtn.click()
   await expect(propsSaveBtn).toBeHidden({ timeout: 15_000 })
   expect(await readFile(join(workspaceDir, 'SalesEtl', 'SalesEtl.dtproj'), 'utf8')).toContain('Updated SalesEtl project description')
@@ -1178,6 +1180,17 @@ try {
   await freePane(dfPane)
   // The first edit moves nothing on the bar and folds nothing away, whether or not everything fits.
   const dfToolbox = page.getByRole('complementary', { name: 'SSIS Data Flow Toolbox', exact: true }), saveDataFlow = dfToolbar.getByRole('button', { name: 'Save Data Flow', exact: true })
+  const designerBar = page.getByRole('toolbar', { name: 'LoadSales designer toolbar' }), designerBars = [designerBar, page.getByRole('toolbar', { name: 'Local SSIS execution controls' })]
+  const savePackage = designerBar.getByRole('button', { name: 'Save', exact: true })
+  const dirtyDot = ssisDocumentTab(page, /LoadSales\.dtsx/).getByRole('img', { name: 'Unsaved changes', exact: true })
+  const checkLiveFooter = async () => {
+    const status = propsPane.getByRole('status').filter({ hasText: 'Unsaved changes in LoadSales.dtsx' })
+    const shortcut = process.platform === 'darwin' ? '⌘S' : 'Ctrl+S'
+    const hint = status.getByText(`· ${shortcut} to save`, { exact: true })
+    await expect(hint).toBeInViewport({ ratio: 1 })
+    expect(await hint.evaluate(node => node.scrollWidth <= node.clientWidth + 1 && node.getBoundingClientRect().right <= node.parentElement.getBoundingClientRect().right + 1)).toBe(true)
+    await expect(propsSaveBtn).toHaveCount(0)
+  }
   const edgesAt = async () => {
     const edges = []
     for (const width of [560, 640, 720]) {
@@ -1187,12 +1200,29 @@ try {
     return edges
   }
   await expect(saveDataFlow).toBeDisabled()
+  await expect(savePackage).toBeDisabled()
+  await expect(savePackage).toHaveAttribute('data-control-variant', 'secondary')
   const cleanEdges = await edgesAt()
   await dfToolbox.locator('[data-ssis-df-toolbox-kind="Sort"]').dblclick()
   await expect(saveDataFlow).toBeEnabled()
+  await expect(saveDataFlow).toHaveAttribute('data-control-variant', 'secondary')
+  await expect(savePackage).toBeEnabled()
+  await expect(savePackage).not.toHaveAttribute('data-control-variant', 'secondary')
+  await expect(designerBar).toContainText('Unsaved .dtsx')
+  await expect(dfToolbar).toContainText('Unsaved Data Flow')
   await expect.poll(edgesAt, { message: 'Data Flow toolbar with unsaved changes' }).toEqual(cleanEdges)
+  await ssisPaneTab(page, 'properties').click()
+  await checkLiveFooter()
+  await page.emulateMedia({ forcedColors: 'active' })
+  await expect(dirtyDot).toHaveCSS('forced-color-adjust', 'none')
+  await expect(dirtyDot).toBeVisible()
+  await expect(saveDataFlow).toBeVisible()
+  await page.emulateMedia({ forcedColors: null })
+  await ssisPaneTab(page, 'columnLineage').click()
   await clickToolbarAction(dfToolbar, 'Undo Data Flow')
   await expect(saveDataFlow).toBeDisabled()
+  await expect(savePackage).toBeDisabled()
+  await expect(dirtyDot).toHaveCount(0)
 
   // Compare text centres, since a label inside a row with a hint is shorter than a standalone label.
   const expectLabelRow = async (surface, ...labels) => {
@@ -1231,8 +1261,7 @@ try {
   for (const width of [220, 199, 160]) await rowsFitAt(dfToolbox, width)
   await dfToolbox.evaluate((node, width) => { node.style.width = width }, dfToolboxWidth)
   await freePane(dfPane)
-  const designerBar = page.getByRole('toolbar', { name: 'LoadSales designer toolbar' }), designerBars = [designerBar, page.getByRole('toolbar', { name: 'Local SSIS execution controls' })]
-  await checkSaveGap(designerBar.getByRole('button', { name: 'Save', exact: true }))
+  await checkSaveGap(savePackage)
   const trayBar = connTray.getByRole('button', { name: /^(?:Collapse|Expand) Connection Managers Tray$/ }).locator('../..')
   for (const width of [340, 243, 208]) await barsFitAt(designerBar.locator('..'), designerBars, width)
   for (const width of [600, 440, 340, 243]) {
@@ -1512,9 +1541,12 @@ try {
   await expect(maxErrInput).toHaveValue('1')
   await clickToolbarAction(cfToolbar, 'Redo')
   await expect(maxErrInput).toHaveValue('7')
+  await checkLiveFooter()
   await cfCanvasHost.focus()
   await page.keyboard.press('ControlOrMeta+s')
   await expect(cfToolbar.getByText('.dtsx Clean', { exact: true })).toBeVisible({ timeout: 15_000 })
+  await expect(savePackage).toHaveAttribute('data-control-variant', 'secondary')
+  await expect(propsPane.getByRole('status')).toContainText('Synced with LoadSales.dtsx')
   expect(await readFile(fixture.dtsxPath, 'utf8')).toContain('DTS:MaxErrorCount="7"')
   // Another program changes the package between two saves: Cancel keeps its version, Overwrite replaces it.
   const outsideChange = `${await readFile(fixture.dtsxPath, 'utf8')}\n<!-- changed outside -->\n`

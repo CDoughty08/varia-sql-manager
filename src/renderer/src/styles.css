@@ -55,7 +55,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
 input:where([type="checkbox"], [type="radio"], [type="range"]):focus-visible, summary:focus-visible,
 button:where(.link-button, .mouse-link, .shortcuts-link, .shortcuts-group-toggle, .options-back-link, .index-status-text, .rg-strip-link, .activity-job-link, .agent-schedules-row, .agent-schedules-link.inline, .deadlock-matrix-link, .table-inspector-dep-link, .ssis-exec-log-src.is-jumpable, .ssis-lineage-clear-link, .ssis-prop-hop-comp-btn, .ssis-props-desc-toggle, .ssis-conn-tile-name, .ssis-run-section-toggle, .agent-step-fold, .document-section-title > button):focus-visible,
 button:where(.connect-swatch-btn, .tab-studio-swatch, .ssis-gantt-bar):focus-visible,
-button:where(.primary, .qs-btn-primary, .bq-profile-run-btn, .intellisense-popover-primary, .live-grid-new-rows, .ssis-inline-pill.is-accent, .help-sample-controls > [aria-pressed="true"], .help-ssis-inline-toggle > [aria-pressed="true"]):focus-visible { outline-offset: 2px; }
+button:where(.primary, .qs-btn-primary, .bq-profile-run-btn, .intellisense-popover-primary, .live-grid-new-rows, .ssis-inline-pill.is-outline, .help-sample-controls > [aria-pressed="true"], .help-ssis-inline-toggle > [aria-pressed="true"]):focus-visible { outline-offset: 2px; }
 /* The text color shows on the button's fill, whether that is the canvas or the selection color. */
 @media (forced-colors: active) { button:focus-visible { outline-color: currentColor; } }
 button:disabled { opacity: .4; cursor: default; }
@@ -124,8 +124,7 @@ html, body { overflow: clip; }
 .header-toolbar { display: flex; align-items: center; gap: 2px; min-width: 0; -webkit-app-region: no-drag; }
 .header-toolbar .toolbar-divider { height: 16px; margin: 0 3px; flex-shrink: 0; }
 .header-toolbar .icon-button { position: relative; }
-.save-dirty-dot { position: absolute; top: 4px; right: 4px; width: 5px; height: 5px; border-radius: 50%; background: var(--varia-focusBorder); pointer-events: none; }
-@media (forced-colors: active) { .save-dirty-dot { background: Highlight; forced-color-adjust: none; } }
+.save-dirty-dot { position: absolute; top: 4px; right: 4px; width: 5px; height: 5px; border-radius: 50%; pointer-events: none; }
 /* The search box shows its whole label where it fits (Segoe UI needs about 300 px; the rest is room for wider fonts), else
    "Search", else only its icon, never a label cut short. */
 .command-centre-text { display: none; }
@@ -169,14 +168,14 @@ html, body { overflow: clip; }
 }
 .status-dot, .dirty-dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; flex: 0 0 6px; }
 .status-dot { background: var(--varia-statusBar-idleIndicator); }
-.dirty-dot { background: var(--varia-documentTabs-modifiedIndicator); }
-/* Forced colours would paint the dot Canvas on Canvas, and the X it stands in for is hidden. */
-@media (forced-colors: active) { .dirty-dot { background: CanvasText; forced-color-adjust: none; } }
+.dirty-dot, .save-dirty-dot { background: var(--varia-documentTabs-modifiedIndicator); }
+/* Forced colours would paint the dots Canvas on Canvas. */
+@media (forced-colors: active) { .dirty-dot, .save-dirty-dot { background: CanvasText; forced-color-adjust: none; } }
 .status-dot.online { background: var(--varia-statusBar-onlineIndicator); }
 .status-dot.warning { background: var(--varia-warningForeground); }
 .status-dot.error { background: var(--varia-errorForeground); }
 @media (forced-colors: active) {
-  .status-dot, .connect-live-dot, .rt-dot, .ssis-port-dot, .ssis-port-tier-dot, .ssis-port-mig-changed-dot, .ssis-env-dot, .ssis-favorite-open-dot, .ssis-tab-dirty-dot, .ssis-appearance-preview-dot, .ssis-df-lineage-hud-dot, .ssis-cmp-bar { forced-color-adjust: none; }
+  .status-dot, .connect-live-dot, .rt-dot, .ssis-port-dot, .ssis-port-tier-dot, .ssis-port-mig-changed-dot, .ssis-env-dot, .ssis-favorite-open-dot, .ssis-appearance-preview-dot, .ssis-df-lineage-hud-dot, .ssis-cmp-bar { forced-color-adjust: none; }
 }
 .toolbar-divider { height: 20px; width: 0; border-left: 1px solid var(--varia-toolbar-separatorBackground); margin: 0 5px; }
 .execute:not(.primary) { color: var(--varia-successForeground); }
@@ -8780,8 +8779,7 @@ button.agent-alert-method[aria-pressed="true"] { background: var(--varia-chip-ac
 .ssis-tree-pill.is-vault { background: var(--varia-statusPill-successBackground); color: var(--varia-statusPill-successForeground); }
 
 .ssis-inline-pill { display: inline-flex; align-items: center; gap: 3px; height: 17px; padding: 0 6px; border-radius: var(--varia-radius-pill); font-size: var(--varia-size-xs); line-height: 15px; font-weight: 600; border: 1px solid transparent; flex: none; }
-.ssis-inline-pill.is-accent { background: var(--varia-button-background); color: var(--varia-button-foreground); }
-.ssis-inline-pill.is-accent:hover:not(:disabled) { background: var(--varia-button-hoverBackground); color: var(--varia-button-foreground); }
+.ssis-inline-pill.is-outline { border-color: currentColor; color: inherit; }
 .ssis-inline-pill.is-warn { background: var(--varia-statusPill-warningBackground); color: var(--varia-statusPill-warningForeground); }
 .ssis-inline-pill.is-neutral { background: var(--varia-statusPill-neutralBackground); color: var(--varia-statusPill-neutralForeground); border-color: var(--varia-button-border); }
 
@@ -8963,7 +8961,6 @@ button.agent-alert-method[aria-pressed="true"] { background: var(--varia-chip-ac
 .status-bar > .state-chip-trigger + .ssis-status-product { margin-left: var(--varia-space-3); padding-left: var(--varia-space-3); border-left: 1px solid var(--varia-toolbar-separatorBackground); }
 
 /* PR 3A: PixiJS Control Flow & Event Handlers Designer */
-.ssis-tab-dirty-dot { width: 6px; height: 6px; border-radius: var(--varia-radius-pill); background: var(--varia-focusBorder); flex: none; }
 .ssis-package-designer { display: flex; flex-direction: column; height: 100%; min-width: 0; min-height: 0; background: var(--varia-editor-background); color: var(--varia-foreground); }
 .ssis-designer-state { display: flex; align-items: center; justify-content: center; gap: var(--varia-space-2); height: 100%; padding: var(--varia-space-5); color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); }
 .ssis-designer-state.is-error { flex-direction: column; text-align: center; color: var(--varia-errorForeground); }

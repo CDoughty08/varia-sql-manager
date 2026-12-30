@@ -591,7 +591,7 @@ describe('shared control styles', () => {
     expect(narrow.find(({ property }) => property === 'font-size')?.value).toBe('var(--varia-size-lg)')
   })
 
-  it('draws the ring outside every button that its accent fill would hide it in, or whose bare text it would touch', () => {
+  it('draws the ring outside accent buttons, tight outlines and bare text', () => {
     const plain = allRules.filter(({ at }) => !at.length).map(({ selector, declarations }) => ({ parts: selectorAlternatives(selector).filter(part => !/:hover|::/.test(part)), get: (name: string) => declarations.find(({ property }) => property === name)?.value }))
     const isButton = (part: string) => /(?:^|\s)button\S*$/.test(part) || (/\.[\w-]+(?:\.is-\w+)?$/.test(part) && buttons.has(/\.([\w-]+?)(?:\.is-\w+)?$/.exec(part)![1]!))
     const filled = plain.filter(({ get }) => get('background') === 'var(--varia-button-background)').flatMap(({ parts }) => parts).filter(isButton)
@@ -601,9 +601,12 @@ describe('shared control styles', () => {
     const outside = base.find(({ selector }) => selector.startsWith('input:where(') && selector.includes('summary:focus-visible'))!.selector
     // One with an offset of its own has been placed on purpose.
     const moved = base.filter(({ declarations }) => declarations.some(({ property }) => property === 'outline-offset')).map(({ selector }) => selector)
-    expect([filled.length > 8, text.length > 15]).toEqual([true, true])
+    // The short Unlock pill now has an outline. An inset ring would cover its border.
+    const outlined = plain.filter(({ get }) => get('border-color') === 'currentColor').flatMap(({ parts }) => parts).filter(part => part === '.ssis-inline-pill.is-outline')
+    expect(outlined).toEqual(['.ssis-inline-pill.is-outline'])
+    expect([filled.length + outlined.length > 8, text.length > 15]).toEqual([true, true])
     const placed = (part: string) => { const name = /button(?:\[aria-pressed.*)?$/.test(part) ? part.split(' ')[0]! : /((?:\.[\w-]+)+)$/.exec(part)?.[1] ?? part; return outside.includes(name) || moved.some(selector => selector.includes(`${name}:focus-visible`)) }
-    expect([...filled, ...text].filter(part => !placed(part))).toEqual([])
+    expect([...filled, ...outlined, ...text].filter(part => !placed(part))).toEqual([])
   })
 
   it('keeps the prompt of a list of check boxes on their left edge', () => {

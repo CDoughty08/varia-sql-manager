@@ -297,7 +297,7 @@ export const contrastPairs: readonly ContrastPair[] = [
   // Characters a search hit marks, in bold: Object Explorer's search band sits on the side bar, its hovered hits on the tree's hover.
   ...text(['list.highlightForeground'], treeHover, treeServer),
   ...graphic(['list.focusOutline'], sideBar, treeActive),
-  ...graphic(['titleBar.iconForeground'], titleBar),
+  ...graphic(['titleBar.iconForeground', 'documentTabs.modifiedIndicator'], titleBar),
   // A connection's edge stays on both status bars, and the backend's dot on the main one, in every state.
   ...graphic(['connection.red', 'connection.orange', 'connection.yellow', 'connection.green', 'connection.blue', 'connection.purple'], sideBar, strip, editor, widget, ...statusBars),
   // A server's color mark: the query tab at rest, hovered, pinned and active (not the drop color, shown only during a drag), the target button at rest and hovered, target rows and chips,

@@ -10,6 +10,7 @@ import { formatElapsed, lostHint, planButtonState, queryContextModel, toolbarMov
 import type { LiveConnection } from '../src/renderer/src/services/connections'
 import { densities, densityUse } from '../src/shared/theme/metrics'
 import { connectionAccent, connectionColorNames } from '../src/shared/theme/connection-colors'
+import { contrast, hexColor } from '../src/shared/theme/color'
 import { resolveBuiltin } from '../src/shared/theme/resolve'
 import { compare, computed, selectorAlternatives, specificity } from './fixtures/css-cascade'
 import { stylesheetRules } from './fixtures/css-rules'
@@ -464,6 +465,18 @@ describe('query bar', () => {
       activeGroup: 'pop:1'
     })
     expect(render(createElement(StandardToolbar))).not.toContain('save-dirty-dot')
+  })
+  it('marks Save and document tabs with the same themed dot and a visible system color in forced colors', () => {
+    for (const dot of ['.save-dirty-dot', '.dirty-dot']) {
+      expect(computed([dot]).get('background-color')).toBe('var(--varia-documentTabs-modifiedIndicator)')
+      const forced = computed([dot], true)
+      expect([forced.get('background-color'), forced.get('forced-color-adjust')]).toEqual(['CanvasText', 'none'])
+    }
+    for (const type of ['light', 'dark'] as const) {
+      const { colors } = resolveBuiltin(type)
+      for (const surface of ['titleBar.activeBackground', 'tab.activeBackground', 'tab.inactiveBackground'] as const)
+        expect(contrast(hexColor(colors['documentTabs.modifiedIndicator']), hexColor(colors[surface])), type + ' ' + surface).toBeGreaterThanOrEqual(3)
+    }
   })
   it('sizes the bar and its controls from the density tokens, and gives way at narrow widths without wrapping', () => {
     expect(densityUse.bar).toContain('.query-bar')
