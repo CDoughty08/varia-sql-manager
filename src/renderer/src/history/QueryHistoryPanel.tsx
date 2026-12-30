@@ -112,18 +112,21 @@ function ReadOnlySqlPreview({ sql, dialect, ariaLabel }: {
 }
 
 /** M4: Keeps `IStandaloneDiffEditor` and its two models stable across entry switches and live active-tab edits. */
-function SqlHistoryDiffPreview({ original, modified, dialect, activeTabName }: {
+function SqlHistoryDiffPreview({ original, modified, dialect, activeTabName, sideBySide, onSideBySideChange }: {
   readonly original: string
   readonly modified: string
   readonly dialect: QueryHistoryDialect
   readonly activeTabName: string
+  readonly sideBySide: boolean
+  readonly onSideBySideChange: (next: boolean) => void
 }) {
   const { monaco, editorOptions } = useWorkbench()
   const hostRef = useRef<HTMLDivElement | null>(null)
   const diffRef = useRef<Monaco.editor.IStandaloneDiffEditor | null>(null)
   const modelsRef = useRef<ReturnType<typeof ownDiffEditor> | null>(null)
   const initialRef = useRef({ original, modified, language: dialect === 'bigquery' ? 'googlesql' : 'sql' })
-  const [sideBySide, setSideBySide] = useState(true)
+  const sideBySideRef = useRef(sideBySide)
+  sideBySideRef.current = sideBySide
   const layoutId = useId()
   const language = dialect === 'bigquery' ? 'googlesql' : 'sql'
   const canUseMonacoDiff = !!monaco?.editor && typeof monaco.editor.createDiffEditor === 'function'
@@ -134,7 +137,7 @@ function SqlHistoryDiffPreview({ original, modified, dialect, activeTabName }: {
     const opts = editorOptions.getSnapshot()
     const diff = monaco.editor.createDiffEditor(container, {
       readOnly: true,
-      renderSideBySide: sideBySide,
+      renderSideBySide: sideBySideRef.current,
       // The switch says which view shows, so a narrow pane keeps the one chosen rather than going inline by itself.
       useInlineViewWhenSpaceIsLimited: false,
       automaticLayout: true,
@@ -185,7 +188,7 @@ function SqlHistoryDiffPreview({ original, modified, dialect, activeTabName }: {
   return <div className="qh-diff-wrap">
     <div className="qh-diff-bar">
       <span className="qh-diff-label">History entry vs. <strong>{activeTabName}</strong></span>
-      <Segmented id={layoutId} label="Diff layout" value={sideBySide ? 'split' : 'inline'} onChange={value => setSideBySide(value === 'split')}
+      <Segmented id={layoutId} label="Diff layout" value={sideBySide ? 'split' : 'inline'} onChange={value => onSideBySideChange(value === 'split')}
         segments={[{ value: 'split', label: 'Side by side' }, { value: 'inline', label: 'Inline' }]} />
     </div>
     {canUseMonacoDiff
@@ -291,6 +294,7 @@ export default function QueryHistoryPanel({ documentId }: { readonly documentId:
   // M4: Track document list so activeSqlDoc updates live when tabs open, close, or rename.
   const docsSnapshot = useServiceSelector(documents, snapshot => snapshot.documents)
   const [diffDocRevision, setDiffDocRevision] = useState(0)
+  const [diffSideBySide, setDiffSideBySide] = useState(true)
   const [clearConfirmOpen, setClearConfirmOpen] = useState(false)
   const [errorPopoverOpen, setErrorPopoverOpen] = useState(false)
   const [searchInput, setSearchInput] = useState(state.filters.search)
@@ -521,6 +525,7 @@ export default function QueryHistoryPanel({ documentId }: { readonly documentId:
         <button
           type="button"
           className="document-verb"
+          disabled={state.loading}
           title="Refresh history"
           onClick={() => void queryHistory.refresh()}
         >
@@ -822,9 +827,7 @@ export default function QueryHistoryPanel({ documentId }: { readonly documentId:
               </ScrollStrip>
 
               <div className="qh-editor-slot">
-                {state.selectedSqlLoading ? (
-                  <div className="qh-loading">Decrypting SQL…</div>
-                ) : state.selectedSqlError ? (
+                {state.selectedSqlError && !state.selectedSqlLoading ? (
                   <EmptyState icon="error" title="Could not read SQL" detail={state.selectedSqlError} />
                 ) : state.diffMode && activeSqlDoc ? (
                   <SqlHistoryDiffPreview
@@ -832,6 +835,8 @@ export default function QueryHistoryPanel({ documentId }: { readonly documentId:
                     modified={activeSqlDoc.text}
                     dialect={selectedEntry.dialect}
                     activeTabName={activeSqlDoc.name}
+                    sideBySide={diffSideBySide}
+                    onSideBySideChange={setDiffSideBySide}
                   />
                 ) : (
                   <ReadOnlySqlPreview
@@ -839,6 +844,16 @@ export default function QueryHistoryPanel({ documentId }: { readonly documentId:
                     dialect={selectedEntry.dialect}
                     ariaLabel="Query history SQL preview"
                   />
+                )}
+                {state.selectedSqlLoading && (
+                  <div
+                    className="qh-loading"
+                    role="status"
+                    aria-live="polite"
+                    style={{ position: 'absolute', inset: 0, zIndex: 1, background: 'var(--varia-editor-background)', opacity: 0.9 }}
+                  >
+                    Decrypting SQL…
+                  </div>
                 )}
               </div>
             </>

@@ -2,6 +2,7 @@ import { useCallback, useLayoutEffect, useMemo, useRef, useState, type FocusEven
 import { displayText } from '../../../shared/explorer/refs.ts'
 import { nameEnds } from '../../../shared/server-name.ts'
 import { useServiceSelector, useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
+import { observeResize } from '../core/windows'
 import { useCommandEnabled, useCommandsEnabled, useKeybindingLabel } from '../core/useCommand'
 import type { CommandArgs, CommandId } from '../core/types'
 import type { IconId } from '../../../shared/icons'
@@ -170,7 +171,19 @@ function ExplorerFooter({ servers, live, children }: { readonly servers: number;
   root ??= explorer.rootIds.length ? explorer.node(explorer.rootIds[0]) : undefined
   const health = useExplorerLiveHealth(liveData, root?.connectionId)
   const footer = useRef<HTMLDivElement>(null)
-  const words = health ? explorerLiveWords(health, root?.label, (footer.current?.clientWidth ?? 400) < 300) : undefined
+  const [footerWidth, setFooterWidth] = useState(400)
+  useLayoutEffect(() => {
+    const element = footer.current
+    if (!element) return
+    const measure = () => {
+      const width = element.clientWidth
+      if (width > 0) setFooterWidth(prev => prev === width ? prev : width)
+    }
+    measure()
+    const watch = observeResize(element, measure)
+    return () => watch.dispose()
+  }, [])
+  const words = health ? explorerLiveWords(health, root?.label, footerWidth < 300) : undefined
   return <div className="explorer-footer" ref={footer} onMouseDown={keepTreeFocus}>
     {fresh && <span className="explorer-freshness" title={displayText(fresh.label)}>
       <bdi className="explorer-freshness-scope">{scope}</bdi>

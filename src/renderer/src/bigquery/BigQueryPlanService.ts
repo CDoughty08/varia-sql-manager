@@ -22,6 +22,8 @@ export interface BigQueryPlanSnapshot {
   readonly tabs: Readonly<Record<string, BigQueryPlanTabState>>
 }
 
+const maxRetainedStatementPlans = 24
+
 export class BigQueryPlanService extends SnapshotStore<BigQueryPlanSnapshot> implements Disposable, CustomDocumentProvider {
   readonly kind = 'bigQueryPlan' as const
   readonly saves = false
@@ -33,8 +35,9 @@ export class BigQueryPlanService extends SnapshotStore<BigQueryPlanSnapshot> imp
   private readonly stop: () => void
   private readonly targetBindings: CustomDocumentTargets
   private disposed = false
-  // The existing LRU skips large plans. Hand one response straight to the next viewer, never keep a plan per tab.
+  // The existing LRU skips large plans or can evict while other plans open; retain active open tab plans until closed/disconnected.
   private pending?: { connectionId: string; revision: number; plan: BigQueryJobPlan }
+  private readonly retainedPlans = new Map<string, { readonly connectionId: string; readonly revision: number; readonly plan: BigQueryJobPlan }>()
 
   constructor(
     private readonly documents: Pick<DocumentService, 'openCustom' | 'registerProvider' | 'activate' | 'subscribe'> & Partial<Pick<DocumentService, 'get'>> & { getSnapshot(): { activeId: string } },
@@ -115,15 +118,45 @@ export class BigQueryPlanService extends SnapshotStore<BigQueryPlanSnapshot> imp
     writeBigQueryPlanCache(key, connectionId, plan)
     this.pending = { connectionId, revision, plan }
     const id = this.show({ connectionId, jobId, location, reveal: { key, revision } })
-    if (this.get(id)?.reveal?.revision !== revision || this.documents.getSnapshot().activeId !== id) return false
+    if (this.get(id)?.reveal?.revision !== revision || this.documents.getSnapshot().activeId !== id) {
+      if (this.pending?.revision === revision) this.pending = undefined
+      return false
+    }
+    this.retainOpenPlan(id, { connectionId, revision, plan })
     // Activation alone leaves a reused tab behind a popout or another maximized group.
     this.options.revealDocument?.(id)
     this.focus(id)
     return true
   }
 
-  statementPlan(reveal: NonNullable<BigQueryPlanTabState['reveal']>) {
-    return this.pending?.revision === reveal.revision ? this.pending.plan : readBigQueryPlanCache(reveal.key)
+  private retainOpenPlan(id: string, entry: { readonly connectionId: string; readonly revision: number; readonly plan: BigQueryJobPlan }): void {
+    this.retainedPlans.delete(id)
+    this.retainedPlans.set(id, entry)
+    while (this.retainedPlans.size > maxRetainedStatementPlans) {
+      const oldest = this.retainedPlans.keys().next().value as string | undefined
+      if (!oldest) break
+      this.retainedPlans.delete(oldest)
+    }
+  }
+
+  statementPlan(reveal: NonNullable<BigQueryPlanTabState['reveal']>, documentId?: string) {
+    if (this.pending?.revision === reveal.revision) return this.pending.plan
+    if (documentId) {
+      const retained = this.retainedPlans.get(documentId)
+      if (retained?.revision === reveal.revision) {
+        this.retainedPlans.delete(documentId)
+        this.retainedPlans.set(documentId, retained)
+        return retained.plan
+      }
+    }
+    for (const [id, retained] of this.retainedPlans.entries()) {
+      if (retained.revision === reveal.revision) {
+        this.retainedPlans.delete(id)
+        this.retainedPlans.set(id, retained)
+        return retained.plan
+      }
+    }
+    return readBigQueryPlanCache(reveal.key)
   }
 
   mounted(revision: number) {
@@ -134,6 +167,9 @@ export class BigQueryPlanService extends SnapshotStore<BigQueryPlanSnapshot> imp
     if (this.reading?.job.connectionId === connectionId || this.get(this.documents.getSnapshot().activeId)?.connectionId === connectionId)
       this.retire()
     if (this.pending?.connectionId === connectionId) this.pending = undefined
+    for (const [id, entry] of [...this.retainedPlans.entries()]) {
+      if (entry.connectionId === connectionId) this.retainedPlans.delete(id)
+    }
     clearBigQueryPlanCacheForConnection(connectionId)
   }
 
@@ -145,6 +181,7 @@ export class BigQueryPlanService extends SnapshotStore<BigQueryPlanSnapshot> imp
     if (existing) {
       if (existing.reveal || params.reveal) {
         if (existing.reveal) this.mounted(existing.reveal.revision)
+        this.retainedPlans.delete(existing.id)
         this.publish({ tabs: { ...this.getSnapshot().tabs, [existing.id]: { ...params, id: existing.id } } })
       }
       this.documents.activate(existing.id)
@@ -183,6 +220,7 @@ export class BigQueryPlanService extends SnapshotStore<BigQueryPlanSnapshot> imp
 
   closed(id: string): void {
     this.targetBindings.forget(id)
+    this.retainedPlans.delete(id)
     const current = this.getSnapshot().tabs
     if (!(id in current)) return
     const tab = current[id], job = this.reading?.job
@@ -199,6 +237,7 @@ export class BigQueryPlanService extends SnapshotStore<BigQueryPlanSnapshot> imp
     this.stop()
     this.retire()
     this.pending = undefined
+    this.retainedPlans.clear()
     this.registration.dispose()
   }
 }

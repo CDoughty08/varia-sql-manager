@@ -422,6 +422,24 @@ const EMPTY_HYGIENE_STORE = {
   getSnapshot: () => new Map<string, { readonly hints: readonly unknown[] }>()
 }
 
+const seenReadOnlyBlockedByDocs = new WeakMap<object, Map<string, number>>()
+
+function readOnlyBlockedSeenMap(documents: { subscribe?(listener: () => void): () => void; getSnapshot?(): { readonly documents: readonly { readonly id: string }[] } }): Map<string, number> {
+  let map = seenReadOnlyBlockedByDocs.get(documents)
+  if (!map) {
+    map = new Map()
+    seenReadOnlyBlockedByDocs.set(documents, map)
+    documents.subscribe?.(() => {
+      if (map!.size === 0 || typeof documents.getSnapshot !== 'function') return
+      const openIds = new Set(documents.getSnapshot().documents.map(doc => doc.id))
+      for (const id of [...map!.keys()]) {
+        if (!openIds.has(id)) map!.delete(id)
+      }
+    })
+  }
+  return map
+}
+
 /**
  * A query document's own bar holds Execute (morphing to Cancel with live elapsed time while running), the anchored
  * Execution Scope pill, the unified Plan ▾ menu, Client Statistics and the connection pickers, mounted inside the SQL
@@ -441,20 +459,21 @@ export default function QueryBar({ tabId, onActivate }: { tabId?: string; onActi
   const tranCount = useServiceSelector(queries, snapshot => snapshot[queryKey]?.transaction?.tranCount)
   const readOnlyBlocked = useServiceSelector(queries, snapshot => (tabId ?? tab?.id) ? snapshot[(tabId ?? tab?.id)!]?.readOnlyBlocked : undefined)
   const [lockPopoverOpen, setLockPopoverOpen] = useState(false)
-  const lastBlockedAt = useRef<number | undefined>(undefined)
   useEffect(() => {
+    const seen = readOnlyBlockedSeenMap(documents)
+    if (!queryKey) return
     if (busy || running) {
       if (lockPopoverOpen) setLockPopoverOpen(false)
       return
     }
-    if (readOnlyBlocked && readOnlyBlocked.at !== lastBlockedAt.current) {
-      lastBlockedAt.current = readOnlyBlocked.at
+    if (readOnlyBlocked && readOnlyBlocked.at !== seen.get(queryKey)) {
+      seen.set(queryKey, readOnlyBlocked.at)
       setLockPopoverOpen(true)
-    } else if (!readOnlyBlocked && lastBlockedAt.current !== undefined) {
-      lastBlockedAt.current = undefined
+    } else if (!readOnlyBlocked && seen.has(queryKey)) {
+      seen.delete(queryKey)
       setLockPopoverOpen(false)
     }
-  }, [readOnlyBlocked, busy, running, lockPopoverOpen])
+  }, [documents, queryKey, readOnlyBlocked, busy, running, lockPopoverOpen])
   const scope = useExecutionScope(tabId)
   const isMulti = !!tab?.multiMode
   const isCross = tab?.multiMode === 'cross'
