@@ -21,6 +21,8 @@ default. While off, pinned tabs still reopen, and a close asks about unsaved cha
 - View › Reload Window keeps the same tabs a close would (all eligible text tabs with restore on, only pinned ones with
   it off), using the text as the page unloads, edits made during a pending reload included. Queries reopen disconnected
   before eligible targets reconnect.
+- While SSIS Studio reopens saved solutions and tabs, you can work in SQL Workbench. Closing Varia or choosing
+  **Reload Window** waits for SSIS Studio to finish before saving the tabs, pins and editor groups again.
 - Queries reopen with output hidden. Showing it again uses your last [output position and sizes](editor-groups.md#in-the-editor).
   The session keeps no output preferences, results or Plan History document. Restoring a query never reopens a
   closed Query Editor panel or takes the foreground from Object Explorer. The query shown after a start has the keyboard,
@@ -32,13 +34,16 @@ default. While off, pinned tabs still reopen, and a close asks about unsaved cha
 
 - Every text tab (queries, and XML, JSON and plan values opened from results) in strip order, with which are pinned
   (first in their group) and which is active.
+- Each query returns to its caret line and column and first visible line when you first view it, including both
+  panes of a split Cross-Engine query. Selections are cleared. If the file is shorter, the position stays within
+  the new text. Near the session size limit, keeping tabs takes priority over keeping positions.
 - The editor groups of the kept tabs (docs/editor-groups.md, *Persistence*): splits, sizes, each group's
   shown tab, requested pinned and unpinned stack heights, and open OS query popout windows (`windows` in
   `EditorGroupsLayout`, each with its full Dockview split tree, `tabRows`, active group, and zoom-independent screen DIP
   bounds; legacy floating groups in a pre-upgrade session fold into the grid on load). All-popped-out layouts (0 groups
   in the main window) restore cleanly, and a saved OS query window whose display is disconnected docks its tabs directly
   into the main window. A single docked group is kept when its stack heights differ from the default one row.
-- Untitled or unsaved tabs keep their text and unsaved state. A file-backed query recovered after deleting all its text still needs saving. A clean tab with a file keeps only the path and rereads it
+- Untitled or unsaved tabs keep their text and unsaved state. A file-backed query recovered after deleting all its text still needs saving. A clean tab keeps the file path and rereads the text
   (a missing file is named in a notice). An unsaved tab whose file is gone reopens with its text, without the file.
 - A kept buffer with a file carries the disk fingerprint it was based on; with external-change detection on, saving asks
   before replacing newer disk contents. Recover Unsaved Documents uses the same check for AutoRecover copies. Older copies

@@ -1,6 +1,6 @@
 import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
-import { themePreviewSchema } from '../shared/theme/choice'
+import { currentThemePatch, themePreviewSchema } from '../shared/theme/choice'
 import { hexColor, nativeOverlay, opaqueHex } from '../shared/theme/color'
 import { createProblem, defaultThemePreference, limitProblems, quote, starterTheme, themeIdFromFileName, themeLimits, themePreferencePatchSchema } from '../shared/theme/format'
 import { builtinThemes } from '../shared/theme/palette'
@@ -87,6 +87,7 @@ export class AppearanceService {
   private unsaved = false
   private message: string | undefined
   private noticeId = 0
+  private modeChoiceId = 0
   private current: ThemeState
   private fingerprint: string
   private listeners = new Set<(state: ThemeState) => void>()
@@ -143,10 +144,15 @@ export class AppearanceService {
 
   /** Applies a validated patch; ids must name usable themes that support the slot's type. Persists explicit choices only. */
   async setPreference(value: unknown): Promise<ThemeState> {
-    const patch = themePreferencePatchSchema.parse(value)
+    const { expectedModeChoiceId, ...patch } = themePreferencePatchSchema.parse(value)
     return this.enqueue(async () => {
+      // A native menu choice may have been queued ahead of Apply but not yet published to the renderer.
+      const next = currentThemePatch(patch, expectedModeChoiceId, this.modeChoiceId)
+      if (!next) return this.current
       if (!this.complete) { await this.scanAll(); this.update() }
-      return this.choose(patch)
+      // Only direct mode commands supersede a draft. Repeat choices also need to reach Options.
+      if (next.mode && !next.darkTheme && !next.lightTheme && expectedModeChoiceId === undefined) this.modeChoiceId++
+      return this.choose(next)
     })
   }
 
@@ -332,7 +338,7 @@ export class AppearanceService {
     const themes = [...this.catalogue.values()].map(item => item.summary)
       .sort((a, b) => (a.source === b.source ? 0 : a.source === 'builtin' ? -1 : 1) || compareText(a.name.toLowerCase(), b.name.toLowerCase()) || compareText(a.id, b.id))
     return {
-      preference: { ...this.preference }, active: (resolution ?? builtinResolutions[type]).theme, fallback, themes,
+      modeChoiceId: this.modeChoiceId, preference: { ...this.preference }, active: (resolution ?? builtinResolutions[type]).theme, fallback, themes,
       problems: shown, problemsOmitted: omitted, ...(notice && { notice }), noticeId: this.noticeId
     }
   }

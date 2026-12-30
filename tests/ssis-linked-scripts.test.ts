@@ -19,6 +19,8 @@ import type { Workbench } from '../src/renderer/src/core/workbench'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import ScriptBindingInspector from '../src/renderer/src/ssis-studio/ScriptBindingInspector'
 import ScriptEditorTab, { type ScriptEditorApi } from '../src/renderer/src/ssis-studio/ScriptEditorTab'
+import Toolbox from '../src/renderer/src/ssis-studio/canvas/Toolbox'
+import DataFlowToolbox from '../src/renderer/src/ssis-studio/canvas/DataFlowToolbox'
 import SolutionExplorer from '../src/renderer/src/ssis-studio/SolutionExplorer'
 import { workbenchFixture } from './fixtures/workbench'
 
@@ -1219,8 +1221,12 @@ describe('PR 6A UI — SolutionExplorer, ScriptBindingInspector & ScriptEditorTa
     expect(inspector?.closest('.ssis-script-inspector-slot')?.hasAttribute('hidden')).toBe(false)
 
     // Clicking Detach to Local Copy MUST reopen a fresh session on newSourcePath and close the old shared sessionId!
-    const detachBtn = host.querySelector<HTMLButtonElement>('.ssis-detach-btn')!
-    await act(async () => { detachBtn.click() })
+    // Exactly one Detach button (in the toolbar, not duplicated inside ScriptBindingInspector).
+    const detachBtns = [...host.querySelectorAll<HTMLButtonElement>('button')].filter(b => b.textContent?.includes('Detach to Local Copy'))
+    expect(detachBtns).toHaveLength(1)
+    expect(detachBtns[0]?.closest('.ssis-script-actions')).not.toBeNull()
+    expect(inspector?.textContent).not.toContain('Detach to Local Copy')
+    await act(async () => { detachBtns[0]!.click() })
     expect(detachSharedScript).toHaveBeenCalledTimes(1)
     expect(openScript).toHaveBeenCalledWith(expect.objectContaining({
       projectId: 'proj-1',
@@ -1257,5 +1263,117 @@ describe('PR 6A UI — SolutionExplorer, ScriptBindingInspector & ScriptEditorTa
 
     // The scan finds slots: there is something to bind, so the panel opens by itself.
     expect((await open(async () => ({ ok: true, value: sampleContractScan }))).panelOpen()).toBe(true)
+  })
+
+  it('labels a standalone shared script as Shared, omits Detach buttons and omits Contract ready when there are no slots (UI-270)', async () => {
+    const emptyContract: SsisScriptScanContractView = {
+      ...sampleContractScan,
+      contract: { inputs: [], outputs: [], inputColumns: [], outputColumns: [] },
+      variableBindings: {},
+      inputColumnBindings: {},
+      outputColumnBindings: {},
+      diagnostics: []
+    }
+    const standaloneSession: SsisScriptEditorSession = {
+      ...linkedSession,
+      sessionId: 'sess-shared-unused',
+      packageId: undefined,
+      packageName: '',
+      targetId: undefined,
+      scriptName: 'SharedAuditHelper',
+      sourcePath: 'shared-scripts/SharedAuditHelper',
+      isLinked: true,
+      sharedUsageSummary: 'Unused shared script',
+      sharedUsages: []
+    }
+    const api: ScriptEditorApi = {
+      updateScriptDocument: vi.fn().mockResolvedValue({ ok: true, value: { sessionId: standaloneSession.sessionId, version: 1, fileCount: 1 } }),
+      saveScriptFile: vi.fn().mockResolvedValue({ ok: true, value: { saved: true, version: 1 } }),
+      scriptDiagnostics: vi.fn().mockResolvedValue({ ok: true, value: { sessionId: standaloneSession.sessionId, version: 1, items: [] } }),
+      scriptComplete: vi.fn().mockResolvedValue({ ok: true, value: { items: [], isIncomplete: false } }),
+      scriptHover: vi.fn().mockResolvedValue({ ok: true, value: null }),
+      scriptDefinition: vi.fn().mockResolvedValue({ ok: true, value: null }),
+      buildScriptTierA: vi.fn().mockResolvedValue({ ok: true, value: { ok: true, diagnostics: [], warnings: [], elapsedMs: 1 } }),
+      buildScriptTierB: vi.fn().mockResolvedValue({ ok: true, value: { ok: true, diagnostics: [], warnings: [], elapsedMs: 1 } }),
+      setScriptTier: vi.fn().mockResolvedValue({ ok: true, value: { tier: 'tierA', targetFramework: 'net472', runtimeDeployment: 'frameworkDependent', proxyDeliveryMode: 'verifiedCache' } }),
+      closeScriptSession: vi.fn().mockResolvedValue({ ok: true, value: undefined }),
+      scanScriptContract: vi.fn().mockResolvedValue({ ok: true, value: emptyContract }),
+      updateScriptBindings: vi.fn().mockResolvedValue({ ok: true, value: emptyContract }),
+      detachSharedScript: vi.fn().mockResolvedValue({ ok: true, value: { newSourcePath: '', newVstaProjectName: '', copiedFiles: [] } })
+    }
+
+    const host = mount(
+      createElement(WorkbenchProvider, {
+        workbench,
+        children: createElement(ScriptEditorTab, {
+          session: standaloneSession,
+          api,
+          initialContractScan: emptyContract,
+          sharedUsageSummary: 'Unused shared script',
+          sharedUsages: []
+        })
+      })
+    )
+    await act(async () => { await Promise.resolve() })
+
+    // Open Bindings explicitly to inspect its wording.
+    const bindingsBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.trim() === 'Bindings')!
+    act(() => { bindingsBtn.click() })
+
+    const inspector = host.querySelector('aside[aria-label="Script Binding Contract Inspector"]')!
+    expect(host.textContent).toContain('Unused shared script')
+    expect(inspector.querySelector('.ssis-binding-header .ssis-pill')?.textContent).toContain('Shared')
+    expect(inspector.querySelector('.ssis-binding-header .ssis-pill')?.textContent).not.toContain('Linked')
+    expect(inspector.textContent).not.toContain('Contract ready')
+    expect(host.textContent).not.toContain('Detach to Local Copy')
+
+    // Standalone shared script that IS used by packages still shows Shared and offers no Detach.
+    const usedStandaloneHost = mount(
+      createElement(WorkbenchProvider, {
+        workbench,
+        children: createElement(ScriptEditorTab, {
+          session: { ...standaloneSession, sessionId: 'sess-shared-used', sourcePath: 'shared-scripts/UsedHelper' },
+          api,
+          initialContractScan: sampleContractScan,
+          sharedUsageSummary: 'Used by 3 packages across 2 projects',
+          sharedUsages: sampleSharedEntries[0].usages
+        })
+      })
+    )
+    await act(async () => { await Promise.resolve() })
+    expect(usedStandaloneHost.querySelector('.ssis-binding-header .ssis-pill')?.textContent).toContain('Shared')
+    expect(usedStandaloneHost.textContent).not.toContain('Detach to Local Copy')
+
+    // Toolboxes also label Solution Library shared scripts as Shared (not Linked).
+    const unusedEntry: SsisSharedScriptIndexEntry = {
+      ...sampleSharedEntries[0],
+      name: 'SharedAuditHelper',
+      sourcePath: 'shared-scripts/SharedAuditHelper',
+      packageCount: 0,
+      projectCount: 0,
+      usageSummary: 'Unused shared script',
+      usages: []
+    }
+    const cfHost = mount(createElement(WorkbenchProvider, {
+      workbench,
+      children: createElement(Toolbox, {
+        sharedScripts: [unusedEntry],
+        onInsert: () => {},
+        onInsertSharedScript: () => {}
+      })
+    }))
+    const cfBadge = cfHost.querySelector('[data-ssis-toolbox-shared-script] .ssis-toolbox-vendor-badge')
+    expect(cfBadge?.textContent).toBe('Shared')
+
+    const dfHost = mount(createElement(WorkbenchProvider, {
+      workbench,
+      children: createElement(DataFlowToolbox, {
+        sharedScripts: [{ ...unusedEntry, kind: 'scriptComponent' }],
+        onInsert: () => {},
+        onInsertSharedScript: () => {}
+      })
+    }))
+    const dfBadge = dfHost.querySelector('[data-ssis-df-toolbox-shared-script] .ssis-toolbox-vendor-badge')
+    expect(dfBadge?.textContent).toBe('Shared')
   })
 })

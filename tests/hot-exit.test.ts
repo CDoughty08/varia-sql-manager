@@ -2,6 +2,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { RestoredSession, SessionWrite, SqlFile, VariaApi } from '../src/shared/contracts'
 import { documentMaxChars, sessionLimits } from '../src/shared/files/session'
 import { FileService } from '../src/renderer/src/services/files'
+import { CommandService } from '../src/renderer/src/core/commands'
+import type { Workbench } from '../src/renderer/src/core/workbench'
+import { windowContribution } from '../src/renderer/src/contributions/window'
 import type { QueryService } from '../src/renderer/src/services/queries'
 import { jsonStringUtf8Bytes, keptSession, reloadSession, requireKeptPins, restoreSession, utf8ByteLength, type KeptSessionCache } from '../src/renderer/src/services/session'
 import { TabRenameService } from '../src/renderer/src/services/tab-rename'
@@ -9,13 +12,13 @@ import { TargetService } from '../src/renderer/src/services/targets'
 import { ConnectionTargetService } from '../src/renderer/src/services/connection-targets'
 import { connectionDefaults } from '../src/shared/connections'
 import { connectionWorkspaceSchema } from '../src/shared/connection-targets'
-import { documentFixture } from './fixtures/documents'
+import { deferred, documentFixture, TestEditor } from './fixtures/documents'
 
 const cleanups: (() => void)[] = []
 afterEach(() => { cleanups.splice(0).forEach(cleanup => cleanup()) })
 const file = (name: string, id = name): SqlFile => ({ id, name, path: `C:/q/${name}`, encoding: 'utf8', readOnly: false })
 
-function fixture(options: { hotExit?: boolean; budget?: number; connectionTargets?: ConnectionTargetService } = {}) {
+function fixture(options: { hotExit?: boolean; budget?: number; connectionTargets?: ConnectionTargetService; ssis?: () => Parameters<typeof keptSession>[2] } = {}) {
   const doc = documentFixture()
   const kept: SessionWrite[] = []
   const api = {
@@ -31,7 +34,7 @@ function fixture(options: { hotExit?: boolean; budget?: number; connectionTarget
   const servers: Record<string, string> = { 'server-a': 'sql01' }
   const state = { hotExit: options.hotExit ?? true }
   const files = new FileService(doc.documents, queries, api, { hotExit: (_final = true, cache?: KeptSessionCache) => state.hotExit || doc.documents.getSnapshot().documents.some(tab => tab.pinned)
-    ? keptSession(doc.documents, id => servers[id], { budget: options.budget, pinnedOnly: !state.hotExit, connectionTargets: options.connectionTargets, cache }) : undefined })
+    ? keptSession(doc.documents, id => servers[id], { budget: options.budget, pinnedOnly: !state.hotExit, connectionTargets: options.connectionTargets, cache, ...options.ssis?.() }) : undefined })
   cleanups.push(() => { files.dispose(); doc.documents.dispose() })
   return { ...doc, api, files, kept, state, queries }
 }
@@ -352,6 +355,99 @@ describe('hot exit', () => {
     expect(await restoreSession({ api: { ...api, hotExit: false }, documents, files })).toBe(0)
     expect(api.takeSession).toHaveBeenCalledTimes(1)
   })
+  it.each([
+    ['close', true], ['close', false], ['reload', true], ['reload', false]
+  ] as const)('waits for pinned SSIS tabs and their layout on a quick %s without holding up SQL (restore all %s)', async (action, restoreAll) => {
+    const release = deferred<void>()
+    const solutionId = crypto.randomUUID(), packageId = crypto.randomUUID()
+    const groups = {
+      root: { type: 'branch' as const, children: [{ type: 'leaf' as const, views: [0], active: 0 }] },
+      orientation: 'HORIZONTAL' as const, width: 800, height: 600, activeGroup: 0
+    }
+    const restored: RestoredSession = {
+      documents: [{ name: 'Query.sql', kind: 'sql', eol: 'lf', dirty: true, text: 'SELECT 1', pinned: true }],
+      activeIndex: 0, problems: [], restoreGeneration: 9, activeWorkspace: 'sql',
+      ssisWorkspaces: [{ token: 'saved', name: 'Sales', kind: 'solution' }], ssisActiveWorkspaceIndex: 0,
+      ssisDocuments: [{ workspaceIndex: 0, kind: 'package', relativePath: 'Sales.dtsx', pinned: true }],
+      ssisActiveIndex: 0, ssisGroups: groups
+    }
+    let installed = false
+    const ssis = () => installed ? {
+      ssisActiveSolutionId: solutionId, hasOpenSsisWorkspaces: true,
+      ssisDocuments: { getSnapshot: () => ({
+        documents: [{ id: 'package', solutionId, packageId, kind: 'package' as const, name: 'Sales', pinned: true, dirty: false }],
+        activeId: 'package', busy: false
+      }) },
+      ssisGroups: { capture: () => groups }
+    } : {}
+    const { documents, files, api, kept, model } = fixture({ ssis, hotExit: restoreAll })
+    const finishSessionRestore = vi.fn<VariaApi['finishSessionRestore']>(async () => ({ ok: true, value: undefined }))
+    const restoreSsisSession = vi.fn(async () => { await release.promise; installed = true })
+    expect(await restoreSession({
+      api: { hotExit: true, takeSession: async () => ({ ok: true, value: restored }), finishSessionRestore },
+      documents, files, restoreSsisSession
+    })).toBe(1)
+    expect(restoreSsisSession).toHaveBeenCalledWith(expect.objectContaining({ ssisWorkspaces: restored.ssisWorkspaces, ssisDocuments: restored.ssisDocuments, ssisGroups: groups }))
+    expect(files.canRun()).toBe(true)
+    const commands = new CommandService()
+    const runRole = vi.fn<VariaApi['runRole']>(async () => ({ ok: true, value: undefined }))
+    const reload = () => reloadSession(documents, () => undefined, { restoreQueries: restoreAll, recoveryId: () => undefined, ...ssis() })
+    const registration = windowContribution({ commands, files } as Workbench, { runRole }, reload)
+    cleanups.push(() => { registration.dispose(); commands.dispose() })
+    const done = action === 'close' ? files.closeWindow(async () => {}) : commands.execute('developer.reloadWindow', undefined, 'menu')
+    await Promise.resolve()
+    expect(finishSessionRestore).not.toHaveBeenCalled()
+    expect(runRole).not.toHaveBeenCalled()
+    expect(api.keepSession).not.toHaveBeenCalled()
+    model(documents.getSnapshot().activeId).edit('SELECT 2')
+    release.resolve()
+    await done
+    expect(finishSessionRestore).toHaveBeenCalledExactlyOnceWith(9)
+    const session = action === 'close' ? kept[0] : runRole.mock.calls[0]?.[1]?.session
+    expect(session).toMatchObject({
+      documents: [{ text: 'SELECT 2', pinned: true }],
+      ssisActiveSolutionId: solutionId,
+      ssisDocuments: [{ solutionId, packageId, kind: 'package', pinned: true }], ssisActiveIndex: 0, ssisGroups: groups
+    })
+    expect(session?.keepAllSsisWorkspaces).toBe(restoreAll ? true : undefined)
+    if (action === 'close') expect(api.closeWindow).toHaveBeenCalledOnce()
+  })
+  it.each(['throw', 'reject'])('contains an SSIS %s and still releases the saved generation for close', async failure => {
+    const { documents, files, api } = fixture()
+    const finishSessionRestore = vi.fn<VariaApi['finishSessionRestore']>(async () => ({ ok: true, value: undefined }))
+    const welcome = vi.fn()
+    expect(await restoreSession({
+      api: { hotExit: true, takeSession: async () => ({ ok: true, value: { documents: [], activeIndex: -1, problems: [], restoreGeneration: 2, ssisRestoreToken: 'saved' } }), finishSessionRestore },
+      documents, files, otherwise: welcome,
+      restoreSsisWorkspace: () => {
+        if (failure === 'throw') throw new Error('SSIS failed')
+        return Promise.reject(new Error('SSIS failed'))
+      }
+    })).toBe(0)
+    expect(welcome).toHaveBeenCalledOnce()
+    await files.closeWindow(async () => {})
+    expect(finishSessionRestore).toHaveBeenCalledExactlyOnceWith(2)
+    expect(api.closeWindow).toHaveBeenCalledOnce()
+  })
+  it('reports a failed restore acknowledgement and releases the queued close even if it arrived during the read', async () => {
+    const reading = deferred<Awaited<ReturnType<VariaApi['takeSession']>>>()
+    const finishing = deferred<Awaited<ReturnType<VariaApi['finishSessionRestore']>>>()
+    const { documents, files, api } = fixture()
+    const reportError = vi.spyOn(files, 'reportError')
+    const restoring = restoreSession({
+      api: { hotExit: true, takeSession: () => reading.promise, finishSessionRestore: () => finishing.promise },
+      documents, files, restoreSsisSession: async () => {}
+    })
+    const closing = files.closeWindow(async () => {})
+    reading.resolve({ ok: true, value: { documents: [], activeIndex: -1, problems: [], restoreGeneration: 1, ssisRestoreToken: 'saved' } })
+    expect(await restoring).toBe(0)
+    expect(api.keepSession).not.toHaveBeenCalled()
+    finishing.resolve({ ok: false, error: 'Cannot confirm this generation.' })
+    await closing
+    expect(reportError).toHaveBeenCalledWith('Cannot confirm this generation.')
+    expect(api.closeWindow).toHaveBeenCalledOnce()
+    expect(files.pendingSessionRestore).toBeUndefined()
+  })
   it('keeps and restores the editor groups by the place of each kept tab', async () => {
     const { documents, files } = fixture()
     const first = documents.create('SQLQuery2.sql', 'SELECT 2', 'master')
@@ -461,6 +557,97 @@ describe('Close All with BigQuery jobs', () => {
     expect(f.documents.get(bq.id)).toBeDefined()
     expect(f.documents.get(other.id)).toBeUndefined()
     expect(f.files.getSnapshot().error).toBe('1 query is still running and stayed open.')
+  })
+})
+
+describe('query positions on hot exit', () => {
+  function view(lineNumber: number, column: number, firstLine: number) {
+    const cursor = { inSelectionMode: true, selectionStart: { lineNumber: 1, column: 1 }, position: { lineNumber, column } }
+    return {
+      cursorState: [cursor, cursor],
+      viewState: { scrollLeft: 200, firstPosition: { lineNumber: firstLine, column: 4 }, firstPositionDeltaTop: -1 },
+      contributionsState: { privateState: 'must stay in memory' }
+    }
+  }
+
+  it('samples the primary caret and viewport again without rereading cached text or displacing a pin', () => {
+    const { documents } = fixture()
+    const query = documents.create('query.sql', 'one\ntwo\nthree', 'master')
+    documents.setPinned(query.id, true)
+    const editor = new TestEditor(), cache: KeptSessionCache = new Map()
+    documents.showIn(editor.asEditor(), query.id)
+    const read = vi.spyOn(documents, 'getText')
+    const capture = (budget?: number) => keptSession(documents, () => undefined, { cache, budget, pinnedOnly: true }).session.documents[0]!
+    editor.viewState = view(1, 3, 1)
+    const first = capture()
+    editor.viewState = view(1, 3, 3)
+    const scrolled = capture()
+    editor.viewState = view(2, 4, 3)
+    const moved = capture()
+    expect(first.position).toEqual({ line: 1, column: 3, firstLine: 1 })
+    expect(scrolled.position).toEqual({ line: 1, column: 3, firstLine: 3 })
+    expect(moved.position).toEqual({ line: 2, column: 4, firstLine: 3 })
+    expect(JSON.stringify(moved)).not.toMatch(/selection|cursorState|privateState|scrollLeft|contributions/i)
+    const bytes = utf8ByteLength(JSON.stringify(moved)) + 2
+    expect(capture(bytes)).toEqual(moved)
+    expect(capture(bytes - 1)).toEqual({ ...moved, position: undefined })
+    expect(read).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps an unseen query through another close, bounds it to reread text and applies it only on first display', () => {
+    const { documents } = fixture()
+    const query = documents.reopen({ name: 'short.sql', kind: 'sql', eol: 'lf', dirty: false, file: file('short.sql'), text: 'one\nx',
+      position: { line: 50, column: 25, firstLine: 20 } })
+    const other = documents.create('other.sql', 'SELECT 1', 'master')
+    const editor = new TestEditor()
+    documents.showIn(editor.asEditor(), other.id)
+    const captured = keptSession(documents, () => undefined).session.documents[0]!
+    expect(captured.position).toEqual({ line: 2, column: 2, firstLine: 2 })
+    expect(captured.text).toBeUndefined()
+    documents.showIn(editor.asEditor(), query.id)
+    const caret = { lineNumber: 2, column: 2 }
+    expect(editor.viewState?.cursorState).toEqual([{ inSelectionMode: false, selectionStart: caret, position: caret }])
+    expect(editor.viewState?.viewState.firstPosition.lineNumber).toBe(2)
+    expect(editor.focused).toBe(0)
+    editor.viewState = view(1, 2, 1)
+    documents.showIn(editor.asEditor(), other.id)
+    documents.showIn(editor.asEditor(), query.id)
+    expect(editor.viewState).toEqual(view(1, 2, 1))
+  })
+
+  it('inserts at an unseen restored caret without losing top padding on first display', () => {
+    const { documents } = fixture()
+    const query = documents.reopen({ name: 'query.sql', kind: 'sql', eol: 'lf', dirty: true, text: 'abc\ndef',
+      position: { line: 1, column: 2, firstLine: 1 } })
+    expect(documents.insertAtCaret(query.id, 'XYZ')).toBe(true)
+    expect(documents.getText(query.id)).toBe('aXYZbc\ndef')
+    const editor = new TestEditor()
+    documents.showIn(editor.asEditor(), query.id)
+    expect(editor.viewState?.viewState.firstPositionDeltaTop).toBe(editor.getTopForLineNumber(1))
+    expect(editor.viewState?.cursorState[0].position).toEqual({ lineNumber: 1, column: 5 })
+  })
+
+  it('restores both split panes independently, preserving top padding and giving explicit navigation priority', () => {
+    const { documents } = fixture()
+    const split = documents.openMultiQuery({ mode: 'cross', targets: [], sql: 'one\ntwo', bigQuerySql: 'three\nfour\nfive' })
+    const a = new TestEditor(), b = new TestEditor()
+    documents.showIn(a.asEditor(), split.id)
+    documents.showIn(b.asEditor(), split.id, 'secondary')
+    a.viewState = view(2, 2, 1)
+    b.viewState = view(3, 4, 2)
+    documents.detachDocument(split.id)
+    const saved = keptSession(documents, () => undefined).session.documents[0]!
+    expect(saved.position).toEqual({ line: 2, column: 2, firstLine: 1 })
+    expect(saved.secondaryPosition).toEqual({ line: 3, column: 4, firstLine: 2 })
+    const next = documents.reopen({ ...saved, text: saved.text! })
+    expect(documents.revealLine(next.id, 1, documents.revision(next.id), 'bigquery')).toBe(true)
+    documents.showIn(a.asEditor(), next.id)
+    documents.showIn(b.asEditor(), next.id, 'secondary')
+    expect(a.viewState?.viewState.firstPositionDeltaTop).toBe(a.getTopForLineNumber(1))
+    expect(a.viewState?.cursorState[0].position).toEqual({ lineNumber: 2, column: 2 })
+    expect(b.viewState?.cursorState[0].position).toEqual({ lineNumber: 3, column: 4 })
+    expect(b.position).toEqual({ lineNumber: 1, column: 1 })
+    expect(b.revealedLine).toBe(1)
   })
 })
 

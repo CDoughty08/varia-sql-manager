@@ -728,9 +728,24 @@ try {
   await expect(peekCard.getByRole('region', { name: 'General', exact: true })).toContainText('Non temporal table')
   await expect(peekCard.getByRole('complementary', { name: 'Vitals', exact: true })).toContainText('12,345')
   // Ctrl+3 (Cmd+3 on macOS) jumps directly to Storage & Layout; Ctrl+2 jumps to Definition.
+  const peekVitals = peekCard.getByRole('complementary', { name: 'Vitals', exact: true })
+  const railWidth = (await peekVitals.boundingBox()).width
   await page.keyboard.press(`${tabKey}+3`)
   await expect(peekCard.getByRole('region', { name: 'Storage', exact: true })).toContainText('12,345')
   await expect(peekCard.getByRole('region', { name: 'Storage', exact: true })).toContainText('2.00 MB')
+  await expect(peekVitals).toContainText('Last modified')
+  await expect(peekVitals).not.toContainText(/12,345|Space allocation|Filegroup|Data compression/)
+  expect((await peekVitals.boundingBox()).width).toBe(railWidth)
+  await page.keyboard.press(`${tabKey}+1`)
+  await expect(peekVitals).toContainText('12,345')
+  await peekCard.getByRole('button', { name: 'Hide Vitals panel', exact: true }).click()
+  await inspectorTab(peekCard, 'Storage & Layout').click()
+  await expect(peekVitals).toBeHidden()
+  await inspectorTab(peekCard, 'Overview').click()
+  await expect(peekVitals).toBeHidden()
+  await peekCard.getByRole('button', { name: 'Show Vitals panel', exact: true }).click()
+  await expect(peekVitals).toContainText('12,345')
+  expect((await peekVitals.boundingBox()).width).toBe(railWidth)
   await page.keyboard.press(`${tabKey}+2`)
   // The definition is in the query editor (Monaco, read-only): typing changes nothing.
   await expect(peekCard.getByRole('tabpanel')).toContainText('CREATE TABLE [dbo].[Orders]')
@@ -1117,6 +1132,8 @@ try {
   // asked for, and the selection (which ORD does not match) stays selected.
   const listings = async () => (await stubCalls()).length
   const listed = await listings()
+  const topOfTree = async () => (await tree().boundingBox()).y
+  const beforeSearch = await topOfTree()
   await searchBox().click()
   // The field shows the controls' 2 px ring inside its edge, around the field rather than the input.
   expect(await explorerSearchField(page).evaluate(element => { const style = getComputedStyle(element); return [style.outlineStyle, style.outlineWidth, style.outlineOffset] })).toEqual(['solid', '2px', '-2px'])
@@ -1131,20 +1148,76 @@ try {
   const splitter = explorerSearchSplitter(page)
   const band = () => page.locator(part.explorerSearch).evaluate(element => ({ share: element.getBoundingClientRect().height / element.parentElement.getBoundingClientRect().height, sized: element.hasAttribute('data-sized') }))
   await expect(splitter).toHaveAttribute('aria-valuetext', 'Fits the results')
+  // When even the controls need to scroll, they stay reachable above the splitter and the footer stays in the pane.
+  const checkShortPane = async (height, checkKeys) => {
+    const paneSearch = page.locator(part.explorerSearch)
+    await paneSearch.evaluate((element, height) => { element.parentElement.style.height = `${height}px` }, height)
+    const bounds = await paneSearch.evaluate(element => {
+      const pane = element.parentElement.getBoundingClientRect(), footer = element.parentElement.lastElementChild.getBoundingClientRect()
+      return { height: pane.height, footerFits: footer.height > 0 && footer.bottom <= pane.bottom + 1, bottom: element.getBoundingClientRect().bottom }
+    })
+    expect(bounds.height).toBeCloseTo(height, 0)
+    expect(bounds.footerFits).toBe(true)
+    const split = await splitter.boundingBox()
+    expect(split.y + split.height).toBeCloseTo(bounds.bottom, 0)
+    for (const control of [paneSearch.getByRole('radio', { name: 'Definitions', exact: true }), searchBox()]) {
+      await control.focus()
+      await expect(control).toBeFocused()
+      await expect(control).toBeInViewport({ ratio: 0.75 })
+      expect((await splitter.boundingBox()).y).toBeCloseTo(split.y, 0)
+    }
+    await checkKeys?.()
+    await paneSearch.evaluate(element => { element.parentElement.style.height = '' })
+    return split.y
+  }
+  // A shorter answer and then no matches leave the tree and the splitter where the first results put them.
+  const belowResults = await topOfTree(), splitAt = (await splitter.boundingBox()).y
+  expect(belowResults).toBeGreaterThan(beforeSearch)
+  await searchBox().fill('ShipOrders')
+  await expect(explorerSearchHits(page)).toHaveCount(1)
+  expect(await topOfTree()).toBeCloseTo(belowResults, 0)
+  await searchBox().fill('ShipOrdersX')
+  await expect(page.getByText('No objects match', { exact: true })).toBeVisible()
+  expect(await topOfTree()).toBeCloseTo(belowResults, 0)
+  expect((await splitter.boundingBox()).y).toBeCloseTo(splitAt, 0)
+  // A fresh search with just one short hit must not grow when the longer no-match hint replaces it.
+  await searchBox().fill('')
+  await expect(splitter).toHaveCount(0)
+  expect(await topOfTree()).toBeCloseTo(beforeSearch, 0)
+  await searchBox().fill('table1')
+  await expect(explorerSearchHits(page)).toHaveCount(1)
+  const belowOne = await topOfTree(), shortSplit = await checkShortPane(100, async () => {
+    // Enter keeps the box visible. Only moving focus down into the list scrolls the controls away.
+    await page.keyboard.press('Enter')
+    await expect(explorerSearchCurrent(page)).toHaveAttribute('title', 'Reveal in Object Explorer: dbo.table1')
+    await expect(searchBox()).toBeFocused()
+    await expect(searchBox()).toBeInViewport({ ratio: 0.75 })
+    await page.keyboard.press('ArrowDown')
+    await expect(explorerSearchCurrent(page)).toBeFocused()
+    await expect(explorerSearchCurrent(page)).toBeInViewport({ ratio: 0.4 })
+    await page.keyboard.press('Escape')
+    await expect(searchBox()).toBeFocused()
+    await expect(searchBox()).toBeInViewport({ ratio: 0.75 })
+  })
+  await searchBox().fill('table1x')
+  await expect(page.getByText('No objects match', { exact: true })).toBeInViewport({ ratio: 1 })
+  expect(await topOfTree()).toBeCloseTo(belowOne, 0)
+  expect(await checkShortPane(100)).toBeCloseTo(shortSplit, 0)
+  expect(await topOfTree()).toBeCloseTo(belowOne, 0)
+  await searchBox().fill('ORD')
+  await expect(explorerSearchHits(page)).toHaveCount(3)
   await splitter.focus()
   await page.keyboard.press('End')
   await expect(splitter).toHaveAttribute('aria-valuenow', '85')
   expect((await band()).share).toBeGreaterThan(0.8)
   await expect(tree()).toBeVisible()
-  // In a pane too short for the header, an 85% band and the footer, the band gives way and the footer stays in the pane.
-  const footerFits = () => page.locator(part.explorerSearch).evaluate(element => {
-    const pane = element.parentElement.getBoundingClientRect(), footer = element.parentElement.lastElementChild.getBoundingClientRect()
-    return footer.height > 0 && footer.bottom <= pane.bottom + 1
-  })
-  await page.locator(part.explorerSearch).evaluate(element => { element.parentElement.style.height = '160px' })
-  await expect.poll(footerFits).toBe(true)
-  await page.locator(part.explorerSearch).evaluate(element => { element.parentElement.style.height = '' })
+  await checkShortPane(160)
   await splitter.focus()
+  await page.keyboard.press('Enter')
+  await expect(splitter).toHaveAttribute('aria-valuetext', 'Fits the results')
+  await expect(splitter).toBeFocused()
+  await page.keyboard.press('End')
+  await expect(splitter).toHaveAttribute('aria-valuenow', '85')
   await page.keyboard.press('ArrowUp')
   await expect(splitter).toHaveAttribute('aria-valuenow', '80')
   const box = await splitter.boundingBox(), column = await page.locator(part.explorerSearch).evaluate(element => { const r = element.parentElement.getBoundingClientRect(); return { top: r.top, height: r.height } })
@@ -1305,12 +1378,20 @@ try {
   await expect.poll(async () => (await active())?.label).toBe('dbo.Orders')
   expect((await active())?.selected).toBe('true')
   await expect(explorerSearchHits(page).first()).toBeFocused()
-  // Escape clears the text and hides the hits; Escape in the empty box returns to the tree.
+  // A click on a result leaves focus in the list, so the next arrow walks hits rather than the tree.
   await searchBox().focus()
+  await explorerSearchHits(page).first().click()
+  await expect(explorerSearchHits(page).first()).toBeFocused()
+  await page.keyboard.press('ArrowDown')
+  await expect(explorerSearchHits(page).nth(1)).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(searchBox()).toBeFocused()
+  // Escape clears the text and hides the hits; Escape in the empty box returns to the tree.
   await page.keyboard.press('Escape')
   await expect(searchBox()).toHaveValue('')
   await expect(searchBox()).toBeFocused()
   await expect(explorerSearchHits(page)).toHaveCount(0)
+  expect(await topOfTree()).toBeCloseTo(beforeSearch, 0)
   await page.keyboard.press('Escape')
   await expect(tree()).toBeFocused()
   // Enter in the box reveals the next hit in the tree and keeps focus in the box, wrapping round; Shift+Enter goes back.

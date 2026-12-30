@@ -1,6 +1,7 @@
 import { remapEditorGroups, type EditorGroupsLayout } from '../../../../shared/editor-groups'
 import type { RestoredSsisDocument, RestoredSsisWorkspace, SsisStudioApi } from '../../../../shared/contracts'
 import type { SsisProjectSummary, SsisWorkspaceSnapshot } from '../../../../shared/ssis-studio/contracts'
+import { nextFrame } from '../../core/frame'
 import type { EditorGroupService } from '../../services/editor-groups'
 import type { SsisDocumentService } from '../SsisDocumentService'
 import type { SsisStudioService } from '../SsisStudioService'
@@ -51,13 +52,6 @@ export interface RestoreSsisSessionDeps {
 
 function normalizeRelCmp(path: string): string {
   return path.replaceAll('\\', '/').replace(/^(?:\.\/)+/, '').toLowerCase()
-}
-
-function waitForNextPaint(): Promise<void> {
-  if (typeof requestAnimationFrame !== 'function') {
-    return new Promise(resolve => { setTimeout(resolve, 0) })
-  }
-  return new Promise(resolve => { requestAnimationFrame(() => resolve()) })
 }
 
 function findProjectByRelativePath(ws: SsisWorkspaceSnapshot, projectRelativePath: string | undefined): SsisProjectSummary | undefined {
@@ -137,7 +131,8 @@ export async function restoreSsisSession(
   let interruptedByUser = false
 
   try {
-    await waitForNextPaint()
+    // A hidden window can stop delivering animation frames while a close is waiting for restore.
+    await new Promise<void>(resolve => nextFrame(resolve))
     if (deps.isDisposed?.() || deps.ssisStudio.getRestoreSeq() !== seq) {
       discardRemaining(0)
       return

@@ -91,6 +91,13 @@ describe('layout stability lint (zero-shift feedback invariant)', () => {
     expect(outsideRefreshDrawer).not.toMatch(/className="[^"]*(?:ssis-designer-error|ssis-df-refresh-notice|ssis-selection-bar)|role="alert"|role="status"/)
   })
 
+  it('mounts no conditional flow-level banners above .ssis-problems-list in ProblemsPanel.tsx', () => {
+    const src = read('src', 'renderer', 'src', 'ssis-studio', 'ProblemsPanel.tsx')
+    const between = sliceBetween(src, '<ToolbarOverflow />', 'className={`ssis-problems-list', 'ProblemsPanel.tsx')
+    expect(between).not.toMatch(/ssis-problems-banners|ssis-problem-banner|role="alert"|role="status"/)
+    expect(src).toContain('<StateChipPopover')
+  })
+
   it('mounts no failure or outcome between the toolbar and the grid of Variables, Project.params and Env Matrix, and no failure above the results of Find in Solution', () => {
     for (const [file, start] of [['VariablesDock.tsx', '<ToolbarOverflow />'], ['ProjectParamsTab.tsx', '<ToolbarOverflow />'], ['EnvMatrixTab.tsx', '<ToolbarOverflow />']] as const) {
       const src = read('src', 'renderer', 'src', 'ssis-studio', file)
@@ -255,7 +262,8 @@ describe('layout stability lint (zero-shift feedback invariant)', () => {
     expect(src).not.toMatch(/className="[^"]*ssis-notice/)
     expect(src).toContain('<StateChipPopover')
     for (const [start, end, label] of [
-      ['return <div className="ssis-references ssis-env-editor">', 'role="toolbar"', 'SsisEnvironmentEditor'],
+      ['const tools = <div className="ssis-environment-actions"', 'className="ssis-references ssis-env-editor"', 'Environment actions and panels'],
+      ['className="ssis-references ssis-env-editor"', 'role="toolbar"', 'SsisEnvironmentEditor'],
       ['return <div className="ssis-references ssis-folder-actions">', 'role="toolbar"', 'SsisFolderActions'],
       ['return <div className="ssis-references ssis-param-bindings">', 'role="toolbar"', 'SsisParameterBindings']
     ] as const) {
@@ -393,13 +401,14 @@ describe('layout stability lint (zero-shift feedback invariant)', () => {
     expect(css).toMatch(new RegExp(`${label}GrayText; \\}`))
   })
 
-  it('keeps Query History header, filter bar, detail toolbar, metadata bar, and diff bar single-row without wrapping in styles.css', () => {
+  it('keeps the Query History header stable and its controls on non-wrapping rows', () => {
     const css = read('src', 'renderer', 'src', 'styles.css').replace(/\/\*[\s\S]*?\*\//g, '')
     const panel = read('src', 'renderer', 'src', 'history', 'QueryHistoryPanel.tsx')
     for (const name of ['qh-filters', 'qh-detail-toolbar', 'qh-detail-meta']) {
       expect(panel).toContain(`<ScrollStrip className="${name}"`)
     }
-    for (const selector of ['.qh-header', '.qh-header-left', '.scroll-strip-content', '.qh-diff-bar']) {
+    expect(panel).toContain('<ScrollStrip className="qh-header-left"')
+    for (const selector of ['.qh-panel .document-header', '.qh-panel .document-heading', '.qh-header-actions', '.scroll-strip-content', '.qh-diff-bar']) {
       const rule = css.match(new RegExp(`^\\${selector} \\{([^}]*)\\}`, 'm'))
       expect(rule?.[1], `${selector} rule`).toBeDefined()
       expect(rule?.[1], `${selector} must not flex-wrap`).not.toMatch(/\bflex-wrap:\s*wrap\b/)

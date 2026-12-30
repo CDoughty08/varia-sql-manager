@@ -1459,7 +1459,9 @@ describe('PR 3 — Durable SSIS Session Stores', () => {
       await flushMicrotasks(4)
       const heldName = second.host.querySelector('.ssis-dock-pkg-name.warn')
       expect(heldName?.textContent).toBe('Main.dtsx')
+      expect(heldName?.getAttribute('title')).toContain('Main.dtsx')
       expect(heldName?.getAttribute('title')).toContain('Other.dtsx')
+      expect(second.host.querySelector('.ssis-dock-title')?.textContent).toBe('Variables')
       expect(loadVariables).toHaveBeenCalledTimes(1)
       const remountedInput = second.host.querySelector('input[aria-label="Value for RowCount"]') as HTMLInputElement
       expect(remountedInput.value).toBe('250')

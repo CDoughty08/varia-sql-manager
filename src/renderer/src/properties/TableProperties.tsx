@@ -379,9 +379,12 @@ function PreviewRowsTab({ state, part, connected, service }: {
   </div>
 }
 
-function TableVitals({ model }: { readonly model: TablePropertiesModel }) {
-  const spaceRatio = useMemo(() => tableSpaceRatio(model.storage), [model.storage])
-  const facts = useMemo(() => tableVitalsFacts(model), [model])
+function TableVitals({ model, storageShown }: { readonly model: TablePropertiesModel; readonly storageShown: boolean }) {
+  const spaceRatio = useMemo(() => storageShown ? undefined : tableSpaceRatio(model.storage), [model.storage, storageShown])
+  const facts = useMemo(() => {
+    const all = tableVitalsFacts(model)
+    return storageShown ? all.filter(fact => fact.id !== 'filegroup' && fact.id !== 'compression') : all
+  }, [model, storageShown])
   const activeCapabilities = useMemo(() => tableCapabilities(model).filter(item => item.notable), [model])
   return <>
     {spaceRatio && <div className="vitals-block">
@@ -389,7 +392,7 @@ function TableVitals({ model }: { readonly model: TablePropertiesModel }) {
       <RatioBar flat title="Data vs. Index" totalLabel={spaceRatio.totalLabel} segments={spaceRatio.segments} />
     </div>}
     <div className="vitals-block">
-      <h4 className="vitals-block-title">Storage &amp; Identity</h4>
+      <h4 className="vitals-block-title">{storageShown ? 'Identity & Settings' : 'Storage & Identity'}</h4>
       <FactGrid compact facts={facts} />
     </div>
     <div className="vitals-block">
@@ -563,7 +566,7 @@ export default function TableProperties({ documentId }: { documentId: string }) 
       tabs={tabs}
       activeTab={state.activeTab}
       onSelectTab={id => tableProperties.selectTab(state.id, id as TableInspectorTabId)}
-      vitals={model ? <TableVitals model={model} /> : <AwaitedVitals loading={state.phase === 'loading'} />}
+      vitals={model ? <TableVitals model={model} storageShown={state.activeTab === 'storage'} /> : <AwaitedVitals loading={state.phase === 'loading'} />}
       attributes={{ 'data-table-properties': state.id }}
       script={{ content: state.script, notice: state.scriptNotice, canDeliver: !scriptBlocked, disabledReason: scriptBlocked, onDeliver: destination => void tableProperties.deliver(state.id, destination) }}
       scriptOpen={state.frame.scriptOpen}

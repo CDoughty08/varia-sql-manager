@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef } from 'react'
+import { useLayoutEffect, useRef, type ReactNode } from 'react'
 import { displayText } from '../../../shared/explorer/refs.ts'
 import { ssisDocumentSpecs } from '../../../shared/ssis/catalog.ts'
 import { findInWindows } from '../core/focus'
@@ -9,7 +9,8 @@ import { StaleBadge } from '../kit/LivePill'
 import Skeleton from '../kit/Skeleton'
 import StatusPill from '../kit/StatusPill'
 import CatalogProblem from './CatalogProblem'
-import { ssisCrumbs, ssisFacts, ssisHeaderState, ssisSectionViews, truncatedNote } from './properties-view'
+import SsisEnvironmentEditor, { CatalogWriteStatus } from './SsisEnvironmentEditor'
+import { ssisCrumbs, ssisFacts, ssisHeaderState, ssisSectionViews, ssisVariableList, truncatedNote } from './properties-view'
 import type { SsisPropertiesState } from './SsisPropertiesService'
 
 /** The DOM id prefix of a document's frame. */
@@ -63,13 +64,20 @@ export default function SsisProperties({ documentId }: { readonly documentId: st
     : state.disconnected && !state.gone
       ? <CatalogProblem role="status" icon="plug" copy={false} message={`${state.serverLabel} is not connected. Connect to it again to refresh these properties.`} actions={[close]} />
       : undefined
-  return <DocumentFrame id={ssisFrameId(documentId)} title={displayText(title)} subtitle={spec.title} crumbs={ssisCrumbs(state)} state={stateView} verbs={verbs} facts={ssisFacts(state.model)}
+  // Keep Stop and clone results reachable while scrolling through a long form or variable list.
+  const writeStatus = state.model?.view === 'environment' ? <CatalogWriteStatus documentId={documentId} notice={state.catalogEditor?.notice}
+    writing={state.catalogEditor?.writing} canWrite={service.canWriteCatalog(documentId)} readOnly={service.catalogReadOnly(documentId)} /> : undefined
+  const render = (tools?: ReactNode, lead?: ReactNode, variables?: ReactNode) => <DocumentFrame tools={tools} lead={lead} factsEnd={writeStatus} id={ssisFrameId(documentId)} title={displayText(title)} subtitle={spec.title} crumbs={ssisCrumbs(state)} state={stateView} verbs={verbs} facts={ssisFacts(state.model)}
     banner={state.model ? notice : undefined} attributes={{ 'data-ssis-document': documentId }}
-    {...sections.length ? { sections, frame: state.frame, onFrame: frame => service.setFrame(documentId, frame) } : {}}
+    {...sections.length ? { sections: variables ? sections.map(section => section.id === 'variables' ? { ...section, content: variables } : section) : sections, frame: state.frame, onFrame: frame => service.setFrame(documentId, frame) } : {}}
     {...scriptProp}>
     {/* A first read retried keeps its failure (and Retry, which keeps focus) in place while it reads. */}
     {state.loading && !state.error ? <Skeleton rows={6} label={`Reading the ${spec.noun}`} /> : unreadProblem}
   </DocumentFrame>
+  const list = ssisVariableList(state)
+  return list && state.model?.view === 'environment'
+    ? <SsisEnvironmentEditor documentId={documentId} model={state.model} {...list}>{render}</SsisEnvironmentEditor>
+    : render()
 }
 
 const hasNotice = (state: SsisPropertiesState) => !!state.error || state.disconnected || truncatedNote(state) !== undefined
@@ -82,7 +90,7 @@ export function keepFocusIn(frame: HTMLElement | null): void {
   const doc = frame?.ownerDocument ?? document
   const active = doc.activeElement
   if (!frame || (active && active !== doc.body)) return
-  const target = frame.querySelector<HTMLElement>('.document-actions button:not(:disabled)') ?? frame.querySelector<HTMLElement>('.document-sections')
+  const target = frame.querySelector<HTMLElement>('.document-actions [data-command="ssis.refreshProperties"]:not(:disabled, [aria-disabled="true"])') ?? frame.querySelector<HTMLElement>('.document-sections')
   target?.focus()
 }
 

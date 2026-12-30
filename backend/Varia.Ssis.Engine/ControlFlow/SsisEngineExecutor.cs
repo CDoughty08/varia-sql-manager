@@ -224,7 +224,9 @@ public sealed class SsisEngineExecutor
             else if (bodyOutcome.Status == SsisExecutionStatus.Failed || state.IsPackageMarkedFailed)
             {
                 status = SsisExecutionStatus.Failed;
-                finalMessage = bodyOutcome.ErrorMessage ?? $"Package '{package.ObjectName}' failed with {telemetry.ErrorCount} error(s).";
+                finalMessage = bodyOutcome.ErrorMessage ?? (telemetry.ErrorCount > 0
+                    ? $"Package '{package.ObjectName}' failed with {telemetry.ErrorCount} {(telemetry.ErrorCount == 1 ? "error" : "errors")}."
+                    : $"Package '{package.ObjectName}' failed.");
             }
             else
             {
@@ -271,11 +273,23 @@ public sealed class SsisEngineExecutor
             startedAtMs: startedAtMs,
             endedAtMs: endedAtMs,
             hostOrigin: localOrigin);
-        telemetry.EmitLog(
-            status == SsisExecutionStatus.Failed ? "error" : status == SsisExecutionStatus.Cancelled ? "warning" : "information",
-            package.ObjectName,
-            finalMessage,
-            hostOrigin: localOrigin);
+        if (status == SsisExecutionStatus.Failed && telemetry.ErrorCount > 0)
+        {
+            var errCount = telemetry.ErrorCount;
+            telemetry.EmitLog(
+                "information",
+                package.ObjectName,
+                $"Package '{package.ObjectName}' failed with {errCount} {(errCount == 1 ? "error" : "errors")}.",
+                hostOrigin: localOrigin);
+        }
+        else
+        {
+            telemetry.EmitLog(
+                status == SsisExecutionStatus.Failed ? "error" : status == SsisExecutionStatus.Cancelled ? "warning" : "information",
+                package.ObjectName,
+                finalMessage,
+                hostOrigin: localOrigin);
+        }
 
         return new SsisExecutionResult(
             Succeeded: status == SsisExecutionStatus.Succeeded,
@@ -712,7 +726,10 @@ public sealed class SsisEngineExecutor
                 {
                     state.IncrementPackageErrors();
                     var errText = errorMessage ?? $"Task '{exec.ObjectName}' failed.";
-                    state.Telemetry.EmitLog("error", exec.ObjectName, errText, taskOutcome.ErrorCode, hostOrigin: nodeHostOrigin);
+                    if (taskOutcome.ErrorLogged)
+                        state.Telemetry.EmitLog("info", exec.ObjectName, $"'{exec.ObjectName}' failed: the package it runs failed.", hostOrigin: nodeHostOrigin);
+                    else
+                        state.Telemetry.EmitLog("error", exec.ObjectName, errText, taskOutcome.ErrorCode, hostOrigin: nodeHostOrigin);
                     await FireEventHandlersAsync("OnError", exec.ObjectName, exec.DtsId, taskOutcome.ErrorCode ?? -1, errText, childAncestors, state, runners, cancellationToken).ConfigureAwait(false);
                 }
             }
@@ -755,10 +772,12 @@ public sealed class SsisEngineExecutor
                 status = SsisExecutionStatus.Succeeded;
                 errorMessage = null;
             }
-            else if (forceResult == 1)
+            else if (forceResult == 1 && status != SsisExecutionStatus.Failed)
             {
+                // Not the error of a child that the container tolerated, which is in the log already.
                 status = SsisExecutionStatus.Failed;
-                errorMessage ??= $"Executable '{exec.ObjectName}' forced to Failure via ForceExecutionResult.";
+                errorMessage = $"Executable '{exec.ObjectName}' forced to Failure via ForceExecutionResult.";
+                state.Telemetry.EmitLog("error", exec.ObjectName, errorMessage, hostOrigin: nodeHostOrigin);
             }
         }
 

@@ -87,7 +87,7 @@ const associations = (documents: readonly QueryDocument[]) => JSON.stringify(doc
  * being appended or a tab past the caps.
  * With editor groups, the documents are in group order, and the groups they are in are kept by each one's place.
  */
-export function keptSession(documents: Pick<DocumentService, 'getSnapshot' | 'getModel' | 'isFilling'> & Partial<Pick<DocumentService, 'getText' | 'keepCustom' | 'closeRefusal' | 'editRevision'>>, server: (connectionId: string) => string | undefined,
+export function keptSession(documents: Pick<DocumentService, 'getSnapshot' | 'getModel' | 'isFilling'> & Partial<Pick<DocumentService, 'getText' | 'keepCustom' | 'closeRefusal' | 'editRevision' | 'queryPositions'>>, server: (connectionId: string) => string | undefined,
   { budget = sessionLimits.totalBytes - sessionLimits.slackBytes, pinnedOnly = false, groups, connectionTargets, explorerExpansion, assertConnectionsReady, cache, activeWorkspace, ssisActiveSolutionId, ssisDocuments, ssisGroups, hasOpenSsisWorkspaces }: {
     budget?: number; pinnedOnly?: boolean; groups?: Pick<EditorGroupService, 'capture'>; connectionTargets?: Pick<ConnectionTargetService, 'exportWorkspace'>
     /** Object Explorer's expanded nodes per target (`ExplorerService.savedExpansion`), kept with the workspace for the next start. */
@@ -297,6 +297,17 @@ export function keptSession(documents: Pick<DocumentService, 'getSnapshot' | 'ge
     kept.add(document.id)
   }
   const places = new Map([...kept].map((id, index) => [id, index]))
+  // Positions can change without edits during a close prompt. Keep them outside the cached text and
+  // spend only the remaining budget, so a position can never displace a tab.
+  for (const [id, index] of places) {
+    const entry = written[index]!
+    const positions = entry.kind === 'sql' && documents.queryPositions?.(id)
+    if (!positions) continue
+    const size = jsonUtf8Bytes(positions) - 1 // Replace the two braces with a leading comma.
+    if (used + size > budget) continue
+    written[index] = { ...entry, ...positions }
+    used += size
+  }
   const layout = groups?.capture(id => places.get(id))
   const checkpointCurrent = () => {
     try { assertConnectionsReady?.(); return associations(documents.getSnapshot().documents) === capturedAssociations && JSON.stringify(connectionTargets?.exportWorkspace()) === capturedWorkspace }
@@ -320,7 +331,7 @@ export function keptSession(documents: Pick<DocumentService, 'getSnapshot' | 'ge
 }
 
 /** Reload uses the same eligibility as hot exit and takes its last checkpoint as the old page unloads. */
-export function reloadSession(documents: Pick<DocumentService, 'getSnapshot' | 'getModel' | 'isFilling'> & Partial<Pick<DocumentService, 'getText' | 'keepCustom' | 'closeRefusal'>>, server: (connectionId: string) => string | undefined,
+export function reloadSession(documents: Parameters<typeof keptSession>[0], server: (connectionId: string) => string | undefined,
   { restoreQueries, recoveryId, hasSsisWorkspace, ...options }: Parameters<typeof keptSession>[2] & {
     restoreQueries: boolean; recoveryId: (tabId: string) => string | undefined; hasSsisWorkspace?: boolean
   }): ReloadPins | undefined {
@@ -341,7 +352,7 @@ export function reloadSession(documents: Pick<DocumentService, 'getSnapshot' | '
 export interface SessionRestoreOptions {
   readonly api: Pick<VariaApi, 'hotExit' | 'takeSession' | 'finishSessionRestore'>
   readonly documents: Pick<DocumentService, 'getSnapshot' | 'reopen' | 'activate' | 'setPinned'> & Partial<Pick<DocumentService, 'reopenKept' | 'restorePassively'>>
-  readonly files: Pick<FileService, 'later' | 'release' | 'reportError'>
+  readonly files: Pick<FileService, 'later' | 'release' | 'reportError'> & Partial<Pick<FileService, 'deferSessionCapture'>>
   /** Where the reopened tabs go back into their editor groups. */
   readonly groups?: Pick<EditorGroupService, 'restore'>
   readonly connectionTargets?: Pick<ConnectionTargetService, 'restore'>
@@ -411,9 +422,12 @@ export async function restoreSession({ api, documents, files, groups, connection
       if (documents.restorePassively) documents.restorePassively(install)
       else install()
       if (restored.activeWorkspace) restoreWorkspace?.(restored.activeWorkspace)
-      if (restored.ssisWorkspaces?.length || restored.ssisRestoreToken || restored.ssisProblems?.length) {
+      const finish = async () => {
+        if (restored.restoreGeneration !== undefined) unwrap(await api.finishSessionRestore(restored.restoreGeneration))
+      }
+      const restoreSsis = async () => {
         if (restoreSsisSession) {
-          void Promise.resolve(restoreSsisSession({
+          await restoreSsisSession({
             ...(restored.ssisWorkspaces?.length ? { ssisWorkspaces: restored.ssisWorkspaces } : {}),
             ...(restored.ssisActiveWorkspaceIndex !== undefined ? { ssisActiveWorkspaceIndex: restored.ssisActiveWorkspaceIndex } : {}),
             ...(restored.ssisDocuments?.length ? { ssisDocuments: restored.ssisDocuments } : {}),
@@ -422,12 +436,17 @@ export async function restoreSession({ api, documents, files, groups, connection
             ...(restored.ssisProblems?.length ? { ssisProblems: restored.ssisProblems } : {}),
             ...(restored.ssisRestoreToken ? { ssisRestoreToken: restored.ssisRestoreToken } : {}),
             ...(restored.ssisRestoreName ? { ssisRestoreName: restored.ssisRestoreName } : {})
-          })).catch(() => {})
+          })
         } else if (restored.ssisRestoreToken) {
-          void Promise.resolve(restoreSsisWorkspace?.(restored.ssisRestoreToken, restored.ssisRestoreName)).catch(() => {})
+          await restoreSsisWorkspace?.(restored.ssisRestoreToken, restored.ssisRestoreName)
         }
       }
-      if (restored.restoreGeneration !== undefined) unwrap(await api.finishSessionRestore(restored.restoreGeneration))
+      if (restored.ssisWorkspaces?.length || restored.ssisRestoreToken || restored.ssisProblems?.length) {
+        // Main keeps the original checkpoint through page replacement. Don't hold the SQL file task across first paint.
+        const ready = restoreSsis().catch(() => files.reportError('Some SSIS Studio items could not be reopened.', 'warning')).then(finish)
+        if (files.deferSessionCapture) files.deferSessionCapture(ready)
+        else await ready
+      } else await finish()
     } finally { await files.release(registered) }
     if (problems.length) files.reportError(problems.join(' '), 'warning')
   }

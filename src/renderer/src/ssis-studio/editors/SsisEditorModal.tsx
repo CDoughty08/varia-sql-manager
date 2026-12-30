@@ -665,10 +665,6 @@ export default function SsisEditorModal({
         icon={route.icon}
         badges={<>
           <span className="ssis-pill neutral">{route.subtitle}</span>
-          {target.kind === 'component' && route.editor === 'scriptComponent' && !showPropertyGrid && (
-            <span className="ssis-pill info">{target.component.role}</span>
-          )}
-          {route.isNativeEditor && !showPropertyGrid && <span className="ssis-pill accent">Native Editor</span>}
           {dirty && <span className="ssis-pill warn">Unsaved</span>}
         </>}
         actions={canToggleGeneric ? <button
@@ -679,7 +675,7 @@ export default function SsisEditorModal({
           onClick={requestToggleView}
         >
           <Icon name={showPropertyGrid ? route.icon : 'list-flat'} />
-          <span>{showPropertyGrid ? 'Native View' : 'Properties Grid'}</span>
+          <span>{showPropertyGrid ? 'Editor View' : 'Properties Grid'}</span>
         </button> : undefined}
         closeLabel="Close Editor"
         onClose={requestClose}
@@ -855,7 +851,7 @@ export default function SsisEditorModal({
           message: pendingAction === 'toggleView'
             ? 'Switching views discards your unsaved changes.'
             : pendingAction === 'openWinForms'
-              ? 'Opening the native SSIS editor discards your unsaved changes.'
+              ? 'Opening the Windows SSIS editor discards your unsaved changes.'
               : pendingAction === 'gone'
                 ? `This ${target.kind === 'executable' ? 'task' : target.kind} is no longer on the canvas. Undo its deletion there to apply your changes.`
                 : pendingAction === 'notLoaded'
@@ -866,7 +862,7 @@ export default function SsisEditorModal({
           discardLabel: pendingAction === 'toggleView'
             ? 'Discard & Switch'
             : pendingAction === 'openWinForms'
-              ? 'Discard & Open WinForms'
+              ? 'Discard & Open'
               : pendingAction === 'linking' && !dirty ? 'Close Editor' : 'Discard & Close',
           onKeep: () => setPendingAction(null),
           onDiscard: confirmPendingAction

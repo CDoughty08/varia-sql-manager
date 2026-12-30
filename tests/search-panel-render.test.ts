@@ -46,6 +46,7 @@ class FakeSearchStore extends SnapshotStore<ObjectSearchSnapshot> {
 
 /** A panel over two connected servers whose search document starts empty. */
 function searchPanel() {
+  const onChromeMouseDown = vi.fn()
   const host = document.body.appendChild(document.createElement('div')), root = createRoot(host)
   cleanups.push(() => { act(() => { root.unmount() }); host.remove() })
   const indexStatus = { state: 'ready' as const, objects: 50, modules: 5, databases: 1, indexed: 1, definitions: true, cut: 0, skipped: [] }
@@ -63,8 +64,8 @@ function searchPanel() {
     connections: Object.assign(connections, { get: (id: string) => connections.getSnapshot().find(item => item.id === id), live: () => connections.getSnapshot(), isLive: () => true }),
     searchDetails: Object.assign(new SnapshotStore({ hidden: true, size: 0.35 }), { show: vi.fn(), setHidden: vi.fn(), setSize: vi.fn() })
   } as unknown as Workbench
-  const render = (layout: 'tab' | 'pane') => act(async () => { root.render(createElement(WorkbenchProvider, { workbench, children: createElement(SearchPanel, { searchId: 's1', layout }) })) })
-  return { host, objectSearch, asked, indexStatus, render }
+  const render = (layout: 'tab' | 'pane') => act(async () => { root.render(createElement(WorkbenchProvider, { workbench, children: createElement(SearchPanel, { searchId: 's1', layout, onChromeMouseDown }) })) })
+  return { host, objectSearch, asked, indexStatus, render, onChromeMouseDown }
 }
 
 describe('SearchPanel render isolation and HitRow memoization', () => {
@@ -689,25 +690,31 @@ describe('SearchPanel render isolation and HitRow memoization', () => {
     await put({ text: 'Orders', requestId: 'r2' })
     await act(async () => { vi.advanceTimersByTime(slowAnswerMs - 1) })
     expect(open()[0]).toBe(false)
+    const band = host.querySelector<HTMLElement>('.object-search')!
+    const held = () => band.style.getPropertyValue('--search-band-height')
+    vi.spyOn(band, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 280, 300))
     await act(async () => { vi.advanceTimersByTime(1) })
     expect(open()[0]).toBe(true)
     expect(host.querySelector('.object-search-pane-status [role="status"]')!.textContent).toBe('srv-1 · Searching…')
     // Another server selected in the tree: the band stays open, its filters the same elements, at the height it had.
     await put(answer)
-    const band = host.querySelector<HTMLElement>('.object-search')!, filters = host.querySelector('.object-search-pane-filters')
-    let tall = 300
-    Object.defineProperty(band, 'offsetHeight', { configurable: true, get: () => tall })
+    const filters = host.querySelector('.object-search-pane-filters')
     const other = { connectionId: 'c2', result: undefined, asked: undefined, requestId: 'r3' }
     await put(other)
-    tall = 120
     await put({ requestId: 'r4' })
-    expect([open(), host.querySelector('.object-search-pane-filters') === filters, band.style.height]).toEqual([[true, true], true, '300px'])
+    expect([open(), host.querySelector('.object-search-pane-filters') === filters, held()]).toEqual([[true, true], true, '300px'])
     await put({ ...answer, connectionId: 'c2' })
-    expect([open(), band.style.height]).toEqual([[true, true], ''])
+    expect([open(), held()]).toEqual([[true, true], '300px'])
     // A band sized with its splitter keeps that size; one that showed an error stays open while it is asked again.
     await act(async () => { objectSearch.update({ ...objectSearch.getSnapshot(), paneSize: 0.4 }) })
     await put(other)
-    expect([open()[0], band.style.height, band.hasAttribute('data-sized')]).toEqual([true, '40%', true])
+    expect([open()[0], band.style.height, band.hasAttribute('data-sized'), held()]).toEqual([true, '40%', true, ''])
+    const splitter = host.querySelector<HTMLElement>('[aria-label="Resize search results"]')!
+    const enter = (shiftKey: boolean) => splitter.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', shiftKey, bubbles: true, cancelable: true }))
+    expect(enter(true)).toBe(true)
+    expect(objectSearch.setPaneSize).not.toHaveBeenCalled()
+    expect(enter(false)).toBe(false)
+    expect(objectSearch.setPaneSize).toHaveBeenCalledWith(undefined)
     await put({ requestId: undefined, error: 'The search failed.' })
     await put({ requestId: 'r5', error: undefined })
     expect([open()[0], host.querySelector('.object-search-pane-filters') === filters]).toEqual([true, true])
@@ -717,6 +724,83 @@ describe('SearchPanel render isolation and HitRow memoization', () => {
     expect([open()[0], band.style.height]).toEqual([false, ''])
     // The status line keeps its room while it is empty, so the button after it stays at the row's end.
     expect(stylesheetRules().filter(({ selector, declarations }) => /object-search-summary:empty$/.test(selector) && declarations.some(({ property }) => property === 'display'))).toEqual([])
+  })
+
+  it('keeps mouse presses on inline hits out of the handler that returns header clicks to the tree', async () => {
+    const { host, objectSearch, asked, indexStatus, render, onChromeMouseDown } = searchPanel()
+    await render('pane')
+    await act(async () => {
+      objectSearch.setQuery('s1', { text: asked.text, asked, result: { hits: sampleHits, total: 5, partial: false, elapsedMs: 1, index: indexStatus } })
+    })
+    const press = (selector: string) => host.querySelector(selector)!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }))
+    press('[data-hit] .object-search-name')
+    expect(onChromeMouseDown).not.toHaveBeenCalled()
+    press('.object-search-bar')
+    expect(onChromeMouseDown).toHaveBeenCalledOnce()
+  })
+
+  it('scrolls only the list for Enter in the box and reveals the hit itself when focus follows ArrowDown', async () => {
+    const { host, objectSearch, asked, indexStatus, render } = searchPanel()
+    await render('pane')
+    await act(async () => {
+      objectSearch.setQuery('s1', { text: asked.text, asked, result: { hits: sampleHits, total: 5, partial: false, elapsedMs: 1, index: indexStatus } })
+    })
+    const box = host.querySelector<HTMLInputElement>('[data-object-search-focus]')!
+    const hit = host.querySelector<HTMLElement>('[data-hit]')!
+    const reveal = vi.spyOn(hit, 'scrollIntoView')
+    objectSearch.step.mockImplementation(async () => {
+      objectSearch.setQuery('s1', { current: 0 })
+      return undefined
+    })
+    const press = (key: string) => act(async () => { box.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })) })
+    box.focus()
+    await press('Enter')
+    expect(document.activeElement).toBe(box)
+    expect(reveal).toHaveBeenLastCalledWith({ block: 'nearest', container: 'nearest' })
+    await press('ArrowDown')
+    expect(document.activeElement).toBe(hit)
+    expect(reveal).toHaveBeenLastCalledWith({ block: 'nearest' })
+  })
+
+  it('keeps the tallest inline answer through shorter or empty answers, until a fit or a new search', async () => {
+    const resized = new Map<Element, () => void>()
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(private readonly run: () => void) {}
+      observe(element: Element) { resized.set(element, this.run) }
+      disconnect() { for (const [element, run] of resized) if (run === this.run) resized.delete(element) }
+    })
+    cleanups.push(() => vi.unstubAllGlobals())
+    const { host, objectSearch, asked, indexStatus, render } = searchPanel()
+    await render('pane')
+    const band = host.querySelector<HTMLElement>('.object-search')!
+    let height = 195
+    vi.spyOn(band, 'getBoundingClientRect').mockImplementation(() => new DOMRect(0, 0, 280, height))
+    const held = () => band.style.getPropertyValue('--search-band-height')
+    const answer = (text: string, total: number) => act(async () => {
+      objectSearch.setQuery('s1', { text, asked: { ...asked, text }, result: { hits: sampleHits.slice(0, total), total, partial: false, elapsedMs: 1, index: indexStatus } })
+    })
+    await answer('Orders_0', 1)
+    expect(held()).toBe('195px')
+    height = 330.5
+    await answer('Orders', 5)
+    resized.get(band)!()
+    expect(held()).toBe('330.5px')
+    // A shorter pane can squeeze the band without losing the height it reached in a taller one.
+    height = 160
+    resized.get(band)!()
+    await answer('Orders_1', 1)
+    await answer('Orders_11', 0)
+    expect(host.textContent).toContain('No objects match')
+    expect(held()).toBe('330.5px')
+    await act(async () => { host.querySelector<HTMLElement>('[role="separator"]')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })) })
+    expect(held()).toBe('160px')
+    await act(async () => { objectSearch.setQuery('s1', { text: '', result: undefined }) })
+    expect([held(), resized.has(band)]).toEqual(['', false])
+    height = 180
+    await answer('Orders_2', 1)
+    expect(held()).toBe('180px')
+    await render('tab')
+    expect([held(), resized.has(band)]).toEqual(['', false])
   })
 
   it('draws the focus ring around the whole row, as its fill, not around the option inside it', () => {

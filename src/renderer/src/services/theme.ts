@@ -41,6 +41,7 @@ function isThemeState(value: unknown): value is ThemeState {
   const state = value as Partial<Record<keyof ThemeState, unknown>>
   const text = (entry: unknown, key: string) => typeof (entry as Record<string, unknown>)[key] === 'string'
   return Number.isSafeInteger(state.revision) && Number.isSafeInteger(state.noticeId) && typeof state.fallback === 'boolean' && Number.isSafeInteger(state.problemsOmitted)
+    && (state.modeChoiceId === undefined || Number.isSafeInteger(state.modeChoiceId))
     && (state.notice === undefined || typeof state.notice === 'string') && isResolvedTheme(state.active)
     && Array.isArray(state.problems) && state.problems.every(problem => typeof problem === 'object' && problem !== null && text(problem, 'file') && text(problem, 'path') && text(problem, 'message'))
 }

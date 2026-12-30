@@ -1029,8 +1029,11 @@ function endPreview(): void {
 
 /** A choice ends the preview only once it has applied, so the chrome never flashes the previous theme in between. */
 async function chooseTheme(value: unknown): Promise<ThemeState> {
-  previewSeq++
-  try { return await appearance.setPreference(value) } finally { endPreview() }
+  const seq = ++previewSeq
+  try { return await appearance.setPreference(value) } finally {
+    // Options may already be previewing a pending palette in the new mode while the preference finishes saving.
+    if (seq === previewSeq) endPreview()
+  }
 }
 
 /** Native chrome, the renderer, and the menu follow every published theme state; nothing reloads. */
@@ -1137,6 +1140,14 @@ function createWindow(place: { bounds?: Rectangle; maximized?: boolean } = {}): 
     }
     if (closeApproved || reloadApproved) { reloadApproved = false; event.preventDefault(); return }
     const generation = rendererGeneration
+    // A raw reload (for example after a render fault) has no fresh checkpoint. A restore could finish while the
+    // consent dialog is open, so cancel this unload and let Reload Window capture the complete session first.
+    if (rendererReady && sessionCheckpoint?.generation === generation) {
+      void contents.executeJavaScript('0').catch(() => {}).then(() => {
+        if (!window.isDestroyed() && rendererReady && generation === rendererGeneration && !closePending) command('developer.reloadWindow')
+      })
+      return
+    }
     const checkpoint = sessionCheckpoint?.generation === generation + 1 ? sessionCheckpoint : undefined
     const keepsPins = checkpoint?.kind === 'reload' && checkpoint.record.documents.length > 0
     const keepsQueries = checkpoint?.kind === 'reload' && checkpoint.record.documents.some(tab => !tab.pinned)
