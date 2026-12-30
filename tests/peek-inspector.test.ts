@@ -333,6 +333,54 @@ describe('Unified PeekCard and PeekTab rendering on ObjectInspectorFrame', () =>
     }
   })
 
+  it.each([
+    { surface: 'peek', open: true }, { surface: 'peek', open: false },
+    { surface: 'full', open: true }, { surface: 'full', open: false }
+  ] as const)('leaves Storage details in the active pane and keeps $surface Vitals open=$open at its saved width', async ({ surface, open }) => {
+    const { workbench, fixture, peek, peekTabs, finishPeek } = setupWorkbench({
+      rowCount: 123, dataSpace: 2048, indexSpace: 512, filegroup: 'PRIMARY', compression: 'PAGE',
+      modified: '2024-01-02T03:04:05', memoryOptimized: true
+    })
+    try {
+      fixture.inspector.setVitals(surface, { open, width: 260 })
+      const prefs = fixture.inspector.vitals.getSnapshot()
+      const table = makeOpen('table').node
+      if (surface === 'peek') peek.peek(table, 'keyboard')
+      const body = surface === 'peek' ? createElement(PeekCard) : createElement(PeekTabView, { documentId: peekTabs.open(table)! })
+      mount(createElement(WorkbenchProvider, { workbench, children: body }))
+      await act(async () => { finishPeek() })
+      const frame = document.querySelector<HTMLElement>(`[data-inspector-surface="${surface}"]`)!
+      const rail = () => frame.querySelector<HTMLElement>('.inspector-vitals-rail')
+      const original = rail()
+      const storage = ['Row count', 'Data space', 'Index space', 'Filegroup', 'Data compression']
+      const labels = (scope: Element) => [...scope.querySelectorAll('.fact-grid dt')].map(item => item.textContent)
+      const checkRail = (onStorage: boolean) => {
+        expect(fixture.inspector.vitals.getSnapshot()).toBe(prefs)
+        expect(frame.querySelector('.inspector-vitals-toggle')?.getAttribute('aria-pressed')).toBe(String(open))
+        expect(rail()).toBe(original)
+        if (!open) { expect(original).toBeNull(); return }
+        expect(original!.style.width).toBe('260px')
+        expect(original!.querySelectorAll('.ratio-bar.flat')).toHaveLength(onStorage ? 0 : 1)
+        expect(labels(original!)).toEqual(onStorage ? ['Last modified'] : [...storage, 'Last modified'])
+        expect(original!.querySelector('[aria-label="Notable capabilities"]')?.textContent).toContain('Memory optimized')
+      }
+      checkRail(false)
+      act(() => frame.querySelector<HTMLButtonElement>('[data-inspector-tab="storage"]')!.click())
+      const pane = frame.querySelector('[role="tabpanel"]')!
+      expect(pane.querySelector('.ratio-bar')).not.toBeNull()
+      expect(labels(pane)).toEqual(storage)
+      checkRail(true)
+      act(() => frame.querySelector<HTMLButtonElement>('[data-inspector-tab="overview"]')!.click())
+      checkRail(false)
+    } finally {
+      act(() => { root?.unmount() })
+      root = undefined
+      peekTabs.dispose()
+      peek.dispose()
+      fixture.dispose()
+    }
+  })
+
   it('renders PeekTab with surface="full", [data-peek-tab], Hero KPI strip, breadcrumbs, and propertiesMenu support on FactGrid rows', async () => {
     const { workbench, fixture, peek, peekTabs, finishPeek } = setupWorkbench(
       { schema: 'dbo', created: '2024-01-02T03:04:05', rowCount: 12_345, dataSpace: 2048, indexSpace: 512, filegroup: 'PRIMARY' },

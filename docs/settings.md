@@ -67,7 +67,7 @@ A node without a page id is a category: selecting it shows its first page (or it
 
 ### Environment › General
 
-Includes Color theme mode cards (Dark, Light, Follow System) and the active palette selector, with live preview (stored in `appearance.json`), and the **Create Custom Theme…** and **Open Themes Folder** buttons (docs/themes/README.md).
+Preview Dark, Light or Follow System and choose a palette for each appearance. Choosing a mode in **View ▸ Theme** replaces only the mode preview, even when you choose the marked mode again. Both palette choices and your other edits stay pending until you apply or discard them. Varia saves theme choices in `appearance.json`. See [Color themes](themes/README.md) for **Create Custom Theme…** and **Open Themes Folder**.
 
 | Setting key | Label | Type and bounds | Default | Platforms | Applies | What it changes |
 | --- | --- | --- | --- | --- | --- | --- |

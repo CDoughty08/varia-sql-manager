@@ -12,5 +12,13 @@ export function themeChoice(preference: ThemePreference, theme: Pick<ThemeSummar
   return patch
 }
 
+/** Keep a pending mode only until a later explicit choice. A stale mode can be the entire patch. */
+export function currentThemePatch(patch: ThemePreferencePatch, expectedModeChoiceId: number | undefined, modeChoiceId: number): ThemePreferencePatch | undefined {
+  if (!patch.mode || expectedModeChoiceId === undefined || expectedModeChoiceId === modeChoiceId) return patch
+  const palettes = { ...patch }
+  delete palettes.mode
+  return palettes.darkTheme || palettes.lightTheme ? palettes : undefined
+}
+
 /** `varia:theme-preview`: a catalogue id and type, or null to end the preview. Main looks the id up; it is never a path. */
 export const themePreviewSchema = z.object({ id: themeIdSchema, type: z.enum(['dark', 'light']) }).strict().nullable()

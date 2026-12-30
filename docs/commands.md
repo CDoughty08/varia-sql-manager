@@ -368,8 +368,8 @@ keys it uses are listed below.
 | Move Down | `explorer.moveServerDown` | Alt+Down (`explorerFocus && !textInputFocus`) | Alt+Down (`explorerFocus && !textInputFocus`) | ⌥↓ (`explorerFocus && !textInputFocus`) | Always | Object Explorer context menu › Move Down |
 | Collapse All | `explorer.collapseAll` | — | — | — | `hasConnection` | Object Explorer header › More actions › Collapse All |
 | Group by Schema | `explorer.groupBySchema` | — | — | — | Always; checked when `explorerGroupBySchema` | Object Explorer header › More actions › Group by Schema |
-| Pin to Server Favorites | `explorer.pinObject` | — | — | — | `hasConnection` | Object Explorer context menu › Pin to Server Favorites |
-| Unpin from Server Favorites | `explorer.unpinObject` | — | — | — | `hasConnection` | Object Explorer context menu › Unpin from Server Favorites |
+| Pin Object | `explorer.pinObject` | — | — | — | `hasConnection` | Object Explorer context menu › Pin Object |
+| Unpin Object | `explorer.unpinObject` | — | — | — | `hasConnection` | Object Explorer context menu › Unpin Object |
 | Clear Pinned Objects | `explorer.clearPinnedObjects` | — | — | — | `hasConnection` | Object Explorer context menu › Clear Pinned Objects |
 | Group Connections by Folder | `explorer.groupConnectionsByFolder` | — | — | — | Always; checked when `explorerGroupConnectionsByFolder` | Object Explorer header › More actions › Group Connections by Folder |
 | Connect Folder (not in the palette) | `explorer.connectFolder` | — | — | — | `backendReady` | Object Explorer context menu › Connect Folder |
@@ -1199,8 +1199,8 @@ Right-click an Object Explorer node (which selects it) or the empty area below t
 | `6_state` | **U**nlock… | `explorer.unlock` | `explorerActionUnlock != '' && explorerNode != 'background' && !explorerMultiSelected` |
 | `7_edit` | Rena**m**e | `explorer.rename` | `explorerActionRename != '' && explorerNode != 'background' && !explorerMultiSelected` |
 | `7_edit` | D**e**lete | `explorer.delete` | `explorerActionDelete != '' && explorerNode != 'background' && !explorerMultiSelected` |
-| `7_favorites` | P**i**n to Server Favorites | `explorer.pinObject` | `explorerNodePinnable && !explorerNodePinned && !explorerServerLost && !explorerMultiSelected` |
-| `7_favorites` | Unp**i**n from Server Favorites | `explorer.unpinObject` | `explorerNodePinnable && explorerNodePinned && !explorerServerLost && !explorerMultiSelected` |
+| `7_favorites` | P**i**n Object | `explorer.pinObject` | `explorerNodePinnable && !explorerNodePinned && !explorerServerLost && !explorerMultiSelected` |
+| `7_favorites` | Unp**i**n Object | `explorer.unpinObject` | `explorerNodePinnable && explorerNodePinned && !explorerServerLost && !explorerMultiSelected` |
 | `7_favorites` | **C**lear Pinned Objects | `explorer.clearPinnedObjects` | `explorerPinnedFolder && !explorerServerLost && !explorerMultiSelected` |
 | `7_multi` | **R**efresh Selected | `explorer.refreshSelected` | `explorerNode == 'server' && !explorerServerLost && explorerMultiSelected` |
 | `7_multi` | **C**lear Selection | `explorer.clearMultiSelect` | `explorerNode == 'server' && !explorerServerLost && explorerMultiSelected` |
@@ -2097,9 +2097,9 @@ use focus keys, and context-menu items may also use the target keys of their own
 | `explorerServerLinux` | boolean | target | The menu is for a node on SQL Server on Linux. |
 | `explorerProvider` | `''`, `'sqlserver'`, `'bigquery'` | target | The engine of the server the Object Explorer node the menu is for is on: 'sqlserver' or 'bigquery', or '' for the empty area. Items whose `providers` lack it are left out. |
 | `explorerBigQueryProjectRole` | `''`, `'billing'`, `'starred'`, `'session'` | target | The role of the BigQuery project node the menu is for: 'billing', 'starred', or 'session' (shown for this session only), or '' for any other node. |
-| `explorerNodePinnable` | boolean | target | The menu is for a live Object Explorer object that can be pinned to Server Favorites. |
-| `explorerNodePinned` | boolean | target | The menu is for an Object Explorer object that is currently pinned to Server Favorites. |
-| `explorerPinnedFolder` | boolean | target | The menu is for the synthetic ★ Pinned (N) folder under a connected server. |
+| `explorerNodePinnable` | boolean | target | The menu is for a live Object Explorer object that can be pinned on this server. |
+| `explorerNodePinned` | boolean | target | The menu is for an Object Explorer object pinned on this server. |
+| `explorerPinnedFolder` | boolean | target | The menu is for the Pinned folder under a connected server. |
 | `explorerConnectionFolder` | boolean | target | The menu is for a Connection Folder group header in Object Explorer. |
 | `outputView` | `'grid'`, `'messages'`, `'live'`, `''` | target | The Query Output view the menu is for: a results grid, the messages, or a grid with its own source: a live view's (an Activity Monitor pane) or a local table's (a Peek list). |
 | `outputGridTransposable` | boolean | target | The menu is for a results grid that can be drawn transposed: a query's rows or a pivot, not a comparison or a plan set. |

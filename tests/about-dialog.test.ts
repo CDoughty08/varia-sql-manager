@@ -65,6 +65,7 @@ describe('About dialog', () => {
 
   it('opens without a SQL backend, performs no update check on mount, and returns focus on Escape', async () => {
     const view = await mount()
+    expect(view.host.querySelector('.about-identity p')?.textContent).toBe('A focused workspace for SQL Server and BigQuery.')
     expect(view.host.textContent).toContain('Version 0.8.0')
     expect(view.api.checkForUpdates).not.toHaveBeenCalled()
     expect(view.runs['help.checkForUpdates']).not.toHaveBeenCalled()

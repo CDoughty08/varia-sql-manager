@@ -58,7 +58,7 @@ describe('OptionsDialog & PropertyGrid fixes (H25, M18, M24, P13b)', () => {
     await settings.load()
     settings.openDialog(page)
     let themeState = {
-      revision: 0,
+      revision: 0, modeChoiceId: 0,
       preference: { ...defaultThemePreference, mode: 'dark' } as ThemePreference,
       active: options.activeTheme ?? resolveBuiltin('dark'),
       fallback: false, themes: options.themes ?? [], problems: [], problemsOmitted: 0, noticeId: 0
@@ -66,7 +66,10 @@ describe('OptionsDialog & PropertyGrid fixes (H25, M18, M24, P13b)', () => {
     const themeListeners = new Set<() => void>()
     const theme = { subscribe: (listener: () => void) => { themeListeners.add(listener); return () => { themeListeners.delete(listener) } }, getSnapshot: () => themeState, preview: vi.fn(), endPreview: vi.fn(), receive: vi.fn() }
     /** The stored preference changing behind the dialog, as the main process's theme state does. */
-    const storeTheme = (patch: Partial<ThemePreference>) => { themeState = { ...themeState, revision: themeState.revision + 1, preference: { ...themeState.preference, ...patch } }; for (const listener of [...themeListeners]) listener() }
+    const storeTheme = (patch: Partial<ThemePreference>, modeChoiceId = themeState.modeChoiceId) => {
+      themeState = { ...themeState, modeChoiceId, revision: themeState.revision + 1, preference: { ...themeState.preference, ...patch } }
+      for (const listener of [...themeListeners]) listener()
+    }
     const shortcuts = options.shortcuts ?? createFakeShortcutsService()
     const workbench = {
       settings,
@@ -87,7 +90,7 @@ describe('OptionsDialog & PropertyGrid fixes (H25, M18, M24, P13b)', () => {
         })
       }))
     })
-    return { settings, updateSettings, shortcuts, storeTheme }
+    return { settings, updateSettings, shortcuts, storeTheme, theme }
   }
 
   function setInputValue(input: HTMLInputElement, value: string) {
@@ -279,6 +282,78 @@ describe('OptionsDialog & PropertyGrid fixes (H25, M18, M24, P13b)', () => {
     }
   })
 
+  it('retires an in-flight preview on a repeated menu choice and lets the next edit survive theme refreshes', async () => {
+    const { storeTheme, theme } = await mountOptions('environment.general')
+    const card = (name: string) => [...host.querySelectorAll<HTMLButtonElement>('.options-theme-card')].find(item => item.querySelector('strong')?.textContent === name)!
+    const late = deferred<{ ok: true; value: ResolvedTheme }>()
+    const previewTheme = vi.fn(async (target: { id: string } | null) => target ? late.promise : { ok: true, value: null })
+    const before = Object.getOwnPropertyDescriptor(window, 'varia')
+    Object.defineProperty(window, 'varia', { configurable: true, value: { previewTheme } })
+    try {
+      await act(async () => { card('Light').click() })
+      expect(previewTheme).toHaveBeenLastCalledWith({ id: 'varia-light', type: 'light' })
+      await act(async () => { storeTheme({ mode: 'dark' }, 1) })
+      expect(card('Dark').getAttribute('aria-checked')).toBe('true')
+      expect(footerButton('Apply')!.disabled).toBe(true)
+      expect(previewTheme).toHaveBeenLastCalledWith(null)
+      await act(async () => { late.resolve({ ok: true, value: resolveBuiltin('light') }) })
+      expect(theme.preview).not.toHaveBeenCalled()
+
+      await act(async () => { card('Light').click() })
+      await act(async () => { storeTheme({}) })
+      expect(card('Light').getAttribute('aria-checked')).toBe('true')
+      expect(footerButton('Apply')!.disabled).toBe(false)
+      await act(async () => { storeTheme({ mode: 'system' }, 2) })
+      expect(card('Follow System').getAttribute('aria-checked')).toBe('true')
+      expect(footerButton('Apply')!.disabled).toBe(true)
+    } finally {
+      if (before) Object.defineProperty(window, 'varia', before); else delete (window as { varia?: unknown }).varia
+    }
+  })
+
+  it.each([
+    { action: 'Apply', palettes: true, mode: 'dark' },
+    { action: 'Apply', palettes: false, mode: 'dark' },
+    { action: 'OK', palettes: true, mode: 'system' }
+  ] as const)('honors a later $mode choice during $action while saving settings (pending palettes $palettes)', async ({ action, palettes, mode }) => {
+    const resume = deferred<void>()
+    const summary = (id: string, type: 'dark' | 'light'): ThemeSummary => ({ id, name: id, source: 'user', types: [type], usable: true, errors: 0, warnings: 0 })
+    const { settings, theme, updateSettings, storeTheme } = await mountOptions('environment.general', {
+      themes: [summary('varia-dark', 'dark'), summary('varia-light', 'light'), summary('night', 'dark'), summary('day', 'light')],
+      updateSettings: async patch => {
+        await resume.promise
+        return { ok: true, value: { revision: 2, values: { ...defaultSettings, ...patch } as SettingsValues } }
+      }
+    })
+    const setThemePreference = vi.fn(async (patch: Partial<ThemePreference>) => {
+      storeTheme(patch)
+      return { ok: true, value: theme.getSnapshot() }
+    })
+    const before = Object.getOwnPropertyDescriptor(window, 'varia')
+    Object.defineProperty(window, 'varia', { configurable: true, value: { setThemePreference } })
+    try {
+      const palette = () => host.querySelector<HTMLSelectElement>('#options-color-theme')!
+      if (palettes) await choose(palette(), 'night')
+      const light = [...host.querySelectorAll<HTMLButtonElement>('.options-theme-card')].find(card => card.querySelector('strong')?.textContent === 'Light')!
+      await act(async () => { light.click() })
+      if (palettes) await choose(palette(), 'day')
+      await act(async () => { setInputValue(host.querySelector<HTMLInputElement>('input[data-setting="environment.recentFiles.count"]')!, '12') })
+      await act(async () => { footerButton(action)!.click() })
+      expect(updateSettings).toHaveBeenCalledWith({ 'environment.recentFiles.count': 12 })
+      expect(setThemePreference).not.toHaveBeenCalled()
+      await act(async () => { storeTheme({ mode }, 1) })
+      await act(async () => { resume.resolve() })
+      if (palettes) expect(setThemePreference).toHaveBeenCalledExactlyOnceWith({ darkTheme: 'night', lightTheme: 'day' })
+      else expect(setThemePreference).not.toHaveBeenCalled()
+      expect(theme.getSnapshot().preference.mode).toBe(mode)
+      expect(settings.getStoredSnapshot()['environment.recentFiles.count']).toBe(12)
+      expect(settings.dialog.getSnapshot().open).toBe(action === 'Apply')
+      if (action === 'Apply') expect(footerButton('Apply')!.disabled).toBe(true)
+    } finally {
+      if (before) Object.defineProperty(window, 'varia', before); else delete (window as { varia?: unknown }).varia
+    }
+  })
+
   it('keeps the theme Create Custom Theme selected when Apply follows an unapplied Mode change', async () => {
     const dark: ThemeSummary = { id: 'varia-dark', name: 'Varia Dark', source: 'builtin', types: ['dark'], usable: true, errors: 0, warnings: 0 }
     const light: ThemeSummary = { id: 'varia-light', name: 'Varia Light', source: 'builtin', types: ['light'], usable: true, errors: 0, warnings: 0 }
@@ -296,7 +371,7 @@ describe('OptionsDialog & PropertyGrid fixes (H25, M18, M24, P13b)', () => {
       const apply = [...host.querySelectorAll<HTMLButtonElement>('button')].find(item => item.textContent?.trim() === 'Apply')!
       await act(async () => { apply.click() })
       // Only the Mode the user changed is saved: the old dark theme is not written back over the new one.
-      expect(setThemePreference).toHaveBeenCalledExactlyOnceWith({ mode: 'light' })
+      expect(setThemePreference).toHaveBeenCalledExactlyOnceWith({ mode: 'light', expectedModeChoiceId: 0 })
     } finally {
       if (before) Object.defineProperty(window, 'varia', before); else delete (window as { varia?: unknown }).varia
     }
@@ -518,6 +593,27 @@ describe('OptionsDialog & PropertyGrid fixes (H25, M18, M24, P13b)', () => {
     expect(has('.ssis-rhost-path-input', 'min-width', '0')).toBe(true)
   })
 
+  it('follows a menu choice with keyboard focus only when a theme mode card has focus', async () => {
+    const { storeTheme } = await mountOptions('environment.general')
+    const [dark, light, system] = host.querySelectorAll<HTMLButtonElement>('.options-theme-card')
+    const focusDark = vi.spyOn(dark, 'focus')
+    const focusWindow = vi.spyOn(window, 'focus').mockImplementation(() => {})
+    await act(async () => { light.focus(); light.click() })
+    expect(document.activeElement).toBe(light)
+    await act(async () => { storeTheme({ mode: 'dark' }, 1) })
+    expect(document.activeElement).toBe(dark)
+    expect(dark.tabIndex).toBe(0)
+    expect(dark.getAttribute('aria-checked')).toBe('true')
+    expect(focusDark).toHaveBeenCalledExactlyOnceWith({ preventScroll: true })
+
+    const count = host.querySelector<HTMLInputElement>('input[data-setting="environment.recentFiles.count"]')!
+    await act(async () => { count.focus() })
+    await act(async () => { storeTheme({ mode: 'system' }, 2) })
+    expect(system.getAttribute('aria-checked')).toBe('true')
+    expect(document.activeElement).toBe(count)
+    expect(focusWindow).not.toHaveBeenCalled()
+  })
+
   it('moves through the color theme cards with the arrow keys, from one tab stop', async () => {
     await mountOptions('environment.general')
     const cards = () => [...host.querySelectorAll<HTMLButtonElement>(`[role="radiogroup"][aria-label="Color theme mode"] [role="radio"]`)]
@@ -654,7 +750,7 @@ describe('OptionsDialog & PropertyGrid fixes (H25, M18, M24, P13b)', () => {
       'textEditor.editorTabAndStatusBar', 'textEditor.monacoAdvanced', 'textEditor.queryHints.inline', 'textEditor.queryHints.trace', 'textEditor.queryHints.appearance']) {
       await mountOptions(page)
       // The settings' own rows are found by their labels, each on one page.
-      const shown = ['.options-category', '.options-label', '.ssis-rhost-field > span', '.options-hint-pickers label', '.options-hint-selector > label', '.options-hint-selector > button', '.options-hint-reset', '.options-theme-card strong', '.tab-studio-preview-card strong', '.tab-studio-sec-actions button', '.tab-style-card-title',
+      const shown = ['.options-category', '.options-label', '.options-hint-pickers label', '.options-hint-selector > label', '.options-hint-selector > button', '.options-hint-reset', '.options-theme-card strong', '.tab-studio-preview-card strong', '.tab-studio-sec-actions button', '.tab-style-card-title',
         '.options-monaco-preview-toggle', '.shortcuts-toolbar > button', '.shortcuts-toolbar .chip > span:first-of-type', '.shortcuts-toolbar > label', '.shortcuts-scheme :is(button, label)'].flatMap(name => [...host.querySelectorAll('.options-page ' + name)])
         .filter(item => !item.closest('.options-form-row')?.querySelector('[data-setting]'))
         .map(item => (item.firstChild?.nodeType === 3 ? item.firstChild.textContent! : item.textContent!).replace(/ \($|:$/, '').trim())

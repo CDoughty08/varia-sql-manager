@@ -47,7 +47,7 @@ const breadcrumb = (page: SettingPage) => pagePath(page.id).map(node => node.tit
 
 function pageSection(page: SettingPage): string {
   const defs = settingDefs.filter(def => def.page === page.id)
-  const intro = [page.description, page.provider === 'theme' ? 'Includes Color theme mode cards (Dark, Light, Follow System) and the active palette selector, with live preview (stored in `appearance.json`), and the **Create Custom Theme…** and **Open Themes Folder** buttons (docs/themes/README.md).' : '',
+  const intro = [page.description, page.provider === 'theme' ? 'Preview Dark, Light or Follow System and choose a palette for each appearance. Choosing a mode in **View ▸ Theme** replaces only the mode preview, even when you choose the marked mode again. Both palette choices and your other edits stay pending until you apply or discard them. Varia saves theme choices in `appearance.json`. See [Color themes](themes/README.md) for **Create Custom Theme…** and **Open Themes Folder**.' : '',
     page.layout === 'shortcuts' ? 'Use the table to select a command and the inspector below it to edit shortcuts. The Keyboard and Mouse views share a search. When nothing matches, **Clear filters** shows all rows again. Varia stores both in `shortcuts.json` (docs/commands.md lists the defaults). If a two-part shortcut needs the editor scope, choose **Use in SQL Query Editor** and then **Assign**.' : ''].filter(Boolean).join(' ')
   // A sectioned page lists its sections, and its table leads with each row's section, in the order Options shows them.
   const sections = page.sections ?? []

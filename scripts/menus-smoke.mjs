@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path'
 import { expandExplorerPath, explorerRow, explorerTree, revealExplorerRow } from './fixtures/explorer-tree.mjs'
 import { dialogLifecycle, longRunRefusals, rendererWatchdog } from './fixtures/dialog-lifecycle.mjs'
 import { sessionPrompts } from './fixtures/session-prompts.mjs'
-import { activeDocumentName, activeMenuItem, closeWithoutSaving, unsavedDocuments, anyResultGrid, resultGrid, backendReady, banner, clickToClose, connectDialogWindow, dialogClosed, documentTabFullyShown, documentTabs, documentTabSlots, pressToClose, slotTab, editorFindWidget, editorText as editorTextOf, editorViewLines, errorMessages, explorerName, gridCell, gridPart, matching, memoryBreakdown, memoryIndicator, menuItemNames, messages as messagesOf, notificationBell, notificationCount, openMenus as openMenusOf, outputPane, outputView, paneMenuButton, paneTab, part, queryDatabase, queryServer, quickInput, searchBox, serverRows, statusBar, statusBell, submitConnect, titleBar, titleBarOverlaps, toastStack, toolbarButton, warningBanner, expectEditorShown, editorTextbox } from './fixtures/ui.mjs'
+import { activeDocumentName, activeMenuItem, closeWithoutSaving, unsavedDocuments, anyResultGrid, resultGrid, backendReady, banner, clickToClose, connectDialogWindow, dialogClosed, documentTabFullyShown, documentTabs, documentTabSlots, pressToClose, slotTab, editorFindWidget, editorText as editorTextOf, editorViewLines, errorMessages, explorerName, gridCell, gridPart, matching, memoryBreakdown, memoryIndicator, menuItemNames, messages as messagesOf, notificationBell, notificationCount, openMenus as openMenusOf, outputPane, outputView, paneMenuButton, paneTab, part, queryDatabase, queryServer, quickInput, quickInputActive, quickInputRows, searchBox, serverRows, statusBar, statusBell, submitConnect, titleBar, titleBarOverlaps, toastStack, toolbarButton, warningBanner, expectEditorShown, editorTextbox } from './fixtures/ui.mjs'
 import { parseCalls } from './fixtures/call-log.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
 
@@ -1009,15 +1009,37 @@ try {
   // A database's name, quoted. Right-click selected it, and focus went back to the tree.
   await expandExplorerPath(page, 'server-a', 'Databases')
   const appData = await openExplorerRowMenu('server-a', 'Databases', 'AppData')
-  expect(await labels()).toEqual(['New Database…', 'New Query', 'Search Objects…', 'Peek', 'Script Database as', 'Compare With…', 'Tasks', 'Copy Name', 'Rename', 'Delete', 'Pin to Server Favorites', 'Refresh', 'Properties'])
+  expect(await labels()).toEqual(['New Database…', 'New Query', 'Search Objects…', 'Peek', 'Script Database as', 'Compare With…', 'Tasks', 'Copy Name', 'Rename', 'Delete', 'Pin Object', 'Refresh', 'Properties'])
   await explorerMenu.getByRole('menuitem', { name: 'Copy Name', exact: true }).click()
   await expect.poll(clipboard).toBe('[AppData]')
   await expect(tree).toBeFocused()
   await expect(appData).toHaveAttribute('aria-selected', 'true')
+  // Searches by either old command name still act on the selected object. The common phrase finds both.
+  const findPin = async text => {
+    await page.keyboard.press('F1')
+    await expect(quickInput(page)).toBeVisible()
+    await page.keyboard.insertText(text)
+  }
+  await findPin('Server Favorites')
+  for (const name of ['Pin Object', 'Unpin Object']) await expect(quickInputRows(page).filter({ hasText: 'Object Explorer: ' + name })).toHaveCount(1)
+  await page.keyboard.press('Escape')
+  await findPin('Pin to Server Favorites')
+  await expect(quickInputActive(page)).toContainText('Object Explorer: Pin Object')
+  await page.keyboard.press('Enter')
+  const pinned = await row('server-a', 'Pinned')
+  await expect(pinned.locator(part.explorerLabel)).toHaveText('Pinned')
+  await expect(pinned.locator(part.explorerCount)).toHaveText('1')
+  await openExplorerRowMenu('server-a', 'Databases', 'AppData')
+  await expect(explorerMenu.getByRole('menuitem', { name: 'Unpin Object', exact: true })).toBeEnabled()
+  await page.keyboard.press('Escape')
+  await findPin('Unpin from Server Favorites')
+  await expect(quickInputActive(page)).toContainText('Object Explorer: Unpin Object')
+  await page.keyboard.press('Enter')
+  await expect(pinned).toHaveCount(0)
   // A table: Select Top 1000 Rows opens SSMS's script on its database and runs it there.
   await expandExplorerPath(page, ...ordersPath.slice(0, -1))
   await openExplorerRowMenu(...ordersPath)
-  expect(await labels()).toEqual(['Select Top 1000 Rows', 'Peek', 'Script Table as', 'View Dependencies', 'Compare With…', 'Copy Name', 'Rename', 'Delete', 'Pin to Server Favorites', 'Refresh', 'Properties'])
+  expect(await labels()).toEqual(['Select Top 1000 Rows', 'Peek', 'Script Table as', 'View Dependencies', 'Compare With…', 'Copy Name', 'Rename', 'Delete', 'Pin Object', 'Refresh', 'Properties'])
   await explorerMenu.getByRole('menuitem', { name: 'Select Top 1000 Rows', exact: true }).click()
   const selectTop = ['/****** Script for SelectTopNRows command from Varia SQL Manager ******/', 'SELECT TOP (1000) [Id]', '      ,[CustomerName]', '  FROM [AppData].[dbo].[Orders]'].join('\n')
   // New queries take the platform's line ending, as SSMS's do, so the SQL sent is CRLF on Windows; the editor's lines are not.
@@ -1133,7 +1155,7 @@ try {
   await openExplorerRowMenu('server-a', 'Security', 'Logins', 'sa')
   // The fixture's sa is disabled, so it offers Enable in place of Disable (D4b), as a SQL Server login Unlock… (D4d), and Delete
   // follows Rename as in SSMS (D4c); Properties, last, opens Login Properties (D2c).
-  expect(await labels()).toEqual(['New Login…', 'Peek', 'Script Login as', 'Compare With…', 'Copy Name', 'Enable', 'Unlock…', 'Rename', 'Delete', 'Pin to Server Favorites', 'Refresh', 'Properties'])
+  expect(await labels()).toEqual(['New Login…', 'Peek', 'Script Login as', 'Compare With…', 'Copy Name', 'Enable', 'Unlock…', 'Rename', 'Delete', 'Pin Object', 'Refresh', 'Properties'])
   await explorerMenu.getByRole('menuitem', { name: 'Copy Name', exact: true }).click()
   await expect.poll(clipboard).toBe('[sa]')
   await openExplorerRowMenu('server-a')
@@ -1218,8 +1240,8 @@ try {
   await expect.poll(clipboard).toBe(['1\ta\tNULL', '2\tb\tn2', '3\tc\tn3'].join(eol))
   await page.keyboard.press('Control+Shift+C')
   await expect.poll(clipboard).toBe(['Id\t(No column name)\tNote', '1\ta\tNULL', '2\tb\tn2', '3\tc\tn3'].join(eol))
-  // A column header selects the column; Edit › Copy goes through Electron's copy role to the grid.
-  await grid.getByRole('columnheader').nth(3).click()
+  // Click the label clear of Sort and Filter. Edit › Copy goes through Electron's copy role to the grid.
+  await grid.getByRole('columnheader').nth(3).click({ position: { x: 10, y: 10 } })
   await expect(selected()).toHaveCount(3)
   await choose('Edit', 'Copy')
   await expect.poll(clipboard).toBe(['NULL', 'n2', 'n3'].join(eol))
@@ -1479,7 +1501,7 @@ try {
   // Main titles the Script submenu from the request's key, and disables the verbs a table does not support.
   const verbs = names => names.map(name => [name, ['New Query Editor Window', 'File…', 'Clipboard']])
   const tableScripts = [...verbs(['CREATE To', 'ALTER To', 'CREATE OR ALTER To', 'DROP To', 'DROP And CREATE To']), '---', ...verbs(['SELECT To', 'INSERT To', 'UPDATE To', 'DELETE To']), '---', ...verbs(['EXECUTE To'])]
-  expect(tablePopup.items).toEqual(['Select Top 1000 Rows', 'Peek', '---', ['Script Table as', tableScripts], 'View Dependencies', 'Compare With…', '---', 'Copy Name', '---', 'Rename', 'Delete', '---', 'Pin to Server Favorites', '---', 'Refresh', '---', 'Properties'])
+  expect(tablePopup.items).toEqual(['Select Top 1000 Rows', 'Peek', '---', ['Script Table as', tableScripts], 'View Dependencies', 'Compare With…', '---', 'Copy Name', '---', 'Rename', 'Delete', '---', 'Pin Object', '---', 'Refresh', '---', 'Properties'])
   expect(await application.evaluate(() => ['explorer.scriptAs', 'explorer.scriptAs.create', 'explorer.scriptAs.alter', 'explorer.scriptAs.execute']
     .map(id => globalThis.variaPopups.at(-1).menu.getMenuItemById(id).enabled))).toEqual([true, true, false, false])
   expect(Math.abs(tablePopup.x - (tableBox.x + 12))).toBeLessThanOrEqual(1)
@@ -1538,7 +1560,7 @@ try {
   await nativeTable.click({ button: 'right' })
   const fallbackMenu = menu('Object Explorer')
   await expect(fallbackMenu).toBeVisible()
-  expect(await menuItemNames(fallbackMenu)).toEqual(['Select Top 1000 Rows', 'Peek', 'Script Table as', 'View Dependencies', 'Compare With…', 'Copy Name', 'Rename', 'Delete', 'Pin to Server Favorites', 'Refresh', 'Properties'])
+  expect(await menuItemNames(fallbackMenu)).toEqual(['Select Top 1000 Rows', 'Peek', 'Script Table as', 'View Dependencies', 'Compare With…', 'Copy Name', 'Rename', 'Delete', 'Pin Object', 'Refresh', 'Properties'])
   await page.keyboard.press('Escape')
   await expect(openMenus()).toHaveCount(0)
   await popupMode('record')

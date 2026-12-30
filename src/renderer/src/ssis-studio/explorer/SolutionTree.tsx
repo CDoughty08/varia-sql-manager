@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from 'react'
 import type { SsisScriptNode, SsisWorkspaceSnapshot } from '../../../../shared/ssis-studio/contracts'
+import type { SsisConnectionManagerView } from '../../../../shared/ssis-studio/connections'
 import type { SsisSharedScriptIndexEntry } from '../../../../shared/ssis-studio/scripts'
 import type { SsisBlueprintSummaryView } from '../../../../shared/ssis-studio/blueprints'
 import { isElement } from '../../core/focus'
@@ -9,10 +10,11 @@ import Skeleton from '../../kit/Skeleton'
 import type { SsisExplorerFolderKind, SsisExplorerTarget } from '../../menus/targets'
 import { useMenuTarget } from '../../menus/useMenuTarget'
 import { getSsisCanvasController } from '../canvas/canvas-registry'
-import { allProjectsOf, librariesAvailable, sharedScriptOpenRequest, solutionDisplayName } from '../services/workspace-collection'
+import { allProjectsOf, editedConnectionRowKey, librariesAvailable, sharedScriptOpenRequest, solutionDisplayName } from '../services/workspace-collection'
 import type { SsisSolutionAppearanceTarget } from '../services/types'
+import { solutionIcon } from '../solution-icon'
 import { useOptionalConnectionAccent } from './solution-accent'
-import { buildFilteredSolutions, collectVisibleRowKeys } from './solution-tree-model'
+import { buildFilteredSolutions, collectVisibleRowKeys, parentsOfHiddenChanges } from './solution-tree-model'
 import { RowMenuTargetContext } from './row-menu-target'
 import SolutionRootHeader from './SolutionRootHeader'
 import {
@@ -40,7 +42,7 @@ function StickySolutionBand({
 }) {
   const accent = useOptionalConnectionAccent(workspace.color)
   const displayName = solutionDisplayName(workspace)
-  const iconName = workspace.kind === 'standalone' ? 'file-code' : workspace.kind === 'project' ? 'ssis-package' : 'ssis-solution'
+  const iconName = solutionIcon(workspace.kind)
   return <button
     type="button"
     className="ssis-sticky-solution-band"
@@ -63,6 +65,7 @@ export interface SolutionTreeProps {
   readonly blueprintsBySolution?: Readonly<Record<string, readonly SsisBlueprintSummaryView[]>>
   readonly filter: string
   readonly selectedNodeKey: string | null
+  readonly dirtyDraftKeys?: ReadonlySet<string>
   readonly busy: boolean
   readonly collapseSeq: number
   readonly onSelectNode: (key: string) => void
@@ -99,6 +102,7 @@ export default function SolutionTree({
   blueprintsBySolution: blueprintsBySolutionProp,
   filter,
   selectedNodeKey,
+  dirtyDraftKeys: dirtyDraftKeysProp,
   busy,
   collapseSeq,
   onSelectNode,
@@ -123,6 +127,16 @@ export default function SolutionTree({
 }: SolutionTreeProps) {
   const workbench = useOptionalWorkbench()
   const ssisStudio = workbench?.ssisStudio
+  const propertiesStore = workbench?.ssisDocuments?.properties
+  const subscribeProperties = useCallback(
+    (cb: () => void) => (propertiesStore?.subscribe ? propertiesStore.subscribe(cb) : noopSubscribe()),
+    [propertiesStore]
+  )
+  const getDraftsRevSnapshot = useCallback(
+    () => propertiesStore?.getSnapshot?.().draftsRev ?? 0,
+    [propertiesStore]
+  )
+  const draftsRev = useSyncExternalStore(subscribeProperties, getDraftsRevSnapshot, getDraftsRevSnapshot)
   const subscribeStudio = useCallback(
     (cb: () => void) => (ssisStudio?.subscribe ? ssisStudio.subscribe(cb) : noopSubscribe()),
     [ssisStudio]
@@ -164,6 +178,22 @@ export default function SolutionTree({
     if (workspacesProp && workspacesProp.length > 0) return workspacesProp.filter(w => w.kind !== 'none')
     return workspace.kind !== 'none' ? [workspace] : []
   }, [workspacesProp, workspace])
+  const dirtyDraftKeys = useMemo<ReadonlySet<string>>(() => {
+    void draftsRev
+    if (dirtyDraftKeysProp) return dirtyDraftKeysProp
+    const drafts = propertiesStore?.dirtyDrafts?.() ?? []
+    if (drafts.length === 0) return new Set()
+    const keys = new Set<string>()
+    const projects = allProjectsOf(openWorkspaces)
+    for (const draft of drafts) {
+      keys.add(draft.targetKey)
+      const target = draft.target
+      if (target.kind !== 'connection' || !draft.base) continue
+      const row = editedConnectionRowKey(projects.find(p => p.id === target.projectId), target, draft.base as SsisConnectionManagerView)
+      if (row) keys.add(row)
+    }
+    return keys
+  }, [dirtyDraftKeysProp, propertiesStore, draftsRev, openWorkspaces])
   const multiRoot = openWorkspaces.length > 1
   const sharedBySol = sharedScriptsBySolutionProp ?? storeSharedBySol
   const blueprintsBySol = blueprintsBySolutionProp ?? storeBlueprintsBySol
@@ -314,6 +344,11 @@ export default function SolutionTree({
   const visibleRowKeys = useMemo(
     () => collectVisibleRowKeys(filteredSolutions, expanded, query),
     [filteredSolutions, expanded, query]
+  )
+
+  const hidingChanges = useMemo(
+    () => parentsOfHiddenChanges(openWorkspaces, dirtyDraftKeys, visibleRowKeys),
+    [openWorkspaces, dirtyDraftKeys, visibleRowKeys]
   )
 
   const activeTabStopKey = useMemo(() => {
@@ -470,6 +505,7 @@ export default function SolutionTree({
             expanded={solExpanded}
             selected={selectedNodeKey === solKey}
             active={isSolActive}
+            hidesChanges={hidingChanges.has(solKey)}
             multiRoot={multiRoot}
             busy={busy}
             tabIndex={tabIndexFor(solKey)}
@@ -519,6 +555,7 @@ export default function SolutionTree({
               rootId={sol.rootId}
               baseDepth={1}
               selectedNodeKey={selectedNodeKey}
+              dirty={dirtyDraftKeys.has(`package:${sol.workspace.standalonePackage.id}`)}
               tabIndexFor={tabIndexFor}
               onSelectNode={onSelectNode}
               onOpenPackage={onOpenPackage}
@@ -531,6 +568,8 @@ export default function SolutionTree({
               query={query}
               expanded={expanded}
               selectedNodeKey={selectedNodeKey}
+              dirtyDraftKeys={dirtyDraftKeys}
+              hidingChanges={hidingChanges}
               busy={busy}
               tabIndexFor={tabIndexFor}
               onSelectNode={onSelectNode}

@@ -47,6 +47,12 @@ const multiShaped = (document: { kind: string; targetId?: string; attachWanted?:
   const definedIds = document.multiTargets.map(target => target.targetId).filter((id): id is string => id !== undefined)
   return new Set(definedIds).size === definedIds.length
 }
+// A script of N characters can end at line N + 1 or column N + 1. The file may change before it reopens.
+const coordinate = z.int().min(1).max(fileKinds.sql.maxChars + 1)
+const position = z.object({ line: coordinate, column: coordinate, firstLine: coordinate }).strict().optional()
+const positionFields = { position, secondaryPosition: position }
+const positionsFit = (document: { kind: string; multiMode?: string; crossView?: string; position?: unknown; secondaryPosition?: unknown }) =>
+  (!document.position || document.kind === 'sql') && (!document.secondaryPosition || document.kind === 'sql' && document.multiMode === 'cross' && document.crossView === 'split')
 const legacyFields = { name, baseName: name.optional(), kind: z.enum(documentKinds), eol: z.enum(['crlf', 'lf']), dirty: z.boolean(), pinned: z.boolean().optional(), server: server.optional(), database: database.min(1).optional(), text: z.string().max(maxDocumentCharacters).optional() }
 const fields = { ...legacyFields, database: database.optional(), targetId: z.uuid().optional(), attachWanted: z.boolean().optional() }
 /** Version 3: the tab's provider, a BigQuery tab's dataset at BigQuery's length (SQL Server's 128 characters otherwise), and
@@ -80,7 +86,8 @@ const ssisDocumentWriteSchema = z.object({
 
 /** varia:session-write: the tabs in strip order. Only a clean tab with a file may leave its text out (it reopens from the file). */
 export const sessionWriteSchema = z.object({
-  documents: z.array(z.object({ ...providerFields, ...multiFields, fileId: z.uuid().optional() }).strict()
+  documents: z.array(z.object({ ...providerFields, ...multiFields, ...positionFields, fileId: z.uuid().optional() }).strict()
+    .refine(positionsFit)
     .refine(associated, 'A query target requires its database and attachment preference.')
     .refine(databaseFits, 'A database name has at most 128 characters.')
     .refine(fits, 'A query is too large to keep for the next start.')
@@ -175,8 +182,8 @@ const recordSchema = z.object({
   ssisActiveIndex: z.int().min(-1).max(sessionLimits.ssisDocuments - 1).optional(),
   ssisGroups: editorGroupsLayoutSchema.optional(),
   documents: z.array(z.object({
-    ...providerFields, ...multiFields, ...fileFields
-  }).strict().refine(fits).refine(associated).refine(databaseFits).refine(customShaped).refine(multiShaped)
+    ...providerFields, ...multiFields, ...fileFields, ...positionFields
+  }).strict().refine(positionsFit).refine(fits).refine(associated).refine(databaseFits).refine(customShaped).refine(multiShaped)
     .refine(document => document.text !== undefined || (!!document.path && !document.dirty))
     .refine(document => document.fileSha256 === undefined || (!!document.path && document.text !== undefined))).max(sessionLimits.documents),
 }).strict()
@@ -344,6 +351,8 @@ export function encodeSession(session: SessionInput, options: SessionStoreOption
         }))
       } : {},
       ...document.crossView ? { crossView: document.crossView } : {},
+      ...document.position ? { position: document.position } : {},
+      ...document.secondaryPosition ? { secondaryPosition: document.secondaryPosition } : {},
       ...document.text !== undefined ? { text: document.text } : {}
     })),
     ...groups ? { groups } : {},

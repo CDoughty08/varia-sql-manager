@@ -682,19 +682,71 @@ try {
   await page.keyboard.insertText('select id from dbo.Orders where status = 1;')
   await expect.poll(editorText).toBe('select id from dbo.Orders where status = 1;')
   await openOptions()
+  const sizeWindow = async (target, width, height) => {
+    const handle = await application.browserWindow(target)
+    try {
+      await handle.evaluate((win, [w, h]) => win.setContentSize(w, h), [width, height])
+      await expect.poll(() => target.evaluate(() => [innerWidth, innerHeight])).toEqual([width, height])
+    } finally { await handle.dispose() }
+  }
+  await sizeWindow(options, 960, 700)
   await showPage('Text Editor', 'SQL Formatting')
   const studioPreview = dialog().getByRole('region', { name: 'SQL formatting live preview', exact: true })
   const previewOutput = dialog().getByRole('region', { name: 'SQL formatting live preview output', exact: true })
   await expect(previewOutput).toContainText('SELECT')
+  const sourcePicker = studioPreview.getByRole('combobox', { name: 'Preview SQL source', exact: true })
+  const reportButton = studioPreview.getByRole('button', { name: /^Formatting Report/ })
+  const copyPreview = studioPreview.getByRole('button', { name: 'Copy', exact: true })
+  const studioApply = studioPreview.getByRole('button', { name: 'Apply to query', exact: true })
+  const checkPreviewBar = async () => {
+    const pane = await studioPreview.boundingBox()
+    const controls = [sourcePicker, studioPreview.getByRole('radiogroup', { name: 'Preview view mode' }), reportButton, copyPreview, studioApply]
+    const boxes = await Promise.all(controls.map(control => control.boundingBox()))
+    // Measure a copy with the same icon and font so a four-digit answer cannot shift the picker and view controls.
+    expect(await reportButton.evaluate(button => {
+      const copy = button.cloneNode(false)
+      copy.style.cssText = 'position: absolute; visibility: hidden; width: max-content'
+      copy.append(button.firstElementChild.cloneNode(true))
+      button.after(copy)
+      try {
+        const clear = copy.getBoundingClientRect().width
+        const count = document.createElement('span')
+        count.textContent = '1024'
+        copy.append(count)
+        return copy.getBoundingClientRect().width - clear
+      } finally { copy.remove() }
+    })).toBe(0)
+    const middle = boxes[0].y + boxes[0].height / 2
+    let previousRight = pane.x
+    for (const box of boxes) {
+      expect(Math.abs(box.y + box.height / 2 - middle)).toBeLessThan(1)
+      expect(box.x).toBeGreaterThanOrEqual(previousRight)
+      previousRight = box.x + box.width
+      expect(previousRight).toBeLessThanOrEqual(pane.x + pane.width)
+    }
+  }
+  // Before any interaction, the rules and the sample's first SELECT are both above the description pane.
+  for (const width of [960, 1200]) {
+    if (width !== 960) await sizeWindow(options, width, 700)
+    await checkPreviewBar()
+    expect(await optionsPage(dialog()).evaluate(page => page.scrollTop)).toBe(0)
+    await expect(formattingRule(dialog(), 'Max line width')).toBeInViewport({ ratio: 1 })
+    await expect(previewOutput.getByText(/^\s*SELECT\b/).first()).toBeInViewport()
+  }
+  await sizeWindow(options, 960, 700)
+  await dialog().getByRole('searchbox', { name: 'Search formatting rules' }).fill('Keyword case')
   const kwCase = dialog().getByRole('combobox', { name: 'Keyword case', exact: true })
+  await kwCase.focus()
+  await expect(optionsDescription(dialog()).locator('strong')).toHaveText('Keyword case')
   await kwCase.selectOption('lower')
   await expect(previewOutput).toContainText('select')
   await expect(previewOutput).not.toContainText('SELECT')
+  await expect(kwCase).toBeInViewport({ ratio: 1 })
+  await expect(previewOutput.getByText(/^\s*select\b/).first()).toBeInViewport()
   await kwCase.selectOption('upper')
   await expect(previewOutput).toContainText('SELECT')
-  await studioPreview.getByRole('combobox', { name: 'Preview SQL source', exact: true }).selectOption('currentEditor')
+  await sourcePicker.selectOption('currentEditor')
   await expect(previewOutput).toContainText('SELECT id FROM dbo.Orders WHERE status = 1;')
-  const studioApply = studioPreview.getByRole('button', { name: 'Apply to query', exact: true })
   await expect(studioApply).toBeEnabled()
   await studioApply.click()
   await expect.poll(editorText).toBe('SELECT id FROM dbo.Orders WHERE status = 1;')
@@ -709,7 +761,6 @@ try {
   await expect(previewOutput).toContainText('WHERE 1 = 1 AND status = 1;')
   await expect(studioApply).toBeEnabled()
   await expect(dialog().getByRole('button', { name: 'Apply', exact: true })).toBeEnabled()
-  const reportButton = studioPreview.getByRole('button', { name: /^Formatting Report/ })
   const reportDialog = dialog().getByRole('dialog', { name: 'Formatting Report', exact: true })
   await reportButton.press('Enter')
   await expect(reportDialog).toBeFocused()
@@ -723,6 +774,7 @@ try {
   await expect(reportDialog).toBeVisible()
   await options.keyboard.press('Tab')
   await expect(reportDialog).toHaveCount(0)
+  await expect(copyPreview).toBeFocused()
   await options.keyboard.press('Tab')
   await expect(studioApply).toBeFocused()
   await options.keyboard.press('Enter')
@@ -802,16 +854,10 @@ try {
     el.labels[0].firstElementChild.getBoundingClientRect().right <= el.getBoundingClientRect().left))).toBe(true)
 
   // The rail consumes part of the content area. Verify both layouts with real native sizes.
-  const sizeWindow = async (target, width, height) => {
-    const handle = await application.browserWindow(target)
-    try {
-      await handle.evaluate((win, [w, h]) => win.setContentSize(w, h), [width, height])
-      await expect.poll(() => target.evaluate(() => [innerWidth, innerHeight])).toEqual([width, height])
-    } finally { await handle.dispose() }
-  }
   for (const width of [800, 960]) {
     await sizeWindow(options, width, 600)
     await checkRule(commaRule)
+    await checkPreviewBar()
     const list = await ruleList.boundingBox(), preview = await studioPreview.boundingBox()
     expect(preview.y >= list.y + list.height).toBe(width === 800)
     for (const name of ['Diff', 'Formatted']) {
