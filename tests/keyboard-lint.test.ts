@@ -54,7 +54,9 @@ describe('keyboard lint', () => {
     const quickInput = zOf('.quick-input')!
     const modal = zOf('.modal-backdrop')!
     const menu = zOf('.menu-layer')!
-    for (const popover of ['.memory-details', '.intellisense-popover', '.multi-target-popover', '.column-filter', '.peek-card', '.bigquery-session-popover', '.ssis-selection-overflow', '.state-chip-popover']) {
+    // Session shares the state-chip layer. A separate z-index would move it out of step with Parameters.
+    expect(layers.filter(([selector]) => selector.includes('.bigquery-session-popover'))).toEqual([])
+    for (const popover of ['.memory-details', '.intellisense-popover', '.multi-target-popover', '.column-filter', '.peek-card', '.ssis-selection-overflow', '.state-chip-popover']) {
       const z = zOf(popover)!
       expect(overflow, popover).toBeLessThan(z)
       expect(z, popover).toBeLessThan(toasts)

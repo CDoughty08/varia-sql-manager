@@ -489,9 +489,9 @@ key that uses it. Keys marked (VS Code) mean the same as the VS Code key of that
 | `notificationsError.glow` | Varia | Dark `$error/22`, Light `$error/16` | `#f39a9a38` | `#b4222929` | Mild soft outer glow paired with notificationsError.border. |
 | `notificationsWarning.border` | Varia | Dark `$warning/60`, Light `$warning/50` | `#e4bb6a99` | `#87580080` | Crisp 1 px border of warning toasts and warning popovers. |
 | `notificationsWarning.glow` | Varia | Dark `$warning/20`, Light `$warning/14` | `#e4bb6a33` | `#87580024` | Mild soft outer glow paired with notificationsWarning.border. |
-| `notificationsInfo.border` | Varia | Dark `$info/55`, Light `$info/45` | `#8f9cff8c` | `#4453d073` | Crisp 1 px border of info toasts, info popovers, and floating canvas HUDs. |
+| `notificationsInfo.border` | Varia | Dark `$info/55`, Light `$info/45` | `#8f9cff8c` | `#4453d073` | Crisp 1 px border of informational toasts, grid cell badges, and floating canvas controls. |
 | `notificationsInfo.glow` | Varia | Dark `$info/18`, Light `$info/14` | `#8f9cff2e` | `#4453d024` | Mild soft outer glow paired with notificationsInfo.border. |
-| `notificationsSuccess.border` | Varia | Dark `$success/55`, Light `$success/45` | `#74d19c8c` | `#146f3b73` | Crisp 1 px border of success toasts and popovers. |
+| `notificationsSuccess.border` | Varia | Dark `$success/55`, Light `$success/45` | `#74d19c8c` | `#146f3b73` | Crisp 1 px border of success toasts. |
 | `notificationsSuccess.glow` | Varia | Dark `$success/18`, Light `$success/14` | `#74d19c2e` | `#146f3b24` | Mild soft outer glow paired with notificationsSuccess.border. |
 | `quickInput.background` | VS Code | `@editorWidget.background` | `#1d2026` | `#ffffff` | Command palette and pickers (quick input). |
 | `quickInput.foreground` | VS Code | `@editorWidget.foreground` | `#d9dce3` | `#1c1f26` | Command palette text. |

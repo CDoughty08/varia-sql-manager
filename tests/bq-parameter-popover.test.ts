@@ -233,7 +233,11 @@ describe('ParameterPopover DOM focus, large-document on-demand open, empty array
       params.requestOpen('tab-refused')
     })
     const chip = document.querySelector<HTMLButtonElement>('.bigquery-params-chip')!
-    const look = () => [chip.getAttribute('aria-label'), chip.dataset.tone, document.querySelectorAll('.bigquery-params-row[data-unset]').length, [...document.querySelectorAll('.bigquery-params-row-error')].map(row => row.textContent)]
+    const look = () => {
+      const panel = document.querySelector<HTMLElement>('.state-chip-popover.bigquery-params-popover')!
+      expect(panel.dataset.tone).toBe(chip.dataset.tone)
+      return [chip.getAttribute('aria-label'), chip.dataset.tone, panel.querySelectorAll('.bigquery-params-row[data-unset]').length, [...panel.querySelectorAll('.bigquery-params-row-error')].map(row => row.textContent)]
+    }
     const icons = chip.querySelectorAll('.codicon, svg').length
     expect(look()).toEqual(['Parameters (2) (2 unset)', 'info', 2, []])
     const refused = params.buildForSql('tab-refused', sql)
