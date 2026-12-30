@@ -50,7 +50,7 @@ function source(rows: number, columns: number) {
 const descriptor = (handle: ResultHandle): ResultDescriptor => ({ generation: 1, resultId: 1, index: 0, batchNumber: 1, iteration: 1, kind: 'rows', columns: [...handle.columns], rowsRead: 0, rowsStored: 0, rowsAvailable: 0, bytesStored: 0, truncatedCells: 0, state: 'complete', incomplete: false } as unknown as ResultDescriptor)
 const cells = (a: [number, number], b: [number, number] = a): GridSelection => ({ entry: 'e1', active: { row: b[0], column: b[1] }, blocks: [{ kind: 'cells', anchor: { row: a[0], column: a[1] }, focus: { row: b[0], column: b[1] } }] })
 
-function mount(o: { rows: number; columns: number; state?: GridViewState; widths?: readonly number[]; resultName?: string; resultNumber?: number; resultCount?: number; stats?: GridStats; on?: { root: HTMLElement; scroller: HTMLElement }; unsized?: boolean; visible?: boolean; rowSize?: boolean; transposed?: boolean; fillColumn?: number; pickedRows?: boolean; columnSelection?: boolean; growColumns?: boolean; unplaced?: readonly number[]; onWide?: ConstructorParameters<typeof GridView>[0]['onWide']; cellDecorator?: ConstructorParameters<typeof GridView>[0]['cellDecorator']; before?: (handle: ResultHandle) => void }) {
+function mount(o: { rows: number; columns: number; state?: GridViewState; widths?: readonly number[]; resultName?: string; resultNumber?: number; resultCount?: number; stats?: GridStats; on?: { root: HTMLElement; scroller: HTMLElement }; unsized?: boolean; visible?: boolean; rowSize?: boolean; transposed?: boolean; fillColumn?: number; pickedRows?: boolean; columnSelection?: boolean; growColumns?: boolean; headerTools?: 'sort' | 'filter' | 'both' | 'none'; unplaced?: readonly number[]; onWide?: ConstructorParameters<typeof GridView>[0]['onWide']; cellDecorator?: ConstructorParameters<typeof GridView>[0]['cellDecorator']; before?: (handle: ResultHandle) => void }) {
   const made = source(o.rows, o.columns)
   o.before?.(made.handle)
   // `on` builds this view on an earlier view's root and scroller, as a shell rebuilds its view (GridShell's mountKey).
@@ -63,7 +63,9 @@ function mount(o: { rows: number; columns: number; state?: GridViewState; widths
   const onSelection = vi.fn(), onOpenValue = vi.fn(), onSort = vi.fn(), onFirstCell = vi.fn(), onFilter = vi.fn()
   const view = new GridView({
     root, scroller, handle: made.handle, descriptor: descriptor(made.handle), state, entry: 'e1', visible: o.visible, rowSize: o.rowSize, transposed: o.transposed, pickedRows: o.pickedRows, columnSelection: o.columnSelection, growColumns: o.growColumns, unplaced: o.unplaced, onWide: o.onWide, cellDecorator: o.cellDecorator, ...o.fillColumn === undefined ? {} : { fillColumn: o.fillColumn }, ...o.stats ? { stats: o.stats } : {}, resultNumber: o.resultNumber ?? 1, resultCount: o.resultCount ?? 1, ...o.resultName ? { resultName: o.resultName } : {}, platform: 'win32',
-    onSelection, onFirstCell, onCopy: () => {}, onEscape: () => false, onStatus: () => {}, onError: error => { throw error }, onOpenValue, onSort, onFilter
+    onSelection, onFirstCell, onCopy: () => {}, onEscape: () => false, onStatus: () => {}, onError: error => { throw error }, onOpenValue,
+    ...o.headerTools === 'none' || o.headerTools === 'filter' ? {} : { onSort },
+    ...o.headerTools === 'none' || o.headerTools === 'sort' ? {} : { onFilter }
   })
   /** The reads answered and the frame after them painted. */
   const frame = async () => { await new Promise(done => setImmediate(done)); view.invalidate(); await new Promise(done => requestAnimationFrame(() => done(undefined))); await new Promise(done => setImmediate(done)) }
@@ -447,6 +449,23 @@ describe('a grid whose rows are what commands act on', () => {
 })
 
 describe('the grid\'s seams', () => {
+  it.each(['sort', 'filter', 'both', 'none'] as const)('reserves header room only for automatic widths with tools (%s)', async headerTools => {
+    const grid = mount({ rows: 5, columns: 1, headerTools, before: handle => { Object.assign(handle.columns[0], { name: 'id', dataType: 'bit' }) } })
+    try {
+      // The type hint and then the first rows are both too short to make room for the buttons on their own.
+      const tools = headerTools !== 'none'
+      expect(grid.state.widths![0]).toBe(tools ? 64 : 51)
+      await grid.frame(); await grid.frame()
+      expect(grid.state.measured![0]).toBe(tools ? 64 : 57)
+      const narrow = () => grid.shown('.rg-ch')[0]!.classList.contains('narrow')
+      expect(narrow()).toBe(false)
+      grid.view.fitColumn(0)
+      await grid.frame()
+      expect(grid.state.widths![0]).toBe(57)
+      expect(narrow()).toBe(tools)
+    } finally { grid.view.dispose(); grid.root.remove() }
+  })
+
   it('sizes as new only the widths a rebuilt Pivot could not carry (NaN), keeping the rest', () => {
     const fresh = mount({ rows: 5, columns: 3 })
     const initial = [...fresh.state.widths!]

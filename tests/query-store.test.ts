@@ -645,10 +645,14 @@ describe('QueryStoreService, ChartView ring builder, and Plan Comparison', () =>
     })
 
     // The page can change the server's plans, so the server is in its text, not only in a tooltip.
-    expect(host.querySelector('.qs-db-badge')?.textContent).toBe('SQL2016/LegacyDb')
+    const heading = host.querySelector('.qs-toolbar .document-header')!
+    expect(heading.querySelector('h1')?.textContent).toBe('Query Store')
+    expect([...heading.querySelectorAll('nav[aria-label="Location"] li')].map(step => [step.textContent, step.getAttribute('title')]))
+      .toEqual([['SQL2016', 'SQL2016'], ['LegacyDb', 'LegacyDb']])
     // The filters scroll in a narrow pane; the state and Refresh stay beside them.
     const scrolling = host.querySelector('.qs-toolbar .scroll-strip-viewport')!, pinned = host.querySelector('.qs-toolbar .scroll-strip-end')!
-    expect([scrolling.querySelector('.qs-db-badge'), scrolling.querySelector('[aria-label="Query Store view"]')]).not.toContain(null)
+    expect(scrolling.contains(heading)).toBe(true)
+    expect(scrolling.querySelector('select')?.getAttribute('aria-label')).toBe('Query Store view')
     expect([...pinned.querySelectorAll('button')].map(button => button.getAttribute('aria-label') ?? button.textContent)).toEqual(['Query Store status: Read Write', 'Refresh'])
     expect(scrolling.contains(pinned)).toBe(false)
     expect(host.textContent).toContain('Read Write')
@@ -763,6 +767,12 @@ describe('QueryStoreService, ChartView ring builder, and Plan Comparison', () =>
     focusQueryStorePage(docId)
     expect(document.activeElement?.getAttribute('aria-label')).toBe('Query Store view')
     width.mockRestore()
+    const status = host.querySelector<HTMLButtonElement>('[aria-label="Query Store status: Disconnected"]')!
+    expect(status.title).toBe('Disconnected')
+    await act(async () => { status.click() })
+    const details = document.querySelector('[aria-label="Query Store status details"]')!
+    expect(details.textContent).toContain('Mode: Disconnected')
+    expect(details.textContent).not.toMatch(/READ_WRITE|Storage:/)
 
     await act(async () => { root.unmount() })
     host.remove()

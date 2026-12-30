@@ -35,6 +35,11 @@ that one.
 Switching applies immediately: queries, undo history, connections, and the panel layout are untouched. The choice is
 saved in `appearance.json` in the user-data directory. A dual theme appears in both lists, and choosing it fills both.
 
+If Options is open, choosing **Dark**, **Light** or **Follow System** from **View ▸ Theme** ends the mode preview
+and selects that mode in Options, even if you choose the mode already marked in the menu. Both custom palette choices
+and your other Options edits stay pending. **Apply** saves those edits. **Cancel** lets you discard them and keeps
+the mode you chose in the menu.
+
 ### Follow System on Linux
 
 Follow System uses the light or dark preference that Chromium reads from the desktop: the XDG desktop portal's

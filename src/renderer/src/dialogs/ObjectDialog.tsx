@@ -26,6 +26,7 @@ import { AgentServicePage, StartJobPage } from './pages/AgentPages'
 import { AgentGeneralPage, AgentHistoryPage } from './pages/AgentPropertiesPages'
 import { findInWindows, focusToReturn, returnFocusTo } from '../core/focus'
 import { afterModalUninerts } from '../core/modal-guard'
+import { observeResize } from '../core/windows'
 
 /** A page of an object dialog: the open dialog's snapshot, and whether its controls may change now. */
 export interface PageProps { readonly open: OpenObjectDialog; readonly editable: boolean }
@@ -178,6 +179,18 @@ export function pageForKey(pages: readonly DialogPageSpec[], current: PageId, ke
   const next = key === (tabs ? 'ArrowRight' : 'ArrowDown') ? index + 1 : key === (tabs ? 'ArrowLeft' : 'ArrowUp') ? index - 1 : tabs && key === 'Home' ? 0 : tabs && key === 'End' ? pages.length - 1 : -1
   return next >= 0 && next < pages.length && next !== index ? pages[next].id : undefined
 }
+// With a small viewport, include the scrolling body in the modal's Tab cycle even when Stop is the only enabled button.
+function serviceScrollTarget(body: HTMLDivElement | null) {
+  if (!body) return
+  const update = () => {
+    if (body.scrollHeight > body.clientHeight) body.tabIndex = 0
+    else body.removeAttribute('tabindex')
+  }
+  update()
+  const resize = observeResize([body, ...body.children], update)
+  return () => resize.dispose()
+}
+
 export const pageTabId = (page: PageId) => `object-dialog-tab-${page}`
 /** The message under the page, which an invalid field names as its error. */
 export const dialogMessageId = 'object-dialog-message'
@@ -307,6 +320,10 @@ function ObjectDialogFrame({ open, close }: { open: OpenObjectDialog; close(): v
     const active = document.activeElement
     if (!active || active === document.body || active.closest('[hidden]')) form.current?.focus()
   }, [open.error, busy])
+  // At high zoom the service's steps can put a new failure below the fold of the scrolling confirmation.
+  useEffect(() => {
+    if (spec.size === 'confirmation' && open.error) form.current?.querySelector('#' + dialogMessageId)?.scrollIntoView({ block: 'nearest' })
+  }, [spec.size, open.error])
   // A lost server greys the page, and the field that had focus with it: the dialog's next step takes it.
   const lost = open.phase === 'disconnected', resumable = lost && dialogs.canResume
   const [requested, setRequested] = useState(false)
@@ -367,12 +384,13 @@ function ObjectDialogFrame({ open, close }: { open: OpenObjectDialog; close(): v
       <div className="object-dialog-progress" role="status">{busy && <Icon name="loading" className="object-dialog-spinner" />}{progress}</div>
     </section>
   </>
-  return <div className="modal-backdrop"><form ref={form} className={'connection-modal object-dialog' + (spec.size === 'large' ? ' large' : '') + (tabs ? ' narrow' : '') + (paged ? '' : ' one-page')} role="dialog" aria-modal="true" aria-labelledby="object-dialog-title" noValidate tabIndex={-1}
+  const size = spec.size === 'compact' ? '' : ' ' + spec.size
+  return <div className="modal-backdrop"><form ref={form} className={'connection-modal object-dialog' + size + (tabs ? ' narrow' : '') + (paged ? '' : ' one-page')} role="dialog" aria-modal="true" aria-labelledby="object-dialog-title" noValidate tabIndex={-1}
     onFocusCapture={event => { if (event.target.closest('.object-dialog-page')) lastField.current = event.target }}
     onSubmit={event => { event.preventDefault(); if (resumable) reconnect(); else void dialogs.ok() }} onKeyDown={keyDown}>
     <div className="connection-heading"><h2 id="object-dialog-title">{title}</h2>
       <button type="button" className="icon-button" aria-label={'Close ' + title} disabled={executing} onClick={close}><Icon name="close" /></button></div>
-    <div className="object-dialog-body">
+    <div className="object-dialog-body" ref={spec.size === 'confirmation' ? serviceScrollTarget : undefined}>
       {paged && <div className="object-dialog-side">
         <PageList pages={pages} current={open.page} tabs={tabs} rendered={new Set(mounted.map(({ page }) => page.id))} onPage={page => dialogs.setPage(page)} onKeyDown={pageKeyDown} navRef={nav} />
         {boxes}

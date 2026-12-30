@@ -609,6 +609,12 @@ GO
   function agentService({ action }) {
     const stop = [{ status: 'done', title: 'Stop SQL Server Agent' }, { status: 'done', title: 'Wait for it to stop' }]
     const start = [{ status: 'done', title: 'Start SQL Server Agent' }, { status: 'done', title: 'Wait for it to run' }]
+    // Hold the first Restart on its four planned steps until the test returns the refusal. A retry succeeds.
+    if (action === 'restartAgent' && stub.refuseRestart) return stub.refuseRestart.promise.then(() => {
+      const steps = [...stop, ...start].map(({ title }, index) => ({ title, detail: stub.refuseRestart.service, status: index ? 'skipped' : 'failed' }))
+      delete stub.refuseRestart
+      return ok({ steps, messages: [], elapsedMs: 1, error: { code: 'PERMISSION_DENIED', message: 'Access denied.', retryable: true } })
+    })
     stub.agentState = action === 'stopAgent' ? 'stopped' : 'running'
     return ok({ steps: action === 'startAgent' ? start : action === 'stopAgent' ? stop : [...stop, ...start], messages: [], elapsedMs: 1, agentService: stub.agentState })
   }
@@ -746,7 +752,7 @@ GO
           case 'renameDatabase': return renameFacts(params)
           case 'startJobAtStep': return describeJob(params)
           case 'agentProperties': return agentProperties()
-          case 'startAgent': case 'stopAgent': case 'restartAgent': return ok({ elapsedMs: 1, agentService: { machine: 'DB01', service: 'SQLSERVERAGENT', state: stub.agentState } })
+          case 'startAgent': case 'stopAgent': case 'restartAgent': return ok({ elapsedMs: 1, agentService: { machine: stub.refuseRestart?.machine ?? 'DB01', service: stub.refuseRestart?.service ?? 'SQLSERVERAGENT', state: stub.agentState } })
           default: return params.target.kind === 'login' ? describeLogin(params) : describe(params)
         }
       case 'actions.script':

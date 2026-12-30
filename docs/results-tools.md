@@ -101,6 +101,9 @@ to column commands in Tools > Options > Environment > Shortcuts.
 
 ## Sorting, filtering and highlighting
 
+- Grids with sorting or filtering start each column at least 64 px wide so its header has room for the buttons.
+  To select the column, click its header to the left of the buttons. If you drag or fit it below 64 px, the
+  header shows only active sort and filter indicators. Right-click the header to sort or filter at that width.
 - A column header's sort button sorts ascending, then descending, then back to the original order. Shift+click adds
   further columns. The grid menu has Sort Ascending, Sort Descending, **Then Sort** (Ascending or Descending, as a further column) and Clear Sort.
 - **Sort text by** orders text by value (the column's collation, NULL first ascending), character count or byte count.
