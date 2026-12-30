@@ -613,12 +613,13 @@ describe('designer layout rules', () => {
     expect(rule('.ssis-exec-log-row.is-warning')).toContain('border-left-color: var(--varia-warningForeground);')
   })
 
-  it('gives the validation chip the free room of its row and at least that of its icon, whatever it says', () => {
-    expect(rule('.ssis-problem-status')).toContain('flex: 1 0 28px;')
-    expect(rule('.ssis-problem-status')).toContain('container: ssis-problem-status / inline-size;')
+  it('gives the validation chip the room of its longest text, or of its icon where that does not fit, whatever it says', () => {
+    expect(rule('.ssis-problem-status')).toContain('flex: 1 0 auto;')
+    expect(rule('.ssis-problem-status')).toContain('min-width: 28px;')
+    expect(rule('.ssis-problem-status-room')).toContain('visibility: hidden;')
     expect(rule('.state-chip-trigger.ssis-problem-status-chip')).toContain('min-width: 28px;')
     expect(rule('.ssis-problems-toolbar:not(:has(> .ssis-bar-choice:not([data-overflowed]))) > .ssis-exec-search-box')).toContain('min-width: calc(96px - 28px - 6px);')
-    expect(css).toMatch(/@container ssis-problem-status \(min-width: 14em\) \{ \.ssis-problem-status-text \{ display: inline; \} \}/)
+    expect(rule('.ssis-problem-status:has(> .ssis-problem-status-room[data-overflowed]) .ssis-problem-status-text')).toContain('display: none;')
   })
 
   it('reserves extra height for the Data Flow toolbar when Data Viewers and Output are open', () => {

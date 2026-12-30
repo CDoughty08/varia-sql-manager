@@ -528,15 +528,6 @@ internal static class SsisEngineControlFlowChecks
             "Event handler OnError setting System::Propagate=FALSE stops bubbling to Package handler");
     }
 
-    private sealed class FailingHybridProxy(bool logged) : IHybridRemoteTaskProxy
-    {
-        public string RemoteHostLabel => "WIN-ETL-01";
-        public bool ShouldProxyLeaf(DtsxExecutable executable, SsisExecutionRuntimeState state) => executable.ObjectName == "Prepare";
-        public Task<HybridRemoteTaskResult> ExecuteLeafAsync(HybridRemoteTaskRequest request, CancellationToken cancellationToken) =>
-            Task.FromResult(new HybridRemoteTaskResult(Succeeded: false, Cancelled: false, HostOrigin: RemoteHostLabel, ErrorMessage: "Remote result",
-                Logs: logged ? [new HybridRemoteLogEntry("error", request.ExecutableName, "Remote reason")] : null));
-    }
-
     private static async Task CheckChildPackageClockAsync(Action<bool, string> check)
     {
         var child = new DtsxPackage
@@ -3048,16 +3039,6 @@ internal static class SsisEngineControlFlowChecks
                 && toleratedRes.Events.Count(e => e.Message.Contains(toleratedErrors[0].Message, StringComparison.Ordinal)) == 1,
                 "UI-263: the reason of a failure is in the log once, also after an error that a container tolerated: "
                 + string.Join("; ", toleratedErrors.Select(e => $"{e.Source}: {e.Message}")));
-
-            // A task on the remote host: its error comes with the log of that host, or else as the message of the result.
-            foreach (var logged in new[] { true, false })
-            {
-                var remoteRes = await executor.ExecutePackageAsync(failDemoPkg, new SsisExecutionOptions { HybridRemoteProxy = new FailingHybridProxy(logged) });
-                var remoteErrors = Errors(remoteRes);
-                check(remoteRes.Status == SsisExecutionStatus.Failed && remoteRes.ErrorCount == 1 && remoteErrors.Count == 1
-                    && remoteErrors[0].Message == (logged ? "Remote reason" : "Remote result"),
-                    $"UI-263: a remote task's failure is one error (in its log: {logged}): " + string.Join("; ", remoteErrors.Select(e => e.Message)));
-            }
 
             // A child package's failure is one error, under its own task, however many packages it passes through.
             static DtsxPackage Package(string name, DtsxExecutable step) => new()

@@ -460,11 +460,12 @@ describe('a run of the package designer', () => {
   })
 
   it('takes the Timeline and the heat map of the last run away while a new one starts, but not an imported one', async () => {
+    let refuse!: () => void
     for (const [source, stays] of [['local', false], ['ssisdb', true]] as const) {
       const perf = { packageId, packageName: 'Nightly', source, executionId: 77, status: 'succeeded', totalDurationMs: 4_020, criticalPathMs: 5, criticalPathNodeIds: [], peakParallelism: 1, matchedNodeCount: 0, nodeMetrics: [], spans: [], warnings: [], heatMapByNodeId: {} }
       const shown = { perfByPackage: { [packageId]: perf }, heatMapEnabledByPackage: { [packageId]: true } }
       const { engine, host, press, unmount } = await mountDesigner('Control Flow', nightly, 2, {
-        snapshot: { ...execution('succeeded', { elapsedMs: 4_020 }), ...shown }, studio: { startLocalExecution: () => new Promise(() => {}) }
+        snapshot: { ...execution('succeeded', { elapsedMs: 4_020 }), ...shown }, studio: { startLocalExecution: () => new Promise(resolve => { refuse = () => resolve({ supported: false, reason: 'No runner' }) }) }
       })
       await act(async () => { host.querySelector<HTMLButtonElement>('.ssis-studio-run-bar button[aria-label="Timeline"], .ssis-studio-run-bar button[title*="Timeline"]')!.click() })
       const dock = () => host.querySelector('.ssis-exec-output-dock')!.textContent
@@ -473,7 +474,12 @@ describe('a run of the package designer', () => {
       await press('Run Package')
       await vi.waitFor(() => expect(host.querySelector('.ssis-run-status-chip')!.textContent).toContain('Starting'))
       expect(dock()!.includes('4.02s')).toBe(stays)
+      expect(dock()!.includes('Starting the package…')).toBe(!stays)
+      expect(dock()).not.toContain('No timeline yet')
       expect(engine.heat).toBe(stays ? perf.heatMapByNodeId : undefined)
+      await act(async () => refuse())
+      expect(dock()).toContain('4.02s')
+      expect(engine.heat).toBe(perf.heatMapByNodeId)
       unmount()
       for (const startingNewRun of [false, true]) {
         const dataFlow = await mountDesigner('Data Flow', nightly, 2, { snapshot: shown, view: { startingNewRun } })

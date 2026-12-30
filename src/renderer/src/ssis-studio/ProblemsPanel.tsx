@@ -56,6 +56,9 @@ function severityIcon(severity: SsisDiagnosticSeverity): IconId {
 
 const toneIcon: Readonly<Record<StateChipTone, IconId>> = { error: 'error', warning: 'warning', success: 'pass', info: 'info' }
 
+/** One of these is the chip's longest text, whichever the font. */
+const longestChipTexts = ['Failed · 99+ errors', 'Valid · 99+ warnings', 'Not available']
+
 /** A validation result in a few words: its full sentence is in the chip's tooltip and popover. */
 export function validationChipText(status: ProblemsPanelProps['validationStatus'], diagnostics: readonly SsisDiagnosticItem[]): string {
   const counted = (severity: SsisDiagnosticSeverity) => {
@@ -181,14 +184,15 @@ export default function ProblemsPanel({
         <Segmented id={`${filterId}-severity`} label="Problem severity" value={severityFilter} onChange={chooseSeverity} segments={severities} />
       </BarChoice>
 
-      <span {...overflowLabel(1)} className="ssis-bar-sep" aria-hidden="true" />
+      <span {...overflowLabel(2)} className="ssis-bar-sep" aria-hidden="true" />
 
       <BarChoice label="Problem source" value={sourceFilter} options={sources} onChange={chooseSource}>
         <Segmented id={`${filterId}-source`} label="Problem source" value={sourceFilter} onChange={chooseSource} segments={sources} />
       </BarChoice>
 
-      {/* It takes the row's free room, and at least that of the chip's icon, with a result as without one. So nothing moves when one comes. */}
+      {/* It has the room of the chip's longest text, or of its icon once the filter can give way no further, with a result as without one. So nothing moves when one comes. */}
       <div className="ssis-problem-status">
+        <span {...overflowLabel(1)} className="ssis-problem-status-room" aria-hidden="true"><ReservedLabel text="" options={longestChipTexts} /></span>
         {notices.length > 0 && <StateChipPopover
           open={statusPopoverOpen}
           onOpenChange={setStatusPopoverOpen}

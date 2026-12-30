@@ -961,6 +961,7 @@ export function ExecutionOutputDock({
 
     {currentTab === 'timeline' ? <ExecutionTimelineDock
       snapshot={perfSnapshot}
+      starting={status === 'starting'}
       selectedNodeId={selectedNodeId}
       heatMapEnabled={heatMapEnabled}
       onToggleHeatMap={onToggleHeatMap}
