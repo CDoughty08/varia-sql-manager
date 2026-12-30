@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type FocusEvent, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState, type FocusEvent, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react'
 import { commandDescriptor } from '../../../shared/commands/catalog'
 import type { Platform } from '../../../shared/commands/keybindings'
 import { menuTitle } from '../../../shared/commands/menus'
@@ -53,7 +53,7 @@ export interface Verb {
  * A verb as the header draws it, with its state and its key worked out. `pressed` is set for a command with a `toggled`
  * condition (Split View), whose button then says whether it is on (`aria-pressed`), unless its label says so.
  */
-export interface HeaderVerb { readonly key: string; readonly command?: CommandId; readonly label: string; readonly title: string; readonly icon?: IconId; readonly emphasis?: Verb['emphasis']; readonly short?: string; readonly reserve?: string; readonly disabled: boolean; readonly pressed?: boolean; readonly run: () => void }
+export interface HeaderVerb { readonly key: string; readonly command?: CommandId; readonly label: string; readonly title: string; readonly reason?: string; readonly icon?: IconId; readonly emphasis?: Verb['emphasis']; readonly short?: string; readonly reserve?: string; readonly disabled: boolean; readonly pressed?: boolean; readonly run: () => void }
 export interface FrameSection extends SectionInfo {
   readonly content: ReactNode
   /** Its heading opens and closes it; a collapsed section's content is not rendered. */
@@ -109,7 +109,7 @@ export function DocumentHeader({ id, title, crumbs = [], subtitle, state, tools,
   const actions = useRef<HTMLDivElement>(null), left = useRef<string>(undefined)
   const [waiting, setWaiting] = useState<string>()
   // After the document's own controls.
-  const verbButtons = () => ([...actions.current?.children ?? []] as HTMLElement[]).slice(-verbs.length)
+  const verbButtons = () => [...actions.current?.querySelectorAll<HTMLElement>(':scope > button.document-verb') ?? []]
   const held = useHeldFocus(actions, () => {
     const next = verbs.find(verb => verb.command !== undefined && verb.command === left.current) ?? verbs[primary] ?? (verbs.length === 1 ? verbs[0] : undefined)
     if (!next) return undefined
@@ -154,19 +154,25 @@ export function DocumentHeader({ id, title, crumbs = [], subtitle, state, tools,
  */
 export function VerbButton({ verb, className, waiting = false }: { readonly verb: Omit<HeaderVerb, 'key'>; readonly className: string; readonly waiting?: boolean }) {
   const [focused, setFocused] = useState(false)
+  const reasonId = useId()
   const held = verb.disabled && (focused || waiting)
+  const reasonText = verb.disabled ? (verb.reason || (verb.title?.includes('\n') ? verb.title.split('\n').slice(1).join(' ') : undefined)) : undefined
   const words = verb.short === undefined ? verb.label : <>{verb.short}<span className="visually-hidden">{verb.label.slice(verb.short.length)}</span></>
-  return <button type="button" className={className} data-command={verb.command} data-reserve={verb.reserve} title={verb.title} aria-pressed={verb.pressed}
-    disabled={verb.disabled && !held} aria-disabled={held || undefined}
-    // A verb that replaces the one just pressed (New Database's OK, then Stop) can appear under the pointer: the second press of a double-click is not for it.
-    onClick={event => { if (!verb.disabled && !(verb.emphasis === 'danger' && event.detail > 1)) verb.run() }}
-    // Enter still down from the button before this one (OK, then Stop in its place) does not press it.
-    onKeyDown={event => { if (event.repeat && event.key === 'Enter') event.preventDefault() }}
-    onFocus={() => setFocused(true)}
-    onBlur={event => { if (event.currentTarget.ownerDocument.activeElement !== event.currentTarget) setFocused(false) /* else its window lost the focus */ }}>
-    {/* A verb with an icon holds its words apart, so a narrow document can show the icon alone (they stay its name). */}
-    {verb.icon ? <><Icon name={verb.icon} /><span className="document-verb-label">{words}</span></> : words}
-  </button>
+  return <>
+    <button type="button" className={className} data-command={verb.command} data-reserve={verb.reserve} title={verb.title} aria-pressed={verb.pressed}
+      aria-describedby={reasonText ? reasonId : undefined}
+      disabled={verb.disabled && !held} aria-disabled={held || undefined}
+      // A verb that replaces the one just pressed (New Database's OK, then Stop) can appear under the pointer: the second press of a double-click is not for it.
+      onClick={event => { if (!verb.disabled && !(verb.emphasis === 'danger' && event.detail > 1)) verb.run() }}
+      // Enter still down from the button before this one (OK, then Stop in its place) does not press it.
+      onKeyDown={event => { if (event.repeat && event.key === 'Enter') event.preventDefault() }}
+      onFocus={() => setFocused(true)}
+      onBlur={event => { if (event.currentTarget.ownerDocument.activeElement !== event.currentTarget) setFocused(false) /* else its window lost the focus */ }}>
+      {/* A verb with an icon holds its words apart, so a narrow document can show the icon alone (they stay its name). */}
+      {verb.icon ? <><Icon name={verb.icon} /><span className="document-verb-label">{words}</span></> : words}
+    </button>
+    {reasonText && <span id={reasonId} className="visually-hidden">{reasonText}</span>}
+  </>
 }
 
 /** The Stop that a frame's header has alone while a run goes on. */
@@ -476,7 +482,7 @@ export function headerVerbs(verbs: readonly Verb[], { platform, settings, enable
     const descriptor = commandDescriptor(verb.command), label = verb.label ?? commandTitle(verb.command, settings, menuTitle(verb.command, platform))
     const disabled = verb.disabled ?? !enabled[index]
     return {
-      key: `${verb.command}-${index}`, command: verb.command, label, title: verbTooltip(label, keyOf(verb.command), disabled ? verb.reason : undefined), icon: verb.icon ?? descriptor.icon, emphasis: verb.emphasis, ...(verb.short === undefined ? {} : { short: verb.short }), ...(verb.reserve === undefined ? {} : { reserve: verb.reserve }),
+      key: `${verb.command}-${index}`, command: verb.command, label, title: verbTooltip(label, keyOf(verb.command), disabled ? verb.reason : undefined), ...(disabled && verb.reason ? { reason: verb.reason } : {}), icon: verb.icon ?? descriptor.icon, emphasis: verb.emphasis, ...(verb.short === undefined ? {} : { short: verb.short }), ...(verb.reserve === undefined ? {} : { reserve: verb.reserve }),
       disabled, ...(verb.labelSaysState ? {} : verb.pressed !== undefined ? { pressed: verb.pressed } : descriptor.toggled === undefined ? {} : { pressed: !!toggled[index] }), run: verb.run ?? (() => execute(verb.command, verb.args))
     }
   })

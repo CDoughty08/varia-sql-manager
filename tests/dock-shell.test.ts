@@ -98,7 +98,7 @@ function mountSsisDockShell(options?: {
           columnLineage: createElement('div', { 'data-testid': 'lineage' }, 'Column Lineage')
         },
         emptyState: emptySsisLayoutState,
-        defaultLayout: defaultSsisLayout,
+        defaultLayout: (w, h) => defaultSsisLayout(w, h, { includeProperties: true }),
         parseLayout: parseSsisLayout,
         withoutHeaderState: withoutSsisHeaderState,
         mergeHiddenPopoutLayout: mergeHiddenSsisPopoutLayout,
@@ -496,7 +496,7 @@ describe('DockShell shared outer dock', () => {
       const child = childWindow()
       vi.spyOn(window, 'open').mockReturnValue(child.view)
       const initialLayout: SsisWorkspaceLayout = {
-        ...defaultSsisLayout(1000, 600),
+        ...defaultSsisLayout(1000, 600, { includeProperties: true }),
         windows: [{ id: crypto.randomUUID(), panes: ['variables', 'search'], active: 'variables', bounds: { x: 100, y: 100, width: 600, height: 400 } }]
       }
       const { handleRef, saveLayouts, setHidden } = mountSsisDockShell({ allowPopout: true, initialLayout })

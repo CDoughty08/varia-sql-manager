@@ -423,7 +423,7 @@ describe('designer layout rules', () => {
     expect(rule('.ssis-bar-sep:has(+ [data-overflowed])')).toContain('display: none;')
     expect(css).toContain('@container ssis-df-view (max-width: 539px)')
     const view = readFileSync('src/renderer/src/ssis-studio/canvas/DataFlowView.tsx', 'utf8')
-    const bar = view.slice(view.indexOf('className="ssis-df-bar"'), view.indexOf('<ToolbarOverflow />'))
+    const bar = view.slice(view.indexOf('const dataFlowActionControls = <>'), view.indexOf('<ToolbarOverflow />'))
     for (const label of ['Undo Data Flow', 'Toggle Column Lineage Panel', 'Toggle Data Flow Minimap']) {
       const button = bar.slice(bar.lastIndexOf('<button', bar.indexOf(`aria-label="${label}"`)), bar.indexOf(`aria-label="${label}"`))
       expect(button, label).toContain('{...overflowItem}')

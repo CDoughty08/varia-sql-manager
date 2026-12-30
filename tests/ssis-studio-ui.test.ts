@@ -143,7 +143,7 @@ const sampleVault: SsisVaultListResult = {
 }
 
 describe('SSIS Studio PR 2A UI & Dirty Close Guard', () => {
-  it('renders SolutionExplorer with Startup, Vault, Locked, Unloaded states, TrustBanner, and non-blocking Unlock/Load/Unload actions', () => {
+  it('renders SolutionExplorer with Startup, Vault, Locked, Unloaded states, no in-flow TrustBanner, and non-blocking Unlock/Load/Unload actions', () => {
     const fixture = workbenchFixture()
     cleanups.push(fixture.dispose)
     const onUnlock = vi.fn()
@@ -179,7 +179,8 @@ describe('SSIS Studio PR 2A UI & Dirty Close Guard', () => {
     ))
 
     expect(host.textContent).toContain('ContosoAnalytics')
-    expect(host.textContent).toContain('Restricted Mode')
+    // UI-559 (#1787): No in-flow TrustBanner above Solution Explorer tree (trust lives in status bar & Overview card).
+    expect(host.querySelector('.ssis-trust-banner')).toBeNull()
     expect(host.textContent).toContain('1 encrypted project locked')
     expect(host.textContent).toContain('EnterpriseWarehouse')
     expect(host.textContent).toContain('FinanceSecure')
@@ -190,11 +191,6 @@ describe('SSIS Studio PR 2A UI & Dirty Close Guard', () => {
     expect(host.textContent).toContain('Project.params')
     expect(host.textContent).toContain('Externalized Scripts')
     expect(host.textContent).toContain('.varia/')
-
-    // Click Trust Folder
-    const trustBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Trust Folder'))!
-    act(() => { trustBtn.click() })
-    expect(onTrust).toHaveBeenCalledOnce()
 
     // Click inline Unlock on PayrollEncrypted
     const lockedRow = host.querySelector('[data-ssis-project-id="proj-locked"]')!

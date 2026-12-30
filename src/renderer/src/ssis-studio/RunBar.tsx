@@ -450,17 +450,22 @@ export default function RunBar({
 
   const showPortabilitySplitPill = !!(onTogglePortability || onSelectTarget)
 
+  const runBlockedReason = runBlocked ? (disabledReason || (status === 'starting' || status === 'running' ? 'A package run is already in progress.' : undefined)) : undefined
+  const runBlockedReasonId = runBlockedReason ? 'ssis-run-package-blocked-reason' : undefined
+
   return <div className="ssis-studio-run-bar" role="toolbar" aria-label="Local SSIS execution controls">
     <button
       type="button"
       className="ui-button primary ssis-run-btn ssis-run-package"
       disabled={runBlocked}
       title={runPackageTitle}
+      aria-describedby={runBlockedReasonId}
       onClick={onRunPackage}
     >
       <Icon name="play" />
       <span>Run Package</span>
     </button>
+    {runBlockedReason && <span id={runBlockedReasonId} className="visually-hidden">{runBlockedReason}</span>}
 
     <button
       type="button"

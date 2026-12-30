@@ -2,6 +2,7 @@
 // Hooks into PR 3A's `registerSsisDataFlowView` slot in PackageDesignerTab.tsx.
 // Zero inline <svg>, zero Unicode symbol/arrow glyphs (tests/icons.test.ts), zero raw DOM HTML sinks (tests/grid-lint.test.ts).
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import {
   dataFlowToolboxItemForKind,
   ssisDataFlowComponentKinds,
@@ -243,7 +244,8 @@ export default function DataFlowView({
   onRunPackage,
   onStopExecution,
   sessionStore,
-  overlayChip
+  overlayChip,
+  toolbarHost
 }: SsisDataFlowSlotProps) {
   const { platform, gestures, ssisStudio, ssisDocuments, ssisPanes, connections, commands, notifications } = useWorkbench()
   const durableStore = sessionStore ?? ssisDocuments?.packages
@@ -351,11 +353,11 @@ export default function DataFlowView({
   const [showMinimap, setShowMinimap] = useState(() => durableSession?.dfShowMinimap ?? true)
   const lineagePaneLocation = useServiceSelector(ssisPanes, () => ssisPanes.location('columnLineage'))
   const isLineageOpen = lineagePaneLocation !== 'closed'
-  const showLineagePrefRef = useRef<boolean>(durableSession?.dfShowLineagePanel ?? true)
+  const showLineagePrefRef = useRef<boolean>(durableSession?.dfShowLineagePanel ?? false)
   const lastDurableSessionRef = useRef(durableSession)
   if (lastDurableSessionRef.current !== durableSession) {
     lastDurableSessionRef.current = durableSession
-    showLineagePrefRef.current = durableSession?.dfShowLineagePanel ?? true
+    showLineagePrefRef.current = durableSession?.dfShowLineagePanel ?? false
   }
 
   useEffect(() => {
@@ -3508,6 +3510,101 @@ export default function DataFlowView({
   const taskText = (task: (typeof dataFlowTasks)[number]) => `${task.objectName}${taskSessionsRef.current.get(task.id)?.history.isLogicalDirty ? unsavedMark : ''}`
   const anyDataFlowDirty = isLogicalDirty || hasDirtyComponentEditor
 
+  const dataFlowActionControls = <>
+    <label className="ssis-df-task-picker">
+      <Icon name="ssis-dataflow" />
+      <span>Data Flow</span>
+      <select
+        title={activeTask ? taskText(activeTask) : undefined}
+        aria-label="Active Data Flow Task"
+        value={resolvedTaskId ?? ''}
+        onChange={event => onSelectTask(event.target.value)}
+      >
+        {dataFlowTasks.map(task => <option key={task.id} value={task.id}>{taskText(task)}</option>)}
+        {/* The picker is as wide as its widest option, listed or not, so the first edit does not move the bar. */}
+        {dataFlowTasks.map(task => <option key={`${task.id}:widest`} hidden disabled value="">{`${task.objectName}${unsavedMark}`}</option>)}
+      </select>
+    </label>
+
+    <span className="ssis-bar-sep" aria-hidden="true" />
+
+    <button type="button" {...overflowItem} className="ui-button icon-button" title="Undo (Ctrl+Z)" aria-label="Undo Data Flow" disabled={!canUndo} onClick={handleUndo}>
+      <Icon name="discard" />
+    </button>
+    <button type="button" {...overflowItem} className="ui-button icon-button" title="Redo (Ctrl+Y)" aria-label="Redo Data Flow" disabled={!canRedo} onClick={handleRedo}>
+      <Icon name="redo" />
+    </button>
+    <button
+      type="button"
+      {...overflowItem}
+      className="ui-button icon-button"
+      title="Delete Selected (Del)"
+      aria-label="Delete Selected Component or Path"
+      disabled={selectedComponents.size === 0 && selectedPaths.size === 0}
+      onClick={() => handleDeleteSelection()}
+    >
+      <Icon name="trash" />
+    </button>
+
+    <span className="ssis-bar-sep" aria-hidden="true" />
+
+    <button type="button" {...overflowItem} className="ui-button" data-control-variant="secondary" title="Auto-Layout Data Flow (writes only to .varia.json)" onClick={handleAutoLayout}>
+      <Icon name="layout" />
+      <span>Auto-Layout</span>
+    </button>
+
+    <button
+      type="button"
+      {...overflowItem}
+      className={`ui-button${refreshOpen ? ' primary' : ''}`}
+      data-control-variant={refreshOpen ? undefined : 'secondary'}
+      title={workspaceTrusted
+        ? 'Explicitly refresh live column metadata for a Data Flow component'
+        : 'Workspace Trust is required to run Metadata Refresh'}
+      onClick={() => {
+        if (refreshOpen) setRefreshOpen(false)
+        else openRefreshDrawer()
+      }}
+    >
+      <Icon name={workspaceTrusted ? 'refresh' : 'lock'} />
+      <ReservedLabel text="Refresh Metadata" options={['Refresh Metadata']} />
+    </button>
+
+    <span className="ssis-bar-sep" aria-hidden="true" />
+
+    {/* Never folds: in a narrow designer the Toolbox starts closed, and this is how it opens. */}
+    <button
+      type="button"
+      {...toolboxToggleProps('Data Flow Toolbox', toolboxShown, toolboxRoom)}
+      onClick={() => setShowToolbox(!toolboxShown)}
+    >
+      <Icon name="tools" />
+    </button>
+    <button
+      type="button"
+      {...overflowItem}
+      className={`ui-button icon-button${isLineageOpen ? ' is-active' : ''}`}
+      title="Toggle Column Lineage Panel"
+      aria-label="Toggle Column Lineage Panel"
+      aria-pressed={isLineageOpen}
+      onClick={() => {
+        if (isLineageOpen) closeLineagePane()
+        else revealLineagePane()
+      }}
+    >
+      <Icon name="type-hierarchy" />
+    </button>
+    <button
+      type="button"
+      {...overflowItem}
+      {...minimapToggleProps(showMinimap, minimapHasRoom)}
+      aria-label="Toggle Data Flow Minimap"
+      onClick={() => setShowMinimap(v => !v)}
+    >
+      <Icon name="window" />
+    </button>
+  </>
+
   return <div
     className="ssis-df-view"
     data-ssis-designer="canvas"
@@ -3516,100 +3613,12 @@ export default function DataFlowView({
     onFocusCapture={() => { if (active) activateSsisCanvasController(controllerKey) }}
     onPointerDownCapture={() => { if (active) activateSsisCanvasController(controllerKey) }}
   >
-    {/* Data Flow Task selector + Undo/Redo + Layout + Explicit Refresh Metadata + Save */}
-    <div className="ssis-df-bar" role="toolbar" aria-label="Data Flow designer toolbar">
-      <label className="ssis-df-task-picker">
-        <Icon name="ssis-dataflow" />
-        <span>Data Flow</span>
-        <select
-          title={activeTask ? taskText(activeTask) : undefined}
-          aria-label="Active Data Flow Task"
-          value={resolvedTaskId ?? ''}
-          onChange={event => onSelectTask(event.target.value)}
-        >
-          {dataFlowTasks.map(task => <option key={task.id} value={task.id}>{taskText(task)}</option>)}
-          {/* The picker is as wide as its widest option, listed or not, so the first edit does not move the bar. */}
-          {dataFlowTasks.map(task => <option key={`${task.id}:widest`} hidden disabled value="">{`${task.objectName}${unsavedMark}`}</option>)}
-        </select>
-      </label>
-
+    {/* When hosted in PackageDesignerTab, merge Data Flow actions into the shared sub-tab toolbar row. */}
+    {toolbarHost ? createPortal(<>
       <span className="ssis-bar-sep" aria-hidden="true" />
-
-      <button type="button" {...overflowItem} className="ui-button icon-button" title="Undo (Ctrl+Z)" aria-label="Undo Data Flow" disabled={!canUndo} onClick={handleUndo}>
-        <Icon name="discard" />
-      </button>
-      <button type="button" {...overflowItem} className="ui-button icon-button" title="Redo (Ctrl+Y)" aria-label="Redo Data Flow" disabled={!canRedo} onClick={handleRedo}>
-        <Icon name="redo" />
-      </button>
-      <button
-        type="button"
-        {...overflowItem}
-        className="ui-button icon-button"
-        title="Delete Selected (Del)"
-        aria-label="Delete Selected Component or Path"
-        disabled={selectedComponents.size === 0 && selectedPaths.size === 0}
-        onClick={() => handleDeleteSelection()}
-      >
-        <Icon name="trash" />
-      </button>
-
-      <span className="ssis-bar-sep" aria-hidden="true" />
-
-      <button type="button" {...overflowItem} className="ui-button" data-control-variant="secondary" title="Auto-Layout Data Flow (writes only to .varia.json)" onClick={handleAutoLayout}>
-        <Icon name="layout" />
-        <span>Auto-Layout</span>
-      </button>
-
-      <button
-        type="button"
-        {...overflowItem}
-        className={`ui-button${refreshOpen ? ' primary' : ''}`}
-        data-control-variant={refreshOpen ? undefined : 'secondary'}
-        title={workspaceTrusted
-          ? 'Explicitly refresh live column metadata for a Data Flow component'
-          : 'Workspace Trust is required to run Metadata Refresh'}
-        onClick={() => {
-          if (refreshOpen) setRefreshOpen(false)
-          else openRefreshDrawer()
-        }}
-      >
-        <Icon name={workspaceTrusted ? 'refresh' : 'lock'} />
-        <ReservedLabel text="Refresh Metadata" options={['Refresh Metadata']} />
-      </button>
-
-      <span className="ssis-bar-sep" aria-hidden="true" />
-
-      {/* Never folds: in a narrow designer the Toolbox starts closed, and this is how it opens. */}
-      <button
-        type="button"
-        {...toolboxToggleProps('Data Flow Toolbox', toolboxShown, toolboxRoom)}
-        onClick={() => setShowToolbox(!toolboxShown)}
-      >
-        <Icon name="tools" />
-      </button>
-      <button
-        type="button"
-        {...overflowItem}
-        className={`ui-button icon-button${isLineageOpen ? ' is-active' : ''}`}
-        title="Toggle Column Lineage Panel"
-        aria-label="Toggle Column Lineage Panel"
-        aria-pressed={isLineageOpen}
-        onClick={() => {
-          if (isLineageOpen) closeLineagePane()
-          else revealLineagePane()
-        }}
-      >
-        <Icon name="type-hierarchy" />
-      </button>
-      <button
-        type="button"
-        {...overflowItem}
-        {...minimapToggleProps(showMinimap, minimapHasRoom)}
-        aria-label="Toggle Data Flow Minimap"
-        onClick={() => setShowMinimap(v => !v)}
-      >
-        <Icon name="window" />
-      </button>
+      {dataFlowActionControls}
+    </>, toolbarHost) : <div className="ssis-df-bar" role="toolbar" aria-label="Data Flow designer toolbar">
+      {dataFlowActionControls}
 
       <div className="ssis-bar-spacer" />
 
@@ -3635,7 +3644,7 @@ export default function DataFlowView({
         <ReservedLabel text={saving ? 'Saving…' : 'Save Data Flow'} options={['Saving…', 'Save Data Flow']} />
       </button>
       <ToolbarOverflow />
-    </div>
+    </div>}
 
     {/* Explicit User-Triggered, Workspace-Trust-Gated Metadata Refresh Drawer */}
     {refreshOpen && <section className="ssis-df-refresh-drawer" aria-label="Refresh Component Metadata">

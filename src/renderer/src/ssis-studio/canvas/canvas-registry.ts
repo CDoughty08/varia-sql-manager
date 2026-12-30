@@ -260,6 +260,8 @@ export interface SsisDataFlowSlotProps {
   readonly onStopExecution?: () => void
   readonly sessionStore?: PackageDesignerSessionStore
   readonly overlayChip?: ReactNode
+  /** Optional portal target inside PackageDesignerTab's sub-tab bar so Data Flow actions merge into one toolbar row. */
+  readonly toolbarHost?: HTMLElement | null
 }
 
 export type SsisDataFlowRenderer = (props: SsisDataFlowSlotProps) => ReactNode

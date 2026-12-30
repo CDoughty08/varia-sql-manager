@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { DockviewApi } from 'dockview-react'
 import type { SsisRecentView, SsisScriptNode } from '../../../shared/ssis-studio/contracts'
-import { defaultSsisLayout, emptySsisLayoutState, isSsisPopoutPane, mergeHiddenSsisPopoutLayout, parseSsisLayout, ssisDockReference, ssisHidesHeader, ssisPaneIds, ssisPaneTitles, ssisRightDockMinWidth, ssisRightDockWidth, withoutSsisHeaderState, type SsisLayoutState, type SsisPaneId, type SsisPopoutPaneId, type SsisWorkspaceLayout } from '../../../shared/ssis-studio/layouts'
+import { defaultSsisLayout, emptySsisLayoutState, isSsisPopoutPane, mergeHiddenSsisPopoutLayout, parseSsisLayout, ssisDockReference, ssisHidesHeader, ssisPaneIds, ssisPaneTitles, ssisRightDockMinViewport, ssisRightDockMinWidth, ssisRightDockWidth, withoutSsisHeaderState, type SsisLayoutState, type SsisPaneId, type SsisPopoutPaneId, type SsisWorkspaceLayout } from '../../../shared/ssis-studio/layouts'
 import type { SsisShellHost } from '../contributions/shell'
 import { useServiceSelector, useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import DockShell, { type PanelPlacementDefaults, type ReturnLocation, type WorkspaceShellHandle } from '../dock/DockShell'
@@ -399,9 +399,48 @@ export default function SsisStudioShell({
     columnLineage: <SsisColumnLineagePane onRequestClose={closeColumnLineagePane} />
   }), [recentViews, tabAdapter, variablesLocation, closeVariablesPane, closeSearchPane, closePropertiesPane, closeColumnLineagePane])
 
-  const loadSsisLayouts = useCallback(() => (
-    window.varia?.loadSsisLayouts ? window.varia.loadSsisLayouts() : Promise.resolve({ ok: true as const, value: { state: emptySsisLayoutState() } })
-  ), [])
+  const propertiesLocation = useServiceSelector(ssisPanes, () => ssisPanes.location('properties'))
+  const hasOpenWorkspace = workspace.kind !== 'none'
+  const hasSavedLayoutRef = useRef(false)
+  const propertiesDeferredRef = useRef(workspace.kind === 'none')
+  const prevPropertiesLocationRef = useRef(propertiesLocation)
+
+  // Track explicit user open/close of Properties while empty so we never override the user's choice later.
+  useEffect(() => {
+    const prev = prevPropertiesLocationRef.current
+    prevPropertiesLocationRef.current = propertiesLocation
+    if (prev !== propertiesLocation) {
+      propertiesDeferredRef.current = false
+    }
+  }, [propertiesLocation])
+
+  // Auto-reveal Properties once when a solution or package opens on a fresh unsaved default layout at >= 860 px.
+  useEffect(() => {
+    if (!hasOpenWorkspace || !propertiesDeferredRef.current || hasSavedLayoutRef.current) return
+    const handle = outerShellRef.current
+    const api = handle?.getApi()
+    if (!handle || !api) return
+    propertiesDeferredRef.current = false
+    if (handle.location('properties') === 'closed' && api.width >= ssisRightDockMinViewport) {
+      handle.reveal('properties')
+    }
+  }, [hasOpenWorkspace, active, propertiesLocation])
+
+  const defaultLayout = useCallback(
+    (width: number, height: number) => defaultSsisLayout(width, height, { includeProperties: workspaceRef.current.kind !== 'none' }),
+    []
+  )
+
+  const loadSsisLayouts = useCallback(async () => {
+    const loaded = window.varia?.loadSsisLayouts
+      ? await window.varia.loadSsisLayouts()
+      : { ok: true as const, value: { state: emptySsisLayoutState() } }
+    if (loaded.ok && loaded.value.state.current !== undefined) {
+      hasSavedLayoutRef.current = true
+      propertiesDeferredRef.current = false
+    }
+    return loaded
+  }, [])
   const saveSsisLayouts = useCallback((next: SsisLayoutState) => (
     window.varia?.saveSsisLayouts ? window.varia.saveSsisLayouts(next) : Promise.resolve({ ok: true as const, value: undefined })
   ), [])
@@ -427,7 +466,7 @@ export default function SsisStudioShell({
       hidden={!active}
       panes={outerPanes}
       emptyState={emptySsisLayoutState}
-      defaultLayout={defaultSsisLayout}
+      defaultLayout={defaultLayout}
       parseLayout={parseSsisLayout}
       withoutHeaderState={withoutSsisHeaderState}
       mergeHiddenPopoutLayout={mergeHiddenSsisPopoutLayout}
