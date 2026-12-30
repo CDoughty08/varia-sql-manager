@@ -2,13 +2,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mkdir, mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { join, resolve, sep } from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { encodeReloadSession, legacyBigQueryExtraProjects, restoreSessionDocuments, SessionStore, sessionCapMessage, sessionWriteSchema, type SessionInput, type SessionRecordDocument } from '../src/main/session-store'
+import { encodeReloadSession, legacyBigQueryExtraProjects, restoreSessionDocuments, SessionStore, sessionCapMessage, sessionWriteSchema, storedSessionSchema, type SessionInput, type SessionRecordDocument } from '../src/main/session-store'
 import { ConnectionWorkspaceSealer } from '../src/main/connection-workspace-seal'
 import { testCipher } from '../src/main/secret-cipher'
 import * as jsonFile from '../src/main/json-file'
 import { maxSqlFileBytes } from '../src/main/sql-files'
 import { saveDefaultPath } from '../src/main/file-names'
-import { cleanTabName, sessionLimits, tabNameChars } from '../src/shared/files/session'
+import { cleanTabName, documentMaxChars, sessionLimits, tabNameChars } from '../src/shared/files/session'
 import { connectionDefaults } from '../src/shared/connections'
 import { connectionWorkspaceSchema } from '../src/shared/connection-targets'
 
@@ -36,6 +36,28 @@ const tabs: SessionInput = {
 }
 
 describe('the hot exit session store', () => {
+  it('round-trips optional bounded query positions, rejecting non-query and private editor state at both boundaries', async () => {
+    const position = { line: 2, column: 4, firstLine: 1 }
+    const query = { ...tabs.documents[1], position }
+    const split = { ...query, multiMode: 'cross' as const, crossView: 'split' as const, multiTargets: [], secondaryPosition: { line: 3, column: 1, firstLine: 2 } }
+    const request = { activeIndex: 0, documents: [query, split] }
+    const store = new SessionStore(folder)
+    const { activeIndex, documents } = sessionWriteSchema.parse(request)
+    await store.write({ activeIndex, documents }, 1)
+    const restored = await new SessionStore(folder).take(true)
+    expect(restored?.documents).toEqual(request.documents)
+    for (const invalid of [
+      { ...query, position: { ...position, line: 0 } },
+      { ...query, position: { ...position, firstLine: 1.5 } },
+      { ...query, position: { ...position, column: documentMaxChars.sql + 2 } },
+      { ...query, position: { ...position, selection: 'private' } },
+      { ...query, kind: 'xml' }, { ...split, crossView: 'file' }, { ...query, secondaryPosition: position }
+    ]) {
+      expect(sessionWriteSchema.safeParse({ ...request, documents: [invalid] }).success).toBe(false)
+      expect(storedSessionSchema.safeParse({ ...restored, documents: [invalid] }).success).toBe(false)
+    }
+  })
+
   it('remaps reload recovery copies when main cannot reopen a preceding unpinned file', () => {
     const checkpoint = encodeReloadSession({ activeIndex: 1, documents: [
       { name: 'gone.sql', kind: 'sql', eol: 'lf', dirty: false },
