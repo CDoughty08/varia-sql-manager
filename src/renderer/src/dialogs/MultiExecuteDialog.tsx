@@ -116,8 +116,8 @@ export function transactionDisableReason(
   if (classification.hasBigQueryPermanentDdl) {
     const ddlLocation = formatLocation(classification.statements.find(s => s.permanentDdl) ?? blocker)
     return ddlLocation
-      ? `Script contains permanent BigQuery DDL (${ddlLocation}). BigQuery prohibits permanent DDL inside multi-statement transactions. Pre-flight Dry Run (free) and Sequential rollout are pre-selected below.`
-      : 'Script contains permanent BigQuery DDL. BigQuery prohibits permanent DDL inside multi-statement transactions. Pre-flight Dry Run (free) and Sequential rollout are pre-selected below.'
+      ? `Script contains permanent BigQuery DDL (${ddlLocation}). BigQuery prohibits permanent DDL inside multi-statement transactions. Pre-flight dry run (free) and Sequential rollout are pre-selected below.`
+      : 'Script contains permanent BigQuery DDL. BigQuery prohibits permanent DDL inside multi-statement transactions. Pre-flight dry run (free) and Sequential rollout are pre-selected below.'
   }
   if (classification.blocksBigQueryTransaction) {
     return location
@@ -341,7 +341,7 @@ export function MultiExecuteDialogModal({
     if (txDisabled && mode === 'transaction') setMode('fireAndForget')
   }, [txDisabled, mode, hasEmulator])
 
-  // When Coordinated Transaction or Pre-flight Dry Run becomes disabled while focused, move focus to Fire and Forget so Escape/Tab never break.
+  // When Coordinated Transaction or Pre-flight dry run becomes disabled while focused, move focus to Fire and Forget so Escape/Tab never break.
   useEffect(() => {
     if (!txDisabled && !hasEmulator) return
     const doc = formRef.current?.ownerDocument ?? ownerDocument
@@ -690,7 +690,7 @@ export function MultiExecuteDialogModal({
                   checked={!hasEmulator && preflightDryRun}
                   onChange={event => setPreflightDryRun(event.target.checked)}
                 />
-                <span>Pre-flight Dry Run (free)</span>
+                <span>Pre-flight dry run (free)</span>
               </label>
             ) : (
               <label className="checkbox-label" title={effectiveMode !== 'fireAndForget' ? 'Available in Fire and Forget mode.' : undefined}>

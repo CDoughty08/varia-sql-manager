@@ -187,7 +187,7 @@ export function multiTargetTriggerSummary(
 }
 
 /**
- * Finds database names shared across all enabled live SQL Server targets (>= 2) for the "Apply database to all" action.
+ * Finds database names shared across all enabled live SQL Server targets (>= 2) for the "Apply Database to All" action.
  * Matches case-insensitively while preserving the first target's canonical casing.
  */
 export function findSharedSqlDatabases(
@@ -295,7 +295,7 @@ export interface MultiTargetPopoverProps {
 /**
  * Target & Database/Dataset picker popover for Same-Engine Multi-Server and Cross-Engine SELECT tabs.
  * Portaled to `trigger.ownerDocument.body`, clamped to viewport, lazy-loads database lists with bounded concurrency,
- * includes quick filter when > 8 targets, one-click Reconnect for disconnected targets, and "Apply database to all"
+ * includes quick filter when > 8 targets, one-click Reconnect for disconnected targets, and "Apply Database to All"
  * when >= 2 enabled SQL Server targets share a matching database name.
  */
 export default function MultiTargetPopover({ tabId, onActivate, onReconnectTarget }: MultiTargetPopoverProps) {
@@ -816,7 +816,7 @@ export default function MultiTargetPopover({ tabId, onActivate, onReconnectTarge
           disabled={locked || !effectiveSharedChoice}
           title={`Set every enabled SQL Server target to ${effectiveSharedChoice}`}
           onClick={applyDatabaseToAll}>
-          {sharedSqlDatabases.length === 1 ? `Apply ${effectiveSharedChoice} to all` : 'Apply Database to All'}
+          {sharedSqlDatabases.length === 1 ? `Apply ${effectiveSharedChoice} to All` : 'Apply Database to All'}
         </button>
       </div>}
     </div>

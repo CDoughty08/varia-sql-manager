@@ -521,7 +521,7 @@ describe('MultiTargetPopover', () => {
     expect(dialog.textContent).toContain('offline-sql-03')
     expect(dialog.textContent).toContain('Disconnected')
 
-    // Shared SQL databases include SalesDB and master -> "Apply database to all" updates both enabled SQL Server targets.
+    // Shared SQL databases include SalesDB and master -> "Apply Database to All" updates both enabled SQL Server targets.
     expect(findSharedSqlDatabases(tab.multiTargets!, connections.getSnapshot(), dbMap)).toEqual(['SalesDB', 'master'])
     const applyBtn = dialog.querySelector<HTMLButtonElement>('.multi-target-apply-btn')!
     expect(applyBtn).not.toBeNull()
@@ -1113,7 +1113,7 @@ describe('Round 1 Editor Surfaces regressions', () => {
     expect(document.activeElement).toBe(last)
   })
 
-  it('Finding 9: Apply database to all only updates live enabled SQL Server targets using each server\'s canonical casing', async () => {
+  it('Finding 9: Apply Database to All only updates live enabled SQL Server targets using each server\'s canonical casing', async () => {
     const { connections, documents, databaseList, mount } = uiFixture()
     addSqlConnection(connections, 'sql-1', 'SQL One', { database: 'master' })
     addSqlConnection(connections, 'sql-2', 'SQL Two', { database: 'master' })
@@ -2458,7 +2458,7 @@ describe('Round 4 Editor Surfaces regressions', () => {
 })
 
 describe('Round 6 Editor Surfaces regressions', () => {
-  it('R6 #1: MultiTargetPopover derives effectiveSharedChoice synchronously on first paint so button never renders "Apply  to all"', async () => {
+  it('R6 #1: MultiTargetPopover derives effectiveSharedChoice synchronously on first paint so button never renders "Apply  to All"', async () => {
     const { connections, documents, databaseList, mount } = uiFixture()
     addSqlConnection(connections, 'sql-1', 'SQL-01', { database: 'SalesDB' })
     addSqlConnection(connections, 'sql-2', 'SQL-02', { database: 'master' })
@@ -2492,7 +2492,7 @@ describe('Round 6 Editor Surfaces regressions', () => {
       firstPaintDisabled = btn.disabled
     })
 
-    expect(firstPaintText).toBe('Apply SalesDB to all')
+    expect(firstPaintText).toBe('Apply SalesDB to All')
     expect(firstPaintTitle).toBe('Set every enabled SQL Server target to SalesDB')
     expect(firstPaintDisabled).toBe(false)
 

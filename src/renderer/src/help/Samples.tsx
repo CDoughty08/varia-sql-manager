@@ -148,7 +148,7 @@ export function multiServerSampleOutcome(scenario: MultiServerSampleInput): {
   }
   const classification = classifyStatements(scenario.sql, scenario.provider)
   const outcome = scenario.provider === 'bigquery' && classification.hasBigQueryPermanentDdl
-    ? 'Coordinated Transaction is disabled for permanent BigQuery DDL. Varia pre-selects Fire and Forget with Pre-flight Dry Run (free) and Sequential rollout.'
+    ? 'Coordinated Transaction is disabled for permanent BigQuery DDL. Varia pre-selects Fire and Forget with Pre-flight dry run (free) and Sequential rollout.'
     : scenario.provider === 'bigquery' && classification.blocksBigQueryTransaction
       ? 'Coordinated Transaction is disabled for this BigQuery statement. Run it with Fire and Forget instead.'
       : scenario.provider === 'sqlserver' && classification.hasNonTransactionalTSql
