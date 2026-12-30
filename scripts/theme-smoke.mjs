@@ -1,7 +1,7 @@
 import { electron, expect } from './fixtures/smoke.mjs'
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
-import { activeMenuItem, backendReady, dialogClosed, dialogWindow, dockShell, documentTabs, editorFindWidget, editorText as editorTextOf, editorViewLines, openMenus, paneTab, part, searchBox, sqlEditorGroups, statusBar, themeNotice, toolbar, queryBarButton, queryDatabase, queryServer, toolbarButton, expectEditorShown, editorTextbox, pressToClose } from './fixtures/ui.mjs'
+import { activeMenuItem, backendReady, dialogClosed, dialogWindow, dockShell, documentTabs, editorFindWidget, editorText as editorTextOf, editorViewLines, openMenus, paneTab, part, searchBox, sqlEditorGroups, statusBar, themeNotice, toolbar, queryBarButton, queryDatabase, queryServer, toolbarButton, expectEditorShown, editorTextbox, pressToClose, clickToClose } from './fixtures/ui.mjs'
 import { glyphConditions, glyphSizes, glyphUse } from '../src/shared/theme/metrics.ts'
 
 await mkdir('artifacts', { recursive: true })
@@ -460,6 +460,69 @@ try {
   await pressToClose(options, 'Escape')
   await dialogClosed(options, 'Options')
   console.log('Theme checks: Options runs Create Custom Theme and Open Themes Folder from its own window.')
+
+  // A later menu command overrides only the mode preview. Exercise both paths out of Options with two custom
+  // palettes and an unrelated edit. Replacing the broken Smoke file also leaves the test free of reload notices.
+  const palettes = { dark: 'smoke', light: 'smoke-light' }
+  const accents = { dark: '#ffb000', light: '#2053c0' }
+  for (const type of ['dark', 'light']) {
+    await writeFile(join(themesFolder, palettes[type] + '.json'), JSON.stringify({ kind: 'varia-color-theme', version: 1, name: 'Smoke ' + type, type, palette: { accent: accents[type] } }))
+  }
+  await menu('theme.reload')
+  await expect.poll(() => menuItem('theme.light.smoke-light')).toMatchObject({ enabled: true })
+  const saved = await appearance()
+  const recentFiles = () => page.evaluate(async () => (await window.varia.getSettings()).value.values['environment.recentFiles.count'])
+  for (const action of ['Cancel', 'Apply']) {
+    await menu('preferences.options')
+    const view = await dialogWindow(application, 'Options')
+    if (view !== page) view.on('pageerror', error => failures.push(error.message))
+    const dialog = view.getByRole('dialog', { name: 'Options', exact: true })
+    const button = name => dialog.getByRole('button', { name, exact: true })
+    const modeGroup = dialog.getByRole('radiogroup', { name: 'Color theme mode' })
+    const card = mode => modeGroup.getByRole('radio', { name: { dark: /^Dark/, light: /^Light/, system: /^Follow System/ }[mode] })
+    const palette = type => dialog.getByLabel(type === 'dark' ? 'Dark theme palette' : 'Light theme palette', { exact: true })
+    const count = dialog.getByLabel('Items shown in recently used file lists', { exact: true })
+    const chooseMode = async mode => {
+      await menu('theme.mode.' + mode)
+      await expect(card(mode)).toHaveAttribute('aria-checked', 'true')
+      await expect.poll(() => menuItem('theme.mode.' + mode)).toMatchObject({ checked: true })
+      await expect.poll(native).toMatchObject({ source: mode })
+      const type = (await native()).dark ? 'dark' : 'light'
+      for (const window of [page, view]) await expect.poll(() => window.evaluate(() => document.documentElement.dataset.themeType)).toBe(type)
+      await expect(palette(type)).toHaveValue(palettes[type])
+      await expect.poll(() => variable('button.background')).toBe(accents[type])
+      await expect(count).toHaveValue('12')
+      await expect.poll(appearance).toEqual({ ...saved, mode })
+      expect(await recentFiles()).toBe(10)
+    }
+    await count.fill('12')
+    await palette('dark').selectOption(palettes.dark)
+    await card('light').click()
+    await palette('light').selectOption(palettes.light)
+    await expect.poll(() => variable('button.background')).toBe(accents.light)
+    await chooseMode('dark') // Already stored, so there is no preference change to follow.
+    if (action === 'Cancel') {
+      await button('Cancel').click()
+      await clickToClose(button('Discard Changes'))
+      await dialogClosed(view, 'Options')
+      await expect.poll(() => variable('button.background')).toBe('#8f9cff')
+      expect(await appearance()).toEqual(saved)
+      expect(await recentFiles()).toBe(10)
+    } else {
+      await card('light').click()
+      await chooseMode('system')
+      await card('dark').click()
+      await chooseMode('light')
+      await button('Apply').click()
+      await expect(dialog).toContainText('Changes applied')
+      await expect(button('Apply')).toBeDisabled()
+      await expect.poll(appearance).toEqual({ version: 1, mode: 'light', darkTheme: palettes.dark, lightTheme: palettes.light })
+      expect(await recentFiles()).toBe(12)
+      await pressToClose(view, 'Escape')
+      await dialogClosed(view, 'Options')
+    }
+  }
+  console.log('Theme checks: menu choices replace only the Options mode preview and preserve pending palettes and settings until Apply or Cancel.')
 
   await menu('theme.mode.system')
   await expect.poll(async () => (await native()).source).toBe('system')

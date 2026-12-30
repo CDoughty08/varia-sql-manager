@@ -305,6 +305,17 @@ describe('Options v2 search, reset, rail clamping and Apply/theme commit', () =>
     expect(followTheme(draft, base, base)).toBe(draft)
   })
 
+  it.each(['dark', 'light', 'system'] as const)('lets an explicit %s choice replace only the pending mode, even if stored already', mode => {
+    const base = defaultThemePreference
+    const palettes = { darkTheme: 'mine-dark', lightTheme: 'mine-light' }
+    const draft = { ...base, ...palettes, mode: mode === 'light' ? 'system' as const : 'light' as const }
+    const stored = { ...base, mode }
+    const followed = followTheme(draft, base, stored, true)
+    expect(followed).toEqual({ ...stored, ...palettes })
+    expect(themePatchFrom(stored, followed)).toEqual(palettes)
+    expect(followTheme(draft, base, stored)).toBe(draft)
+  })
+
   it('computes theme preference diffs and saves theme patches through commitOptions', async () => {
     const edited = { ...defaultThemePreference, mode: 'light' as const }
     expect(themePreferenceChanged(defaultThemePreference, edited)).toBe(true)
