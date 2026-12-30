@@ -213,7 +213,15 @@ export default function SsisEnvironmentEditor({ documentId, model, label, table,
   // Non-secret drafts persist in SsisPropertiesService across tab switches; sensitive values stay strictly local.
   const [secretNewValue, setSecretNewValue] = useState('')
   const [secretEditValue, setSecretEditValue] = useState('')
-  const [secretCloneValues, setSecretCloneValues] = useState<Readonly<Record<string, string>>>({})
+  const [secretCloneValues, setSecretCloneValues] = useState<ReadonlyMap<string, string>>(() => new Map())
+  const setCloneValue = (name: string, value: string) => {
+    setSecretCloneValues(previous => {
+      const next = new Map(previous)
+      if (value) next.set(name, value)
+      else next.delete(name)
+      return next
+    })
+  }
 
   const patchDraft = (change: Partial<SsisEnvironmentDraft> | ((prev: SsisEnvironmentDraft) => SsisEnvironmentDraft)) => {
     service.updateEnvironmentDraft(documentId, prev => typeof change === 'function' ? change(prev) : { ...prev, ...change })
@@ -228,7 +236,7 @@ export default function SsisEnvironmentEditor({ documentId, model, label, table,
   const newValue = newSensitive ? secretNewValue : draft.newValue
   const editValue = panel.kind === 'editValue' && panel.sensitive ? secretEditValue : draft.editValue
   const cloneVars = useMemo(
-    () => draft.cloneVars.map(item => item.sensitive ? { ...item, value: secretCloneValues[item.name] ?? '' } : item),
+    () => draft.cloneVars.map(item => item.sensitive ? { ...item, value: secretCloneValues.get(item.name) ?? '' } : item),
     [draft.cloneVars, secretCloneValues]
   )
 
@@ -270,7 +278,7 @@ export default function SsisEnvironmentEditor({ documentId, model, label, table,
     patchDraft({ panel: { kind: 'none' }, newValue: '', editValue: '', cloneVars: [] })
     setSecretNewValue('')
     setSecretEditValue('')
-    setSecretCloneValues({})
+    setSecretCloneValues(new Map())
     service.setScriptPreview(documentId, undefined)
   }
 
@@ -337,7 +345,7 @@ export default function SsisEnvironmentEditor({ documentId, model, label, table,
   const openClone = (button: HTMLButtonElement | null) => {
     header.triggerRef.current = button
     if (panel.kind !== 'cloneEnv') {
-      setSecretCloneValues({})
+      setSecretCloneValues(new Map())
       patchDraft(prev => ({
         ...prev,
         panel: { kind: 'cloneEnv' },
@@ -562,14 +570,7 @@ export default function SsisEnvironmentEditor({ documentId, model, label, table,
                 <input type="checkbox" aria-label={`Copy ${item.name}`} checked={item.include && !item.skipSensitive}
                   onChange={event => {
                     const checked = event.target.checked
-                    if (item.sensitive && !checked) {
-                      setSecretCloneValues(prev => {
-                        if (!(item.name in prev)) return prev
-                        const next = { ...prev }
-                        delete next[item.name]
-                        return next
-                      })
-                    }
+                    if (item.sensitive && !checked) setCloneValue(item.name, '')
                     patchDraft(prev => ({
                       ...prev,
                       cloneVars: prev.cloneVars.map((v, i) => i === idx ? { ...v, include: checked, skipSensitive: item.sensitive ? !checked : false } : v)
@@ -585,10 +586,7 @@ export default function SsisEnvironmentEditor({ documentId, model, label, table,
                       : <input type="password" className="property-input ssis-exec-input" autoComplete="off" spellCheck={false}
                           maxLength={ssisLimits.value} aria-label={`Sensitive Value for ${item.name}`} aria-invalid={!!typedProblem(item.dataType, item.value) || undefined} title={typedProblem(item.dataType, item.value)}
                           placeholder="Enter sensitive value" value={item.value}
-                          onChange={event => {
-                            const val = event.target.value
-                            setSecretCloneValues(prev => ({ ...prev, [item.name]: val }))
-                          }} />)
+                          onChange={event => setCloneValue(item.name, event.target.value)} />)
                   : <span className="ssis-properties-note">{displayText(item.value)}</span>}
               </td>
               <td data-wrap="never">
@@ -597,14 +595,7 @@ export default function SsisEnvironmentEditor({ documentId, model, label, table,
                       <input type="checkbox" checked={item.skipSensitive}
                         onChange={event => {
                           const skip = event.target.checked
-                          if (skip) {
-                            setSecretCloneValues(prev => {
-                              if (!(item.name in prev)) return prev
-                              const next = { ...prev }
-                              delete next[item.name]
-                              return next
-                            })
-                          }
+                          if (skip) setCloneValue(item.name, '')
                           patchDraft(prev => ({
                             ...prev,
                             cloneVars: prev.cloneVars.map((v, i) => i === idx ? { ...v, skipSensitive: skip, include: !skip } : v)

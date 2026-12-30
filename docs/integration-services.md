@@ -287,7 +287,9 @@ unquoted `<sensitive value>` placeholders and never echoes sensitive values:
   opens above General. Both delete buttons use the error color and ask for confirmation.
   Because SSISDB never returns `sensitive = 1` variable values, Clone Environment prompts for replacement sensitive values or lets
   you mark individual sensitive variables **Skip** (with a clear warning) and reports per-step outcomes cleanly since SSISDB
-  executes catalog steps without an outer transaction.
+  executes catalog steps without an outer transaction. Choosing Skip or clearing Copy removes any replacement you typed
+  for that variable. If the environment editor stops, choose **Retry** in the tab and re-enter sensitive values. Retry
+  reopens the editor without repeating a catalog write.
 - **Project & Package Properties › Parameters**: **Edit Binding…** and **Reset to Default** bind any project (`object_type = 20`)
   or package (`object_type = 30`) parameter to its design default (`clearObjectParameterValue`), a typed literal (`'V'`), or a
   referenced environment variable (`'R'`) via `setObjectParameterValue`, converting typed values to the exact CLR / `sql_variant`
