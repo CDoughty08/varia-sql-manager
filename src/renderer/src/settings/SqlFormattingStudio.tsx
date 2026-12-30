@@ -1355,10 +1355,14 @@ export default function SqlFormattingStudio({ draft, theme, onDescribeRule }: Sq
                 <option key={p.id} value={p.id}>{p.name}</option>
               ))}
             </select>
-            <span className="sql-fmt-chain-text">
+            <span className="sql-fmt-chain-text" title={resolvedProfile.inheritanceChain.join(' → ')}>
               Chain: {resolvedProfile.inheritanceChain.join(' > ')}
             </span>
           </div>
+
+          <span className="sql-fmt-scope-active" title={`${scopedResolution.name} (${scopedResolution.source})\nResolution order: Folder → Connection → Dialect → Global`}>
+            Active ({previewDialect === 'bigquery' ? 'BQ' : 'T-SQL'}): <strong>{scopedResolution.name}</strong> ({scopedResolution.source})
+          </span>
 
           <div className="sql-fmt-trust-group">
             <StateChipPopover
@@ -1535,10 +1539,6 @@ export default function SqlFormattingStudio({ draft, theme, onDescribeRule }: Sq
               </button>
             </div>
           )}
-
-          <span className="sql-fmt-scope-active" title="Resolution order: Folder → Connection → Dialect → Global">
-            Active ({previewDialect === 'bigquery' ? 'BQ' : 'T-SQL'}): <strong>{scopedResolution.name}</strong> ({scopedResolution.source})
-          </span>
         </div>
       </section>
 

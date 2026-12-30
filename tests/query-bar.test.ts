@@ -320,7 +320,7 @@ describe('query bar', () => {
     connections.add({ ...connectionInfo('bq'), providerId: 'bigquery' }, { provider: 'bigquery', project: 'acme-billing', authentication: 'gcloud' })
     const tab = documents.create('weekly.sql', 'SELECT 1', 'sales', 'bq')
     const plain = render(createElement(QueryBar, { tabId: tab.id }))
-    expect(plain).toContain('class="ui-button bigquery-session-chip"')
+    expect(plain).toContain('class="ui-button state-button-trigger bigquery-session-chip"')
     expect(plain).toContain('aria-label="Session"')
     expect(plain).toContain('aria-label="Query dataset"')
     expect(plain).not.toContain('aria-label="Plan"')

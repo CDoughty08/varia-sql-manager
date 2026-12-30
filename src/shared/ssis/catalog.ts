@@ -298,7 +298,7 @@ export const ssisVerbs = [
 ] as const
 export type SsisVerb = typeof ssisVerbs[number]
 export type SsisVerbClass = 'document' | 'confirm' | 'inline'
-export type SsisCommandId = 'ssis.folderProperties' | 'ssis.projectProperties' | 'ssis.packageProperties' | 'ssis.environmentProperties' | 'ssis.refreshProperties' | 'ssis.addReference' | 'ssis.removeReference' | 'ssis.newFolder' | 'ssis.newEnvironment' | 'ssis.cloneEnvironment' | 'ssis.editParameterBinding'
+export type SsisCommandId = 'ssis.folderProperties' | 'ssis.projectProperties' | 'ssis.packageProperties' | 'ssis.environmentProperties' | 'ssis.refreshProperties' | 'ssis.addReference' | 'ssis.removeReference' | 'ssis.editVariableValue' | 'ssis.editVariableProperty' | 'ssis.deleteVariable' | 'ssis.newFolder' | 'ssis.newEnvironment' | 'ssis.cloneEnvironment' | 'ssis.editParameterBinding'
 export interface SsisVerbSpec {
   /** The palette's title; menus show `menuTitle`. */
   readonly title: string
@@ -345,6 +345,7 @@ export const ssisVerbContextValues = (state: Readonly<Record<SsisVerb, SsisVerbS
 
 /** A command catalogue entry, in the shape of `CommandDescriptor`. */
 export interface SsisCommandEntry {
+  readonly palette?: false
   readonly title: string
   readonly category: 'Integration Services'
   readonly icon: 'settings-gear' | 'refresh' | 'add' | 'trash' | 'folder-library' | 'copy' | 'edit'
@@ -385,6 +386,12 @@ export function ssisCommandEntries(): { readonly [K in SsisCommandId]: SsisComma
     title: 'Remove Reference', category: 'Integration Services', icon: 'trash', keywords: ['ssis', 'environment', 'reference', 'project', 'delete', 'configure'], precondition: 'backendReady && activeDocumentIsSsis',
     unavailableHint: 'Select a reference in Project Properties › References first.', menus: [{ menu: 'output.context', group: '0_reference', order: 2, title: 'Remove Reference…', mnemonic: 'm', when: onReferences }]
   }
+  // A variable command belongs to the row the menu opened on, even within a selection of several rows.
+  const variableCommand = (title: string, icon: SsisCommandEntry['icon'], order: number, mnemonic: string): SsisCommandEntry => ({
+    title, category: 'Integration Services', icon, palette: false, keywords: ['ssis', 'environment', 'variable'],
+    precondition: 'backendReady && activeDocumentIsSsis', unavailableHint: 'Choose a writable variable in Environment Properties first.',
+    menus: [{ menu: 'output.context', group: '0_variable', order, title, mnemonic, when: "outputView == 'live' && outputLiveRows == 'ssisVariable'" }]
+  })
   const newFolder: SsisCommandEntry = {
     title: 'New Folder…', category: 'Integration Services', icon: 'folder-library', keywords: ['ssis', 'ssisdb', 'catalog', 'folder', 'create', 'new'],
     precondition: 'backendReady && hasConnection',
@@ -414,6 +421,9 @@ export function ssisCommandEntries(): { readonly [K in SsisCommandId]: SsisComma
     'ssis.refreshProperties': refresh,
     'ssis.addReference': addReference,
     'ssis.removeReference': removeReference,
+    'ssis.editVariableValue': variableCommand('Edit Value…', 'edit', 1, 'u'),
+    'ssis.editVariableProperty': variableCommand('Edit Property…', 'settings-gear', 2, 'p'),
+    'ssis.deleteVariable': variableCommand('Delete Variable…', 'trash', 3, 'l'),
     'ssis.newFolder': newFolder,
     'ssis.newEnvironment': newEnvironment,
     'ssis.cloneEnvironment': cloneEnvironment,

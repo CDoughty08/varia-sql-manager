@@ -1970,7 +1970,8 @@ export interface VariaApi {
   exportSsisLayout(layout: SsisWorkspaceLayout): Promise<ApiResult<boolean>>
   onCommand(callback: (command: CommandId) => void): () => void
   getThemeState(): Promise<ApiResult<ThemeState>>
-  setThemePreference(patch: ThemePreferencePatch): Promise<ApiResult<ThemeState>>
+  /** Options guards a pending mode against a later explicit menu choice. Palette changes remain independent. */
+  setThemePreference(patch: ThemePreferencePatch & { expectedModeChoiceId?: number }): Promise<ApiResult<ThemeState>>
   /** Resolves a catalogue theme for the palette's picker to show, and shows it in the window chrome; null ends that. */
   previewTheme(selection: ThemePreview | null): Promise<ApiResult<ResolvedTheme | null>>
   /** Writes a starter theme, selects it, and reveals it in the file manager. */

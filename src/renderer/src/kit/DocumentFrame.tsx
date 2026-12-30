@@ -279,6 +279,8 @@ export interface DocumentFrameViewProps extends Omit<HeaderProps, 'verbs'> {
   readonly factsEnd?: ReactNode
   /** What the document says about its last action, between the header and the content: an InlineError, a notice. */
   readonly banner?: ReactNode
+  /** A header action's panel that scrolls with the sections, above the first one. */
+  readonly lead?: ReactNode
   /** Sections with a list beside them; without them the frame shows `children` under the header. */
   readonly sections?: readonly FrameSection[]
   /** The sections stand in for themselves with a line each (Restore while it runs): the list keeps its section, and the column goes back to it once they are whole. */
@@ -315,7 +317,7 @@ export function DocumentFrameView(props: DocumentFrameViewProps) {
     <DocumentHeader id={id} title={title} crumbs={crumbs} subtitle={subtitle} state={state} tools={tools} verbs={verbs} />
     {factsEnd ? <div className="document-facts-row"><FactLine facts={facts} />{factsEnd}</div> : facts.length > 0 && <FactLine facts={facts} />}
     {banner && <div className="document-banner">{banner}</div>}
-    {body ?? (sections && frame ? <DocumentSections id={id} title={title} sections={sections} brief={brief} frame={frame} onFrame={change} /> : <div className="document-content">{children}</div>)}
+    {body ?? (sections && frame ? <DocumentSections id={id} title={title} lead={props.lead} sections={sections} brief={brief} frame={frame} onFrame={change} /> : <div className="document-content">{children}</div>)}
     {outcome && <div className="document-outcome">{outcome}</div>}
     {!body && hint}
     {script && frame && <ScriptDrawer id={id} open={frame.scriptOpen} size={frame.scriptSize} {...script}

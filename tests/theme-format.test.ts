@@ -254,6 +254,9 @@ describe('theme preference', () => {
   })
   it('accepts only non-empty patches of known fields', () => {
     expect(themePreferencePatchSchema.parse({ mode: 'system' })).toEqual({ mode: 'system' })
+    expect(themePreferencePatchSchema.parse({ mode: 'light', expectedModeChoiceId: 0 })).toEqual({ mode: 'light', expectedModeChoiceId: 0 })
+    for (const expectedModeChoiceId of [-1, 0.5, '1', null]) expect(themePreferencePatchSchema.safeParse({ mode: 'dark', expectedModeChoiceId }).success).toBe(false)
+    expect(themePreferencePatchSchema.safeParse({ darkTheme: 'night', expectedModeChoiceId: 1 }).success).toBe(false)
     expect(themePreferencePatchSchema.parse({ darkTheme: 'harbor', lightTheme: 'harbor' })).toEqual({ darkTheme: 'harbor', lightTheme: 'harbor' })
     for (const value of [{}, { mode: undefined }, { mode: 'dim' }, { darkTheme: '../x' }, { darkTheme: 'x', version: 1 }, null, 'dark'])
       expect(themePreferencePatchSchema.safeParse(value).success, JSON.stringify(value)).toBe(false)

@@ -509,6 +509,11 @@ export class PackageDesignerSessionStore implements Disposable {
         }
         liveSess.tracesByLineageId = liveHist.current.tracesByLineageId ?? {}
         liveSess.diagnostics = liveHist.current.diagnostics ?? []
+        session.history?.updateDataFlowComponentCountInPlace(
+          targetTaskId,
+          updated.dataFlow.taskRefId || liveSess.taskMeta.taskRefId,
+          updated.dataFlow.components.length
+        )
         this.syncDataFlowDirty(packageId)
         // The save wrote the layout from before its answer made a card taller. It is written with the save, so closing the package next does not lose it.
         if (liveHist.logicalRevision === savedLogicalRev && (liveHist.current.layout !== layoutBefore || session.dfLayoutUnwritten)) {

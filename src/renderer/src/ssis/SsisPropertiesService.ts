@@ -373,7 +373,7 @@ export class SsisPropertiesService extends SnapshotStore<SsisPropertiesSnapshot>
   requestPanel(id: string, panel: CatalogEditorPanelIntent): void {
     const state = this.get(id)
     if (!state) return
-    const section = panel === 'cloneEnv' ? 'variables' : panel === 'editBinding' ? 'parameters' : 'general'
+    const section = panel === 'editBinding' ? 'parameters' : 'general'
     const hasSection = ssisDocumentSpecs[state.kind].sections.some(item => item.id === section)
     if (hasSection && state.frame.section !== section) {
       this.patch(id, { frame: { ...state.frame, section } })

@@ -10,7 +10,7 @@ import { resizeContent } from './fixtures/window-resize.mjs'
 import { parseCalls } from './fixtures/call-log.mjs'
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, join, resolve } from 'node:path'
-import { activeDocumentName, activeGroupEditorText, backendReady, cellPreview, connectDialogWindow, dockQueryPopoutBack, documentTab, documentTabs, editorGroups, editorGroupTabs, editorTextbox, gridCell, menubar, outputPane, outputStatus, pinDocumentButton, queryStatus, quickInputBox, quickInputRows, resultGrid, selectOpenDocument, submitConnect, tabNameBox, tabShelfRows, toolbarButton, unsavedMark } from './fixtures/ui.mjs'
+import { activeDocumentName, activeGroupEditorText, backendReady, caretStatus, cellPreview, connectDialogWindow, dockQueryPopoutBack, documentTab, documentTabs, editorDocumentKeys, editorGroups, editorGroupTabs, editorLines, editorSurface, editorTextbox, gridCell, menubar, outputPane, outputStatus, pinDocumentButton, queryStatus, quickInputBox, quickInputRows, resultGrid, selectOpenDocument, submitConnect, tabNameBox, tabShelfRows, toolbarButton, unsavedMark } from './fixtures/ui.mjs'
 
 await mkdir('artifacts', { recursive: true })
 const profile = await mkdtemp(resolve('artifacts', 'hot-exit-profile-'))
@@ -20,7 +20,8 @@ const env = { ...process.env, VARIA_SMOKE_TEST: '1', VARIA_TEST_USER_DATA: profi
 delete env.ELECTRON_RUN_AS_NODE
 const chromiumSandbox = process.getuid?.() !== 0
 const orders = join(folder, 'orders.sql')
-await writeFile(orders, 'SELECT 1 AS orders')
+await writeFile(orders, 'SELECT 1 AS orders\n-- line 2\nSELECT 3 AS previous_orders')
+const monthEnd = Array.from({ length: 160 }, (_, i) => i === 74 ? 'SELECT 2 AS month_end' : `-- line ${i + 1}`).join('\n')
 let application, page
 let phase = 'starting'
 const failures = []
@@ -141,7 +142,7 @@ try {
   expect(await tabNames()).toEqual(['SQLQuery1.sql', 'orders.sql'])
 
   // F2 on the focused tab renames it in place; Enter keeps the name and focus returns to the tab.
-  await typeInNew('SELECT 2 AS month_end')
+  await typeInNew(monthEnd)
   await documentTab(page, 'SQLQuery2.sql').focus()
   await page.keyboard.press('F2')
   await expect(tabNameBox(page)).toBeFocused()
@@ -211,12 +212,40 @@ try {
   expect(await activeDocumentName(page)).toBe('Month end')
   await tabMenuItem('Orders report', 'Increase Tab Stack Height')
   await expect.poll(() => tabShelfRows(editorGroups(page).nth(1))).toBe('2')
+  const right = () => editorGroups(page).nth(1)
+  // Monaco reuses rows out of DOM order. Read the topmost line that intersects the actual viewport.
+  const firstLine = async () => editorLines(right()).evaluateAll((lines, box) => {
+    const first = lines.map(line => ({ text: line.textContent, rect: line.getBoundingClientRect() }))
+      .filter(({ rect }) => rect.bottom > box.y && rect.top < box.y + box.height)
+      .sort((a, b) => a.rect.top - b.rect.top)[0]
+    return Number(first?.text.match(/\d+$/)?.[0])
+  }, await editorSurface(right()).boundingBox())
+  await selectOpenDocument(page, 'Orders report')
+  await editorTextbox(right()).focus()
+  await page.keyboard.press(editorDocumentKeys.bottom)
+  await expect(caretStatus(page)).toHaveAccessibleName(/^Line 3, column 28,/)
   await selectOpenDocument(page, 'Month end')
+  await editorTextbox(right()).focus()
+  await page.keyboard.press('Control+G')
+  const goTo = page.getByRole('dialog', { name: 'Go To Line', exact: true })
+  await expect(goTo).toBeVisible()
+  await page.keyboard.type('75')
+  await page.keyboard.press('Enter')
+  await expect(editorTextbox(right())).toBeFocused()
+  await page.keyboard.press('End')
+  await expect(caretStatus(page)).toHaveAccessibleName(/^Line 75, column 22,/)
+  await expect.poll(text).toContain('SELECT 2 AS month_end')
+  // Move the viewport independently of the caret. Simply centering the saved caret must fail this check.
+  const centered = await firstLine()
+  expect(centered).toBeGreaterThan(1)
+  for (let i = 0; i < 5; i++) await page.keyboard.press(process.platform === 'darwin' ? 'Control+PageDown' : 'Control+ArrowDown')
+  await expect.poll(firstLine).toBe(centered + 5)
+  await expect(caretStatus(page)).toHaveAccessibleName(/^Line 75, column 22,/)
   await quit('keeping the original tabs')
   const kept = JSON.parse(await readFile(workbenchProfile(profile, 'WorkbenchSession', 'session.json'), 'utf8'))
   expect(kept.documents.map(document => [document.name, document.baseName, document.dirty, document.text])).toEqual([
     ['Totals', 'SQLQuery3.sql', true, 'SELECT 3 AS totals'], ['Welcome', 'SQLQuery1.sql', false, expect.stringContaining('@@SERVERNAME')],
-    ['Orders report', 'orders.sql', false, undefined], ['Month end', 'SQLQuery2.sql', true, 'SELECT 2 AS month_end']
+    ['Orders report', 'orders.sql', false, undefined], ['Month end', 'SQLQuery2.sql', true, monthEnd.replaceAll('\n', kept.documents[3].eol === 'crlf' ? '\r\n' : '\n')]
   ])
   expect(kept.documents[2].path).toBe(orders)
   expect(kept.documents[0].pinned).toBe(true)
@@ -237,19 +266,22 @@ try {
   expect(await groupNames(1)).toEqual(['Orders report', 'Month end'])
   await resizeContent(application, page, 1024, 960)
   await expect.poll(() => tabShelfRows(editorGroups(page).nth(1))).toBe('2')
+  await expect(caretStatus(page)).toHaveAccessibleName(/^Line 75, column 22,/)
+  await expect.poll(firstLine).toBe(centered + 5)
   await expect.poll(text).toContain('SELECT 2 AS month_end')
   // The restored query has the keyboard: nothing was clicked.
   await expect(editorTextbox(editorGroups(page).nth(1))).toBeFocused()
   await page.keyboard.type('99')
-  await expect.poll(text).toContain('99')
+  await expect.poll(text).toContain('month_end99')
   await page.keyboard.press('Backspace')
   await page.keyboard.press('Backspace')
-  await expect.poll(text).not.toContain('99')
+  await expect.poll(text).not.toContain('month_end99')
   await expect(unsavedMark(documentTab(page, 'Month end'))).toBeVisible()
   await expect(unsavedMark(documentTab(page, 'Totals'))).toBeVisible()
   await expect(unsavedMark(documentTab(page, 'Welcome'))).toHaveCount(0)
   await selectOpenDocument(page, 'Orders report')
   await expect.poll(text).toContain('SELECT 2 AS orders')
+  await expect(caretStatus(page)).toHaveAccessibleName(/^Line 1, column 19,/)
   await expect(unsavedMark(documentTab(page, 'Orders report'))).toHaveCount(0)
   await expect(page.getByRole('dialog', { name: 'Recover Unsaved Documents', exact: true })).toHaveCount(0)
   // New queries are numbered after the reopened ones.
@@ -456,7 +488,7 @@ try {
     // The first unload has reached the confirmation. A change now must reach the second unload's checkpoint.
     await selectOpenDocument(page, 'Totals')
     await editorTextbox(page).focus()
-    await page.keyboard.press('Control+End')
+    await page.keyboard.press(editorDocumentKeys.bottom)
     await page.keyboard.insertText('\nSELECT 33 AS before_reload_confirmation')
     await expect.poll(text).toContain('SELECT 33 AS before_reload_confirmation')
     await page.evaluate(() => window.__variaRecovery.flush())

@@ -406,6 +406,7 @@ describe('menu state', () => {
       'tableDesigner.setPrimaryKey', 'tableDesigner.removePrimaryKey', 'tableDesigner.insertColumn', 'tableDesigner.deleteColumn', 'tableDesigner.generateChangeScript', 'tableDesigner.properties', 'tableDesigner.stop',
       // The SSIS Catalog's Properties on its tree nodes, and the properties documents' Refresh (their header and F5).
       'ssis.folderProperties', 'ssis.projectProperties', 'ssis.packageProperties', 'ssis.environmentProperties', 'ssis.refreshProperties', 'ssis.addReference', 'ssis.removeReference',
+      'ssis.editVariableValue', 'ssis.editVariableProperty', 'ssis.deleteVariable',
       // SSISDB's Properties (its node's menu) and the Catalog Properties document's own verbs.
       'ssis.catalogProperties', 'ssisCatalogProperties.apply', 'ssisCatalogProperties.discard', 'ssisCatalogProperties.refresh', 'ssisCatalogProperties.stop',
       // The Database Properties document's header verbs.
@@ -500,7 +501,7 @@ describe('menu state', () => {
       const placed = commandDescriptor(id).menus?.some(placement => nativeMenuIds.includes(placement.menu)) ?? false
       expect(menuCommandIds.includes(id), id).toBe(placed && !commandDescriptor(id).role)
     }
-    expect(toggleCommandIds).toEqual(['view.toggleResultsPane', 'query.includeActualPlan', 'query.includeLivePlan', 'query.includeClientStatistics', 'query.askBeforeCostlyQueries', 'workspace.switchSql', 'workspace.switchSsis', 'explorer.groupBySchema', 'explorer.groupConnectionsByFolder', 'ssis.pauseOperations', 'bigquery.pauseJobs', 'editor.toggleWordWrap', 'editor.toggleOvertype', 'editor.toggleWhitespace', 'editor.toggleLineNumbers', 'activity.togglePause', 'activity.toggleSplit', 'output.showSpaces', 'output.showAllWhitespace', 'output.sortTextByChars', 'output.sortTextByBytes', 'output.transpose', 'output.compareChangesOnly', 'output.compareOneRow', 'output.compareExactText', 'output.toggleCellPreview', 'output.toggleCellPreviewLeft', 'output.toggleColumnProfile', 'output.toggleProfileSelectedColumns', 'output.toggleProfileLeft', 'output.toggleResultsTabs', 'output.toggleRowSize', 'window.togglePanelTabs'])
+    expect(toggleCommandIds).toEqual(['view.toggleResultsPane', 'query.includeActualPlan', 'query.includeLivePlan', 'query.includeClientStatistics', 'query.askBeforeCostlyQueries', 'workspace.switchSql', 'workspace.switchSsis', 'explorer.groupBySchema', 'explorer.groupConnectionsByFolder', 'ssis.pauseOperations', 'bigquery.pauseJobs', 'editor.toggleWordWrap', 'editor.toggleOvertype', 'editor.toggleWhitespace', 'editor.toggleLineNumbers', 'activity.togglePause', 'activity.toggleSplit', 'output.showSpaces', 'output.showAllWhitespace', 'output.sortTextByChars', 'output.sortTextByBytes', 'output.transpose', 'output.compareChangesOnly', 'output.compareOneRow', 'output.compareExactText', 'output.toggleCellPreview', 'output.toggleCellPreviewLeft', 'output.toggleColumnProfile', 'output.toggleProfileSelectedColumns', 'output.toggleProfileLeft', 'output.toggleResultsTabs', 'output.toggleRowSize', 'window.togglePanelTabs', 'ssisCanvas.constraintSuccess', 'ssisCanvas.constraintFailure', 'ssisCanvas.constraintCompletion'])
     // Main checks only toggles the schema names.
     expect(menuStateSchema.safeParse({ disabled: [], checked: ['editor.toggleWhitespace', 'editor.toggleLineNumbers'] }).success).toBe(true)
   })

@@ -290,6 +290,8 @@ export const contrastPairs: readonly ContrastPair[] = [
   ...graphic(['objectExplorer.connectedIndicator', 'objectExplorer.connectionErrorIndicator', 'objectExplorer.disconnectedIndicator'], sideBar, treeHover, treeServer, treeActive, treeInactive),
   // A column's PK badge, on every row state.
   ...text(['statusPill.neutralForeground'], ...[sideBar, treeHover, treeServer, treeActive, treeInactive].map(row => [...row, 'statusPill.neutralBackground'] as ColorKey[])),
+  // An SSIS Toolbox icon on its tile, both as on its card on the canvas.
+  ...graphic(['focusBorder', 'charts.blue', 'charts.purple', 'charts.green', 'warningForeground', 'successForeground', 'statusPill.neutralForeground'], widget),
   // So does the active query's server glyph, which is all that marks that row.
   ...graphic(['objectExplorer.activeConnectionForeground'], sideBar, treeHover, treeServer, treeActive, treeInactive),
   // Characters a search hit marks, in bold: Object Explorer's search band sits on the side bar, its hovered hits on the tree's hover.

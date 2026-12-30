@@ -1,5 +1,5 @@
 // Reusable PixiJS canvas surface shared by Control Flow and Event Handlers tabs (PR 3A).
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { ssisExecutableKinds, type SsisCanvasLayoutDto, type SsisExecutableDto, type SsisExecutableKind, type SsisPrecedenceConstraintDto } from '../../../../shared/ssis-studio/graph'
 import { parseExtensionTaskDragPayload, type SsisExtensionTaskView } from '../../../../shared/ssis-studio/extensions'
 import {
@@ -31,10 +31,12 @@ import {
 import { itemBeside } from './canvas-selection'
 import { CANVAS_TOP_INSET, computeRevealItemsCamera, computeRevealLineCamera, measureCanvasOverlays, showsNone, type CanvasCamera } from './canvas-overlays'
 import CanvasInlineRename, { computeSafeRenamePan, type CanvasInlineRenameTarget } from './CanvasInlineRename'
+import { useCanvasReveal } from './useCanvasReveal'
 import { useMinimapFits } from './useMinimapFits'
 import Minimap, { type MinimapCameraSource } from './Minimap'
 import { useSsisPalette } from './canvas-colors'
 import type { SsisCanvasColors, SsisCanvasEngine } from './SsisCanvasEngine'
+import { getLoadedCanvasEngine, loadCanvasEngine, type SsisCanvasEngineClass } from './canvas-engine-loader'
 import {
   SSIS_TOOLBOX_BLUEPRINT_MIME,
   SSIS_TOOLBOX_EXT_MIME,
@@ -114,15 +116,8 @@ export const CanvasZoomPercentButton = memo(function CanvasZoomPercentButton({
   readonly cameraSource: MinimapCameraSource
   readonly onResetZoom: () => void
 }) {
-  const [zoomPct, setZoomPct] = useState(() => Math.round(cameraSource.getCamera().scale * 100))
-  useEffect(() => {
-    const sync = () => {
-      const next = Math.round(cameraSource.getCamera().scale * 100)
-      setZoomPct(prev => (prev === next ? prev : next))
-    }
-    sync()
-    return cameraSource.subscribe(sync)
-  }, [cameraSource])
+  // Not state: the figure must change in the same frame as the drawing, and this hook renders before the next paint.
+  const zoomPct = useSyncExternalStore(cameraSource.subscribe, () => Math.round(cameraSource.getCamera().scale * 100))
   return <button type="button" className="ssis-hud-btn ssis-hud-zoom-pct" title="Reset Zoom to 100%" onClick={onResetZoom}>
     {zoomPct}%
   </button>
@@ -222,6 +217,7 @@ export default function ControlFlowCanvasView({
   const [retryCount, setRetryCount] = useState(0)
   const [dropActive, setDropActive] = useState(false)
   const [engineReadyTick, setEngineReadyTick] = useState(0)
+  const reveal = useCanvasReveal(hostRef, active)
 
   const scene: ControlFlowScene = useMemo(
     () => buildControlFlowScene(executables, precedenceConstraints, layout, scopeKey, undefined, nameOutcomes),
@@ -497,15 +493,16 @@ export default function ControlFlowCanvasView({
     if (!element) return
     let disposed = false
     setFailed(false)
+    reveal.hold()
 
-    void import('./SsisCanvasEngine').then(({ SsisCanvasEngine }) => {
+    const mountEngine = (EngineClass: SsisCanvasEngineClass) => {
       if (disposed) return
       const cur = latestRef.current
       const restoredCamera = cur.initialCamera
         ?? (cur.layout.viewport
           ? { x: cur.layout.viewport.x, y: cur.layout.viewport.y, scale: cur.layout.viewport.zoom }
           : undefined)
-      engineRef.current = new SsisCanvasEngine({
+      engineRef.current = new EngineClass({
         root: element,
         scene: cur.scene,
         colors: cur.palette,
@@ -566,11 +563,23 @@ export default function ControlFlowCanvasView({
           }
           applyPendingReveal(latestRef.current.scene)
         },
-        onFailed: () => { if (!disposed) setFailed(true) }
+        onDrawn: reveal.drawn,
+        onFailed: () => fail()
       })
-    }).catch(() => {
-      if (!disposed) setFailed(true)
-    })
+      if (!engineRef.current.canDraw()) reveal.show()
+    }
+
+    const fail = () => {
+      if (disposed) return
+      reveal.show()
+      setFailed(true)
+    }
+    const cached = getLoadedCanvasEngine()
+    if (cached) {
+      try { mountEngine(cached) } catch { fail() }
+    } else {
+      void loadCanvasEngine().then(mountEngine).catch(fail)
+    }
 
     return () => {
       disposed = true
@@ -617,10 +626,11 @@ export default function ControlFlowCanvasView({
     engineRef.current?.setActive?.(active)
     if (active) {
       engineRef.current?.syncSurface?.()
+      if (engineRef.current && !engineRef.current.canDraw()) reveal.show()
     } else {
       flushViewportTimer()
     }
-  }, [active, flushViewportTimer])
+  }, [active, flushViewportTimer, reveal])
 
   useEffect(() => {
     const eng = engineRef.current

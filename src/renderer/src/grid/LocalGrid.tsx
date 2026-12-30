@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { limits as wire } from '../../../shared/ipc/wire/protocol'
 import { maxClipboardText } from '../../../shared/contracts'
 import type { LiveTone } from '../../../shared/live/catalog'
@@ -77,6 +77,8 @@ export interface LocalGridProps {
   /** A page as tall as its rows up to `maxRows`, as a card is, with room for its strip and a wide grid's scroll bar: a
    *  list among other content in a scrolling column (an SSIS properties list), where there is no area to fill. Keeps Save. */
   readonly fit?: boolean
+  /** For a fitted list with unlimited rows: pin its column headers beneath this sticky page toolbar. */
+  readonly stickyToolbar?: RefObject<HTMLElement | null>
   /** A card grid that owns a full-height panel (Peek Card's list tabs): fills its flex parent instead of sizing to its rows. */
   readonly fill?: boolean
   /** Scroll, widths and selection, kept by the owner across remounts; the grid keeps its own otherwise. */
@@ -100,8 +102,9 @@ export interface LocalGridProps {
   readonly toneLabel?: (tone: LiveTone) => string | undefined
   /** Stable per-row keys (matching `table.rows` indexes) so live swaps remap selection to the same row instead of positional index. */
   readonly rowKeys?: readonly string[]
-  /** Selects and reveals the row with this `rowKeys` entry whenever `seq` changes (for example, a newly added row). */
-  readonly selectRow?: { readonly key: string; readonly seq: number }
+  /** Selects the row by key whenever `seq` changes. Omitting `focus` reveals it without taking focus. Use false to
+   *  select without scrolling away from an open editor, true to reveal and focus the row when that editor closes. */
+  readonly selectRow?: { readonly key: string; readonly seq: number; readonly focus?: boolean }
   /** Called once `selectRow` has been applied so the owner can clear the one-shot intent across remounts. */
   readonly onSelectRowConsumed?: (seq: number) => void
   /** The column (its index in the table) that takes the room the others leave: a log's message. Read when the grid is built. */
@@ -148,7 +151,7 @@ const columnsOf = (table: LocalTableData) => table.columns.map(column => `${colu
  * work as in a results grid; Copy and Save write the same text through the TypeScript twin of ResultTextWriter (copy
  * here, a save in main). The menu reaches it as a grid with its own source (OutputTarget view `live`, LiveOutput).
  */
-function LocalGridBody({ table, label, preset, empty, suggestedName, sortable = true, maxRows = cardRows, fit = false, fill = false, state, filterable = false, widest, startMost, onActiveRow, onActivateRow, rows: rowActions, toneLabel, rowKeys, selectRow, onSelectRowConsumed, fillColumn }: LocalGridProps) {
+function LocalGridBody({ table, label, preset, empty, suggestedName, sortable = true, maxRows = cardRows, fit = false, stickyToolbar, fill = false, state, filterable = false, widest, startMost, onActiveRow, onActivateRow, rows: rowActions, toneLabel, rowKeys, selectRow, onSelectRowConsumed, fillColumn }: LocalGridProps) {
   const { commands, platform, settings } = useWorkbench()
   const bound = useMemo(() => boundTable(table), [table])
   const columnsKey = useMemo(() => columnsOf(bound), [bound])
@@ -240,6 +243,7 @@ function LocalGridBody({ table, label, preset, empty, suggestedName, sortable = 
     const view = create({
       handle: source, descriptor: localDescriptor(shown, shown.cutCells), state: own, entry: 'local', resultNumber: 1, resultCount: 1, label: latest.current.label,
       showTypes: false, clipboardKeys: false, sortable, outerScroll, onWide: setWide,
+      ...outerScroll && stickyToolbar?.current ? { stickyToolbar: stickyToolbar.current } : {},
       ...widest ? { widest: shown.columns.map(column => Object.hasOwn(widest, column.name) ? widest[column.name] : undefined) } : {},
       ...startMost ? { startMost: shown.columns.map(column => Object.hasOwn(startMost, column.name) ? startMost[column.name] : undefined) } : {},
       // Keyed rows are a live list's, whose later rows can hold wider values.
@@ -300,7 +304,7 @@ function LocalGridBody({ table, label, preset, empty, suggestedName, sortable = 
     for (let drawn = 0; drawn < source.table.rows.length; drawn++) {
       if (rowKeys[tableRow(source, drawn)] === selectRow.key) {
         lastSelectSeq.current = selectRow.seq
-        view.selectRow(drawn)
+        view.selectRow(drawn, selectRow.focus)
         onSelectRowConsumedRef.current?.(selectRow.seq)
         return
       }
@@ -394,7 +398,15 @@ function LocalGridBody({ table, label, preset, empty, suggestedName, sortable = 
           }, onUnexpectedError)
       },
       canFind: () => false, find: () => {},
-      ...rowKind ? { rows: { kind: rowKind, can: action => !!latest.current.rowActions?.can(action), run: action => latest.current.rowActions?.run(action) } satisfies LiveRowActions } : {}
+      ...rowKind ? { rows: {
+        kind: rowKind,
+        key: drawn => {
+          const source = sourceRef.current
+          return source && drawn >= 0 && drawn < source.table.rows.length ? sourceRowKeys.current?.[tableRow(source, drawn)] : undefined
+        },
+        can: (action, key) => !!latest.current.rowActions?.can(action, key),
+        run: (action, key) => latest.current.rowActions?.run(action, key)
+      } satisfies LiveRowActions } : {}
     }
   }, [bound, rows, dataColumns, keys, sortable, filterable, filters, setFilter, preset, platform, settings, sortBy, report, setNotice, rowKind])
   const [root, setRoot] = useState<HTMLDivElement | null>(null)
@@ -425,7 +437,7 @@ function LocalGridBody({ table, label, preset, empty, suggestedName, sortable = 
     if (row < 0 || row >= source.table.rows.length) return false
     return activate(tableRow(source, row), column) === true
   }
-  return <GridShell mountKey={`local|${state ? columnsKey : instanceKey(bound)}|${instanceKey(own)}|${sortable ? 'sortable' : 'fixed'}|${outerScroll ? 'outer' : 'inner'}|${label}`} mount={mount} onApi={onApi} contents="rows"
+  return <GridShell mountKey={`local|${state ? columnsKey : instanceKey(bound)}|${instanceKey(own)}|${sortable ? 'sortable' : 'fixed'}|${outerScroll ? 'outer' : 'inner'}|${outerScroll && stickyToolbar ? instanceKey(stickyToolbar) : ''}|${label}`} mount={mount} onApi={onApi} contents="rows"
     frameProps={{ className: 'local-grid', 'data-local-grid': preset, ...fit ? { 'data-local-fit': '' } : {}, ...height !== undefined ? { style: { height, flex: 'none' } } : {} }}
     rootProps={{
       'aria-label': label, 'data-output-view': 'live',
@@ -437,8 +449,11 @@ function LocalGridBody({ table, label, preset, empty, suggestedName, sortable = 
         onDoubleClick: event => {
           // Only on a row: GridView's own hit test through its pointer layer (the event's target is that layer, not a cell),
           // never a header, whose border's double-click fits its column.
-          const root = event.currentTarget
-          if (event.button !== 0 || !root.ownerDocument.elementsFromPoint(event.clientX, event.clientY).some(element => root.contains(element) && gridTarget(root, element).target?.row !== undefined)) return
+          if (event.button !== 0) return
+          const root = event.currentTarget, hits = root.ownerDocument.elementsFromPoint(event.clientX, event.clientY)
+          // A pinned header covers data rows that elementsFromPoint still includes.
+          if (stickyToolbar && hits.some(element => root.contains(element) && element.closest('.rg-head'))) return
+          if (!hits.some(element => root.contains(element) && gridTarget(root, element).target?.row !== undefined)) return
           if (activateActive()) { event.preventDefault(); event.stopPropagation() }
         }
       } : {}

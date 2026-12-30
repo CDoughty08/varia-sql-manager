@@ -624,7 +624,7 @@ export default function ScriptTaskEditor({
         <Icon name="info" />
         <span>
           Visual Basic (.vb) scripts are preserved losslessly on save and deploy; inline Roslyn editing requires C#.
-          {onOpenWinForms ? ' Use Open Native WinForms… on Windows to edit VB.NET code.' : ''}
+          {onOpenWinForms ? ' Use Open Windows SSIS Editor… on Windows to edit VB.NET code.' : ''}
         </span>
       </div>}
 
@@ -1101,11 +1101,11 @@ export default function ScriptTaskEditor({
         className="ui-button"
         data-control-variant="secondary"
         disabled={!!winFormsDisabledReason}
-        title={winFormsDisabledReason ?? 'Open native Windows SSIS WinForms editor (IDtsTaskUI)'}
+        title={winFormsDisabledReason ?? 'Open the Windows SSIS editor (IDtsTaskUI)'}
         onClick={onOpenWinForms}
       >
         <Icon name="ssis-host" />
-        <span>Open Native WinForms…</span>
+        <span>Open Windows SSIS Editor…</span>
       </button>}
       <div className="ssis-ed-spacer" />
       <button type="button" className="ui-button" data-control-variant="secondary" disabled={linkingBusy || actionBusy} onClick={() => { void handleApplyOnly() }}>

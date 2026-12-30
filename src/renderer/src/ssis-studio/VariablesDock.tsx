@@ -9,6 +9,7 @@ import {
   type SsisScopeKind,
   type SsisVariableSaveItem
 } from '../../../shared/ssis-studio/expressions'
+import { ssisPaneTitles } from '../../../shared/ssis-studio/layouts'
 import { useOptionalWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
 import SearchField from '../kit/SearchField'
@@ -35,8 +36,6 @@ export interface VariablesDockProps {
   readonly packageName: string
   /** Set while another package is the active one, because unsaved edits kept the pane on this package. */
   readonly activePackageName?: string
-  /** The tab in front beside the pane is this package's, so a narrow bar need not name it. */
-  readonly packageInFront?: boolean
   /** Whether the pane is the one in front, so that a field in it can take the focus. */
   readonly visible?: boolean
   readonly loadVariables: (projectId: string | undefined, packageId: string) => Promise<SsisPackageVariablesSnapshot>
@@ -67,7 +66,6 @@ export default function VariablesDock({
   packageId,
   packageName,
   activePackageName,
-  packageInFront,
   visible = true,
   loadVariables,
   saveVariables,
@@ -297,10 +295,10 @@ export default function VariablesDock({
     <div className="ssis-dock-bar" role="toolbar" aria-label="Package Variables toolbar">
       <div className="ssis-dock-title-group">
         <Icon name="ssis-expression" />
-        <strong className="ssis-dock-title" title={packageName}>Package Variables</strong>
+        <strong className="ssis-dock-title">{ssisPaneTitles.variables}</strong>
         <span className="ssis-pill neutral">{rows.length}</span>
         <span
-          className={`ssis-pill ssis-dock-pkg-name${activePackageName ? ' warn' : packageInFront ? ' is-front' : ''}`}
+          className={`ssis-pill ssis-dock-pkg-name${activePackageName ? ' warn' : ''}`}
           title={activePackageName ? `These are the variables of ${packageName}, not of the open package ${activePackageName}. Once you save or discard your changes, the pane shows the open package again.` : packageName}
         >{packageName}</span>
       </div>

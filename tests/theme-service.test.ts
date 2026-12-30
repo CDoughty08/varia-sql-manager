@@ -74,6 +74,7 @@ describe('ThemeService', () => {
       { ...state(5, 'light'), problems: [{ file: 'x.json', path: '', message: { toString: () => 'object' } }] },
       { ...state(6, 'light'), revision: '7' },
       { ...state(7, 'light'), noticeId: undefined },
+      { ...state(8, 'light'), modeChoiceId: '9' },
       null
     ]
     for (const payload of invalid) push(payload)

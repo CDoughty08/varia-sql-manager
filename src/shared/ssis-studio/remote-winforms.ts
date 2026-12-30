@@ -1,4 +1,4 @@
-// Shared DTOs and strict Zod schemas for Phase 8B-3 Tier 2 Remote WinForms Escape Hatch:
+// Shared DTOs and strict Zod schemas for Phase 8B-3 Tier 2 remote Windows SSIS editor:
 // Tier 2A (Embedded GDI+ PNG-Tile Window Stream <= 192 KiB) & Tier 2B (Verified Windows Server RDS RemoteApp Handoff).
 // Erasable TypeScript so Node type stripping can import it directly in tests.
 import { z } from 'zod'

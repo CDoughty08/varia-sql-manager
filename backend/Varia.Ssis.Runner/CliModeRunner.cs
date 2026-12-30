@@ -313,7 +313,7 @@ public static class CliModeRunner
                         errors = lintErrors.Count,
                         message = exitCode == ExitSuccess
                             ? $"Validation succeeded for '{package.ObjectName}'."
-                            : $"Validation failed for '{package.ObjectName}' with {lintErrors.Count} error(s).",
+                            : $"Validation failed for '{package.ObjectName}' with {lintErrors.Count} {(lintErrors.Count == 1 ? "error" : "errors")}.",
                     };
                     await stdout.WriteLineAsync(JsonSerializer.Serialize(obj, JsonOptions)).ConfigureAwait(false);
                 }
@@ -321,7 +321,7 @@ public static class CliModeRunner
                 {
                     await stdout.WriteLineAsync(exitCode == ExitSuccess
                         ? $"Validation passed: {package.ObjectName} (cross-platform ready)"
-                        : $"Validation failed: {package.ObjectName} ({lintErrors.Count} error(s))").ConfigureAwait(false);
+                        : $"Validation failed: {package.ObjectName} ({lintErrors.Count} {(lintErrors.Count == 1 ? "error" : "errors")})").ConfigureAwait(false);
                 }
                 return exitCode;
             }

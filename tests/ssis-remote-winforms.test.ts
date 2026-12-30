@@ -754,7 +754,7 @@ describe('PR 8B-3 — Approved UX Surfaces (RemoteExtensionEditorModal & RemoteW
     }]
   }
 
-  it('disables Open Native WinForms Editor button with exact tooltip on Session 0 and enables it on User-Session / RDS', () => {
+  it('disables the Open Windows SSIS Editor… button with exact tooltip on Session 0 and enables it on User-Session / RDS', () => {
     const s0Html = renderToStaticMarkup(createElement(RemoteExtensionEditorModal, {
       data: {
         supported: true,
@@ -769,7 +769,7 @@ describe('PR 8B-3 — Approved UX Surfaces (RemoteExtensionEditorModal & RemoteW
       onOpenNativeWinForms: () => {},
       onClose: () => {}
     }))
-    expect(s0Html).toContain('Open Native WinForms Editor…')
+    expect(s0Html).toContain('Open Windows SSIS Editor…')
     expect(s0Html).toContain('Requires User-Session mode or Windows Server RDS RemoteApp')
     expect(s0Html).toMatch(/disabled=""[^>]*data-testid="ssis-ext-tier2-winforms-btn"|data-testid="ssis-ext-tier2-winforms-btn"[^>]*disabled=""/)
 
@@ -787,7 +787,7 @@ describe('PR 8B-3 — Approved UX Surfaces (RemoteExtensionEditorModal & RemoteW
       onOpenNativeWinForms: () => {},
       onClose: () => {}
     }))
-    expect(enabledHtml).toContain('Stream native WinForms UI from Remote: WIN-DEV-01 (User-Session)')
+    expect(enabledHtml).toContain('Stream the Windows SSIS editor from Remote: WIN-DEV-01 (User-Session)')
     expect(enabledHtml).not.toMatch(/disabled=""[^>]*data-testid="ssis-ext-tier2-winforms-btn"/)
   })
 
@@ -807,7 +807,7 @@ describe('PR 8B-3 — Approved UX Surfaces (RemoteExtensionEditorModal & RemoteW
         virtualOriginX: -1920,
         virtualOriginY: 0,
         frameCount: 12,
-        hostDesktopVisibleWarning: 'The native WinForms dialog is currently visible on the interactive Windows host desktop.',
+        hostDesktopVisibleWarning: 'The Windows SSIS editor is currently visible on the interactive Windows host desktop.',
         pendingTiles: [],
         tilesRevision: 1
       },
@@ -845,7 +845,7 @@ describe('PR 8B-3 — Approved UX Surfaces (RemoteExtensionEditorModal & RemoteW
         rdpPort: 3389,
         remoteAppAlias: 'VariaSsisHost',
         rdpClientCommand: 'Windows App',
-        statusMessage: 'Waiting for native WinForms dialog…',
+        statusMessage: 'Waiting for the Windows SSIS editor…',
         pendingTiles: [],
         tilesRevision: 0
       },
@@ -1250,7 +1250,7 @@ describe('PR 8B-3 — Approved UX Surfaces (RemoteExtensionEditorModal & RemoteW
       mode: 'embedded-stream'
     })).rejects.toMatchObject({
       code: 'SSIS_UNSUPPORTED_PROTECTION_LEVEL',
-      message: expect.stringMatching(/Tier 2A embedded WinForms streaming/i)
+      message: expect.stringMatching(/streamed Windows SSIS editor \(Tier 2A\)/)
     })
 
     expect(openWinFormsSpy).not.toHaveBeenCalled()

@@ -117,12 +117,12 @@ export class WinFormsModalCoordinator {
       return {
         supported: false,
         reason: 'windows-only',
-        message: 'Native Windows SSIS editors (IDtsTaskUI / IDtsComponentUI) require Windows with a local SQL Server Integration Services runtime.'
+        message: 'Windows SSIS editors (IDtsTaskUI / IDtsComponentUI) require Windows with a local SQL Server Integration Services runtime.'
       }
     }
 
     if (this.pending || this.opening) {
-      throw new Error('Another native Windows SSIS editor dialog is already open. Close or force-close it first.')
+      throw new Error('Another Windows SSIS editor is already open. Close or force-close it first.')
     }
 
     // Reserve the slot synchronously before the async probe() so concurrent open() calls cannot race past the guard.
@@ -153,7 +153,7 @@ export class WinFormsModalCoordinator {
         return {
           supported: false,
           reason: 'windows-only',
-          message: 'Native Windows SSIS editors require Windows.'
+          message: 'Windows SSIS editors require Windows.'
         }
       }
 
@@ -162,7 +162,7 @@ export class WinFormsModalCoordinator {
         return {
           supported: false,
           reason: 'runtime-missing',
-          message: 'No local SQL Server Integration Services runtime (15.0 / 16.0 / 17.0) was detected on this machine. Install SSIS to open native WinForms task/component editors.'
+          message: 'No local SQL Server Integration Services runtime (15.0 / 16.0 / 17.0) was detected on this machine. Install SSIS to open Windows SSIS editors.'
         }
       }
       if (!installedBands.some(b => b.band === effectiveBand)) {

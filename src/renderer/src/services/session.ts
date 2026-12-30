@@ -87,7 +87,7 @@ const associations = (documents: readonly QueryDocument[]) => JSON.stringify(doc
  * being appended or a tab past the caps.
  * With editor groups, the documents are in group order, and the groups they are in are kept by each one's place.
  */
-export function keptSession(documents: Pick<DocumentService, 'getSnapshot' | 'getModel' | 'isFilling'> & Partial<Pick<DocumentService, 'getText' | 'keepCustom' | 'closeRefusal' | 'editRevision'>>, server: (connectionId: string) => string | undefined,
+export function keptSession(documents: Pick<DocumentService, 'getSnapshot' | 'getModel' | 'isFilling'> & Partial<Pick<DocumentService, 'getText' | 'keepCustom' | 'closeRefusal' | 'editRevision' | 'queryPositions'>>, server: (connectionId: string) => string | undefined,
   { budget = sessionLimits.totalBytes - sessionLimits.slackBytes, pinnedOnly = false, groups, connectionTargets, explorerExpansion, assertConnectionsReady, cache, activeWorkspace, ssisActiveSolutionId, ssisDocuments, ssisGroups, hasOpenSsisWorkspaces }: {
     budget?: number; pinnedOnly?: boolean; groups?: Pick<EditorGroupService, 'capture'>; connectionTargets?: Pick<ConnectionTargetService, 'exportWorkspace'>
     /** Object Explorer's expanded nodes per target (`ExplorerService.savedExpansion`), kept with the workspace for the next start. */
@@ -297,6 +297,17 @@ export function keptSession(documents: Pick<DocumentService, 'getSnapshot' | 'ge
     kept.add(document.id)
   }
   const places = new Map([...kept].map((id, index) => [id, index]))
+  // Positions can change without edits during a close prompt. Keep them outside the cached text and
+  // spend only the remaining budget, so a position can never displace a tab.
+  for (const [id, index] of places) {
+    const entry = written[index]!
+    const positions = entry.kind === 'sql' && documents.queryPositions?.(id)
+    if (!positions) continue
+    const size = jsonUtf8Bytes(positions) - 1 // Replace the two braces with a leading comma.
+    if (used + size > budget) continue
+    written[index] = { ...entry, ...positions }
+    used += size
+  }
   const layout = groups?.capture(id => places.get(id))
   const checkpointCurrent = () => {
     try { assertConnectionsReady?.(); return associations(documents.getSnapshot().documents) === capturedAssociations && JSON.stringify(connectionTargets?.exportWorkspace()) === capturedWorkspace }
@@ -320,7 +331,7 @@ export function keptSession(documents: Pick<DocumentService, 'getSnapshot' | 'ge
 }
 
 /** Reload uses the same eligibility as hot exit and takes its last checkpoint as the old page unloads. */
-export function reloadSession(documents: Pick<DocumentService, 'getSnapshot' | 'getModel' | 'isFilling'> & Partial<Pick<DocumentService, 'getText' | 'keepCustom' | 'closeRefusal'>>, server: (connectionId: string) => string | undefined,
+export function reloadSession(documents: Parameters<typeof keptSession>[0], server: (connectionId: string) => string | undefined,
   { restoreQueries, recoveryId, hasSsisWorkspace, ...options }: Parameters<typeof keptSession>[2] & {
     restoreQueries: boolean; recoveryId: (tabId: string) => string | undefined; hasSsisWorkspace?: boolean
   }): ReloadPins | undefined {

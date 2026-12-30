@@ -254,6 +254,8 @@ export interface GridViewOptions {
   /** A fitted grid sized to all its rows inside an ancestor scroll container: virtualizes painted rows against the
    *  outer scroller so large natural-height lists keep bounded DOM pools with zero nested vertical scrolling. */
   readonly outerScroll?: boolean
+  /** An outer-scroll grid's sticky toolbar, pinned to the top of its page. Keep column headings immediately below it. */
+  readonly stickyToolbar?: HTMLElement
   /** After a frame that changed what it showed (LiveGrid: follow tail, tracked rows). */
   onViewport?(viewport: GridViewport): void
   /** What a screen reader hears for a toned row's active cell ("blocked"); nothing when it returns undefined. */
@@ -451,6 +453,7 @@ export class GridView {
   private viewportHeight = 0
   private outerScroller: HTMLElement | undefined
   private outerViewportHeight = 0
+  private headerOffset = 0
   private stopOuterScroll: (() => void) | undefined
   private lastTopRow = 0
   private cancelFrame: (() => void) | undefined
@@ -550,7 +553,7 @@ export class GridView {
     } else {
       // Widths belong to the grid's saved state; they are allocated on first mount, from the declared types.
       if (!o.state.widths || o.state.widths.length !== this.columns) {
-        o.state.widths = Float64Array.from(o.descriptor.columns.slice(0, this.columns), (column, index) => initialWidth(this.headerTextWidth(index), typeHintChars(column), this.charWidth, startMostWidth(o.startMost?.[index], undefined)))
+        o.state.widths = Float64Array.from(o.descriptor.columns.slice(0, this.columns), (column, index) => this.automaticWidth(index, typeHintChars(column)))
         o.state.sized = false
         delete o.state.fillBase
         // Other columns than the state last showed: these have not been on screen.
@@ -559,7 +562,7 @@ export class GridView {
         GridView.headersOn.delete(o.root)
       } else if (o.state.widths.some(Number.isNaN)) {
         // A rebuilt Pivot keeps the widths of the columns it shares with the old one by name; the rest start as new.
-        o.state.widths = o.state.widths.map((width, index) => Number.isNaN(width) ? initialWidth(this.headerTextWidth(index), typeHintChars(o.descriptor.columns[index]), this.charWidth, startMostWidth(o.startMost?.[index], undefined)) : width)
+        o.state.widths = o.state.widths.map((width, index) => Number.isNaN(width) ? this.automaticWidth(index, typeHintChars(o.descriptor.columns[index])) : width)
       }
       this.offsets = o.state
       const maxTotal = this.cap - rowHeaderWidth(0, this.charWidth)
@@ -667,11 +670,14 @@ export class GridView {
     if (this.o.pickedRows && this.drawnRows() <= 0) return
     this.select(selectAll(this.o.entry, this.selection()?.active))
   }
-  /** Selects a drawn row and scrolls it into view. */
-  selectRow(row: number): void {
+  /** Selects and reveals a drawn row by default. False selects silently behind an editor, true returns focus to the row. */
+  selectRow(row: number, focus?: boolean): void {
     if (this.disposed || this.rotated || row < 0 || row >= this.drawnRows() || this.drawnColumns() <= 0) return
-    this.select(cellSelection(this.o.entry, row, 0))
-    this.reveal(row, 0)
+    const column = focus === undefined ? 0 : this.selection()?.active.column ?? 0
+    this.select(cellSelection(this.o.entry, row, column))
+    if (focus === false) return
+    if (focus && this.visible) this.root.focus({ preventScroll: true })
+    this.reveal(row, column)
   }
   /** Selects a whole column of the result (a column profile card) and scrolls it into view, keeping the active row and
    *  leaving the focus where it is. Transposed, the column is a drawn row. */
@@ -1141,6 +1147,11 @@ export class GridView {
       state.pushed = undefined
       if (state.transposed) { state.transposed.scrollLeft = 0; state.transposed.overrides.clear() }
     }
+    // An edited value can move its row in the sort after focus has returned. Only follow it while the grid owns focus.
+    if (this.o.stickyToolbar && this.o.outerScroll && !this.rotated && this.visible && o.top === undefined
+      && selection && state.selection && selection.active.row !== state.selection.active.row && this.root.ownerDocument.activeElement === this.root) {
+      this.reveal(state.selection.active.row, -1)
+    }
     if (this.hovered) { this.hovered.removeAttribute('title'); this.hovered = undefined }
     this.schedule()
   }
@@ -1355,13 +1366,14 @@ export class GridView {
   private sourceRange(range: VisibleRange): VisibleRange {
     return this.rotated ? { firstRow: range.firstColumn, lastRow: range.lastColumn, firstColumn: range.firstRow, lastColumn: range.lastRow } : range
   }
-  /** The outer scroll container's client box in viewport coordinates (excluding borders and horizontal scrollbar). */
+  /** The outer scroll container's usable client box, below a toolbar that can wrap as the page narrows. */
   private outerClientBox(): { readonly top: number; readonly bottom: number; readonly height: number } | undefined {
     const outer = this.outerScroller
     if (!outer) return undefined
     const rect = outer.getBoundingClientRect()
-    const height = outer.clientHeight
-    const top = rect.top + outer.clientTop
+    const inset = this.o.stickyToolbar?.getBoundingClientRect().height ?? 0
+    const height = Math.max(0, outer.clientHeight - inset)
+    const top = rect.top + outer.clientTop + inset
     return { top, bottom: top + height, height }
   }
 
@@ -1409,8 +1421,8 @@ export class GridView {
       const outer = this.outerClientBox()
       if (outer && outer.height > 0 && this.outerScroller) {
         const scrollerRect = this.scroller.getBoundingClientRect()
-        // For row 0, align to the top of the grid header so column headers remain visible.
-        const rowTopScreen = row === 0 ? scrollerRect.top : scrollerRect.top + g.headerHeight + row * g.rowHeight
+        // Keep the header above the first row and, when pinned, above every row we reveal.
+        const rowTopScreen = scrollerRect.top + row * g.rowHeight + (row === 0 || this.o.stickyToolbar ? 0 : g.headerHeight)
         const rowBottomScreen = scrollerRect.top + g.headerHeight + (row + 1) * g.rowHeight
         if (rowTopScreen < outer.top) this.outerScroller.scrollTop = Math.max(0, this.outerScroller.scrollTop + (rowTopScreen - outer.top))
         else if (rowBottomScreen > outer.bottom) this.outerScroller.scrollTop += rowBottomScreen - outer.bottom
@@ -1446,7 +1458,7 @@ export class GridView {
     this.outerScroller = found
     const onScroll = () => { try { this.schedule() } catch (error) { this.o.onError(error) } }
     found.addEventListener('scroll', onScroll, { passive: true })
-    const resize = observeResize(found, () => { try { this.schedule() } catch (error) { this.o.onError(error) } })
+    const resize = observeResize(this.o.stickyToolbar ? [found, this.o.stickyToolbar] : found, onScroll)
     this.stopOuterScroll = () => { found.removeEventListener('scroll', onScroll); resize.dispose() }
   }
 
@@ -1470,6 +1482,8 @@ export class GridView {
         if (this.disposed || !el.isConnected) return
         const info = this.slots.get(el)
         if (!info?.row?.shown || info.row.row !== row || !info.cell?.shown || info.cell.column !== column) return
+        // A row action can move focus into a form between a navigation key and this deferred scroll.
+        if (target.rowOnly && this.o.stickyToolbar && el.ownerDocument.activeElement !== this.root) return
         if (target.rowOnly) this.revealRowAround(el, row)
         else if (this.needsOuterReveal(el)) el.scrollIntoView({ block: 'nearest', inline: 'nearest' })
       })
@@ -1486,7 +1500,8 @@ export class GridView {
     for (let around = this.root.parentElement; around; around = around.parentElement) {
       if (around.scrollHeight <= around.clientHeight + 1 || around.clientHeight <= 0) continue
       const cell = el.getBoundingClientRect(), start = around.getBoundingClientRect().top + around.clientTop, end = start + around.clientHeight
-      const top = row === 0 ? Math.min(cell.top, this.root.getBoundingClientRect().top) : cell.top
+      const top = around === this.outerScroller && this.o.stickyToolbar ? cell.top - this.o.stickyToolbar.getBoundingClientRect().height - g.headerHeight
+        : row === 0 ? Math.min(cell.top, this.root.getBoundingClientRect().top) : cell.top
       const by = top < start - 0.5 ? top - start : cell.bottom > end + 0.5 ? Math.min(cell.bottom - end, top - start) : 0
       if (by === 0 || !/^(?:auto|scroll|overlay)$/.test(view.getComputedStyle(around).overflowY)) continue
       around.scrollTop += by < 0 ? Math.floor(by) : Math.ceil(by)
@@ -1650,10 +1665,12 @@ export class GridView {
   }
 
   /** A point relative to the scroller's client box; not inside over its scroll bars. */
-  private point(event: MouseEvent): { x: number; y: number; inside: boolean } {
+  private point(event: MouseEvent): { x: number; y: number; hitY: number; inside: boolean } {
     const box = this.scroller.getBoundingClientRect()
     const x = event.clientX - box.left, y = event.clientY - box.top
-    return { x, y, inside: x >= 0 && y >= 0 && x < this.viewportWidth && y < this.viewportHeight && !this.overOverlayScrollBar(event, x, y) }
+    // Only the header moves. Drag distances and body hits stay in the scroller's coordinates.
+    const hitY = y >= this.headerOffset && y < this.headerOffset + g.headerHeight ? y - this.headerOffset : y
+    return { x, y, hitY, inside: x >= 0 && y >= 0 && x < this.viewportWidth && y < this.viewportHeight && !this.overOverlayScrollBar(event, x, y) }
   }
   /**
    * Overlay scroll bars (macOS) take no room, so they lie over the cells, and a press on one targets the scroller itself
@@ -1701,7 +1718,7 @@ export class GridView {
     if (!press) return
     this.syncPointerFrame()
     const point = this.point(event)
-    let hit = point.inside ? this.hitAt(point.x, point.y) : undefined
+    let hit = point.inside ? this.hitAt(point.x, point.hitY) : undefined
     // A column's border stays a resize grip over the header buttons drawn at its right end.
     const onButton = press === 'primary' && hit?.kind !== 'resize'
     // A press on a header's funnel opens its popover; it selects nothing and starts no drag.
@@ -1761,6 +1778,11 @@ export class GridView {
     const drag = this.drag
     if (!drag || event.pointerId !== drag.pointerId) return
     this.endDrag()
+    // Bring a partly covered row out from under the header before a double-click's second press can hit it.
+    if (!drag.dragging && 'row' in drag.hit && drag.hit.row * g.rowHeight < this.headerOffset) {
+      this.reveal(drag.hit.row, -1)
+      this.flushFrame()
+    }
     // A link opens on a single click: the second press of a double-click lands before the first one's tab has opened.
     if (drag.dragging || drag.modifiers || drag.hit.kind !== 'cell' || this.clicks > 1) return
     const row = this.rotated ? drag.hit.column : drag.hit.row, column = this.rotated ? drag.hit.row : this.descriptorCol(drag.hit.column)
@@ -1778,7 +1800,7 @@ export class GridView {
     let over = false
     if ((event.target as Element | null)?.closest?.('.rg-head')) {
       const point = this.point(event)
-      over = point.inside && point.y < g.headerHeight && this.hitAt(point.x, point.y)?.kind === 'resize'
+      over = point.inside && point.hitY < g.headerHeight && this.hitAt(point.x, point.hitY)?.kind === 'resize'
     }
     if (over === this.resizeHover) return
     this.resizeHover = over
@@ -1885,7 +1907,7 @@ export class GridView {
     if (event.button !== 0) return
     const point = this.point(event)
     if (!point.inside) return
-    if (point.y >= g.headerHeight) {
+    if (point.hitY >= g.headerHeight) {
       if (!this.o.onPreviewCell || this.gestures.hasModifier(event)) return
       const hit = this.hitAt(point.x, point.y)
       if (hit?.kind !== 'cell') return
@@ -1895,7 +1917,7 @@ export class GridView {
       this.o.onPreviewCell(row, column)
       return
     }
-    const hit = this.hitAt(point.x, point.y)
+    const hit = this.hitAt(point.x, point.hitY)
     if (hit?.kind !== 'resize' || !this.gestures.matches('grid.fitColumn', event)) return
     // Transposed, the corner's border fits the name column to its names, and a header's its drawn column, which is a row.
     if (hit.column === frozenColumn) this.fitNames()
@@ -1984,9 +2006,9 @@ export class GridView {
     if (!drag?.dragging) return { dy: 0, dx: 0, outerDy: 0 }
     let dy = 0, dx = 0, outerDy = 0
     if (this.o.outerScroll && this.outerScroller && !this.rotated) {
-      if (outerBox && outerBox.height > 0 && scrollerRect) {
+      if (outerBox && outerBox.height > 0 && scrollerRect && !(this.o.stickyToolbar && drag.hit.kind === 'column')) {
         const screenY = scrollerRect.top + drag.y
-        const above = Math.max(g.headerHeight - drag.y, outerBox.top - screenY), below = screenY - outerBox.bottom
+        const above = Math.max(g.headerHeight - drag.y, outerBox.top + (this.o.stickyToolbar ? g.headerHeight : 0) - screenY), below = screenY - outerBox.bottom
         if (above > 0 || below > 0) outerDy = Math.min(40, 1 + Math.floor(Math.max(above, below) / 16)) * (above > 0 ? -1 : 1) * g.rowHeight
       }
     } else {
@@ -2005,7 +2027,7 @@ export class GridView {
   private dragSelect(): void {
     const drag = this.drag
     if (!drag?.dragging) return
-    const hit = this.hitAt(drag.x, drag.y, true)
+    const hit = this.hitAt(drag.x, this.headerOffset ? Math.max(this.headerOffset + g.headerHeight, drag.y) : drag.y, true)
     const selection = this.selection()
     if (hit && hit.kind !== 'resize' && selection) {
       const next = dragSelection(selection, hit)
@@ -2333,7 +2355,7 @@ export class GridView {
         if (state.userSized?.has(column)) continue
         const extra = this.decorationExtraChars(column, measured)
         const chars = Math.max(widths[column] ?? 0, displayColumns(this.o.widest?.[column] ?? ''))
-        const nextWidth = initialWidth(this.headerTextWidth(column), withPrevious(chars + extra, widths[this.previousOf(column)] ?? 0), this.charWidth, startMostWidth(this.o.startMost?.[column], viewportWidth > 0 ? room : undefined))
+        const nextWidth = this.automaticWidth(column, withPrevious(chars + extra, widths[this.previousOf(column)] ?? 0), viewportWidth > 0 ? room : undefined)
         if (this.mappedAxis) this.mappedAxis.setDescriptorWidth(column, nextWidth)
         else this.layout.setWidth(column, nextWidth)
       }
@@ -2368,7 +2390,7 @@ export class GridView {
       for (let column = 0; column < this.columns; room -= state.widths![column]!, column++) {
         const display = this.displayCol(column)
         if (display < 0 || state.userSized?.has(column)) continue
-        const width = initialWidth(this.headerTextWidth(column), (widths[column] ?? 0) + this.decorationExtraChars(column, from + measured, from), this.charWidth, startMostWidth(this.o.startMost?.[column], viewportWidth > 0 ? room : undefined))
+        const width = this.automaticWidth(column, (widths[column] ?? 0) + this.decorationExtraChars(column, from + measured, from), viewportWidth > 0 ? room : undefined)
         const fills = column === this.o.fillColumn
         if (width <= ((fills ? state.fillBase : undefined) ?? this.layout.width(display))) continue
         if (fills) state.fillBase = width
@@ -2497,7 +2519,7 @@ export class GridView {
         scrollerRect = { top: rect.top, bottom: rect.bottom, height: rect.height }
         if (this.drag?.dragging && this.outerScroller) {
           outerScrollTop = this.outerScroller.scrollTop
-          outerMaxScroll = Math.max(0, this.outerScroller.scrollHeight - outerBox.height)
+          outerMaxScroll = Math.max(0, this.outerScroller.scrollHeight - this.outerScroller.clientHeight)
         }
       }
     }
@@ -2590,8 +2612,17 @@ export class GridView {
         this.outerScroller.scrollTop = nextOuterTop
         if (scrollerRect) {
           const shift = nextOuterTop - outerScrollTop
+          if (this.o.stickyToolbar && this.drag) this.drag.y += shift
           scrollerRect = { top: scrollerRect.top - shift, bottom: scrollerRect.bottom - shift, height: scrollerRect.height }
         }
+      }
+    }
+    // The grid still owns horizontal scrolling. Move its one header inside that scroller as the page scrolls.
+    if (this.o.stickyToolbar && this.o.outerScroll && !this.rotated) {
+      const offset = outerBox && scrollerRect ? Math.max(0, Math.min(outerBox.top - scrollerRect.top, model.spacerHeight - g.headerHeight)) : 0
+      if (offset !== this.headerOffset) {
+        this.headerOffset = offset
+        this.head.style.top = offset + 'px'
       }
     }
     this.lastTop = top
@@ -2649,7 +2680,7 @@ export class GridView {
           this.outerViewportHeight = outer.height
           const bodyHeight = Math.max(0, height - g.headerHeight)
           const bodyTop = scrollerRect.top + g.headerHeight
-          const visTop = Math.max(0, outer.top - bodyTop)
+          const visTop = Math.max(0, outer.top - bodyTop, this.headerOffset)
           const visBottom = Math.min(bodyHeight, outer.bottom - bodyTop)
           if (scrollerRect.height > 0 && visBottom > visTop) {
             viewport = { top: visTop, left, width, height: g.headerHeight + (visBottom - visTop) }
@@ -3415,6 +3446,12 @@ export class GridView {
     if (withRows && this.columns > 0) kept.columnsShown = true
     if (this.holdTimer !== undefined) { clearTimeout(this.holdTimer); this.holdTimer = undefined }
     if (this.columnsHeld) { this.columnsHeld = undefined; this.root.removeAttribute('data-measuring') }
+  }
+
+  /** Keep header buttons available on first sizing. The user can still drag or fit a column narrower. */
+  private automaticWidth(column: number, chars: number, room?: number): number {
+    const width = initialWidth(this.headerTextWidth(column), chars, this.charWidth, startMostWidth(this.o.startMost?.[column], room))
+    return this.o.onSort || this.o.onFilter ? Math.max(width, g.sortButtonMinWidth) : width
   }
 
   /** Extra room reserved in a live/growing header so its sort arrow and funnel never cut the column name. */

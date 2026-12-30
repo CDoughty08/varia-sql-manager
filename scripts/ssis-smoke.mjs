@@ -256,25 +256,35 @@ try {
   }))
   expect(factLines.length).toBeGreaterThan(4)
   for (const line of factLines) expect(line).toEqual({ ...factLines[0], value: 0 })
-  const variables = localGrid(frame('Test'), 'Variables')
+  const environment = frame('Test')
+  const variables = localGrid(environment, 'Variables')
+  const variableBar = environment.getByRole('toolbar', { name: 'Variable actions', exact: true })
+  const environmentActions = documentHeader(environment).getByRole('group', { name: 'Test actions', exact: true })
+  const environmentColumn = sectionColumn(environment, 'Test')
   expect(await rowText(variables, 1, 5)).toEqual(['Secret', 'String', '********', 'Yes', 'Never read'])
   await gridCell(variables, 1, 0).click()
   await gridCell(variables, 1, 4).click({ modifiers: ['Shift'] })
   await page.keyboard.press('Control+C')
   await expect.poll(clipboard).toBe(['Secret', 'String', '********', 'Yes', 'Never read'].join('\t'))
   // Clone environment opens with focus in its form and its variables in view, each row whole; Escape goes back to its button.
-  const cloneButton = frame('Test').getByRole('toolbar', { name: 'Environment actions', exact: true }).getByRole('button', { name: 'Clone environment…', exact: true })
+  const cloneButton = environmentActions.getByRole('button', { name: 'Clone environment…', exact: true })
   await cloneButton.click()
-  const clonePanel = frame('Test').getByRole('group', { name: 'Clone environment', exact: true })
+  const clonePanel = environment.getByRole('group', { name: 'Clone environment', exact: true })
   await expect(clonePanel.getByRole('textbox').first()).toBeFocused()
+  await expect(clonePanel.getByRole('textbox').first()).toBeInViewport({ ratio: 0.99 })
+  const aboveGeneral = async panel => {
+    const box = await panel.boundingBox()
+    return box.y + box.height <= (await frameSection(environment, 'General').boundingBox()).y + 1
+  }
+  expect(await aboveGeneral(clonePanel)).toBe(true)
   const secretRow = clonePanel.getByRole('row').filter({ hasText: 'Secret' })
   await secretRow.scrollIntoViewIfNeeded()
   await expect(secretRow).toBeInViewport({ ratio: 0.99 })
   await clonePanel.getByRole('textbox').first().press('Escape')
   await expect(clonePanel).toHaveCount(0)
   await expect(cloneButton).toBeFocused()
-  // A write says what it does in the toolbar without moving the form it came from.
-  const addButton = frame('Test').getByRole('button', { name: 'Add variable', exact: true })
+  // A write says what it does beside the facts without moving the form it came from.
+  const addButton = variableBar.getByRole('button', { name: 'Add variable', exact: true })
   await addButton.click()
   const newName = frame('Test').getByRole('group', { name: 'Add environment variable', exact: true }).getByRole('textbox', { name: 'Name', exact: true })
   await newName.fill('BatchSizeForTheNightlyReload')
@@ -298,7 +308,7 @@ try {
   await page.keyboard.up('Enter')
   await expect(newName).toHaveCount(0)
   await gridCell(localGrid(frame('Test'), 'Variables'), 0, 0).click()
-  await frame('Test').getByRole('button', { name: 'Edit value', exact: true }).focus()
+  await variableBar.getByRole('button', { name: 'Edit value', exact: true }).focus()
   await page.keyboard.down('Enter')
   const newValue = frame('Test').getByRole('group', { name: 'Edit variable value', exact: true }).getByRole('textbox', { name: 'New value', exact: true })
   await expect(newValue).toBeFocused()
@@ -319,6 +329,131 @@ try {
     await expect(panel).toHaveCount(0)
   }
   await opensFocused([...finance, 'Environments', 'Test'], 'Clone Environment…', 'Test', 'Clone environment')
+
+  // Keep the page's one vertical scroll bar. Both rows of controls fit at the widths where Delete environment used to wrap.
+  await writeFile(join(control, 'ssis', 'variables'), '')
+  await environmentActions.getByRole('button', { name: 'Refresh', exact: true }).click()
+  await expect(variables).toHaveAttribute('aria-label', 'Variables, 42 rows, 5 columns')
+  await rm(join(control, 'ssis', 'variables'))
+  const fitsOneLine = group => group.getByRole('button').evaluateAll(buttons => {
+    const boxes = buttons.map(button => button.getBoundingClientRect())
+    const middle = box => box.top + box.height / 2
+    return boxes.length > 0 && boxes.every((box, i) => Math.abs(middle(box) - middle(boxes[0])) <= 1 && (!i || box.left >= boxes[i - 1].right - 1)
+      && box.width > 0 && box.left >= 0 && box.right <= innerWidth && buttons[i].contains(document.elementFromPoint(box.right - 3, middle(box))))
+  })
+  // The two original rows (Port and Secret) precede Variable_01 through Variable_40.
+  const variable38 = gridCell(variables, 39, 0)
+  const clearOfControls = async cell => {
+    const [view, bar, head, row] = await Promise.all([environmentColumn, variableBar, variables.locator(gridPart.head), cell].map(item => item.boundingBox()))
+    if (!view || !bar || !head || !row) return false
+    return bar.y >= view.y - 1 && head.y >= bar.y + bar.height - 1 && row.y >= head.y + head.height - 1 && row.y + row.height <= view.y + view.height + 1
+  }
+  const checkVariableLayout = async () => {
+    // The native viewport changes before Dockview lays out the resized document.
+    await environmentColumn.evaluate(async column => {
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+      column.scrollTop = column.scrollHeight
+    })
+    await expect(variable38).toHaveText('Variable_38')
+    await expect.poll(() => clearOfControls(variable38)).toBe(true)
+    expect(await environmentColumn.evaluate(column => column.scrollTop > 0 && Math.abs(column.scrollHeight - column.clientHeight - column.scrollTop) < 2)).toBe(true)
+    expect(await variables.locator(gridPart.scroller).evaluate(grid => grid.scrollHeight <= grid.clientHeight + 1 && grid.scrollTop === 0)).toBe(true)
+    await expect(variableBar.getByRole('button')).toHaveText(['Add variable', 'Edit value', 'Edit property', 'Delete variable'])
+    await expect(environmentActions.getByRole('button')).toHaveText(['Clone environment…', 'Delete environment', 'Refresh'])
+    await expect.poll(() => fitsOneLine(variableBar), 'all four variable buttons on one line').toBe(true)
+    await expect.poll(() => fitsOneLine(environmentActions), 'both environment buttons beside Refresh').toBe(true)
+    // An empty status slot must not take a second line either.
+    expect((await variableBar.boundingBox()).height).toBeLessThan((await addButton.boundingBox()).height * 1.5)
+  }
+  // Zoom below the native window minimum. Use the actual viewport if the display clamps the requested size.
+  const zoom = factor => application.evaluate(({ BrowserWindow }, value) => BrowserWindow.getAllWindows()[0].webContents.setZoomFactor(value), factor)
+  await resizeContent(application, page, 1440, 900)
+  const viewport = () => page.evaluate(() => [innerWidth, innerHeight])
+  const baseline = await viewport()
+  for (const factor of [1.25, 1.5]) {
+    await zoom(factor)
+    await expect.poll(async () => (await viewport()).every((size, axis) => Math.abs(size - baseline[axis] / factor) < 2)).toBe(true)
+    await checkVariableLayout()
+  }
+  await zoom(1)
+  await expect.poll(viewport).toEqual(baseline)
+  await resizeContent(application, page, 1026, 720)
+  await checkVariableLayout()
+  // Opening or refocusing a tall form from the header brings the first field back into view.
+  await cloneButton.click()
+  const folderField = clonePanel.getByRole('textbox').first()
+  await expect(folderField).toBeFocused()
+  await expect(folderField).toBeInViewport({ ratio: 0.99 })
+  await clonePanel.getByRole('row').last().scrollIntoViewIfNeeded()
+  await cloneButton.click()
+  await expect(folderField).toBeFocused()
+  await expect(folderField).toBeInViewport({ ratio: 0.99 })
+  await folderField.press('Escape')
+  await expect(cloneButton).toBeFocused()
+  await checkVariableLayout()
+  // A double-click on the pinned heading selects the column, never the row painted behind it.
+  await variables.locator(gridPart.columnName).filter({ hasText: /^Name$/, visible: true }).dblclick()
+  await expect(variable38).toHaveAttribute('aria-selected', 'true')
+  await expect(gridCell(variables, 38, 0)).toHaveAttribute('aria-selected', 'true')
+  await expect(newValue).toHaveCount(0)
+  const backAtVariable = async name => {
+    await expect(variables).toBeFocused()
+    // The grid recycles the offscreen active-row slot when the row returns to view.
+    const active = variables.getByRole('gridcell', { name, exact: true }).and(variables.locator(gridPart.selectedCell))
+    await expect(active).toHaveText(name)
+    await expect(variables).toHaveAttribute('aria-activedescendant', await active.getAttribute('id'))
+    await expect.poll(() => clearOfControls(active)).toBe(true)
+  }
+  const cancelValue = async number => {
+    await expect(newValue).toBeFocused()
+    await expect(newValue).toHaveValue(`file_${number}.csv`)
+    await expect(newValue).toBeInViewport({ ratio: 0.99 })
+    await page.keyboard.press('Escape')
+    await backAtVariable(`Variable_${number}`)
+  }
+  await variable38.click()
+  await page.keyboard.press('Enter')
+  await cancelValue(38)
+  await gridCell(variables, 38, 0).dblclick()
+  await cancelValue(37)
+  // The keyboard menu acts on the active row. Right-clicking a different row must target that row instead.
+  const variableMenu = page.getByRole('menu', { name: 'Query output', exact: true })
+  await page.keyboard.press('Shift+F10')
+  await expect(variableMenu).toBeVisible()
+  expect(await menuItemNames(variableMenu)).toEqual(expect.arrayContaining(['Edit Value…', 'Edit Property…', 'Delete Variable…', 'Copy']))
+  await page.keyboard.press('u') // Edit Value, leaving E to Filter and V to Save.
+  await cancelValue(37)
+  await page.keyboard.press('Shift+F10')
+  await variableMenu.getByRole('menuitem', { name: 'Edit Property…', exact: true }).click()
+  const property = environment.getByRole('group', { name: 'Edit variable property', exact: true })
+  await expect(property.getByRole('combobox', { name: 'Property', exact: true })).toBeFocused()
+  await expect(property.getByRole('textbox', { name: 'Value', exact: true })).toHaveValue('Input file 37')
+  await page.keyboard.press('Escape')
+  await backAtVariable('Variable_37')
+  await variable38.click({ button: 'right' })
+  await variableMenu.getByRole('menuitem', { name: 'Delete Variable…', exact: true }).click()
+  const deleteVariable = environment.getByRole('alertdialog', { name: 'Delete environment variable', exact: true })
+  await expect(deleteVariable).toContainText('Delete variable Variable_38?')
+  await expect(deleteVariable.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused()
+  await page.keyboard.press('Enter')
+  await backAtVariable('Variable_38')
+  await page.keyboard.press('Control+Home')
+  await backAtVariable('Port')
+  // Deleting the environment asks a separate question above the sections. Cancel returns to its header button.
+  const deleteEnvironment = environmentActions.getByRole('button', { name: 'Delete environment', exact: true })
+  await deleteEnvironment.click()
+  const deleteQuestion = environment.getByRole('alertdialog', { name: 'Delete environment', exact: true })
+  await expect(deleteQuestion).toContainText('Delete environment Finance\\Test?')
+  await expect(deleteQuestion.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused()
+  await expect(deleteQuestion).toBeInViewport({ ratio: 0.99 })
+  expect(await aboveGeneral(deleteQuestion)).toBe(true)
+  await page.keyboard.press('Enter')
+  await expect(deleteQuestion).toHaveCount(0)
+  await expect(deleteEnvironment).toBeFocused()
+  expect(await writes()).toBe(written)
+  await resizeContent(application, page, 1440, 700)
+  console.log('SSIS checks: environment actions stay separate, and variable actions and headings stay in view above a long list with focus restored to its row.')
+
   await opensFocused(finance, 'New Environment…', 'Finance', 'New environment')
   // A form that opens once a slow read ends leaves the keys with the palette opened meanwhile.
   await writeFile(join(control, 'hold', 'ssis.describe'), '')

@@ -179,7 +179,7 @@ public sealed class RemoteAppSessionService : IAsyncDisposable
         if (!policy.AllowRemoteWinForms)
         {
             audit.Record("remoteapp.create", "denied", clientThumbprint: clientThumbprint, remoteIp: remoteIp, reason: "allowRemoteWinForms=false");
-            return new RemoteAppSessionCreateOutcome(false, 403, "POLICY_WINFORMS_DISABLED", "Remote WinForms hosting is disabled by policy (allowRemoteWinForms=false).");
+            return new RemoteAppSessionCreateOutcome(false, 403, "POLICY_WINFORMS_DISABLED", "The remote Windows SSIS editor is disabled by policy (allowRemoteWinForms=false).");
         }
 
         if (Volatile.Read(ref pipeSquatDetected) != 0)
@@ -405,7 +405,7 @@ public sealed class RemoteAppSessionService : IAsyncDisposable
         catch (OperationCanceledException)
         {
             Interlocked.Exchange(ref entry.State, StateExpiredOrCancelled);
-            return new RemoteAppSessionAwaitOutcome(false, 408, "TIMEOUT", "Timed out waiting for the RemoteApp WinForms editor to complete.");
+            return new RemoteAppSessionAwaitOutcome(false, 408, "TIMEOUT", "Timed out waiting for the Windows SSIS editor in the RemoteApp to complete.");
         }
         finally
         {
@@ -542,7 +542,7 @@ public sealed class RemoteAppSessionService : IAsyncDisposable
             if (resMap.TryGetValue("ok", out var okFlag) && okFlag is false)
             {
                 var code = resMap.TryGetValue("code", out var c) ? c as string : "BACKEND_ERROR";
-                var msg = resMap.TryGetValue("message", out var m) ? m as string : "RemoteApp WinForms editor failed.";
+                var msg = resMap.TryGetValue("message", out var m) ? m as string : "The Windows SSIS editor in the RemoteApp failed.";
                 var failOutcome = new RemoteAppSessionAwaitOutcome(false, 502, code, msg);
                 CompleteSessionAndScheduleEviction(entry, failOutcome);
                 return new RemoteAppPipeClaimResult(true, code, msg);

@@ -11,7 +11,7 @@ import type { GridViewState } from '../results/ResultsService'
 import type { Crumb, Fact, FrameSection } from '../kit/DocumentFrame'
 import FactGrid, { type FactItem } from '../kit/FactGrid'
 import { GrownGrid } from '../grid/LocalGrid'
-import SsisEnvironmentEditor, { SsisFolderActions, SsisParameterBindings } from './SsisEnvironmentEditor'
+import { SsisFolderActions, SsisParameterBindings } from './SsisEnvironmentEditor'
 import type { SsisPropertiesModel, SsisPropertiesState } from './SsisPropertiesService'
 import SsisReferences from './SsisReferences'
 
@@ -171,7 +171,7 @@ const parameterColumns: readonly ListColumn<SsisParameter>[] = [
   { title: 'Description', value: parameter => parameter.description ?? '' }
 ]
 
-type SectionContent = Readonly<Record<string, { readonly content: ReactNode; readonly count?: number }>>
+type SectionContent = Readonly<Record<string, { readonly content: ReactNode; readonly count?: number; readonly variableList?: SsisListProps }>>
 /**
  * Each model's sections, built once: the document renders again on every snapshot (a section chosen, another document's
  * read), and the same elements let React skip lists of up to ssisLimits.rows rows each. Models are immutable snapshots.
@@ -235,14 +235,14 @@ function buildContent(model: SsisPropertiesModel, lists: Map<string, GridViewSta
         { title: 'Value', value: item => item.sensitive ? sensitiveMask : item.value ?? '' },
         { title: 'Sensitive', value: item => yesNo(item.sensitive) }, { title: 'Description', value: item => item.description ?? '' }
       ])
+      const variableList = {
+        label: 'Variables', table: varTable, empty: 'This environment has no variables.',
+        suggestedName: `${displayText(model.name)}-Variables`, state: listState(lists, 'Variables')
+      }
       return {
         general: { content: <General rows={[['Name', model.name], ['Identifier', String(model.id)], ['Description', model.description ?? ''], ['Folder', model.folder], ['Created by', model.createdBy],
           ['Created', ssisTime(model.created)]]} /> },
-        variables: {
-          count: model.variables.length,
-          content: <SsisEnvironmentEditor documentId={documentId} model={model} label="Variables" table={varTable}
-            empty="This environment has no variables." suggestedName={`${displayText(model.name)}-Variables`} state={listState(lists, 'Variables')} />
-        }
+        variables: { count: model.variables.length, variableList, content: <SsisList {...variableList} /> }
       }
     }
   }
@@ -251,6 +251,10 @@ function buildContent(model: SsisPropertiesModel, lists: Map<string, GridViewSta
 
 const countNouns: Readonly<Record<string, readonly [one: string, many: string]>> = {
   packages: ['package', 'packages'], parameters: ['parameter', 'parameters'], references: ['reference', 'references'], variables: ['variable', 'variables']
+}
+/** The editor spans the header and the Variables section. Reuse the section's masked table and saved grid state. */
+export function ssisVariableList(state: SsisPropertiesState): SsisListProps | undefined {
+  return state.model?.view === 'environment' ? sectionContent(state.model, state.lists, state.id).variables.variableList : undefined
 }
 /** The document's sections, with a count after each list's title; none before the first model arrives. */
 export function ssisSectionViews(state: SsisPropertiesState): FrameSection[] {

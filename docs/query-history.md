@@ -17,6 +17,9 @@ unavailable, you can retry the link. Varia checks the ID without searching SQL t
 if the entry has expired or been deleted.
 Switching tabs while the entry loads cancels navigation, even if you return to the original tab.
 
+The header shows the entry count, storage use, encryption status and pinned count. In a narrow pane, the counts move
+below the title. Use the arrows beside them to see more. The recording, refresh and clear buttons stay in view.
+
 ## Filtering, preview, and actions
 
 The selected status has a check mark. Turn on **Pinned** to show only pinned entries with that status. Its pin changes to a check mark.

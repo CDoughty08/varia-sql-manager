@@ -35,6 +35,11 @@ that one.
 Switching applies immediately: queries, undo history, connections, and the panel layout are untouched. The choice is
 saved in `appearance.json` in the user-data directory. A dual theme appears in both lists, and choosing it fills both.
 
+If Options is open, choosing **Dark**, **Light** or **Follow System** from **View ▸ Theme** ends the mode preview
+and selects that mode in Options, even if you choose the mode already marked in the menu. Both custom palette choices
+and your other Options edits stay pending. **Apply** saves those edits. **Cancel** lets you discard them and keeps
+the mode you chose in the menu.
+
 ### Follow System on Linux
 
 Follow System uses the light or dark preference that Chromium reads from the desktop: the XDG desktop portal's
@@ -243,6 +248,10 @@ bidirectional-text characters are removed from names, and the window chrome only
   rows hovered, selected or active, every status bar state), so pill text uses the status surface texts
   (`errorSurfaceText`, `warningSurfaceText`, `successText`). `tests/states-kit.test.ts` checks the components' markup and words, and that a placeholder waits
   `--varia-motion-delay` (300 ms) before it appears.
+- Use `StateChipPopover` for status details. Routine information and successful outcomes use the neutral editor widget
+  border and standard popover shadow. Reserve a colored border and glow for warnings and errors. Keep status words and
+  icons inside the popover so its meaning survives forced colors and custom themes. A BigQuery session and valid query
+  parameters use the neutral frame. A cost warning or a parameter error uses an alert frame.
 - Filter and search boxes omit trailing dots. **Filter** narrows the list in place. **Find** moves through matches.
   A filter or tab with a count puts it after the label, as in **Modified 2**. The shared `Chip` shows a check when selected
   so it can be identified without color.

@@ -38,6 +38,8 @@ vi.mock('../src/renderer/src/ssis-studio/canvas/SsisCanvasEngine', () => ({
       queueMicrotask(() => { options.onInitialized?.() })
     }
     isReady() { return true }
+    canDraw() { return true }
+    colors() {}
     getCamera() { return { x: 0, y: 0, scale: 1 } }
     getViewportSize() { return { width: 320, height: 240 } }
     setCamera() {}
@@ -45,6 +47,7 @@ vi.mock('../src/renderer/src/ssis-studio/canvas/SsisCanvasEngine', () => ({
     cancelRunReveal() {}
     zoomToFit() {}
     setRunActive() {}
+    redraw() {}
     update(scene: { nodes: readonly Placed[] }) { this.items = scene.nodes }
     updateDataFlow(scene: { components: readonly Placed[] }) { this.items = scene.components }
     hitTestClient() { return { kind: 'canvas' } }
@@ -386,8 +389,8 @@ describe('an open editor and changes made beside it', () => {
     expect(fields()).toContain('60')
     expect(search.value).toBe('TimeOut')
     expect(fields()).toHaveLength(rows)
-    expect(document.querySelector('.ssis-editor-modal')!.textContent).toContain('Native View')
-    clickButton(document.body, 'Native View')
+    expect(document.querySelector('.ssis-editor-modal')!.textContent).toContain('Editor View')
+    clickButton(document.body, 'Editor View')
     expect(timeoutOf('Command Timeout Seconds').value).toBe('60')
     expect(timeoutOf('Execute SQL Task Name').value).toBe('Exec SQL')
   })
