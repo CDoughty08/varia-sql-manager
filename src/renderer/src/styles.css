@@ -418,12 +418,19 @@ button.ui-button[aria-pressed="true"], button.ui-button[aria-pressed="true"]:hov
 /* Object Explorer's search row (SearchPanel's pane layout) and disconnected fallback bar: locked to --varia-bar so Row 2 aligns flush with QueryBar across the splitter. */
 .object-search.object-search-pane { flex: 0 1 auto; height: auto; max-height: 50%; border-bottom: 0; }
 .object-search.object-search-pane[data-hits] { border-bottom: 1px solid var(--varia-sideBarSectionHeader-border); }
+/* Keep at least the tallest answer, but let flex shrink the band below that if the header and footer need the room. */
+.object-search.object-search-pane[data-hits]:not([data-sized]) { flex-basis: calc-size(max-content, max(size, var(--search-band-height, 0px))); }
+/* The empty hint can be taller than one hit. Let the hint scroll inside the space already in use. */
+.object-search.object-search-pane[data-hits]:not([data-sized]):has(.empty-state) { flex-basis: var(--search-band-height, auto); }
 /* Sized by its splitter, the band keeps its share of the pane (an inline height) and the tree below takes the rest; in a
    pane too short for the header, the band and the footer, the band gives way so the footer stays. */
 .object-search.object-search-pane[data-sized] { flex: 0 1 auto; max-height: none; }
 .object-search-splitter { flex: none; height: 4px; margin-bottom: -1px; cursor: row-resize; touch-action: none; }
 .object-search-splitter:hover, .object-search-splitter:focus-visible { background: var(--varia-sash-hoverBorder); outline: none; }
 .object-search-pane .object-search-query { gap: 0; padding: 0; }
+/* Even in a very short dock, the controls and at least one row scroll together above the splitter. */
+.object-search-pane[data-hits] > .object-search-query { flex: 1 1 auto; min-height: 0; overflow: auto; }
+.object-search-pane .object-search-hits, .object-search-pane .empty-state { min-height: calc(2 * var(--varia-line-sm) + var(--varia-space-2)); }
 .object-search-pane .object-search-bar { height: var(--varia-bar); flex-shrink: 0; display: flex; align-items: center; gap: var(--varia-space-1); padding: 0 var(--varia-space-2); border-bottom: 1px solid var(--varia-sideBarSectionHeader-border); }
 .explorer-tools-bar { height: var(--varia-bar); flex-shrink: 0; display: flex; align-items: center; justify-content: flex-end; gap: var(--varia-space-1); padding: 0 var(--varia-space-2); border-bottom: 1px solid var(--varia-sideBarSectionHeader-border); }
 /* The selection bar lies over the footer, whose height it takes, so no row moves under the pointer while servers are picked. */
@@ -434,13 +441,14 @@ button.ui-button[aria-pressed="true"], button.ui-button[aria-pressed="true"]:hov
 .oe-multi-bar-clear .codicon { font-size: var(--varia-glyph-sm); }
 .oe-multi-bar button:focus-visible { outline-offset: -2px; }
 .object-search-pane .object-search-field { flex: 1 1 0; min-width: 0; max-width: none; }
-.object-search-pane .object-search-pane-filters, .object-search-pane .object-search-pane-status, .object-search-pane > .object-search-query > .object-search-index, .object-search-pane .object-search-on-disk { padding: var(--varia-space-1) var(--varia-space-2) 0; }
+.object-search-pane .object-search-pane-filters, .object-search-pane .object-search-pane-status, .object-search-pane > .object-search-query > .object-search-index, .object-search-pane .object-search-on-disk { flex-shrink: 0; padding: var(--varia-space-1) var(--varia-space-2) 0; }
 .object-search-pane .object-search-pane-status, .object-search-pane .object-search-on-disk { padding-bottom: var(--varia-space-1); }
 .object-search-pane .object-search-options { gap: var(--varia-space-2); }
 .object-search-pane .object-search-hit { padding: 0 var(--varia-space-1); }
 .object-search-pane .object-search-open { grid-template-columns: auto minmax(0, 1fr); }
 .object-search-pane .object-search-path { grid-column: 2; max-width: none; text-align: start; }
-.object-search-pane .empty-state { flex: none; padding: var(--varia-space-2) var(--varia-space-3); }
+/* The no-match message uses the retained space too, so the splitter stays at the bottom. */
+.object-search-pane .empty-state { flex: 1 1 auto; overflow: auto; justify-content: safe center; padding: var(--varia-space-2) var(--varia-space-3); }
 /*
  * The footer: how fresh the selection's listing is, then the connected servers pinned right, so the server count stays beside
  * a long listing name, which ellipsizes. Height stays fixed to the stale badge's 20 px pill so a failed refresh never moves

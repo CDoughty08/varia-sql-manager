@@ -11,9 +11,12 @@ expressions).
 Cmd+F while the Object Explorer pane has focus; or the palette) focuses it and selects its text. It searches the server of the tree's selection, or the first connected
 server; with more than one server connected, the line above the hits starts with the name of the one it searched (not when it
 reports a regular expression that is not valid). Hits show in a
-band above the tree; a hit reveals its object in the tree below. The band opens with the first answer, so the tree moves
-once; an answer that takes longer than a second opens it early, to say that it is searching. It then stays open until the box is
-empty: selecting another server in the tree keeps its height until that server answers.
+band above the tree. Select a hit to reveal its object. The band opens with the first answer or, after a second, to show that
+the search is running. It can grow to fit more results, up to half the pane. Shorter or empty results keep the height it
+reached, even when you select another server. Clear the box to close it.
+
+Drag the divider below the results or focus it and use the arrow keys to set the height. Double-click the divider or press
+Enter while it has focus to fit the current results and let the band grow again.
 
 - In the box: Enter reveals the first hit and keeps focus; each further Enter reveals the next, wrapping (Shift+Enter goes
   back); typed before the answer, it searches at once. ↓ moves into the hits and selects the first. Escape clears the text, or in an empty box
@@ -22,12 +25,13 @@ empty: selecting another server in the tree keeps its height until that server a
   the first hit, or Escape, returns to the box. A child shows its own name, with its table or module in the path below
   (`Sales › dbo.Orders › Columns`), so columns of one table can be told apart in the narrow pane; a match that reaches into
   the table's name shows the full label.
-- Scope (All, Names, Definitions) stays visible. Object types opens a checkbox popover (stacked below the scope in narrow
+- Scope (All, Names, Definitions) appears above the hits. Object types opens a checkbox popover (stacked below the scope in narrow
   sidebars, following the pane's width); chosen types show as a summary with Clear. Search options holds Match Case,
   Match Whole Word, Use Regular Expression, Fuzzy Match and Ignore Object Declaration (on by default when searching
   definitions), its button marked when any non-default option is active. Search and index details
-  has index counts, limits and timing; progress, errors and incomplete indexes stay visible. Escape or a click outside
-  dismisses a popover (Escape returns focus to its button).
+  shows index counts, limits and timing. Progress, errors and incomplete indexes appear above the hits. In a very short
+  pane, scroll back up to see them and the search controls. Escape or a click outside dismisses a popover. Escape
+  returns focus to its button.
 
 **The Search Objects tab** (View › Search Objects…, a server or database node's menu, or the palette). A server picker
 appears when more than one server is connected and can also search *All servers* (below). Opened from a database's menu,
