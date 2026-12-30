@@ -24,14 +24,18 @@ import {
   type SsisPropertyTarget
 } from '../../../../shared/ssis-studio/properties'
 import { useServiceSelector, useWorkbench } from '../../core/WorkbenchContext'
+import { useKeybindingsRevision } from '../../core/useCommand'
 import Icon from '../../Icon'
 import EmptyState from '../../kit/EmptyState'
 import PaneMenuButton from '../../PaneMenuButton'
+import { mainWindowDocument } from '../../services/editor-groups'
+import { ssisPackageDocId } from '../ssis-document-types'
 import { activeWorkspacesFromSnapshot, allProjectsOf, connectionViewFor, projectByIdInWorkspaces } from '../services/workspace-collection'
 import {
   liveSourceKeyForDataFlow,
   liveSourceKeyForPackage,
   propertyTargetKey,
+  type SsisLivePropertySource,
   type SsisPropertyDraft,
   type SsisPropertyObjectOption
 } from './properties-store'
@@ -57,6 +61,29 @@ function targetMeta(target: SsisPropertyTarget | null): { readonly kindLabel: st
     case 'dfPath': return { kindLabel: 'Data Flow Path', icon: 'arrow-right', fallbackLabel: target.pathName }
     case 'connection': return { kindLabel: 'Connection Manager', icon: 'plug', fallbackLabel: target.connectionName }
   }
+}
+
+function LiveSaveFooter({ source }: { readonly source: SsisLivePropertySource }) {
+  const { ssisDocuments, ssisEditorGroups, ssisPanes, keybindings } = useWorkbench()
+  useKeybindingsRevision()
+  const saveKey = keybindings.lookupWorkbench('file.save', { activeWorkspace: 'ssis', ssisStudioEnabled: true, ssisSolutionOpen: true, hasActiveDocument: true })
+  // A script can belong to the same package, and the active designer can be in another window.
+  const activeId = useServiceSelector(ssisDocuments, s => s.activeId)
+  const beside = useServiceSelector(ssisEditorGroups, groups => mainWindowDocument(groups, activeId) === ssisPackageDocId(source.packageId))
+  const detached = useServiceSelector(ssisPanes, () => ssisPanes.location('properties') === 'window')
+  const dirty = source.isDirty()
+  const name = source.packageName || 'package'
+  const status = `${dirty ? 'Unsaved changes in' : 'Synced with'} ${name}${/\.dtsx$/i.test(name) ? '' : '.dtsx'}`
+  return <>
+    <span className="ssis-props-footer-live">
+      <span className="ssis-props-footer-text" title={status}>{status}</span>
+      {saveKey && <span className="ssis-props-footer-key"> · {saveKey.text} to save</span>}
+    </span>
+    {dirty && (!beside || detached) && <button type="button" className="ui-button ssis-props-footer-btn" data-control-variant="secondary" onClick={() => { void source.save() }}>
+      <Icon name="save" />
+      <span>Save</span>
+    </button>}
+  </>
 }
 
 export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequestClose: () => void }) {
@@ -592,7 +619,6 @@ export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequ
     return undefined
   }, [target, isLockedProject, liveSource, draft, targetLabel, ssisStudio])
 
-  const liveDirty = Boolean(liveSource?.isDirty())
   // What a file holds is about to be read when there is neither a draft nor a designer: that is loading, not an object that is gone.
   const notRead = !descriptors && !liveSource && (opening || target?.kind === 'package' || target?.kind === 'project' || target?.kind === 'connection')
 
@@ -695,24 +721,10 @@ export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequ
       />}
     </div>
 
-    {/* Fixed 28px Zero-Shift Sync / Save Footer */}
     <div className="ssis-props-footer" role="status" aria-live="polite">
       {!target ? <span className="ssis-props-footer-text">Ready</span>
-        : liveSource ? <>
-          <span className="ssis-props-footer-text">
-            {liveDirty
-              ? `Unsaved changes in ${liveSource.packageName || 'package'}.dtsx · Ctrl+S to save`
-              : `Synced with ${liveSource.packageName || 'package'}.dtsx · Ctrl+S to save`}
-          </span>
-          {liveDirty && <button
-            type="button"
-            className="ui-button primary ssis-props-footer-btn"
-            onClick={() => { void liveSource.save() }}
-          >
-            <Icon name="save" />
-            <span>Save</span>
-          </button>}
-        </> : draft ? <>
+        : liveSource ? <LiveSaveFooter source={liveSource} />
+        : draft ? <>
           <span className="ssis-props-footer-text">
             {draft.saving
               ? `Saving ${draft.label}…`
@@ -736,7 +748,8 @@ export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequ
             </button>
             <button
               type="button"
-              className="ui-button primary ssis-props-footer-btn"
+              className="ui-button ssis-props-footer-btn"
+              data-control-variant="secondary"
               disabled={draft.saving}
               onClick={() => { void store.saveDraft(targetKey) }}
             >

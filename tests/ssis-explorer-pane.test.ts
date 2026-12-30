@@ -661,6 +661,23 @@ describe('SolutionExplorerPane chrome parity & decomposition', () => {
     expect(unload?.textContent).toBe('')
   })
 
+  it('outlines Unlock in the encrypted projects notice and opens the first locked project', () => {
+    const project = sampleWorkspace.projects[0]!, onUnlockProject = vi.fn()
+    const workspace: SsisWorkspaceSnapshot = { ...sampleWorkspace, projects: [{ ...project, state: 'locked' }] }
+    const host = document.createElement('div'), root = createRoot(host)
+    cleanups.push(() => { act(() => { root.unmount() }) })
+    act(() => root.render(createElement(WorkbenchProvider, {
+      workbench: makeMockWorkbench(), children: createElement(SolutionExplorerPane, makeProps({ workspace, onUnlockProject }))
+    })))
+    const unlock = host.querySelector<HTMLButtonElement>('[aria-label="Encrypted projects notice"] button')!
+    expect(unlock.textContent).toBe('Unlock')
+    expect(unlock.matches('.ssis-inline-pill.is-outline:not(.is-accent)')).toBe(true)
+    const outline = stylesheetRules().find(rule => rule.selector === '.ssis-inline-pill.is-outline')!
+    expect(outline.declarations).toContainEqual({ property: 'border-color', value: 'currentColor' })
+    unlock.click()
+    expect(onUnlockProject).toHaveBeenCalledWith(project.id)
+  })
+
   it('enables popouts for SSIS outer tool panes and all SSIS document tabs', () => {
     expect(isSsisPopoutPane('solutionExplorer')).toBe(true)
     expect(isSsisPopoutPane('variables')).toBe(true)

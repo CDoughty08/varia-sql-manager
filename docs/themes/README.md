@@ -309,6 +309,14 @@ bidirectional-text characters are removed from names, and the window chrome only
   `.connection-modal.<name>-dialog` rule; `.<name>-dialog` alone loses to the shared width. In every group of actions, a
   document header's too, the button that acts comes first and the one that backs out (**Cancel**, **Close**, **Back** or **Keep Editing**) last; give
   it `data-autofocus` where a popover should start on it. A dialog over another dims the page by a third of the scrim more, not by a second whole one.
+- **SSIS Studio actions.** Keep **Run Package** primary. Give **Save** on the package toolbar the same emphasis
+  only while the package has unsaved changes. Use secondary buttons for **Edit**, **Edit Script** and **Save Data Flow**,
+  and an outlined pill for **Unlock** in Solution Explorer. When the package designer is in front beside Properties,
+  show the save status and shortcut in the pane. Elsewhere it can offer a secondary **Save**. Keep **Save** and **Revert** secondary
+  for changes to files edited directly in Properties.
+- **Unsaved changes** are a normal state. Use `documentTabs.modifiedIndicator` for the dot on a tab and on the Save
+  button, with `CanvasText` in forced colors. Use neutral badges for unsaved package and Data Flow edits.
+  Reserve warning colors for problems that need attention.
 - End every selector in a class, attribute or tag. The browser tests a rule that ends in `*`, `:first-child`, `:not(…)` or an
   `:is(…)` with several alternatives against every element at each change of the page, so split the list, or name the tags in
   a `:where(…)`, which adds no weight. `tests/control-styles.test.ts` lists the few exceptions.
