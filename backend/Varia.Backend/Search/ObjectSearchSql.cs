@@ -25,9 +25,10 @@ internal static class ObjectSearchSql
 
     /// <summary>Online databases excluded from bulk indexing because AUTO_CLOSE is enabled or access is SINGLE_USER (excluding
     /// tempdb and snapshots), by name, without calling HAS_DBACCESS so AUTO_CLOSE databases are not woken and SINGLE_USER slots
-    /// are not contested. Manual per-database Refresh still checks them directly.</summary>
+    /// are not contested. Manual per-database Refresh still checks them directly. An AUTO_CLOSE database is RECOVERING (state 2)
+    /// while any session's use of it opens it again, so it is listed then too: left out, it would read as dropped.</summary>
     public const string ExcludedDatabases = "SELECT d.name, d.is_auto_close_on, d.user_access FROM sys.databases AS d"
-        + " WHERE d.state = 0 AND d.database_id <> 2 AND d.source_database_id IS NULL"
+        + " WHERE (d.state = 0 OR d.state = 2 AND d.is_auto_close_on = 1) AND d.database_id <> 2 AND d.source_database_id IS NULL"
         + " AND (d.is_auto_close_on = 1 OR d.user_access = 1) ORDER BY d.name;";
 
     /// <summary>Runs @stmt in @db, whose name reaches T-SQL only through QUOTENAME.</summary>
