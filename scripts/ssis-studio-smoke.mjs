@@ -2356,11 +2356,11 @@ try {
   // Main Window must still be on SQL Workbench untouched.
   await expect(page.locator('[data-workspace="sql"]')).toHaveAttribute('data-active', 'true')
 
-  // Dock both SSIS popouts back into Main Window and switch Main back to SSIS Studio.
+  // Docking SSIS popouts back into Main Window automatically switches Main back to SSIS Studio (UI-532).
   await dockQueryPopoutBack(dtsxPopout)
+  await expect(page.locator('[data-workspace="ssis"]')).toHaveAttribute('data-active', 'true', { timeout: 10_000 })
   await dockQueryPopoutBack(csPopout)
   await page.bringToFront()
-  await page.keyboard.press('ControlOrMeta+Shift+w')
   await expect(page.locator('[data-workspace="ssis"]')).toHaveAttribute('data-active', 'true', { timeout: 10_000 })
   await expect(ssisDocumentTab(page, /LoadSales\.dtsx/).first()).toBeVisible({ timeout: 10_000 })
   await expect(ssisDocumentTab(page, /EnrichRates/).first()).toBeVisible({ timeout: 10_000 })
