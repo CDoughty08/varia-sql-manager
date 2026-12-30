@@ -403,6 +403,12 @@ describe('labels of open solutions shown under one name', () => {
     expect(labels('linux', '/w/One/x.sln', '/w/one/y.sln')).toEqual(['x.sln', 'y.sln'])
   })
 
+  it('never numbers one like a folder named with a digit', () => {
+    const all = labels('win32', 'D:\\E.sln', 'C:\\a\\1\\E.sln', 'D:\\a\\E.sln', 'D:\\b\\a\\E.sln')
+    expect(all[1]).toBe('1')
+    expect(new Set(all).size).toBe(4)
+  })
+
   it('falls back to the file and then to a number, and stays short', () => {
     expect(labels('win32', 'C:\\w\\ContosoEtl.sln', 'C:\\w\\ContosoEtl.slnx')).toEqual(['ContosoEtl.sln', 'ContosoEtl.slnx'])
     expect(labels('win32', 'C:\\ContosoEtl.sln', 'D:\\ContosoEtl.sln')).toEqual(['C:', 'D:'])

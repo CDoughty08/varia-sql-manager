@@ -10489,6 +10489,7 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 .ssis-search-categories .ssis-compact-select { flex: none; width: min(12.5cqw, 175px); }
 /* The searched symbol and its kind are cut before the count. */
 .ssis-search-categories > .ssis-pill { flex: 0 100 auto; min-width: 0; }
+.ssis-search-categories > .ssis-pill ~ .ssis-search-stats { flex-shrink: 0; }
 .ssis-search-categories > .ssis-pill > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .ssis-search-cat-pill {
   flex: none;
@@ -10557,15 +10558,19 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
   .ssis-search-categories:has(.ssis-compact-select + .ssis-compact-select) > .ssis-search-cat-pill ~ .ssis-search-stats > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .ssis-search-categories:has(.ssis-compact-select + .ssis-compact-select) > .ssis-search-cat-pill ~ .ssis-search-stats::after { content: attr(data-short) / ''; }
 }
-@container ssis-search (width < 640px) {
+/* Early enough to leave room for the search text with wider fonts too. */
+@container ssis-search (width < 720px) {
   .ssis-search-toolbar { gap: var(--varia-space-1); }
   .ssis-search-toolbar .segmented-option { display: inline-flex; }
   .ssis-search-toolbar .segmented-option > [data-icon] { display: block; }
   .ssis-search-toolbar .segmented-option::after { content: none; }
-  .ssis-search-toolbar .segmented-text, .ssis-search-submit > span:last-child, .ssis-search-kind-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .ssis-search-toolbar .segmented-text, .ssis-search-submit > span:last-child { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .ssis-search-submit { padding: 0; width: 28px; }
   .ssis-search-flag { width: 20px; min-width: 20px; }
   .ssis-search-toolbar > .ssis-dock-window-buttons { gap: 0; }
+}
+@container ssis-search (width < 640px) {
+  .ssis-search-kind-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .ssis-search-cat-pill { width: 24px; padding: 0; justify-content: center; }
   .ssis-search-cat-pill > [data-icon] { display: block; }
   .ssis-search-cat-label { display: none; }
@@ -10584,6 +10589,10 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
   .ssis-search-categories > .ssis-toolbar-field { flex: 1 1 0; min-width: 0; }
   .ssis-search-categories > .ssis-search-cat-pill ~ .ssis-compact-select { flex: none; width: calc(50% - 48px); }
   .ssis-search-cat-pill ~ .ssis-search-stats { flex: 1 1 0; }
+  /* From nothing up to their text, so a long symbol is cut and never starts a row. */
+  .ssis-search-categories > .ssis-pill { flex: 3 1 0; max-width: max-content; }
+  .ssis-search-categories > .ssis-pill.neutral { flex-grow: 2; }
+  .ssis-search-categories > .ssis-pill ~ .ssis-search-stats { flex: none; margin-left: auto; }
 }
 .ssis-inline-banner.is-warn {
   background: var(--varia-statusPill-warningBackground);

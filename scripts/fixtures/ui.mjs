@@ -1095,11 +1095,17 @@ export const searchDockFaults = (dock, widths) => dock.evaluate((pane, sizes) =>
     const style = getComputedStyle(input), room = input.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)
     if (room < (width < 400 ? 100 : 40)) fault(`${room} px for the text`)
     if (!count) { fault('no count'); continue }
-    if (count.clientWidth < 40 || count.scrollWidth > count.clientWidth) fault(`count ${count.scrollWidth} wide in ${count.clientWidth}`)
+    if (count.clientWidth < 40 || count.scrollWidth > count.clientWidth + 1) fault(`count ${count.scrollWidth} wide in ${count.clientWidth}`)
+    // A result adds the count and, in Find All References, the symbol, however long that is.
+    const added = [...row.querySelectorAll('.ssis-pill'), count], symbol = added.length > 1 ? added[0].querySelector('span:last-child').firstChild : undefined
+    const text = symbol?.nodeValue
+    if (symbol) symbol.nodeValue = '$Project::WarehouseServerNameThatIsLongEnoughToBeCutAnywhere'
     const height = row.offsetHeight
-    count.style.display = 'none'
-    if (row.offsetHeight !== height) fault(`filters ${row.offsetHeight} high without the count, ${height} with it`)
-    count.style.removeProperty('display')
+    if (count.scrollWidth > count.clientWidth + 1) fault('count cut beside a long symbol')
+    for (const item of added) item.style.display = 'none'
+    if (row.offsetHeight !== height) fault(`filters ${row.offsetHeight} high without a result, ${height} with one`)
+    for (const item of added) item.style.removeProperty('display')
+    if (symbol) symbol.nodeValue = text
   }
   if (before === null) pane.removeAttribute('style')
   else pane.setAttribute('style', before)

@@ -8,7 +8,7 @@ const partsOf = (path: string, platform: NodeJS.Platform): readonly string[] =>
 /**
  * What tells apart open solutions that are shown under one name: the nearest folder above each that no other of them is in,
  * else a folder with the one in it, or a single folder, that no other has at that place, else the file's own name, else its
- * number among them. Undefined for a name used once.
+ * number, one that is no other's label. Undefined for a name used once.
  * A label for people only: it is short, never a whole path, and nothing accepts it as one.
  */
 export function folderLabelsOf(
@@ -53,9 +53,11 @@ export function folderLabelsOf(
       }
       return alone(own, member => parts[member]![0])
     }).map(label => label && label.length > maxFolderLabelLength ? `${label.slice(0, maxFolderLabelLength - 1)}…` : label)
+    const kept = found.map(label => label && found.filter(other => other?.toLowerCase() === label.toLowerCase()).length === 1 ? label : undefined)
+    let number = 0
     members.forEach((index, own) => {
-      const label = found[own]
-      labels[index] = label && found.filter(other => other?.toLowerCase() === label.toLowerCase()).length === 1 ? label : String(own + 1)
+      if (!kept[own]) do number++; while (kept.includes(String(number)))
+      labels[index] = kept[own] ?? String(number)
     })
   }
   return labels
