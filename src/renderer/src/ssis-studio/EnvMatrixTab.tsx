@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { environmentTag } from '../../../shared/environments'
 import {
   ssisEnvMatrixLimits,
@@ -336,6 +336,7 @@ export default function EnvMatrixTab({
   sessionStore
 }: EnvMatrixTabProps) {
   const workbench = useOptionalWorkbench()
+  const applyBlockedId = useId()
   const sqlConnections = useMemo(
     () => connections.filter(c => isLiveConnection(c) && c.options.provider !== 'bigquery'),
     [connections]
@@ -1876,7 +1877,7 @@ export default function EnvMatrixTab({
             <span>Trust Folder</span>
           </button>}
           <span className="dialog-footer-spacer" />
-          {!applying && (!trusted || readyPlansCount === 0) && <span id="ssis-env-apply-blocked" className="connect-unavailable-note">
+          {!applying && (!trusted || readyPlansCount === 0) && <span id={applyBlockedId} className="connect-unavailable-note">
             {!trusted ? 'Trust this folder to apply SSISDB environment changes.' : 'Confirm production targets before applying.'}
           </span>}
           <button
@@ -1884,7 +1885,7 @@ export default function EnvMatrixTab({
             className="ui-button primary"
             disabled={applying || !trusted || readyPlansCount === 0}
             title={!applying ? (!trusted ? 'Trust this folder to apply SSISDB environment changes.' : readyPlansCount === 0 ? 'Confirm production targets before applying.' : undefined) : undefined}
-            aria-describedby={!applying && (!trusted || readyPlansCount === 0) ? 'ssis-env-apply-blocked' : undefined}
+            aria-describedby={!applying && (!trusted || readyPlansCount === 0) ? applyBlockedId : undefined}
             onClick={() => { void handleApplyPlans() }}
           >
             <Icon name={applying ? 'loading' : 'sync'} spin={applying} />

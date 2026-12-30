@@ -3613,11 +3613,11 @@ export default function DataFlowView({
     onFocusCapture={() => { if (active) activateSsisCanvasController(controllerKey) }}
     onPointerDownCapture={() => { if (active) activateSsisCanvasController(controllerKey) }}
   >
-    {/* When hosted in PackageDesignerTab, merge Data Flow actions into the shared sub-tab toolbar row. */}
-    {toolbarHost ? createPortal(<>
+    {/* When hosted in PackageDesignerTab (toolbarHost !== undefined), merge Data Flow actions into the shared sub-tab toolbar row without ever mounting the fallback .ssis-df-bar. */}
+    {toolbarHost !== undefined ? (toolbarHost ? createPortal(<>
       <span className="ssis-bar-sep" aria-hidden="true" />
       {dataFlowActionControls}
-    </>, toolbarHost) : <div className="ssis-df-bar" role="toolbar" aria-label="Data Flow designer toolbar">
+    </>, toolbarHost) : null) : <div className="ssis-df-bar" role="toolbar" aria-label="Data Flow designer toolbar">
       {dataFlowActionControls}
 
       <div className="ssis-bar-spacer" />

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type FormEvent, type KeyboardEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type FormEvent, type KeyboardEvent, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
 import type { AdvancedConnectionOptions, ApiResult, BigQueryConnectionOptions, ConnectionInfo, ConnectionOptions, DatabaseInfo, DiscoveredServer, ErrorDetails, ProviderConnectionOptions } from '../../shared/contracts'
 import type { ErrorCode } from '../../shared/ipc/wire/protocol'
@@ -525,6 +525,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
   const bigQueryAdvancedError = useMemo(() => bigQueryAdvancedValidationError(bigQueryAdvancedDraft), [bigQueryAdvancedDraft])
   const activeAdvancedError = isBigQuery ? bigQueryAdvancedError : sqlAdvancedError
   const ready = isBigQuery ? bigQueryReady(bigQuery) && !bigQueryAdvancedError : authReady && !sqlAdvancedError
+  const unavailableReasonId = useId()
   const connectUnavailableReason = activeAdvancedError
     || (changePasswordPrompt ? 'Finish changing the password first.' : '')
     || (!loaded ? 'Loading saved connections…' : '')
@@ -2537,12 +2538,12 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
         <DialogFooter wrap>
           <div>
             <ConnectFooterReset disabled={locked} onReset={reset} />
-            <button className="ui-button" data-control-variant="secondary" type="button" data-reserve-label={testConnectionLabel} title={testing ? undefined : connectUnavailableReason || 'Sign in with these settings without saving them or opening a session'} aria-describedby={activeAdvancedError ? advancedErrorId : !locked && !testing && connectUnavailableReason ? 'connect-unavailable-reason' : undefined} disabled={testing ? false : locked || !!changePasswordPrompt || !loaded || !ready} onClick={() => { if (testing) stopTest(); else if (isBigQuery) void testBigQuery(); else void testConnection() }}><span>{testing ? 'Stop' : testConnectionLabel}</span></button>
+            <button className="ui-button" data-control-variant="secondary" type="button" data-reserve-label={testConnectionLabel} title={testing ? undefined : connectUnavailableReason || 'Sign in with these settings without saving them or opening a session'} aria-describedby={activeAdvancedError ? advancedErrorId : !locked && !testing && connectUnavailableReason ? unavailableReasonId : undefined} disabled={testing ? false : locked || !!changePasswordPrompt || !loaded || !ready} onClick={() => { if (testing) stopTest(); else if (isBigQuery) void testBigQuery(); else void testConnection() }}><span>{testing ? 'Stop' : testConnectionLabel}</span></button>
           </div>
-          {!locked && !activeAdvancedError && connectUnavailableReason && <span id="connect-unavailable-reason" className="connect-unavailable-note">{connectUnavailableReason}</span>}
+          {!locked && !activeAdvancedError && connectUnavailableReason && <span id={unavailableReasonId} className="connect-unavailable-note">{connectUnavailableReason}</span>}
           <div className="connect-footer-end">
-            <button ref={saveButton} className="ui-button" data-control-variant="secondary" type="button" title={connectUnavailableReason || saveTitle} aria-describedby={activeAdvancedError ? advancedErrorId : !locked && connectUnavailableReason ? 'connect-unavailable-reason' : undefined} disabled={locked || !!changePasswordPrompt || !loaded || !ready} onClick={() => void save()}>Save</button>
-            <button ref={connectButton} className="ui-button primary" type={changePasswordPrompt ? 'button' : 'submit'} data-reserve-label={pendingConnectLabel ?? connectLabel} data-reserve-busy-label={connectingLabel} title={connectUnavailableReason || undefined} aria-describedby={activeAdvancedError ? advancedErrorId : !locked && connectUnavailableReason ? 'connect-unavailable-reason' : undefined} disabled={locked || !!changePasswordPrompt || !loaded || !ready} onKeyDown={() => { redirectStopToConnect.current = false }}><span>{busy ? connectingLabel : connectLabel}</span></button>
+            <button ref={saveButton} className="ui-button" data-control-variant="secondary" type="button" title={connectUnavailableReason || saveTitle} aria-describedby={activeAdvancedError ? advancedErrorId : !locked && connectUnavailableReason ? unavailableReasonId : undefined} disabled={locked || !!changePasswordPrompt || !loaded || !ready} onClick={() => void save()}>Save</button>
+            <button ref={connectButton} className="ui-button primary" type={changePasswordPrompt ? 'button' : 'submit'} data-reserve-label={pendingConnectLabel ?? connectLabel} data-reserve-busy-label={connectingLabel} title={connectUnavailableReason || undefined} aria-describedby={activeAdvancedError ? advancedErrorId : !locked && connectUnavailableReason ? unavailableReasonId : undefined} disabled={locked || !!changePasswordPrompt || !loaded || !ready} onKeyDown={() => { redirectStopToConnect.current = false }}><span>{busy ? connectingLabel : connectLabel}</span></button>
             <button ref={stopButton} className="ui-button" data-control-variant="secondary" type="button" data-reserve-label={cancelLabel} disabled={saving} onPointerDown={() => { redirectStopToConnect.current = false }} onFocus={() => { if (redirectStopToConnect.current) { redirectStopToConnect.current = false; if (!busy && !checkingSave) connectButton.current?.focus() } }} onClick={changingPassword ? stopChangePassword : busy ? stop : testing ? stopTest : requestClose}><span>{busy ? 'Stop' : cancelLabel}</span></button>
           </div>
         </DialogFooter>

@@ -216,7 +216,7 @@ describe('UI-560 (#1788): Column Lineage on demand, combined Data Flow toolbar, 
     const dfSrc = readFileSync('src/renderer/src/ssis-studio/canvas/DataFlowView.tsx', 'utf8')
     expect(pkgSrc).toContain('className="ssis-df-toolbar-slot"')
     expect(pkgSrc).toContain("toolbarHost: subTab === 'dataFlow' ? dfToolbarHost : null")
-    expect(dfSrc).toContain('toolbarHost ? createPortal(')
+    expect(dfSrc).toContain('toolbarHost !== undefined ? (toolbarHost ? createPortal(')
     const css = readFileSync('src/renderer/src/styles.css', 'utf8')
     expect(css).toContain('.ssis-df-toolbar-slot { display: contents; }')
   })
@@ -260,14 +260,15 @@ describe('UI-568 (#1796): Neutral disabled primary buttons with forced-colors an
     ]))
   })
 
-  it('wires ConnectDialog missing-login reason to visible note, aria-describedby, and button titles', () => {
+  it('wires ConnectDialog missing-login reason to visible note, useId() aria-describedby, and button titles', () => {
     const src = readFileSync('src/renderer/src/ConnectDialog.tsx', 'utf8')
-    expect(src).toContain("Enter a login name to connect.")
-    expect(src).toContain('id="connect-unavailable-reason"')
+    expect(src).toContain('Enter a login name to connect.')
+    expect(src).toContain('const unavailableReasonId = useId()')
+    expect(src).toContain('id={unavailableReasonId}')
     expect(src).toContain('title={connectUnavailableReason || undefined}')
   })
 
-  it('links disabled Run Package and disabled DocumentFrame VerbButton to keyboard-accessible descriptions', () => {
+  it('links disabled Run Package and disabled DocumentFrame VerbButton to keyboard-accessible descriptions with unique ids', () => {
     const runHost = mount(createElement(RunBar, {
       status: 'idle',
       selectedCount: 0,
@@ -287,7 +288,7 @@ describe('UI-568 (#1796): Neutral disabled primary buttons with forced-colors an
     expect(runBtn.disabled).toBe(true)
     const runDescId = runBtn.getAttribute('aria-describedby')
     expect(runDescId).toBeTruthy()
-    expect(runHost.querySelector(`#${runDescId}`)?.textContent).toContain('Restricted Mode')
+    expect(runHost.querySelector(`[id="${runDescId}"]`)?.textContent).toContain('Restricted Mode')
 
     const fixture = workbenchFixture()
     cleanups.push(fixture.dispose)
@@ -319,10 +320,13 @@ describe('UI-568 (#1796): Neutral disabled primary buttons with forced-colors an
 })
 
 describe('UI-569 (#1797): Defer empty Properties pane and deduplicate empty Solution Explorer CTAs', () => {
-  it('omits Properties in default empty SSIS layout and includes it when includeProperties is true at >= 860px', () => {
+  it('omits Properties in default empty SSIS layout, guards Shell auto-reveal on layoutLoaded & width, and includes Properties when includeProperties is true at >= 860px', () => {
     expect(Object.keys(defaultSsisLayout(1440, 900).panels).sort()).toEqual(['editor', 'solutionExplorer'])
     expect(Object.keys(defaultSsisLayout(1440, 900, { includeProperties: true }).panels).sort()).toEqual(['editor', 'properties', 'solutionExplorer'])
     expect(Object.keys(defaultSsisLayout(800, 600, { includeProperties: true }).panels).sort()).toEqual(['editor', 'solutionExplorer'])
+    const shellSrc = readFileSync('src/renderer/src/ssis-studio/Shell.tsx', 'utf8')
+    expect(shellSrc).toContain('if (!layoutLoaded || !active || !hasOpenWorkspace || !propertiesDeferredRef.current || hasSavedLayoutRef.current) return')
+    expect(shellSrc).toContain('if (!handle || !api || api.width <= 0) return')
   })
 
   it('replaces duplicate empty Solution Explorer CTAs with a concise prompt while keeping StartPage CTAs', () => {
