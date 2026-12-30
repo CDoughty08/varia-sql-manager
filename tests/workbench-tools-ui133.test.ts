@@ -749,7 +749,6 @@ describe('#1784 (UI-556): TableDesigner split persistence, answerScript try/catc
   it('clears rereadOn and offers Retry when refreshRestoredModel fails or disconnects', async () => {
     const targetId = '22222222-2222-4222-8222-222222222222'
     const h1 = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1'
-    const h2 = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb2'
     const f1 = workbenchFixture()
     cleanups.push(() => f1.dispose())
     f1.api.push(readyBackend())
@@ -792,36 +791,44 @@ describe('#1784 (UI-556): TableDesigner split persistence, answerScript try/catc
     expect(f2.designers.get(restoredDoc.id)?.restored).toBeUndefined()
     expect(f2.designers.get(restoredDoc.id)?.restoreFailed).toBeUndefined()
 
-    // Also verify disconnect mid-refresh clears rereadOn so reconnecting retries automatically.
+    // Also verify disconnect mid-refresh clears rereadOn so reconnecting retries automatically,
+    // and settling the stale Run #1 promise never deletes Run #2's active rereadOn entry.
     const f3 = workbenchFixture()
     cleanups.push(() => f3.dispose())
     f3.api.push(readyBackend())
     const restoredDoc3 = f3.designers.reopenKept({ name: 'Table_1', state: keptState, targetId })
-    const inflight = deferred<ApiResult<ActionDescribeResult>>()
-    f3.api.describeObject.mockReturnValueOnce(inflight.promise)
+    const run1 = deferred<ApiResult<ActionDescribeResult>>()
+    const run2 = deferred<ApiResult<ActionDescribeResult>>()
+    f3.api.describeObject
+      .mockReturnValueOnce(run1.promise)
+      .mockReturnValueOnce(run2.promise)
     connectWithTarget(f3, h1, 1, targetId)
     expect(f3.api.describeObject).toHaveBeenCalledTimes(1)
 
-    // Disconnect while describe is in flight.
+    // Disconnect while Run #1 is in flight, then reconnect BEFORE Run #1 settles (Run #2 starts).
     f3.connections.markLostBefore(2)
-    inflight.resolve({ ok: false, error: 'Canceled.', code: 'CANCELLED' })
-    await settled()
-
-    // Reconnect on the same target: rereadOn was cleared so refreshRestoredModel runs again!
-    f3.api.describeObject.mockResolvedValueOnce({ ok: true, value: { tableDesigner: sampleDesignerModel, elapsedMs: 1 } as ActionDescribeResult })
-    connectWithTarget(f3, h2, 2, targetId)
-    await settled()
+    connectWithTarget(f3, h1, 2, targetId)
     expect(f3.api.describeObject).toHaveBeenCalledTimes(2)
+
+    // Now settle stale Run #1 on the same connectionId h1: must NOT clear Run #2's rereadOn token.
+    run1.resolve({ ok: false, error: 'Canceled.', code: 'CANCELLED' })
+    await settled()
+    // An unrelated document notification must NOT start a duplicate 3rd refresh while Run #2 is active.
+    f3.documents.newQuery('SELECT 1', 'Other.sql', h1, 'master', false)
+    expect(f3.api.describeObject).toHaveBeenCalledTimes(2)
+
+    run2.resolve({ ok: true, value: { tableDesigner: sampleDesignerModel, elapsedMs: 1 } as ActionDescribeResult })
+    await settled()
     expect(f3.designers.get(restoredDoc3.id)?.restored).toBeUndefined()
   })
 })
 
 describe('#1785 (UI-557): JobDocumentService.enableSeveralCreated cancellation and Deadlock zoom preservation', () => {
-  async function openCreatedSeveral() {
+  async function openCreatedSeveral(targetId = '33333333-3333-4333-8333-333333333333', h1 = 'cccccccc-cccc-4ccc-8ccc-ccccccccccc1') {
     const fixture = workbenchFixture()
     cleanups.push(() => fixture.dispose())
     fixture.api.push(readyBackend())
-    fixture.connect(connectionInfo('c1'))
+    connectWithTarget(fixture, h1, 1, targetId)
     let created = false
     fixture.api.describeObject.mockImplementation(async params => ({
       ok: true,
@@ -845,7 +852,7 @@ describe('#1785 (UI-557): JobDocumentService.enableSeveralCreated cancellation a
     }))
     fixture.api.executeObjectAction.mockResolvedValue({ ok: true, value: { steps: [{ status: 'done', title: 'Create' }], messages: [], elapsedMs: 1 } as ActionExecuteResult })
 
-    const id = fixture.jobDocuments.createLike('c1', 'ETL – Load warehouse')
+    const id = fixture.jobDocuments.createLike(h1, 'ETL – Load warehouse')
     await settled()
     fixture.jobDocuments.createSeveral(id)
     fixture.jobDocuments.pasteSeveral(id, 'Nightly_1\nNightly_2\n')
@@ -854,7 +861,7 @@ describe('#1785 (UI-557): JobDocumentService.enableSeveralCreated cancellation a
     created = true
     fixture.api.executeObjectAction.mockClear()
     fixture.api.cancelObjectActions.mockClear()
-    return { fixture, id }
+    return { fixture, id, targetId, h1 }
   }
 
   it('cancels in-flight enableSeveralCreated RPCs on close without throwing TypeError or firing more RPCs', async () => {
@@ -877,22 +884,41 @@ describe('#1785 (UI-557): JobDocumentService.enableSeveralCreated cancellation a
     expect(fixture.api.executeObjectAction).toHaveBeenCalledTimes(1)
   })
 
-  it('cancels in-flight enableSeveralCreated RPCs on disconnect and clears enabling without firing more RPCs', async () => {
-    const { fixture, id } = await openCreatedSeveral()
-    const firstEnable = deferred<ApiResult<ActionExecuteResult>>()
-    fixture.api.executeObjectAction.mockReturnValueOnce(firstEnable.promise)
+  it('cancels in-flight enableSeveralCreated RPCs on disconnect, clears enabling, and never lets a stale finally clear a newer run', async () => {
+    const { fixture, id, targetId } = await openCreatedSeveral()
+    const h2 = 'cccccccc-cccc-4ccc-8ccc-ccccccccccc2'
+    const run1Enable = deferred<ApiResult<ActionExecuteResult>>()
+    const run2Enable1 = deferred<ApiResult<ActionExecuteResult>>()
+    fixture.api.executeObjectAction
+      .mockReturnValueOnce(run1Enable.promise)
+      .mockReturnValueOnce(run2Enable1.promise)
 
-    const running = fixture.jobDocuments.enableSeveralCreated(id)
+    const run1 = fixture.jobDocuments.enableSeveralCreated(id)
     await settled()
     const requestId = fixture.api.executeObjectAction.mock.calls[0][0].requestId
 
+    // Disconnect while Run #1 is in flight -> cancels Run #1 and clears enabling immediately.
     fixture.connections.markLostBefore(2)
     expect(fixture.api.cancelObjectActions).toHaveBeenCalledWith([requestId])
     expect(fixture.jobDocuments.get(id)?.several?.enabling).toBeUndefined()
 
-    firstEnable.resolve({ ok: true, value: { steps: [{ status: 'done', title: 'Enable' }], messages: [], elapsedMs: 1 } })
-    await expect(running).resolves.toBeUndefined()
-    expect(fixture.api.executeObjectAction).toHaveBeenCalledTimes(1)
+    // Reconnect and start Run #2 BEFORE stale Run #1 RPC settles.
+    connectWithTarget(fixture, h2, 2, targetId)
+    const run2 = fixture.jobDocuments.enableSeveralCreated(id)
+    await settled()
+    expect(fixture.jobDocuments.get(id)?.several?.enabling).toBe(true)
+    expect(fixture.api.executeObjectAction).toHaveBeenCalledTimes(2)
+
+    // Settle stale Run #1 RPC: its finally MUST NOT clear Run #2's enabling flag!
+    run1Enable.resolve({ ok: true, value: { steps: [{ status: 'done', title: 'Enable' }], messages: [], elapsedMs: 1 } })
+    await expect(run1).resolves.toBeUndefined()
+    expect(fixture.jobDocuments.get(id)?.several?.enabling).toBe(true)
+
+    // Complete Run #2 cleanly.
+    run2Enable1.resolve({ ok: true, value: { steps: [{ status: 'done', title: 'Enable' }], messages: [], elapsedMs: 1 } })
+    await expect(run2).resolves.toBeUndefined()
+    expect(fixture.jobDocuments.get(id)?.several?.enabling).toBeUndefined()
+    expect(fixture.api.executeObjectAction).toHaveBeenCalledTimes(3)
   })
 
   it('preserves DeadlockService detail.result reference on refresh when selected deadlock is unchanged and skips DeadlockCanvas.setData on identical graph', async () => {

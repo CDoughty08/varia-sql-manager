@@ -126,8 +126,8 @@ export class TableDesignerService extends SnapshotStore<DesignerSnapshot> implem
   private readonly prompts = new Map<string, (value: string | undefined) => void>()
   /** Each mounted grid's cell editor: commits what is typed in it, which Save and Generate Change Script read first. */
   private readonly editors = new Map<string, () => void>()
-  /** Tracks which live connection id already refreshed a restored designer's database metadata. */
-  private readonly rereadOn = new Map<string, string>()
+  /** Tracks which live connection id and attempt token are refreshing a restored designer's database metadata. */
+  private readonly rereadOn = new Map<string, { readonly connectionId: string; readonly token: symbol }>()
   private tables = 0
   private rowKeys = 0
   private readonly targetBindings: CustomDocumentTargets
@@ -350,9 +350,10 @@ export class TableDesignerService extends SnapshotStore<DesignerSnapshot> implem
   retryRestoredRefresh(id: string): void {
     const state = this.get(id), connectionId = this.connectionOf(id)
     if (!state?.restored || state.phase !== 'ready' || !connectionId || !this.live(id) || this.requests.has(id)) return
-    this.rereadOn.set(id, connectionId)
+    const token = Symbol('reread')
+    this.rereadOn.set(id, { connectionId, token })
     this.patch(id, { restoreFailed: undefined, error: undefined })
-    void this.refreshRestoredModel(id, connectionId)
+    void this.refreshRestoredModel(id, connectionId, token)
   }
   dismissError(id: string): void { if (this.get(id)?.error) this.patch(id, { error: undefined }) }
 
@@ -794,26 +795,26 @@ export class TableDesignerService extends SnapshotStore<DesignerSnapshot> implem
     try { return await send() } catch (failure) { return { ok: false, error: failure instanceof Error ? failure.message : 'The request failed.' } }
   }
   /** Refreshes cached database metadata once a restored designer's target connects, keeping every unsaved edit intact. */
-  private async refreshRestoredModel(id: string, connectionId: string): Promise<void> {
+  private async refreshRestoredModel(id: string, connectionId: string, token: symbol): Promise<void> {
     const state = this.get(id)
     if (!state || state.phase !== 'ready' || !this.live(id)) {
-      if (this.rereadOn.get(id) === connectionId) this.rereadOn.delete(id)
+      if (this.rereadOn.get(id)?.token === token) this.rereadOn.delete(id)
       return
     }
     const requestId = this.begin(id, 'describe')
     const result = await this.call(() => this.options.api.describeObject({ connectionId, requestId, dialog: 'tableDesigner', target: { kind: 'database', name: state.database } }))
     if (!this.end(id, requestId)) {
-      if (this.rereadOn.get(id) === connectionId) this.rereadOn.delete(id)
+      if (this.rereadOn.get(id)?.token === token) this.rereadOn.delete(id)
       return
     }
     const current = this.get(id)
     if (!current || current.phase !== 'ready') {
-      if (this.rereadOn.get(id) === connectionId) this.rereadOn.delete(id)
+      if (this.rereadOn.get(id)?.token === token) this.rereadOn.delete(id)
       return
     }
     const model = result.ok ? result.value.tableDesigner : undefined
     if (!model) {
-      this.rereadOn.delete(id)
+      if (this.rereadOn.get(id)?.token === token) this.rereadOn.delete(id)
       this.patch(
         id,
         { restoreFailed: true, error: (result.ok ? result.value.error?.message : error(result)) ?? designerStrings.loadFailed },
@@ -828,16 +829,17 @@ export class TableDesignerService extends SnapshotStore<DesignerSnapshot> implem
       : current.rows
     this.patch(id, { model, rows, restored: undefined, restoreFailed: undefined, error: undefined, notice: undefined })
     this.options.notices.notify({ severity: 'info', key: designerNoticeKey(id), message: keptDesignerText.reconnected(designerTableLabel(current.schema, current.name)) })
-    this.rereadOn.delete(id)
+    if (this.rereadOn.get(id)?.token === token) this.rereadOn.delete(id)
   }
   /** A server that disconnects: a running save's outcome is unknown, and its request is cancelled in the backend. */
   private connectionsChanged(): void {
     for (const state of Object.values(this.getSnapshot().designers)) {
       if (this.live(state.id)) {
         const connectionId = this.connectionOf(state.id)
-        if (state.restored && !state.restoreFailed && state.phase === 'ready' && connectionId && !this.requests.has(state.id) && this.rereadOn.get(state.id) !== connectionId) {
-          this.rereadOn.set(state.id, connectionId)
-          void this.refreshRestoredModel(state.id, connectionId)
+        if (state.restored && !state.restoreFailed && state.phase === 'ready' && connectionId && !this.requests.has(state.id) && this.rereadOn.get(state.id)?.connectionId !== connectionId) {
+          const token = Symbol('reread')
+          this.rereadOn.set(state.id, { connectionId, token })
+          void this.refreshRestoredModel(state.id, connectionId, token)
         }
         continue
       }

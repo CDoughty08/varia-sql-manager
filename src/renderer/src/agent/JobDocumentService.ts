@@ -2497,8 +2497,11 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
       this.patchSeveral(id, { enabling: undefined })
       if (enabled) this.feedback.say(id, namedNotice(this.noticeName(id), createSeveralText.enabled(enabled)))
     } finally {
-      if (this.enableAborts.get(id) === controller) this.enableAborts.delete(id)
-      if (!this.disposed && this.get(id)?.several?.enabling) this.patchSeveral(id, { enabling: undefined })
+      const isCurrent = this.enableAborts.get(id) === controller
+      if (isCurrent) {
+        this.enableAborts.delete(id)
+        if (!this.disposed && this.get(id)?.several?.enabling) this.patchSeveral(id, { enabling: undefined })
+      }
     }
   }
   /** A row's job name as it would be created (the grey name when none was typed), for the details, the review and the results. */
@@ -2589,6 +2592,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
       if (enableAbort) {
         enableAbort.abort()
         this.enableAborts.delete(state.id)
+        if (state.several?.enabling) this.patchSeveral(state.id, { enabling: undefined })
       }
       // The header's view stays open: its owner's connectionId() pauses it while the connection is lost and resumes it after a reconnect.
       const request = this.requests.get(state.id), preview = this.previews.get(state.id)

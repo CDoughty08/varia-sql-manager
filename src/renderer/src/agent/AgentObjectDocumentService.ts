@@ -246,7 +246,7 @@ export abstract class AgentObjectDocumentService<Model, Draft, Field extends str
     if (!hadSecret) return
     this.emptySlot(id)
     this.patch(id, { secretClearedOnSwitch: true })
-    this.afterDraft(id)
+    if (state.phase !== 'saving') this.afterDraft(id)
   }
   problems(id: string) {
     const state = this.get(id)
@@ -375,7 +375,11 @@ export abstract class AgentObjectDocumentService<Model, Draft, Field extends str
     const result = await this.call(() => this.options.api.executeObjectAction({ ...built.request, ...secrets, connectionId, requestId } as ActionRequest))
     if (this.requests.get(id)?.id === requestId) this.requests.delete(id)
     if (this.disposed || !this.get(id) || request?.dropped) return false
-    if (this.connectionOf(id) !== connectionId || !this.live(id)) { this.patch(id, { phase: 'ready', error: fallback('CONNECTION_LOST', this.text.lost) }); return false }
+    if (this.connectionOf(id) !== connectionId || !this.live(id)) {
+      this.patch(id, { phase: 'ready', error: fallback('CONNECTION_LOST', this.text.lost) })
+      if (this.get(id)?.secretClearedOnSwitch) this.afterDraft(id)
+      return false
+    }
     const value: ActionExecuteResult | undefined = result.ok ? result.value : undefined, created = !this.hasObject(state.model)
     if (value && !value.error) {
       const target = this.savedTarget(state, built)
@@ -404,9 +408,14 @@ export abstract class AgentObjectDocumentService<Model, Draft, Field extends str
       } finally { this.feedback.release(id) }
       return false
     }
-    if (value?.error) { this.patch(id, { phase: 'ready', error: value.error }); return false }
+    if (value?.error) {
+      this.patch(id, { phase: 'ready', error: value.error })
+      if (this.get(id)?.secretClearedOnSwitch) this.afterDraft(id)
+      return false
+    }
     const lost = !result.ok && (result.code === 'BACKEND_LOST' || result.code === 'CONNECTION_LOST')
     this.patch(id, { phase: 'ready', error: lost ? fallback('CONNECTION_LOST', !result.ok && result.code === 'BACKEND_LOST' ? this.text.backendLost : this.text.lost) : fallback('SQL_ERROR', result.ok ? this.text.unsaved : result.error) })
+    if (this.get(id)?.secretClearedOnSwitch) this.afterDraft(id)
     return false
   }
   /** Where both sides changed a value the person has to look, so that warning stays. */

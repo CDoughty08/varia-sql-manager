@@ -382,7 +382,7 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
     if (ids.length === 0 || !this.api.cancelQueryStore) return
     const batchSize = queryStoreLimits.maxCancelIds
     for (let i = 0; i < ids.length; i += batchSize) {
-      void this.api.cancelQueryStore(ids.slice(i, i + batchSize))
+      void Promise.resolve(this.api.cancelQueryStore(ids.slice(i, i + batchSize))).catch(() => {})
     }
   }
 
