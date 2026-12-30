@@ -184,8 +184,8 @@ need an explicit connection choice.
   you used F2 or a double-click, or to the previous control if you used the palette.
 - Names are trimmed, each run of control characters becomes a space, at most 128 characters (`tabNameChars`). An empty name, or the tab's
   default name, removes the rename.
-- The custom name is used wherever the tab is named (tab, close and session prompts, Save As). The tooltip has the file's
-  path (or an untitled tab's own name). Saving keeps the rename; the saved file's name becomes the fallback.
+- The custom name also appears in close and session prompts and in Save As. Point to a renamed tab to see its full name
+  above the file path or an untitled query's original name. Saving keeps the rename and makes the file name the fallback.
 - Save As suggests `<custom name>.<extension>`, in Documents for an untitled tab and beside the file for a saved one.
 
 ## Tests
