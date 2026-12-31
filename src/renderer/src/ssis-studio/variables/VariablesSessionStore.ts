@@ -7,7 +7,7 @@ import type {
 } from '../../../../shared/ssis-studio/expressions'
 import type { Disposable } from '../../core/types'
 import type { SsisDirtyDocument } from '../../services/files'
-import { formatRefusal, refusalAfterEdit, refusedIssue, refusedRow, ssisVariableKey, ssisVariableLabel, validateVariableRows, type RowValidationIssue, type SsisRowRefusal } from '../../../../shared/ssis-studio/variable-validation'
+import { formatRefusal, isSystemVariable, normalizeSsisBoolOption, refusalAfterEdit, refusedIssue, refusedRow, ssisVariableKey, ssisVariableLabel, validateVariableRows, type RowValidationIssue, type SsisRowRefusal } from '../../../../shared/ssis-studio/variable-validation'
 import { rowsAfterSave, sentRows } from '../saved-rows'
 import { saveFailureText } from '../services/changed-files'
 
@@ -16,6 +16,7 @@ export interface EditableVariableRow {
   readonly dtsId?: string
   /** What the file calls the variable; absent for one that is not in it. */
   readonly stored?: SsisVariableName
+  readonly savedPropagation?: 'True' | 'False' | null
   readonly scopeId: string
   readonly scopeName: string
   readonly scopeKind: SsisScopeKind
@@ -41,12 +42,17 @@ export interface EditableVariableRow {
 /** Whether the variable gets its value from an expression. */
 export const isExpressionRow = (row: Pick<EditableVariableRow, 'evaluateAsExpression' | 'expression'>): boolean => row.evaluateAsExpression && row.expression.trim().length > 0
 
+export const canSetPropagation = (v: SsisPackageVariableView | EditableVariableRow) =>
+  isSystemVariable(v) && v.scopeKind === 'eventHandler' && v.name === 'Propagate' && v.dataType === 11
+  && !v.sensitive && !v.readOnly && !v.evaluateAsExpression && !v.expression
+
 export function toEditableVariableRow(v: SsisPackageVariableView, index: number, all: readonly SsisPackageVariableView[]): EditableVariableRow {
   return {
     // Two variables of a file can share an id; an edit of one must not reach the other.
     localKey: v.id && all.findIndex(other => other.id === v.id) === index ? v.id : `var-${index}-${v.scopeId}-${v.name}`,
     dtsId: v.dtsId || undefined,
     stored: { scopeId: v.scopeId, namespace: v.namespace, name: v.name },
+    ...(canSetPropagation(v) ? { savedPropagation: normalizeSsisBoolOption(v.value) } : {}),
     scopeId: v.scopeId,
     scopeName: v.scopeName,
     scopeKind: v.scopeKind,
@@ -453,11 +459,13 @@ export class VariablesSessionStore implements Disposable {
       return false
     }
     const sent = sentRows(session), { keysOf } = session
+    const submitted = sent.rows.filter(row => !isSystemVariable(row)
+      || (canSetPropagation(row) && normalizeSsisBoolOption(row.value) !== row.savedPropagation))
     session.saving = true
     session.error = ''
     this.notify(packageId)
     try {
-      const items: SsisVariableSaveItem[] = sent.rows.map(r => ({
+      const items: SsisVariableSaveItem[] = submitted.map(r => ({
         ...(r.dtsId ? { dtsId: r.dtsId } : {}),
         ...(r.stored && ssisVariableKey(r.stored) !== ssisVariableKey(r) ? { previous: r.stored } : {}),
         scopeId: r.scopeId,
@@ -492,7 +500,7 @@ export class VariablesSessionStore implements Disposable {
       return true
     } catch (err) {
       if (!this.disposed && !session.disposed) {
-        const refused = refusedRow(sent.rows, 'variable', err)
+        const refused = refusedRow(submitted, 'variable', err)
         if (refused) {
           // A row edited while the save ran is no longer the one refused.
           const now = session.rows.find(row => unedited(refused.row, row)), issue = refusedIssue(refused, ssisVariableLabel(refused.row))
@@ -520,7 +528,12 @@ export class VariablesSessionStore implements Disposable {
 
   private edit(packageId: string, localKey: string, patch: Partial<EditableVariableRow>): void {
     const session = this.sessions.get(packageId)
-    if (!session || session.disposed || !session.rows.some(row => row.localKey === localKey)) return
+    const target = session?.rows.find(row => row.localKey === localKey)
+    if (!session || session.disposed || !target) return
+    if (isSystemVariable(target)) {
+      if (!canSetPropagation(target) || (patch.value !== 'True' && patch.value !== 'False')) return
+      patch = { value: patch.value, evaluatedPreview: patch.value, evaluationError: null }
+    }
     session.rows = session.rows.map(row => row.localKey === localKey ? { ...row, refusal: refusalAfterEdit(row.refusal, patch), ...patch } : row)
     this.markDirty(session)
   }
@@ -651,6 +664,7 @@ export class VariablesSessionStore implements Disposable {
   removeVariable(packageId: string, localKey: string): void {
     const session = this.sessions.get(packageId)
     if (!session || session.disposed || this.host.refuseEdit?.(packageId)) return
+    if (session.rows.some(row => row.localKey === localKey && isSystemVariable(row))) return
     session.rows = session.rows.filter(r => r.localKey !== localKey)
     this.markDirty(session)
   }
@@ -672,6 +686,10 @@ export class VariablesSessionStore implements Disposable {
     const name = session.reveal.qualifiedName.toLowerCase()
     const named = session.rows.filter(row => `${row.namespace}::${row.name}`.toLowerCase() === name)
     const row = named.find(item => item.scopeKind === 'package') ?? named[0]
+    if (row && isSystemVariable(row) && !session.showSystem) {
+      this.setShowSystem(packageId, true)
+      return undefined
+    }
     if (row && !shown.includes(row) && (session.filter || session.scopeFilter !== 'all')) {
       session.filter = ''
       session.scopeFilter = 'all'

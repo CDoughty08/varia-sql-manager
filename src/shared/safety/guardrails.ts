@@ -1,4 +1,4 @@
-import { environmentTag } from '../environments'
+import { environmentSchema, environmentTag } from '../environments'
 
 export const safetyCategories = [
   'readOnly',
@@ -148,43 +148,63 @@ function policyForPreset(preset: string): SafetyPolicy {
   }
 }
 
-/**
- * Parses `customEnvironmentRules` entries like `QA=destructiveDdl,dmlUnscoped; Production=allWrites; Sandbox=off`.
- */
-export function parseCustomEnvironmentRules(raw: string | undefined): Map<string, SafetyPolicy> {
-  const map = new Map<string, SafetyPolicy>()
-  if (!raw?.trim()) return map
-  for (const part of raw.split(/[;\n]+/)) {
-    const trimmed = part.trim()
-    if (!trimmed) continue
-    const eq = trimmed.indexOf('=')
-    if (eq <= 0) continue
-    const envKey = normalizeEnvironmentKey(trimmed.slice(0, eq))
-    if (!envKey) continue
-    const rhs = trimmed.slice(eq + 1).trim()
-    const lowerRhs = rhs.toLowerCase()
-    if (lowerRhs === 'off' || lowerRhs === 'none') {
-      map.set(envKey, emptyPolicy)
-      continue
-    }
-    if (lowerRhs === 'all' || lowerRhs === 'allwrites') {
-      map.set(envKey, allWritesPolicy)
-      continue
-    }
-    if (lowerRhs === 'preset' || lowerRhs === 'default') {
-      map.set(envKey, envKey === 'staging' ? destructiveOnlyPolicy : envKey === 'production' ? productionPresetPolicy : emptyPolicy)
-      continue
-    }
-    const next: Record<GuardableSafetyCategory, boolean> = { ...emptyPolicy }
-    for (const token of rhs.split(',')) {
-      const cat = token.trim() as GuardableSafetyCategory
-      if ((guardableSafetyCategories as readonly string[]).includes(cat)) {
-        next[cat] = true
-      }
-    }
-    map.set(envKey, next)
+const categoriesByName = new Map(guardableSafetyCategories.map(category => [category.toLowerCase(), category]))
+
+function customPolicy(tag: string, value: string): SafetyPolicy | string {
+  switch (value.toLowerCase()) {
+    case 'off':
+    case 'none': return emptyPolicy
+    case 'all':
+    case 'allwrites': return allWritesPolicy
+    case 'preset':
+    case 'default': return defaultEnvironmentSafetyPolicy(tag)
+    case 'productionlike': return productionPresetPolicy
+    case 'destructiveonly': return destructiveAndUnparsedPolicy
   }
-  return map
+  const policy = { ...emptyPolicy }
+  for (const part of value.split(',')) {
+    const token = part.trim()
+    if (!token) return `Enter a category for ${tag}.`
+    const category = categoriesByName.get(token.toLowerCase())
+    if (!category) return `Unknown category “${token.slice(0, 40)}” for ${tag}.`
+    policy[category] = true
+  }
+  return policy
+}
+
+/** Use the same grammar for Options, saved preferences and execution. One bad token invalidates its whole tag. */
+export function inspectCustomEnvironmentRules(raw: string | undefined) {
+  const policies = new Map<string, SafetyPolicy>()
+  const entries = new Map<string, string>()
+  const invalid = new Set<string>()
+  let problem: string | undefined
+  for (const [index, part] of (raw ?? '').split(/[;\n]/).entries()) {
+    const entry = part.trim()
+    if (!entry) continue
+    const eq = entry.indexOf('=')
+    const tag = environmentSchema.safeParse(eq < 0 ? entry : entry.slice(0, eq))
+    if (!tag.success) {
+      problem ??= `Rule ${index + 1} needs a valid environment tag.`
+      continue
+    }
+    const key = normalizeEnvironmentKey(tag.data)
+    if (invalid.has(key)) continue
+    const policy = eq < 0 ? `Use ${tag.data}= followed by a preset or categories.` : customPolicy(tag.data, entry.slice(eq + 1).trim())
+    if (typeof policy === 'string') {
+      problem ??= `Rule ${index + 1}. ${policy}`
+      invalid.add(key)
+      policies.delete(key)
+      entries.delete(key)
+      continue
+    }
+    policies.set(key, policy)
+    entries.set(key, entry)
+  }
+  return { policies, entries, problem }
+}
+
+export function parseCustomEnvironmentRules(raw: string | undefined): Map<string, SafetyPolicy> {
+  return inspectCustomEnvironmentRules(raw).policies
 }
 
 export interface SafetyPolicySettings {

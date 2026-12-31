@@ -180,6 +180,21 @@ describe('Options pages', () => {
 })
 
 describe('Options OK', () => {
+  it('identifies malformed environment rules on the safety field, accepting mixed case and presets', () => {
+    const key = 'queryExecution.safety.customEnvironmentRules'
+    for (const [text, problem] of [
+      ['Production=productionLike; Staging', /Staging/],
+      ['Production=destructiveDdl,misspelled', /misspelled/],
+      ['Production=', /Production/],
+      ['=allWrites', /tag/i],
+      ['Production=dynamicSql,,unparsed', /Production/]
+    ] as const) {
+      const result = validateDraft(set(draft, key, text))
+      expect(result).toEqual({ ok: false, errors: [{ key, page: 'queryExecution.safety', message: expect.stringMatching(problem) }] })
+    }
+    expect(validateDraft(set(draft, key, 'Production=destructiveDDL,DMLunscoped; QA=ProductionLike; Staging=destructiveOnly')).ok).toBe(true)
+  })
+
   it('names the bounds of an integer that is empty, not whole or out of range, first invalid field first in tree order', () => {
     let next = set(draft, 'objectExplorer.selectTopRows', '0')
     next = set(next, 'queryExecution.executionTimeout', '99999')

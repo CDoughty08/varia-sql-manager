@@ -124,7 +124,7 @@ const schemaPlan = {
 }
 const connections = [['Child.dtsx', 'file'], ['Mail', 'smtp']].map(([name, kind]) => ({ id: name, dtsId: `{${name}}`, name, kind, scope: 'package', packageId, propertyExpressions: [] }))
 
-async function mountDesigner(designer: 'Control Flow' | 'Data Flow', graph = nightly, items = 2, more: { readonly snapshot?: object; readonly studio?: object; readonly sessions?: PackageDesignerSessionStore; readonly view?: object; readonly variables?: object; readonly workbench?: object; /** Also mounts the Properties pane, beside the designer. */ readonly pane?: boolean; readonly bind?: (publish: (change: object) => void) => void } = {}) {
+async function mountDesigner(designer: 'Control Flow' | 'Data Flow', graph = nightly, items = 2, more: { readonly snapshot?: object; readonly studio?: object; readonly openScript?: () => Promise<unknown>; readonly sessions?: PackageDesignerSessionStore; readonly view?: object; readonly variables?: object; readonly workbench?: object; /** Also mounts the Properties pane, beside the designer. */ readonly pane?: boolean; readonly bind?: (publish: (change: object) => void) => void } = {}) {
   let width = 1000
   const height = 700, resized = new Set<() => void>()
   vi.stubGlobal('ResizeObserver', class {
@@ -161,7 +161,7 @@ async function mountDesigner(designer: 'Control Flow' | 'Data Flow', graph = nig
     keybindings: { subscribe, getRevision: () => 0, lookup: () => undefined, lookupWorkbench: () => undefined },
     platform: 'win32', commands: { execute: vi.fn() }, notifications: { notify: vi.fn(), dismissByKey: vi.fn(), dropActions: vi.fn() }, theme: constant({ active: { type: 'dark', colors: new Proxy({}, { get: () => '#888888' }) } }),
     connections: constant([]), settings: constant({ values: {} }), gestures: { ...constant({}), onGesture: subscribe, matches: () => false }, menuTargets: { register: (element: Element, provider: (element: Element, from: Element) => MenuTarget | null) => { menus.set(element, provider) } },
-    ssisPanes: { ...constant({}), location: () => 'grid' }, ssisEditorGroups: constant({ groups: [] }), panes: { location: () => 'grid' }, menus: { menuFor: constant(null) }, ssisDocuments: { ...constant({ documents: [] }), properties, columnLineage, packages: more.sessions, variables: { get: () => more.variables } },
+    ssisPanes: { ...constant({}), location: () => 'grid' }, ssisEditorGroups: constant({ groups: [] }), panes: { location: () => 'grid' }, menus: { menuFor: constant(null) }, ssisDocuments: { ...constant({ documents: [] }), openScript: more.openScript, properties, columnLineage, packages: more.sessions, variables: { get: () => more.variables } },
     ssisStudio: new Proxy(studio, { get: (target, key) => key in target ? target[key as string] : vi.fn().mockResolvedValue(undefined) }), ...more.workbench
   } as unknown as Workbench
   const host = document.body.appendChild(document.createElement('div')), root = createRoot(host)
@@ -701,10 +701,10 @@ describe.each(designers)('the $designer designer', ({ designer, toolbox, minimap
       const graph = () => controlFlow ? { ...nightly, executables: [scriptTask(), second(), ...disk.others.map(name => task(name, name, 'SendMail'))], precedenceConstraints: disk.lines, ...version() } : nightly
       if (child) vi.spyOn(window, 'open').mockReturnValue(child)
       const inWindow = child && { dialogWindows: true, attachWindow: (target: Window) => windows.add(target) }
-      const designerView = await mountDesigner(designer, graph() as SsisPackageGraphDto, 2, { pane: pane ?? false, ...(inWindow ? { workbench: inWindow } : {}), snapshot: { sharedScripts: shared }, ...(sessions ? { sessions } : {}), ...(guard ? { bind: guard.bind } : {}), studio: {
+      const designerView = await mountDesigner(designer, graph() as SsisPackageGraphDto, 2, { openScript, pane: pane ?? false, ...(inWindow ? { workbench: inWindow } : {}), snapshot: { sharedScripts: shared }, ...(sessions ? { sessions } : {}), ...(guard ? { bind: guard.bind } : {}), studio: {
         loadPackageGraph: async () => { await reading?.(); const read = graph(); if (disk.linked) await afterRead?.(); return read },
         loadDataFlow: async ({ taskId }: { taskId: string }) => { await reading?.(); const read = { ...flow, taskId, ...version(), components: taskId === flowId ? [scriptComponent(), second(), ...disk.others.map(name => component(name, 'Sort'))] : [flow.components[1]!] }; if (disk.linked) await afterRead?.(); return read },
-        linkSharedScript, ensureScriptExternalized, openScript, registerDirtyDocument, packageChangedOutside,
+        linkSharedScript, ensureScriptExternalized, registerDirtyDocument, packageChangedOutside,
         savePackageGraph: async ({ executables, precedenceConstraints, baseSha256 }: { executables: readonly { readonly objectName: string; readonly description?: string; readonly dtsId?: string }[]; precedenceConstraints: readonly SsisPrecedenceConstraintDto[]; baseSha256?: string }) => { sentIds.push(executables.map(item => item.dtsId)); await saving; disk.lines = precedenceConstraints.map(item => ({ ...item, id: '{line}', dtsId: '{line}', refId: item.refId || `Package.PrecedenceConstraints[${item.objectName}]` })); disk.name = executables[0]!.objectName; disk.dtsId ||= '{given}'; disk.second = executables[1]!.objectName; if (disk.secondDtsId === '') disk.secondDtsId = '{second}'; save(baseSha256, executables[1]!); return { ...graph(), ...version() } },
         saveDataFlow: async ({ components, baseSha256 }: { components: readonly { readonly name: string; readonly description?: string }[]; baseSha256?: string }) => { await saving; disk.name = components[0]!.name; disk.second = components[1]!.name; save(baseSha256, components[1]!); return { dataFlow: { ...flow, ...version(), components: [scriptComponent(), second()] } } },
         ...guard?.studio
@@ -790,7 +790,7 @@ describe.each(designers)('the $designer designer', ({ designer, toolbox, minimap
       await footer('Apply & Edit Script…')
       await vi.waitFor(() => expect(editor()).toBeNull())
       expect(linkSharedScript).toHaveBeenCalledTimes(1)
-      expect(openScript).toHaveBeenCalledWith(expect.objectContaining({ sourcePath: 'shared-scripts/Clean' }), expect.anything())
+      expect(openScript).toHaveBeenCalledWith(expect.objectContaining({ sourcePath: 'shared-scripts/Clean' }))
       // A shared script has its own tier and references.
       const [asked] = ensureScriptExternalized.mock.lastCall as unknown as [Record<string, unknown>]
       expect(asked.targetId).toBeTruthy()
@@ -1556,7 +1556,7 @@ describe.each(designers)('the $designer designer', ({ designer, toolbox, minimap
       await footer('Apply & Edit Script…')
       await vi.waitFor(() => expect(editor()).toBeNull())
       expect(linkSharedScript).toHaveBeenCalledTimes(1)
-      expect(openScript).toHaveBeenCalledWith(expect.objectContaining({ sourcePath: 'shared-scripts/Clean', targetId: '{given}' }), expect.anything())
+      expect(openScript).toHaveBeenCalledWith(expect.objectContaining({ sourcePath: 'shared-scripts/Clean', targetId: '{given}' }))
     })
 
     it.runIf(!controlFlow)('writes the place of a component that a link makes taller, once the link has ended', async () => {
@@ -1584,7 +1584,7 @@ describe.each(designers)('the $designer designer', ({ designer, toolbox, minimap
       await footer('Apply & Edit Script…')
       await vi.waitFor(() => expect(editor()).toBeNull())
       expect(linkSharedScript).toHaveBeenCalledTimes(1)
-      expect(openScript).toHaveBeenCalledWith(expect.objectContaining({ sourcePath: 'shared-scripts/Clean', scriptName: 'a' }), expect.anything())
+      expect(openScript).toHaveBeenCalledWith(expect.objectContaining({ sourcePath: 'shared-scripts/Clean', scriptName: 'a' }))
     })
 
     it('saves nothing for an item that is no longer on the canvas', async () => {
@@ -2965,7 +2965,7 @@ describe('an open editor with changes', () => {
     stubInspection()
     const scriptFlow = { ...flow, components: [component('s', 'ScriptComponent'), component('b', 'Aggregate')] }
     const { host, engine, press } = await mountDesigner(designer, scripts, 2, {
-      bind: guard.bind, studio: { ...guard.studio, savePackageGraph: savedPackage(), loadDataFlow: async () => scriptFlow, saveDataFlow: async (input: { readonly components: readonly { readonly id: string; readonly name: string }[] }) => ({ dataFlow: { ...scriptFlow, components: scriptFlow.components.map((item, index) => ({ ...item, name: input.components[index]!.name })) } }), openScript, ensureScriptExternalized }
+      openScript, bind: guard.bind, studio: { ...guard.studio, savePackageGraph: savedPackage(), loadDataFlow: async () => scriptFlow, saveDataFlow: async (input: { readonly components: readonly { readonly id: string; readonly name: string }[] }) => ({ dataFlow: { ...scriptFlow, components: scriptFlow.components.map((item, index) => ({ ...item, name: input.components[index]!.name })) } }), ensureScriptExternalized }
     })
     act(() => { if (designer === 'Data Flow') engine.options.dataFlow!.onSelectComponents(new Set(['s'])); else engine.options.onSelectNodes(new Set(['s'])) })
     const bar = (name: string) => act(async () => { [...host.querySelectorAll<HTMLButtonElement>('.ssis-selection-hud button')].find(button => button.textContent === name)!.click() })
@@ -2986,7 +2986,7 @@ describe('an open editor with changes', () => {
     expect(guard.asked).toHaveLength(3)
     expect(ensureScriptExternalized).not.toHaveBeenCalled()
     await bar('Edit Script…')
-    await vi.waitFor(() => expect(openScript).toHaveBeenCalledWith(expect.objectContaining({ scriptName: 'Print Twice' }), expect.anything()))
+    await vi.waitFor(() => expect(openScript).toHaveBeenCalledWith(expect.objectContaining({ scriptName: 'Print Twice' })))
     expect(editors()).toEqual([])
 
     // One without changes holds the script as it was before, so it does not stay behind either.
@@ -3558,6 +3558,25 @@ describe('an open editor with changes', () => {
     saveDataFlow: async (input: { readonly components: readonly { readonly name: string }[] }) => ({ dataFlow: { ...scriptFlow, components: scriptFlow.components.map((item, index) => ({ ...item, name: input.components[index]!.name })) } })
   })
 
+  it.each(['Control Flow', 'Data Flow'] as const)('opens a script tab from the %s canvas Edit Script command (F7)', async designer => {
+    const openScript = vi.fn(async () => ({}))
+    const legacy = vi.fn()
+    stubInspection()
+    const graph = { ...nightly, executables: [scriptTask, nightly.executables[1]!] }
+    const { host, engine } = await mountDesigner(designer, graph, 2, { openScript, studio: { ...scriptStudio(), openScript: legacy } })
+    act(() => {
+      if (designer === 'Data Flow') engine.options.dataFlow!.onSelectComponents(new Set(['s']))
+      else engine.options.onSelectNodes(new Set(['s']))
+    })
+    const id = host.querySelector('[data-ssis-controller-id]')?.getAttribute('data-ssis-controller-id') ?? packageId
+    await act(async () => { getSsisCanvasController(id)!.editScript!() })
+    await vi.waitFor(() => expect(openScript).toHaveBeenCalledWith(expect.objectContaining({
+      packageId, sourcePath: 'scripts/Print', targetId: designer === 'Data Flow' ? scriptFlow.components[0]!.refId : scriptTask.dtsId,
+      kind: designer === 'Data Flow' ? 'scriptComponent' : 'scriptTask'
+    })))
+    expect(legacy).not.toHaveBeenCalled()
+  })
+
   it.each([
     ['Control Flow', 'nowhere'], ['Control Flow', 'the same editor'], ['Control Flow', 'another editor'],
     ['Data Flow', 'nowhere'], ['Data Flow', 'the same editor'], ['Data Flow', 'another editor']
@@ -3565,7 +3584,7 @@ describe('an open editor with changes', () => {
     const guard = asking(), opening = later(), openScript = vi.fn(() => opening.done)
     stubInspection()
     const graph = { ...nightly, executables: [scriptTask, nightly.executables[1]!] }
-    const { host, press } = await mountDesigner(designer, graph, 2, { bind: guard.bind, studio: { ...guard.studio, ...scriptStudio(), openScript } })
+    const { host, press } = await mountDesigner(designer, graph, 2, { openScript, bind: guard.bind, studio: { ...guard.studio, ...scriptStudio() } })
     const label = designer === 'Data Flow' ? 'Script Component Name' : 'Script Task Name'
     await openScriptEditor(host, 's', 'Print Again')
     await press('Apply & Edit Script')
@@ -3590,7 +3609,7 @@ describe('an open editor with changes', () => {
     const guard = asking(), saving = later(), update = vi.fn(() => saving.done.then(() => ({ ok: true, value: {} })))
     stubInspection()
     ;(window as unknown as { varia: { ssisStudio: object } }).varia.ssisStudio = { ...(window as unknown as { varia: { ssisStudio: object } }).varia.ssisStudio, updateScriptManifestReferences: update }
-    const { host } = await mountDesigner(designer, { ...nightly, executables: [scriptTask, nightly.executables[1]!] }, 2, { bind: guard.bind, studio: { ...guard.studio, ...scriptStudio(), openScript: async () => {} } })
+    const { host } = await mountDesigner(designer, { ...nightly, executables: [scriptTask, nightly.executables[1]!] }, 2, { openScript: async () => {}, bind: guard.bind, studio: { ...guard.studio, ...scriptStudio() } })
     const label = designer === 'Data Flow' ? 'Script Component Name' : 'Script Task Name'
     await openScriptEditor(host, 's', 'Print Again')
     const tab = (name: string) => act(async () => { [...editors()[0]!.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(item => item.textContent?.includes(name))!.click() })

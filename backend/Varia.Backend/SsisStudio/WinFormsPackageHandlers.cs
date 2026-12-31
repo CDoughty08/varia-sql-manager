@@ -72,16 +72,30 @@ internal sealed class ReadPackageXmlHandler(SsisStudioWorkspaceState state) : IS
         if (!resolvedPkg.EndsWith(".dtsx", StringComparison.OrdinalIgnoreCase))
             throw new RequestException("INVALID_PARAMS", "Package path must end with .dtsx.");
 
-        string PrepareForExecution(DtsxPackage package, string original)
+        string PrepareForExecution(DtsxPackage package, string original, bool preserveUserKey)
         {
             // Editors also read package XML. Only the live Run/Validate callers supply a script list.
-            if (args.CompiledScripts is null) return original;
+            if (args.CompiledScripts is null && !args.UseConnectionPasswords) return original;
             var compiled = SsisDeployService.LoadCompiledScriptInputs(canonicalRoot, args.CompiledScripts);
             IspacBuilder.PrepareScriptsForExecution(canonicalRoot, resolvedPkg, package, compiled,
                 args.ForLocalDotNet ? ScriptExecutionTarget.LocalDotNet : ScriptExecutionTarget.Windows);
-            var snapshot = compiled is null ? original : DtsxSerializer.Write(package, DtsxSaveMode.MixedTeam, stripSensitive: false);
+            var changed = compiled is not null;
+            if (args.UseConnectionPasswords && !preserveUserKey)
+            {
+                var packageRelativePath = Path.GetRelativePath(canonicalRoot, resolvedPkg).Replace('\\', '/');
+                foreach (var connection in package.ConnectionManagers)
+                {
+                    var merged = SsisConnectionSecretHelper.ExecutionConnectionString(
+                        state, args.SolutionSessionId, args.ProjectKey, connection, null, packageRelativePath);
+                    if (merged is null) continue;
+                    connection.StripSensitive();
+                    connection.ConnectionString = merged;
+                    changed = true;
+                }
+            }
+            var snapshot = changed ? DtsxSerializer.Write(package, DtsxSaveMode.MixedTeam, stripSensitive: false) : original;
             if (snapshot.Length > MaxXmlChars)
-                throw new RequestException("RESPONSE_TOO_LARGE", "Package XML with compiled scripts exceeds the in-memory transfer limit.");
+                throw new RequestException("RESPONSE_TOO_LARGE", "Package XML for execution exceeds the in-memory transfer limit.");
             return snapshot;
         }
 
@@ -130,7 +144,7 @@ internal sealed class ReadPackageXmlHandler(SsisStudioWorkspaceState state) : IS
                 PackageName: parsedUserKey.ObjectName,
                 ProtectionLevel: effectiveUserKeyProt.ToString(),
                 CleanGitMode: !hasDesignTimeUserKey,
-                PackageXml: PrepareForExecution(parsedUserKey, xml),
+                PackageXml: PrepareForExecution(parsedUserKey, xml, preserveUserKey: true),
                 FileSha256: fileSha256));
         }
 
@@ -167,7 +181,7 @@ internal sealed class ReadPackageXmlHandler(SsisStudioWorkspaceState state) : IS
             PackageName: parsed.ObjectName,
             ProtectionLevel: parsed.ProtectionLevel.ToString(),
             CleanGitMode: !hasDesignTime,
-            PackageXml: PrepareForExecution(parsed, xml),
+            PackageXml: PrepareForExecution(parsed, xml, WinFormsProtectionInspector.IsUserKey(parsed.ProtectionLevel)),
             FileSha256: fileSha256);
         return Task.FromResult<object>(result);
     }

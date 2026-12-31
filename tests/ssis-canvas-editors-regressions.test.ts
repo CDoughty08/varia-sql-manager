@@ -592,6 +592,26 @@ describe('UI-133: Flat File and OLE DB editors filter connections without wrong-
     }
   })
 
+  it('uses the package reference for both connection attributes when applying an OLE DB selection', () => {
+    for (const role of ['Source', 'Destination'] as const) {
+      const onApply = vi.fn()
+      const host = mount(createElement(OleDbEditor, {
+        component: makeDfComp(`ole-${role}`, `OLE ${role}`, role, `OleDb${role}`),
+        upstreamColumns: [],
+        connections: [{ ...dbConn, scope: 'package' }],
+        onApply,
+        onCancel: vi.fn()
+      }))
+      const ref = `Package.ConnectionManagers[${dbConn.name}]`
+      const picker = host.querySelector<HTMLSelectElement>('select[aria-label$="Connection Manager"]')!
+      act(() => { setField(picker, ref) })
+      act(() => { [...host.querySelectorAll('button')].find(button => button.textContent === 'Apply Changes')!.click() })
+      expect(onApply.mock.calls[0]![0].connections).toEqual([
+        { name: 'OleDbConnection', connectionManagerId: ref, connectionManagerRefId: ref }
+      ])
+    }
+  })
+
   it('offers the stored connection by its name while another one is chosen, and gives it back as it was', () => {
     const adoConn: SsisConnectionManagerView = { ...dbConn, id: 'conn-ado', dtsId: '{ADO-1}', name: 'WarehouseAdo', kind: 'adonet', creationName: 'ADO.NET' }
     for (const [kind, name, offered] of [['FlatFile', 'FlatFileConnection', ffConn], ['OleDb', 'OleDbConnection', dbConn]] as const) for (const role of ['Source', 'Destination'] as const) {

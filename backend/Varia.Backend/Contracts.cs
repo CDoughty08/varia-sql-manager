@@ -2726,7 +2726,8 @@ internal sealed record SsisStudioReadPackageXmlArgs(
     bool AllowUserKeyForLocalHost = false,
     bool AllowUserKeyForRemoteApp = false,
     List<SsisStudioCompiledScriptRefDto>? CompiledScripts = null,
-    bool ForLocalDotNet = false);
+    bool ForLocalDotNet = false,
+    bool UseConnectionPasswords = false);
 internal sealed record SsisStudioReadPackageXmlResult(
     string PackageName,
     string ProtectionLevel,
@@ -3254,7 +3255,8 @@ internal sealed record SsisStudioBuildValidationProjectStreamArgs(
     int? InlineMaxBytes = null,
     bool AllowUserKeyForLocalHost = false,
     List<SsisStudioCompiledScriptRefDto>? CompiledScripts = null,
-    bool ForLocalDotNet = false);
+    bool ForLocalDotNet = false,
+    bool UseConnectionPasswords = false);
 internal sealed record SsisStudioBuildValidationProjectStreamResult(
     string ProjectName,
     string PackageEntryName,

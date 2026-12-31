@@ -45,7 +45,29 @@ public static class IspacBuilder
     public static IReadOnlyList<string> BuildToStream(
         IspacBuildRequest request,
         Stream outputStream,
-        ISsisPasswordCrypto? crypto = null)
+        ISsisPasswordCrypto? crypto = null) =>
+        BuildToStreamCore(request, outputStream, crypto, null);
+
+    /// <summary>Returns an in-memory override for a project .conmgr or an embedded package manager.</summary>
+    public delegate string? ExecutionConnectionStringResolver(
+        ConnectionManagerDocument connection, string? connectionRelativePath, string? packageRelativePath);
+
+    /// <summary>
+    /// Only live Run/Validate can restore SQL passwords after ServerStorage stripping. Never offer
+    /// this override to file builds, package exports, or callers writing a general-purpose stream.
+    /// </summary>
+    public static IReadOnlyList<string> BuildExecutionStream(
+        IspacBuildRequest request,
+        MemoryStream outputStream,
+        ExecutionConnectionStringResolver resolveConnectionString,
+        ISsisPasswordCrypto? crypto = null) =>
+        BuildToStreamCore(request, outputStream, crypto, resolveConnectionString);
+
+    private static IReadOnlyList<string> BuildToStreamCore(
+        IspacBuildRequest request,
+        Stream outputStream,
+        ISsisPasswordCrypto? crypto,
+        ExecutionConnectionStringResolver? resolveConnectionString)
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(outputStream);
@@ -61,7 +83,8 @@ public static class IspacBuilder
             request.CleanGitStripDesignTime,
             crypto ?? SsisPasswordCryptoProvider.LargePackageInstance,
             request.AllowUserKeyForLocalHost,
-            request.ScriptTarget);
+            request.ScriptTarget,
+            resolveConnectionString);
 
         WriteDeterministicOpcArchive(
             outputStream,
@@ -250,7 +273,8 @@ public static class IspacBuilder
         bool cleanGitStripDesignTime,
         ISsisPasswordCrypto passwordCrypto,
         bool allowUserKeyForLocalHost = false,
-        ScriptExecutionTarget? scriptTarget = null)
+        ScriptExecutionTarget? scriptTarget = null,
+        ExecutionConnectionStringResolver? resolveConnectionString = null)
     {
         var canonicalRoot = SsisPathGuard.CanonicalizeRoot(solutionRoot);
         var resolvedProjectPath = SsisPathGuard.ResolveContainedPath(canonicalRoot, projectPath);
@@ -363,7 +387,10 @@ public static class IspacBuilder
             {
                 var connDoc = ConnectionManagerSerializer.ParseElement(
                     connXDoc.Root ?? throw new SsisCoreException(SsisErrorCodes.InvalidFormat, "Empty .conmgr XML document."));
-                finalConnXml = ApplyProtectionToConnectionManager(connDoc, targetProtectionLevel, outputPassword, cipherAlgorithm, passwordCrypto);
+                finalConnXml = resolveConnectionString is not null && targetProtectionLevel == SsisProtectionLevel.ServerStorage
+                    ? ConnectionManagerSerializer.Write(connDoc, stripSensitive: true,
+                        resolveConnectionString(connDoc, SsisPathGuard.NormalizeRelativeSsisPath(connEntry.RelativePath), null))
+                    : ApplyProtectionToConnectionManager(connDoc, targetProtectionLevel, outputPassword, cipherAlgorithm, passwordCrypto);
             }
             var entryName = Path.GetFileName(connFull);
             if (!conmgrs.TryAdd(entryName, finalConnXml))
@@ -467,7 +494,16 @@ public static class IspacBuilder
             else
             {
                 pkg.ProtectionLevel = targetProtectionLevel;
-                finalPkgXml = ApplyProtectionToPackage(pkg, saveMode, targetProtectionLevel, outputPassword, cipherAlgorithm, passwordCrypto);
+                if (resolveConnectionString is not null && targetProtectionLevel == SsisProtectionLevel.ServerStorage)
+                {
+                    var packageRelativePath = SsisPathGuard.NormalizeRelativeSsisPath(pkgEntry.RelativePath);
+                    finalPkgXml = DtsxSerializer.Write(pkg, saveMode, stripSensitive: true,
+                        conn => resolveConnectionString(conn, null, packageRelativePath));
+                }
+                else
+                {
+                    finalPkgXml = ApplyProtectionToPackage(pkg, saveMode, targetProtectionLevel, outputPassword, cipherAlgorithm, passwordCrypto);
+                }
             }
 
             if (!packages.TryAdd(pkgFileName, finalPkgXml))
@@ -571,7 +607,8 @@ public static class IspacBuilder
             entry.LastWriteTime = IspacLimits.CanonicalEntryTimestamp;
             using var entryStream = entry.Open();
             var bytes = Utf8NoBom.GetBytes(content);
-            entryStream.Write(bytes, 0, bytes.Length);
+            try { entryStream.Write(bytes, 0, bytes.Length); }
+            finally { CryptographicOperations.ZeroMemory(bytes); }
         }
     }
 

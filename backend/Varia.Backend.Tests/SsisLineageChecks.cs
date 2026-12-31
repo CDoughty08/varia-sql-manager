@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Xml.Linq;
 using Varia.Backend.Protocol;
 using Varia.Backend.SsisStudio;
 using Varia.Ssis.Core;
@@ -20,6 +21,7 @@ internal static class SsisLineageChecks
         CheckCycleDetectionAndBrokenDiagnostics(check);
         CheckSharedColumnFlow(check);
         CheckPipelineEditorPreservesUnknownXml(check);
+        CheckNativeDataFlowMetadata(check);
         await CheckLoadSaveAndCleanGitIsolationAsync(check, json);
         await CheckMetadataRefreshTrustProvidersFlatFileAndEncryptionAsync(check, json);
         await CheckRound1RegressionsAsync(check, json);
@@ -404,6 +406,134 @@ internal static class SsisLineageChecks
             "Unknown component XML attribute preserved verbatim across round-trip");
         check(serialized.Contains("OLE DB Source Customers", StringComparison.Ordinal), "Renamed component persisted in XML");
         check(serialized.Contains("Microsoft.RowCount", StringComparison.Ordinal), "Added component persisted in XML");
+    }
+
+    private static void CheckNativeDataFlowMetadata(Action<bool, string> check)
+    {
+        // The editable fields sent by the toolbox and editors, without any native component defaults.
+        var package = DtsxSerializer.Parse(BuildRichPipelinePackageXml());
+        var task = package.Executables.Single();
+        task.DataFlow!.Components.Clear();
+        task.DataFlow.Paths.Clear();
+        const string source = @"Package\DFT Load Customers\Read";
+        const string derived = @"Package\DFT Load Customers\Compute";
+        const string destination = @"Package\DFT Load Customers\Write";
+        const string output = source + ".Outputs[OLE DB Source Output]";
+        const string amount = output + ".Columns[Amount]";
+        const string computed = derived + ".Outputs[Derived Column Output]";
+        const string input = destination + ".Inputs[OLE DB Destination Input]";
+        const string external = input + ".ExternalColumns[Total]";
+        const string manager = "Package.ConnectionManagers[SalesDB]";
+        const string projectId = "{22222222-2222-2222-2222-222222222222}:external";
+        DataFlowComponentEdit[] edits =
+        [
+            new(source, source, "Read", "Microsoft.OLEDBSource", null,
+                Properties: [new("AccessMode", "2", "System.Int32"), new("SqlCommand", "SELECT 1 AS Amount", "System.String")],
+                Connections: [new("OleDbConnection", ConnectionManagerId: "{11111111-2222-3333-4444-555555555555}", ConnectionManagerRefId: manager)],
+                OutputDetails: [
+                    new(output, "OLE DB Source Output", false, output, OutputColumns: [
+                        new("Amount", LineageId: amount, DataType: "i4"),
+                        new("Other", DataType: "wstr", Length: 20)]),
+                    new(source + ".Outputs[OLE DB Source Error Output]", "OLE DB Source Error Output", true,
+                        OutputColumns: [new("ErrorCode", DataType: "i4"), new("ErrorColumn", DataType: "i4")])]),
+            new(derived, derived, "Compute", "Microsoft.DerivedColumn", null,
+                OutputDetails: [new(computed, "Derived Column Output", false, computed, OutputColumns: [
+                    new("Doubled", DataType: "i4", Properties: [new("Expression", "[Amount] * 2", "System.String")]),
+                    new("Copy", DataType: "i4", Properties: [new("Expression", "#{" + amount + "}", "System.String")]),
+                    new("Literal", DataType: "wstr", Length: 10, Properties: [new("Expression", "\"[Other]\"", "System.String")])]),
+                    new(derived + ".Outputs[Derived Column Error Output]", "Derived Column Error Output", true)]),
+            new(destination, destination, "Write", "Microsoft.OLEDBDestination", null,
+                Connections: [new("OleDbConnection", ConnectionManagerId: projectId, ConnectionManagerRefId: "Project.ConnectionManagers[DW]")],
+                InputDetails: [new(input, "OLE DB Destination Input", input,
+                    InputColumns: [new("Doubled", LineageId: computed + ".Columns[Doubled]", ExternalMetadataColumnId: external)],
+                    ExternalMetadataColumns: [new("Total", RefId: external)])])
+        ];
+        DataFlowPathEdit[] paths =
+        [
+            new("P1", "P1", "First", output, derived + ".Inputs[Derived Column Input]"),
+            new("P2", "P2", "Second", computed, input)
+        ];
+        DataFlowPipelineEditor.MergePipelineEdits(task, edits, paths);
+        var saved = DtsxSerializer.Write(package, DtsxSaveMode.CleanGit);
+        var components = XDocument.Parse(saved).Descendants("component").ToArray();
+        var read = components[0];
+        var compute = components[1];
+        var write = components[2];
+        check((string?)read.Descendants("connection").Single().Attribute("connectionManagerID") == manager
+            && (string?)write.Descendants("connection").Single().Attribute("connectionManagerID") == projectId,
+            "Data Flow save repairs a stale package GUID and preserves external project IDs");
+        check(components.All(c => (bool?)c.Attribute("usesDispositions") == true)
+            && (string?)read.Attribute("version") == "7" && (string?)write.Attribute("version") == "4"
+            && read.Descendants("property").Any(p => (string?)p.Attribute("name") == "ParameterMapping")
+            && compute.Descendants("output").All(o => (int?)o.Attribute("exclusionGroup") == 1),
+            "SSIS adapter versions, required properties, dispositions and synchronized exclusion groups are present");
+        var first = read.Descendants("outputColumn").First();
+        var metadata = read.Descendants("externalMetadataColumn").First();
+        check((string?)first.Attribute("externalMetadataColumnId") == (string?)metadata.Attribute("refId")
+            && (string?)metadata.Attribute("dataType") == "i4" && (string?)first.Attribute("errorRowDisposition") == "FailComponent",
+            "Source columns link to typed external metadata and specify a row disposition");
+        var errors = read.Descendants("output").Single(o => (bool?)o.Attribute("isErrorOut") == true).Descendants("outputColumn").ToArray();
+        check(errors.Select(c => (string?)c.Attribute("name")).SequenceEqual(["Amount", "Other", "ErrorCode", "ErrorColumn"])
+            && (string?)errors[0].Attribute("lineageId") != amount && (int?)errors[1].Attribute("length") == 20
+            && (int?)errors[2].Attribute("specialFlags") == 1 && (int?)errors[3].Attribute("specialFlags") == 2,
+            "Source error output has independent copies of data columns plus the two native error flags");
+        var reference = compute.Descendants("inputColumn").Single();
+        check((string?)reference.Attribute("lineageId") == amount && (string?)reference.Attribute("cachedDataType") == "i4"
+            && compute.Descendants("property").Any(p => (bool?)p.Attribute("containsID") == true),
+            "Derived Column uses just the referenced incoming columns and recognizes native lineage expressions");
+        check((string?)write.Descendants("inputColumn").Single().Attribute("cachedDataType") == "i4"
+            && (string?)write.Descendants("externalMetadataColumn").Single().Attribute("dataType") == "i4",
+            "Manually mapped destination columns inherit the upstream type on both sides of the mapping");
+
+        var reopened = DtsxSerializer.Parse(saved).Executables.Single();
+        DataFlowPipelineEditor.MergePipelineEdits(reopened, edits, paths);
+        var adapter = reopened.DataFlow!.Components[0];
+        var error = adapter.Outputs.Single(o => o.IsErrorOut);
+        var previous = error.OutputColumns.Single(c => c.Name == "Amount");
+        check(previous.LineageId == (string?)errors[0].Attribute("lineageId") && error.OutputColumns.Count == 4,
+            "Saving the same edits again does not duplicate error metadata or change error lineage");
+        DataFlowPipelineEditor.ApplyRefreshedColumns(adapter, [
+            new("", "Amount", "i8", null, null, null, null),
+            new("", "ErrorCode", "str", 8, null, null, 1252)]);
+        check(error.OutputColumns.Contains(previous) && previous.DataType == "i8" && error.OutputColumns.Count == 4
+            && error.OutputColumns.Select(c => c.RefId).Distinct().Count() == 4
+            && error.OutputColumns.Single(c => c.Name == "ErrorCode").CodePage == 1252,
+            "Refresh updates the error row, even when a query returns a column named ErrorCode");
+        var original = adapter.Outputs.Single(o => !o.IsErrorOut).OutputColumns.Single(c => c.Name == "Amount");
+        var originalExternal = original.ExternalMetadataColumnId;
+        DataFlowPipelineEditor.ApplyRefreshedColumns(adapter, [
+            new("", "amount", "i4", null, null, null, null), new("", "Amount", "i8", null, null, null, null)]);
+        check(original.Name == "Amount" && original.LineageId == amount && original.ExternalMetadataColumnId == originalExternal
+            && previous.Name == "Amount" && error.OutputColumns.Single(c => c.Name == "Amount") == previous,
+            "A new lowercase alias appearing first cannot take the original column or error lineage on refresh");
+
+        // A join can deliver the same display name twice under distinct lineages. Keep both
+        // references when the expression uses both, including on the next metadata refresh.
+        const string otherAmount = output + ".Columns[SecondAmount]";
+        var outputs = edits[0].OutputDetails!.ToArray();
+        outputs[0] = outputs[0] with { OutputColumns = [
+            new("Amount", RefId: amount, LineageId: amount, DataType: "i4"),
+            new("amount", RefId: otherAmount, LineageId: otherAmount, DataType: "i8")] };
+        edits[0] = edits[0] with { OutputDetails = outputs };
+        var computedOutputs = edits[1].OutputDetails!.ToArray();
+        computedOutputs[0] = computedOutputs[0] with { OutputColumns = [
+            new("Doubled", DataType: "i4", Properties: [new("Expression", "#{" + amount + "} + #{" + otherAmount + "}", "System.String")])] };
+        edits[1] = edits[1] with { OutputDetails = computedOutputs };
+        DataFlowPipelineEditor.MergePipelineEdits(reopened, edits, paths);
+        var inputs = reopened.DataFlow.Components[1].Inputs.Single().InputColumns;
+        check(inputs.Select(c => c.LineageId).ToHashSet().SetEquals([amount, otherAmount])
+            && inputs.Select(c => c.RefId).Distinct(StringComparer.OrdinalIgnoreCase).Count() == 2,
+            "Derived Column assigns distinct references to identically named incoming columns");
+        DataFlowPipelineEditor.ApplyRefreshedColumns(adapter, [
+            new("", "Amount", "i4", null, null, null, null), new("", "amount", "i8", null, null, null, null),
+            new("", "Added", "i4", null, null, null, null)]);
+        var primary = adapter.Outputs.Single(o => !o.IsErrorOut);
+        check(primary.OutputColumns.Select(c => c.LineageId).Distinct(StringComparer.OrdinalIgnoreCase).Count() == 3
+            && primary.ExternalMetadataColumns.Select(c => c.RefId).Distinct(StringComparer.OrdinalIgnoreCase).Count() == 3
+            && error.OutputColumns.Select(c => c.RefId).Distinct(StringComparer.OrdinalIgnoreCase).Count() == 5
+            && error.OutputColumns.Single(c => c.Name == "Amount").DataType == "i4"
+            && error.OutputColumns.Single(c => c.Name == "amount").DataType == "i8",
+            "Refresh matches each case-variant column once on the primary and error outputs");
     }
 
     private static async Task CheckLoadSaveAndCleanGitIsolationAsync(Action<bool, string> check, JsonSerializerOptions json)
