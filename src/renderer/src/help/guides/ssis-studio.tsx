@@ -40,6 +40,7 @@ export default function SsisStudioGuide({ documentId }: GuideProps) {
       <p>Use <strong>Save</strong> on the package toolbar to include Data Flow changes. <strong>Save Data Flow</strong> saves the flow on screen and the one you edited in an open component editor. If Properties stays on another open package, use its footer to save changes to that package.</p>
       <p>For a SQL Server connection manager, choose <strong>True</strong> for <strong>Encrypt Connection (TLS)</strong> and <strong>False</strong> for <strong>Trust Server Certificate</strong> to require encryption and check the server certificate. For older OLE DB connections, review these settings and save the connection manager again to apply them.</p>
       <p>If SSIS cannot find a package connection saved with an older version of Varia, select it again in the Data Flow component editor and save the package. For Script Component, use <strong>Connections</strong>. Use <strong>Refresh Metadata</strong> on an OLE DB source before mapping columns so Varia can save the types needed by Derived Column and the destination.</p>
+      <p>Drag <strong>ADO.NET Source</strong> or <strong>ADO.NET Destination</strong> onto the Data Flow. The canvas uses <strong>ADO NET</strong> without a dot so SSIS can load it. Set the connection and columns in Visual Studio before running the package.</p>
       <SsisToolboxAndSchemaVisual />
     </>,
     reuse: <>

@@ -11,6 +11,7 @@
 - After a crash, **Recover Selected** restores later edits in the matching query tab and keeps its file link. You can undo the replacement in one step. AutoRecover skips identical copies.
 - Data Viewer opens Save for long Data Flow path names by shortening the suggested export file name. The path label stays intact.
 - SSIS can load Data Flows saved with package connections, including those chosen in Script Component. Varia also saves the column and error metadata SSIS needs for OLE DB sources, Derived Column and OLE DB destinations.
+- SSIS can now load packages with **ADO.NET Source** or **ADO.NET Destination** added from the Data Flow Toolbox.
 - BigQuery connections show the exact saved **Maximum Bytes Billed** limit, including fractions of a MiB.
 - Results sort SQL Server `_BIN2` text by code point. Filters and comparisons distinguish values that differ by a soft hyphen or a zero-width space.
 - Connect points to **Server Name** before loading databases, testing, saving or connecting when a SQL Server name is missing.
