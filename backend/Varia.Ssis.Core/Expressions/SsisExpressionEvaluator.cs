@@ -1,6 +1,5 @@
 using System.Data.SqlTypes;
 using System.Globalization;
-using System.Numerics;
 using System.Text;
 
 namespace Varia.Ssis.Core.Expressions;
@@ -407,7 +406,7 @@ public static class SsisExpressionEngine
             var targetType = binding.Value.DataType;
             if (targetType.Kind != SsisDataTypeKind.Unknown && assigned.DataType != targetType)
             {
-                var coerced = CastValue(assigned, targetType, node.Value);
+                var coerced = CastValue(assigned, targetType, node.Value, assignment: true);
                 if (coerced is null) return null;
                 assigned = coerced.Value;
             }
@@ -454,30 +453,23 @@ public static class SsisExpressionEngine
                 };
             }
 
-            if (node.Operator is "+" or "-")
+            if (node.Operator == "-")
             {
-                if (!val.DataType.IsNumeric)
+                if (!val.DataType.IsNumeric || val.DataType.IsUnsignedIntegral)
                 {
-                    AddError(SsisExpressionDiagnosticCodes.TypeMismatch, $"Unary '{node.Operator}' requires a numeric operand, got {val.DataType.ToSsisString()}.", node);
+                    AddError(SsisExpressionDiagnosticCodes.TypeMismatch, $"Unary '-' requires a signed numeric operand, got {val.DataType.ToSsisString()}.", node);
                     return null;
                 }
                 if (val.IsNull) return SsisValue.Null(val.DataType);
-                if (node.Operator == "+") return val;
 
                 try
                 {
                     return val.RawValue switch
                     {
-                        sbyte v => SsisValue.FromI4(-v),
-                        short v => SsisValue.FromI4(-v),
-                        int v => v == int.MinValue ? SsisValue.FromI8(-(long)v) : SsisValue.FromI4(-v),
-                        long v => checked(SsisValue.FromI8(-v)),
-                        byte v => SsisValue.FromI4(-v),
-                        ushort v => SsisValue.FromI4(-v),
-                        uint v => SsisValue.FromI8(-(long)v),
-                        ulong v when v <= (ulong)long.MaxValue => SsisValue.FromI8(-(long)v),
-                        ulong v when v == 9_223_372_036_854_775_808UL => SsisValue.FromI8(long.MinValue),
-                        ulong => throw new OverflowException(),
+                        sbyte v => new SsisValue(val.DataType, checked((sbyte)-v)),
+                        short v => new SsisValue(val.DataType, checked((short)-v)),
+                        int v => SsisValue.FromI4(checked(-v)),
+                        long v => SsisValue.FromI8(checked(-v)),
                         float v => new SsisValue(SsisDataType.R4, -v),
                         double v => SsisValue.FromR8(-v),
                         decimal v => new SsisValue(val.DataType, -v),
@@ -590,7 +582,7 @@ public static class SsisExpressionEngine
                     }
                     if (leftType.Value.IsNumeric && rightType.Value.IsNumeric)
                     {
-                        return PromoteNumeric(leftType.Value, rightType.Value);
+                        return PromoteNumeric(leftType.Value, rightType.Value, bin.Operator);
                     }
                     return leftType.Value.Kind != SsisDataTypeKind.Unknown ? leftType.Value : rightType.Value;
                 }
@@ -839,7 +831,12 @@ public static class SsisExpressionEngine
                 return null;
             }
 
-            var promoted = PromoteNumeric(l.DataType, r.DataType);
+            var promoted = PromoteNumeric(l.DataType, r.DataType, op);
+            if (op == "%" && (!l.DataType.IsIntegral || !r.DataType.IsIntegral))
+            {
+                AddError(SsisExpressionDiagnosticCodes.TypeMismatch, "The remainder operator requires integer operands.", node);
+                return null;
+            }
             if (l.IsNull || r.IsNull) return SsisValue.Null(promoted);
 
             try
@@ -848,7 +845,7 @@ public static class SsisExpressionEngine
                 {
                     var dl = ToDouble(l);
                     var dr = ToDouble(r);
-                    if (op is "/" or "%" && dr == 0d)
+                    if (op == "/" && dr == 0d)
                     {
                         AddError(SsisExpressionDiagnosticCodes.DivideByZero, "Division by zero.", node);
                         return null;
@@ -859,7 +856,6 @@ public static class SsisExpressionEngine
                         "-" => dl - dr,
                         "*" => dl * dr,
                         "/" => dl / dr,
-                        "%" => dl % dr,
                         _ => 0d
                     };
                     if (!double.IsFinite(res))
@@ -872,70 +868,30 @@ public static class SsisExpressionEngine
 
                 if (promoted.IsDecimalLike)
                 {
-                    var useHighPrecision = l.RawValue is SqlDecimal || r.RawValue is SqlDecimal || (promoted.Precision ?? 18) > 28;
-                    if (useHighPrecision)
+                    // SqlDecimal implements the precision and scale rules for each operator. Preserve
+                    // declared operand widths, even when a small value would fit in fewer digits.
+                    var left = NumericOperand(l);
+                    var right = NumericOperand(r);
+                    if (op is "/" or "%" && right == 0)
                     {
-                        var sl = ToSqlDecimal(l);
-                        var sr = ToSqlDecimal(r);
-                        if (op is "/" or "%" && sr == 0)
-                        {
-                            AddError(SsisExpressionDiagnosticCodes.DivideByZero, "Division by zero.", node);
-                            return null;
-                        }
-                        var sres = op switch
-                        {
-                            "+" => sl + sr,
-                            "-" => sl - sr,
-                            "*" => sl * sr,
-                            "/" => sl / sr,
-                            "%" => SqlDecimalRemainder(sl, sr),
-                            _ => new SqlDecimal(0)
-                        };
-                        var resultType = SsisDataType.Numeric(sres.Precision, sres.Scale);
-                        return new SsisValue(resultType, sres);
+                        AddError(SsisExpressionDiagnosticCodes.DivideByZero, "Division by zero.", node);
+                        return null;
                     }
-
-                    try
+                    var result = op switch
                     {
-                        var ml = Convert.ToDecimal(l.RawValue, CultureInfo.InvariantCulture);
-                        var mr = Convert.ToDecimal(r.RawValue, CultureInfo.InvariantCulture);
-                        if (op is "/" or "%" && mr == 0m)
-                        {
-                            AddError(SsisExpressionDiagnosticCodes.DivideByZero, "Division by zero.", node);
-                            return null;
-                        }
-                        var res = op switch
-                        {
-                            "+" => ml + mr,
-                            "-" => ml - mr,
-                            "*" => ml * mr,
-                            "/" => ml / mr,
-                            "%" => ml % mr,
-                            _ => 0m
-                        };
-                        return new SsisValue(promoted, res);
-                    }
-                    catch (OverflowException)
-                    {
-                        // Promote seamlessly to 38-digit SqlDecimal before declaring overflow.
-                        var sl = ToSqlDecimal(l);
-                        var sr = ToSqlDecimal(r);
-                        if (op is "/" or "%" && sr == 0)
-                        {
-                            AddError(SsisExpressionDiagnosticCodes.DivideByZero, "Division by zero.", node);
-                            return null;
-                        }
-                        var sres = op switch
-                        {
-                            "+" => sl + sr,
-                            "-" => sl - sr,
-                            "*" => sl * sr,
-                            "/" => sl / sr,
-                            "%" => SqlDecimalRemainder(sl, sr),
-                            _ => new SqlDecimal(0)
-                        };
-                        return new SsisValue(SsisDataType.Numeric(sres.Precision, sres.Scale), sres);
-                    }
+                        "+" => left + right,
+                        "-" => left - right,
+                        "*" => left * right,
+                        "/" => left / right,
+                        // Only mixed signed / unsigned integer operands can reach this case.
+                        "%" => new SqlDecimal(left.Value % right.Value),
+                        _ => throw new InvalidOperationException()
+                    };
+                    if (l.DataType.Kind == SsisDataTypeKind.Cy && r.DataType.Kind == SsisDataTypeKind.Cy)
+                        return CastValue(SsisValue.FromSqlDecimal(result), SsisDataType.Cy, node);
+                    return result.Precision <= 28
+                        ? SsisValue.FromNumeric(result.Value, result.Precision, result.Scale)
+                        : SsisValue.FromSqlDecimal(result);
                 }
 
                 if (promoted.Kind == SsisDataTypeKind.UI8)
@@ -1082,8 +1038,12 @@ public static class SsisExpressionEngine
             int cmp;
             if (l.DataType.IsString && r.DataType.IsString)
             {
-                // SSIS string comparisons are case-sensitive ordinal by default.
-                cmp = string.CompareOrdinal((string)l.RawValue!, (string)r.RawValue!);
+                var locale = context.TryResolve("System", "LocaleID", false, out var binding)
+                    && binding?.Value.RawValue is int id ? id : 1033;
+                CultureInfo culture;
+                try { culture = CultureInfo.GetCultureInfo(locale); }
+                catch (ArgumentException) { culture = CultureInfo.GetCultureInfo(1033); }
+                cmp = culture.CompareInfo.Compare((string)l.RawValue!, (string)r.RawValue!, CompareOptions.None);
             }
             else if (l.DataType.IsNumeric && r.DataType.IsNumeric)
             {
@@ -1155,7 +1115,7 @@ public static class SsisExpressionEngine
             return SsisValue.FromBool(result);
         }
 
-        public SsisValue? CastValue(SsisValue source, SsisDataType target, SsisExprNode node)
+        private SsisValue? CastValue(SsisValue source, SsisDataType target, SsisExprNode node, bool assignment = false)
         {
             if (source.IsNull)
             {
@@ -1172,6 +1132,12 @@ public static class SsisExpressionEngine
                         var maxLen = target.Length ?? 4000;
                         if (str.Length > maxLen)
                         {
+                            if (!assignment)
+                            {
+                                AddError(SsisExpressionDiagnosticCodes.CastTruncation,
+                                    $"The string needs {str.Length} characters and does not fit in {target.ToSsisString()}.", node);
+                                return null;
+                            }
                             AddWarning(SsisExpressionDiagnosticCodes.CastTruncation,
                                 $"Cast to {target.ToSsisString()} truncated string from {str.Length} to {maxLen} characters.", node);
                             str = str[..maxLen];
@@ -1194,6 +1160,12 @@ public static class SsisExpressionEngine
                         var (truncatedStr, originalBytes, _, wasTruncated) = SsisCodePages.TruncateToCodePageBytes(str, encoding, maxBytes);
                         if (wasTruncated)
                         {
+                            if (!assignment)
+                            {
+                                AddError(SsisExpressionDiagnosticCodes.CastTruncation,
+                                    $"The string needs {originalBytes} bytes in code page {codePage} and does not fit in {target.ToSsisString()}.", node);
+                                return null;
+                            }
                             AddWarning(SsisExpressionDiagnosticCodes.CastTruncation,
                                 $"Cast to {target.ToSsisString()} truncated string from {originalBytes} to {maxBytes} bytes in code page {codePage}.", node);
                         }
@@ -1273,7 +1245,7 @@ public static class SsisExpressionEngine
                         const decimal cyMin = -922_337_203_685_477.5808m;
                         const decimal cyMax = 922_337_203_685_477.5807m;
                         var m = ToDecimalForCast(source);
-                        var rounded = Math.Round(m, 4, MidpointRounding.AwayFromZero);
+                        var rounded = Math.Round(m, 4, MidpointRounding.ToEven);
                         if (rounded < cyMin || rounded > cyMax)
                         {
                             AddError(SsisExpressionDiagnosticCodes.CastOverflow,
@@ -1289,55 +1261,19 @@ public static class SsisExpressionEngine
                     }
 
                     case SsisDataTypeKind.Decimal:
-                    {
-                        var scale = target.Scale ?? 4;
-                        var sd = ToSqlDecimalForCast(source);
-                        var rounded = SqlDecimal.Round(sd, scale);
-                        if (rounded != sd)
-                        {
-                            AddWarning(SsisExpressionDiagnosticCodes.CastTruncation,
-                                $"Cast to {target.ToSsisString()} truncated/rounded fractional digits beyond scale {scale}.", node);
-                        }
-                        var intDigits = CountIntegerDigits(rounded);
-                        var maxIntDigits = 29 - scale;
-                        if (intDigits > maxIntDigits)
-                        {
-                            AddError(SsisExpressionDiagnosticCodes.CastOverflow,
-                                $"Value '{rounded}' overflows {target.ToSsisString()} (max {maxIntDigits} integer digits).", node);
-                            return null;
-                        }
-                        var scaled = SqlDecimal.ConvertToPrecScale(rounded, 29, (byte)scale);
-                        if (source.RawValue is not SqlDecimal && TryToDecimal(scaled, out var decVal))
-                        {
-                            return new SsisValue(target, decVal);
-                        }
-                        return new SsisValue(target, scaled);
-                    }
-
                     case SsisDataTypeKind.Numeric:
                     {
-                        var precision = target.Precision ?? 18;
-                        var scale = target.Scale ?? 2;
+                        var precision = target.Kind == SsisDataTypeKind.Decimal ? 29 : target.Precision ?? 18;
+                        var scale = target.Scale ?? (target.Kind == SsisDataTypeKind.Decimal ? 4 : 2);
                         var sd = ToSqlDecimalForCast(source);
-                        var rounded = SqlDecimal.Round(sd, scale);
-                        if (rounded != sd)
+                        var truncated = SqlDecimal.Truncate(sd, scale);
+                        if (truncated != sd)
                         {
                             AddWarning(SsisExpressionDiagnosticCodes.CastTruncation,
-                                $"Cast to {target.ToSsisString()} truncated/rounded fractional digits beyond scale {scale}.", node);
+                                $"Cast to {target.ToSsisString()} truncated fractional digits beyond scale {scale}.", node);
                         }
-                        var intDigits = CountIntegerDigits(rounded);
-                        var maxIntDigits = precision - scale;
-                        if (intDigits > maxIntDigits)
-                        {
-                            AddError(SsisExpressionDiagnosticCodes.CastOverflow,
-                                $"Value '{rounded}' overflows {target.ToSsisString()} (max {maxIntDigits} integer digits).", node);
-                            return null;
-                        }
-                        var scaled = SqlDecimal.ConvertToPrecScale(rounded, (byte)precision, (byte)scale);
-                        if (precision <= 28 && source.RawValue is not SqlDecimal && TryToDecimal(scaled, out var decVal))
-                        {
-                            return new SsisValue(target, decVal);
-                        }
+                        var scaled = SqlDecimal.ConvertToPrecScale(truncated, precision, scale);
+                        if (TryToDecimal(scaled, out var decVal)) return new SsisValue(target, decVal);
                         return new SsisValue(target, scaled);
                     }
 
@@ -1440,15 +1376,35 @@ public static class SsisExpressionEngine
             decimal d;
             if (source.RawValue is bool b)
             {
-                d = b ? 1m : 0m;
+                d = b ? (target.IsUnsignedIntegral ? max : -1m) : 0m;
             }
             else if (source.RawValue is string s)
             {
                 d = decimal.Parse(s.Trim(), NumberStyles.Number, CultureInfo.InvariantCulture);
             }
-            else if (source.RawValue is SqlDecimal sdInt)
+            else if (source.DataType.Kind == SsisDataTypeKind.Numeric || source.RawValue is SqlDecimal)
             {
-                d = (decimal)sdInt;
+                var value = ToSqlDecimal(source);
+                if (target.IsUnsignedIntegral && value < 0) throw new OverflowException();
+                d = RoundForInteger(value, target.Kind is SsisDataTypeKind.I8 or SsisDataTypeKind.UI8);
+                if (value != new SqlDecimal(d))
+                    AddWarning(SsisExpressionDiagnosticCodes.CastTruncation,
+                        $"Cast to {target.ToSsisString()} rounded {value}.", node);
+            }
+            else if (source.DataType.IsFloatingPoint && target.Kind is not (SsisDataTypeKind.I8 or SsisDataTypeKind.UI8))
+            {
+                var value = ToDouble(source);
+                if (target.IsUnsignedIntegral && value < 0) throw new OverflowException();
+                d = (decimal)Math.Round(value, MidpointRounding.ToEven);
+                if (value != (double)d)
+                    AddWarning(SsisExpressionDiagnosticCodes.CastTruncation,
+                        $"Cast to {target.ToSsisString()} rounded {value.ToString(CultureInfo.InvariantCulture)}.", node);
+            }
+            else if (source.DataType.IsFloatingPoint)
+            {
+                // SSIS converts R4/R8 to seven/fifteen significant digits on the 64-bit path.
+                var text = ToDouble(source).ToString(source.DataType.Kind == SsisDataTypeKind.R4 ? "G7" : "G15", CultureInfo.InvariantCulture);
+                d = decimal.Parse(text, NumberStyles.Float, CultureInfo.InvariantCulture);
             }
             else if (source.DataType.IsNumeric)
             {
@@ -1460,30 +1416,43 @@ public static class SsisExpressionEngine
                 return null;
             }
 
-            var truncated = Math.Truncate(d);
-            if (truncated != d)
+            if (target.IsUnsignedIntegral && d < 0) throw new OverflowException();
+            var wideNumber = source.RawValue is not string && target.Kind is SsisDataTypeKind.I8 or SsisDataTypeKind.UI8;
+            var rounded = Math.Round(d, wideNumber ? MidpointRounding.AwayFromZero : MidpointRounding.ToEven);
+            if (rounded != d)
             {
                 AddWarning(SsisExpressionDiagnosticCodes.CastTruncation,
-                    $"Cast to {target.ToSsisString()} truncated fractional part of {d.ToString(CultureInfo.InvariantCulture)}.", node);
+                    $"Cast to {target.ToSsisString()} rounded {d.ToString(CultureInfo.InvariantCulture)}.", node);
             }
 
-            if (truncated < min || truncated > max)
+            if (rounded < min || rounded > max)
             {
                 AddError(SsisExpressionDiagnosticCodes.CastOverflow,
-                    $"Value {truncated.ToString(CultureInfo.InvariantCulture)} is outside the range of {target.ToSsisString()} ({min}..{max}).", node);
+                    $"Value {rounded.ToString(CultureInfo.InvariantCulture)} is outside the range of {target.ToSsisString()} ({min}..{max}).", node);
                 return null;
             }
 
-            return new SsisValue(target, convert(truncated));
+            return new SsisValue(target, convert(rounded));
         }
 
         private static decimal ToDecimalForCast(SsisValue source) => source.RawValue switch
         {
-            bool b => b ? 1m : 0m,
+            bool b => b ? -1m : 0m,
             string s => decimal.Parse(s.Trim(), NumberStyles.Number, CultureInfo.InvariantCulture),
-            SqlDecimal sd => (decimal)sd,
+            SqlDecimal sd => CurrencyOperand(sd),
             _ => Convert.ToDecimal(source.RawValue, CultureInfo.InvariantCulture)
         };
+
+        private static decimal CurrencyOperand(SqlDecimal value)
+        {
+            // A small currency value can still have a coefficient or scale too large for System.Decimal.
+            while (value.Scale > 28 || value.Data[3] != 0)
+            {
+                if (value.Scale <= 4) throw new OverflowException();
+                value = SqlDecimal.AdjustScale(value, -Math.Min(9, value.Scale - 4), false);
+            }
+            return value.Value;
+        }
 
         internal static SqlDecimal ToSqlDecimal(SsisValue source) => source.RawValue switch
         {
@@ -1504,7 +1473,7 @@ public static class SsisExpressionEngine
 
         private static SqlDecimal ToSqlDecimalForCast(SsisValue source) => source.RawValue switch
         {
-            bool b => new SqlDecimal(b ? 1 : 0),
+            bool b => new SqlDecimal(b ? -1 : 0),
             string s => SqlDecimal.Parse(s.Trim()),
             SqlDecimal sd => sd,
             _ => ToSqlDecimal(source)
@@ -1528,65 +1497,39 @@ public static class SsisExpressionEngine
             ? sd.ToDouble()
             : Convert.ToDouble(source.RawValue, CultureInfo.InvariantCulture);
 
-        private static SqlDecimal SqlDecimalRemainder(SqlDecimal left, SqlDecimal right)
+        private static decimal RoundForInteger(SqlDecimal value, bool wide)
         {
-            var maxScale = Math.Max(left.Scale, right.Scale);
-            var leftInt = ToScaledBigInteger(left, maxScale);
-            var rightInt = ToScaledBigInteger(right, maxScale);
-            BigInteger.DivRem(leftInt, rightInt, out var remInt);
-            return FromScaledBigInteger(remInt, maxScale);
+            // I8 and UI8 round midpoint magnitudes up and preserve all integer bits.
+            if (wide) return SqlDecimal.AdjustScale(value, -value.Scale, true).Value;
+            // Native SSIS converts to I1/I2/I4 and their unsigned counterparts via a floating
+            // quotient. Above scale 28 it first drops a block of nine digits. Form both operands
+            // exactly before converting to double, since even Math.Pow(10, 23) shifts a tie.
+            if (value.Scale > 28) value = SqlDecimal.AdjustScale(value, -9, false);
+            var words = value.Data;
+            var magnitude = ((UInt128)(uint)words[3] << 96) | ((UInt128)(uint)words[2] << 64)
+                | ((ulong)(uint)words[1] << 32) | (uint)words[0];
+            UInt128 divisor = 1;
+            for (var i = 0; i < value.Scale; i++) divisor *= 10;
+            var rounded = (decimal)Math.Round((double)magnitude / (double)divisor, MidpointRounding.ToEven);
+            return value.IsPositive ? rounded : -rounded;
         }
 
-        private static BigInteger ToScaledBigInteger(SqlDecimal value, int targetScale)
+        private static (int Precision, int Scale) NumericSize(SsisDataType type) => type.Kind switch
         {
-            var data = value.Data;
-            // Construct unsigned 128-bit magnitude from SqlDecimal's 4 little-endian 32-bit words.
-            var bytes = new byte[17];
-            BitConverter.TryWriteBytes(bytes.AsSpan(0, 4), (uint)data[0]);
-            BitConverter.TryWriteBytes(bytes.AsSpan(4, 4), (uint)data[1]);
-            BitConverter.TryWriteBytes(bytes.AsSpan(8, 4), (uint)data[2]);
-            BitConverter.TryWriteBytes(bytes.AsSpan(12, 4), (uint)data[3]);
-            bytes[16] = 0; // force unsigned positive
-            var magnitude = new BigInteger(bytes);
-            var scaleDiff = targetScale - value.Scale;
-            if (scaleDiff > 0)
-            {
-                magnitude *= BigInteger.Pow(10, scaleDiff);
-            }
-            return value.IsPositive ? magnitude : -magnitude;
-        }
+            SsisDataTypeKind.I1 or SsisDataTypeKind.UI1 => (3, 0),
+            SsisDataTypeKind.I2 or SsisDataTypeKind.UI2 => (5, 0),
+            SsisDataTypeKind.I4 or SsisDataTypeKind.UI4 => (10, 0),
+            SsisDataTypeKind.I8 => (19, 0),
+            SsisDataTypeKind.UI8 => (20, 0),
+            SsisDataTypeKind.Cy => (19, 4),
+            SsisDataTypeKind.Decimal => (29, type.Scale ?? 4),
+            _ => (type.Precision ?? 18, type.Scale ?? 2)
+        };
 
-        private static SqlDecimal FromScaledBigInteger(BigInteger value, int scale)
+        private static SqlDecimal NumericOperand(SsisValue value)
         {
-            if (value.IsZero)
-            {
-                return SqlDecimal.ConvertToPrecScale(new SqlDecimal(0), (byte)Math.Clamp(scale + 1, 1, 38), (byte)scale);
-            }
-            var negative = value.Sign < 0;
-            var digits = BigInteger.Abs(value).ToString(CultureInfo.InvariantCulture);
-            if (scale == 0)
-            {
-                return SqlDecimal.Parse(negative ? "-" + digits : digits);
-            }
-            if (digits.Length <= scale)
-            {
-                digits = digits.PadLeft(scale + 1, '0');
-            }
-            var split = digits.Length - scale;
-            var formatted = (negative ? "-" : string.Empty) + digits[..split] + "." + digits[split..];
-            return SqlDecimal.Parse(formatted);
-        }
-
-        private static int CountIntegerDigits(SqlDecimal value)
-        {
-            var abs = SqlDecimal.Abs(value);
-            var truncated = SqlDecimal.Truncate(abs, 0);
-            if (truncated == 0) return 0;
-            var str = truncated.ToString();
-            var dot = str.IndexOf('.');
-            var intPart = dot >= 0 ? str[..dot] : str;
-            intPart = intPart.TrimStart('0');
-            return intPart.Length;
+            var (precision, scale) = NumericSize(value.DataType);
+            return SqlDecimal.ConvertToPrecScale(ToSqlDecimal(value), precision, scale);
         }
 
         private static bool AreComparable(SsisDataType l, SsisDataType r)
@@ -1616,15 +1559,24 @@ public static class SsisExpressionEngine
             _ => DateTime.MinValue
         };
 
-        public static SsisDataType PromoteNumeric(SsisDataType l, SsisDataType r)
+        public static SsisDataType PromoteNumeric(SsisDataType l, SsisDataType r, string? op = null)
         {
             if (l.IsFloatingPoint || r.IsFloatingPoint) return SsisDataType.R8;
             if (l.IsDecimalLike || r.IsDecimalLike)
             {
-                var p = Math.Max(l.Precision ?? 18, r.Precision ?? 18);
-                var s = Math.Max(l.Scale ?? 2, r.Scale ?? 2);
-                var clampedP = Math.Clamp(p, Math.Max(1, s), 38);
-                return SsisDataType.Numeric(clampedP, Math.Clamp(s, 0, clampedP));
+                if (l.Kind == SsisDataTypeKind.Cy && r.Kind == SsisDataTypeKind.Cy) return SsisDataType.Cy;
+                var (lp, ls) = NumericSize(l);
+                var (rp, rs) = NumericSize(r);
+                var whole = Math.Max(lp - ls, rp - rs);
+                var (digits, scale) = op switch
+                {
+                    "*" => (lp - ls + rp - rs + 1, ls + rs),
+                    "/" => (lp - ls + rs, Math.Max(6, ls + rp + 1)),
+                    _ => (whole, Math.Max(ls, rs))
+                };
+                var precision = Math.Min(38, digits + scale + (op is "+" or "-" ? 1 : 0));
+                var minimum = op is "*" or "/" ? Math.Min(6, scale) : 0;
+                return SsisDataType.Numeric(precision, Math.Clamp(38 - digits, minimum, scale));
             }
             if (l.Kind == SsisDataTypeKind.UI8 || r.Kind == SsisDataTypeKind.UI8)
             {

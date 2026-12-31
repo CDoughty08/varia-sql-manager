@@ -6,6 +6,9 @@ Open two queries in separate [editor groups](editor-groups.md) and execute both.
 messages and plans. You can keep one grid visible while you read the other query's messages. Moving a query
 to another group or window takes its output with it.
 
+In SSIS Studio, focus a grid such as a data viewer to use **Save Results As**, **Show Spaces and Tabs in Results**
+or **Show All White Space in Results**. These commands do not fall back to a hidden SQL query.
+
 Each query tab remembers its **Tabs** or **Stacked** layout, **White Space**, **Sort Text By** and **Row Size**
 choices. It also remembers whether **Column Profile** and **Cell Preview** are open, their widths, the
 profile's **Selected Columns Only** choice and the height of the [Messages strip](#reading-messages). These

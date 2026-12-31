@@ -73,6 +73,38 @@ internal static class DataFlowNativeMetadata
         }
     }
 
+    // Native ProvideComponentProperties defaults for a new managed adapter. Leave imported metadata alone.
+    public static void InitializeAdoNet(DtsxPipelineComponent component, bool source)
+    {
+        component.Version = source ? "4" : "2";
+        component.UnknownAttributes["usesDispositions"] = "true";
+        component.Connections.Add(new DtsxComponentConnection
+        {
+            RefId = $"{component.RefId}.Connections[IDbConnection]",
+            Name = "IDbConnection",
+        });
+        AddDefault(component, "CommandTimeout", "System.Int32", "30");
+        AddDefault(component, "TableOrViewName", "System.String", "");
+        if (source)
+        {
+            AddDefault(component, "SqlCommand", "System.String", "");
+            AddDefault(component, "AllowImplicitStringConversion", "System.Boolean", "true");
+            AddDefault(component, "AccessMode", "System.Int32", "2");
+            component.Outputs.Single(o => !o.IsErrorOut).ExternalMetadataColumnsIsUsed = true;
+        }
+        else
+        {
+            AddDefault(component, "BatchSize", "System.Int32", "0");
+            AddDefault(component, "UseBulkInsertWhenPossible", "System.Boolean", "true");
+            var input = component.Inputs.Single();
+            input.ErrorRowDisposition = "FailComponent";
+            input.ExternalMetadataColumnsIsUsed = true;
+        }
+        var error = component.Outputs.Single(o => o.IsErrorOut);
+        if (!source) error.ExclusionGroup = 1;
+        MarkErrorColumns(error);
+    }
+
     private static void AddDefault(DtsxPipelineComponent component, string name, string type, string value)
     {
         if (!component.Properties.Any(p => p.Name.Equals(name, StringComparison.OrdinalIgnoreCase)))

@@ -41,7 +41,6 @@ public static class SsisOleDbToSqlClientTranslator
         "Tag with column collation when possible",
         "Initial File Name",
         "DataTypeCompatibility",
-        "Use Encryption for Data",
         "Current Language",
         "Extended Properties",
         "OLE DB Services",
@@ -111,6 +110,8 @@ public static class SsisOleDbToSqlClientTranslator
         var builder = new SqlConnectionStringBuilder();
         var stripped = new List<string>();
         var warnings = new List<string>();
+        var hasOleDbEncrypt = false;
+        var hasOleDbTrust = false;
 
         foreach (var (rawKey, rawValue) in pairs)
         {
@@ -124,16 +125,6 @@ public static class SsisOleDbToSqlClientTranslator
             if (key.Equals("Provider", StringComparison.OrdinalIgnoreCase))
             {
                 stripped.Add(key);
-                continue;
-            }
-
-            if (key.Equals("Use Encryption for Data", StringComparison.OrdinalIgnoreCase))
-            {
-                stripped.Add(key);
-                if (TryParseBool(value, out var encBool))
-                {
-                    builder.Encrypt = encBool ? SqlConnectionEncryptOption.Mandatory : SqlConnectionEncryptOption.Optional;
-                }
                 continue;
             }
 
@@ -180,14 +171,23 @@ public static class SsisOleDbToSqlClientTranslator
                     builder.Password = value;
                     break;
 
-                case "encrypt":
+                // In OLE DB strings, prefer the properties read by SSIS to any leftover SqlClient aliases.
+                case "use encryption for data":
+                    stripped.Add(key);
+                    hasOleDbEncrypt = isOleDb;
                     builder.Encrypt = ParseEncryptOption(value);
+                    break;
+                case "encrypt":
+                    if (!hasOleDbEncrypt) builder.Encrypt = ParseEncryptOption(value);
                     break;
 
                 case "trustservercertificate":
                 case "trust server certificate":
+                    var nativeTrust = key.Equals("Trust Server Certificate", StringComparison.OrdinalIgnoreCase);
+                    if (hasOleDbTrust && !nativeTrust) break;
                     if (TryParseBool(value, out var tsc))
                     {
+                        hasOleDbTrust = nativeTrust && isOleDb;
                         builder.TrustServerCertificate = tsc;
                     }
                     break;

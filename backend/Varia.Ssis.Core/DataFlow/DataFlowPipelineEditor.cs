@@ -577,6 +577,9 @@ public static class DataFlowPipelineEditor
         }
 
         var (kind, role, displayLabel) = DataFlowComponentCatalog.Classify(comp);
+        // SSIS forbids the dot in ADO.NET on input and output names as well as on the component.
+        if (kind is "AdoNetSource" or "AdoNetDestination")
+            displayLabel = displayLabel.Replace("ADO.NET", "ADO NET", StringComparison.Ordinal);
         var isAsync = kind is "Aggregate" or "MergeJoin" or "Sort" or "UnionAll";
 
         if (role != DataFlowComponentRole.Source)
@@ -684,6 +687,9 @@ public static class DataFlowPipelineEditor
             comp.Outputs.Add(errOut);
         }
 
+        if (comp.ComponentClassId == "Microsoft.ManagedComponentHost"
+            && DataFlowComponentCatalog.GetPropertyValue(comp, "UserComponentTypeName") is "Microsoft.DataReaderSourceAdapter" or "Microsoft.ADONETDestination")
+            DataFlowNativeMetadata.InitializeAdoNet(comp, role == DataFlowComponentRole.Source);
         return comp;
     }
 

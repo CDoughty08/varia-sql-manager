@@ -88,7 +88,8 @@ public sealed record ScriptLangOpenSessionRequest(
     string? Tier = null,
     string? TargetServerVersion = null,
     IReadOnlyList<ScriptLangSharedLibraryInput>? SharedLibraries = null,
-    IReadOnlyList<string>? AllowlistedReferencePaths = null);
+    IReadOnlyList<string>? AllowlistedReferencePaths = null,
+    bool OptionalReferences = false);
 
 public sealed record ScriptLangOpenSessionResponse(
     string SessionId,

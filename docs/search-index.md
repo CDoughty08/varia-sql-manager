@@ -1524,7 +1524,10 @@ With one writer, nothing in the store is shared between processes.
     `explorer.search.more` calls. No snapshot is held across an IPC round trip, so an idle Search Objects tab never
     pins a WAL checkpoint or a reader connection.
   - **Pinned to the hot phase's generations.** The hot phase records each unit's generation. A slice reads only that
-    generation; if it was replaced meanwhile, the unit is skipped and the search is marked partial.
+    generation and skips a replaced unit. When the SQL Server connection still holds the older generation,
+    a newer database header marks it due for a check outside the scan slot. The check verifies the newer
+    saved copy against SQL Server and the tab searches again. Repeated scans of the same replacement share
+    a mark. Other replacements during the search still mark it partial.
 - **No hit twice.**
   - The hot phase records, per unit, which tiers it searched hot. The cold scan covers only the others, even if they
     were evicted meanwhile.

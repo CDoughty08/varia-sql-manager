@@ -187,7 +187,7 @@ internal sealed partial class ObjectSearchService : IDisposable
     private readonly IndexLedger ledger;
     private readonly IndexNamesCapTracker namesCap;
     private readonly IndexBuildCoordinator coordinator;
-    private readonly ColdSearchManager coldSearches = new();
+    private readonly ColdSearchManager coldSearches;
 
     /// <summary>Live cold search coordinator (for tests and memory reporting).</summary>
     internal ColdSearchManager ColdSearches => coldSearches;
@@ -197,6 +197,7 @@ internal sealed partial class ObjectSearchService : IDisposable
     public ObjectSearchService(IObjectSearchHost host, ObjectIndexLimits? limits = null)
     {
         this.host = host;
+        coldSearches = new(MarkChangedDatabase);
         Limits = limits ?? new ObjectIndexLimits();
         budget = new IndexBudget(Limits.MemoryBytes);
         admission = new IndexAdmissionQueue(budget);
@@ -1759,7 +1760,7 @@ internal sealed partial class ObjectSearchService : IDisposable
             }
             if (SqlDatabaseReaderForChecks is { } fakeSql)
             {
-                if (!skipReload && held is null && children && SqlFingerprintForChecks is not null)
+                if (!skipReload && (held is null || held.Superseded) && children && SqlFingerprintForChecks is not null)
                 {
                     if (await ReloadAsync(null, state, database, render, definitions, perDatabase, children, readToken, token, lease, preload, startupPlan) is { } offlineReloaded)
                     {
@@ -1784,10 +1785,10 @@ internal sealed partial class ObjectSearchService : IDisposable
             }
             connection = host.Connection(connectionId, perDatabase ? database : null);
             await host.OpenAsync(connection, readToken);
-            // Nothing held yet (the connection's first build, or a database it could not read before): what was saved of it stands
+            // Nothing held yet, or a cold scan found that another connection replaced the saved generation. That copy stands
             // in only once its fingerprint says it still may, or once what changed has been read again.
             // A read again without children (WithFallbackAsync) follows a reload that already answered for the database.
-            if (!skipReload && held is null && children)
+            if (!skipReload && (held is null || held.Superseded) && children)
             {
                 if (await ReloadAsync(connection, state, database, render, definitions, perDatabase, children, readToken, token, lease, preload, startupPlan) is { } reloaded)
                 {

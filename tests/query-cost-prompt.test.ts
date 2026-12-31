@@ -1075,9 +1075,9 @@ describe('QueryCostPrompt (a query tab\'s BigQuery cost prompt, over its own edi
     expect(output).not.toHaveBeenCalled()
     expect(run).not.toHaveBeenCalled()
     document.body.focus()
-    expect(await f.commands.execute('output.showSpaces', { state: { activeWorkspace: 'ssis' } }, 'palette')).toBe(true)
+    expect(await f.commands.execute('output.showSpaces', { state: { activeWorkspace: 'ssis' } }, 'palette')).toBe(false)
     expect(document.activeElement).not.toBe(cancelButton)
-    expect(f.settings.get('queryResults.grid.whitespace')).toBe('spaces')
+    expect(f.settings.get('queryResults.grid.whitespace')).toBe('none')
     expect(f.output.get(doc.id).grid).toBeUndefined()
     // A new run (F5, the Query Bar's Execute, Execute Current Statement) while a result's sort or filter asks: it would ask
     // behind it with the same title. Another query's run is not held.
