@@ -226,6 +226,9 @@ internal static partial class SsisConnectionSecretHelper
         };
 
         var hasServer = false;
+        var isOleDb = !string.IsNullOrWhiteSpace(ExtractKey(rawConnectionString, "Provider"));
+        var hasOleDbEncrypt = false;
+        var hasOleDbTrust = false;
         foreach (var seg in ConnectionStringSanitizer.SplitSegments(rawConnectionString ?? string.Empty))
         {
             if (!ConnectionStringSanitizer.TryParseSegment(seg, out var key, out var rawVal, out _)) continue;
@@ -258,11 +261,15 @@ internal static partial class SsisConnectionSecretHelper
                 case "pwd":
                     if (!string.IsNullOrEmpty(val)) builder.Password = val;
                     break;
-                case "encrypt":
+                // Match the native SSIS and Local .NET choice when an old editor left both spellings.
+                case "encrypt" when !hasOleDbEncrypt:
+                case "use encryption for data":
+                    hasOleDbEncrypt = isOleDb && key.Equals("Use Encryption for Data", StringComparison.OrdinalIgnoreCase);
                     builder.Encrypt = ParseEncrypt(val);
                     break;
-                case "trustservercertificate":
+                case "trustservercertificate" when !hasOleDbTrust:
                 case "trust server certificate":
+                    hasOleDbTrust = isOleDb && key.Equals("Trust Server Certificate", StringComparison.OrdinalIgnoreCase);
                     builder.TrustServerCertificate = ParseBool(val, fallback: false);
                     break;
                 case "application name":

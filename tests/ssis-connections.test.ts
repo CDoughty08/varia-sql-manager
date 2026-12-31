@@ -187,6 +187,33 @@ describe('SSIS connection-string sanitization, classification & zod schemas', ()
     })
   })
 
+  it('writes the TLS keywords each SQL Server provider reads, including both OLE DB driver generations', () => {
+    const tls = { encrypt: true, trustServerCertificate: false }
+    expect(buildSsisConnectionString('oledb', tls))
+      .toBe('Provider=MSOLEDBSQL.1;Use Encryption for Data=True;Trust Server Certificate=False;')
+    expect(buildSsisConnectionString('oledb', { provider: 'SQLNCLI11', encrypt: false, trustServerCertificate: true }))
+      .toBe('Provider=SQLNCLI11;Use Encryption for Data=False;Trust Server Certificate=True;')
+    expect(buildSsisConnectionString('oledb', { provider: 'MSOLEDBSQL19', ...tls }))
+      .toBe('Provider=MSOLEDBSQL19;Use Encryption for Data=Mandatory;Trust Server Certificate=False;')
+    expect(buildSsisConnectionString('oledb', { provider: 'msoledbsql19.1', encrypt: false }))
+      .toBe('Provider=msoledbsql19.1;Use Encryption for Data=Optional;')
+    expect(buildSsisConnectionString('adonet', tls)).toBe('Encrypt=True;TrustServerCertificate=False;')
+  })
+
+  it('reads both spellings, migrates legacy OLE DB keywords once and removes both aliases on omission', () => {
+    const legacy = 'Encrypt=Yes;TrustServerCertificate=No;Application Name="A;B";'
+    const parsed = parseSsisConnectionFields('OLEDB', legacy)
+    expect(parsed).toEqual({ encrypt: true, trustServerCertificate: false })
+    expect(buildSsisConnectionString('oledb', parsed, legacy))
+      .toBe('Provider=MSOLEDBSQL.1;Use Encryption for Data=True;Trust Server Certificate=False;Application Name="A;B";')
+    const mixed = 'use ENCRYPTION for DATA="Optional";TRUST Server Certificate=True;' + legacy
+    expect(parseSsisConnectionFields('OLEDB', mixed)).toEqual({ encrypt: false, trustServerCertificate: true })
+    expect(buildSsisConnectionString('oledb', {}, mixed)).toBe('Provider=MSOLEDBSQL.1;Application Name="A;B";')
+    const native = 'Use Encryption for Data=Mandatory;Trust Server Certificate=False;'
+    expect(parseSsisConnectionFields('OLEDB', native)).toEqual(parsed)
+    expect(buildSsisConnectionString('adonet', parsed, native)).toBe('Encrypt=True;TrustServerCertificate=False;')
+  })
+
   it('enforces strict zod schemas for all PR 2C IPC inputs', () => {
     const projectId = crypto.randomUUID()
     const packageId = crypto.randomUUID()
@@ -580,6 +607,38 @@ describe('Calm Pro Connection Managers UI & cross-workspace SQL Workbench bridge
     expect(host.textContent).toContain('Connected.')
   })
 
+  it('shows the existing native Strict setting and passes it to both Test Connection and Save', async () => {
+    const value = 'Data Source=sql01;Provider=MSOLEDBSQL19.1;Use Encryption for Data=Strict;Trust Server Certificate=False;'
+    const onSave = vi.fn(async (_input: SsisSaveConnectionManagerInput) => {})
+    const onTest = vi.fn(async (): Promise<SsisTestConnectionResult> => ({ ok: true, status: 'succeeded', engine: 'sqlclient', elapsedMs: 1, message: '' }))
+    const host = mount(createElement(ConnectionManagerEditor, {
+      mode: 'edit', project: sampleProject, trusted: true, onSave, onTest, onClose: () => {},
+      initialConnection: { ...sampleConnections[0]!, sanitizedConnectionString: value, parsedFields: parseSsisConnectionFields('OLEDB', value) }
+    }))
+    expect(host.querySelector<HTMLSelectElement>('#ssis-cm-encrypt')!.value).toBe('strict')
+    const test = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('Test Connection'))!
+    await act(async () => { test.click() })
+    expect(onTest).toHaveBeenCalledWith(expect.objectContaining({ draft: expect.objectContaining({ connectionString: value }) }), undefined)
+    await act(async () => { host.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })) })
+    expect(onSave.mock.calls[0]![0].connectionString).toBe(value)
+  })
+
+  it('does not silently downgrade Strict or send an unsupported mode to driver 18', async () => {
+    const value = 'Data Source=sql01;Provider=MSOLEDBSQL.1;Encrypt=Strict;'
+    const onSave = vi.fn(async () => {})
+    const onTest = vi.fn(async (): Promise<SsisTestConnectionResult> => ({ ok: true, status: 'succeeded', engine: 'sqlclient', elapsedMs: 1, message: '' }))
+    const host = mount(createElement(ConnectionManagerEditor, {
+      mode: 'edit', project: sampleProject, trusted: true, onSave, onTest, onClose: () => {},
+      initialConnection: { ...sampleConnections[0]!, sanitizedConnectionString: value, parsedFields: parseSsisConnectionFields('OLEDB', value) }
+    }))
+    const test = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('Test Connection'))!
+    await act(async () => { test.click() })
+    expect(host.querySelector('.connect-error')?.textContent).toContain('MSOLEDBSQL19')
+    expect(onTest).not.toHaveBeenCalled()
+    await act(async () => { host.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })) })
+    expect(onSave).not.toHaveBeenCalled()
+  })
+
   it('says nothing about a save the user declined, and returns to the field that had focus', async () => {
     let decline: (error: Error) => void = () => {}
     const host = mount(createElement(ConnectionManagerEditor, {
@@ -859,7 +918,7 @@ describe('Calm Pro Connection Managers UI & cross-workspace SQL Workbench bridge
                 creationName: 'OLEDB',
                 delayValidation: false,
                 retainSameConnection: false,
-                sanitizedConnectionString: 'Data Source=(local);Initial Catalog=Sales;Provider=MSOLEDBSQL.1;Integrated Security=SSPI;',
+                sanitizedConnectionString: 'Data Source=(local);Initial Catalog=Sales;Provider=MSOLEDBSQL19.1;Integrated Security=SSPI;Use Encryption for Data=Strict;',
                 hasPassword: false,
                 secretSlotOwnerId: 'proj:{1111}',
                 propertyExpressions: [],
@@ -922,6 +981,7 @@ describe('Calm Pro Connection Managers UI & cross-workspace SQL Workbench bridge
     })
     expect(bridgePlan.trustServerCertificate).toBe(false)
     expect(bridgePlan.options.trustServerCertificate).toBe(false)
+    expect(bridgePlan.options.encrypt).toBe('strict')
     expect(normalizeSsisServerName('.')).toBe('localhost')
     expect(normalizeSsisServerName('(local)')).toBe('localhost')
     expect(normalizeSsisServerName('tcp:127.0.0.1')).toBe('localhost')
