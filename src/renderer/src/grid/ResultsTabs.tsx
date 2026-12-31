@@ -151,7 +151,7 @@ export const tabsLeast = (tab: Parameters<typeof tabsNeed>[0]): number => tabsNe
  * How the Tabs layout folds its rows of tabs in a short pane, so the grid keeps room for its header, two rows, and any
  * notice strips (`noticeHeight`: a multi-server result's, e.g. Rolled-back preview + Partial-merge, or a comparison's):
  * undefined, every shown row; `one` (only when `.rt-views` is shown), the result tabs and the selected view's row side
- * by side in one row, without the facts (the status line has them); `none`, the grid alone, as Stacked's one set gives
+ * by side in one row with the selected result's counts; `none`, the grid alone, as Stacked's one set gives
  * up its caption. Undefined before the layout has a height.
  */
 export function tabsFold(height: number, scrollbar: number = scrollbarSize(), twoRows = true, noticeHeight = 0): 'one' | 'none' | undefined {
