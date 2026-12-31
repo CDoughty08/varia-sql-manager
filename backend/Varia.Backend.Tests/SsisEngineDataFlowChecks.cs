@@ -4935,8 +4935,82 @@ internal static class SsisEngineDataFlowChecks
     // -------------------------------------------------------------------------
     // Performance optimization regression suite (P0-P3)
     // -------------------------------------------------------------------------
+    private static async Task CheckDerivedExpressionParityAsync(Action<bool, string> check)
+    {
+        // Exercise the same SSIS 17 results as the editor through the columnar operator, including its
+        // per-row fallback. Syntax errors are rejected before a pipeline starts. IgnoreFailure writes
+        // NULL for an expression error, while destination truncation still fails the component.
+        var input = new PipelineSchema([
+            new PipelineColumnDef(0, "Number", "1", 1, SsisDataType.Numeric(25, 10)),
+            new PipelineColumnDef(1, "Factor", "2", 2, SsisDataType.I4),
+        ]);
+        var path = Path.Combine(AppContext.BaseDirectory, "Fixtures", "SsisExpressions.json");
+        var cases = System.Text.Json.JsonSerializer.Deserialize<string?[][]>(File.ReadAllText(path))!
+            .Where(pair => SsisExpressionEngine.Parse(pair[0]!) is { HasErrors: false, Root: not null })
+            .Select(pair => (Expression: pair[0]!, Expected: pair[1])).ToList();
+        cases.Add(("(DT_WSTR,30)(#{1} * #{2})", "2.2469135780"));
+        cases.Add(("(DT_WSTR,30)(#{1} / #{2})", ".561728394500000000000"));
+        cases.Add(("(DT_I4)(#{1} + 0.5)", "2"));
+        var component = new DtsxPipelineComponent
+        {
+            Id = "Derived", Name = "Derived", ComponentClassId = "Microsoft.DerivedColumn",
+            Inputs = { new DtsxComponentInput { Id = "In", Name = "In" } },
+            Outputs = { new DtsxComponentOutput { Id = "Out", Name = "Out", SynchronousInputId = "In" } },
+        };
+        var columns = component.Outputs[0].OutputColumns;
+        for (var i = 0; i < cases.Count; i++)
+            columns.Add(MakeCol($"Value{i}", (i + 10).ToString(CultureInfo.InvariantCulture), "wstr", length: 200,
+                errDisp: "RD_IgnoreFailure", props: [("Expression", cases[i].Expression)]));
+        // Typed outputs ensure that a destination string conversion cannot itself force a retry.
+        columns.Add(MakeCol("CastInteger", "9000", "i4", props: [("Expression", "(DT_I4)4.7")]));
+        columns.Add(MakeCol("CastDecimal", "9001", "numeric", precision: 18, scale: 2, props: [("Expression", "(DT_NUMERIC,18,2)2.675")]));
+        columns.Add(MakeCol("Product", "9002", "numeric", precision: 18, scale: 2, props: [("Expression", "1.5*1.5")]));
+        columns.Add(MakeCol("Quotient", "9003", "numeric", precision: 18, scale: 12, props: [("Expression", "1.0/3")]));
+        var output = PipelineSchema.FromOutputColumns(columns);
+        var telemetry = new SsisExecutionTelemetryCollector();
+        var source = new PipelineChannel("in", "in", "source", "Derived", input, telemetry, unbounded: true);
+        var destination = new PipelineChannel("out", "out", "Derived", "sink", output, telemetry, unbounded: true);
+        var batch = new PipelineBatch(input, 1);
+        var row = batch.AllocateRow();
+        batch.Columns[0].SetSqlDecimal(row, SqlDecimal.Parse("1.1234567890"));
+        batch.Columns[1].SetInt32(row, 2);
+        batch.CommitRowEstimatedBytes(row);
+        batch.EndOfRowset = true;
+        await source.WriteBatchAsync(batch, CancellationToken.None);
+        source.Complete();
+        var package = new DtsxPackage { ObjectName = "ExpressionParity", LocaleId = 1033 };
+        await using var state = new SsisExecutionRuntimeState(package, new SsisExecutionOptions(), telemetry, new SsisEngineConnectionManager([]), "{EXPR}");
+        var task = new SsisTaskExecutionContext(new DtsxExecutable { ObjectName = "DF", CreationName = "Microsoft.Pipeline" },
+            "DF", state.RootScope, new Dictionary<string, SsisValue>(), state, 0, (_, _) => Task.CompletedTask, (_, _) => Task.CompletedTask);
+        using var spill = new EncryptedSpillStore();
+        await new DerivedColumnOperator().ExecuteAsync(new PipelineOperatorContext
+        {
+            Component = component, TaskContext = task, Pipeline = new DtsxDataFlowPipeline(), SpillStore = spill,
+            DefaultBufferMaxRows = 16, DefaultBufferSize = 1024 * 1024, SpillMemoryBudgetBytes = 4096,
+            Inputs = [new ConnectedInput(component.Inputs[0], source)],
+            Outputs = [new ConnectedOutput(component.Outputs[0], destination)],
+            OutputSchemasByKey = new Dictionary<string, PipelineSchema> { ["Out"] = output },
+        }, CancellationToken.None);
+        destination.Complete();
+        var result = await destination.Reader.ReadAsync();
+        var failures = new List<string>();
+        for (var i = 0; i < cases.Count; i++)
+        {
+            var value = result.Columns[i].GetString(0);
+            if (value != cases[i].Expected)
+                failures.Add($"{cases[i].Expression}: expected {cases[i].Expected ?? "error"}, got {value ?? "error"}");
+        }
+        check(result.RowCount == 1 && failures.Count == 0, "Derived Column matches SSIS 17 " + string.Join(Environment.NewLine, failures));
+        check(result.Columns[cases.Count].GetInt32(0) == 5
+            && result.Columns[cases.Count + 1].GetSqlDecimal(0).Value == 2.67m
+            && result.Columns[cases.Count + 2].GetSqlDecimal(0).Value == 2.25m
+            && result.Columns[cases.Count + 3].GetSqlDecimal(0).Value == .333333333333m,
+            "Derived Column writes SSIS 17 cast, product and quotient values into typed columns");
+    }
+
     private static async Task CheckPerformanceOptimizationRegressionsAsync(Action<bool, string> check)
     {
+        await CheckDerivedExpressionParityAsync(check);
         await CheckIndependentInputsAsync(check);
         await CheckExtremaSpillAsync(check);
 
@@ -5233,7 +5307,7 @@ internal static class SsisEngineDataFlowChecks
                 var cNegMin = CompiledBatchExpression.TryCompile(SsisExpressionParser.Parse("-#{1}").Root!, exprSchema)!;
                 var cCast = CompiledBatchExpression.TryCompile(SsisExpressionParser.Parse("(DT_WSTR,3)#{4}").Root!, exprSchema)!;
                 var cCyCast = CompiledBatchExpression.TryCompile(SsisExpressionParser.Parse("(DT_CY)9999999999999999.0").Root!, exprSchema);
-                var cSubOv = CompiledBatchExpression.TryCompile(SsisExpressionParser.Parse("SUBSTRING(#{4}, 3000000000, 1)").Root!, exprSchema)!;
+                var cSubOv = CompiledBatchExpression.TryCompile(SsisExpressionParser.Parse("SUBSTRING(#{4}, 3000000000L, 1)").Root!, exprSchema)!;
 
                 var vOr = cOr.Evaluate(eb, 0);
                 var vAnd = cAnd.Evaluate(eb, 0);
@@ -5243,8 +5317,9 @@ internal static class SsisEngineDataFlowChecks
                 var vCast = cCast.Evaluate(eb, 0);
                 var vSubOv = cSubOv.Evaluate(eb, 0);
 
-                var dstWstr = new PipelineColumnBuffer(new PipelineColumnDef(0, "Out", "10", 10, new SsisDataType(SsisDataTypeKind.Wstr, Length: 10)), 1);
+                var dstWstr = new PipelineColumnBuffer(new PipelineColumnDef(0, "Out", "10", 10, SsisDataType.Wstr(3)), 1);
                 var castWrote = CompiledBatchExpression.TryWriteToColumn(vCast, dstWstr, 0, dstWstr.Column.DataType, out var castTrunc);
+                var rawWrote = CompiledBatchExpression.TryWriteToColumn(FastVal.FromString("hello"), dstWstr, 0, dstWstr.Column.DataType, out var rawTrunc);
                 var dstCy = new PipelineColumnBuffer(new PipelineColumnDef(0, "Cy", "11", 11, SsisDataType.Cy), 1);
                 var cyOvWrote = CompiledBatchExpression.TryWriteToColumn(FastVal.FromDouble(9999999999999999.0), dstCy, 0, SsisDataType.Cy, out _);
 
@@ -5252,11 +5327,12 @@ internal static class SsisEngineDataFlowChecks
                     && vAnd.Kind == SsisDataTypeKind.Bool && !vAnd.IsNull && vAnd.IntVal == 0
                     && vShort.Kind == SsisDataTypeKind.Bool && !vShort.IsNull && vShort.IntVal == 0
                     && vStrNum.IsError
-                    && vNegMin.Kind == SsisDataTypeKind.I8 && vNegMin.IntVal == 2147483648L
-                    && castWrote && !castTrunc && dstWstr.GetString(0) == "hel"
+                    && vNegMin.IsError
+                    && vCast.IsError && !castWrote && !castTrunc
+                    && rawWrote && rawTrunc && dstWstr.GetString(0) == "hel"
                     && cCyCast is null && !cyOvWrote
                     && vSubOv.IsError,
-                    $"Cycle1: CompiledBatchExpression 3-valued logic, short-circuit, strict typing, -int.MinValue, explicit cast truncation, DT_CY/SUBSTRING bounds (or={vOr.Kind}/{vOr.IntVal}, and={vAnd.Kind}/{vAnd.IntVal}, short={vShort.Kind}/{vShort.IntVal}, strNumErr={vStrNum.IsError}, negMin={vNegMin.IntVal}, cast='{dstWstr.GetString(0)}'/trunc={castTrunc}, cyDef={cCyCast is null}/ov={cyOvWrote}, subErr={vSubOv.IsError})");
+                    $"Cycle1: CompiledBatchExpression 3-valued logic, short-circuit, strict typing, -int.MinValue, cast overflow vs destination truncation, DT_CY/SUBSTRING bounds (or={vOr.Kind}/{vOr.IntVal}, and={vAnd.Kind}/{vAnd.IntVal}, short={vShort.Kind}/{vShort.IntVal}, strNumErr={vStrNum.IsError}, negMinErr={vNegMin.IsError}, castErr={vCast.IsError}, destination='{dstWstr.GetString(0)}'/trunc={rawTrunc}, cyDef={cCyCast is null}/ov={cyOvWrote}, subErr={vSubOv.IsError})");
             }
 
             // 9. ConditionalSplit zero-copy passthrough emits exactly one EndOfRowset batch.
@@ -5274,9 +5350,10 @@ internal static class SsisEngineDataFlowChecks
                 {
                     Id = "CS", Name = "CS", ComponentClassId = "Microsoft.ConditionalSplit",
                     Inputs = { new DtsxComponentInput { Id = "CS.In", Name = "In" } },
-                    Outputs = { MakeCondOutput("CS.All", "All", "CS.In", 0, isDefault: false, expression: "#{1} > 0") },
+                    Outputs = { MakeCondOutput("CS.All", "All", "CS.In", 0, isDefault: false, expression: "#{1} > 0 && \"a\" < \"B\" && \"ä\" > \"z\"") },
                 };
-                var csPkg = new DtsxPackage { ObjectName = "CsEosPkg", DtsId = "{PF-CS-1}" };
+                // The Swedish locale sorts ä after z. An ordinal comparison of a and B also gives a wrong branch.
+                var csPkg = new DtsxPackage { ObjectName = "CsEosPkg", DtsId = "{PF-CS-1}", LocaleId = 1053 };
                 await using var state = new SsisExecutionRuntimeState(csPkg, new SsisExecutionOptions(), tel, new SsisEngineConnectionManager([]), "{CS-EOS}");
                 var tCtx = new SsisTaskExecutionContext(new DtsxExecutable { ObjectName = "DF", CreationName = "Microsoft.Pipeline" }, "DF", state.RootScope, new Dictionary<string, SsisValue>(), state, 0, (_, _) => Task.CompletedTask, (_, _) => Task.CompletedTask);
                 using var spill = new EncryptedSpillStore();
@@ -5297,7 +5374,7 @@ internal static class SsisEngineDataFlowChecks
                     totalOutRows += ob.RowCount;
                 }
                 check(eosCount == 1 && totalOutRows == 3,
-                    $"Cycle1: ConditionalSplit zero-copy passthrough emits exactly 1 EndOfRowset (eos={eosCount}, rows={totalOutRows})");
+                    $"Cycle1: ConditionalSplit uses the Swedish package locale and emits exactly 1 EndOfRowset (eos={eosCount}, rows={totalOutRows})");
             }
 
             // 10. FlatFileSource preserves bare '\r' inside delimited fields and falls back cleanly when spec.Columns.Count != outSchema.Count.
@@ -5638,7 +5715,7 @@ internal static class SsisEngineDataFlowChecks
                 var mulDec = CompiledBatchExpression.TryCompile(SsisExpressionParser.Parse("#{3} * #{4}").Root!, c2Schema)!.Evaluate(c2b, 0);
                 var badCpCompile = CompiledBatchExpression.TryCompile(SsisExpressionParser.Parse("(DT_STR,10,99999)#{5}").Root!, c2Schema);
                 var zeroCpCompile = CompiledBatchExpression.TryCompile(new SsisCastNode(new SsisDataType(SsisDataTypeKind.Str, Length: 10, CodePage: 0), new SsisLineageRefNode("5", "#{5}", 0, 0), 0, 0), c2Schema);
-                var subNullOv = CompiledBatchExpression.TryCompile(SsisExpressionParser.Parse("SUBSTRING(#{5}, 3000000000, 1)").Root!, c2Schema)!.Evaluate(c2b, 0);
+                var subNullOv = CompiledBatchExpression.TryCompile(SsisExpressionParser.Parse("SUBSTRING(#{5}, 3000000000L, 1)").Root!, c2Schema)!.Evaluate(c2b, 0);
                 var concatOv = CompiledBatchExpression.TryCompile(SsisExpressionParser.Parse("#{6} + #{6}").Root!, c2Schema)!.Evaluate(c2b, 0);
                 var f8Val = CompiledBatchExpression.TryCompile(SsisExpressionParser.Parse("#{7}").Root!, c2Schema)!.Evaluate(c2b, 0);
                 var f8DecDst = new PipelineColumnBuffer(new PipelineColumnDef(0, "D38", "11", 11, new SsisDataType(SsisDataTypeKind.Numeric, Precision: 38, Scale: 0)), 1);
@@ -5649,7 +5726,7 @@ internal static class SsisEngineDataFlowChecks
                 var r4ExpectedDec = (SqlDecimal)PipelineTypeConverter.ConvertValue(0.3f, r4DecDst.Column.DataType).Value!;
                 check(r4Str.StrVal == "0.1" && negR4Str.StrVal == "-0.1"
                     && r4Wrote && r4DecDst.GetSqlDecimal(0).Equals(r4ExpectedDec)
-                    && mulDec.DecVal.ToString() == "2.2469135780"
+                    && mulDec.IsError // Retried with declared widths by the operator in CheckDerivedExpressionParityAsync.
                     && badCpCompile is null && zeroCpCompile is null
                     && subNullOv.IsError
                     && concatOv.IsError
