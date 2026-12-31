@@ -76,6 +76,12 @@ export interface QueuedCellSync {
   readonly draftValue: string
 }
 
+const publicWarning = 'This value will be stored without Sensitive in SSISDB. Do not enter a secret.'
+
+function catalogSensitive({ cell, actionKind }: QueuedCellSync): boolean {
+  return actionKind === 'createVariable' ? cell.parameterSensitive : cell.variableSensitive === true
+}
+
 interface TargetSyncPlan {
   readonly connectionId: string
   readonly serverLabel: string
@@ -156,8 +162,9 @@ export function buildSyncOperationsForItems(
   for (const item of queued) {
     const { row, cell, actionKind } = item
     const varName = syncVariableName(row, cell)
-    const sensitive = isCellSensitive(cell)
-    const effectiveValue = sensitive
+    const writeOnly = isCellSensitive(cell)
+    const sensitive = catalogSensitive(item)
+    const effectiveValue = writeOnly
       ? sensitiveValues?.[item.key]
       : item.draftValue
 
@@ -169,6 +176,7 @@ export function buildSyncOperationsForItems(
         variableName: varName,
         dataType: row.dataType,
         sensitive,
+        ...(writeOnly && !sensitive ? { writeOnly: true } : {}),
         ...(effectiveValue !== undefined ? { value: effectiveValue } : {}),
         description: `Synced from ${localProjectName}`
       })
@@ -196,6 +204,7 @@ export function buildSyncOperationsForItems(
         variableName: varName,
         dataType: row.dataType,
         sensitive,
+        ...(writeOnly && !sensitive ? { writeOnly: true } : {}),
         ...(effectiveValue !== undefined ? { value: effectiveValue } : {})
       })
     } else if (actionKind === 'bindParameterToEnvVar' && cell.projectDeployed) {
@@ -621,6 +630,7 @@ export default function EnvMatrixTab({
       if (groupErrors.length > 0) setError(groupErrors.join(' · '))
       if (!options?.preserveQueued) {
         sess.draftOverrides.clear()
+        setSensitiveDrafts({})
         setQueuedMap({})
         setApplyResultsByConn({})
       } else {
@@ -631,6 +641,11 @@ export default function EnvMatrixTab({
         }
         const refreshed = refreshQueuedSyncs(queued, mergeMultiServerEnvMatrices(sess.columnSpecs, sess.resultsByGroup), pending)
         for (const key of refreshed.resetKeys) sess.draftOverrides.delete(key)
+        if (refreshed.resetKeys.length) setSensitiveDrafts(prev => {
+          const next = { ...prev }
+          for (const key of refreshed.resetKeys) delete next[key]
+          return next
+        })
         setQueuedMap(refreshed.queued)
         const removed = refreshed.resetKeys.filter(key => !refreshed.queued[key])
         if (removed.length) {
@@ -1150,7 +1165,7 @@ export default function EnvMatrixTab({
         totalPlaceholders += item.sensitivePlaceholderCount
       }
       const placeholderNote = totalPlaceholders > 0
-        ? ` — ${totalPlaceholders} sensitive TODO placeholder(s) included`
+        ? ` — ${totalPlaceholders} write-only TODO placeholder(s) included`
         : ''
       setNotice(`Opened ${openedTitles.join(', ')} in SQL Workbench (${totalOps} operations${placeholderNote}).`)
     } catch (err) {
@@ -1191,7 +1206,7 @@ export default function EnvMatrixTab({
     )
     const missingSensitive = neededSensitive.filter(item => !(sensitiveDrafts[item.key]?.length))
     if (missingSensitive.length > 0) {
-      setApplyModalError(`Supply write-only secret values for ${missingSensitive.map(i => `${i.cell.serverLabel}/${i.row.parameterName}`).join(', ')} before applying.`)
+      setApplyModalError(`Supply replacement values for ${missingSensitive.map(i => `${i.cell.serverLabel}/${i.row.parameterName}`).join(', ')} before applying.`)
       return
     }
 
@@ -1853,15 +1868,17 @@ export default function EnvMatrixTab({
           })}
 
           {sensitiveQueuedItems.length > 0 && <div className="ssis-env-sensitive-inputs">
-            <strong>Write-only sensitive values (cleared immediately after send)</strong>
+            <strong>Replacement values (cleared immediately after send)</strong>
             {sensitiveQueuedItems.map(item => <label key={item.key} className="ssis-env-sensitive-row">
               <span>{item.cell.serverLabel} · {item.cell.folderName}/{item.cell.environmentName} / {item.row.parameterName} ({item.row.dataType})</span>
+              {!catalogSensitive(item) && <strong>{publicWarning}</strong>}
               <input
                 type="password"
                 className="ui-field"
                 autoComplete="new-password"
-                aria-label={`Secret Value for ${item.row.parameterName} on ${item.cell.serverLabel} ${item.cell.environmentName}`}
-                placeholder="Write-only secret…"
+                aria-label={`${catalogSensitive(item) ? 'Secret' : 'Public'} Value for ${item.row.parameterName} on ${item.cell.serverLabel} ${item.cell.environmentName}`}
+                aria-description={catalogSensitive(item) ? undefined : publicWarning}
+                placeholder={catalogSensitive(item) ? 'Write-only secret…' : 'Public replacement…'}
                 disabled={applying}
                 value={sensitiveDrafts[item.key] ?? ''}
                 onChange={event => {

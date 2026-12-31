@@ -60,6 +60,8 @@ internal static partial class SsisEnvMatrixChecks
             const string Encrypted = "<EncryptedData Salt=\"AA==\" IV=\"AA==\">AA==</EncryptedData>";
             File.WriteAllText(Path.Combine(dir, "Main.dtsx"), Encrypted);
             var encryptedPackage = Read(false, false);
+            var partial = service.ReadLocalParameters(project, SsisPathGuard.CanonicalizeRoot(dir), false, null, false, true, [], CancellationToken.None);
+            CheckMaskedCreates(check, partial.Shown, partial.Sensitive, partial.Unreadable);
             File.WriteAllText(Path.Combine(dir, "Main.dtsx"), "<broken");
             var brokenPackage = Read(false, false);
             // A user key leaves only the Encrypted mark: on the root it hides everything, on a value it hides that value alone.
@@ -83,6 +85,38 @@ internal static partial class SsisEnvMatrixChecks
                 $"an encrypted project, package or Project.params and a package that cannot be read are reported as unreadable ({encryptedProject}; {encryptedPackage}; {brokenPackage}; {encryptedParams})");
         }
         finally { Directory.Delete(dir, recursive: true); }
+    }
+
+    private static void CheckMaskedCreates(Action<bool, string> check, List<SsisEnvLocalParam> local,
+        HashSet<SsisEnvParamKey> sensitive, bool unreadable)
+    {
+        const string Literal = "HIDDEN_SERVER_LITERAL";
+        SsisEnvMatrixComparison Compare(List<SsisEnvVariable> variables) => SsisEnvMatrixComparer.Compare("Fin", local,
+            [new(20, "P", "Plain", "String", false, false, null, Literal, "V", true, null),
+             new(20, "P", "ApiKey", "String", true, false, null, null, "V", true, null)],
+            [], [new("Fin", "Dev")], variables, sensitive, unreadable);
+        var matrix = Compare([]);
+        check(unreadable && matrix.Rows.Count == 2
+            && !matrix.Rows.Single(row => row.ParameterName == "Plain").Sensitive
+            && matrix.Rows.Single(row => row.ParameterName == "ApiKey").Sensitive
+            && matrix.Rows.All(row => row.Cells.Single() is { ValueMasked: true, HasVariable: false, NeedsBinding: false })
+            && !JsonSerializer.Serialize(matrix).Contains(Literal, StringComparison.Ordinal),
+            "an unreadable package masks both server literals without changing either parameter's sensitivity");
+
+        var variables = new List<SsisEnvVariable>();
+        foreach (var row in matrix.Rows)
+        {
+            var op = new SsisEnvSyncOperation(SsisEnvSyncOpKind.CreateVariable, "Fin", EnvironmentName: "Dev",
+                VariableName: row.ParameterName, DataType: row.DataType, Sensitive: row.Sensitive, WriteOnly: row.Cells.Single().ValueMasked);
+            using var command = new Microsoft.Data.SqlClient.SqlCommand();
+            SsisEnvMatrixService.ConfigureStep(command, op, "fresh", op.DataType);
+            var catalogFlag = (bool)command.Parameters["@sensitive"].Value;
+            check(catalogFlag == row.Sensitive && command.Parameters["@value"].Value is "fresh",
+                $"Create sends the catalog sensitivity and fresh replacement for {row.ParameterName}");
+            variables.Add(new("Fin", "Dev", row.ParameterName, row.DataType, catalogFlag, "fresh"));
+        }
+        check(Compare(variables).Rows.All(row => row.Cells.Single() is { HasVariable: true, ValueMasked: true, NeedsBinding: true }),
+            "the new public and sensitive variables compare without a sensitivity mismatch");
     }
 
     /// <summary>
@@ -452,6 +486,26 @@ internal static partial class SsisEnvMatrixChecks
         check(scriptRpc.SensitivePlaceholderCount == 1 && !scriptRpc.Script.Contains("DO_NOT_LEAK_RPC", StringComparison.Ordinal),
             "ssisStudio.envMatrix.generateSyncScript strips sensitive values and emits -- TODO placeholder");
 
+        var maskedCreate = new SsisStudioEnvSyncOperationDto("createVariable", "Finance", EnvironmentName: "Dev",
+            VariableName: "Region", DataType: "String", Sensitive: false, WriteOnly: true);
+        var maskedUpdate = maskedCreate with { Kind = "setVariableValue", VariableName = "Shared" };
+        var maskedScript = (SsisStudioEnvSyncScriptResult)await sqlService.DispatchAsync("ssisStudio.envMatrix.generateSyncScript",
+            JsonSerializer.SerializeToElement(new SsisStudioEnvSyncScriptArgs([
+                maskedCreate with { Value = "PRIVATE_DRAFT" },
+                maskedCreate with { VariableName = "ApiKey", Sensitive = true, Value = "PRIVATE_SECRET" },
+                maskedUpdate with { Value = "PRIVATE_SHARED" }
+            ]), json), json);
+        var commands = maskedScript.Script.Split('\n').Where(line => line.Contains("[create_environment_variable]", StringComparison.Ordinal)).ToArray();
+        check(maskedScript.SensitivePlaceholderCount == 3 && maskedScript.Refusals.Count == 0
+            && !JsonSerializer.Serialize(maskedScript, json).Contains("PRIVATE_", StringComparison.Ordinal)
+            && maskedScript.Script.Contains("-- TODO: supply a public replacement value for Region", StringComparison.Ordinal)
+            && maskedScript.Script.Contains("-- TODO: supply sensitive value for ApiKey", StringComparison.Ordinal)
+            && maskedScript.Script.Contains("-- TODO: supply a public replacement value for Shared", StringComparison.Ordinal)
+            && maskedScript.Script.Contains("-- EXEC [catalog].[set_environment_variable_value]", StringComparison.Ordinal)
+            && commands.Length == 2 && commands.All(line => line.StartsWith("-- EXEC ", StringComparison.Ordinal))
+            && commands[0].Contains("@sensitive = 0", StringComparison.Ordinal) && commands[1].Contains("@sensitive = 1", StringComparison.Ordinal),
+            "write-only Create and Update scripts use commented public and sensitive placeholders with the proper catalog flags");
+
         // 7. Sensitive value redaction in TryFormatSqlVariantCast, ConvertToSqlVariant, and FormatApplySqlError (#1748)
         const string secretVal = "SUPER_SECRET_TOKEN_XYZ_987654321";
         var sensitiveCases = new (string Type, string BadValue)[]
@@ -513,6 +567,34 @@ internal static partial class SsisEnvMatrixChecks
         }
         check(applyValidationCode == "INVALID_PARAMS" && !applyValidationLeaked,
             "ApplySyncAsync validation redacts sensitive write-only values from INVALID_PARAMS errors");
+
+        foreach (var op in new[] { maskedCreate, maskedCreate with { Value = "" }, maskedCreate with { DataType = "Int32", Value = secretVal },
+            maskedUpdate, maskedUpdate with { DataType = "Int32", Value = secretVal } })
+        {
+            var rejected = false;
+            try
+            {
+                await matrixService.ApplySyncAsync(new SsisStudioEnvApplySyncArgs(Guid.NewGuid().ToString("D"), true, [op]), CancellationToken.None);
+            }
+            catch (RequestException ex) when (ex.Code == "INVALID_PARAMS")
+            {
+                rejected = !ex.Message.Contains(secretVal, StringComparison.Ordinal);
+            }
+            check(rejected, $"a public write-only {op.Kind} requires a fresh, valid value and never echoes rejected input");
+        }
+
+        var emptySensitive = maskedCreate with { Sensitive = true, WriteOnly = false, Value = "" };
+        var passedValidation = false;
+        try
+        {
+            await new SsisEnvMatrixService(envState).ApplySyncAsync(
+                new SsisStudioEnvApplySyncArgs(Guid.NewGuid().ToString("D"), true, [emptySensitive]), CancellationToken.None);
+        }
+        catch (RequestException ex) when (ex.Code == "NOT_SUPPORTED")
+        {
+            passedValidation = true; // Reached the absent host after validation.
+        }
+        check(passedValidation, "an explicit empty sensitive String remains valid for existing callers");
 
         // FormatApplySqlError uses SsisErrors.FromSql formatting and redacts Msg 245, exact, quoted, and truncated secrets.
         var catalog = Varia.Backend.Ssis.SsisCatalog.Current;

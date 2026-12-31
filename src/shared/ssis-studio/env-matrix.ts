@@ -88,7 +88,7 @@ export interface SsisEnvMatrixCellView {
   readonly variableDataType?: string | null
   readonly variableSensitive?: boolean | null
   readonly displayValue?: string | null
-  /** The backend withheld the value: the variable or a parameter that uses it is sensitive, and `displayValue` is a placeholder. */
+  /** The backend withheld the value, including when a local package is unreadable. This is not the catalog flag. */
   readonly valueMasked: boolean
   readonly isBoundReference: boolean
   readonly hasVariable: boolean
@@ -156,6 +156,8 @@ export interface SsisEnvSyncOperationInput {
   readonly variableName?: string
   readonly dataType?: string
   readonly sensitive?: boolean
+  /** Require a replacement at Apply and redact it even for a public catalog variable. */
+  readonly writeOnly?: boolean
   readonly value?: string
   readonly description?: string
   readonly objectType?: 20 | 30
@@ -243,6 +245,7 @@ const syncOperationSchema = z.object({
   variableName: catalogName.optional(),
   dataType: z.string().trim().min(1).max(64).refine(noNul, 'Must not contain NUL.').optional(),
   sensitive: z.boolean().optional(),
+  writeOnly: z.boolean().optional(),
   value: z.string().max(ssisEnvMatrixLimits.maxValueChars).refine(noNul, 'Must not contain NUL.').optional(),
   description: optionalDescription,
   objectType: z.union([z.literal(20), z.literal(30)]).optional(),
