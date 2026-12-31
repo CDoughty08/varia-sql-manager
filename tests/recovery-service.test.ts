@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
 import type { RecoveryEntry } from '../src/shared/contracts'
 import { savedAgo } from '../src/renderer/src/services/recovery'
+import { keptSession } from '../src/renderer/src/services/session'
 import { deferred } from './fixtures/documents'
 import { connectionInfo, workbenchFixture } from './fixtures/workbench'
 
@@ -179,6 +180,144 @@ describe('AutoRecover in the workbench', () => {
     const workbench = readFileSync('src/renderer/src/core/workbench.ts', 'utf8')
     expect(workbench.indexOf('recovery.dispose()')).toBeGreaterThan(0)
     expect(workbench.indexOf('recovery.dispose()')).toBeLessThan(workbench.indexOf('documents.dispose()'))
+  })
+
+  it.each([true, false])('recovers in the restored tab with one Undo, preserving its file (%s)', async linked => {
+    const id = crypto.randomUUID(), name = 'Orders.sql'
+    const file = linked ? { id: crypto.randomUUID(), path: 'C:/Queries/Orders.sql', name, encoding: 'utf8' as const, readOnly: false } : undefined
+    const fixture = workbenchFixture({ recovery: [entry(id, name, file ? { path: file.path } : {})] })
+    try {
+      const { api, documents, recovery } = fixture
+      const original = documents.reopen({ kind: 'sql', name, text: 'older', file, dirty: true, eol: 'lf', pinned: true })
+      recovery.resumeSession(original.id, id, 'pending')
+      api.texts.set(id, { text: 'latest\r\nchange', eol: 'crlf', file })
+      await recovery.start()
+      await recovery.flush()
+      expect(api.writeRecovery).not.toHaveBeenCalled()
+      await recovery.recover([id])
+      expect(documents.getSnapshot().documents).toHaveLength(1)
+      expect(documents.get(original.id)).toMatchObject({ name, dirty: true, pinned: true })
+      expect(documents.get(original.id)?.file).toEqual(file)
+      expect(documents.getText(original.id)).toBe('latest\r\nchange')
+      fixture.model(original.id).undo()
+      expect(documents.getText(original.id)).toBe('older')
+      await recovery.flush()
+      expect(api.writeRecovery).toHaveBeenCalledWith(expect.objectContaining({ id, text: 'older' }))
+    } finally { fixture.dispose() }
+  })
+
+  it('keeps the same file after an engine change without running recovered text on the old connection', async () => {
+    const id = crypto.randomUUID(), name = 'Orders.sql', jobKey = crypto.randomUUID()
+    const file = { id: crypto.randomUUID(), path: 'C:/Queries/Orders.sql', name, encoding: 'utf8' as const, readOnly: false }
+    const fixture = workbenchFixture({ recovery: [entry(id, name, { path: file.path })] })
+    try {
+      const { api, documents, recovery } = fixture
+      fixture.connect(connectionInfo('prod'))
+      const tab = documents.reopen({ kind: 'sql', name, text: 'old', file, dirty: true, eol: 'lf' })
+      documents.update(tab.id, { connectionId: 'prod', targetId: 'prod-target', attachWanted: true, database: 'Production' })
+      recovery.resumeSession(tab.id, id, 'pending')
+      api.texts.set(id, { text: 'SELECT 42', eol: 'lf', file, provider: 'bigquery', jobKey })
+      await recovery.recover([id])
+      expect(documents.getSnapshot().documents).toHaveLength(1)
+      expect(documents.get(tab.id)).toMatchObject({ file, provider: 'bigquery', jobKey, database: '', dirty: true })
+      expect(documents.get(tab.id)?.connectionId).toBeUndefined()
+      expect(documents.get(tab.id)?.targetId).toBeUndefined()
+      expect(documents.get(tab.id)?.attachWanted).toBeUndefined()
+      expect(documents.getText(tab.id)).toBe('SELECT 42')
+      await fixture.files.save(tab.id)
+      expect(api.saveSqlFile).toHaveBeenCalledWith(expect.objectContaining({ fileId: file.id, content: 'SELECT 42', saveAs: false }))
+    } finally { fixture.dispose() }
+  })
+
+  it('leaves a blocked query pending while recovering the other selected copies', async () => {
+    const id = crypto.randomUUID(), name = 'Orders.sql', other = crypto.randomUUID()
+    const fixture = workbenchFixture({ recovery: [entry(id, name), entry(other, 'Other.sql')] })
+    try {
+      const { api, documents, recovery } = fixture
+      fixture.connect(connectionInfo('prod'))
+      const tab = documents.reopen({ kind: 'sql', name, text: 'old', dirty: true, eol: 'lf' })
+      documents.update(tab.id, { connectionId: 'prod' })
+      recovery.resumeSession(tab.id, id, 'pending')
+      api.closeQuerySession.mockResolvedValueOnce({ ok: false, error: 'Session still active' })
+      await recovery.recover([id, other])
+      expect(api.takeRecovery.mock.calls).toEqual([[other]])
+      expect(documents.getText(tab.id)).toBe('old')
+      expect(recovery.getSnapshot().entries.map(item => item.id)).toEqual([id])
+    } finally { fixture.dispose() }
+  })
+
+  it('replaces live multi-server targets with the recovered hints only', async () => {
+    const id = crypto.randomUUID(), name = 'Many.sql'
+    const fixture = workbenchFixture({ recovery: [entry(id, name)] })
+    try {
+      const { api, documents, recovery } = fixture
+      const tab = documents.openMultiQuery({ name, sql: 'old', mode: 'same', unsaved: true, targets: [
+        { provider: 'sqlserver', connectionId: 'prod', targetId: 'prod-target', database: 'Prod', enabled: true }
+      ] })
+      recovery.resumeSession(tab.id, id, 'pending')
+      const hints = [{ provider: 'sqlserver' as const, lastServer: 'Test', database: 'Test', enabled: true }]
+      api.texts.set(id, { text: 'new', multiMode: 'same', multiTargets: hints })
+      await recovery.recover([id])
+      expect(documents.getSnapshot().documents).toHaveLength(1)
+      expect(documents.get(tab.id)?.multiTargets).toEqual(hints)
+      expect(documents.getText(tab.id)).toBe('new')
+    } finally { fixture.dispose() }
+  })
+
+  it('backs up edits after postponing recovery and rebinds them for another crash on discard', async () => {
+    const id = crypto.randomUUID(), name = 'Late.sql'
+    const fixture = workbenchFixture({ recovery: [entry(id, name)] })
+    try {
+      const { api, documents, recovery } = fixture
+      const tab = documents.reopen({ kind: 'sql', name, text: 'saved session', dirty: true, eol: 'lf' })
+      recovery.resumeSession(tab.id, id, 'pending')
+      await recovery.start()
+      recovery.closeDialog()
+      fixture.model(tab.id).edit('edit after restart')
+      await recovery.flush()
+      const fresh = recovery.copyId(tab.id)!
+      expect(fresh).not.toBe(id)
+      expect(api.written.get(fresh)?.text).toBe('edit after restart')
+      expect(api.written.has(id)).toBe(false)
+      await recovery.discard([id])
+      expect(api.written.has(fresh)).toBe(false)
+      expect(api.written.get(id)?.text).toBe('edit after restart')
+      expect(recovery.copyId(tab.id)).toBe(id)
+    } finally { fixture.dispose() }
+  })
+
+  it('reserves an id even before the first timer and reuses it for edits after restore', async () => {
+    const fixture = workbenchFixture()
+    try {
+      const { api, documents, recovery } = fixture
+      const tabId = dirtyQuery(fixture)
+      const capture = () => keptSession(documents, () => undefined, { recoveryId: tab => recovery.sessionId(tab) }).session.documents[0].recoveryId
+      const id = capture()
+      expect(id).toBeTruthy()
+      expect(capture()).toBe(id)
+      await recovery.flush()
+      expect(api.writeRecovery).toHaveBeenCalledWith(expect.objectContaining({ id }))
+      const restored = documents.create('After.sql', 'clean', 'master')
+      const fresh = crypto.randomUUID()
+      recovery.resumeSession(restored.id, fresh, 'new')
+      expect(recovery.reloadId(restored.id)).toBe(fresh)
+      fixture.model(tabId).edit('other')
+      fixture.model(restored.id).edit('dirty')
+      await recovery.flush()
+      expect(api.writeRecovery).toHaveBeenCalledWith(expect.objectContaining({ id: fresh, text: 'dirty' }))
+    } finally { fixture.dispose() }
+  })
+
+  it('refreshes an owned pre-reload copy at the next timer tick without another edit', async () => {
+    const fixture = workbenchFixture()
+    try {
+      const { api, documents, recovery } = fixture
+      const tab = documents.reopen({ kind: 'sql', name: 'Orders.sql', text: 'edited before reload', dirty: true, eol: 'lf' })
+      const id = crypto.randomUUID()
+      recovery.resumeSession(tab.id, id)
+      await recovery.flush()
+      expect(api.written.get(id)?.text).toBe('edited before reload')
+    } finally { fixture.dispose() }
   })
 
   it('offers what earlier pages left, opens the selected ones as unsaved queries, and discards the rest', async () => {

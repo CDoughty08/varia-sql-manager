@@ -288,6 +288,14 @@ export class SqlFileStore {
     if (entry) return { path: entry.file.path, fileSha256: entry.baseSha256 }
   }
 
+  /** Recovering over a reopened tab must keep the disk version the recovered text was based on. */
+  resumeRecovery(fileId: string, path: string, kind: DocumentKind, baseSha256?: string): SqlFile | undefined {
+    const entry = this.files.get(fileId)
+    if (!entry || entry.kind !== kind || entry.file.path !== path) return undefined
+    this.files.set(fileId, { ...entry, baseSha256 })
+    return entry.file
+  }
+
   /** Whether the registered file cannot be written now: its attribute may have changed since it was read. */
   async readOnly(fileId: string): Promise<boolean> {
     const { target, dangling } = await this.writeTarget(this.get(fileId).path)

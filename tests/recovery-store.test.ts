@@ -26,6 +26,65 @@ const day = 86_400_000
 const records = async () => (await readdir(folder).catch(() => [] as string[])).sort()
 
 describe('the AutoRecover store', () => {
+  it('resumes equal session copies by id, keeping a different text, name or file available for recovery', async () => {
+    const store = new RecoveryStore(folder)
+    const [same, changed, renamed, moved, other] = Array.from({ length: 5 }, () => query())
+    for (const doc of [same, changed, renamed, moved, other]) await store.write(doc, 1)
+    const restarted = new RecoveryStore(folder)
+    const tab = { kind: 'sql' as const, eol: same.eol, name: same.name, text: same.text, dirty: true }
+    const restored = await restarted.bindSession([
+      { ...tab, recoveryId: same.id },
+      { ...tab, recoveryId: changed.id, text: 'older' },
+      { ...tab, recoveryId: renamed.id, name: 'Other' },
+      { ...tab, recoveryId: moved.id, file: { id: randomUUID(), name: same.name, path: '/file.sql', encoding: 'utf8', readOnly: false } },
+      { ...tab, recoveryId: randomUUID() },
+      tab
+    ], 2)
+    expect(restored.map(doc => doc.recoveryState)).toEqual(['current', 'pending', 'pending', 'pending', 'new', undefined])
+    expect((await restarted.list(2)).map(record => record.id).sort()).toEqual([changed.id, renamed.id, moved.id, other.id].sort())
+    await expect(restarted.write({ ...same, text: 'later' }, 2)).resolves.toBeUndefined()
+    await expect(restarted.write(changed, 2)).rejects.toThrow()
+  })
+
+  it('offers changes to the provider, BigQuery job or multi-server targets even when text is unchanged', async () => {
+    const store = new RecoveryStore(folder)
+    const previous = query({ provider: 'bigquery', jobKey: randomUUID() })
+    const multi = query({ multiMode: 'same', multiTargets: [{ provider: 'sqlserver', database: 'Test', enabled: true }] })
+    const switched = query({ provider: 'bigquery' })
+    for (const copy of [previous, multi, switched]) await store.write(copy, 1)
+    const restarted = new RecoveryStore(folder)
+    const tab = { kind: 'sql' as const, eol: previous.eol, name: previous.name, text: previous.text, dirty: true }
+    const restored = await restarted.bindSession([
+      { ...tab, recoveryId: previous.id, provider: 'bigquery', jobKey: randomUUID() },
+      { ...tab, recoveryId: multi.id, multiMode: 'same', multiTargets: [{ provider: 'sqlserver', database: 'Prod', enabled: true }] },
+      { ...tab, recoveryId: switched.id }
+    ], 2)
+    expect(restored.map(doc => doc.recoveryState)).toEqual(['pending', 'pending', 'pending'])
+    expect(await restarted.list(2)).toHaveLength(3)
+  })
+
+  it('keeps the recovered file baseline when the session first reopened the newer disk file as clean', async () => {
+    const path = join(directory, 'shared.sql')
+    await writeFile(path, 'original')
+    const first = new SqlFileStore()
+    const saved = first.sessionFile((await first.read(path)).id)!
+    const copy = query({ name: 'shared.sql', text: 'later unsaved edit', provider: 'bigquery' })
+    await new RecoveryStore(folder).write({ ...copy, ...saved }, 1)
+    await writeFile(path, 'external edit')
+    const files = new SqlFileStore(), opened = await files.read(path)
+    const restarted = new RecoveryStore(folder)
+    await restarted.bindSession([{
+      kind: 'sql', recoveryId: copy.id, file: opened, name: copy.name, text: opened.content, dirty: false, eol: opened.eol
+    }], 2)
+    await restarted.list(2)
+    const record = await restarted.take(copy.id, 2)
+    expect(record.restoredFileId).toBe(opened.id)
+    expect(await files.changedOnDisk(opened.id)).toBe(false)
+    expect(files.resumeRecovery(record.restoredFileId!, record.path!, 'sql', record.fileSha256)?.id).toBe(opened.id)
+    expect(await files.changedOnDisk(opened.id)).toBe(true)
+    expect(await readFile(path, 'utf8')).toBe('external edit')
+  })
+
   it.each([true, false])('preserves the recovered buffer’s file baseline across a restart (known: %s)', async known => {
     const path = join(directory, 'external.sql'), files = new SqlFileStore()
     await writeFile(path, 'SELECT original')
@@ -136,6 +195,25 @@ describe('the AutoRecover store', () => {
     await store.discardOwned(3)
     expect(await records()).toEqual([left.id, other.id].map(id => id + '.json').sort())
     expect(store.hasRecords(3)).toBe(false)
+  })
+
+  it('resumes a source-owned reservation through reload even when its last edit followed the timer', async () => {
+    const store = new RecoveryStore(folder)
+    const copy = query({ text: 'v2' })
+    const tab = { kind: 'sql' as const, name: copy.name, eol: copy.eol, text: 'v1', dirty: true, recoveryId: copy.id }
+    await store.bindSession([tab], 1)
+    expect(store.reserved(copy.id, 1)).toBe(true)
+    await store.write(copy, 1)
+    const reload = { ...tab, text: 'v3' }
+    expect(await store.resumeReloaded(copy.id, 1, 2, reload)).toBe(true)
+    const [restored] = await store.bindSession([reload], 2)
+    expect(restored.recoveryState).not.toBe('pending')
+    await store.write({ ...copy, text: reload.text }, 2)
+    const restarted = new RecoveryStore(folder)
+    await restarted.bindSession([tab], 3)
+    expect(await restarted.resumeReloaded(copy.id, 3, 4, reload)).toBe(false)
+    await restarted.list(3)
+    expect((await restarted.take(copy.id, 3)).text).toBe('v3')
   })
 
   it('resumes a reloaded pin\'s matching copy and still offers a different or unrelated copy', async () => {
