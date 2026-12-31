@@ -382,6 +382,18 @@ afterEach(async () => {
   }
 })
 
+it('only restarts a failed local Windows host, even if the renderer saw an older failure', async () => {
+  const { host, session } = createHarness()
+  const restart = vi.fn(async () => {})
+  Object.assign(host, { restart, state: { status: 'failed', reason: 'crashLoop' } })
+  await session.restartFailedHost()
+  expect(restart).toHaveBeenCalledOnce()
+  Object.assign(host, { state: { status: 'ready' } })
+  await session.restartFailedHost()
+  expect(restart).toHaveBeenCalledOnce()
+  expect(host.probe).not.toHaveBeenCalled()
+})
+
 describe('labels of open solutions shown under one name', () => {
   const labels = (platform: NodeJS.Platform, ...paths: string[]) => folderLabelsOf(paths.map(path => ({ name: 'ContosoEtl', path })), platform)
 

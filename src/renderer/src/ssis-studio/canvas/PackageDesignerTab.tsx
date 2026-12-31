@@ -2629,7 +2629,7 @@ export default function PackageDesignerTab({
       started = res.supported
       if (!mountedRef.current) return
       if (!res.supported) {
-        setExecNotice(res.message)
+        notifications?.notify({ key: `ssis:exec:${packageId}`, severity: 'error', message: res.message })
       }
     } catch (error) {
       if (!mountedRef.current) return
@@ -2643,7 +2643,7 @@ export default function PackageDesignerTab({
         setStartingRun(null)
       }
     }
-  }, [model, graphMeta, projectTrusted, prepareExecution, selectedNodes, ssisStudio, packageId, packageName, pauseAtStart, activeDockTab, outputOpen])
+  }, [model, graphMeta, projectTrusted, prepareExecution, selectedNodes, ssisStudio, packageId, packageName, pauseAtStart, activeDockTab, outputOpen, notifications])
 
   const handleResumeExecution = useCallback(async (runId: string) => {
     setExecActionBusy(true)
@@ -3903,6 +3903,13 @@ export default function PackageDesignerTab({
       onToggleHeatMap={handleToggleHeatMap}
       onOpenImportSsisDb={() => setPerfImportOpen(true)}
       onToggleTimeline={handleToggleTimelineDock}
+      onRestartWindowsHost={ownerSolution.hostState.status === 'failed' ? () => {
+        void ssisStudio.restartFailedHost().then(() => {
+          if (mountedRef.current) setExecNotice('The Windows SSIS host is ready to start. Run the package when you are ready.')
+        }).catch(error => {
+          if (mountedRef.current) setSaveError(error instanceof Error ? error.message : 'Could not restart the Windows SSIS host.')
+        })
+      } : undefined}
       onRunPackage={() => { void handleStartExecution('package') }}
       onRunSelected={() => { void handleStartExecution('selected') }}
       onValidatePackage={() => { void handleValidatePackage() }}
