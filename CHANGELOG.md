@@ -21,7 +21,7 @@
 - SSIS Studio now asks before closing a solution while a package is starting. Stopping it prevents a delayed launch from running after close or leaving a package stuck at **Starting**.
 - SQL Server scripts reopened from **Query History** start in the original database. If SQL Server reports a different final database, the details show it too.
 - **Query History** checks the original connection and account before reopening SQL. Connections with the same display name can no longer redirect a query to a different server.
-- **Environment Matrix** removes a queued Create if a reload finds the variable already exists. Review the variable before choosing to bind the parameter.
+- **Environment Matrix** removes a queued Create if another session created the variable. If your own Create succeeds and Bind fails, you can retry just the Bind even when you applied immediately after typing. Edits made while another server responds stay queued for review.
 - **Add Variable** and **Edit Value** require a fresh sensitive value after you leave the tab. To save a blank String, select **Use an empty string**.
 - **Clone Environment** opens for sensitive variables named `constructor` or `toString`. If the environment editor stops, you can retry in that tab without reloading the workbench.
 - When **New Query** takes its target from Object Explorer, an unavailable selection opens a disconnected tab even if another server is connected.
