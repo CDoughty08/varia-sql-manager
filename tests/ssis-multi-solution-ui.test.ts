@@ -5,7 +5,7 @@ import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { SsisRecentView, SsisWorkspaceSnapshot } from '../src/shared/ssis-studio/contracts'
 import type { SsisExecutionEvent } from '../src/shared/ssis-studio/execution'
-import type { SsisSolutionSearchResult } from '../src/shared/ssis-studio/search'
+import type { SsisSolutionSearchMatch, SsisSolutionSearchResult } from '../src/shared/ssis-studio/search'
 import { resolveBuiltin } from '../src/shared/theme/resolve'
 import { connectionAccent } from '../src/shared/theme/connection-colors'
 import { stylesheetRules } from './fixtures/css-rules'
@@ -18,6 +18,7 @@ import {
   sharedScriptsForSolution
 } from '../src/renderer/src/ssis-studio/services/workspace-collection'
 import { SsisSearchPane } from '../src/renderer/src/ssis-studio/SsisOuterPanes'
+import SsisSearchDock from '../src/renderer/src/ssis-studio/SsisSearchDock'
 import SolutionAppearanceDialog from '../src/renderer/src/ssis-studio/SolutionAppearanceDialog'
 import { createSsisTabAdapter } from '../src/renderer/src/ssis-studio/SsisDocumentPanels'
 import { SsisDocumentService } from '../src/renderer/src/ssis-studio/SsisDocumentService'
@@ -133,6 +134,123 @@ function makeMockWorkbench(themeMode: 'dark' | 'light' = 'dark'): Workbench {
     ssisStudio: { subscribe: emptyListeners, getSnapshot: () => studioSnap }
   } as unknown as Workbench
 }
+
+describe('SSIS search dock package identity', () => {
+  const shared = { projectId: 'etl', projectName: 'SharedEtl', packageId: 'refresh', packageName: 'RefreshLedger.dtsx' }
+  const finance = makeSolution('finance', { ...shared, name: 'Finance.sln' })
+  const archive = makeSolution('archive', { ...shared, name: 'Archive.sln', projectId: 'old-etl', packageId: 'old-refresh' })
+  const query = 'SharedLedger'
+
+  function hit(ws: SsisWorkspaceSnapshot, projectId = ws.projects[0]!.id, packageId = ws.projects[0]!.packages[0]!.id): SsisSolutionSearchMatch {
+    return {
+      category: 'sql', projectName: shared.projectName, packageName: shared.packageName,
+      symbolName: 'Execute SQL', locationLabel: 'RefreshLedger › Execute SQL',
+      snippet: 'SELECT * FROM SharedLedger', matchStart: 14, matchLength: query.length,
+      target: { solutionId: ws.solutionId!, projectId, packageId, surface: 'controlFlow', nodeId: 'task', line: 1, column: 15 }
+    }
+  }
+
+  function renderDock(workspaces: readonly SsisWorkspaceSnapshot[], matches: SsisSolutionSearchMatch[], solutionId: string | null = null) {
+    const host = document.createElement('div')
+    const root = createRoot(host)
+    cleanups.push(() => act(() => root.unmount()))
+    const onNavigate = vi.fn()
+    act(() => root.render(createElement(SsisSearchDock, {
+      mode: 'search', query, categories: ['sql'], solutionId, workspaces, projectId: null,
+      projects: workspaces.filter(ws => !solutionId || ws.solutionId === solutionId).flatMap(ws => ws.projects),
+      caseSensitive: false, wholeWord: false, useRegex: false, symbolKind: 'auto',
+      loading: false, error: '', focusToken: 0,
+      result: {
+        matches, totalMatches: matches.length, truncated: false, timedOut: false, filesIndexed: matches.length,
+        filesTruncated: false, fromCache: false, lockedProjectsSkipped: [], elapsedMs: 1
+      },
+      onNavigate, onOptionsChange: vi.fn(), onRunSearch: vi.fn(), onFindReferencesForSymbol: vi.fn()
+    })))
+    const headers = Array.from(host.querySelectorAll<HTMLButtonElement>('.ssis-search-group-header'))
+    return { host, headers, onNavigate }
+  }
+
+  it('keeps identical matches in separate collapsible groups and opens the destination named by each header', () => {
+    const { host, headers, onNavigate } = renderDock([finance, archive], [hit(archive), hit(finance)])
+    expect(headers).toHaveLength(2)
+    for (const ws of [finance, archive]) {
+      const header = headers.find(h => h.textContent?.includes(ws.name))!
+      expect(header.textContent).toContain(shared.projectName)
+      expect(header.textContent).toContain(shared.packageName)
+      const rows = header.closest('.ssis-search-group')!.querySelectorAll<HTMLButtonElement>('.ssis-search-row-main')
+      expect(rows).toHaveLength(1)
+      act(() => rows[0]!.click())
+      expect(onNavigate).toHaveBeenLastCalledWith(hit(ws))
+      act(() => header.click())
+      expect(host.querySelectorAll('.ssis-search-row-main')).toHaveLength(ws === finance ? 1 : 0)
+    }
+  })
+
+  it.each([finance, archive])('shows the owner alias in a search scoped to $name while both solutions are open', ws => {
+    const named = [finance, archive].map(w => ({ ...w, alias: w === finance ? 'East' : 'West' }))
+    const { headers } = renderDock(named, [hit(ws)], ws.solutionId)
+    expect(headers).toHaveLength(1)
+    expect(headers[0]!.textContent).toContain(ws === finance ? 'East' : 'West')
+    expect(headers[0]!.textContent).not.toContain(ws.displayLocation)
+  })
+
+  it('shows each path when two solutions use the same alias', () => {
+    const named = [finance, archive].map(w => ({ ...w, alias: 'Ledger ETL' }))
+    const { headers } = renderDock(named, [hit(finance), hit(archive)])
+    expect(headers).toHaveLength(2)
+    for (const ws of named) {
+      expect(headers.some(h => h.textContent?.includes(ws.alias) && h.textContent.includes(ws.displayLocation))).toBe(true)
+    }
+  })
+
+  it('uses folder labels to disambiguate aliased results and project filters and offers display paths on hover', () => {
+    const named = [finance, archive].map(w => ({ ...w, alias: 'Ledger ETL', folderLabel: w === finance ? 'Live' : 'Backup' }))
+    const { host, headers } = renderDock(named, [hit(finance), hit(archive)])
+    const project = host.querySelector<HTMLSelectElement>('select[aria-label="Filter by Project"]')!
+    for (const ws of named) {
+      const option = Array.from(project.options).find(o => o.value === ws.projects[0]!.id)!
+      expect(option.textContent).toContain(shared.projectName)
+      expect(option.textContent).toContain(ws.alias)
+      expect(option.textContent).toContain(ws.folderLabel)
+      const header = headers.find(h => h.textContent?.includes(ws.folderLabel))!
+      expect(header.textContent).toContain(ws.alias)
+      expect(header.title).toContain(ws.displayLocation)
+    }
+  })
+
+  it('keeps groups distinct when an alias copies a folder-qualified label and the display paths also match', () => {
+    const displayLocation = 'Data/ETL.sln'
+    const live = { ...finance, displayLocation, alias: 'Reports', folderLabel: 'Live' }
+    const copy = { ...archive, displayLocation, alias: 'Reports (Live)' }
+    const { headers } = renderDock([live, copy], [hit(live), hit(copy)])
+    expect(headers).toHaveLength(2)
+    expect(headers[0]!.textContent).not.toBe(headers[1]!.textContent)
+    for (const header of headers) expect(header.textContent).toContain(displayLocation)
+  })
+
+  it('allows long folder and file names to wrap inside a narrow result header', () => {
+    const style = stylesheetRules().filter(rule => rule.selector === '.ssis-search-group-header').flatMap(rule => rule.declarations)
+    expect(style).toContainEqual({ property: 'white-space', value: 'normal' })
+    expect(style).toContainEqual({ property: 'overflow-wrap', value: 'anywhere' })
+  })
+
+  it('keeps the solution in the group key even for targets without project or package handles', () => {
+    const matches = [finance, archive].map(ws => ({
+      ...hit(ws), target: { solutionId: ws.solutionId, surface: 'controlFlow' as const }
+    }))
+    const { headers } = renderDock([finance, archive], matches)
+    expect(headers).toHaveLength(2)
+    expect(headers[0]!.textContent).toContain(finance.name)
+    expect(headers[1]!.textContent).toContain(archive.name)
+  })
+
+  it('keeps single-solution headers compact and combines only matches with the same project and package IDs', () => {
+    const { headers } = renderDock([finance], [hit(finance), hit(finance, 'other'), hit(finance, 'etl', 'copy'), hit(finance)])
+    expect(headers).toHaveLength(3)
+    expect(headers.map(h => h.closest('.ssis-search-group')!.querySelectorAll('.ssis-search-row-main').length)).toEqual([2, 1, 1])
+    for (const header of headers) expect(header.textContent).not.toContain(finance.name)
+  })
+})
 
 describe('SSIS search scope across solution changes', () => {
   const project = makeSolution('finance', { name: 'Finance.sln', projectId: 'ledger', projectName: 'Ledger', packageId: 'load' })

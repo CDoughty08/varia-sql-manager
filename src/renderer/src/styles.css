@@ -10720,6 +10720,9 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 }
 .ssis-search-group-header {
   display: flex;
+  flex-wrap: wrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
   align-items: center;
   gap: var(--varia-space-1);
   width: 100%;
@@ -10734,6 +10737,9 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 }
 .ssis-search-group-header:hover {
   background: var(--varia-list-hoverBackground);
+}
+.ssis-search-group-solution {
+  color: var(--varia-list-highlightForeground);
 }
 .ssis-search-group-project {
   color: var(--varia-foreground);

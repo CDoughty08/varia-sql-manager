@@ -135,28 +135,50 @@ function referenceTone(kind?: SsisReferenceKind): string {
   }
 }
 
+/** Use the same alias and distinguishing folder as Solution Explorer, even for a scoped search. */
+function searchOwners(workspaces: readonly SsisWorkspaceSnapshot[] = []) {
+  const solutions = new Map<string, { name: string; location: string }>()
+  const projects = new Map<string, string>()
+  if (workspaces.length < 2) return { solutions, projects }
+  const used = new Set<string>()
+  for (const ws of workspaces) {
+    if (!ws.solutionId) continue
+    const label = solutionDisplayName(ws)
+    const collision = workspaces.some(other => other !== ws && solutionDisplayName(other).toLowerCase() === label.toLowerCase())
+    const base = collision && ws.displayLocation ? `${label} (${ws.displayLocation})` : label
+    // An alias can itself contain the folder label and the abbreviated locations may also match.
+    let name = base
+    for (let i = 2; used.has(name.toLowerCase()); i++) name = `${base} (${i})`
+    used.add(name.toLowerCase())
+    solutions.set(ws.solutionId, { name, location: ws.displayLocation })
+    for (const project of ws.projects) projects.set(project.id, name)
+  }
+  return { solutions, projects }
+}
+
 interface MatchGroup {
   readonly key: string
+  readonly solutionId?: string
   readonly projectName: string
   readonly packageName: string | null
-  readonly matches: readonly SsisSolutionSearchMatch[]
+  readonly matches: SsisSolutionSearchMatch[]
 }
 
 function groupMatches(matches: readonly SsisSolutionSearchMatch[]): readonly MatchGroup[] {
-  const order: string[] = []
-  const byKey = new Map<string, { projectName: string; packageName: string | null; matches: SsisSolutionSearchMatch[] }>()
+  const byKey = new Map<string, MatchGroup>()
   for (const m of matches) {
     const pkg = m.packageName ?? null
-    const key = `${m.projectName}\0${pkg ?? ''}`
+    const { solutionId, projectId, packageId } = m.target
+    // Names are only fallbacks for matches without handles. Keep the tuple safe for keyboard lookup in the DOM.
+    const key = JSON.stringify([solutionId, projectId, projectId ? null : m.projectName, packageId, packageId ? null : pkg])
     let bucket = byKey.get(key)
     if (!bucket) {
-      bucket = { projectName: m.projectName, packageName: pkg, matches: [] }
+      bucket = { key, solutionId, projectName: m.projectName, packageName: pkg, matches: [] }
       byKey.set(key, bucket)
-      order.push(key)
     }
     bucket.matches.push(m)
   }
-  return order.map(key => ({ key, ...byKey.get(key)! }))
+  return [...byKey.values()]
 }
 
 function renderHighlightedSnippet(snippet: string, matchStart: number, matchLength: number) {
@@ -264,6 +286,7 @@ export default function SsisSearchDock({
   const nothingSearched = activeResult?.filesIndexed === 0
   const matches = activeResult?.matches ?? emptyMatches
   const groups = useMemo(() => groupMatches(matches), [matches])
+  const owners = useMemo(() => searchOwners(workspaces), [workspaces])
   const categorySet = useMemo(() => new Set(categories), [categories])
 
   const visibleRows = useMemo(() => {
@@ -351,7 +374,11 @@ export default function SsisSearchDock({
 
   const allSolutionsLabel = `All Solutions ${workspaces?.length ?? 0}`
   const allProjectsLabel = `All Projects ${loadedProjects.length}`
-  const chosenSolution = solutionId ? workspaces?.find(ws => ws.solutionId === solutionId) : undefined
+  const projectLabel = (project: SsisProjectSummary) => {
+    const owner = !solutionId && owners.projects.get(project.id)
+    return owner ? `${project.name} (${owner})` : project.name
+  }
+  const chosenProject = loadedProjects.find(p => p.id === projectId)
 
   const handleSubmit = (event: React.FormEvent) => {
     event.preventDefault()
@@ -363,7 +390,7 @@ export default function SsisSearchDock({
     {workspaces && workspaces.length > 1 && <select
       className="ui-field ssis-compact-select"
       aria-label="Filter by Solution"
-      title={chosenSolution ? solutionDisplayName(chosenSolution) : allSolutionsLabel}
+      title={solutionId ? owners.solutions.get(solutionId)?.name : allSolutionsLabel}
       value={solutionId ?? ''}
       onChange={e => {
         const nextSolId = e.target.value || null
@@ -376,12 +403,12 @@ export default function SsisSearchDock({
       }}
     >
       <option value="">{allSolutionsLabel}</option>
-      {workspaces.map(ws => ws.solutionId && <option key={ws.solutionId} value={ws.solutionId}>{solutionDisplayName(ws)}</option>)}
+      {workspaces.map(ws => ws.solutionId && <option key={ws.solutionId} value={ws.solutionId}>{owners.solutions.get(ws.solutionId)?.name}</option>)}
     </select>}
     {loadedProjects.length > 1 && <select
       className="ui-field ssis-compact-select"
       aria-label="Filter by Project"
-      title={loadedProjects.find(p => p.id === projectId)?.name ?? allProjectsLabel}
+      title={chosenProject ? projectLabel(chosenProject) : allProjectsLabel}
       value={projectId ?? ''}
       onChange={e => {
         onOptionsChange({ projectId: e.target.value || null })
@@ -389,7 +416,7 @@ export default function SsisSearchDock({
       }}
     >
       <option value="">{allProjectsLabel}</option>
-      {loadedProjects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+      {loadedProjects.map(p => <option key={p.id} value={p.id}>{projectLabel(p)}</option>)}
     </select>}
   </>
 
@@ -624,15 +651,18 @@ export default function SsisSearchDock({
 
       {groups.map(group => {
         const collapsed = collapsedGroups.has(group.key)
+        const owner = group.solutionId ? owners.solutions.get(group.solutionId) : undefined
         return <div key={group.key} className="ssis-search-group">
           <button
             type="button"
             className="ssis-search-group-header"
+            title={owner ? [owner.name, group.projectName, group.packageName].filter(Boolean).join(' / ') + '\n' + owner.location : undefined}
             aria-expanded={!collapsed}
             onClick={() => toggleGroup(group.key)}
           >
             <Icon name={collapsed ? 'chevron-right' : 'chevron-down'} />
             <Icon name={group.packageName ? 'ssis-package' : 'ssis-project'} />
+            {owner && <span className="ssis-search-group-solution">{owner.name}</span>}
             <span className="ssis-search-group-project">{group.projectName}</span>
             {group.packageName && <span className="ssis-search-group-pkg">{group.packageName}</span>}
             <span className="ssis-pill neutral">{group.matches.length}</span>
@@ -651,6 +681,7 @@ export default function SsisSearchDock({
                   type="button"
                   className="ssis-search-row-main"
                   data-ssis-search-row-key={key}
+                  aria-description={owner?.name}
                   onFocus={() => setActiveRowKey(key)}
                   onClick={() => {
                     setActiveRowKey(key)
