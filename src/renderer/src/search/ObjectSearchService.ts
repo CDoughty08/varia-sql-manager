@@ -445,6 +445,7 @@ export function applyColdBatch(
       ...existing,
       hits,
       total: existing.total + batch.totalAdded,
+      ...batch.changedDatabases ? { changedDatabases: batch.changedDatabases } : {},
       partial: existing.partial || batch.partial,
       elapsedMs: Math.max(existing.elapsedMs, batch.elapsedMs)
     },
@@ -1522,6 +1523,7 @@ export class ObjectSearchService extends SnapshotStore<ObjectSearchSnapshot> imp
         const done = batch.value.done
         if (done) this.finishColdHandle(handle)
         this.receiveColdBatch(documentId, connectionId, batch.value)
+        this.staleHint(connectionId, batch.value.staleMark)
         if (!done && !handle.closed) step()
       }, error => {
         onUnexpectedError(error)

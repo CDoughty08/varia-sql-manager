@@ -303,6 +303,10 @@ internal static class SsisEngineControlFlowChecks
         check(state.RootScope.TryResolve("$Project", "P3", out var flag) && flag?.DataType == SsisDataType.Bool && flag.Value is true
             && state.RootScope.TryResolve("$Project", "P8", out var text) && text?.DataType == SsisDataType.Wstr() && text.Value is "project",
             "Project parameters retain System.TypeCode for Boolean and String alongside same-named package parameters");
+        var product = state.EvaluateExpression("(DT_WSTR,30)(1.5*1.5)", state.RootScope);
+        var quotient = state.EvaluateExpression("(DT_WSTR,30)(1.0/3)", state.RootScope);
+        check(product.Valid && product.Value?.RawValue is "2.25" && quotient.Valid && quotient.Value?.RawValue is ".333333333333",
+            "Local .NET retains the numeric result scale when casting expressions to strings");
         var expression = state.EvaluateExpression("@[$Project::P3] ? @[$Package::P3] + 1 : 0", state.RootScope);
         check(expression.Valid && expression.Value?.RawValue is 43, "Expressions use the project Boolean and the package Int32 in their own scopes");
     }
@@ -382,15 +386,15 @@ internal static class SsisEngineControlFlowChecks
             "Windows-1252 DT_STR(4, 1252) encodes 'café' in 4 bytes without truncation");
 
         var win1252Euro = SsisExpressionEngine.Evaluate("(DT_STR, 3, 1252) \"€100\"");
-        check(win1252Euro.Valid && win1252Euro.Value?.FormatDisplay() == "€10"
+        check(!win1252Euro.Valid
             && win1252Euro.Diagnostics.Any(d => d.Code == SsisExpressionDiagnosticCodes.CastTruncation),
-            "Windows-1252 DT_STR(3, 1252) truncates '€100' (4 bytes) to '€10' (3 bytes)");
+            "Windows-1252 DT_STR(3, 1252) rejects '€100' (4 bytes)");
 
-        // Shift-JIS (CP 932): each kanji is 2 bytes -> 3 kanji = 6 bytes, DT_STR(4, 932) truncates to 2 kanji (4 bytes)
+        // Shift-JIS (CP 932): each kanji is 2 bytes -> 3 kanji = 6 bytes, DT_STR(4, 932) cannot represent the whole value
         var sjis = SsisExpressionEngine.Evaluate("(DT_STR, 4, 932) \"日本語\"");
-        check(sjis.Valid && sjis.Value?.FormatDisplay() == "日本"
+        check(!sjis.Valid
             && sjis.Diagnostics.Any(d => d.Code == SsisExpressionDiagnosticCodes.CastTruncation),
-            "Shift-JIS DT_STR(4, 932) measures byte length (6 bytes -> 4 bytes '日本') without splitting DBCS chars");
+            "Shift-JIS DT_STR(4, 932) rejects a 6-byte string without splitting DBCS characters");
 
         var badCp = SsisExpressionEngine.Evaluate("(DT_STR, 10, 59999) \"abc\"");
         check(!badCp.Valid && badCp.Diagnostics.Any(d => d.Code == SsisExpressionDiagnosticCodes.InvalidCastSpec),
@@ -2022,10 +2026,9 @@ internal static class SsisEngineControlFlowChecks
         var sdModScale38Zero = SsisExpressionEngine.Evaluate("(DT_NUMERIC, 38, 38) \"0.1\" % (DT_NUMERIC, 38, 38) \"0.1\"");
         check(sdFloatAdd.Valid && sdFloatCmp.Valid && sdFloatCmp.Value?.RawValue is true,
             "H1: SqlDecimal + DT_R8 and comparison with DT_R8 succeed without InvalidCastException");
-        check(sdModZero.Valid && sdModZero.Value?.FormatDisplay() == "0"
-            && sdModTwo.Valid && sdModTwo.Value?.FormatDisplay() == "2"
-            && sdModScale38Zero.Valid && sdModScale38Zero.Value?.RawValue is SqlDecimal sdZero38 && sdZero38.CompareTo(new SqlDecimal(0)) == 0,
-            "H1/M1: 38-digit SqlDecimal remainder (%) via BigInteger.DivRem succeeds at scale 0 and scale 38 without precision overflow");
+        check(!sdModZero.Valid && !sdModTwo.Valid && !sdModScale38Zero.Valid
+            && sdModZero.Diagnostics.Any(d => d.Code == SsisExpressionDiagnosticCodes.TypeMismatch),
+            "SSIS rejects DT_NUMERIC remainder even at scale 0");
 
         var nsOverflow = SsisExpressionEngine.Evaluate("DATEDIFF(\"ns\", (DT_DBTIMESTAMP)\"2000-01-01\", (DT_DBTIMESTAMP)\"2700-01-01\")");
         check(!nsOverflow.Valid && nsOverflow.Diagnostics.Any(d => d.Code == SsisExpressionDiagnosticCodes.ArithmeticOverflow),

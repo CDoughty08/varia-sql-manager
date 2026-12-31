@@ -203,6 +203,11 @@ export function stopForKey(count: number, at: number, key: string, page: (direct
   }
 }
 const count = (value: number, noun: string) => `${numbers.format(value)} ${noun}${value === 1 ? '' : 's'}`
+
+export function changedDatabaseSummary(changed: number, entry: IndexEntry | undefined): string {
+  const action = entry?.requestId ? `reading ${changed === 1 ? 'it' : 'them'} again…` : 'refresh the index to see all results'
+  return `${count(changed, 'database')} changed · ${action}`
+}
 const dragEnds = ['pointerup', 'pointercancel', 'lostpointercapture'] as const
 // Enter in the search box selects a hit but leaves focus in the box. Only the list may scroll to that selection.
 const withinHits = { block: 'nearest', container: 'nearest' } as const
@@ -614,7 +619,9 @@ export function allServersSummary(document: SearchDocumentState, indexes: Readon
   for (const group of groups) {
     const entry = indexes[group.connectionId]
     if (group.pending) parts.push(`${group.label} searching…`)
-    if (entry?.requestId) {
+    if (group.result?.changedDatabases && !group.pending) {
+      parts.push(`${group.label} · ${changedDatabaseSummary(group.result.changedDatabases, entry)}`)
+    } else if (entry?.requestId) {
       if (entry.phase === 'projects') parts.push(`${group.label} still discovering projects`)
       else if (entry.phase === 'estimate') parts.push(`${group.label} estimating bulk index`)
       else {
@@ -1261,7 +1268,7 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
     : state.error ? state.error
     : refused || result?.problem && !spanning ? result!.problem!
     : spanning && result && asked ? allServersSummary(state, indexes)
-    : result && asked ? `${count(result.total, 'result')}${result.total > result.hits.length ? `, showing ${numbers.format(result.hits.length)}` : ''}${state.coldScanning ? ` · scanning on disk (${numbers.format(state.coldUnitsDone ?? 0)} of ${numbers.format(state.coldUnitsTotal ?? 0)})…` : ''}${result.partial ? ' (the search stopped early; narrow it to see everything)' : ''} · ${numbers.format(result.elapsedMs)} ms`
+    : result && asked ? `${count(result.total, 'result')}${result.total > result.hits.length ? `, showing ${numbers.format(result.hits.length)}` : ''}${state.coldScanning ? ` · scanning on disk (${numbers.format(state.coldUnitsDone ?? 0)} of ${numbers.format(state.coldUnitsTotal ?? 0)})…` : ''}${result.changedDatabases ? ` · ${changedDatabaseSummary(result.changedDatabases, entry)}` : ''}${result.partial ? ' (the search stopped early; narrow it to see everything)' : ''} · ${numbers.format(result.elapsedMs)} ms`
     : ''
   const index = entry?.status ?? result?.index
   const serverLabel = (connectionId: string) => labels.get(connectionId)?.shortLabel ?? state.servers?.find(answer => answer.connectionId === connectionId)?.label ?? connectionId
