@@ -4,6 +4,7 @@
 
 ### Changes to everyday use
 
+- Connect points to **Server Name** before loading databases, testing, saving or connecting when a SQL Server name is missing.
 - Connect now identifies an invalid BigQuery project ID in the footer and button hints before asking for a missing credential.
 - Entering or clearing a SQL Server login keeps the Connect form in place. The standard sign-in fields fit at the default window size, and larger text can still scroll.
 - Options opens with its action buttons in reach even from a query window at the edge of a display. Dialog windows fit inside the usable area when opened or restored.

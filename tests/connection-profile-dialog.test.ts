@@ -639,6 +639,39 @@ describe('Save and Test Connection', () => {
   }
   const remember = (view: Awaited<ReturnType<typeof mount>>) => [...view.host.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')].find(box => box.parentElement?.textContent === 'Remember password')!
 
+  describe.each(['', '   '])('missing SQL Server name %j', server => {
+    it.each(['Load Databases', 'Test Connection', 'Save', 'Connect', 'Add Favorite', 'Register Server'])('focuses Server Name before %s and proceeds once corrected', async action => {
+      const initial = { ...connectionDefaults('win32'), server, authentication: 'sql' as const, username: 'reader' }
+      const view = await mount(undefined, { initial, profiles: [] })
+      const databases = discover({ ok: true, value: [] })
+      const field = view.host.querySelector<HTMLInputElement>('#connect-server')!
+      const press = () => act(async () => {
+        const button = view.button(action)
+        button.focus()
+        button.click()
+      })
+      expect(field.value).toBe(server)
+      expect(field.hasAttribute('aria-invalid')).toBe(false)
+      await press()
+      expect(databases).not.toHaveBeenCalled()
+      expect(view.api.connect).not.toHaveBeenCalled()
+      expect(view.saveConnectionProfile).not.toHaveBeenCalled()
+      expect(field.getAttribute('aria-invalid')).toBe('true')
+      const error = document.getElementById(field.getAttribute('aria-describedby')!)!
+      expect(error.textContent).toBe('Enter a server name.')
+      expect(document.activeElement).toBe(field)
+
+      await type(view, '#connect-server', 'sql-dev')
+      expect(field.hasAttribute('aria-invalid')).toBe(false)
+      expect(field.hasAttribute('aria-describedby')).toBe(false)
+      await press()
+      const sent = ['Save', 'Add Favorite', 'Register Server'].includes(action) ? view.saveConnectionProfile.mock.calls[0]?.[0].options
+        : action === 'Connect' ? view.api.connect.mock.calls[0]?.[0]
+          : databases.mock.calls[0]?.[0]
+      expect(sent).toMatchObject({ server: 'sql-dev', authentication: 'sql', username: 'reader' })
+    })
+  })
+
   it('checks a typed password with the server before Save remembers it, and saves nothing when the check fails', async () => {
     const saved = sqlProfile(), view = await mount(undefined, { profiles: [saved], savedPasswords: [saved.id] })
     await view.choose('Sql profile')
