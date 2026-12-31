@@ -100,7 +100,37 @@ describe('dialog window sizes', () => {
     // On a smaller screen at 144% zoom, default height fits within the screen DIP work area.
     expect(dialogWindowSize('options', { width: 1600, height: 1000 }, null, 1.44)).toEqual({ width: 960, height: 672 })
   })
-  it('move inside the screen where a zoom since makes them reach past its edge, and only then', () => {
+  it.each([
+    { availLeft: 0, availTop: 0, availWidth: 5120, availHeight: 1440, zoom: 1 },
+    { availLeft: -1872, availTop: -1040, availWidth: 1872, availHeight: 1040, zoom: 1.44 }
+  ])('fits first-open Options from all four query popout corners at zoom $zoom', ({ zoom, ...area }) => {
+    const screen = { width: area.availWidth, height: area.availHeight }
+    const right = area.availLeft + screen.width, bottom = area.availTop + screen.height
+    const width = Math.round(960 * zoom), height = Math.round(700 * zoom)
+    for (const screenX of [area.availLeft, right - 840]) {
+      for (const screenY of [area.availTop, bottom - 480]) {
+        const popout = { screenX, screenY, outerWidth: 840, outerHeight: 480, screen: area }
+        expect.soft(dialogWindowBounds('options', popout, screen, null, zoom), 'popout at ' + screenX + ',' + screenY).toEqual({
+          x: screenX === area.availLeft ? area.availLeft : right - width,
+          y: screenY === area.availTop ? area.availTop : bottom - height,
+          width: 960, height: 700, positioned: false
+        })
+      }
+    }
+  })
+  it('repairs an invalid saved position on the current work area and keeps a valid position on a different display', () => {
+    const screen = { width: 1920, height: 1040 }
+    const popout = { screenX: 20, screenY: 40, outerWidth: 840, outerHeight: 480, screen: { availLeft: 0, availTop: 40 } }
+    const restore = (x: number, y: number, area?: typeof screen & { x: number; y: number }) =>
+      dialogWindowBounds('options', popout, screen, JSON.stringify({ x, y, width: 960, height: 700, area }))
+    expect(restore(-80, 0)).toMatchObject({ x: 0, y: 40, positioned: true })
+    expect(restore(1170, 610)).toMatchObject({ x: 960, y: 380, positioned: true })
+    const secondary = { x: -1920, y: -100, width: 1920, height: 1080 }
+    expect(restore(-1800, 200, secondary)).toMatchObject({ x: -1800, y: 200, positioned: true })
+    // No stored work area and only 60 DIPs on this screen. Main must pick the owning display.
+    expect(restore(-900, 100)).toMatchObject({ x: -900, y: 100, positioned: true })
+  })
+  it('keeps saved dialogs inside their work area both at the original zoom and after a zoom change', () => {
     const work = { width: 1920, height: 1040 }, main = { screenX: -8, screenY: -8, outerWidth: 1936, outerHeight: 1056, screen: { availLeft: 0, availTop: 0 } }
     const at = (kind: 'options' | 'connect' | 'ssisEditor', zoom: number, stored: object, on = main) => {
       const opened = dialogWindowBounds(kind, on, work, JSON.stringify(stored), zoom)
@@ -116,13 +146,13 @@ describe('dialog window sizes', () => {
     const corner = { x: 960, y: 340, width: 960, height: 700 }
     expect(at('options', 1.2, corner)).toMatchObject({ x: 768, y: 200, right: 1920, bottom: 1040 })
     expect(at('options', 1, corner)).toMatchObject({ x: 960, y: 340 })
-    // An edge the user left it over at this zoom is theirs, as is one that zooming out does not make worse.
+    // Even a position already beyond the edge must reopen with its controls in reach.
     const over = { x: 1500, y: 600, width: 960, height: 700, zoom: 1.2, area: { x: 0, y: 0, ...work } }
-    expect(at('options', 1.2, over)).toMatchObject({ x: 1500, y: 600 })
-    expect(at('options', 1, over)).toMatchObject({ x: 1500, y: 600 })
+    expect(at('options', 1.2, over)).toMatchObject({ x: 768, y: 200 })
+    expect(at('options', 1, over)).toMatchObject({ x: 960, y: 340 })
     expect(at('options', 1.31, over)).toMatchObject({ right: 1920, bottom: 1040 })
     // Zoomed out, the minimum decides the size on the screen, which stays the same between these two zooms.
-    expect(at('options', 1 / 1.31, { x: 1500, y: 600, width: 960, height: 700, zoom: 1 / 1.44 })).toMatchObject({ x: 1500, y: 600 })
+    expect(at('options', 1 / 1.31, { x: 1500, y: 600, width: 960, height: 700, zoom: 1 / 1.44, area: { x: 0, y: 0, ...work } })).toMatchObject({ x: 1120, y: 480 })
     // On another display its own work area counts, not that of the window it is opened from.
     const second = { x: 1920, y: 0, width: 2560, height: 1400 }
     expect(at('options', 1.2, { x: 3520, y: 700, width: 960, height: 700, area: second })).toMatchObject({ x: 3328, y: 560 })
@@ -1027,7 +1057,7 @@ describe('preparePopoutDocument', () => {
 describe('a dialog window left open, zoomed, resized and reopened', () => {
   /** Opens child windows as main and the OS do: the requested CSS size times the zoom in screen DIPs, at least the kind's
    *  minimum, `grow` larger (display scaling), with the page's inner size following the zoom and its outer size not. */
-  function desktop(options: { grow?: number; refuse?: number; screen?: object; platform?: 'win32' | 'linux' | 'darwin'; kind?: 'options' | 'connect'; thickFrame?: number } = {}) {
+  function desktop(options: { grow?: number; refuse?: number; screen?: object; nativeBounds?: object; platform?: 'win32' | 'linux' | 'darwin'; kind?: 'options' | 'connect'; thickFrame?: number } = {}) {
     const state = { zoom: 1 }
     let refuse = options.refuse ?? 0
     const kind = options.kind ?? 'options', inset = options.thickFrame ?? 0
@@ -1044,6 +1074,7 @@ describe('a dialog window left open, zoomed, resized and reopened', () => {
       if (refuse > 0) { refuse--; return null }
       const [x, y, width, height] = features!.match(/-?\d+/g)!.map(Number), fake = fakeChild(), grow = options.grow ?? 0
       const dip = { x, y, width: Math.max(minWidth, Math.round(width * state.zoom)) + grow, height: Math.max(minHeight, Math.round(height * state.zoom)) + grow }
+      if (options.nativeBounds) Object.assign(dip, options.nativeBounds)
       Object.defineProperties(fake.child, {
         screenX: { get: () => dip.x - inset }, screenY: { get: () => dip.y }, outerWidth: { get: () => dip.width + inset * 2 }, outerHeight: { get: () => dip.height + inset },
         innerWidth: { get: () => Math.round(dip.width / state.zoom) }, innerHeight: { get: () => Math.round(dip.height / state.zoom) }
@@ -1092,20 +1123,21 @@ describe('a dialog window left open, zoomed, resized and reopened', () => {
     expect(saved()).toEqual({ x: 300, y: 200, width: 1000, height: 750, zoom: 1.2 })
   })
   it('moves in at a zoom that would put its buttons off the screen, and is back in its place at 100 %', async () => {
-    const { session } = desktop()
+    const area = { x: 0, y: 0, width: 1920, height: 1040 }
+    const { session } = desktop({ screen: { availLeft: 0, availTop: 0, availWidth: area.width, availHeight: area.height } })
     const corner = { x: 960, y: 340, width: 960, height: 700 }
     await session(1, dip => Object.assign(dip, corner))
-    expect(saved()).toEqual(corner)
+    expect(saved()).toEqual({ ...corner, area })
     for (let round = 0; round < 2; round++) expect(await session(1.2)).toEqual({ x: 768, y: 200, width: 1152, height: 840 })
     expect(await session(1)).toEqual(corner)
     // Moved while zoomed, it is remembered where it was left, with that zoom: also over an edge.
     await session(1.2, dip => Object.assign(dip, { x: 1200, y: 400 }))
-    expect(saved()).toEqual({ x: 1200, y: 400, width: 960, height: 700, zoom: 1.2 })
-    expect(await session(1.2)).toMatchObject({ x: 1200, y: 400 })
+    expect(saved()).toEqual({ x: 1200, y: 400, width: 960, height: 700, zoom: 1.2, area })
+    expect(await session(1.2)).toMatchObject({ x: 768, y: 200 })
     // Left alone at 100 %, it still counts as left at 120 %.
-    expect(await session(1)).toMatchObject({ x: 1200, y: 400 })
+    expect(await session(1)).toMatchObject({ x: 960, y: 340 })
     expect(saved()).toMatchObject({ zoom: 1.2 })
-    expect(await session(1.2)).toMatchObject({ x: 1200, y: 400 })
+    expect(await session(1.2)).toMatchObject({ x: 768, y: 200 })
     // Moved after a zoom that left its size on the screen alone, it counts as left at the zoom it opened at.
     localStorage.clear()
     const other = desktop()
@@ -1128,6 +1160,26 @@ describe('a dialog window left open, zoomed, resized and reopened', () => {
     expect(requests).toHaveLength(1)
     expect(saved()).toEqual({ x: 700, y: 150, width: 1000, height: 700, zoom: 1.2 })
     expect(await session(1.2)).toEqual(placed)
+  })
+  it('remembers a move to another monitor before the first save poll', async () => {
+    const { session } = desktop({
+      screen: { availLeft: 1920, availTop: 0, availWidth: 1600, availHeight: 900 },
+      nativeBounds: { x: 2000, y: 80 }
+    })
+    await session(1)
+    expect(saved()).toMatchObject({ x: 2000, y: 80, width: 960, height: 700 })
+  })
+  it('preserves a saved size when main fits a now shorter secondary display, until the user resizes', async () => {
+    const original = { x: 2000, y: 80, width: 960, height: 700, area: { x: 1920, y: 0, width: 1600, height: 900 } }
+    localStorage.setItem('varia.dialogWindow.options', JSON.stringify(original))
+    const { session } = desktop({
+      screen: { availLeft: 1920, availTop: 0, availWidth: 1600, availHeight: 620 },
+      nativeBounds: { y: 0, height: 620 }
+    })
+    await session(1)
+    expect(saved()).toEqual(original)
+    await session(1, dip => { dip.height = 570 })
+    expect(saved()).toMatchObject({ x: 2000, y: 0, width: 960, height: 570 })
   })
   it('remembers the work area of the display it is on', async () => {
     const { session } = desktop({ screen: { availLeft: 1920, availTop: 0, availWidth: 2560, availHeight: 1400 } })

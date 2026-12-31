@@ -67,6 +67,15 @@ export type DialogWindowKind = keyof typeof dialogWindowKinds
 export const dialogWindowName = /^varia-dialog-(options|about|connect|ssisEditor|ssisExpression|ssisConnection|ssisNewProject|ssisVault|ssisUnlock|ssisDeploy|ssisImport|ssisRemoteHosts|ssisRemoteExtEditor|ssisRemoteWinForms|ssisPlugins)-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 /** The kind a dialog window's name says, or undefined when it is not one. */
 export const dialogWindowKind = (name: string): DialogWindowKind | undefined => dialogWindowName.test(name) ? name.split('-')[2] as DialogWindowKind : undefined
+interface DialogArea { readonly x: number; readonly y: number; readonly width: number; readonly height: number }
+export const dialogOverlap = (a: DialogArea, b: DialogArea): number =>
+  Math.max(0, Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x)) * Math.max(0, Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y))
+
+/** Keep a dialog on its work area in screen DIPs. Main may be the only process that knows the display. */
+export function dialogCoordinate(at: number, size: number, start: number, extent: number): number {
+  return Math.max(start, Math.min(at, start + extent - size))
+}
+
 export const dialogLimits = {
   /** Dialog windows of one kind open at once: two, so one can open while the last is still closing. */
   perKind: 2,

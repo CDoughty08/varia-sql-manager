@@ -932,6 +932,17 @@ button.primary:disabled, button.primary[aria-disabled="true"], button.primary[ar
 .options-twisty { flex: none; width: 16px; height: 16px; display: grid; place-items: center; }
 .options-pages [aria-expanded="true"] .options-twisty .codicon { transform: rotate(90deg); }
 .options-empty { margin: 8px var(--varia-space-4); color: var(--varia-descriptionForeground); }
+/* Keep the navigation and settings independently reachable above the actions at high page zoom. */
+.options-dialog > .options-body { overflow: auto; }
+.options-body > .varia-split-main { min-width: 280px; min-height: 230px; }
+.options-body > .options-nav { min-height: 230px; }
+.options-dialog > .dialog-footer { flex-wrap: wrap; justify-content: flex-end; max-height: 60%; overflow: auto; }
+.options-dialog > .dialog-footer > button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+.options-dialog > .dialog-footer > .options-staged { white-space: normal; overflow-wrap: anywhere; }
+@media (max-width: 580px) {
+  .options-dialog > .dialog-footer > .options-staged { flex-basis: calc(100% - 168px); }
+  .options-dialog > .dialog-footer > .dialog-footer-message { flex-basis: 100%; }
+}
 .options-dialog mark { background: transparent; color: var(--varia-list-highlightForeground); font-weight: 600; }
 .options-page { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow-y: auto; scrollbar-gutter: stable; }
 .options-filter-bar { display: flex; align-items: center; padding: 10px var(--varia-space-4) 0; }

@@ -507,6 +507,34 @@ describe('dialog windows', () => {
     // Off every display: denied, as a popout is.
     expect(registry({ workAreas: [primary] }).popouts.open(dialog({ features: 'left=-1500,top=200,width=940,height=680' }), base)).toEqual({ action: 'deny' })
   })
+  it('fits dialog positions after zoom and applies the fitted position again on adoption', () => {
+    const { popouts } = registry({ zoom: 1 })
+    const details = dialog({ features: 'left=960,top=340,width=960,height=700' })
+    expect(allowed(popouts.open(details, base))).toMatchObject({ x: 768, y: 200, width: 1152, height: 840 })
+    const child = fakeWindow(41), setPosition = vi.fn()
+    Object.assign(child.window, { getBounds: () => ({ x: 960, y: 340, width: 1152, height: 840 }), setPosition })
+    popouts.adopt(child.window, details.frameName)
+    expect(setPosition).toHaveBeenCalledExactlyOnceWith(768, 200)
+  })
+  it('fits a straddling dialog on the display containing most of it, leaving editors and panels where requested', () => {
+    const features = 'left=-700,top=400,width=960,height=700'
+    const { popouts } = registry()
+    expect(allowed(popouts.open(dialog({ features }), base))).toMatchObject({ x: -960, y: 280, width: 960, height: 700 })
+    for (const frameName of [name, 'varia-editor-' + crypto.randomUUID()]) {
+      expect(allowed(popouts.open(request({ frameName, features }), base))).toMatchObject({ x: -700, y: 400, width: 960, height: 700 })
+    }
+  })
+  it('caps native dialog size and minimums on a tiny work area without admitting unsafe requests', () => {
+    const tiny = { x: -640, y: 24, width: 640, height: 480 }
+    const { popouts } = registry({ workAreas: [tiny] })
+    for (const features of [
+      'left=4000,top=24,width=960,height=700', // off the display
+      'left=-60,top=24,width=960,height=700', // too little title bar to grab
+      'left=-640,top=24,width=640,height=480' // below the minimum request size
+    ]) expect(popouts.open(dialog({ features }), base)).toEqual({ action: 'deny' })
+    const opened = allowed(popouts.open(dialog({ features: 'left=-540,top=60,width=960,height=700' }), base))
+    expect(opened).toMatchObject({ ...tiny, minWidth: 640, minHeight: 480 })
+  })
   it('hand activation back before an active one goes, so the OS cannot pick another app', () => {
     const setup = (platform: NodeJS.Platform = 'win32') => {
       const main = fakeWindow(1), mainFocus = vi.fn()

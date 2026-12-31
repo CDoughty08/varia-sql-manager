@@ -1,5 +1,5 @@
 import type { WindowRect } from '../shared/contracts'
-import { anyPopoutWindowName, dialogLimits, dialogWindowKind, dialogWindowKinds, editorPopoutLimits, editorPopoutWindowName, minimumCssLength, popoutLimits, popoutWindowName, type DialogWindowKind } from '../shared/popouts'
+import { anyPopoutWindowName, dialogCoordinate, dialogLimits, dialogOverlap, dialogWindowKind, dialogWindowKinds, editorPopoutLimits, editorPopoutWindowName, minimumCssLength, popoutLimits, popoutWindowName, type DialogWindowKind } from '../shared/popouts'
 import { windowControls } from '../shared/theme/metrics'
 import type { NativeThemeLike } from './appearance'
 import { nextActivationSequence, UserActivation } from './window-roles'
@@ -238,16 +238,26 @@ export class PopoutWindows<W extends PopoutWindow<W>> {
    */
   private openDialog(name: string, kind: DialogWindowKind, requested: Bounds, base: WindowBase): { action: 'deny' } | { action: 'allow'; overrideBrowserWindowOptions: Record<string, unknown> } {
     const limits = dialogWindowKinds[kind], controls = windowControls()
-    const bounds = fittedBounds(requested, zoomFactor(this.options.zoomLevel()), { minWidth: limits.minWidth, minHeight: limits.minHeight, maxSize: dialogLimits.maxSize })
-    if (!bounds) return { action: 'deny' }
+    const scaled = fittedBounds(requested, zoomFactor(this.options.zoomLevel()), { minWidth: limits.minWidth, minHeight: limits.minHeight, maxSize: dialogLimits.maxSize })
+    if (!scaled) return { action: 'deny' }
     const open = [...this.windows.values()].filter(item => item.dialog && !item.window.isDestroyed())
     const now = this.now()
     this.dialogPending = this.dialogPending.filter(item => now - item.at < pendingMs)
     const ofKind = open.filter(item => item.dialog === kind).length + this.dialogPending.filter(item => item.kind === kind).length
-    if (ofKind >= dialogLimits.perKind || open.length + this.dialogPending.length >= dialogLimits.maxWindows || !onDisplay(bounds, this.options.workAreas(), popoutLimits)) return { action: 'deny' }
+    if (ofKind >= dialogLimits.perKind || open.length + this.dialogPending.length >= dialogLimits.maxWindows) return { action: 'deny' }
+    // A saved monitor may have changed since the renderer last saw it. Only fit already admissible requests.
+    const areas = this.options.workAreas()
+    if (!onDisplay(scaled, areas)) return { action: 'deny' }
+    const area = areas.reduce((best, next) => dialogOverlap(scaled, next) > dialogOverlap(scaled, best) ? next : best)
+    const width = Math.min(scaled.width, area.width), height = Math.min(scaled.height, area.height)
+    const bounds = {
+      x: dialogCoordinate(scaled.x, width, area.x, area.width),
+      y: dialogCoordinate(scaled.y, height, area.y, area.height), width, height
+    }
     this.dialogPending.push({ at: now, name, bounds, kind })
     return { action: 'allow', overrideBrowserWindowOptions: {
-      ...bounds, useContentSize: true, minWidth: limits.minWidth, minHeight: limits.minHeight, show: base.show, backgroundColor: base.backgroundColor,
+      ...bounds, useContentSize: true, minWidth: Math.min(width, limits.minWidth), minHeight: Math.min(height, limits.minHeight),
+      show: base.show, backgroundColor: base.backgroundColor,
       title: limits.title, resizable: limits.resizable, minimizable: false, maximizable: Boolean(limits.maximizable), fullscreenable: false, autoHideMenuBar: false,
       ...this.options.icon ? { icon: this.options.icon } : {},
       ...this.options.platform === 'darwin' ? { titleBarStyle: 'hidden', trafficLightPosition: controls.trafficLights } : { frame: false },
