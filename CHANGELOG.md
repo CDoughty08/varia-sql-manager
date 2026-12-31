@@ -4,6 +4,7 @@
 
 ### Changes to everyday use
 
+- Find in Solution clears old matches when you open or close an SSIS solution. It keeps the search text so you can press Enter to search again.
 - New Query uses the dataset selected in Object Explorer, including when you select a table, if it belongs to the BigQuery billing project.
 - Environment Matrix excludes unavailable targets from generated scripts and Apply. Open **Unavailable** to remove an entry. When a target returns, select it again to start with current values.
 - Environment Matrix now uses each server’s parameter sensitivity when creating an SSISDB variable. Masked values stay hidden, and Apply warns when a replacement will be public.

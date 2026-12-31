@@ -1429,6 +1429,7 @@ describe('PR 4 audit regressions — interop, shell, execution, performance & UI
         findAllReferences: vi.fn(async () => ({ ok: true as const, value: { matches: [], totalMatches: 0, truncated: false, filesIndexed: 1, filesTruncated: false, fromCache: false, elapsedMs: 1, timedOut: false, lockedProjectsSkipped: [] } }))
       }
     } as never)
+    await vi.waitFor(() => expect(searchSvc.getSnapshot().workspace.solutionId).toBe('sol-1'))
     searchSvc.setSearchOptions({ mode: 'search', query: 'Alpha' })
     const searchPromise = searchSvc.runSolutionSearch()
     // Mutate query & mode while IPC is in flight

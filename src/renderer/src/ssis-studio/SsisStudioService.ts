@@ -262,6 +262,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     if (restoreCb) restoreCb(workspace)
     const current = this.getSnapshot()
     const reconciled = reconcileWorkspaceApply(current, workspace, this.api.platform, {
+      invalidateSearch: () => this.searchLibCtrl.invalidateSearch(),
       tombstonedViewers: this.execReducer.tombstonedViewers,
       rememberRunPackageTombstone: (runId, pkgId) => this.execReducer.rememberRunPackageTombstone(runId, pkgId),
       lintGenByPackage: this.diagDiffCtrl.lintGenByPackage,
@@ -376,7 +377,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     if (this.disposed) return
     const snap = this.getSnapshot()
     this.stagedLaunchIspac = null
-    this.searchLibCtrl.cancelActiveSearch()
+    this.searchLibCtrl.closeSearchDock()
     await this.executionCtrl.stopActiveExecutions()
     for (const pkgId of Object.keys(snap.liveViewersByPackage)) {
       this.executionCtrl.detachActiveDataViewers(pkgId)

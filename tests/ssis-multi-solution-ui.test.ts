@@ -5,6 +5,7 @@ import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { SsisRecentView, SsisWorkspaceSnapshot } from '../src/shared/ssis-studio/contracts'
 import type { SsisExecutionEvent } from '../src/shared/ssis-studio/execution'
+import type { SsisSolutionSearchResult } from '../src/shared/ssis-studio/search'
 import { resolveBuiltin } from '../src/shared/theme/resolve'
 import { connectionAccent } from '../src/shared/theme/connection-colors'
 import { stylesheetRules } from './fixtures/css-rules'
@@ -132,6 +133,147 @@ function makeMockWorkbench(themeMode: 'dark' | 'light' = 'dark'): Workbench {
     ssisStudio: { subscribe: emptyListeners, getSnapshot: () => studioSnap }
   } as unknown as Workbench
 }
+
+describe('SSIS search scope across solution changes', () => {
+  const project = makeSolution('finance', { name: 'Finance.sln', projectId: 'ledger', projectName: 'Ledger', packageId: 'load' })
+  const finance: SsisWorkspaceSnapshot = {
+    ...project, projects: [...project.projects, { ...project.projects[0]!, id: 'tax', name: 'Tax', state: 'unloaded', packages: [] }]
+  }
+  const archive = makeSolution('archive', { name: 'Archive.sln', projectId: 'records', projectName: 'Records', packageId: 'backup' })
+  const query = 'FinanceLedger'
+  const result: SsisSolutionSearchResult = {
+    matches: [{
+      category: 'components', projectName: 'Ledger', symbolName: query, locationLabel: 'Load.dtsx', snippet: query,
+      matchStart: 0, matchLength: query.length,
+      target: { solutionId: 'finance', projectId: 'ledger', packageId: 'load', surface: 'controlFlow', nodeId: query }
+    }],
+    totalMatches: 1, truncated: false, timedOut: false, filesIndexed: 1, filesTruncated: false,
+    fromCache: false, lockedProjectsSkipped: [], elapsedMs: 1
+  }
+  const cleared = { searchQuery: query, searchResult: null, searchUnloadedProjects: [], searchExecutedQuery: '', searchError: '', searchLoading: false }
+
+  async function searchFixture() {
+    let changed!: (ws: SsisWorkspaceSnapshot) => void
+    const search = vi.fn().mockResolvedValue({ ok: true, value: result })
+    const cancel = vi.fn(async () => ({ ok: true, value: { cancelled: 1 } }))
+    const loadProject = vi.fn()
+    const service = new SsisStudioService({
+      platform: 'win32',
+      ssisStudio: {
+        getWorkspace: async () => ({ ok: true, value: makeMultiSnapshot([finance, archive]) }),
+        listRecent: async () => ({ ok: true, value: [] }),
+        listVault: async () => ({ ok: true, value: { available: true, entries: [] } }),
+        onWorkspaceChanged: (listener: typeof changed) => { changed = listener; return () => {} },
+        onRecentChanged: () => () => {},
+        closeSolution: async () => ({ ok: true, value: makeMultiSnapshot([archive]) }),
+        searchSolution: search, findAllReferences: search, cancel, loadProject
+      }
+    } as never)
+    cleanups.push(() => service.dispose())
+    await vi.waitFor(() => expect(service.getSnapshot().workspaces).toHaveLength(2))
+    service.openSearchDock({ query, solutionId: 'finance' })
+    return { service, changed, search, cancel, loadProject }
+  }
+
+  it('clears completed Finance hits and skipped projects when Finance closes, keeping the query for Archive', async () => {
+    const { service, search } = await searchFixture()
+    await service.runSolutionSearch()
+    expect(service.getSnapshot()).toMatchObject({ searchResult: result, searchUnloadedProjects: [{ id: 'tax', name: 'Tax' }] })
+    await service.closeSolution({ solutionId: 'finance' })
+    expect(service.getSnapshot()).toMatchObject({ ...cleared, searchSolutionId: null, activeSolutionId: 'archive' })
+    search.mockResolvedValueOnce({ ok: true, value: { ...result, matches: [], totalMatches: 0 } })
+    await service.runSolutionSearch()
+    expect(search.mock.calls.at(-1)![0]).not.toHaveProperty('solutionId')
+    expect(service.getSnapshot().searchResult?.totalMatches).toBe(0)
+  })
+
+  it.each(['close', 'add', 'solution scope', 'project scope'])('cancels the previous search and ignores its late reply on %s', async change => {
+    const { service, changed, search, cancel } = await searchFixture()
+    if (change === 'add') service.setSearchOptions({ solutionId: null })
+    if (change === 'project scope') service.setSearchOptions({ mode: 'references' })
+    const reply = deferred<unknown>()
+    search.mockReturnValueOnce(reply.promise)
+    const pending = service.runSolutionSearch()
+    expect(service.getSnapshot().searchLoading).toBe(true)
+    const { requestId } = search.mock.calls[0][0]
+    if (change === 'close') await service.closeSolution({ solutionId: 'finance' })
+    if (change === 'add') changed(makeMultiSnapshot([finance, archive, makeSolution('sales', {
+      name: 'Sales.sln', projectId: 'orders', projectName: 'Orders', packageId: 'import'
+    })]))
+    if (change === 'solution scope') service.setSearchOptions({ solutionId: 'archive' })
+    if (change === 'project scope') service.openSearchDock({ projectId: 'ledger' })
+    const loading = service.getSnapshot().searchLoading
+    reply.resolve(change === 'project scope' ? { ok: false, error: 'Old scope failed' } : { ok: true, value: result })
+    await pending
+    expect(service.getSnapshot()).toMatchObject(cleared)
+    expect(loading).toBe(false)
+    expect(cancel).toHaveBeenCalledWith([requestId])
+  })
+
+  it('drops the previous solution’s project filter when opening Search for another solution', async () => {
+    const { service, search } = await searchFixture()
+    service.setSearchOptions({ projectId: 'ledger' })
+    await service.runSolutionSearch()
+    expect(search.mock.calls[0][0]).toMatchObject({ solutionId: 'finance', projectId: 'ledger' })
+    service.openSearchDock({ solutionId: 'archive' })
+    expect(service.getSnapshot()).toMatchObject({ ...cleared, searchSolutionId: 'archive', searchProjectId: null })
+    search.mockResolvedValueOnce({ ok: true, value: { ...result, matches: [], totalMatches: 0 } })
+    await service.runSolutionSearch()
+    expect(search.mock.calls[1][0]).toMatchObject({ solutionId: 'archive' })
+    expect(search.mock.calls[1][0]).not.toHaveProperty('projectId')
+  })
+
+  it('does not restart the old search when a skipped project finishes loading after the scope changed', async () => {
+    const { service, search, loadProject } = await searchFixture()
+    await service.runSolutionSearch()
+    const reply = deferred<unknown>()
+    loadProject.mockReturnValueOnce(reply.promise)
+    const loading = service.loadSkippedProjects()
+    expect(loadProject).toHaveBeenCalledWith('tax')
+    service.setSearchOptions({ solutionId: 'archive' })
+    const loaded: SsisWorkspaceSnapshot = { ...finance, projects: finance.projects.map(p => ({ ...p, state: 'loaded' })) }
+    reply.resolve({ ok: true, value: makeMultiSnapshot([loaded, archive]) })
+    await loading
+    expect(search).toHaveBeenCalledTimes(1)
+    expect(service.getSnapshot()).toMatchObject({ ...cleared, searchSolutionId: 'archive' })
+  })
+
+  it.each(['close dock', 'deactivate'])('finishes the requested loads without reopening old results on %s', async action => {
+    const { service, search, loadProject, changed } = await searchFixture()
+    const unloaded = { ...finance.projects[1]!, id: 'costs', name: 'Costs' }
+    const both = { ...finance, projects: [...finance.projects, unloaded] }
+    changed(makeMultiSnapshot([both, archive]))
+    await service.runSolutionSearch()
+    const reply = deferred<unknown>()
+    const first = { ...both, projects: both.projects.map(p => p.id === 'tax' ? { ...p, state: 'loaded' as const } : p) }
+    const loaded = { ...both, projects: both.projects.map(p => ({ ...p, state: 'loaded' as const })) }
+    loadProject.mockReturnValueOnce(reply.promise).mockResolvedValueOnce({ ok: true, value: makeMultiSnapshot([loaded, archive]) })
+    const loading = service.loadSkippedProjects()
+    if (action === 'close dock') service.closeSearchDock()
+    else await service.deactivate()
+    reply.resolve({ ok: true, value: makeMultiSnapshot([first, archive]) })
+    await loading
+    expect(loadProject.mock.calls).toEqual([['tax'], ['costs']])
+    expect(search).toHaveBeenCalledTimes(1)
+    service.openSearchDock()
+    expect(service.getSnapshot()).toMatchObject(cleared)
+  })
+
+  it('keeps a pending search and its results when focus, order or a solution alias changes without changing scope', async () => {
+    const { service, changed, search, cancel } = await searchFixture()
+    const reply = deferred<unknown>()
+    search.mockReturnValueOnce(reply.promise)
+    const pending = service.runSolutionSearch()
+    changed(makeMultiSnapshot([archive, { ...finance, alias: 'Finance Prod' }], 'archive'))
+    service.setSearchOptions({ solutionId: 'finance', projectId: null })
+    expect(service.getSnapshot().searchLoading).toBe(true)
+    reply.resolve({ ok: true, value: result })
+    await pending
+    service.openSearchDock({ solutionId: 'finance' })
+    expect(service.getSnapshot()).toMatchObject({ searchResult: result, searchExecutedQuery: query, searchLoading: false })
+    expect(cancel).not.toHaveBeenCalled()
+  })
+})
 
 describe('Closing solutions while an SSIS package is starting', () => {
   const standalone: SsisWorkspaceSnapshot = {
