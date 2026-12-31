@@ -5,7 +5,8 @@ namespace Varia.Ssis.Core.Expressions;
 
 public static class SsisExpressionParser
 {
-    public static SsisExpressionParseResult Parse(string? input, SsisExpressionLimits? limits = null, bool allowAssignment = false)
+    public static SsisExpressionParseResult Parse(string? input, SsisExpressionLimits? limits = null, bool allowAssignment = false,
+        Func<string, bool>? isInputColumn = null)
     {
         var effectiveLimits = limits ?? SsisExpressionLimits.Default;
         var (allTokens, lexDiagnostics) = SsisExpressionLexer.Tokenize(input, effectiveLimits);
@@ -28,7 +29,7 @@ public static class SsisExpressionParser
             return new SsisExpressionParseResult(null, allTokens, diagnostics, []);
         }
 
-        var parser = new ParserState(significant, effectiveLimits, diagnostics, allowAssignment);
+        var parser = new ParserState(significant, effectiveLimits, diagnostics, allowAssignment, isInputColumn);
         var root = parser.ParseRoot();
         return new SsisExpressionParseResult(root, allTokens, diagnostics, parser.References);
     }
@@ -37,7 +38,8 @@ public static class SsisExpressionParser
         List<SsisExpressionToken> tokens,
         SsisExpressionLimits limits,
         List<SsisExpressionDiagnostic> diagnostics,
-        bool allowAssignment)
+        bool allowAssignment,
+        Func<string, bool>? isInputColumn)
     {
         private int index;
         private int depth;
@@ -343,6 +345,8 @@ public static class SsisExpressionParser
                     Advance();
                     return TrackNode(ParseNumericLiteral(tok));
 
+                case SsisExpressionTokenKind.ColumnRef when isInputColumn is not null
+                    && tok.Text.Equals("[NULL]", StringComparison.OrdinalIgnoreCase) && Peek(1).Text == "(":
                 case SsisExpressionTokenKind.NullKeyword:
                     Advance();
                     if (Current.Kind == SsisExpressionTokenKind.Punctuation && Current.Text == "(")
@@ -365,8 +369,10 @@ public static class SsisExpressionParser
                     var colName = tok.Text.Length >= 2 && tok.Text.StartsWith('[') && tok.Text.EndsWith(']')
                         ? tok.Text[1..^1]
                         : tok.Text.TrimStart('[');
-                    References.Add(new SsisExpressionReference(tok.Text, "Column", colName, IsColumn: true, tok.Start, tok.Length));
-                    return TrackNode(new SsisVariableRefNode(tok.Text, "Column", colName, IsColumn: true, tok.Start, tok.Length));
+                    // SSDT brackets function names in stored Data Flow expressions. [UPPER] by itself is still a column.
+                    if (isInputColumn is not null && Current.Text == "(")
+                        return ParseFunctionCall(tok with { Text = colName });
+                    return ColumnReference(tok, colName);
 
                 case SsisExpressionTokenKind.LineageRef:
                     Advance();
@@ -384,8 +390,8 @@ public static class SsisExpressionParser
                     {
                         return ParseFunctionCall(tok);
                     }
-                    // Bare identifier in SSIS expressions is treated as an unqualified variable/column reference
-                    // or syntax error; emit a clear diagnostic for bare unknown identifier.
+                    if (isInputColumn?.Invoke(tok.Text) == true)
+                        return ColumnReference(tok, tok.Text);
                     diagnostics.Add(new SsisExpressionDiagnostic(
                         SsisExpressionDiagnosticCodes.UnexpectedToken,
                         SsisExpressionDiagnosticSeverity.Error,
@@ -428,6 +434,12 @@ public static class SsisExpressionParser
                         Math.Max(1, tok.Length)));
                     return TrackNode(new SsisErrorNode(tok.Start, Math.Max(1, tok.Length)));
             }
+        }
+
+        private SsisExprNode ColumnReference(SsisExpressionToken token, string name)
+        {
+            References.Add(new SsisExpressionReference(token.Text, "Column", name, IsColumn: true, token.Start, token.Length));
+            return TrackNode(new SsisVariableRefNode(token.Text, "Column", name, IsColumn: true, token.Start, token.Length));
         }
 
         private SsisExprNode ParseFunctionCall(SsisExpressionToken fnTok)
