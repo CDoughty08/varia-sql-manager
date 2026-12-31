@@ -5,6 +5,7 @@ import {
   defaultSettings, pageById, settingDefs, settingPages, visibleSettings, type SettingDef, type SettingKey, type SettingPage, type SettingsValues
 } from '../../../shared/settings/catalog'
 import { SettingsConflictError, valueSchema, type SettingsPatch } from '../../../shared/settings/schema'
+import { inspectCustomEnvironmentRules } from '../../../shared/safety/guardrails'
 import { FORMAT_RULE_UI_BY_KEY, FORMAT_RULES, STYLE_CLASS_BADGES, type SqlFormatRuleKey } from '../../../shared/formatting'
 import type { ApiResult } from '../../../shared/contracts'
 import type { ShortcutFile } from '../../../shared/commands/shortcut-schema'
@@ -236,6 +237,10 @@ const sentence = (text: string) => text[0].toUpperCase() + text.slice(1) + '.'
 export function valueProblem(def: SettingDef, value: boolean | number | string): string | undefined {
   if (valueSchema(def).safeParse(value).success) return undefined
   if (def.type === 'integer') return `Enter a whole number from ${count(def.min)} to ${count(def.max)}.`
+  if (def.type === 'text' && def.format === 'environmentRules' && typeof value === 'string' && value.length <= def.maxLength) {
+    const { problem } = inspectCustomEnvironmentRules(value)
+    if (problem) return problem
+  }
   if (def.type === 'text') return sentence(typeof value === 'string' && value.length > def.maxLength ? `must be at most ${count(def.maxLength)} characters` : def.patternHint ?? 'this value is not supported')
   return 'This value is not supported.'
 }

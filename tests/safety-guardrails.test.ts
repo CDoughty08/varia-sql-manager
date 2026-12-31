@@ -138,6 +138,42 @@ describe('Environment-aware safety policies & presets', () => {
     expect(requiresTypedConfirmationTarget(production, 'Production', true)).toBe(true)
   })
 
+  it('guards destructive DDL and unscoped DML regardless of the case of custom categories', () => {
+    const settings = {
+      ...defaultSafetySettings(),
+      'queryExecution.safety.customEnvironmentRules': 'Production=destructiveDDL,DMLunscoped'
+    }
+    const write = makeStatement({ category: 'dmlUnscoped', kind: 'DELETE' })
+    const drop = makeStatement({ category: 'destructiveDdl', kind: 'DROP TABLE' })
+    const policy = resolveSafetyPolicy('Prod', settings)
+    expect(filterFlaggedStatements([write, drop], policy)).toEqual([write, drop])
+    expect(policy.dynamicSql).toBe(false)
+  })
+
+  it('supports the Production and destructive presets without changing the Staging default', () => {
+    const settings = {
+      ...defaultSafetySettings(),
+      'queryExecution.safety.customEnvironmentRules': 'Production=productionLike; Staging; QA=DESTRUCTIVEONLY; Test=ProductionLike'
+    }
+    for (const env of ['Production', 'Test']) {
+      expect(resolveSafetyPolicy(env, settings)).toEqual(defaultEnvironmentSafetyPolicy('Production'))
+    }
+    expect(resolveSafetyPolicy('stage', settings)).toEqual(defaultEnvironmentSafetyPolicy('Staging'))
+    expect(resolveSafetyPolicy('QA', settings)).toEqual({ ...defaultEnvironmentSafetyPolicy('Staging'), unparsed: true })
+  })
+
+  it.each(['Production=', 'Production=typo', 'Production=destructiveDdl,typo', 'Production=off,', 'Prod=off; Production=typo', 'Production=typo; Prod=off'])(
+    'ignores a malformed saved override (%s) and keeps the normal environment policy', entry => {
+      const settings = {
+        ...defaultSafetySettings(),
+        'queryExecution.safety.customEnvironmentRules': entry + '; QA=allWrites'
+      }
+      expect(resolveSafetyPolicy('Production', settings)).toEqual(defaultEnvironmentSafetyPolicy('Production'))
+      expect(resolveSafetyPolicy('prod', { ...settings, 'queryExecution.safety.productionPrompt': 'allWrites' }).dmlScoped).toBe(true)
+      expect(resolveSafetyPolicy('QA', settings).dmlScoped).toBe(true)
+    }
+  )
+
   it('supports custom per-environment overrides and respects temp object exemptions', () => {
     const settings: SafetyPolicySettings = {
       ...defaultSafetySettings(),
