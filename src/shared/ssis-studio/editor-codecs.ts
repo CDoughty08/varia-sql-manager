@@ -633,6 +633,8 @@ export interface ForEachLoopConfig {
   readonly fromVariableName: string
   readonly nodelistSourceVariable: string
   readonly nodelistXPath: string
+  /** Keep native source types until the user replaces a source or XPath in the editor. */
+  readonly nodelistOriginal?: { readonly source: string; readonly xpath: string }
   readonly variableMappings: readonly ForEachVariableMapping[]
   readonly enumeratorDtsId?: string
   readonly enumeratorObjectName?: string
@@ -659,7 +661,7 @@ export interface ForEachLoopConfig {
 }
 
 export type ParseForEachLoopResult =
-  | { readonly ok: true; readonly config: ForEachLoopConfig }
+  | { readonly ok: true; readonly config: ForEachLoopConfig; readonly hasLegacyNames?: boolean }
   | { readonly ok: false; readonly error: string; readonly rawXml: string; readonly config: ForEachLoopConfig }
 
 const enumeratorCreationNames: Readonly<Record<ForEachStandardEnumeratorKind, string>> = {
@@ -776,6 +778,8 @@ export function parseForEachLoopConfigResult(forEachXml?: string): ParseForEachL
   let fromVariableName = ''
   let nodelistSourceVariable = ''
   let nodelistXPath = ''
+  let nodelistOriginal: ForEachLoopConfig['nodelistOriginal']
+  let hasLegacyNames = false
   let preservedEnumeratorObjectData: XmlElementNode[] = []
   let fileEnumeratorAttributes: Record<string, string> = {}
   const unknownFileEnumeratorChildren: XmlElementNode[] = []
@@ -795,18 +799,22 @@ export function parseForEachLoopConfigResult(forEachXml?: string): ParseForEachL
         : undefined
       if (fileProps) {
         fileEnumeratorAttributes = { ...fileProps.attributes }
+        let nativeRetrieval: string | undefined
+        let legacyRetrieval: string | undefined
         for (const prop of fileProps.children) {
           // Real SSDT emits attribute-keyed <FEFEProperty Folder="..." /> / <FEFEProperty FileSpec="..." /> /
-          // <FEFEProperty FileNameRetrievalFormat="0" /> / <FEFEProperty Recurse="-1" /> (no Name/Value attrs).
+          // <FEFEProperty FileNameRetrievalType="0" /> / <FEFEProperty Recurse="-1" /> (no Name/Value attrs).
           const folderAttr = getAttrByLocal(prop.attributes, 'Folder') ?? getAttrByLocal(prop.attributes, 'Directory')
           const fileSpecAttr = getAttrByLocal(prop.attributes, 'FileSpec')
-          const retrieveAttr = getAttrByLocal(prop.attributes, 'FileNameRetrievalFormat') ?? getAttrByLocal(prop.attributes, 'FileNameRetrievalType')
+          const legacyFormat = getAttrByLocal(prop.attributes, 'FileNameRetrievalFormat')
+          const retrieveAttr = getAttrByLocal(prop.attributes, 'FileNameRetrievalType')
           const recurseAttr = getAttrByLocal(prop.attributes, 'Recurse') ?? getAttrByLocal(prop.attributes, 'TraverseSubfolders')
 
           let matched = false
           if (folderAttr !== undefined) { directory = folderAttr; matched = true }
           if (fileSpecAttr !== undefined) { fileSpec = fileSpecAttr; matched = true }
-          if (retrieveAttr !== undefined) { retrieveFileName = parseRetrieveMode(retrieveAttr); matched = true }
+          if (retrieveAttr !== undefined) { nativeRetrieval = retrieveAttr; matched = true }
+          if (legacyFormat !== undefined) { legacyRetrieval = legacyFormat; matched = true }
           if (recurseAttr !== undefined) {
             const norm = recurseAttr.trim().toLowerCase()
             traverseSubfolders = norm === '-1' || norm === '1' || norm === 'true'
@@ -818,7 +826,7 @@ export function parseForEachLoopConfigResult(forEachXml?: string): ParseForEachL
             const val = getAttrByLocal(prop.attributes, 'Value') ?? prop.text
             if (name === 'Directory' || name === 'Folder') { directory = val; matched = true }
             else if (name === 'FileSpec') { fileSpec = val; matched = true }
-            else if (name === 'FileNameRetrievalFormat' || name === 'FileNameRetrievalType') { retrieveFileName = parseRetrieveMode(val); matched = true }
+            else if (name === 'FileNameRetrievalFormat' || name === 'FileNameRetrievalType') { legacyRetrieval = val; matched = true }
             else if (name === 'Recurse' || name === 'TraverseSubfolders') {
               const norm = val.trim().toLowerCase()
               traverseSubfolders = norm === '-1' || norm === '1' || norm === 'true'
@@ -829,6 +837,8 @@ export function parseForEachLoopConfigResult(forEachXml?: string): ParseForEachL
             unknownFileEnumeratorChildren.push(prop)
           }
         }
+        hasLegacyNames = legacyRetrieval !== undefined
+        retrieveFileName = parseRetrieveMode(nativeRetrieval ?? legacyRetrieval)
       }
       const adoProps = enumeratorKind === 'ADO'
         ? enumObjData.children.find(c => localXmlName(c.name) === 'FEEADO')
@@ -836,9 +846,10 @@ export function parseForEachLoopConfigResult(forEachXml?: string): ParseForEachL
       if (adoProps) {
         adoSourceVariable = getAttrByLocal(adoProps.attributes, 'VarName') ?? ''
         const modeRaw = getAttrByLocal(adoProps.attributes, 'EnumType') ?? 'EnumerateRowsInFirstTable'
-        adoEnumerationMode = modeRaw.includes('AllTables') && modeRaw.includes('Rows')
+        hasLegacyNames = modeRaw === 'EnumerateRowsInAllTables' || modeRaw === 'EnumerateAllTables'
+        adoEnumerationMode = modeRaw === 'EnumerateAllRows' || modeRaw === 'EnumerateRowsInAllTables'
           ? 'RowsInAllTables'
-          : modeRaw === 'EnumerateAllTables'
+          : modeRaw === 'EnumerateTables' || modeRaw === 'EnumerateAllTables'
             ? 'AllTables'
             : 'RowsInFirstTable'
         adoUnknownAttributes = omitAttrsByLocal(adoProps.attributes, ['VarName', 'EnumType'])
@@ -853,16 +864,30 @@ export function parseForEachLoopConfigResult(forEachXml?: string): ParseForEachL
         varUnknownChildren = [...varProps.children]
       }
       const nlProps = enumeratorKind === 'Nodelist'
+        ? enumObjData.children.find(c => localXmlName(c.name) === 'FEENODELIST')
+        : undefined
+      const legacyNl = enumeratorKind === 'Nodelist'
         ? enumObjData.children.find(c => localXmlName(c.name) === 'FEENodeList')
         : undefined
-      if (nlProps) {
-        nodelistSourceVariable = getAttrByLocal(nlProps.attributes, 'SourceData') ?? ''
-        nodelistXPath = getAttrByLocal(nlProps.attributes, 'OuterXPathString') ?? ''
-        nodelistUnknownAttributes = omitAttrsByLocal(nlProps.attributes, ['SourceData', 'OuterXPathString'])
-        nodelistUnknownChildren = [...nlProps.children]
+      if (nlProps || legacyNl) {
+        // Older edits of native packages added FEENodeList beside the untouched original. Its blank
+        // fields were editor defaults. Keep the original values there and take the actual edits.
+        const original = (nlProps ?? legacyNl)!.attributes
+        const edited = legacyNl?.attributes ?? {}
+        const attrs = { ...original, ...edited }
+        hasLegacyNames = !!legacyNl || ['SourceData', 'OuterXPathStringSourceType', 'InnerXPathStringSourceType']
+          .some(key => getAttrByLocal(attrs, key) !== undefined)
+        nodelistOriginal = {
+          source: getAttrByLocal(original, 'SourceDocument') ?? getAttrByLocal(original, 'SourceData') ?? '',
+          xpath: getAttrByLocal(original, 'OuterXPathString') ?? ''
+        }
+        nodelistSourceVariable = getAttrByLocal(edited, 'SourceData') || nodelistOriginal.source
+        nodelistXPath = getAttrByLocal(edited, 'OuterXPathString') || nodelistOriginal.xpath
+        nodelistUnknownAttributes = omitAttrsByLocal(attrs, ['SourceDocument', 'SourceData', 'OuterXPathString'])
+        nodelistUnknownChildren = [...(nlProps?.children ?? []), ...(legacyNl?.children ?? [])]
       }
       preservedEnumeratorObjectData = enumObjData.children.filter(c =>
-        c !== fileProps && c !== adoProps && c !== varProps && c !== nlProps
+        c !== fileProps && c !== adoProps && c !== varProps && c !== nlProps && c !== legacyNl
       )
     }
   }
@@ -896,6 +921,7 @@ export function parseForEachLoopConfigResult(forEachXml?: string): ParseForEachL
 
   return {
     ok: true,
+    ...(hasLegacyNames ? { hasLegacyNames } : {}),
     config: {
       enumeratorKind,
       creationName,
@@ -908,6 +934,7 @@ export function parseForEachLoopConfigResult(forEachXml?: string): ParseForEachL
       fromVariableName,
       nodelistSourceVariable,
       nodelistXPath,
+      ...(nodelistOriginal ? { nodelistOriginal } : {}),
       variableMappings,
       enumeratorDtsId: enumNode ? getAttrByLocal(enumNode.attributes, 'DTSID') : undefined,
       enumeratorObjectName: enumNode ? getAttrByLocal(enumNode.attributes, 'ObjectName') : undefined,
@@ -950,7 +977,7 @@ export function serializeForEachLoopConfig(config: ForEachLoopConfig): string {
       children: [
         { name: 'FEFEProperty', attributes: { Folder: config.directory }, children: [], text: '' },
         { name: 'FEFEProperty', attributes: { FileSpec: config.fileSpec || '*.*' }, children: [], text: '' },
-        { name: 'FEFEProperty', attributes: { FileNameRetrievalFormat: serializeRetrieveMode(config.retrieveFileName) }, children: [], text: '' },
+        { name: 'FEFEProperty', attributes: { FileNameRetrievalType: serializeRetrieveMode(config.retrieveFileName) }, children: [], text: '' },
         { name: 'FEFEProperty', attributes: { Recurse: config.traverseSubfolders ? '-1' : '0' }, children: [], text: '' },
         ...(config.unknownFileEnumeratorChildren ?? [])
       ],
@@ -958,9 +985,9 @@ export function serializeForEachLoopConfig(config: ForEachLoopConfig): string {
     })
   } else if (config.enumeratorKind === 'ADO') {
     const enumType = config.adoEnumerationMode === 'RowsInAllTables'
-      ? 'EnumerateRowsInAllTables'
+      ? 'EnumerateAllRows'
       : config.adoEnumerationMode === 'AllTables'
-        ? 'EnumerateAllTables'
+        ? 'EnumerateTables'
         : 'EnumerateRowsInFirstTable'
     objDataChildren.push({
       name: 'FEEADO',
@@ -976,12 +1003,32 @@ export function serializeForEachLoopConfig(config: ForEachLoopConfig): string {
       text: ''
     })
   } else if (config.enumeratorKind === 'Nodelist') {
+    // A single field accepts either a variable or literal XML. Keep untouched native file connections.
+    const { OuterXPathStringSourceType, InnerXPathStringSourceType, ...attrs } = config.nodelistUnknownAttributes ?? {}
+    const source = config.nodelistSourceVariable.trimStart()
+    let sourceType = attrs.SourceType ?? 'Variable'
+    if (!attrs.SourceType || config.nodelistOriginal?.source !== config.nodelistSourceVariable) {
+      if (source.startsWith('<')) sourceType = 'DirectInput'
+      else if (source.includes('::')) sourceType = 'Variable'
+    }
+    let outerType = attrs.OuterXPathSourceType ?? OuterXPathStringSourceType
+    if (!outerType || config.nodelistOriginal?.xpath !== config.nodelistXPath) {
+      const xpath = config.nodelistXPath.trimStart()
+      if (/^(User|System)::/i.test(xpath)) outerType = 'Variable'
+      else if (outerType !== 'FileConnection' || xpath.includes('/') || xpath.startsWith('.')) outerType = 'DirectInput'
+    }
     objDataChildren.push({
-      name: 'FEENodeList',
+      name: 'FEENODELIST',
       attributes: {
-        ...(config.nodelistUnknownAttributes ?? {}),
+        EnumerationType: 'NodeText',
+        InnerElementType: 'NodeText',
+        InnerXPathSourceType: InnerXPathStringSourceType ?? 'DirectInput',
+        InnerXPathString: '',
+        ...attrs,
+        OuterXPathSourceType: outerType,
         OuterXPathString: config.nodelistXPath,
-        SourceData: config.nodelistSourceVariable
+        SourceType: sourceType,
+        SourceDocument: config.nodelistSourceVariable
       },
       children: [...(config.nodelistUnknownChildren ?? [])],
       text: ''

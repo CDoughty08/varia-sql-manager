@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import {
   applyConditionalSplitConfig,
@@ -643,8 +644,74 @@ describe('PR 3C-1 Inspector Router & Undo/Redo graph integration', () => {
     expect(dfValid.success).toBe(true)
   })
 
-  it('parses and emits real SSDT attribute-keyed Foreach File <FEFEProperty> XML with Recurse=-1', () => {
-    const ssdtForEachXml = [
+  it('reads the settings saved by SSIS 17 and writes the same enumerators back', () => {
+    const fixture = readFileSync('tests/fixtures/ssis/Foreach-SSIS17.xml', 'utf8')
+    const enumerators = parseXmlElement(fixture)!.children.map(node => serializeXmlElement(node))
+    const configs = enumerators.map(xml => parseForEachLoopConfig(xml))
+    expect(configs.filter(c => c.enumeratorKind === 'ADO').map(c => c.adoEnumerationMode))
+      .toEqual(['AllTables', 'RowsInAllTables', 'RowsInFirstTable'])
+    expect(configs.filter(c => c.enumeratorKind === 'File').map(c => c.retrieveFileName))
+      .toEqual(['FullyQualified', 'NameAndExtension', 'NameOnly'])
+    expect(configs.filter(c => c.enumeratorKind === 'Nodelist').map(c => [c.nodelistSourceVariable, c.nodelistXPath]))
+      .toEqual([['InputXmlFile', '//Order'], ['User::XmlDoc', '//Order'], ['<Orders><Order/></Orders>', '//Order']])
+    const saved = configs.map(config => parseXmlElement(serializeForEachLoopConfig(config))!.children[0]!)
+    expect(saved.map(node => serializeXmlElement(node))).toEqual(enumerators)
+  })
+
+  it.each([
+    ['EnumerateAllTables', 'AllTables', 'EnumerateTables'],
+    ['EnumerateRowsInAllTables', 'RowsInAllTables', 'EnumerateAllRows']
+  ])('upgrades legacy Foreach ADO %s without reverting to the first table', (legacy, mode, native) => {
+    const xml = '<DTS:ForEachEnumerator DTS:CreationName="Microsoft.ForEachADOEnumerator"><DTS:ObjectData>'
+      + '<FEEADO VarName="User::Rows" EnumType="' + legacy + '" /></DTS:ObjectData></DTS:ForEachEnumerator>'
+    const parsed = parseForEachLoopConfig(xml)
+    expect(parsed.adoEnumerationMode).toBe(mode)
+    expect(serializeForEachLoopConfig(parsed)).toContain('EnumType="' + native + '"')
+  })
+
+  it.each([
+    ['User::XmlDoc', 'Variable'],
+    ['&lt;Orders/&gt;', 'DirectInput']
+  ])('upgrades legacy Foreach Nodelist source %s to the SSIS source document', (source, sourceType) => {
+    const xml = '<DTS:ForEachEnumerator DTS:CreationName="Microsoft.ForEachNodeListEnumerator"><DTS:ObjectData>'
+      + '<FEENodeList OuterXPathString="//Order" SourceData="' + source + '" /></DTS:ObjectData></DTS:ForEachEnumerator>'
+    const saved = serializeForEachLoopConfig(parseForEachLoopConfig(xml))
+    expect(saved).toContain('<FEENODELIST ')
+    expect(saved).toContain('SourceType="' + sourceType + '"')
+    expect(saved).toContain('SourceDocument="' + source + '"')
+    expect(saved).toContain('OuterXPathString="//Order"')
+    expect(saved).not.toMatch(/FEENodeList|SourceData=/)
+  })
+
+  it('repairs an older Varia edit that left a legacy Nodelist beside the native original', () => {
+    const xml = '<DTS:ForEachEnumerator DTS:CreationName="Microsoft.ForEachNodeListEnumerator"><DTS:ObjectData>'
+      + '<FEENodeList OuterXPathString="//Line" SourceData="" />'
+      + '<FEENODELIST SourceDocument="InputXmlFile" SourceType="FileConnection" OuterXPathSourceType="Variable" OuterXPathString="User::Path" InnerXPathString="Id" />'
+      + '</DTS:ObjectData></DTS:ForEachEnumerator>'
+    const config = parseForEachLoopConfig(xml)
+    const saved = serializeForEachLoopConfig(config)
+    expect(saved.match(/<FEENODELIST /g)).toHaveLength(1)
+    expect(saved).toContain('SourceType="FileConnection"')
+    expect(saved).toContain('SourceDocument="InputXmlFile"')
+    expect(saved).toContain('OuterXPathString="//Line"')
+    expect(saved).toContain('OuterXPathSourceType="DirectInput"')
+    expect(saved).toContain('InnerXPathString="Id"')
+    const edited = parseForEachLoopConfig(saved)
+    expect(serializeForEachLoopConfig({ ...edited, nodelistSourceVariable: 'User::Doc' })).toContain('SourceType="Variable"')
+    expect(serializeForEachLoopConfig({ ...edited, nodelistSourceVariable: '<Orders/>' })).toContain('SourceType="DirectInput"')
+  })
+
+  it('infers a legacy XPath variable and updates the mode when it is replaced by a relative path', () => {
+    const xml = '<DTS:ForEachEnumerator DTS:CreationName="Microsoft.ForEachNodeListEnumerator"><DTS:ObjectData>'
+      + '<FEENodeList SourceData="User::Doc" OuterXPathString="User::Path" /></DTS:ObjectData></DTS:ForEachEnumerator>'
+    const saved = serializeForEachLoopConfig(parseForEachLoopConfig(xml))
+    expect(saved).toContain('OuterXPathSourceType="Variable"')
+    const updated = serializeForEachLoopConfig({ ...parseForEachLoopConfig(saved), nodelistXPath: 'Orders/Order' })
+    expect(updated).toContain('OuterXPathSourceType="DirectInput"')
+  })
+
+  it('upgrades the legacy Foreach File retrieval attribute without changing Recurse or mappings', () => {
+    const legacyForEachXml = [
       '<DTS:ForEachConfig xmlns:DTS="www.microsoft.com/SqlServer/Dts">',
       '  <DTS:ForEachEnumerator DTS:CreationName="Microsoft.ForEachFileEnumerator" DTS:DTSID="{FE-SSDT-1}" DTS:ObjectName="{FE-SSDT-1}">',
       '    <DTS:ObjectData>',
@@ -662,7 +729,7 @@ describe('PR 3C-1 Inspector Router & Undo/Redo graph integration', () => {
       '</DTS:ForEachConfig>'
     ].join('')
 
-    const parsed = parseForEachLoopConfig(ssdtForEachXml)
+    const parsed = parseForEachLoopConfig(legacyForEachXml)
     expect(parsed.enumeratorKind).toBe('File')
     expect(parsed.directory).toBe('C:\\ETL\\DropZone')
     expect(parsed.fileSpec).toBe('orders_*.csv')
@@ -673,7 +740,8 @@ describe('PR 3C-1 Inspector Router & Undo/Redo graph integration', () => {
     const serialized = serializeForEachLoopConfig(parsed)
     expect(serialized).toContain('Folder="C:\\ETL\\DropZone"')
     expect(serialized).toContain('FileSpec="orders_*.csv"')
-    expect(serialized).toContain('FileNameRetrievalFormat="2"')
+    expect(serialized).toContain('FileNameRetrievalType="2"')
+    expect(serialized).not.toContain('FileNameRetrievalFormat')
     expect(serialized).toContain('Recurse="-1"')
     expect(serialized).not.toContain('Name="Folder"')
     const reparsed = parseForEachLoopConfig(serialized)
