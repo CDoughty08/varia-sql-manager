@@ -1073,7 +1073,10 @@ export default function EnvMatrixTab({
   }, [activeStore, projectId])
 
   const updateDraftValue = useCallback((key: string, value: string) => {
-    activeStore.get(projectId)?.draftOverrides.delete(key)
+    // Apply or a reload may have consumed this edit before the timer or blur fires.
+    const overrides = activeStore.get(projectId)?.draftOverrides
+    if (overrides?.get(key) !== value) return
+    overrides.delete(key)
     editQueue(prev => {
       const existing = prev[key]
       if (!existing || existing.cell.unavailableReason || existing.draftValue === value) return prev
@@ -1153,7 +1156,7 @@ export default function EnvMatrixTab({
 
   // While an earlier server answers, a later server can disconnect or reload.
   // The cell object identifies the exact matrix reading the user reviewed.
-  const stillQueued = (plan: TargetSyncPlan) => !session.disposed
+  const scriptStillQueued = (plan: TargetSyncPlan) => !session.disposed
     && isConnected(plan.connectionId)
     && plan.queuedItems.every(item => session.queuedMap[item.key]?.cell === item.cell)
 
@@ -1181,7 +1184,7 @@ export default function EnvMatrixTab({
       const scriptErrors: string[] = []
       for (const plan of plans) {
         if (!mountedRef.current) return
-        if (!stillQueued(plan)) continue
+        if (!scriptStillQueued(plan)) continue
         try {
           const result = await onGenerateSyncScript({
             operations: plan.operations,
@@ -1207,7 +1210,7 @@ export default function EnvMatrixTab({
         }
       }
       if (!mountedRef.current) return
-      if (plans.some(plan => !stillQueued(plan))) scriptErrors.push('The sync queue changed. Review the available targets and generate the scripts again.')
+      if (plans.some(plan => !scriptStillQueued(plan))) scriptErrors.push('The sync queue changed. Review the available targets and generate the scripts again.')
       if (scriptErrors.length > 0) {
         setError(scriptErrors.join(' · '))
         return
@@ -1258,22 +1261,28 @@ export default function EnvMatrixTab({
     ).filter(p => !p.windowsAuthBlocked)
     if (plansToRun.length === 0) return
 
-    const neededSensitive = plansToRun.flatMap(p =>
-      p.queuedItems.filter(item => isCellSensitive(item.cell) && item.actionKind !== 'bindParameterToEnvVar')
-    )
+    const items = plansToRun.flatMap(p => p.queuedItems)
+    if (items.some(item => session.queuedMap[item.key] !== item)) {
+      setApplyModalError('The sync queue changed. Review the matrix before applying again.')
+      return
+    }
+    const neededSensitive = items.filter(item => isCellSensitive(item.cell) && item.actionKind !== 'bindParameterToEnvVar')
     const missingSensitive = neededSensitive.filter(item => !(sensitiveDrafts[item.key]?.length))
     if (missingSensitive.length > 0) {
       setApplyModalError(`Supply replacement values for ${missingSensitive.map(i => `${i.cell.serverLabel}/${i.row.parameterName}`).join(', ')} before applying.`)
       return
     }
 
+    // Commit before dispatch so the submitted Create and its queue entry have
+    // the same identity throughout Apply and reload, even when typing just ended.
+    activeStore.flushDraftOverrides(projectId)
     const hydratedPlans = buildTargetSyncPlans(
-      resolveQueuedWithLiveDrafts(plansToRun.flatMap(p => p.queuedItems)),
+      items.map(item => session.queuedMap[item.key]!),
       projectName,
       sensitiveDrafts
     )
     // Scrub only the dispatched server(s)' write-only drafts immediately before IPC dispatch.
-    const dispatchedKeys = new Set(plansToRun.flatMap(p => p.queuedItems.map(item => item.key)))
+    const dispatchedKeys = new Set(items.map(item => item.key))
     setSensitiveDrafts(prev => {
       const next: Record<string, string> = {}
       for (const [k, v] of Object.entries(prev)) {
@@ -1292,16 +1301,22 @@ export default function EnvMatrixTab({
     let appliedTotal = 0
     let allSucceeded = true
     const applyErrors: string[] = []
-    const succeededKeys = new Set<string>()
+    const succeeded = new Set<QueuedCellSync>()
     const appliedConnIds = new Set<string>()
     const pendingBinds = new Map<QueuedCellSync, string>()
+
+    // A remounted matrix can edit or reselect a cell while a server answers.
+    const stillSubmitted = (item: QueuedCellSync) => sess.queuedMap[item.key] === item
+      && (sess.draftOverrides.get(item.key) ?? item.draftValue) === item.draftValue
 
     try {
       for (const plan of hydratedPlans) {
         if (sess.disposed) return
-        if (!stillQueued(plan)) {
+        if (!isConnected(plan.connectionId) || !plan.queuedItems.every(stillSubmitted)) {
           allSucceeded = false
-          applyErrors.push(`Skipped ${plan.serverLabel} because its connection or queued cells changed. Review the matrix before applying again.`)
+          const message = `Skipped ${plan.serverLabel} because its connection or queued cells changed. Review the matrix before applying again.`
+          applyErrors.push(message)
+          if (!mountedRef.current) setNotice(message)
           continue
         }
         const runHandle = onBeginLongRun?.(plan.connectionId, plan.serverLabel, msg => {
@@ -1320,11 +1335,11 @@ export default function EnvMatrixTab({
             appliedConnIds.add(plan.connectionId)
           }
           if (res.ok) {
-            for (const item of plan.queuedItems) succeededKeys.add(item.key)
+            for (const item of plan.queuedItems) succeeded.add(item)
           } else {
             allSucceeded = false
             const pending = failedBindAfterCreate(plan, res)
-            if (pending) pendingBinds.set(queuedMap[pending.key]!, pending.draftValue)
+            if (pending) pendingBinds.set(pending, pending.draftValue)
             applyErrors.push(`${plan.serverLabel}: ${res.errorMessage || 'SSISDB environment sync failed.'}`)
           }
         } catch (err) {
@@ -1342,15 +1357,14 @@ export default function EnvMatrixTab({
       if (applyErrors.length > 0) {
         setApplyModalError(applyErrors.join(' · '))
       }
-      if (succeededKeys.size > 0) {
-        for (const k of succeededKeys) sess.draftOverrides.delete(k)
-        setQueuedMap(prev => {
-          const next: Record<string, QueuedCellSync> = {}
-          for (const [k, v] of Object.entries(prev)) {
-            if (!succeededKeys.has(k)) next[k] = v
-          }
-          return next
-        })
+      if (succeeded.size > 0) {
+        const next = { ...sess.queuedMap }
+        for (const item of succeeded) {
+          if (!stillSubmitted(item)) continue
+          sess.draftOverrides.delete(item.key)
+          delete next[item.key]
+        }
+        setQueuedMap(next)
       }
 
       if (appliedTotal > 0) {

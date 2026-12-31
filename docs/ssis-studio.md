@@ -262,8 +262,9 @@ Open **Env Matrix** from a project card on the Start Page or from `Project.param
 - If a queued environment becomes unavailable, **Unavailable** lists its entries for individual removal. Varia clears their drafts and excludes them from **Generate Sync T-SQL** and **Apply Sync**. When the environment returns, review the current values and select the cells again.
 - When a reload keeps the queue, a change to a queued action or its target removes that selection and explains why.
   If a variable appeared while you were preparing to create it, review its value and select the cell again to bind it.
-  After a partial Apply, only a confirmed Create with a failed Bind in the same request can leave that Bind queued.
-  If the target or its visible value no longer matches, review the cell again.
+  If **Apply Sync** creates the variable but the Bind in that request fails, Varia checks the target and its visible value on reload.
+  When they still match, the retry sends only the Bind. Otherwise, review the cell again.
+  If you edit a waiting server’s queue while another server responds, Varia skips that server until you review and apply again.
 - **Notices:** What holds for the whole matrix, such as a server that needs Windows Authentication for Direct Apply Sync, is behind the notices button in the toolbar.
 
 ---

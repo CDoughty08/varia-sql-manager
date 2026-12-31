@@ -1025,7 +1025,7 @@ describe('SSISDB Environment Matrix schemas & Main IPC handlers (PR 7D)', () => 
       input.dispatchEvent(new Event('input', { bubbles: true }))
     })
     act(() => { check().click() })
-    return { session, button, press, check, type, apply, script, reload, host }
+    return { store, session, button, press, check, type, apply, script, reload, host }
   }
 
   it('does not infer the protection of a missing parameter from another server', () => {
@@ -1162,13 +1162,14 @@ describe('SSISDB Environment Matrix schemas & Main IPC handlers (PR 7D)', () => 
     const press = (name: string) => act(async () => { button(name).click() })
     const check = (target: string) => host.querySelector<HTMLInputElement>('input[aria-label="Sync Region on ' + target + '"]')!
     const draft = (target: string) => host.querySelector<HTMLInputElement>('input[aria-label="Sync Value for Region on ' + target + '"]')!
+    const type = (target: string, value: string) => act(() => {
+      const field = draft(target)
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, value)
+      field.dispatchEvent(new Event('input', { bubbles: true }))
+    })
     const queue = (target: string, value: string) => {
       act(() => { check(target).click() })
-      act(() => {
-        const field = draft(target)
-        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, value)
-        field.dispatchEvent(new Event('input', { bubbles: true }))
-      })
+      type(target, value)
     }
     const reload = () => act(async () => { host.querySelector<HTMLInputElement>('.ssis-sys-toggle input')!.click() })
     queue('SQL-DEV Dev', 'South')
@@ -1178,7 +1179,11 @@ describe('SSISDB Environment Matrix schemas & Main IPC handlers (PR 7D)', () => 
       expect(check('SQL-DEV Dev')).toBeNull()
     }
     return {
-      qaId, button, press, check, draft, apply, script, open, reload, session: store.get('proj-1')!,
+      qaId, button, press, check, draft, type, apply, script, open, reload, session: store.get('proj-1')!,
+      remount() {
+        act(() => { root.render(null) })
+        act(() => { root.render(render()) })
+      },
       disconnectQa: () => act(() => { root.render(render(connections.filter(conn => conn.id !== qaId))) }),
       async restore() { unavailable = false; await reload() }
     }
@@ -1255,6 +1260,25 @@ describe('SSISDB Environment Matrix schemas & Main IPC handlers (PR 7D)', () => 
     expect(Object.values(session.queuedMap).some(item => item.cell.connectionId === qaId)).toBe(false)
   })
 
+  it.each(['pending', 'committed'])('keeps newer %s edits across a remount while the first server applies', async state => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const { press, type, apply, draft, remount, session } = await queueUnavailableRegion('disconnect QA', true)
+    const first = deferred<void>()
+    apply.mockReturnValueOnce(first.promise.then(() => ({ ok: true, appliedCount: 1, steps: [] })))
+    await press('Apply Sync')
+    await press('Apply Ready')
+    expect(apply.mock.calls[0][0].operations).toMatchObject([{ environmentName: 'Dev', value: 'South' }])
+    remount()
+    type('SQL-DEV Dev', 'New Dev')
+    type('SQL-QA QA', 'New QA')
+    if (state === 'committed') act(() => { vi.runOnlyPendingTimers() })
+    await act(async () => { first.resolve() })
+    expect(apply).toHaveBeenCalledTimes(1)
+    expect(session.notice).toContain('Skipped SQL-QA')
+    expect(draft('SQL-DEV Dev').value).toBe('New Dev')
+    expect(draft('SQL-QA QA').value).toBe('New QA')
+  })
+
   it('disables an entirely unavailable queue and requires a fresh selection after recovery', async () => {
     const { session, button, check, draft, restore, script, apply } = await queueUnavailableRegion('all offline')
     expect.soft(Object.values(session.queuedMap).map(item => item.draftValue)).toEqual([''])
@@ -1303,6 +1327,68 @@ describe('SSISDB Environment Matrix schemas & Main IPC handlers (PR 7D)', () => 
       expect(input.operations).toEqual([expect.objectContaining({ kind: 'bindParameterToEnvVar', referencedVariableName: 'Region' })])
       expect(JSON.stringify(input)).not.toContain('South')
     }
+  })
+
+  const failedBind = { ok: false, appliedCount: 1, steps: [
+    { operationIndex: 0, kind: 'CreateVariable', ok: true },
+    { operationIndex: 1, kind: 'BindParameterToEnvVar', ok: false }
+  ] }
+
+  it.each(['during Apply', 'during reload', 'after Bind is queued'])(
+    'keeps only the failed Bind when the Create draft timer fires %s',
+    async timing => {
+      const { store, session, press, type, apply, reload } = queueRegion(regionMatrix(true))
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      const applied = deferred<void>()
+      apply.mockReturnValueOnce(applied.promise.then(() => failedBind))
+      type('South')
+      await press('Apply Sync')
+      await press('Apply Ready')
+      expect(apply.mock.calls[0][0].operations).toEqual([
+        expect.objectContaining({ kind: 'createVariable', value: 'South' }),
+        expect.objectContaining({ kind: 'bindParameterToEnvVar' })
+      ])
+
+      if (timing === 'during Apply') act(() => { vi.runOnlyPendingTimers() })
+      await act(async () => { applied.resolve() })
+      if (timing === 'during reload') act(() => { vi.runOnlyPendingTimers() })
+      if (timing === 'after Bind is queued') {
+        // Run the old editor's timer between the store update and React's cleanup of the input.
+        const unsubscribe = store.subscribe('proj-1', () => {
+          if (Object.values(session.queuedMap)[0]?.actionKind !== 'bindParameterToEnvVar') return
+          unsubscribe()
+          vi.runOnlyPendingTimers()
+        })
+      }
+      await act(async () => { reload.resolve(regionMatrix(true, 'South')) })
+      expect(session.draftOverrides.size).toBe(0)
+      expect(Object.values(session.queuedMap)).toEqual([
+        expect.objectContaining({ actionKind: 'bindParameterToEnvVar', draftValue: '' })
+      ])
+      await press('Apply Ready')
+      expect(apply.mock.calls[1][0].operations).toEqual([expect.objectContaining({ kind: 'bindParameterToEnvVar' })])
+      expect(apply.mock.calls[1][0].operations[0]).not.toHaveProperty('value')
+    }
+  )
+
+  it.each(['edit', 'reselect'])('rejects the old Create confirmation after a new %s during reload', async change => {
+    const { session, press, check, type, apply, reload } = queueRegion(regionMatrix(true))
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    type('South')
+    apply.mockResolvedValueOnce(failedBind)
+    await press('Apply Sync')
+    await press('Apply Ready')
+    if (change === 'reselect') {
+      act(() => { check().click() })
+      act(() => { check().click() })
+      type('South')
+    } else {
+      type('West')
+    }
+    await act(async () => { reload.resolve(regionMatrix(true, 'South')) })
+    expect(session.queuedMap).toEqual({})
+    expect(session.draftOverrides.size).toBe(0)
+    expect(session.applyModalError).toContain('Region')
   })
 
   it.each([
