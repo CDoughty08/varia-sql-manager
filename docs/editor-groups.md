@@ -51,6 +51,9 @@ Monaco editor, and groups split side by side or stack inside the editor area.
   In another group's bar, or on its output divider, a press makes that query active and moves the keyboard to it.
 - **Zoom.** Ctrl+wheel over the editor (Cmd+wheel also works on macOS) enlarges or shrinks the text in every editor tab
   for this session. The **View** menu's zoom commands resize the whole workbench.
+- The shortcuts for **Split Editor Down**, **Focus Next Editor Group** and **Focus Previous Editor Group** also
+  work from Object Explorer and the SSIS package canvas. Press the two keys in sequence within five seconds.
+  For example, press Ctrl+K and then Ctrl+\ to split down. Ctrl+\ on its own splits right.
 - **Query output.** Results, Messages, Execution plan and Client Statistics belong to the query. Two groups
   can show different output views at once. Dragging a tab to another group or window takes its output with it.
   Activity Monitor, designers, saved plans, opened values and other documents use their entire group.
