@@ -19,6 +19,7 @@ internal static class ActivityResourceChecks
 
     public static void Run(Action<bool, string> check)
     {
+        InProgressWaits(check);
         Waits(check);
         Categories(check);
         Files(check);
@@ -31,9 +32,9 @@ internal static class ActivityResourceChecks
         new(statement.Columns, [.. rows.Select(row => statement.Columns.Select(column => row.GetValueOrDefault(column)).ToArray())]);
 
     /// <summary>A sys.dm_os_wait_stats row.</summary>
-    private static Dictionary<string, object?> Wait(string type, long tasks, long waitMs, long signalMs = 0, long maxMs = 0) => new()
+    private static Dictionary<string, object?> Wait(string type, long tasks, long waitMs, long signalMs = 0, long maxMs = 0, long activeMs = 0) => new()
     {
-        ["wait_type"] = type, ["waiting_tasks_count"] = tasks, ["wait_time_ms"] = waitMs, ["signal_wait_time_ms"] = signalMs, ["max_wait_time_ms"] = maxMs
+        ["wait_type"] = type, ["waiting_tasks_count"] = tasks, ["wait_time_ms"] = waitMs, ["signal_wait_time_ms"] = signalMs, ["max_wait_time_ms"] = maxMs, ["active_wait_ms"] = activeMs
     };
 
     private static Dictionary<string, ActivityResult> WaitResults(IEnumerable<Dictionary<string, object?>> stats, params (string Type, int Waiters)[] waiters) => new()
@@ -45,6 +46,21 @@ internal static class ActivityResourceChecks
     private static string? Cell(ActivityRowWriter writer, LiveRow row, string column) => writer.Reader(row)(column);
     private static LiveRow? Row(ActivityRowWriter writer, IEnumerable<LiveRow>? rows, string column, string value) => rows?.FirstOrDefault(row => Cell(writer, row, column) == value);
     private static double? SeriesOf(ActivityResourcesSample sample, string id) => sample.Series[Array.IndexOf(Series, id)];
+
+    private static void InProgressWaits(Action<bool, string> check)
+    {
+        var rows = new ActivityResourceRows(Catalog);
+        rows.Build(WaitResults([]), 10_000, Series, 20, 50);
+        var blocked = rows.Build(WaitResults([Wait("LCK_M_X", 3, 0, activeMs: 15_000)], ("LCK_M_X", 3)), 15_000, Series, 20, 50);
+        var still = rows.Build(WaitResults([Wait("LCK_M_X", 3, 0, activeMs: 30_000)], ("LCK_M_X", 3)), 20_000, Series, 20, 50);
+        check(SeriesOf(blocked, "wait.lock") == 3_000 && SeriesOf(still, "wait.lock") == 3_000,
+            "three blocked tasks accrue three seconds of lock wait per second before any wait finishes");
+        var released = rows.Build(WaitResults([Wait("LCK_M_X", 3, 30_030, signalMs: 30)]), 25_000, Series, 20, 50);
+        check(SeriesOf(released, "wait.lock") == 0 && SeriesOf(released, "wait.signal") == 6,
+            "completed waits replace the pending time without a second spike, and signal wait stays separate");
+        var partial = rows.Build(WaitResults([Wait("LCK_M_X", 5, 31_030, signalMs: 30, activeMs: 4_000)], ("LCK_M_X", 1)), 30_000, Series, 20, 50);
+        check(SeriesOf(partial, "wait.lock") == 1_000, "a completed and an ongoing wait contribute their elapsed time together");
+    }
 
     private static void Waits(Action<bool, string> check)
     {

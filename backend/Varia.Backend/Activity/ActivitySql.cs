@@ -50,6 +50,13 @@ internal static partial class ActivitySql
         + "       SYSDATETIMEOFFSET() AS server_time, GETDATE() AS server_local_time\nFROM sys.dm_os_sys_info AS i;",
         ["ms_ticks", "sqlserver_start_time_ms_ticks", "sqlserver_start_time", "cpu_count", "scheduler_count", "monitor_spid", "server_time", "server_local_time"], [], ["clock"], NoLiterals);
 
+    // SQL Server credits a wait to wait_time_ms only when it ends. Aggregate before joining so a
+    // wait type with many parallel tasks still contributes its completed time just once.
+    private const string WaitSource =
+        "FROM sys.dm_os_wait_stats AS w\n"
+        + "LEFT JOIN (SELECT wait_type, SUM(CONVERT(bigint, wait_duration_ms)) AS active_wait_ms\n"
+        + "           FROM sys.dm_os_waiting_tasks GROUP BY wait_type) AS a ON a.wait_type = w.wait_type\n";
+
     // Object names carry an instance prefix (SQLServer:, MSSQL$NAME:) and are padded nchar(128), so they are matched with
     // a % on both sides: LIKE N'%:SQL Statistics' matches nothing.
     private static readonly HashSet<string> CounterLiterals =
@@ -85,10 +92,11 @@ internal static partial class ActivitySql
             + "       SUM(f.num_of_writes) AS writes, SUM(f.io_stall_read_ms) AS read_stall_ms, SUM(f.io_stall_write_ms) AS write_stall_ms\n"
             + "FROM sys.dm_io_virtual_file_stats(NULL, NULL) AS f GROUP BY f.database_id;",
             ["database_id", "bytes_read", "bytes_written", "reads", "writes", "read_stall_ms", "write_stall_ms"], [], ["ioMegabytes", "readLatency", "writeLatency"], NoLiterals),
-        // Classified in C# by the catalogue's map; only rows with time.
+        // Classified in C# by the catalogue's map, including the first ongoing wait of a type.
         new("activity.overview", "waits",
-            "SELECT w.wait_type, w.wait_time_ms, w.signal_wait_time_ms FROM sys.dm_os_wait_stats AS w WHERE w.wait_time_ms > 0;",
-            ["wait_type", "wait_time_ms", "signal_wait_time_ms"], [], ["waitingTasks"], NoLiterals),
+            "SELECT w.wait_type, w.wait_time_ms, w.signal_wait_time_ms, a.active_wait_ms\n"
+            + WaitSource + "WHERE w.wait_time_ms > 0 OR a.active_wait_ms > 0;",
+            ["wait_type", "wait_time_ms", "signal_wait_time_ms", "active_wait_ms"], [], ["waitingTasks"], NoLiterals),
         new("activity.overview", "blocked",
             "SELECT COUNT(DISTINCT w.session_id) AS blocked_sessions, MAX(w.wait_duration_ms) AS longest_wait_ms\n"
             + "FROM sys.dm_os_waiting_tasks AS w WHERE w.session_id IS NOT NULL AND w.blocking_session_id > 0 AND w.blocking_session_id <> w.session_id;",
@@ -226,12 +234,12 @@ internal static partial class ActivitySql
     [
         Clock("activity.resources"),
         new("activity.resources", "waitStats",
-            "SELECT w.wait_type, w.waiting_tasks_count, w.wait_time_ms, w.max_wait_time_ms, w.signal_wait_time_ms\n"
-            + "FROM sys.dm_os_wait_stats AS w WHERE w.wait_time_ms > 0 OR w.waiting_tasks_count > 0;",
-            ["wait_type", "waiting_tasks_count", "wait_time_ms", "max_wait_time_ms", "signal_wait_time_ms"], [], ["waitCategories", "waitTypes", "wait.*", "wait.signal"], NoLiterals),
+            "SELECT w.wait_type, w.waiting_tasks_count, w.wait_time_ms, w.max_wait_time_ms, w.signal_wait_time_ms, a.active_wait_ms\n"
+            + WaitSource + "WHERE w.wait_time_ms > 0 OR w.waiting_tasks_count > 0 OR a.active_wait_ms > 0;",
+            ["wait_type", "waiting_tasks_count", "wait_time_ms", "max_wait_time_ms", "signal_wait_time_ms", "active_wait_ms"], [], ["waitCategories", "waitTypes", "wait.*", "wait.signal"], NoLiterals),
         new("activity.resources", "waiters",
             "SELECT w.wait_type, COUNT(*) AS waiters, SUM(w.wait_duration_ms) AS wait_ms, MAX(w.wait_duration_ms) AS max_wait_ms\n"
-            + "FROM sys.dm_os_waiting_tasks AS w WHERE w.session_id IS NOT NULL GROUP BY w.wait_type;",
+            + "FROM sys.dm_os_waiting_tasks AS w GROUP BY w.wait_type;",
             ["wait_type", "waiters", "wait_ms", "max_wait_ms"], [], ["waitCategories", "waitTypes"], NoLiterals),
         // Names need VIEW ANY DEFINITION (or CREATE or ALTER ANY DATABASE); the LEFT JOINs then degrade to ids.
         new("activity.resources", "files",
