@@ -74,13 +74,13 @@ export const safetySettings = [
     type: 'text',
     default: '',
     maxLength: 2048,
-    pattern: '^[^\\r\\n]*$',
-    patternHint: 'must be semicolon-separated entries such as QA=destructiveDdl,dmlUnscoped; Sandbox=off',
+    format: 'environmentRules',
+    patternHint: 'enter rules on one line, separated by semicolons',
     placeholder: 'QA=allWrites; Sandbox=off',
     enabledBy: 'queryExecution.safety.enabled',
     applies: 'nextExecution',
     keywords: ['custom', 'environment', 'tag', 'qa', 'safety', 'categories'],
-    description: 'Optional semicolon-separated overrides per environment tag (for example QA=destructiveDdl,dmlUnscoped; Sandbox=off). Supported categories: dmlScoped, dmlUnscoped, destructiveDdl, dynamicSql, otherWrite, unparsed, or presets allWrites, preset, off.'
+    description: 'Override each tag with one preset or a comma-separated list of categories. For example, QA=destructiveDdl,dmlUnscoped; Training=productionLike. Names ignore case. Categories are dmlScoped, dmlUnscoped, destructiveDdl, dynamicSql, otherWrite and unparsed. Presets are productionLike, destructiveOnly, allWrites, preset and off. Invalid rules fall back to the usual settings for that tag.'
   },
   {
     key: 'queryExecution.safety.exemptTempObjects',

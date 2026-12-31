@@ -112,7 +112,8 @@ ${settingPages.filter(page => page.layout).map(pageSection).join('\n\n')}
 - An invalid file (too large, not UTF-8, not JSON, or not that shape) is renamed to
   \`settings.json.invalid-<uuid>.json\` and an empty file replaces it, so the defaults apply, with a warning. A file with
   values this version does not support is salvaged: the original is kept the same way, the other values are written
-  back, and the warning names the reset settings. When that write fails, the values stay in memory and the next change
+  back, and the warning names the affected settings. For custom environment rules with a typo, Varia keeps valid
+  rules for other tags. When that write fails, the values stay in memory and the next change
   writes them. A file that cannot be read (permissions, a folder at the path) is never replaced: Options does not
   open, and changes are refused.
 - Migration: when \`settings.json\` does not exist, a \`scripting-options.json\` from an earlier version is imported into

@@ -9,14 +9,19 @@
 - Cancel and Execution Time-Out now stop T-SQL loops that run before the first result set, including in Multi-Server Query. If SQL Server does not confirm the stop, Varia warns you to check the session before retrying.
 - Document headers keep the end of long server names visible as space narrows. Hover over the title to check the connection and subtitle before acting.
 - Data Viewer opens Save for long Data Flow path names by shortening the suggested export file name. The path label stays intact.
+- SSIS can load Data Flows saved with package connections, including those chosen in Script Component. Varia also saves the column and error metadata SSIS needs for OLE DB sources, Derived Column and OLE DB destinations.
 - BigQuery connections show the exact saved **Maximum Bytes Billed** limit, including fractions of a MiB.
 - Results sort SQL Server `_BIN2` text by code point. Filters and comparisons distinguish values that differ by a soft hyphen or a zero-width space.
 - Connect points to **Server Name** before loading databases, testing, saving or connecting when a SQL Server name is missing.
+- SSIS Studio now uses the SQL Server password you entered for a connection or saved in an encrypted project when you run or validate a package.
 - Connect now identifies an invalid BigQuery project ID in the footer and button hints before asking for a missing credential.
+- **Edit Script…** and **F7** on a Script Task or Script Component now open its C# editor tab. If the script is already open, they bring its tab forward.
 - Entering or clearing a SQL Server login keeps the Connect form in place. The standard sign-in fields fit at the default window size, and larger text can still scroll.
 - Options opens with its action buttons in reach even from a query window at the edge of a display. Dialog windows fit inside the usable area when opened or restored.
+- **Custom Rules by Environment Tag** now accepts mixed-case categories and the `productionLike` and `destructiveOnly` presets. Options flags an invalid rule, and a malformed saved rule leaves the tag’s usual query confirmations in place.
 - Find in Solution keeps same-named SSIS packages in separate groups and shows which solution owns each group when several solutions are open.
 - Find in Solution clears old matches when you open or close an SSIS solution. It keeps the search text so you can press Enter to search again.
+- The Variables pane saves user variables in SSIS packages with event handlers. Turn on **System:: vars** to see and change each handler's **Propagate** value as True or False.
 - New Query uses the dataset selected in Object Explorer, including when you select a table, if it belongs to the BigQuery billing project.
 - Environment Matrix excludes unavailable targets from generated scripts and Apply. Open **Unavailable** to remove an entry. When a target returns, select it again to start with current values.
 - SSIS Studio saves Foreach File, ADO and Nodelist settings in the format SSIS expects. To repair a loop saved by an earlier version, open it, choose **Apply Changes** and save the package.

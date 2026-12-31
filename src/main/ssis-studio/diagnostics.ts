@@ -139,6 +139,7 @@ export class SsisDiagnosticsService {
       if (!proj.isStandalone) {
         const streamMeta = await this.deps.session.invokeBackend('ssisStudio.diagnostics.buildValidationProjectStream', {
           compiledScripts,
+          useConnectionPasswords: true,
           ...(activeProvider?.kind === 'localCrossPlatform' ? { forLocalDotNet: true } : {}),
           rootPath: target.canonicalRoot,
           projectPath: proj.canonicalPath,
@@ -174,11 +175,13 @@ export class SsisDiagnosticsService {
     }
 
     // 6. Standalone .dtsx package: read logical XML in memory & validate.
+    const projectKey = target.projectKey ?? this.deps.session.resolveConnectionProject(target.packageId).projectKey
     const readRes = await this.deps.session.invokeBackend('ssisStudio.readPackageXml', {
       compiledScripts,
+      useConnectionPasswords: true,
       ...(activeProvider?.kind === 'localCrossPlatform' ? { forLocalDotNet: true } : {}),
       ...(target.solutionSessionId ? { solutionSessionId: target.solutionSessionId } : {}),
-      ...(target.projectKey ? { projectKey: target.projectKey } : {}),
+      ...(projectKey ? { projectKey } : {}),
       rootPath: target.canonicalRoot,
       packagePath: target.canonicalPath,
       ...(isLocalWindows ? { allowUserKeyForLocalHost: true } : {})

@@ -269,7 +269,11 @@ public static class DtsxSerializer
         return ParseDocument(doc);
     }
 
-    public static string Write(DtsxPackage package, DtsxSaveMode saveMode = DtsxSaveMode.CleanGit, bool? stripSensitive = null)
+    public static string Write(DtsxPackage package, DtsxSaveMode saveMode = DtsxSaveMode.CleanGit, bool? stripSensitive = null) =>
+        Write(package, saveMode, stripSensitive, executionConnectionString: null);
+
+    internal static string Write(DtsxPackage package, DtsxSaveMode saveMode, bool? stripSensitive,
+        Func<ConnectionManagerDocument, string?>? executionConnectionString)
     {
         ArgumentNullException.ThrowIfNull(package);
         var shouldStrip = stripSensitive ?? (package.ProtectionLevel is SsisProtectionLevel.DontSaveSensitive or SsisProtectionLevel.ServerStorage);
@@ -336,7 +340,8 @@ public static class DtsxSerializer
             var connsEl = new XElement(SsisNamespaces.Dts + "ConnectionManagers");
             foreach (var conn in package.ConnectionManagers)
             {
-                connsEl.Add(ConnectionManagerSerializer.ToElement(conn, includeNamespaceDeclaration: false, stripSensitive: shouldStrip));
+                connsEl.Add(ConnectionManagerSerializer.ToElement(conn, includeNamespaceDeclaration: false, shouldStrip,
+                    executionConnectionString?.Invoke(conn)));
             }
             root.Add(connsEl);
         }

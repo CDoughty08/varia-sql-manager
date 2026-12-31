@@ -245,6 +245,7 @@ export interface SsisStudioDiagnosticsMainMethods {
     params: {
       readonly compiledScripts?: readonly SsisStudioCompiledScriptRef[]
       readonly forLocalDotNet?: boolean
+      readonly useConnectionPasswords?: boolean
       readonly rootPath: string
       readonly projectPath: string
       readonly packagePath: string

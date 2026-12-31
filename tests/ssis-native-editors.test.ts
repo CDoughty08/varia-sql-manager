@@ -837,7 +837,7 @@ describe('PR 3C-1 Inspector Router & Undo/Redo graph integration', () => {
     expect(lkpApplied.connections?.[0]?.connectionManagerId).toBe('{C2222222-2222-2222-2222-222222222222}:external')
 
     expect(formatDfConnectionManagerId({ dtsId: '{AAA}', scope: 'project', name: 'DW' })).toBe('{AAA}:external')
-    expect(formatDfConnectionManagerId({ dtsId: '{BBB}', scope: 'package', name: 'Local' })).toBe('{BBB}')
+    expect(formatDfConnectionManagerId({ dtsId: '{BBB}', scope: 'package', name: 'Local' })).toBe('Package.ConnectionManagers[Local]')
 
     const csComp = baseComponent({
       id: 'cs-1',

@@ -1342,8 +1342,14 @@ export function formatDfConnectionManagerId(conn: {
   readonly name: string
 }): string {
   const id = conn.dtsId?.trim()
-  if (id) return conn.scope === 'project' ? `${id}:external` : id
+  if (id && conn.scope === 'project') return `${id}:external`
   return `${conn.scope === 'project' ? 'Project' : 'Package'}.ConnectionManagers[${conn.name}]`
+}
+
+// Older Varia files can pair a package reference with the manager's DTSID.
+// SSIS resolves both pipeline connection attributes by the package reference.
+function dfConnectionId(ref: string, id?: string): string {
+  return ref.startsWith('Package.ConnectionManagers[') ? ref : id || ref
 }
 
 function upsertDfConnection(
@@ -1365,7 +1371,7 @@ function upsertDfConnection(
   const preservedId = existingItem && existingItem.connectionManagerRefId === connectionManagerRef && existingItem.connectionManagerId
     ? existingItem.connectionManagerId
     : undefined
-  const nextId = explicitId || preservedId || connectionManagerRef
+  const nextId = dfConnectionId(connectionManagerRef, explicitId || preservedId)
   if (idx >= 0) {
     list[idx] = {
       ...list[idx]!,
@@ -3571,7 +3577,7 @@ export function applyScriptComponentConfig(
     const preservedId = existingConn && existingConn.connectionManagerRefId === connRefId && existingConn.connectionManagerId
       ? existingConn.connectionManagerId
       : undefined
-    const nextConnId = connRefId ? (explicitId || preservedId || connRefId) : undefined
+    const nextConnId = connRefId ? dfConnectionId(connRefId, explicitId || preservedId) : undefined
 
     nextConns.push({
       ...(existingConn ?? {}),
