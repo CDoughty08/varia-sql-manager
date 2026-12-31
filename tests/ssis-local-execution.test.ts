@@ -9,6 +9,8 @@ import { SsisHostExecutionClient } from '../src/main/ssis-host/execution-client'
 import { SsisHostSupervisor } from '../src/main/ssis-host/supervisor'
 import type { SsisHostSpawnSpec } from '../src/main/ssis-host/spawn-spec'
 import { SsisExecutionService, SsisExecutionUntrustedError } from '../src/main/ssis-studio/execution'
+import { createPinnedExecutionTransport } from '../src/main/ssis-studio/execution-router'
+import { LocalWindowsExecutionProvider } from '../src/main/ssis-studio/local-windows-provider'
 import { ssisStartExecutionSchema, type SsisExecutionEvent, type SsisExecutionLogEntry, type SsisNodeExecutionStatus } from '../src/shared/ssis-studio/execution'
 import type { SsisPerfSnapshot } from '../src/shared/ssis-studio/perf'
 import type { SsisWorkspaceSnapshot } from '../src/shared/ssis-studio/contracts'
@@ -175,6 +177,59 @@ describe('PR 5B — Main-process SsisExecutionService & SsisHostExecutionClient 
         reason: 'runtime-missing',
         message: expect.stringContaining('15.0 / 16.0 / 17.0')
       })
+    } finally {
+      await supervisor.stop()
+    }
+  })
+
+  it('keeps the installed 17.0 host warm across 16.0 runs, including a staged run and a direct client', async () => {
+    const supervisor = new SsisHostSupervisor(mockHostSpec('17-only'), { platform: 'win32' })
+    const provider = new LocalWindowsExecutionProvider(supervisor, { platform: 'win32' })
+    const run = async (direct: boolean, inlineThresholdBytes?: number) => {
+      const collector = new EventCollector()
+      const host = direct ? supervisor : createPinnedExecutionTransport(provider)
+      const client = new SsisHostExecutionClient({ host, onEvent: collector.push, inlineThresholdBytes })
+      const started = await client.start({
+        trusted: true, packageId: 'pkg-1', packageName: 'DailyWarehouseLoad',
+        scope: 'package', targetBand: '16.0', packageXml: sampleDtsx
+      })
+      expect(started).toMatchObject({ supported: true, targetBand: '17.0' })
+      expect(await collector.waitFor(e => e.type === 'completed')).toMatchObject({ status: 'succeeded' })
+      expect(supervisor.targetBand).toBe('17.0')
+    }
+    try {
+      await run(false)
+      const first = supervisor.currentGeneration
+      await run(false, 64)
+      expect(supervisor.currentGeneration).toBe(first)
+      await run(true)
+      expect(supervisor.currentGeneration).toBe(first)
+    } finally {
+      await supervisor.stop()
+    }
+  })
+
+  it('keeps the busy guard for an installed project version and switches only when idle', async () => {
+    const supervisor = new SsisHostSupervisor(mockHostSpec(), { platform: 'win32' })
+    const provider = new LocalWindowsExecutionProvider(supervisor, { platform: 'win32' })
+    const collector = new EventCollector()
+    const client = new SsisHostExecutionClient({ host: createPinnedExecutionTransport(provider), onEvent: collector.push })
+    try {
+      const started = await client.start({
+        trusted: true, packageId: 'pkg-1', packageName: 'DailyWarehouseLoad', pauseAtStart: true,
+        scope: 'package', targetBand: '17.0', packageXml: sampleDtsx
+      })
+      if (!started.supported) throw new Error('Expected a paused run')
+      await collector.waitFor(e => e.type === 'paused')
+      const first = supervisor.currentGeneration
+      await provider.probe('15.0') // Not installed, so another launch would use the same 17.0 runtime.
+      await expect(provider.probe('16.0')).rejects.toMatchObject({ code: 'SSIS_HOST_BAND_BUSY' })
+      expect(supervisor.currentGeneration).toBe(first)
+      await client.resume(started.runId)
+      await collector.waitFor(e => e.type === 'completed')
+      await provider.probe('16.0')
+      expect(supervisor.currentGeneration).toBe(first + 1)
+      expect(supervisor.targetBand).toBe('16.0')
     } finally {
       await supervisor.stop()
     }
