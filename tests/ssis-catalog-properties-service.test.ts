@@ -76,7 +76,7 @@ describe('Catalog Properties document', () => {
     expect(documents.get(firstId)?.name).toBe('Catalog Properties - c1.example')
     expect(documents.get(secondId)?.name).toBe('Catalog Properties - Analytics Prod')
     const html = renderToStaticMarkup(createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench, children: createElement(CatalogProperties, { documentId: secondId }) }))
-    expect(html).toContain('<h1 class="document-title" id="ssis-catalog-' + secondId + '-title" title="SSISDB">SSISDB</h1>')
+    expect(html).toContain('<h1 class="document-title" id="ssis-catalog-' + secondId + '-title" title="SSISDB\nCatalog Properties\nAnalytics Prod">SSISDB</h1>')
 
     // Renaming a live connection's display name updates both state.serverLabel and the tab title in place.
     fixture.connections.replace('c2', { ...connectionInfo('c2'), displayName: 'Analytics Primary' }, connectionOptions)

@@ -186,7 +186,7 @@ describe('what an Agent document says about its last action', () => {
       const declared = stylesheetRules().filter(rule => rule.selector.split(',').some(part => part.trim() === selector)).flatMap(rule => rule.declarations)
       return Number(declared.find(item => item.property === 'flex-shrink')?.value ?? declared.find(item => item.property === 'flex')!.value.split(' ')[1])
     }
-    const order = ['.document-crumbs', '.document-subtitle', '.document-heading > .status-pill', '.document-title'].map(shrink)
+    const order = ['.document-subtitle', '.document-crumbs', '.document-heading > .status-pill', '.document-title'].map(shrink)
     // So far apart that the next one loses less than a layout unit (1/64 px, which already ends its text in an ellipsis) of some
     // hundred pixels, until the one before it has none left.
     for (let at = 1; at < order.length; at++) expect(order[at - 1]! / order[at]!).toBeGreaterThanOrEqual(1e5)

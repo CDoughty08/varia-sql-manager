@@ -360,7 +360,7 @@ describe('layout stability lint (zero-shift feedback invariant)', () => {
     // path gives way without taking a fraction of the title's last letter with it. The state is placed by way of the heading, or
     // the rule that moves what follows a path would outrank it and leave it in the row.
     expect(css).toMatch(/@container \(640px < width <= 960px\) \{[^@]*\.document-heading:has\(> \.ssis-exec-state\) \{ position: relative; padding-bottom: [^@]*\n  \.document-heading > \.ssis-exec-state \{ position: absolute; bottom: 0; left: 0; \}/)
-    expect(css).toMatch(/\n\.document-crumbs \{ flex: 0 1e15 auto;/)
+    expect(css).toMatch(/\n\.document-crumbs \{ flex: 0 1e10 auto;/)
     expect(css).toMatch(/\n\.ssis-exec-state \{ flex: 0 10 \d+px;[^}]*min-width: max-content;/)
     expect(sliceBetween(page, 'const facts: Fact[]', '] : []', 'SsisExecutePackage.tsx').trimEnd()).toMatch(/\{ label: 'Overrides', value: `\$\{overrideCount\}` \}$/)
     expect(css).toMatch(/\.document-frame\[data-ssis-execute\] \.document-facts > :last-child dd \{ min-width: \dch; \}/)

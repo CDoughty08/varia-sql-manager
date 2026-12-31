@@ -18,7 +18,7 @@ import type { ScriptDestination } from '../../../src/shared/scripting/catalog'
 import { colorKeys, cssVariable } from '../../../src/shared/theme/registry'
 import { resolveBuiltin } from '../../../src/shared/theme/resolve'
 
-interface Fixture { frame?: FrameState; delivered: ScriptDestination[]; ran: string[]; setState?: (label: string) => void; setSubtitle?: (subtitle: string) => void }
+interface Fixture { frame?: FrameState; delivered: ScriptDestination[]; ran: string[]; setState?: (label: string) => void; setSubtitle?: (subtitle: string) => void; setServer?: (server: string) => void }
 const fixture: Fixture = { delivered: [], ran: [] }
 ;(window as unknown as { __frameFixture: Fixture }).__frameFixture = fixture
 
@@ -62,9 +62,11 @@ function Page() {
   const [notice, setNotice] = useState('')
   const [stateLabel, setStateLabel] = useState('Unsaved changes')
   const [subtitle, setSubtitle] = useState('Database Properties')
+  const [server, setServer] = useState('sqlprod-cluster-node-01.corp.example.com\\INSTANCE2025')
   fixture.frame = frame
   fixture.setState = setStateLabel
   fixture.setSubtitle = setSubtitle
+  fixture.setServer = setServer
   const verb = (label: string, extra: Partial<HeaderVerb>): HeaderVerb => ({ key: label, label, title: label, disabled: false, run: () => { fixture.ran.push(label) }, ...extra })
   const verbs = [
     verb('Stop', { emphasis: 'danger', icon: 'debug-stop' }),
@@ -72,7 +74,7 @@ function Page() {
     verb('Split View', { pressed: split, run: () => { fixture.ran.push('Split View'); setSplit(on => !on) } }),
     verb('Save', { emphasis: 'primary', title: 'Save (Ctrl+S)' })
   ]
-  return <DocumentFrameView id="doc" title="AdventureWorks" subtitle={subtitle} crumbs={[{ label: 'sqlprod-cluster-node-01.corp.example.com\\INSTANCE2025' }, { label: 'Databases' }]}
+  return <DocumentFrameView id="doc" title="AdventureWorks" subtitle={subtitle} crumbs={[{ label: server }, { label: 'Databases' }]}
     state={<StatusPill tone="warning" label={stateLabel} />} verbs={verbs} facts={[{ label: 'Owner', value: 'sa' }, { label: 'Status', value: 'Normal' }]}
     sections={sections} frame={frame} onFrame={setFrame}
     script={{ content: { state: 'ready', text: script }, notice, onDeliver: destination => { fixture.delivered.push(destination); setNotice(`Delivered to ${destination}.`) } }} />

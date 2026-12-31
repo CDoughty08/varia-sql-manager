@@ -9,7 +9,7 @@ import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { parseCalls } from './fixtures/call-log.mjs'
 import { expandExplorerPath, explorerTree, revealExplorerRow } from './fixtures/explorer-tree.mjs'
-import { backendReady, closeDocumentButton, connectDialogWindow, documentTabNames, documentTabs, gridCell, planCanvas, queryStorePlanArea, quickInputBox, quickInputRows, submitConnect, toolbarButton } from './fixtures/ui.mjs'
+import { backendReady, closeDocumentButton, connectDialogWindow, documentCrumbShows, documentTabNames, documentTabs, gridCell, planCanvas, queryStorePlanArea, quickInputBox, quickInputRows, submitConnect, toolbarButton } from './fixtures/ui.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
 
 await mkdir('artifacts', { recursive: true })
@@ -203,12 +203,7 @@ try {
     for (const label of [server, 'AppData']) {
       const step = path.getByTitle(label)
       await expect(step).toBeInViewport({ ratio: 1 })
-      expect(await step.evaluate(item => {
-        const text = item.firstElementChild, start = document.createRange()
-        start.setStart(text.firstChild, 0)
-        start.setEnd(text.firstChild, 3)
-        return start.getBoundingClientRect().right <= text.getBoundingClientRect().right + 1
-      })).toBe(true)
+      expect(await documentCrumbShows(step, label.slice(0, 3)), `start of ${label} at ${width} px`).toBe(true)
     }
     await expect.poll(() => controls.evaluate(bar => {
       const metric = name => parseFloat(getComputedStyle(bar).getPropertyValue(name))

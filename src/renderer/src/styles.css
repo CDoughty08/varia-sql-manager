@@ -4736,23 +4736,27 @@ body:has(.modal-backdrop:not(.sub-dialog-backdrop)) .sub-dialog-backdrop::before
    is, its name and state, its controls and verbs), a fact line, sections with their list, and the Script drawer. */
 .document-frame { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; container-type: inline-size; background: var(--varia-editor-background); color: var(--varia-foreground); }
 /* One row wherever the document is wider than the narrow layout: a live document's pill changes its words while people
-   read, so the header's height must not follow them. The crumbs give way first, then the subtitle, the state's words and last the
+   read, so the header's height must not follow them. The subtitle gives way first, then the crumbs, the state's words and last the
    title: the shrink factors are so far apart that what falls to the next one rounds to nothing (a hair would already end it in an ellipsis) before the one ahead has given all. */
 .document-header { display: flex; flex-wrap: nowrap; align-items: center; gap: var(--varia-space-2) var(--varia-space-3); flex: none; padding: var(--varia-space-3) var(--varia-space-4) var(--varia-space-2); }
 .document-heading { display: flex; flex-wrap: nowrap; align-items: baseline; gap: var(--varia-space-0) var(--varia-space-2); flex: 1 1 0; min-width: 0; }
-.document-crumbs { flex: 0 1e15 auto; min-width: 0; overflow: hidden; margin-inline-end: calc(var(--varia-space-0) - var(--varia-space-2)); }
+.document-crumbs { flex: 0 1e10 auto; min-width: calc-size(max-content, min(size, 17ch, 38%)); overflow: hidden; margin-inline-end: calc(var(--varia-space-0) - var(--varia-space-2)); }
 /* Each chevron sits as far from the crumb before it as from what follows it, the title included. */
 /* One line of whole steps, the connection first: each is cut down to a few letters, and one without room for those goes with its chevron
    to a line below, out of view. The empty box before them is what leaves the line empty rather than the first one cut through. */
 .document-crumbs ol { display: flex; flex-wrap: wrap; align-content: flex-start; align-items: baseline; column-gap: var(--varia-space-0); height: var(--varia-line-sm); margin: 0; padding: 0; list-style: none; }
 .document-crumbs ol::before { content: '\200b'; flex: none; width: 0; margin-inline-end: calc(-1 * var(--varia-space-0)); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
 .document-crumbs li { display: inline-flex; flex: 1 0 7ch; align-items: center; gap: var(--varia-space-0); min-width: 0; max-width: max-content; color: var(--varia-breadcrumb-foreground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
+/* Spend the first line on the connection before later steps. Keep both the start and the instance end. */
+.document-crumbs li:first-child { flex-basis: clamp(7ch, 100%, 17ch); }
+.document-crumbs li:first-child > .document-crumb { max-width: 48ch; }
+.document-crumb .middle-ellipsis > span:first-child { min-width: calc-size(max-content, min(size, 33%)); }
 /* The room of a step that went is not left before the title (DocumentFrame.tsx, placeAfterPath). */
 .document-crumbs ~ .document-title, .document-crumbs ~ :where(button):not(.visually-hidden), .document-crumbs ~ :where(span):not(.visually-hidden) { position: relative; inset-inline-start: calc(-1 * var(--document-path-gap, 0px)); }
 .document-crumb { min-width: 0; max-width: 32ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; unicode-bidi: isolate; }
 .document-crumbs .codicon { flex: none; color: var(--varia-breadcrumb-separatorForeground); font-size: var(--varia-size-sm); }
 .document-title { flex: 0 1 auto; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--varia-size-lg); line-height: var(--varia-line-lg); font-weight: 600; color: var(--varia-tab-activeForeground); unicode-bidi: isolate; }
-.document-subtitle { flex: 0 1e10 auto; min-width: 0; margin-inline-start: calc(-1 * var(--varia-space-2)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); font-variant-numeric: tabular-nums; }
+.document-subtitle { flex: 0 1e15 auto; min-width: 0; margin-inline-start: calc(-1 * var(--varia-space-2)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); font-variant-numeric: tabular-nums; }
 .document-heading > .status-pill, .document-heading > .state-chip-trigger { flex: none; align-self: center; }
 /* It has no box of its own, so its words stand on the title's line, as the age beside it does. */
 .document-heading > .live-pill { flex: none; }
@@ -16141,7 +16145,9 @@ button.ui-button.query-bar-action.query-lock-button[data-blocked]:hover:not(:dis
 .qs-toolbar .document-header { padding: 0; max-width: max(18em, 100cqi - 94ch - 372px); font-size: var(--varia-size-xs); }
 .qs-toolbar .document-heading { flex: 1 1 auto; flex-wrap: nowrap; }
 .qs-toolbar .document-crumbs ol { flex-wrap: nowrap; }
-.qs-toolbar .document-crumbs li { flex-shrink: 1; }
+/* Query Store keeps both steps on one line with the filters. Share the space and show the server prefix. */
+.qs-toolbar .document-crumbs li { flex: 1 1 7ch; }
+.qs-toolbar .document-crumb .middle-ellipsis > span:first-child { min-width: calc-size(max-content, min(size, 5ch, 75%)); }
 .qs-toolbar .document-title { flex: none; }
 /* In a narrow split, leave space for the scrolling filters and keep both pinned buttons named. */
 @container (max-width: 360px) {
