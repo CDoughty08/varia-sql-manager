@@ -41,18 +41,24 @@ internal static class Program
             return RunRemoteWinFormsSession(sessionId!, pipeName ?? DefaultRemoteWinFormsPipeName);
         }
 
-        // Stdout carries Protocol v2 frames only: redirect Console.Out to stderr and detach Console.In before opening raw stdio.
-        var input = Console.OpenStandardInput();
-        var output = Console.OpenStandardOutput();
-        Console.SetOut(Console.Error);
-        Console.SetIn(TextReader.Null);
+        (Stream Input, Stream Output, TextWriter Diagnostics) protocol;
+        try
+        {
+            protocol = ProtocolStreams.Open();
+        }
+        catch (IOException)
+        {
+            Console.Error.WriteLine("varia-ssishost: could not isolate protocol handles.");
+            return ProtocolHost.ExitCrash;
+        }
 
         var defaultBand = WindowsManagedDtsLocator.TryGetConfiguredDefaultBand();
         if (defaultBand is not null)
             SsisAssemblyResolver.Shared.ActivateBand(defaultBand);
 
         using var sta = new StaDispatcher();
-        var host = new ProtocolHost(input, output, () => new SsisHostDispatcher(staDispatcher: sta));
+        var host = new ProtocolHost(protocol.Input, protocol.Output, () => new SsisHostDispatcher(staDispatcher: sta),
+            new HostOptions { Diagnostic = protocol.Diagnostics.WriteLine });
         AppDomain.CurrentDomain.UnhandledException += (_, exArgs) => host.Crash(exArgs.ExceptionObject);
         return host.Run();
     }

@@ -2001,6 +2001,40 @@ describe('PR 8F — ExecutionOutputLog Grouped/Flat tree, Smart Auto-Expand, Jum
     }
     afterEach(() => { vi.restoreAllMocks() })
 
+    it('puts a lost Windows host in the error log even after normal output', () => {
+      const studio = studioWith(async () => reply)
+      studio.applyExecutionEvent(started)
+      studio.applyExecutionEvent({ type: 'log', ...ids, entries: [
+        { seq: 8, level: 'info', source: 'Task', timestamp: new Date().toISOString(), message: 'Starting' }
+      ] })
+      const message = 'The Windows SSIS host stopped before answering.'
+      studio.applyExecutionEvent({ type: 'completed', ...ids, status: 'failed', elapsedMs: 300, code: 'HOST_LOST',
+        errorCount: 1, warningCount: 0, droppedEvents: 0, message })
+      expect(run(studio)?.logs).toMatchObject([{ level: 'info' }, { level: 'error', message }])
+      expect(run(studio)?.errorCount).toBe(1)
+      studio.dispose()
+    })
+
+    it('offers a Windows host restart without starting another package', () => {
+      const restart = vi.fn(), launch = vi.fn()
+      const host = mountUi(createElement(RunBar, {
+        status: 'failed', selectedCount: 0, pauseAtStart: false, outputOpen: true, errorCount: 1, warningCount: 0,
+        problemErrorCount: 0, problemWarningCount: 0, onRunPackage: launch, onRunSelected: vi.fn(), onStop: vi.fn(),
+        onTogglePauseAtStart: vi.fn(), onToggleOutput: vi.fn(), onToggleProblems: vi.fn(), onValidatePackage: vi.fn(),
+        onRestartWindowsHost: restart, attachedViewerCount: 0
+      } as never))
+      const button = [...host.querySelectorAll('button')].find(item => item.textContent?.includes('Restart Windows Host'))
+      expect(button?.getAttribute('aria-label')).toBe('Restart Windows Host')
+      expect(button?.hasAttribute('data-overflow-item')).toBe(true)
+      const buttons = [...host.querySelectorAll('button')]
+      const stop = host.querySelector<HTMLButtonElement>('button[aria-label="Stop"]')!
+      expect(stop).toBeTruthy()
+      expect(buttons.indexOf(button!)).toBeGreaterThan(buttons.indexOf(stop))
+      button!.click()
+      expect(restart).toHaveBeenCalledOnce()
+      expect(launch).not.toHaveBeenCalled()
+    })
+
     it('ends no lower than it showed, and says what the package itself took', async () => {
       const studio = studioWith(async () => reply)
       at(400)
@@ -2057,7 +2091,13 @@ describe('PR 8F — ExecutionOutputLog Grouped/Flat tree, Smart Auto-Expand, Jum
       ['loses its backend', async () => { throw new Error('Backend lost') }]
     ])('leaves nothing for the next run when a start %s', async (_name, startExecution) => {
       const studio = studioWith(startExecution as () => Promise<unknown>)
+      studio.applyExecutionEvent(started)
+      studio.applyExecutionEvent({ type: 'completed', ...ids, status: 'succeeded', elapsedMs: 300,
+        errorCount: 0, warningCount: 0, droppedEvents: 0, message: 'Done' })
+      expect(run(studio)?.status).toBe('succeeded')
       await start(studio).catch(() => {})
+      expect(run(studio)).toBeUndefined()
+      expect(studio.getSnapshot().perfByPackage.pkg).toBeUndefined()
       at(60_000)
       studio.applyExecutionEvent(started)
       expect(runBarClock(run(studio)!).startedAtMs).toBe(requested + 60_000)

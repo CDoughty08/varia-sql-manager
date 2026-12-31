@@ -320,6 +320,7 @@ export function registerSsisStudioIpc(deps: SsisStudioIpcDeps): { readonly deplo
     return session.updateSolutionMeta(input)
   }, 'Could not update SSIS solution presentation metadata.')
 
+  register('varia:ssis-studio-restart-failed-host', () => session.restartFailedHost(), 'Could not restart the Windows SSIS host.')
   register('varia:ssis-studio-probe-host', () => session.probeHost(), 'Could not probe Windows SSIS host.')
 
   register('varia:ssis-studio-set-secret', async arg => {

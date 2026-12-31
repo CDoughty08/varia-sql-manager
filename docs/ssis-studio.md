@@ -382,6 +382,7 @@ For predominantly cross-platform packages containing one or more Windows-only **
 
 In Trusted Mode, the package designer's **Run Bar** drives unified execution across **Local Windows** (`Varia.SsisHost`), **Local (.NET Cross-Platform)** (`Varia.Ssis.Runner`), **Remote Windows Host** (`VariaRemoteHostService`), and **Hybrid Split** behind one shared telemetry contract:
 
+- **Windows host recovery:** A task can write to the console without interrupting the run. If the Windows host stops, look in **Build & Execution Output** under **Errors**. If it stops repeatedly, choose **Restart Windows Host** on the Run Bar or in its **More actions** menu. This resets the local host for the next request. Check which tasks finished before starting the package again.
 - **Run scopes:** Run the full **Package**, a single selected **Container**, or a `Ctrl+Click` **Selected Subset** (disabled non-selected tasks in memory while preserving package variables and connection managers).
 - **Zero plaintext temp files:** Packages and unlocked credentials transfer in memory (`LoadFromXml` / `OpenProject(MemoryStream)`, using bounded zeroed chunked staging above 2 MiB).
 - In **Build & Execution Output**, pick **All**, **Errors**, **Warnings**, **Info** or **Row Counts** to filter events. Use the arrow keys to switch filters. In a narrow dock the same choices appear in a list.

@@ -396,6 +396,7 @@ const api: VariaApi = {
     pinRecent: (id, pinned) => ipcRenderer.invoke('varia:ssis-studio-pin-recent', { id, pinned }),
     removeRecent: id => ipcRenderer.invoke('varia:ssis-studio-remove-recent', { id }),
     updateSolutionMeta: input => ipcRenderer.invoke('varia:ssis-studio-update-solution-meta', input),
+    restartFailedHost: () => ipcRenderer.invoke('varia:ssis-studio-restart-failed-host'),
     probeHost: () => ipcRenderer.invoke('varia:ssis-studio-probe-host'),
     setSecret: input => ipcRenderer.invoke('varia:ssis-studio-set-secret', input),
     getProjectParams: projectId => ipcRenderer.invoke('varia:ssis-studio-get-project-params', { projectId }),
