@@ -1097,9 +1097,13 @@ server changes, or it is lost.
   messages before the error. `FireInfoMessageEventOnUserErrors` routes only severity ≤ 16 and no SqlClient switch changes
   this, so it is a known difference from SSMS, pinned by a live check that fails if a SqlClient update changes it. With `stopOnError: true` (SQLCMD's `:on error exit`) the first erroring batch ends the script. Nothing
   runs after a cancel, the deadline, a severity 20+ error, or any failure that closes the session.
-- **Stop.** A cancel stops a batch wherever it is, also mid-message stream (`PRINT` loops, `RAISERROR … WITH NOWAIT`),
-  by cancelling from inside the next message (`StatementStop`). A `query.cancel` that overtakes its `query.execute` is
-  kept (≤ 256, one minute) and stops the query before any SQL; that answer says `cancelled: false`.
+- **Stop.** For SQL Server batches, including multi-server targets, `SqlBatchWorker` runs synchronous `ExecuteReader`
+  and `NextResult` on a dedicated thread so a loop before the next result set cannot block cancellation. Cancel,
+  time-out and close request an attention off the control lane. During a stream of `PRINT` or `RAISERROR … WITH NOWAIT`
+  messages, `StatementStop` sends it from inside the next message. After three seconds without completion, Varia tries
+  to close only that batch's unpooled connection and reports `CANCEL_UNCONFIRMED`. Check the server before retrying.
+  A `query.cancel` reply acknowledges the request. The execution summary reports the outcome. A cancel that overtakes
+  its `query.execute` is kept (≤ 256, one minute) and stops the query before any SQL. That reply says `cancelled: false`.
 
 | `status` | Meaning | Status line |
 | --- | --- | --- |
@@ -1191,7 +1195,10 @@ gets Cancel.
   name with their nesting.
 - Running queries are asked first, in a box of their own, **Cancel Query and Close** or **Keep Running** (default and
   Escape); transaction prompts follow only after Cancel Query and Close. Nothing is cancelled
-  until all prompts are answered. A running query is cancelled (up to 15 s), never committed. (A request mixing both lists the
+  until all prompts are answered. The renderer waits up to 15 s for a running query to stop and never commits it.
+  An unresolved multi-server run or an unconfirmed stop keeps the tab open for review. For a persistent SQL session
+  still running, `query.session.close` also requests cancellation and waits up to eight seconds for the run to
+  release its connection. SQL Server can still be undoing changes afterwards. (A request mixing both lists the
   running queries under "Still executing" and defaults to Cancel.) A run still in its checks or prompts has sent nothing, so
   it is stopped without this box and its session is read like an idle one's; if it is sent before the answers are in, the
   questions start again and count it as running. Then `query.session.close` runs with the chosen
@@ -2990,7 +2997,7 @@ terminal for live probes. Display login text is never identity proof.
 
 | Origin | Codes |
 | --- | --- |
-| Backend | `INVALID_REQUEST`, `INVALID_PARAMS`, `METHOD_NOT_FOUND`, `BUSY`, `CANCELLED`, `TIMEOUT`, `SQL_ERROR`, `SMO_ERROR`, `BACKEND_ERROR`, `NOT_CONNECTED`, `NOT_FOUND`, `ALREADY_EXISTS`, `NOT_IMPLEMENTED`, `DUPLICATE_QUERY`, `DUPLICATE_REQUEST`, `SESSION_BUSY`, `SESSION_LOST`, `SESSION_CLOSED`, `SESSION_TARGET`, `SESSION_LIMIT`, `AUTH_UNSUPPORTED`, `AUTH_KERBEROS`, `AUTH_ENTRA`, `AUTH_IDENTITY`, `AUTH_EXPIRED`, `AUTH_KEY_FILE`, `API_DISABLED`, `BILLING_DISABLED`, `QUOTA`, `LEGACY_SQL`, `PERMISSION_DENIED`, `LOCATION_MISMATCH`, `RESULT_TOO_LARGE`, `COST_CAP`, `ROW_ACCESS`, `JOB_RUNNING`, `JOB_FINISHED` (BigQuery; [Error codes](#error-codes-and-fixed-sentences)), `REMOTE_RESULT`, `REMOTE_EXPIRED` (windowed BigQuery results; [Remote results](#remote-results)), `UNSUPPORTED_PROVIDER` (a method for another engine's connection; [Providers](#providers)), `INVALID_SCRIPT`, `READ_ONLY_VIOLATION` (a cross-engine SELECT run refused a non-read-only statement), `TOO_LARGE`, `RESPONSE_TOO_LARGE`, `RESULT_NOT_FOUND`, `RESULT_RELEASED`, `VIEW_NOT_FOUND`, `IDENTITY_NOT_FOUND`, `EXPORT_FAILED` (message: one token), `RESULT_OPEN`, `BUDGET_STOPPED` (a pivot or diff of a query that stopped storing; [Pivots](#pivots)), `DIFF_KEY_TRUNCATED` (a `results.diff` key column holds a truncated value; [Result diffs](#result-diffs)), `DIFF_ROWS_TOO_LARGE` (an All rows `results.diff` whose stored rows do not fit; [Result diffs](#result-diffs)), `NOT_READY` (`explorer.indexStore.clear` before the store is configured, or while another process holds it), `SSIS_PATH_VIOLATION`, `SSIS_INVALID_PASSWORD`, `SSIS_UNTRUSTED_WORKSPACE`, `SSIS_XML_SECURITY_VIOLATION`, `SSIS_XML_DEPTH_EXCEEDED`, `SSIS_XML_TOO_LARGE`, `SSIS_INVALID_XML`, `SSIS_INVALID_FORMAT`, `SSIS_UNSUPPORTED_PROTECTION_LEVEL`, `SSIS_INVALID_ENCRYPTED_PAYLOAD`, `SSIS_UNSUPPORTED_ALGORITHM`, `SSIS_INVALID_SALT`, `SSIS_INVALID_IV`, `SSIS_LOCKED_PROJECT`, `SSIS_ARCHIVE_TOO_LARGE`, `SSIS_ARCHIVE_DUPLICATE_ENTRY`, `SSIS_ARCHIVE_DISALLOWED_ENTRY`, `SSIS_FILE_CHANGED` (an SSIS Studio save based on a version of the file another program has replaced since), `NOT_SUPPORTED`, `WINDOWS_AUTH_REQUIRED` (SSIS Studio local workspace, path guard, XML parser, password protection, `.ispac` archive validation, and SSISDB deploy/import preflight) |
+| Backend | `INVALID_REQUEST`, `INVALID_PARAMS`, `METHOD_NOT_FOUND`, `BUSY`, `CANCELLED`, `CANCEL_UNCONFIRMED`, `TIMEOUT`, `SQL_ERROR`, `SMO_ERROR`, `BACKEND_ERROR`, `NOT_CONNECTED`, `NOT_FOUND`, `ALREADY_EXISTS`, `NOT_IMPLEMENTED`, `DUPLICATE_QUERY`, `DUPLICATE_REQUEST`, `SESSION_BUSY`, `SESSION_LOST`, `SESSION_CLOSED`, `SESSION_TARGET`, `SESSION_LIMIT`, `AUTH_UNSUPPORTED`, `AUTH_KERBEROS`, `AUTH_ENTRA`, `AUTH_IDENTITY`, `AUTH_EXPIRED`, `AUTH_KEY_FILE`, `API_DISABLED`, `BILLING_DISABLED`, `QUOTA`, `LEGACY_SQL`, `PERMISSION_DENIED`, `LOCATION_MISMATCH`, `RESULT_TOO_LARGE`, `COST_CAP`, `ROW_ACCESS`, `JOB_RUNNING`, `JOB_FINISHED` (BigQuery; [Error codes](#error-codes-and-fixed-sentences)), `REMOTE_RESULT`, `REMOTE_EXPIRED` (windowed BigQuery results; [Remote results](#remote-results)), `UNSUPPORTED_PROVIDER` (a method for another engine's connection; [Providers](#providers)), `INVALID_SCRIPT`, `READ_ONLY_VIOLATION` (a cross-engine SELECT run refused a non-read-only statement), `TOO_LARGE`, `RESPONSE_TOO_LARGE`, `RESULT_NOT_FOUND`, `RESULT_RELEASED`, `VIEW_NOT_FOUND`, `IDENTITY_NOT_FOUND`, `EXPORT_FAILED` (message: one token), `RESULT_OPEN`, `BUDGET_STOPPED` (a pivot or diff of a query that stopped storing; [Pivots](#pivots)), `DIFF_KEY_TRUNCATED` (a `results.diff` key column holds a truncated value; [Result diffs](#result-diffs)), `DIFF_ROWS_TOO_LARGE` (an All rows `results.diff` whose stored rows do not fit; [Result diffs](#result-diffs)), `NOT_READY` (`explorer.indexStore.clear` before the store is configured, or while another process holds it), `SSIS_PATH_VIOLATION`, `SSIS_INVALID_PASSWORD`, `SSIS_UNTRUSTED_WORKSPACE`, `SSIS_XML_SECURITY_VIOLATION`, `SSIS_XML_DEPTH_EXCEEDED`, `SSIS_XML_TOO_LARGE`, `SSIS_INVALID_XML`, `SSIS_INVALID_FORMAT`, `SSIS_UNSUPPORTED_PROTECTION_LEVEL`, `SSIS_INVALID_ENCRYPTED_PAYLOAD`, `SSIS_UNSUPPORTED_ALGORITHM`, `SSIS_INVALID_SALT`, `SSIS_INVALID_IV`, `SSIS_LOCKED_PROJECT`, `SSIS_ARCHIVE_TOO_LARGE`, `SSIS_ARCHIVE_DUPLICATE_ENTRY`, `SSIS_ARCHIVE_DISALLOWED_ENTRY`, `SSIS_FILE_CHANGED` (an SSIS Studio save based on a version of the file another program has replaced since), `NOT_SUPPORTED`, `WINDOWS_AUTH_REQUIRED` (SSIS Studio local workspace, path guard, XML parser, password protection, `.ispac` archive validation, and SSISDB deploy/import preflight) |
 | GOAWAY | `PROTOCOL_ERROR`, `PROTOCOL_UNSUPPORTED`, `BACKEND_CRASH` |
 | Main | `BACKEND_LOST`, `BACKEND_UNAVAILABLE`, `CONNECTION_LOST`, `SESSION_LOST` (`query.session.state` of an ended generation or with no backend), `RESULT_UNAVAILABLE`, `TOO_MANY_REQUESTS`, `STREAM_PROTOCOL`, `PORT_CLOSED`, `TIMEOUT`, `CANCELLED` and `DUPLICATE_REQUEST` (Object Explorer loads, scripting, object actions and SSIS requests), `JOB_BUSY`, `TOO_LARGE` and `INVALID_REQUEST` (results jobs), `STALE` (a shortcuts save based on an older revision), `UNSUPPORTED_PROVIDER` (refused before sending), `DUPLICATE_REQUEST` and `NOT_FOUND` (live streams of the results port); an unknown backend code becomes `BACKEND_ERROR` |
 | Renderer | `PAGE_INVALID`, `RESULT_DECODER_FAILED` |
@@ -3008,14 +3015,14 @@ terminal for live probes. Display login text is never identity proof.
 | `BACKEND_UNAVAILABLE` | "The SQL backend is not running. Use Restart SQL Backend from the command palette."; while closing, "The application is closing."; for a failed start, the spawn or incompatible sentence below |
 | `RESULT_UNAVAILABLE` | "These results are no longer available because the SQL backend stopped." |
 | `SESSION_LOST` (main, `query.session.state` of an ended generation or with no backend) | "The SQL session ended with the SQL backend, so SQL Server rolled back its transaction." |
-| `TIMEOUT` (main) | "The SQL backend did not answer within {n} seconds. The request was canceled." |
+| `TIMEOUT` (main) | "The SQL backend did not answer within {n} seconds. The operation may still be running." |
 | `TIMEOUT` (backend) | "The operation exceeded its time limit of {n} seconds." ("…its time limit." for the backend's own limits) |
 | `TOO_LARGE` (main) | "The request is too large to send to the backend. Execute a smaller script or selection." |
 | `TOO_MANY_REQUESTS` | "Too many pending backend requests."; for a 17th live stream on the results port, "Too many live views are open in this window. Close one and retry." |
 | `DUPLICATE_REQUEST` (results port, live) | "This live view is already open." |
 | `UNSUPPORTED_PROVIDER` (main) | "This command is not available for this kind of connection." |
 | `NOT_FOUND` (results port, live update) | "This live view has ended." |
-| `STREAM_PROTOCOL` | "The SQL backend sent an invalid response. The request was canceled." |
+| `STREAM_PROTOCOL` | "The SQL backend sent an invalid response. The operation may still be running." |
 | `RESPONSE_TOO_LARGE` | "The backend result is too large to return (limit 16 MB)." |
 | `TOO_LARGE` (copy, main's cap) | "The selection is too large to copy (more than 64 MB). Use Save Results As instead." |
 | `JOB_BUSY` | "Another Save Results As is in progress. Wait for it to finish or cancel it." |

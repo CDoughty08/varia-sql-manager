@@ -29,6 +29,7 @@ internal static class MultiQuerySqlChecks
     public static async Task RunLiveAsync(Action<bool, string> check, SqlService service, ConnectionInfo primary,
         Func<string, ConnectOptions> live, JsonSerializerOptions json)
     {
+        await LoopCancellationLiveChecks.RunAsync(check, service, primary, json, multi: true);
         async Task<T> Call<T>(string method, object args) =>
             (T)await service.DispatchAsync(method, JsonSerializer.SerializeToElement(args, json), json);
 
@@ -1256,6 +1257,11 @@ internal static class MultiQuerySqlChecks
             lateRun.Cancel();
             var allFailed = new[] { new MultiTargetOutcome("f1", Providers.SqlServer, "S1", "failed", 0, 1, 0, 1, [], Error: new("SQL_ERROR", "err")) };
             var allTimedOut = new[] { new MultiTargetOutcome("t1", Providers.SqlServer, "S1", "timedOut", 0, 1, 0, 1, [], Error: new("TIMEOUT", "to")) };
+            var uncertain = allFailed[0] with { Error = new("CANCEL_UNCONFIRMED", SqlBatchStop.Unconfirmed) };
+            var stopped = allTimedOut[0] with { Status = "cancelled", Error = new("CANCELLED", "stopped") };
+            check(MultiQueryCoordinator.ComputeOverallStatus("fireAndForget", [uncertain, stopped], lateRun) == "failed"
+                && MultiQueryCoordinator.ComputeOverallStatus("crossEngineReadOnly", [uncertain, allTimedOut[0]], lateRun) == "failed",
+                "a target whose stop is unconfirmed prevents a cancelled or timed out summary");
             check(MultiQueryCoordinator.ComputeOverallStatus("fireAndForget", allFailed, lateRun) == "failed"
                 && MultiQueryCoordinator.ComputeOverallStatus("transaction", allFailed, lateRun) == "failed"
                 && MultiQueryCoordinator.ComputeOverallStatus("fireAndForget", allTimedOut, lateRun) == "timedOut"

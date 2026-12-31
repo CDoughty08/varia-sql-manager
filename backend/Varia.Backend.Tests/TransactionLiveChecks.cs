@@ -15,6 +15,7 @@ internal static class TransactionLiveChecks
 {
     public static async Task RunAsync(Action<bool, string> check, SqlService service, ConnectionInfo info, JsonSerializerOptions json)
     {
+        await LoopCancellationLiveChecks.RunAsync(check, service, info, json, multi: false);
         var store = service.Results;
         Task<object> Call(string method, object args) => service.DispatchAsync(method, JsonSerializer.SerializeToElement(args, json), json);
         async Task<QueryResult> Run(string sql, string sessionId, string database = "master", string? queryId = null) =>
@@ -57,6 +58,11 @@ internal static class TransactionLiveChecks
                 "after BEGIN TRANSACTION the session reports 1 open transaction on demand, and the summary its SPID and login (" + opened + ", " + begun.Spid + ", " + begun.Login + ")");
             check(begun.TranCount == 1 && begun.TranState == "open" && begun.TranOpenedAt is > 0,
                 $"out-of-band DMV observer reports TranCount=1, TranState=open, TranOpenedAt on QueryResult: count={begun.TranCount} state={begun.TranState} openedAt={begun.TranOpenedAt}");
+            var earlyId = Guid.NewGuid().ToString();
+            await Call("query.cancel", new CancelArgs(earlyId));
+            var skipped = await Run("ROLLBACK;", tab, queryId: earlyId);
+            check(skipped.Status == "cancelled" && skipped.Spid == begun.Spid && skipped.TranCount == 1 && skipped.TranState == "open",
+                "a Stop that overtakes execution preserves the existing session and reports its open transaction");
             var inspected = (SessionState)await Call("query.session.state", new SessionStateArgs(tab, InspectXactState: true));
             check(inspected.TransactionCount == 1 && inspected.Checked && inspected.XactState == "committable",
                 $"lazy inspectXactState reports XACT_STATE=committable: {inspected}");

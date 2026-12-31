@@ -114,6 +114,8 @@ export interface TransactionIndicatorState {
 export interface QueryProvenance { readonly queryId: string; readonly connectionId: string; readonly generation: number; readonly database: string; readonly targetId?: string; readonly ctePreview?: true }
 /** A tab's last run: its summary (the rows stay in the backend; ResultsService shows them) or main's failure. */
 export interface QueryState {
+  /** Retain the outcome for review if a close was already waiting for this execution to stop. */
+  readonly unconfirmedQueryId?: string
   /** The tab's BigQuery jobs it holds without following them, newest last: re-attached once its connection is live. */
   readonly jobs?: readonly TabJob[]
   /** A failed execution can keep the running job without returning a summary. Its Messages still belong to that job. */
@@ -195,7 +197,7 @@ function historyTarget(connection: ConnectionInfo): QueryHistoryRecordInput['tar
 }
 /** Failures after which the tab has no session, so no open transaction. */
 const sessionGone: ReadonlySet<ErrorCode | undefined> = new Set<ErrorCode | undefined>(['SESSION_LOST', 'SESSION_CLOSED', 'NOT_CONNECTED', 'CONNECTION_LOST', 'BACKEND_LOST'])
-/** How long ending sessions waits for the queries it cancelled to stop; their sessions close (and roll back) either way. */
+/** How long to wait for execution to settle before asking the backend to close a tab's persistent session. */
 export const cancelSettleMs = 15_000
 /** Requests ending sessions keeps in flight at once (state reads before the prompt, then cancels): Close All may cover
  *  hundreds of tabs, and main keeps only 32 requests in reserve for the control lane once 256 scripts are running. */
@@ -205,6 +207,7 @@ export const sessionRequests = 8
 export const stateBudgetMs = 5_000
 const nothingOpen: TransactionState = { transactions: 0 }
 const mayBeOpen: TransactionState = { transactions: 0, unchecked: true }
+const unconfirmedStop = (code: ErrorCode | undefined) => code === 'TIMEOUT' || code === 'STREAM_PROTOCOL' || code === 'CANCEL_UNCONFIRMED'
 const terminalMultiPhases: ReadonlySet<string> = new Set<string>(multiQueryTargetStatuses)
 const multiControlChars = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu
 const maxMultiTargets = 32
@@ -321,7 +324,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
   private readonly locations = new Map<string, string>()
   /** Tabs whose BigQuery session a run may have given other default names, or a temporary table that hides one. */
   private readonly namesChanged = new Set<string>()
-  /** Shows a note whose query has closed, as a notification. Set once the workbench is built. */
+  /** Shows a query warning as a notification. Set once the workbench is built. */
   notify?: (text: string) => void
   /** BigQuery's estimate and cost prompts before a run (BigQueryCostService.beforeExecute); resolves whether to run. */
   private costGate?: CostGate
@@ -1497,7 +1500,8 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
       return
     }
     const finalTargets = resolveMultiFinalTargets()
-    this.update(tabId, { multiSummary, multiTargets: finalTargets, error })
+    const unconfirmed = unconfirmedStop(code) || multiSummary?.targets.some(target => target.error?.code === 'CANCEL_UNCONFIRMED')
+    this.update(tabId, { multiSummary, multiTargets: finalTargets, error, ...unconfirmed ? { unconfirmedQueryId: queryId } : {} })
     if (request.readOnly) {
       const readOnlyTarget = multiSummary?.targets.find(target => target.error?.code === 'READ_ONLY_VIOLATION')
       if (code === 'READ_ONLY_VIOLATION') this.setReadOnlyBlocked(tabId, [], error ?? 'Blocked in Read-Only mode.')
@@ -2100,7 +2104,8 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     const owner = !summary?.job && summary?.status !== 'detached' && running && !running.detached
       ? jobs.find(job => !job.detached && job.jobId === running.jobId && job.project === running.jobProject) : undefined
     const heldOutputJob = owner && { jobId: owner.jobId, project: owner.project }
-    this.update(tabId, { summary, error, session: liveSession, ...heldOutputJob ? { heldOutputJob } : {}, ...bigQuerySession ? { bigQuerySession } : {}, ...liveTxn ? { transaction: liveTxn } : {}, ...this.getSnapshot()[tabId]?.resettingBigQuery ? { resettingBigQuery: true as const } : {}, provenance, ...livePlan ? { livePlan } : {}, ...jobs.length ? { jobs } : {}, ...readOnlyBlocked ? { readOnlyBlocked } : {} })
+    const unconfirmed = !bigQuery && (unconfirmedStop(code) || summary?.error?.code === 'CANCEL_UNCONFIRMED')
+    this.update(tabId, { summary, error, session: liveSession, ...unconfirmed ? { unconfirmedQueryId: queryId } : {}, ...heldOutputJob ? { heldOutputJob } : {}, ...bigQuerySession ? { bigQuerySession } : {}, ...liveTxn ? { transaction: liveTxn } : {}, ...this.getSnapshot()[tabId]?.resettingBigQuery ? { resettingBigQuery: true as const } : {}, provenance, ...livePlan ? { livePlan } : {}, ...jobs.length ? { jobs } : {}, ...readOnlyBlocked ? { readOnlyBlocked } : {} })
     this.scheduleTxnWarning(tabId, liveTxn)
     // A job that carries on in BigQuery is never unseen: the tab says so, and re-attaches once its connection is back.
     // A re-attach that failed for a passing reason on a live connection is not one whose connection went away.
@@ -2204,7 +2209,11 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
       if (!response.ok) throw new Error(response.error)
     } catch (error) {
       const state = this.getSnapshot()[tabId]
-      if (!this.disposed && state?.running?.queryId === running.queryId) this.update(tabId, { ...state, error: errorText(error) })
+      if (!this.disposed && state?.running?.queryId === running.queryId) {
+        const message = errorText(error)
+        this.update(tabId, { ...state, error: message })
+        this.notify?.(`${this.documents.get(tabId)?.name ?? 'Query'} could still be running. Varia could not confirm cancellation. ${message}`)
+      }
     }
     // A cancel acknowledgement is not completion; keep running until execute settles.
   }
@@ -2230,7 +2239,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
    * queries (Keep Running is the default), then separately about Read-Only transactions (Roll Back or Cancel) and other
    * open transactions (Yes, commit, is the default). It then cancels running queries and waits up to 15 s for them to stop.
    * Resolves to how each session ends, or undefined on Cancel or Keep Running. With nothing to ask it returns an empty
-   * plan. An executing query is never committed: the prompt says that what it left open is rolled back. A run still in its
+   * plan. Varia never commits an executing query's transaction when closing its session. A run still in its
    * checks or prompts has sent nothing, so it is stopped without a question and its idle session is read like any other.
    */
   async confirmSessions(action: SessionAction, tabIds: readonly string[], connectingTo?: { readonly bigQuery: boolean }): Promise<SessionPlan | undefined> {
@@ -2403,8 +2412,12 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     }
     const stopped = Promise.all(prepared.stopping.map(tab => this.runs.get(tab.id)?.catch(() => {})))
     await Promise.race([stopped, this.wait(cancelSettleMs)])
-    if (strict && prepared.stopping.some(tab => this.getSnapshot()[tab.id]?.running?.queryId === tab.queryId))
-      throw new Error('A canceled query has not reported completion. Its outcome may be unknown; no tabs were closed. Review its state before trying again.')
+    // Only a persistent session has a second chance to stop the query through query.session.close.
+    for (const tab of prepared.stopping) {
+      const state = this.getSnapshot()[tab.id]
+      if (state?.unconfirmedQueryId === tab.queryId || (state?.running?.queryId === tab.queryId && (strict || state.running.multi)))
+        throw new Error('A query has not reported completion after cancellation was requested. It may still be running. No tabs were closed. Check its status on the server before trying again.')
+    }
   }
   dispose(): void { this.disposed = true; this.requestedAttach.clear(); this.startedBigQueryJobs.clear(); for (const timer of this.txnWarningTimers.values()) clearTimeout(timer); this.txnWarningTimers.clear(); this.txnWarnedOpenedAt.clear(); for (const gated of this.gated.values()) gated.stop.abort(); this.gated.clear(); this.subscription.dispose(); this.statistics.dispose(); this.sources.clear(); this.executionVersions.clear(); this.sends.clear(); this.clearListeners(); this.publish({}) }
 }

@@ -142,7 +142,7 @@ describe('BackendConnection malformed input', () => {
     const connection = fake('events')
     const events: unknown[] = []
     const { done } = connection.send('query.execute', query('SELECT 1'), { deadlineMs: 0, onEvent: event => { events.push(event); return false } })
-    expect(await failure(done)).toMatchObject({ code: 'STREAM_PROTOCOL', message: sentences.invalid })
+    expect(await failure(done)).toMatchObject({ code: 'STREAM_PROTOCOL', message: expect.stringContaining('may still be running') })
     // The request ended at the first event; the undecodable one after it is a late frame.
     expect(events).toHaveLength(1)
     await expect.poll(() => connection.lateFrames, { timeout: 5000 }).toBe(1)
@@ -169,6 +169,20 @@ describe('BackendConnection lifetime', () => {
     const loss = lossOf(connection)
     expect(await failure(health(connection))).toMatchObject({ code: 'BACKEND_LOST' })
     expect(await loss).toMatchObject({ reason: 'crash', detail: 'GOAWAY BACKEND_CRASH' })
+  })
+  it.each(['query.execute', 'query.executeMulti'] as const)('reports an unconfirmed stop when %s reaches the backstop', async method => {
+    const { spawn, last } = fakeSpawn(backend => backend.held.add(method))
+    const { clock, advance } = manualClock()
+    const connection = new BackendConnection({ command: 'fake', args: [], cwd: process.cwd(), packaged: false }, 1, { spawn, clock })
+    connections.push(connection)
+    await connection.ready
+    const params = { ...query('SELECT 1'), timeoutSeconds: 5, mode: 'fireAndForget' as const, targets: [] }
+    const deadline = deadlineFor(method, params)
+    const request = connection.send(method, params, deadline)
+    const result = failure(request.done)
+    await advance(deadline.backstopMs + 1)
+    expect(last().cancels).toEqual([{ id: request.id, reason: cancelReasons.deadline }])
+    expect(await result).toMatchObject({ code: 'TIMEOUT', message: expect.stringContaining('may still be running') })
   })
   it('cancels a request at its backstop and drops the late answer', async () => {
     const connection = fake('late', {}, '1500')

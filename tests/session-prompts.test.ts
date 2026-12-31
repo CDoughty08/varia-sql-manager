@@ -77,12 +77,12 @@ describe('session prompts', () => {
     })
     expect(sessionPrompt({ action: 'disconnect', tabs: [open('a.sql'), open('b.sql', 2)] })?.message).toBe('There are uncommitted transactions in 2 queries. Do you wish to commit these transactions before disconnecting the server?')
     expect(sessionPrompt({ action: 'exit', tabs: [open('a.sql'), running('b.sql')] })).toMatchObject({ detail: '• a.sql\n\nYes commits every nesting level; No rolls back.\n\n'
-      + 'Still executing:\n• b.sql\nThe executing query is canceled, and anything it left uncommitted is rolled back.', defaultId: 2, cancelId: 2 })
+      + 'Still executing:\n• b.sql\nVaria will request cancellation. The server rolls back uncommitted work when the session ends. Work already committed is kept.', defaultId: 2, cancelId: 2 })
     expect(sessionPrompt({ action: 'close', tabs: [running('a.sql')] })).toMatchObject({
-      title: 'Query executing', message: 'a.sql is still executing.', detail: 'Cancel it and close the query? Anything it left uncommitted is rolled back.', defaultId: 1, cancelId: 1
+      title: 'Query executing', message: 'a.sql is still executing.', detail: 'Cancel it and close the query? The server rolls back uncommitted work when the session ends. Work already committed is kept.', defaultId: 1, cancelId: 1
     })
     expect(sessionPrompt({ action: 'exit', tabs: [running('a.sql'), running('b.sql')] })).toMatchObject({
-      message: '2 queries are still executing.', detail: '• a.sql\n• b.sql\n\nCancel them and close Varia SQL Manager? Anything they left uncommitted is rolled back.'
+      message: '2 queries are still executing.', detail: '• a.sql\n• b.sql\n\nCancel them and close Varia SQL Manager? The server rolls back uncommitted work when the session ends. Work already committed is kept.'
     })
   })
   it('lists ten queries of each kind and counts the rest', () => {

@@ -39,11 +39,11 @@ export const sentences = {
   liveTooMany: 'Too many live views are open in this window. Close one and retry.',
   liveDuplicate: 'This live view is already open.',
   liveEnded: 'This live view has ended.',
-  invalid: 'The SQL backend sent an invalid response. The request was canceled.',
+  invalid: 'The SQL backend sent an invalid response. The operation may still be running.',
   spawnDevelopment: 'Could not start the .NET backend. Install .NET 11 and run npm run backend:build.',
   spawnPackaged: 'Could not start the SQL backend. Reinstall Varia SQL Manager.',
   incompatible: (detail: string, packaged: boolean) => `The SQL backend is from a different build (${detail}). ${packaged ? 'Reinstall Varia SQL Manager.' : 'Run npm run backend:build, then restart.'}`,
-  timeout: (seconds: number) => `The SQL backend did not answer within ${seconds} seconds. The request was canceled.`
+  timeout: (seconds: number) => `The SQL backend did not answer within ${seconds} seconds. The operation may still be running.`
 } as const
 
 /** Why a generation that ended this way never served anything, or undefined for an ordinary loss. */

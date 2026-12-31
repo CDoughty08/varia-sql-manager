@@ -2038,6 +2038,23 @@ internal sealed partial class ActionService : IDisposable
         private readonly object gate = new();
         private bool streaming, sent;
         private Timer? fallbackTimer;
+        private TaskCompletionSource? attention;
+
+        // The fallback timer, another thread or the reader itself can win the send. A query must finish
+        // that exact attention before releasing the connection to the next command.
+        internal Task AttentionFinished { get { lock (gate) return attention?.Task ?? Task.CompletedTask; } }
+
+        private void Claim()
+        {
+            sent = true;
+            attention = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
+
+        private void Send()
+        {
+            try { cancel(); }
+            finally { attention!.SetResult(); }
+        }
 
         internal StatementStop(SqlCommand command, CancellationToken token) : this(() => Cancel(command), token) { }
 
@@ -2092,12 +2109,12 @@ internal sealed partial class ActionService : IDisposable
             {
                 streaming = true;
                 if (!token.IsCancellationRequested || sent) return;
-                sent = true;
+                Claim();
                 timer = fallbackTimer;
                 fallbackTimer = null;
             }
             timer?.Dispose();
-            cancel();
+            Send();
         }
 
         public void FromOtherThread()
@@ -2111,10 +2128,14 @@ internal sealed partial class ActionService : IDisposable
                     fallbackTimer = new Timer(static state => ((StatementStop)state!).Late(), this, Fallback, Timeout.InfiniteTimeSpan);
                     return;
                 }
-                sent = true;
+                Claim();
             }
-            cancel();
+            Send();
         }
+
+        // A failed reader is outside SqlClient and will receive no more messages. Send before disposing it,
+        // unless the Stop has already claimed the attention.
+        internal void AbortReader() => Late();
 
         private void Late()
         {
@@ -2126,12 +2147,12 @@ internal sealed partial class ActionService : IDisposable
                 fallbackTimer = null;
                 if (!sent)
                 {
-                    sent = true;
+                    Claim();
                     shouldCancel = true;
                 }
             }
             timer?.Dispose();
-            if (shouldCancel) cancel();
+            if (shouldCancel) Send();
         }
 
         private static void Cancel(SqlCommand command)
