@@ -276,6 +276,8 @@ export interface SsisSharedLibraryStagedInfo {
 
 export interface SsisRefAssemblyInfo {
   readonly assemblyName: string
+  /** Main-only discovery result for the language host. Never part of a renderer session. */
+  readonly filePath: string
   readonly version: string
   readonly publicKeyToken: string
   readonly sourceKind: string

@@ -1959,6 +1959,7 @@ internal sealed record SsisStudioScriptsDiscoverRefsArgs(
     bool? ExtractToCache = null);
 internal sealed record SsisStudioRefAssemblyDto(
     string AssemblyName,
+    string FilePath,
     string Version,
     string PublicKeyToken,
     string SourceKind,
