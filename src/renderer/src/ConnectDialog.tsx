@@ -2537,7 +2537,8 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
             </InlineError>
           </div>}
         </div>}
-        {!locked && !activeAdvancedError && connectUnavailableReason && <p id={unavailableReasonId} className="field-note connect-unavailable-note">{connectUnavailableReason}</p>}
+        {!locked && !activeAdvancedError && (connectUnavailableReason || (!isBigQuery && requiresUser(options.authentication))) &&
+          <p id={unavailableReasonId} className="field-note connect-unavailable-note" aria-hidden={!connectUnavailableReason || undefined}>{connectUnavailableReason}</p>}
         <DialogFooter wrap>
           <div>
             <ConnectFooterReset disabled={locked} onReset={reset} />

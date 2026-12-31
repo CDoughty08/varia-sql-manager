@@ -168,6 +168,9 @@ type used last); History holds earlier connections. Reconnect, and Execute on a 
 with that server's settings filled in; Execute on a tab with no connection, and Activity Monitor, open a new connection of
 the tab's engine (SQL Server for Activity Monitor). Connect already open keeps its form for them.
 
+With SQL Server Authentication, the space above the buttons is reserved for sign-in guidance. Entering or clearing
+**Login** keeps the fields in place. Scroll the form if larger text or extra messages need more room.
+
 Equivalent connections share one root only after main verifies identity: account, credentials, submitted destination,
 initial database, TLS, advanced settings and execution policy. A saved profile or similar server name is not enough.
 While main checks a connect whose settings match a connected root, no second root appears; if main reuses that root,

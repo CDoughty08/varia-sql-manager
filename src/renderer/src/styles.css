@@ -3964,6 +3964,8 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
   .connect-change-password-actions > button:last-child { flex-shrink: 0; }
 }
 /* The database note already has a grid gap below it. A second gap would push the last SQL authentication row below the fold. */
+/* Leave room for Login guidance without shrinking the controls or clipping larger text. */
+.connect-dialog .property-grid:has(> .connect-security-group), .connect-security-group > .property-grid { gap: var(--varia-space-1); }
 .connect-security-group { margin-top: 0; }
 .connect-swatches { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 /* The native input owns the whole hit target and its focus ring. Fill the space inside it behind the check. */
@@ -9742,7 +9744,7 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 .ssis-df-toolbar-slot { display: contents; }
 .ssis-trust-tile-actions { margin-top: var(--varia-space-1); display: flex; align-items: center; }
 .connect-unavailable-note { flex: 1 1 auto; min-width: 0; font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); color: var(--varia-descriptionForeground); }
-.connect-actions > .connect-unavailable-note { flex: none; margin: 0; padding: var(--varia-space-1) var(--varia-space-4) 0; }
+.connect-actions > .connect-unavailable-note { flex: none; min-height: calc(1lh + var(--varia-space-1)); margin: 0; padding: var(--varia-space-1) var(--varia-space-4) 0; }
 /* The picker gives up width first; then buttons fold into More actions, and Save always stays. */
 .ssis-df-bar > .ui-button { flex: none; }
 .ssis-df-task-picker { display: inline-flex; flex: 0 1 auto; min-width: 160px; align-items: center; white-space: nowrap; gap: 6px; font-size: var(--varia-size-xs); font-weight: 600; color: var(--varia-settings-headerForeground); }

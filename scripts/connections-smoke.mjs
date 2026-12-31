@@ -314,12 +314,34 @@ try {
   await expect(authentication).toHaveValue(defaultAuthentication)
   await dialog.getByLabel('Server Name', { exact: true }).fill('sql-dev')
   await dialog.getByLabel('Authentication', { exact: true }).selectOption('sql')
-  // Without a folder the usual SQL sign-in fits in the default Connect window.
-  if (await dialog.getByLabel('Remember password', { exact: true }).isEnabled() && (await dialog.boundingBox()).height >= 730) {
-    await expect.poll(() => dialog.locator(part.connectFormScroll).evaluate(area => area.scrollHeight - area.clientHeight)).toBeLessThanOrEqual(1)
-  }
   // SQL Server Authentication's field is Login, as in SSMS 22.
-  await dialog.getByLabel('Login', { exact: true }).fill('reader')
+  const login = dialog.getByLabel('Login', { exact: true })
+  // The prompt must leave the fields and buttons in place, even on shorter displays or without a keyring.
+  // The ordinary form also fits without scrolling at the default size when no password-store warning is needed.
+  {
+    const prompt = dialog.getByText('Enter a login name to connect.', { exact: true })
+    const scroll = dialog.locator(part.connectFormScroll)
+    const fits = (await dialog.boundingBox()).height >= 730 && await dialog.getByLabel('Remember password', { exact: true }).isEnabled()
+    const signInLayout = async () => {
+      if (fits) await expect.poll(() => scroll.evaluate(area => area.scrollHeight - area.clientHeight)).toBeLessThanOrEqual(1)
+      return {
+        formHeight: await scroll.evaluate(area => area.clientHeight),
+        loginTop: await login.evaluate(field => field.offsetTop),
+        nameTop: await dialog.getByLabel('Name', { exact: true }).evaluate(field => field.offsetTop),
+        buttons: await footerPlace(dialog)
+      }
+    }
+    await expect(login).toHaveValue('')
+    await expect(prompt).toBeVisible()
+    const blank = await signInLayout()
+    await login.fill('reader')
+    await expect(prompt).toBeHidden()
+    expect(await signInLayout()).toEqual(blank)
+    await login.clear()
+    await expect(prompt).toBeVisible()
+    expect(await signInLayout()).toEqual(blank)
+  }
+  await login.fill('reader')
   await dialog.getByLabel('Password', { exact: true }).fill('never-store-this-marker')
   await dialog.getByLabel('Name', { exact: true }).fill('Development')
   const redSwatch = dialog.getByRole('button', { name: 'Red Connection Color', exact: true })
