@@ -50,7 +50,7 @@ import BlueprintInstantiateModal from '../src/renderer/src/ssis-studio/Blueprint
 import BlueprintUpdateModal from '../src/renderer/src/ssis-studio/BlueprintUpdateModal'
 import ConnectionManagerEditor from '../src/renderer/src/ssis-studio/ConnectionManagerEditor'
 import DataViewerPanel from '../src/renderer/src/ssis-studio/DataViewerPanel'
-import type { SsisDataViewerExportResult } from '../src/shared/ssis-studio/execution'
+import { ssisDataViewerAttachSpecSchema, ssisDataViewerExportSchema, type SsisDataViewerExportInput, type SsisDataViewerExportResult } from '../src/shared/ssis-studio/execution'
 import DeployModal from '../src/renderer/src/ssis-studio/DeployModal'
 import EnvMatrixTab from '../src/renderer/src/ssis-studio/EnvMatrixTab'
 import { makeLoadGroupKey, makeServerColumnKey } from '../src/renderer/src/ssis-studio/env-matrix-merge'
@@ -1217,7 +1217,7 @@ describe('Wave 2 Modals, Drawers & Views (C-05, C-06, H-07, H-23..H-29, M-06, M-
     expect(updMount.host.textContent).toContain('+3 added')
   })
 
-  it('M-21: DataViewerPanel asks about an export in a popover, closes it on viewer tab switch and reports in notifications', async () => {
+  function mountDataViewer(packageName: string, pathName: string) {
     const mkViewer = (id: string, name: string) => ({
       viewerId: id,
       runId: 'run-1',
@@ -1247,29 +1247,51 @@ describe('Wave 2 Modals, Drawers & Views (C-05, C-06, H-07, H-23..H-29, M-06, M-
       menus: { openForElement: vi.fn() },
       notifications: { notify: vi.fn(), dismissByKey: vi.fn() }
     }
-    const onExport = vi.fn(async (): Promise<SsisDataViewerExportResult | null> => null)
+    const onExport = vi.fn<(request: SsisDataViewerExportInput) => Promise<SsisDataViewerExportResult | null>>(async () => null)
     const onControl = vi.fn(async () => {})
     const { host } = mount(createElement(WorkbenchProvider, {
       workbench: fakeWorkbench as never,
       children: createElement(DataViewerPanel, {
         open: true,
-        packageName: 'Pkg',
+        packageName,
         runId: 'run-1',
         executionActive: true,
-        attachedSpecs: [],
-        liveViewers: { v1: mkViewer('v1', 'PathA'), v2: mkViewer('v2', 'PathB') },
+        attachedSpecs: [ssisDataViewerAttachSpecSchema.parse({ viewerId: 'v1', taskId: 'df-1', pathId: 'p-v1', pathName })],
+        liveViewers: { v1: mkViewer('v1', pathName), v2: mkViewer('v2', 'PathB') },
         onControl,
         onExport,
         onClose: vi.fn()
       })
     }))
+    const exportBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.trim() === 'Export')!
+    const notice = () => document.querySelector<HTMLElement>('[role="alertdialog"]')
+    const ask = () => act(() => { exportBtn.click() })
+    const press = (role: string, name: string) => act(async () => { [...notice()!.querySelectorAll<HTMLButtonElement>(role)].find(b => b.textContent?.includes(name))!.click() })
+    return { host, onExport, onControl, notify: fakeWorkbench.notifications.notify, exportBtn, notice, ask, press }
+  }
+
+  it.each([
+    [121, '', 127], [122, '', 128], [123, '', 128], [125, '', 128], [260, '', 128],
+    [120, '\u{1F4C8}', 128], [121, '\u{1F4C8}', 127]
+  ] as const)('bounds the Data Viewer sample export name for a %i-character path plus "%s" without shortening its label', async (length, suffix, kept) => {
+    const pathName = 'Ledger'.padEnd(length, 'x') + suffix
+    const { host, onExport, notice, ask, press } = mountDataViewer('Daily', pathName)
+    ask()
+    expect(notice()!.textContent).toContain(pathName)
+    await press('button', 'Choose File')
+    expect(onExport).toHaveBeenCalledOnce()
+    const request = onExport.mock.calls[0]![0]
+    expect.soft(request.suggestedName).toBe(`Daily_${pathName}`.slice(0, kept))
+    expect.soft(ssisDataViewerExportSchema.safeParse(request).success).toBe(true)
+    expect(host.querySelector('[role="tab"][aria-selected="true"] .ssis-dv-tab-name')!.textContent).toBe(pathName)
+  })
+
+  it('M-21: DataViewerPanel asks about an export in a popover, closes it on viewer tab switch and reports in notifications', async () => {
+    const { host, onExport, onControl, notify, exportBtn, notice, ask, press } = mountDataViewer('Pkg', 'PathA')
     const parts = () => [...host.querySelector('.ssis-dv-panel')!.children].map(part => part.className)
     const atRest = parts()
 
     // Open export confirm on PathA
-    const exportBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.trim() === 'Export')!
-    const notice = () => document.querySelector<HTMLElement>('[role="alertdialog"]')
-    const ask = () => act(() => { exportBtn.click() })
     ask()
     expect(notice()!.textContent).toContain('Sensitive data notice')
     expect(document.activeElement?.textContent).toBe('Cancel')
@@ -1294,8 +1316,6 @@ describe('Wave 2 Modals, Drawers & Views (C-05, C-06, H-07, H-23..H-29, M-06, M-
     act(() => { bar.dispatchEvent(new Event('change')) })
 
     // The format is chosen in the notice, which a folded Export button (More Actions) opens too.
-    const press = (role: string, name: string) => act(async () => { [...notice()!.querySelectorAll<HTMLButtonElement>(role)].find(b => b.textContent?.includes(name))!.click() })
-    const { notify } = fakeWorkbench.notifications
     ask()
     await press('[role="radio"]', 'JSON')
     expect(notice()!.textContent).toContain('Export writes plaintext JSON')

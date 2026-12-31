@@ -6,6 +6,7 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   dataViewerIsLive,
+  limitViewerExportName,
   ssisDataViewerExportFormats,
   ssisDataViewerLimits,
   ssisDataViewerStates,
@@ -337,7 +338,7 @@ export default function DataViewerPanel({
         viewerId,
         format: exportFormat,
         transposed,
-        suggestedName: `${packageName}_${pathName}`,
+        suggestedName: limitViewerExportName(`${packageName}_${pathName}`),
         ...(currentOrderRef.current ? { rowOrder: currentOrderRef.current } : {})
       })
       if (result) {

@@ -91,6 +91,32 @@ describe('Data Viewer sorting and output', () => {
   const text = { name: 'Text', dataType: 'DT_WSTR', lineageId: '2' }
   const selected = 'selected '.repeat(10)
 
+  it('checks the Data Viewer suggestion at IPC and offers a safe file name to Save', async () => {
+    const chooseExportFile = vi.fn(async (_name: string) => null)
+    const execution = viewerSample([text], [['1']], { chooseExportFile })
+    const handlers = new Map<string, (ev: unknown, arg: unknown) => Promise<unknown>>()
+    registerSsisStudioExecutionIpc({
+      ipcMain: { handle: (channel, fn) => { handlers.set(channel, fn as never) } },
+      trusted: () => true, execution
+    })
+    const invoke = handlers.get('varia:ssis-studio-viewer-export')!
+    const request = (suggestedName: string) => invoke({}, { runId: viewer.runId, viewerId: viewer.viewerId, suggestedName, format: 'json' })
+    expect(await request('x'.repeat(129))).toMatchObject({ ok: false })
+    expect(chooseExportFile).not.toHaveBeenCalled()
+
+    for (const [name, expected] of [
+      ['Daily_Orders', 'Daily_Orders'],
+      ['x'.repeat(128), 'x'.repeat(96)],
+      ['x'.repeat(95) + '\u{1F4C8}', 'x'.repeat(95)],
+      ['\u6D41'.repeat(128), '\u6D41'.repeat(80)],
+      ['NUL.txt', '_NUL.txt'],
+      ['...', 'DataViewer']
+    ]) {
+      expect(await request(name)).toEqual({ ok: true, value: null })
+      expect(chooseExportFile).toHaveBeenLastCalledWith(expected, 'json')
+    }
+  })
+
   function cappedViewer(prefix: string[] = []) {
     const chunks: Buffer[] = []
     const service = viewerSample([text], [], { writeExportFile: async (_, bytes) => { chunks.push(Buffer.from(bytes)) } })

@@ -4,6 +4,7 @@
 
 ### Changes to everyday use
 
+- Data Viewer opens Save for long Data Flow path names by shortening the suggested export file name. The path label stays intact.
 - BigQuery connections show the exact saved **Maximum Bytes Billed** limit, including fractions of a MiB.
 - Connect points to **Server Name** before loading databases, testing, saving or connecting when a SQL Server name is missing.
 - Connect now identifies an invalid BigQuery project ID in the footer and button hints before asking for a missing credential.
