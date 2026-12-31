@@ -41,6 +41,9 @@ Page Up, Page Down (to the last hit in view first, then a page on), Home and End
 hit in Object Explorer without taking focus. ↓ in the box selects the first hit, which shows its details. ↑ on the first hit, and Escape, return to the box. Beside the hits, behind a
 sash (below them when the tab is narrower than 760 px), is [the details pane](#the-details-pane).
 
+When SQL Server connections share a name, the server picker, page heading and **All servers** groups
+show the login and, if needed, the database. The query bar uses the same labels.
+
 **The header's Search** (View › Search…, Ctrl+Q on Windows) lists objects below the queries and commands it matches: names
 only, Fuzzy Match, every connected server, as you type (nothing without text), at most 50 hits per server with server
 and database. A command is listed when it has a word of what you typed, not when only its scattered letters match (F1
