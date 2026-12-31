@@ -9,7 +9,7 @@ namespace Varia.Backend.Tests;
 /// a surrogate pair as one character (supplementary-character and _UTF8 collations) or does not apply (text, ntext, xml),
 /// against DATALENGTH(CONVERT(nvarchar(max), x)) / 2; each row's bytes against the sum of DATALENGTH; and each character
 /// column's collation against what the server says. Hostile values: trailing spaces, tabs, surrogate pairs, empty strings,
-/// NULLs and values past every cap. Everything lives in one temporary table of the batch.</summary>
+/// NULLs and values past every cap. Only session-local tables are used.</summary>
 internal static class CellLengthLiveChecks
 {
     // A column of #v: its type, the values of rows 1 to 4 (row 4 is past the caps; row 5 is all NULL), and the SQL for its
@@ -105,6 +105,18 @@ internal static class CellLengthLiveChecks
                 && values.Columns[7].Collation is { Utf8: false } && values.Columns.Skip(8).All(column => column.Collation is null),
                 "character columns carry their collation (locale, SQL sort id, code page, UTF-8, comparison flags), and other columns none: " + collations);
 
+            CheckBinaryCollation(check, store, await Run("""
+                SET NOCOUNT ON;
+                DECLARE @codes TABLE (id int PRIMARY KEY, v nvarchar(8) COLLATE Latin1_General_BIN2);
+                INSERT @codes VALUES (1, N'b'), (2, N'A'), (3, N'a'), (4, N'B'), (5, N'_'), (6, N'#'),
+                    (7, N'ab'), (8, N'a' + NCHAR(173) + N'b'), (9, N'a' + NCHAR(8203) + N'b');
+                SELECT v, v COLLATE Latin1_General_BIN AS legacy FROM @codes WHERE id <= 6 ORDER BY id;
+                SELECT v FROM @codes WHERE id <= 6 ORDER BY v;
+                SELECT id, N'ab' COLLATE Latin1_General_BIN2 AS v FROM @codes WHERE id > 6 ORDER BY id;
+                SELECT id, v FROM @codes WHERE id > 6 ORDER BY id;
+                SELECT id FROM @codes WHERE v = N'ab' ORDER BY id;
+                """));
+
             // Base types SqlClient does not tell apart give estimates, marked so, and the row's sum carries the same figure
             // (docs/ipc.md): a varchar arrives as an nvarchar's SqlString (DATALENGTH 2, counted 4), smallmoney as money
             // (4, counted 8), and a date with no scale (3, counted 8 as datetime2(7)).
@@ -142,5 +154,31 @@ internal static class CellLengthLiveChecks
         {
             await service.DispatchAsync("query.session.close", JsonSerializer.SerializeToElement(new SessionArgs(session), json), json);
         }
+    }
+
+    // Read the real SqlClient metadata. Constructing a ResultCollation with BinarySort2 already set hides a dropped flag.
+    private static void CheckBinaryCollation(Action<bool, string> check, ResultStore store, QueryResult result)
+    {
+        check(result.Status == "completed" && result.ResultSets.Count == 5, "the binary collation batch runs: " + result.Error?.Message);
+        var sets = result.ResultSets;
+        check(sets[0].Columns[0].Collation is { Options: 16384 } && sets[0].Columns[1].Collation is { Options: 32768 },
+            "SQL Server _BIN2 and legacy _BIN columns retain distinct binary comparison flags");
+        var codes = store.Find(sets[0].ResultId)!;
+        var rows = LiveResultChecks.RowsOf(store, sets[0]);
+        var sorted = ViewSorter.Sort(codes, codes.SealedSnapshot(), [new ViewKey(0, false, SortMode.Value)], CancellationToken.None);
+        var order = string.Concat(sorted.Order.Select(i => rows[i][0]));
+        var expected = string.Concat(LiveResultChecks.RowsOf(store, sets[1]).Select(row => row[0]));
+        check(order == expected, $"_BIN2 sort matches ORDER BY ({order} vs {expected})");
+
+        var before = store.Find(sets[2].ResultId)!;
+        var after = store.Find(sets[3].ResultId)!;
+        var selected = new ViewFilter(FilterOp.In, 1, null, false, new ViewCells(null, [(0, 1)]), []);
+        var kept = ViewSorter.Build(after, after.SealedSnapshot(), [], [selected], CancellationToken.None).Order;
+        var filtered = LiveResultChecks.RowsOf(store, sets[3]);
+        var matches = LiveResultChecks.RowsOf(store, sets[4]);
+        check(kept.Select(i => filtered[i][0]).SequenceEqual(matches.Select(row => row[0])),
+            $"_BIN2 Filter for Selected Values matches WHERE ({kept.Length} vs {matches.Count})");
+        var diff = ResultDiffer.Compare(before, before.SealedSnapshot(), after, after.SealedSnapshot(), false, CancellationToken.None).Counts();
+        check(diff == (1, 2, 0, 0, 0), $"_BIN2 Compare counts a soft hyphen and a zero-width space as changes ({diff})");
     }
 }
