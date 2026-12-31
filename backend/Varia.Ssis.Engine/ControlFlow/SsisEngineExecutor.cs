@@ -1141,7 +1141,12 @@ public sealed class SsisEngineExecutor
             : props.TryGetValue("Directory", out var dirVal) ? dirVal : string.Empty;
         var fileSpec = props.TryGetValue("FileSpec", out var specVal) && !string.IsNullOrWhiteSpace(specVal) ? specVal.Trim() : "*.*";
         ValidateForEachFileSpec(fileSpec, exec.ObjectName);
-        var format = props.TryGetValue("FileNameRetrievalFormat", out var fmtVal) && int.TryParse(fmtVal, out var f) ? f : 0;
+        // SSIS property expressions address FileNameRetrieval, while the persisted attribute ends in Type.
+        var retrieval = enumPropOverrides.GetValueOrDefault("FileNameRetrieval")
+            ?? enumPropOverrides.GetValueOrDefault("FileNameRetrievalFormat")
+            ?? props.GetValueOrDefault("FileNameRetrievalType")
+            ?? props.GetValueOrDefault("FileNameRetrievalFormat");
+        var format = int.TryParse(retrieval, out var f) ? f : 0;
         var recurse = props.TryGetValue("Recurse", out var recVal) && (recVal == "1" || recVal == "-1" || recVal.Equals("true", StringComparison.OrdinalIgnoreCase));
 
         if (string.IsNullOrWhiteSpace(rawDirectory))
@@ -1296,7 +1301,7 @@ public sealed class SsisEngineExecutor
         SsisExecutionRuntimeState state)
     {
         var varName = enumPropOverrides.TryGetValue("DataObjectVariable", out var ov) ? ov : null;
-        var mode = enumPropOverrides.TryGetValue("Type", out var ovType) ? ovType : "EnumerateRowsInFirstTable";
+        var mode = enumPropOverrides.GetValueOrDefault("Type");
 
         if (objectData is not null)
         {
@@ -1305,7 +1310,7 @@ public sealed class SsisEngineExecutor
             if (adoEl is not null)
             {
                 varName ??= adoEl.Attribute("VarName")?.Value;
-                mode = adoEl.Attribute("EnumType")?.Value ?? mode;
+                mode ??= adoEl.Attribute("EnumType")?.Value;
             }
         }
 
@@ -1329,7 +1334,10 @@ public sealed class SsisEngineExecutor
 
         if (raw is DataSet ds)
         {
-            if (mode.Contains("AllTables", StringComparison.OrdinalIgnoreCase) && !mode.Contains("Rows", StringComparison.OrdinalIgnoreCase))
+            // Type expressions use the native enum ordinal. Older Varia packages used longer XML names.
+            mode ??= "EnumerateRowsInFirstTable";
+            if (mode == "0" || mode.Equals("EnumerateTables", StringComparison.OrdinalIgnoreCase)
+                || (mode.Contains("AllTables", StringComparison.OrdinalIgnoreCase) && !mode.Contains("Rows", StringComparison.OrdinalIgnoreCase)))
             {
                 foreach (DataTable t in ds.Tables)
                 {
@@ -1338,7 +1346,8 @@ public sealed class SsisEngineExecutor
                 return rows;
             }
 
-            if (mode.Contains("RowsInAllTables", StringComparison.OrdinalIgnoreCase))
+            if (mode == "1" || mode.Equals("EnumerateAllRows", StringComparison.OrdinalIgnoreCase)
+                || mode.Contains("RowsInAllTables", StringComparison.OrdinalIgnoreCase))
             {
                 foreach (DataTable t in ds.Tables)
                 {

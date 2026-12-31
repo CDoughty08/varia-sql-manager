@@ -768,6 +768,68 @@ internal static class SsisEngineControlFlowChecks
             check(Equals(feRes.FinalVariables["User::ItemsSum"], 20), "ForEachItemEnumerator maps multi-column rows (7+13=20)");
             check(Equals(feRes.FinalVariables["User::VarsSeen"], "x|y|z|"), "ForEachFromVarEnumerator iterates IEnumerable variable");
             check(Equals(feRes.FinalVariables["User::AdoTotal"], 35), "ForEachADOEnumerator iterates DataTable rows (10+25=35)");
+
+            // SSIS 17 saves FileNameRetrievalType. Keep the legacy Format case above as well.
+            var fileLoop = forEachPkg.Executables[0];
+            fileLoop.UnknownElements[0].Descendants("FEFEProperty")
+                .Single(p => p.Attribute("FileNameRetrievalFormat") is not null)
+                .ReplaceAttributes(new XAttribute("FileNameRetrievalType", "2"));
+            var filePkg = new DtsxPackage
+            {
+                ObjectName = "FileNames",
+                Variables = { MakeVar("CurFile", 8, ""), MakeVar("FilesSeen", 8, "") },
+                Executables = { fileLoop },
+            };
+            var names = await executor.ExecutePackageAsync(filePkg, new SsisExecutionOptions());
+            check(names.Succeeded && Equals(names.FinalVariables["User::FilesSeen"], "alpha;beta;"),
+                "Native Foreach File name-only retrieval strips both directory and extension");
+            fileLoop.UnknownElements[0].AddFirst(new XElement(SsisNamespaces.Dts + "PropertyExpression",
+                new XAttribute(SsisNamespaces.Dts + "Name", "FileNameRetrieval"), "1"));
+            var overridden = await executor.ExecutePackageAsync(filePkg, new SsisExecutionOptions());
+            check(overridden.Succeeded && Equals(overridden.FinalVariables["User::FilesSeen"], "alpha.csv;beta.csv;"),
+                "Foreach FileNameRetrieval expression overrides the persisted FileNameRetrievalType");
+
+            // One row in the first table, two tables and three rows in total distinguish all three modes.
+            using var data = new DataSet();
+            var first = adoTable.Clone();
+            first.TableName = "First";
+            first.Rows.Add("Z", 5);
+            data.Tables.Add(first);
+            data.Tables.Add(adoTable);
+            var adoLoop = forEachPkg.Executables[3];
+            adoLoop.UnknownElements.RemoveAt(1); // Count iterations without assuming a row or table mapping.
+            adoLoop.Executables[0] = MakeExpressionTask("Count", "@[User::Count] = @[User::Count] + 1");
+            var adoPkg = new DtsxPackage
+            {
+                ObjectName = "CountAdo",
+                Variables = { MakeVar("AdoObj", 13, ""), MakeVar("Count", 3, "0") },
+                Executables = { adoLoop },
+            };
+            foreach (var (mode, expected) in new[]
+            {
+                ("EnumerateTables", 2), ("EnumerateAllRows", 3), ("EnumerateRowsInFirstTable", 1),
+                ("EnumerateAllTables", 2), ("EnumerateRowsInAllTables", 3),
+                ("0", 2), ("1", 3), ("2", 1),
+            })
+            {
+                var enumerator = adoLoop.UnknownElements[0];
+                enumerator.Elements(SsisNamespaces.Dts + "PropertyExpression").Remove();
+                if (int.TryParse(mode, out _))
+                {
+                    enumerator.AddFirst(new XElement(SsisNamespaces.Dts + "PropertyExpression",
+                        new XAttribute(SsisNamespaces.Dts + "Name", "Type"), mode));
+                }
+                else
+                {
+                    enumerator.Descendants("FEEADO").Single().SetAttributeValue("EnumType", mode);
+                }
+                var result = await executor.ExecutePackageAsync(adoPkg, new SsisExecutionOptions
+                {
+                    VariableOverrides = new Dictionary<string, object?> { ["User::AdoObj"] = data },
+                });
+                check(result.Succeeded && Equals(result.FinalVariables["User::Count"], expected),
+                    $"Foreach ADO {mode} iterates {expected} times across the DataSet");
+            }
         }
         finally
         {

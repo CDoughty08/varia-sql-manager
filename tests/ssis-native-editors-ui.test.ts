@@ -13,6 +13,7 @@ import { registerSqlModel, unregisterSqlModel } from '../src/renderer/src/explor
 import { SqlLanguageService } from '../src/renderer/src/languages/SqlLanguageService'
 import { SnapshotStore } from '../src/renderer/src/core/store'
 import SsisEditorModal from '../src/renderer/src/ssis-studio/editors/SsisEditorModal'
+import { mergeExecutableEdit } from '../src/renderer/src/ssis-studio/editors/editor-merge'
 import ExecuteSqlEditor from '../src/renderer/src/ssis-studio/editors/ExecuteSqlEditor'
 import { ForEachLoopEditor } from '../src/renderer/src/ssis-studio/editors/LoopEditors'
 import GenericPropertyGrid from '../src/renderer/src/ssis-studio/editors/GenericPropertyGrid'
@@ -555,6 +556,29 @@ describe('Rows added to a mapping or a column list', () => {
 })
 
 describe('P0-08 UI: ExecuteSqlEditor & ForEachLoopEditor parse-error read-only banner & enumerator fx routing', () => {
+  it.each([
+    ['File', '<ForEachFileEnumeratorProperties><FEFEProperty FileNameRetrievalFormat="1" /></ForEachFileEnumeratorProperties>', 'FileNameRetrievalType="1"'],
+    ['File', '<ForEachFileEnumeratorProperties><FEFEProperty Name="FileNameRetrievalFormat" Value="2" /></ForEachFileEnumeratorProperties>', 'FileNameRetrievalType="2"'],
+    ['File', '<ForEachFileEnumeratorProperties><FileNameRetrievalFormat>1</FileNameRetrievalFormat></ForEachFileEnumeratorProperties>', 'FileNameRetrievalType="1"'],
+    ['File', '<ForEachFileEnumeratorProperties><FEFEProperty FileNameRetrievalType="2" /><FEFEProperty FileNameRetrievalFormat="1" /></ForEachFileEnumeratorProperties>', 'FileNameRetrievalType="2"'],
+    ['ADO', '<FEEADO EnumType="EnumerateAllTables" VarName="User::Rows" />', 'EnumType="EnumerateTables"'],
+    ['NodeList', '<FEENodeList SourceData="User::Doc" OuterXPathString="//Item" />', 'SourceDocument="User::Doc"'],
+    ['NodeList', '<FEENODELIST SourceDocument="User::Doc" OuterXPathStringSourceType="Variable" OuterXPathString="User::Path" />', 'OuterXPathSourceType="Variable"'],
+    ['ADO', '<FEEADO EnumType="EnumerateTables" VarName="User::Rows" />', '']
+  ])('Apply Changes upgrades only legacy Foreach %s XML without needing to toggle a setting', (kind, data, upgraded) => {
+    const forEachXml = '<DTS:ForEachEnumerator DTS:CreationName="Microsoft.ForEach' + kind + 'Enumerator">'
+      + '<DTS:ObjectData>' + data + '</DTS:ObjectData></DTS:ForEachEnumerator>'
+    const base = makeExec({ kind: 'ForEachLoop', creationName: 'STOCK:FOREACHLOOP', isContainer: true, forEachXml })
+    const onApply = vi.fn()
+    const target = { kind: 'executable', executable: base, onApply } as const
+    const { host } = mount(createElement(SsisEditorModal, { target, packageId: 'pkg-1', connections: [], onClose: vi.fn() }))
+    act(() => [...host.querySelectorAll('button')].find(item => item.textContent?.includes('Apply Changes'))!.click())
+    const [updated, opened] = onApply.mock.calls[0]!
+    const merged = mergeExecutableEdit(base, { base, opened, updated })
+    if (upgraded) expect(merged.forEachXml).toContain(upgraded)
+    else expect(merged.forEachXml).toBe(forEachXml)
+  })
+
   it('ExecuteSqlEditor shows read-only warning banner and preserves raw XML untouched on malformed ObjectData', () => {
     const rawBroken = '<DTS:ObjectData><SQLTask:SqlTaskData SQLTask:SqlStatementSource="SELECT 1"'
     const onApply = vi.fn()
