@@ -398,6 +398,10 @@ export interface ObjectSearchMoreResult {
   readonly elapsedMs: number
   readonly unitsDone: number
   readonly unitsTotal: number
+  /** Databases skipped in this scan because another connection saved newer copies. */
+  readonly changedDatabases?: number
+  /** Ask for a stale-only index check using the existing per-connection mark. */
+  readonly staleMark?: number
 }
 /** explorer.search.close: cancels any in-flight slice and releases a live cold search (control lane). */
 export interface ObjectSearchCloseParams {
@@ -527,6 +531,8 @@ export interface ObjectSearchResult {
   readonly hits: readonly ObjectSearchHit[]
   readonly total: number
   readonly partial: boolean
+  /** From the final on-disk batch until the affected connection searches again. */
+  readonly changedDatabases?: number
   readonly elapsedMs: number
   readonly index: ObjectIndexStatus
   /** Why the search has no answer: the pattern cannot be searched for, or (`timedOut`) a valid one took too long on this server. */

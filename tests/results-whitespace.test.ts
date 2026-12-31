@@ -59,21 +59,21 @@ describe('results white space commands', () => {
     expect(commands.isToggled('output.showAllWhitespace', { tabId: a })).toBe(false)
     expect(output.get(a).grid?.whitespace).toBe('none')
   })
-  it('keeps the SSIS palette on the shared choice while a SQL popout uses its own query', async () => {
+  it('requires a grid in SSIS while a SQL popout uses its own query', async () => {
     const { commands, documents, output, settings, workspace, context } = setup()
     const tabId = documents.create('a.sql', '', 'master').id
     await commands.execute('output.showSpaces', { tabId }, 'toolbar')
     expect(workspace.switchTo('ssis')).toBe(true)
     expect(commands.isToggled('output.showSpaces')).toBe(false)
     expect(context.getState().resultsWhitespaceSpaces).toBe(false)
-    expect(await commands.execute('output.showAllWhitespace', undefined, 'palette')).toBe(true)
-    expect(settings.get('queryResults.grid.whitespace')).toBe('all')
+    expect(await commands.execute('output.showAllWhitespace', undefined, 'palette')).toBe(false)
+    expect(settings.get('queryResults.grid.whitespace')).toBe('none')
     expect(output.get(tabId).grid?.whitespace).toBe('spaces')
     const popout = { tabId, state: { activeWorkspace: 'sql' } } as const
     expect(commands.isToggled('output.showSpaces', popout)).toBe(true)
     await commands.execute('output.showSpaces', popout, 'menu')
     expect(output.get(tabId).grid?.whitespace).toBe('none')
-    expect(settings.get('queryResults.grid.whitespace')).toBe('all')
+    expect(settings.get('queryResults.grid.whitespace')).toBe('none')
   })
   it('keeps a shared white space choice outside queries and turns it off when chosen again', async () => {
     const { commands, api, context, settings } = setup()

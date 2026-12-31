@@ -54,7 +54,7 @@ export interface SsisConnectionParsedFields {
   readonly userId?: string
   readonly integratedSecurity?: boolean
   readonly provider?: string
-  readonly encrypt?: boolean
+  readonly encrypt?: boolean | 'strict'
   readonly trustServerCertificate?: boolean
   readonly filePath?: string
   readonly url?: string
@@ -536,8 +536,10 @@ export function parseSsisConnectionFields(creationName: string, connectionString
   let userId: string | undefined
   let integratedSecurity: boolean | undefined
   let provider: string | undefined
-  let encrypt: boolean | undefined
+  let encrypt: SsisConnectionParsedFields['encrypt']
+  let oleDbEncrypt: SsisConnectionParsedFields['encrypt']
   let trustServerCertificate: boolean | undefined
+  let oleDbTrust: boolean | undefined
   let filePath: string | undefined
   let url: string | undefined
   let smtpServer: string | undefined
@@ -575,10 +577,13 @@ export function parseSsisConnectionFields(creationName: string, connectionString
       integratedSecurity = parseBool(val)
     } else if (key === 'provider') {
       provider = val
-    } else if (key === 'encrypt') {
-      encrypt = parseBool(val)
+    } else if (key === 'encrypt' || key === 'use encryption for data') {
+      const mode = val.trim().toLowerCase() === 'strict' ? 'strict' : parseBool(val)
+      if (kind === 'oledb' && key === 'use encryption for data') oleDbEncrypt = mode
+      else encrypt = mode
     } else if (key === 'trustservercertificate' || key === 'trust server certificate') {
-      trustServerCertificate = parseBool(val)
+      if (kind === 'oledb' && key === 'trust server certificate') oleDbTrust = parseBool(val)
+      else trustServerCertificate = parseBool(val)
     } else if (key === 'serverurl') {
       url = val
     } else if (key === 'smtpserver') {
@@ -593,6 +598,9 @@ export function parseSsisConnectionFields(creationName: string, connectionString
     }
   }
 
+  // SSIS uses the OLE DB properties even if a legacy editor appended SqlClient aliases.
+  encrypt = oleDbEncrypt ?? encrypt
+  trustServerCertificate = oleDbTrust ?? trustServerCertificate
   return {
     ...(server !== undefined ? { server } : {}),
     ...(database !== undefined ? { database } : {}),
@@ -631,13 +639,17 @@ const sqlManagedKeys = new Set([
   'data source', 'server', 'addr', 'address', 'network address',
   'initial catalog', 'database',
   'integrated security', 'trusted_connection', 'user id', 'uid', 'user',
-  'encrypt', 'trustservercertificate', 'trust server certificate',
+  'encrypt', 'use encryption for data', 'trustservercertificate', 'trust server certificate',
   'connect timeout', 'connection timeout', 'timeout'
 ])
 const oledbManagedKeys = new Set([...sqlManagedKeys, 'provider'])
 const httpManagedKeys = new Set(['serverurl', 'serverusername', 'timeout'])
 const smtpManagedKeys = new Set(['smtpserver', 'usewindowsauthentication', 'enablessl'])
 const excelManagedKeys = new Set(['provider', 'data source', 'server'])
+
+export function isMsOleDbSql19(provider: string): boolean {
+  return /^MSOLEDBSQL19(?:\.1)?$/i.test(provider.trim())
+}
 
 /**
  * Builds a clean, non-secret SSIS connection string from structured editor fields while preserving
@@ -685,19 +697,25 @@ export function buildSsisConnectionString(
   const parts: string[] = []
   if (fields.server?.trim()) parts.push(`Data Source=${quoteIfNeeded(fields.server.trim())}`)
   if (fields.database?.trim()) parts.push(`Initial Catalog=${quoteIfNeeded(fields.database.trim())}`)
-  if (kind === 'oledb') {
-    parts.push(`Provider=${quoteIfNeeded(fields.provider?.trim() || 'MSOLEDBSQL.1')}`)
-  }
+  const provider = fields.provider?.trim() || 'MSOLEDBSQL.1'
+  if (kind === 'oledb') parts.push(`Provider=${quoteIfNeeded(provider)}`)
   if (fields.integratedSecurity) {
     parts.push('Integrated Security=SSPI')
   } else if (fields.userId?.trim()) {
     parts.push(`User ID=${quoteIfNeeded(fields.userId.trim())}`)
   }
   if (fields.encrypt !== undefined) {
-    parts.push(`Encrypt=${fields.encrypt ? 'True' : 'False'}`)
+    // SSIS passes OLE DB strings through IDataInitialize. Driver 18 expects a Boolean,
+    // while driver 19 uses named modes and can require strict certificate validation.
+    const namedModes = kind === 'oledb' && isMsOleDbSql19(provider)
+    const mode = fields.encrypt === 'strict' ? 'Strict'
+      : namedModes ? (fields.encrypt ? 'Mandatory' : 'Optional')
+        : fields.encrypt ? 'True' : 'False'
+    parts.push(`${kind === 'oledb' ? 'Use Encryption for Data' : 'Encrypt'}=${mode}`)
   }
   if (fields.trustServerCertificate !== undefined) {
-    parts.push(`TrustServerCertificate=${fields.trustServerCertificate ? 'True' : 'False'}`)
+    const key = kind === 'oledb' ? 'Trust Server Certificate' : 'TrustServerCertificate'
+    parts.push(`${key}=${fields.trustServerCertificate ? 'True' : 'False'}`)
   }
   if (fields.timeoutSeconds && fields.timeoutSeconds > 0) {
     parts.push(`Connect Timeout=${Math.floor(fields.timeoutSeconds)}`)

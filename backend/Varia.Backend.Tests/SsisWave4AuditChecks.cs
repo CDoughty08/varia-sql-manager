@@ -1164,14 +1164,19 @@ internal static class SsisWave4AuditChecks
         check(r5.Valid && r5.Value is { IsNull: true }, "H-39(1): NULL(DT_BOOL) && TRUE evaluates to NULL");
         check(r6.Valid && r6.Value is { IsNull: true }, "H-39(1): NULL(DT_BOOL) || FALSE evaluates to NULL");
 
-        // 2. DT_UI8 unary negation overflow emits diagnostic instead of silently succeeding/dropping
-        var negMax = SsisExpressionEngine.Evaluate("-((DT_UI8)18446744073709551615)", ctx);
-        check(!negMax.Valid && negMax.Diagnostics.Any(d => d.Code == SsisExpressionDiagnosticCodes.ArithmeticOverflow),
-            "H-39(2): unary negation of ulong.MaxValue emits ArithmeticOverflow diagnostic");
-
-        var negMinEdge = SsisExpressionEngine.Evaluate("-((DT_UI8)9223372036854775808)", ctx);
+        // 2. SSIS rejects unsigned negation even when a wider signed type could hold the result.
+        foreach (var literal in new[] { "18446744073709551615UL", "9223372036854775808UL" })
+        {
+            var negated = SsisExpressionEngine.Evaluate($"-((DT_UI8){literal})", ctx);
+            check(!negated.Valid && negated.Diagnostics.Any(d => d.Code == SsisExpressionDiagnosticCodes.TypeMismatch),
+                $"H-39(2): unary negation of unsigned {literal} is invalid");
+        }
+        var negMinEdge = SsisExpressionEngine.Evaluate("-(DT_I8)9223372036854775807UL - 1L", ctx);
         check(negMinEdge.Valid && negMinEdge.Value is { IsNull: false, RawValue: long.MinValue },
-            "H-39(2): unary negation of 2^63 evaluates cleanly to Int64.MinValue");
+            "H-39(2): signed arithmetic can still reach Int64.MinValue");
+        var overflow = SsisExpressionEngine.Evaluate("-(DT_I8)\"-9223372036854775808\"", ctx);
+        check(!overflow.Valid && overflow.Diagnostics.Any(d => d.Code == SsisExpressionDiagnosticCodes.ArithmeticOverflow),
+            "H-39(2): negating Int64.MinValue emits an overflow diagnostic");
 
         // 3. DATEDIFF("ms"/"mcs") boundary crossings (not elapsed time)
         var msCross = SsisExpressionEngine.Evaluate(

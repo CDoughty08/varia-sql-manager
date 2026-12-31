@@ -33,6 +33,7 @@ export interface DatabaseRenameHookOptions {
   readonly queries: Pick<QueryService, 'getSnapshot' | 'transactionState' | 'inspectTransaction'>
   readonly connections: ExternalStore<readonly LiveConnection[]> & Pick<ConnectionService, 'rehome'>
   readonly targets: Pick<TargetService, 'changeDatabase'>
+  readonly followers?: readonly { databaseRenamed(connections: ReadonlySet<string>, database: string, newName: string): void }[]
   readonly properties: { databaseRenamed(connectionId: string, database: string, newName: string, connections?: readonly string[], identity?: DatabaseIdentity): void }
 }
 
@@ -111,6 +112,7 @@ export function databaseRenameHooks(options: DatabaseRenameHookOptions): Databas
       // New Query on the server node opens in the connection's home, which must not name a database that is gone.
       options.connections.rehome(ids, database, newName)
       options.properties.databaseRenamed(connectionId, database, newName, connections, identity)
+      for (const follower of options.followers ?? []) follower.databaseRenamed(ids, database, newName)
     }
   }
 }

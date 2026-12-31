@@ -110,6 +110,25 @@ describe('Rename of a database (D3c)', () => {
     expect(queries.getSnapshot()[tabs.first.id]?.session?.spid).toBe(77)
     expect(documents.get(tabs.first.id)?.sessionNotice).toBeUndefined()
   })
+  it('moves scoped searches across logins and reissues the search only for the renamed database', async () => {
+    const { actions, api, node, objectSearch } = await setup()
+    const here = objectSearch.open('server-a2', 'Orders', false, 'AppData')!
+    const other = objectSearch.open('server-b', 'Orders', false, 'AppData')!
+    const master = objectSearch.open('server-a', 'Orders', false, 'master')!
+    await vi.waitFor(() => expect(objectSearch.getSnapshot().documents[here]?.result).toBeDefined())
+    api.explorerSearch.mockClear()
+    api.explorerIndex.mockClear()
+    api.describeObject.mockResolvedValueOnce(facts())
+    api.executeObjectAction.mockResolvedValueOnce(done('Rename'))
+    await actions.commitRename(node(), 'Sales')
+    const searches = objectSearch.getSnapshot().documents
+    expect(searches[here]).toMatchObject({ database: 'Sales', text: 'Orders' })
+    expect(searches[other]?.database).toBe('AppData')
+    expect(searches[master]?.database).toBe('master')
+    await vi.waitFor(() => expect(api.explorerSearch).toHaveBeenCalledWith(expect.objectContaining({ connectionId: 'server-a2', database: 'Sales' })))
+    expect(api.explorerSearch.mock.calls.some(([request]) => request.database === 'AppData')).toBe(false)
+    expect(api.explorerIndex.mock.calls.filter(([request]) => request.checkAll).map(([request]) => request.connectionId).sort()).toEqual(['server-a', 'server-a2'])
+  })
   it('asks before closing other connections, naming its own windows with open transactions, and closes them on Close Connections and Rename', async () => {
     const { actions, api, node, sessionStates, tabs } = await setup()
     sessionStates.set(tabs.first.id, 2)

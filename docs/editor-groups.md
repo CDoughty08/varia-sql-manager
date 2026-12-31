@@ -120,6 +120,9 @@ into a new OS query window. Dragging a text tab over another Varia window lights
 an ordinary drag. Escape, or leaving the window for another app, cancels a drag at once, with the button still down
 (`DockingGuides.abandon` also ends Dockview's own drag). The dragged tab is see-through while the compass shows. While a workspace panel is dragged, the editor area ignores the pointer so the workspace's guides answer.
 
+From a separate query window, choosing a query in the main window with Go to Query, Next Query, Previous Query
+or Quick Open switches the main window to SQL Workbench. Moving between separate query windows leaves SSIS Studio visible.
+
 Commands (`src/shared/commands/catalog.ts`; Ctrl+1–9 pick query tabs as a browser's do, Go to Query 1 to 8 and Go to
 Last Query, or results while focus is in the results pane):
 
