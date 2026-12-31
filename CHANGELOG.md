@@ -4,6 +4,7 @@
 
 ### Changes to everyday use
 
+- Connect now identifies an invalid BigQuery project ID in the footer and button hints before asking for a missing credential.
 - Entering or clearing a SQL Server login keeps the Connect form in place. The standard sign-in fields fit at the default window size, and larger text can still scroll.
 - Options opens with its action buttons in reach even from a query window at the edge of a display. Dialog windows fit inside the usable area when opened or restored.
 - Find in Solution keeps same-named SSIS packages in separate groups and shows which solution owns each group when several solutions are open.
