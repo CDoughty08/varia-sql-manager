@@ -243,6 +243,9 @@ Search across every loaded, unlocked project in the solution without re-parsing 
 - **Search scope.** Opening or closing a solution clears the matches in Find in Solution and Find All References.
   The dock keeps your search text. Press **Enter** to search the solutions still open. Changing the solution or project
   filter with text in the search box runs a fresh search. Replies from the previous scope are ignored.
+- **Identifying matches.** When several solutions are open, the group heading shows the solution name or alias,
+  project and package. Matching aliases include a distinguishing folder label. Hover over a heading to see the
+  solution's display path. Under **All Solutions**, project choices also show the solution they belong to.
 - **Shortcuts & Quick Search integration:** Press **Ctrl+Shift+F** (**⌘⇧F** on macOS; `ssis.findInSolution`) to open the **SSIS Solution Search** dock, or **Shift+F12** (`ssis.findAllReferences`, also available in the canvas context menu) to trace declarations and usages of a variable, parameter, connection manager, SQL table, or task. On Windows, **Ctrl+Q** (**Quick Search**, `workbench.search`) includes live SSIS solution hits alongside commands while preserving **Ctrl+Q** quit on Linux.
 - **Categories & safety:** Filter by **All**, **SQL**, **Expressions**, **Variables & Params**, **Connections**, **Scripts**, or **Components** (icons in a narrow dock), with case-sensitive, whole-word, and `NonBacktracking` regex search (bounded to a 250 ms timeout, 2,000 files, and 500 matches). Sensitive parameter/variable values, `<property state="encrypted">`, `<EncryptedData>`, and secret connection-string keys (`Password`, `AccountKey`, `AccessToken`, `ClientSecret`, etc.) are never indexed or returned; locked encrypted projects are skipped.
 
