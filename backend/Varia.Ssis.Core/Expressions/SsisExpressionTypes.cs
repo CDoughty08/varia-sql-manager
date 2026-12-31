@@ -360,7 +360,7 @@ public readonly record struct SsisValue(SsisDataType DataType, object? RawValue)
     public string FormatDisplay()
     {
         if (RawValue is null) return "NULL";
-        return RawValue switch
+        var display = RawValue switch
         {
             bool b => b ? "True" : "False",
             string s => s,
@@ -379,6 +379,15 @@ public readonly record struct SsisValue(SsisDataType DataType, object? RawValue)
             IFormattable fmt => fmt.ToString(null, CultureInfo.InvariantCulture),
             _ => RawValue.ToString() ?? string.Empty
         };
+        // Native DT_NUMERIC keeps every fractional digit and omits the leading zero.
+        if (DataType.Kind == SsisDataTypeKind.Numeric)
+        {
+            if (display.StartsWith("0.", StringComparison.Ordinal)) return display[1..];
+            if (display.StartsWith("-0.", StringComparison.Ordinal)) return "-" + display[2..];
+        }
+        if (DataType.Kind is SsisDataTypeKind.Decimal or SsisDataTypeKind.Cy && display.Contains('.'))
+            return display.TrimEnd('0').TrimEnd('.');
+        return display;
     }
 
     public static bool TryParseDesignValue(string? raw, SsisDataType dataType, out SsisValue result)
@@ -444,6 +453,7 @@ public readonly record struct SsisValue(SsisDataType DataType, object? RawValue)
                 result = Null(dataType); return false;
             case SsisDataTypeKind.Cy or SsisDataTypeKind.Decimal or SsisDataTypeKind.Numeric:
                 if (trimmed.Length == 0) { result = new SsisValue(dataType, 0m); return true; }
+                if (trimmed.Length > 28 && TryParseSqlDecimal(trimmed, out var exact)) { result = new SsisValue(dataType, exact); return true; }
                 if (decimal.TryParse(trimmed, NumberStyles.Number, CultureInfo.InvariantCulture, out var dec)) { result = new SsisValue(dataType, dec); return true; }
                 if (TryParseSqlDecimal(trimmed, out var sd)) { result = new SsisValue(dataType, sd); return true; }
                 result = Null(dataType); return false;

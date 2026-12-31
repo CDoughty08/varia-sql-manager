@@ -283,7 +283,7 @@ public static class SsisExpressionParser
             return left;
         }
 
-        // Unary: +, -, !, ~, (DT_...) cast (right-associative)
+        // Unary: -, !, ~, (DT_...) cast (right-associative)
         private SsisExprNode ParseUnary()
         {
             if (limitTriggered) return new SsisErrorNode(Current.Start, Current.Length);
@@ -307,7 +307,7 @@ public static class SsisExpressionParser
                 }
             }
 
-            if (Current.Kind == SsisExpressionTokenKind.Operator && Current.Text is "+" or "-" or "!" or "~")
+            if (Current.Kind == SsisExpressionTokenKind.Operator && Current.Text is "-" or "!" or "~")
             {
                 var op = Advance();
                 if (!EnterDepth(op)) return new SsisErrorNode(op.Start, op.Length);
@@ -702,7 +702,8 @@ public static class SsisExpressionParser
                 // In SSIS, decimal literals like 0.00 or 12.34 evaluate as DT_NUMERIC/decimal unless scientific notation
                 if (!upper.Contains('E'))
                 {
-                    if (decimal.TryParse(raw, NumberStyles.Number, CultureInfo.InvariantCulture, out var dec))
+                    // decimal.TryParse silently rounds long fractions, even to zero.
+                    if (PrecisionOf(raw) <= 28 && decimal.TryParse(raw, NumberStyles.Number, CultureInfo.InvariantCulture, out var dec))
                     {
                         var scale = ScaleOf(dec);
                         var precision = Math.Clamp(PrecisionOf(raw), Math.Max(1, scale), 38);
@@ -727,9 +728,9 @@ public static class SsisExpressionParser
                 var isLong = upper.Contains('L');
                 if (unsigned)
                 {
-                    if (ulong.TryParse(body, NumberStyles.Integer, CultureInfo.InvariantCulture, out var u))
+                    if (ulong.TryParse(body, NumberStyles.Integer, CultureInfo.InvariantCulture, out var u) && (isLong || u <= uint.MaxValue))
                     {
-                        if (!isLong && u <= uint.MaxValue) return new SsisLiteralNode(new SsisValue(SsisDataType.UI4, (uint)u), tok.Start, tok.Length);
+                        if (!isLong) return new SsisLiteralNode(new SsisValue(SsisDataType.UI4, (uint)u), tok.Start, tok.Length);
                         return new SsisLiteralNode(new SsisValue(SsisDataType.UI8, u), tok.Start, tok.Length);
                     }
                 }
@@ -737,12 +738,9 @@ public static class SsisExpressionParser
                 {
                     if (!isLong && int.TryParse(body, NumberStyles.Integer, CultureInfo.InvariantCulture, out var i4))
                         return new SsisLiteralNode(SsisValue.FromI4(i4), tok.Start, tok.Length);
-                    if (long.TryParse(body, NumberStyles.Integer, CultureInfo.InvariantCulture, out var i8))
+                    // Decimal integer literals are DT_I4 unless explicitly suffixed with L.
+                    if (isLong && long.TryParse(body, NumberStyles.Integer, CultureInfo.InvariantCulture, out var i8))
                         return new SsisLiteralNode(SsisValue.FromI8(i8), tok.Start, tok.Length);
-                    if (decimal.TryParse(body, NumberStyles.Integer, CultureInfo.InvariantCulture, out var dec))
-                        return new SsisLiteralNode(SsisValue.FromNumeric(dec, Math.Clamp(body.Length, 1, 38), 0), tok.Start, tok.Length);
-                    if (SsisValue.TryParseSqlDecimal(body, out var sd))
-                        return new SsisLiteralNode(SsisValue.FromSqlDecimal(sd, Math.Clamp(body.Length, 1, 38), 0), tok.Start, tok.Length);
                 }
             }
 
