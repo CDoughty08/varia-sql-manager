@@ -336,7 +336,9 @@ If the rename fails or is stopped after SINGLE_USER completed, Varia restores th
 under the new one when MODIFY NAME completed first, and only that: never another session's change. A rename that completed
 before a later step failed still counts, and the message says what was left. After a rename, the database's query windows on
 that server (through any connection to it), the home database of the connections opened in it (New Query on the server), and
-its Database Properties documents follow the new name. MODIFY NAME gives the database a new `create_date` (sys.databases:
+its Database Properties documents follow the new name. Table Designer and Table Properties keep unsaved changes
+and use the new database name when you save or apply. Search Objects updates the database filter.
+MODIFY NAME gives the database a new `create_date` (sys.databases:
 "created or renamed"), so the reply carries its identity under the new name, read just after, and a document with unsaved
 changes takes it, so its Apply is not refused as another database's. When logins default to the old name a warning says how
 many, since they cannot connect without naming a database until their defaults change.
@@ -1607,4 +1609,4 @@ Failures come back as values in the result. Retryable ones can succeed when trie
 | `filePath` | 260 | Characters of a file's path in that list (`sys.master_files.physical_name` is nvarchar(260)) |
 | `blockers` | 8 | Sessions in a database that Delete Object lists (never Varia's own pooled sessions); more set `blockersTruncated` |
 | `blockerChars` | 128 | Characters of each listed session's program and host names |
-| `serverConnections` | 64 | Connections to the same server a database rename's describe names (whatever name each was opened with); their query windows and Database Properties documents follow the new name |
+| `serverConnections` | 64 | Connections to the same server a database rename's describe names (whatever name each was opened with); query tabs, properties, designers and scoped searches follow the new name |
