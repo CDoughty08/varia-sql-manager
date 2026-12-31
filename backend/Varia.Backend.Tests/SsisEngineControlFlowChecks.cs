@@ -9,6 +9,8 @@ using System.Runtime.CompilerServices;
 using System.Xml.Linq;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.Data.SqlClient;
+using Varia.Backend.SsisStudio;
 using Varia.Ssis.Core;
 using Varia.Ssis.Core.Expressions;
 using Varia.Ssis.Engine;
@@ -465,6 +467,23 @@ internal static class SsisEngineControlFlowChecks
             && sb2.Encrypt == Microsoft.Data.SqlClient.SqlConnectionEncryptOption.Mandatory
             && sb2.TrustServerCertificate,
             "SsisOleDbToSqlClientTranslator translates SQLNCLI11 SQL Auth, Encrypt, and TrustServerCertificate");
+
+        foreach (var (provider, tls, mode, trust) in new[]
+        {
+            ("MSOLEDBSQL.1", "Use Encryption for Data=True;Trust Server Certificate=False;", SqlConnectionEncryptOption.Mandatory, false),
+            ("MSOLEDBSQL.1", "Use Encryption for Data=False;Trust Server Certificate=True;", SqlConnectionEncryptOption.Optional, true),
+            ("MSOLEDBSQL19", "Use Encryption for Data=Optional;", SqlConnectionEncryptOption.Optional, false),
+            ("MSOLEDBSQL19.1", "Use Encryption for Data=Mandatory;", SqlConnectionEncryptOption.Mandatory, false),
+            ("MSOLEDBSQL19.1", "Use Encryption for Data=Strict;Trust Server Certificate=False;Encrypt=False;TrustServerCertificate=True;", SqlConnectionEncryptOption.Strict, false),
+            ("MSOLEDBSQL.1", "Encrypt=False;TrustServerCertificate=True;", SqlConnectionEncryptOption.Optional, true),
+        })
+        {
+            var raw = $"Provider={provider};Data Source=sql01;{tls}";
+            var local = new SqlConnectionStringBuilder(SsisOleDbToSqlClientTranslator.Translate(raw).ConnectionString);
+            var test = new SqlConnectionStringBuilder(SsisConnectionSecretHelper.BuildSqlClientConnectionString(raw, null, 15));
+            check(local.Encrypt == mode && local.TrustServerCertificate == trust, $"Local .NET translates {provider} {tls}");
+            check(test.Encrypt == mode && test.TrustServerCertificate == trust, $"Test Connection translates {provider} {tls}");
+        }
 
         var aceRejected = false;
         try
