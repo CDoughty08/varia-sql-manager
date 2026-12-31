@@ -116,6 +116,7 @@ const notCheckedNote = (tabs: readonly SessionTab[]): string => {
   return [sqlServer ? notChecked : '', bigQuery ? notCheckedBigQuery : ''].filter(Boolean).join(' ')
 }
 const queries = (count: number) => count === 1 ? '1 query' : `${count} queries`
+const rollbackOnClose = 'The server rolls back uncommitted work when the session ends. Work already committed is kept.'
 
 /**
  * The prompt for ending these sessions, or undefined when nothing needs asking. Open transactions ask SSMS's question,
@@ -133,8 +134,6 @@ export function sessionPrompt({ action, tabs, location }: SessionPromptRequest, 
   if (jobs.length && !tabs.some(tab => !tab.job && !tab.running && mayBeOpen(tab))) return jobPrompt(action, jobs, tabs.filter(tab => tab.running && !tab.job), closeRunningJob, prices)
   const open = tabs.filter(tab => !tab.running && !tab.job && mayBeOpen(tab)), running = tabs.filter(tab => tab.running)
   if (!open.length && !running.length) return undefined
-  const runningNote = running.length === 1 ? 'The executing query is canceled, and anything it left uncommitted is rolled back.'
-    : running.length ? 'The executing queries are canceled, and anything they left uncommitted is rolled back.' : ''
   if (open.length) {
     const one = open.length === 1, phrase = phrases[action][one ? 0 : 1]
     // A session that could not be checked may have one: asking costs a click, not asking could lose work.
@@ -145,7 +144,7 @@ export function sessionPrompt({ action, tabs, location }: SessionPromptRequest, 
       listed(open, nested),
       unsure ? notCheckedNote(open) : '',
       locked ? 'Read-Only tabs cannot commit. To commit, choose Cancel and unlock the affected tabs.' : anySqlServer ? 'Yes commits every nesting level; No rolls back.' : 'Yes commits; No rolls back.',
-      running.length ? `Still executing:\n${listed(running, () => '')}\n${runningNote}` : ''
+      running.length ? `Still executing:\n${listed(running, () => '')}\nVaria will request cancellation. ${rollbackOnClose}` : ''
     ].filter(Boolean).join('\n\n')
     if (locked) return {
       title: 'Uncommitted transactions', message, detail, defaultId: 1, cancelId: 1,
@@ -162,7 +161,7 @@ export function sessionPrompt({ action, tabs, location }: SessionPromptRequest, 
     message: one ? `${running[0].name} is still executing.` : `${queries(running.length)} are still executing.`,
     detail: [one ? '' : listed(running, () => ''), action === 'disconnect'
       ? `Cancel ${one ? 'it' : 'them'} and disconnect the server? Cancellation does not undo work already committed. If completion cannot be confirmed, the outcome may be unknown and disconnect stops with every tab open.`
-      : `Cancel ${one ? 'it' : 'them'} and ${closes(action)}? Anything ${one ? 'it' : 'they'} left uncommitted is rolled back.`].filter(Boolean).join('\n\n'),
+      : `Cancel ${one ? 'it' : 'them'} and ${closes(action)}? ${rollbackOnClose}`].filter(Boolean).join('\n\n'),
     defaultId: 1, cancelId: 1,
     buttons: [{ label: action === 'disconnect' ? one ? 'Cancel Query and Disconnect' : 'Cancel Queries and Disconnect' : switches(action) ? one ? 'Cancel Query and Switch' : 'Cancel Queries and Switch' : one ? 'Cancel Query and Close' : 'Cancel Queries and Close', answer: 'proceed' },
       { label: switches(action) ? "Don't Switch" : 'Keep Running', answer: 'cancel' }]
@@ -208,7 +207,7 @@ function jobPrompt(action: SessionAction, jobs: readonly SessionTab[], running: 
       title: 'Query executing', message: executing ? `${queries(all.length)} are still executing.` : `${queries(all.length)} are still executing or hold running BigQuery jobs.`,
       detail: [listed(all, tab => tab.job ? jobNote(action, prices)(tab) : ''), action === 'disconnect'
         ? `Cancel them and disconnect the server? Cancellation does not undo work already committed. If a query's completion cannot be confirmed, the outcome may be unknown and disconnect stops with every tab open. ${disconnectNote}`
-        : `Cancel them and ${closes(action)}? Anything they left uncommitted is rolled back.`,
+        : `Cancel them and ${closes(action)}? ${rollbackOnClose}`,
       `With "Leave BigQuery jobs running" checked, the BigQuery jobs carry on instead. ${leaveNote.replace(/^Leave it running lets the job/, 'Each job can then')}`, quitNote].filter(Boolean).join('\n\n'),
       defaultId: 1, cancelId: 1,
       buttons: [{ label: action === 'disconnect' ? 'Cancel Queries and Disconnect' : switches(action) ? 'Cancel Queries and Switch' : one ? 'Cancel Query and Close' : 'Cancel Queries and Close', answer: 'proceed' },

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { estimatedPlanCacheCharacters, estimatedPlanLimits } from '../src/shared/estimated-plans'
-import type { ApiResult, BigQuerySessionInfo, ConnectionInfo, QueryResult, VariaApi } from '../src/shared/contracts'
+import type { ApiResult, BigQuerySessionInfo, ConnectionInfo, QueryMultiResult, QueryResult, VariaApi } from '../src/shared/contracts'
 import type { ClassifiedStatement } from '../src/shared/safety/guardrails'
 import { bigQueryDisconnectedSessionMessage, bigQueryLostSessionMessage, cancelSettleMs, disconnectedSessionMessage, lostSessionMessage, newSessionMessage, QueryService, sessionRequests, stateBudgetMs, type QueryApi } from '../src/renderer/src/services/queries'
 import { BigQuerySpendService } from '../src/renderer/src/bigquery/BigQuerySpendService'
@@ -669,6 +669,7 @@ describe('query orchestration', () => {
   it('marks a run as canceling at once and until it ends, sends one cancel, and takes the mark back when the cancel fails', async () => {
     const f = fixture(), execute = deferred<ApiResult<QueryResult>>(), cancel = deferred<ApiResult<{ cancelled: boolean }>>()
     const announce = vi.fn(), running = () => f.queries.getSnapshot()[f.tab.id].running
+    const notify = f.queries.notify = vi.fn()
     Object.assign(f.results, { announce })
     f.queryApi.execute.mockReturnValueOnce(execute.promise)
     const run = f.queries.execute()
@@ -676,6 +677,7 @@ describe('query orchestration', () => {
     f.queryApi.cancel.mockResolvedValueOnce({ ok: false, error: 'Cancel transport failed.' })
     await f.queries.cancel()
     expect(f.queries.getSnapshot()[f.tab.id].error).toBe('Cancel transport failed.')
+    expect(notify).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/query\.sql could still be running.*Cancel transport failed/))
     expect(running()).not.toHaveProperty('canceling')
     // Nothing found to stop: it can be asked again.
     f.queryApi.cancel.mockResolvedValueOnce({ ok: true, value: { cancelled: false } })
@@ -690,10 +692,28 @@ describe('query orchestration', () => {
     await canceled
     await f.queries.cancel()
     expect(f.queryApi.cancel).toHaveBeenCalledTimes(3)
+    // A cancel can reach the backend before the request it stops. A false acknowledgement is not a failure.
+    expect(notify).toHaveBeenCalledTimes(1)
     expect(running()).toMatchObject({ canceling: true })
     execute.resolve({ ok: true, value: output({ status: 'cancelled' }) })
     await run
     expect(running()).toBeUndefined()
+  })
+  it('ignores a late cancel failure after the tab has started another execution', async () => {
+    const f = fixture(), execute = deferred<ApiResult<QueryResult>>(), next = deferred<ApiResult<QueryResult>>()
+    const cancel = deferred<ApiResult<{ cancelled: boolean }>>(), notify = f.queries.notify = vi.fn()
+    f.queryApi.execute.mockReturnValueOnce(execute.promise).mockReturnValueOnce(next.promise)
+    f.queryApi.cancel.mockReturnValueOnce(cancel.promise)
+    const first = f.queries.execute(), stopping = f.queries.cancel()
+    execute.resolve({ ok: true, value: output() })
+    await first
+    const second = f.queries.execute()
+    cancel.resolve({ ok: false, error: 'Cancel transport failed.' })
+    await stopping
+    expect(notify).not.toHaveBeenCalled()
+    expect(f.queries.getSnapshot()[f.tab.id].error).toBeUndefined()
+    next.resolve({ ok: true, value: output() })
+    await second
   })
   it('retains failed-script partial output and reports transport errors separately', async () => {
     const { queries, queryApi, tab } = fixture()
@@ -1115,7 +1135,51 @@ describe('query orchestration', () => {
     await queries.transactionState(tab.id)
     expect(documents.get(tab.id)?.sessionNotice).toBe('restarted')
   })
-  it('stops waiting for a cancelled query that does not stop, so its session still closes', async () => {
+  it.each(['CANCEL_UNCONFIRMED', 'TIMEOUT', 'STREAM_PROTOCOL'] as const)('keeps an unconfirmed execution visible when a close requested cancellation (%s)', async code => {
+    const { queries, queryApi, tab, documents } = fixture(), pending = deferred<ApiResult<QueryResult>>()
+    queryApi.execute.mockReturnValueOnce(pending.promise)
+    const run = queries.execute()
+    queryApi.confirmSessions.mockResolvedValueOnce({ ok: true, value: 'proceed' })
+    queryApi.cancel.mockImplementationOnce(async () => {
+      const message = 'The server did not confirm that the query stopped.'
+      pending.resolve(code === 'CANCEL_UNCONFIRMED'
+        ? { ok: true, value: output({ status: 'failed', error: { code, message, batchNumber: 1, iteration: 1 } }) }
+        : { ok: false, code, error: message })
+      return { ok: true, value: { cancelled: true } }
+    })
+    await expect(queries.confirmSessions('close', [tab.id])).rejects.toThrow('may still be running')
+    await run
+    expect(documents.get(tab.id)).toBeDefined()
+    // The user can review the failure and choose to close again.
+    expect(await queries.confirmSessions('close', [tab.id])).toEqual(new Map())
+  })
+  it.each(['pending', 'failed', 'commitInDoubt'] as const)('keeps a multi-server tab open when cancellation is unconfirmed (%s)', async outcome => {
+    const { queries, queryApi, documents, connection } = fixture(undefined, async () => {})
+    const pending = deferred<ApiResult<QueryMultiResult>>(), targetKey = crypto.randomUUID()
+    const tab = documents.openMultiQuery({ mode: 'same', sql: 'SELECT 1', targets: [
+      { targetId: targetKey, connectionId: connection.id, database: 'master', enabled: true, provider: 'sqlserver', attachWanted: true }
+    ] })
+    Object.assign(queryApi, { executeMulti: () => pending.promise })
+    const mode = outcome === 'commitInDoubt' ? 'transaction' : 'fireAndForget'
+    const run = queries.executeMulti(tab.id, { mode })
+    queryApi.confirmSessions.mockResolvedValueOnce({ ok: true, value: 'proceed' })
+    queryApi.cancel.mockImplementationOnce(async () => {
+      if (outcome !== 'pending') {
+        pending.resolve({ ok: true, value: { ...output(), mode, status: outcome, targets: [{
+          targetKey, provider: 'sqlserver', label: 'SQL', status: outcome, batchesCompleted: 0, batchesTotal: 1,
+          rowsAffected: -1, elapsedMs: 1, resultSetIds: [], error: { code: 'CANCEL_UNCONFIRMED', message: 'Unconfirmed stop.' }
+        }] } })
+        await run
+      }
+      return { ok: true, value: { cancelled: true } }
+    })
+    await expect(queries.confirmSessions('close', [tab.id])).rejects.toThrow('may still be running')
+    expect(queryApi.cancel).toHaveBeenCalledOnce()
+    expect(documents.get(tab.id)).toBeDefined()
+    if (outcome === 'pending') pending.resolve({ ok: true, value: { ...output(), mode, status: 'cancelled', targets: [] } })
+    await run
+  })
+  it('stops waiting for a query that does not stop, so the backend can close its persistent session', async () => {
     const waited: number[] = []
     const { queries, queryApi, tab } = fixture(undefined, async ms => { waited.push(ms) })
     const pending = deferred<ApiResult<QueryResult>>()

@@ -4,6 +4,7 @@
 
 ### Changes to everyday use
 
+- Cancel and Execution Time-Out now stop T-SQL loops that run before the first result set, including in Multi-Server Query. If SQL Server does not confirm the stop, Varia warns you to check the session before retrying.
 - Document headers keep the end of long server names visible as space narrows. Hover over the title to check the connection and subtitle before acting.
 - Data Viewer opens Save for long Data Flow path names by shortening the suggested export file name. The path label stays intact.
 - BigQuery connections show the exact saved **Maximum Bytes Billed** limit, including fractions of a MiB.

@@ -121,6 +121,8 @@ export const errorCodes = [
   'INVALID_REQUEST', 'INVALID_PARAMS', 'METHOD_NOT_FOUND', 'BUSY', 'CANCELLED', 'SQL_ERROR', 'SMO_ERROR', 'BACKEND_ERROR',
   'NOT_CONNECTED', 'NOT_FOUND', 'NOT_READY', 'DUPLICATE_QUERY', 'SESSION_BUSY', 'SESSION_LOST', 'SESSION_CLOSED', 'SESSION_TARGET',
   'SESSION_LIMIT', 'AUTH_UNSUPPORTED', 'INVALID_SCRIPT',
+  // A forced stop could not confirm that SQL Server ended execution.
+  'CANCEL_UNCONFIRMED',
   // Backend: integrated authentication on Linux and macOS without a usable Kerberos ticket (AUTH_UNSUPPORTED: no GSSAPI library).
   'AUTH_KERBEROS',
   // Backend: a Microsoft Entra sign-in failed or must be repeated; the message says what to do.

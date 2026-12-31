@@ -562,6 +562,7 @@ internal sealed class SqlServerMultiRunner(
                 foreach (var marker in unbatched.Where(marker => marker.Name is not null))
                     nameNotes.Add(ResultNames.Unbatched(marker));
                 namesBegun = true;
+                using var worker = new SqlBatchWorker();
 
                 for (var b = 0; b < batches.Count && failure is null; b++)
                 {
@@ -591,13 +592,12 @@ internal sealed class SqlServerMultiRunner(
                         await using var command = connection.CreateCommand();
                         command.CommandText = batch.Sql;
                         command.CommandTimeout = 0;
-                        var statementStop = new ActionService.StatementStop(command, token);
-                        statementStop.Attach(connection);
+                        var stop = new SqlBatchStop(command, token, () =>
+                            target.Messages.Add(SqlBatchStop.Unconfirmed, MessageKind.Error, targetKey: targetKey, dialect: dialect));
                         SqlDataReader? reader = null;
                         var cutShort = false;
                         try
                         {
-                            using var stop = token.UnsafeRegister(static state => ((ActionService.StatementStop)state!).FromOtherThread(), statementStop);
                             command.StatementCompleted += (_, e) =>
                             {
                                 if (e.RecordCount >= 0)
@@ -608,7 +608,7 @@ internal sealed class SqlServerMultiRunner(
                                 }
                             };
                             token.ThrowIfCancellationRequested();
-                            reader = await command.ExecuteReaderAsync(CommandBehavior.SequentialAccess, CancellationToken.None).ConfigureAwait(false);
+                            reader = await worker.ExecuteAsync(command, token).ConfigureAwait(false);
                             var unread = true;
                             while (true)
                             {
@@ -811,7 +811,7 @@ internal sealed class SqlServerMultiRunner(
                                             currentSet = null;
                                         }
                                     }
-                                    if (!await reader.NextResultAsync(CancellationToken.None).ConfigureAwait(false)) break;
+                                    if (!await worker.NextAsync(reader, token).ConfigureAwait(false)) break;
                                     unread = true;
                                 }
                                 catch (SqlException error) when (!reader.IsClosed && Continues(error, connection))
@@ -832,7 +832,7 @@ internal sealed class SqlServerMultiRunner(
                         }
                         catch (Exception error)
                         {
-                            try { command.Cancel(); } catch (Exception cancel) when (cancel is InvalidOperationException or SqlException) { }
+                            if (reader is not null) await stop.AbortReaderAsync().ConfigureAwait(false);
                             if (error is not SqlException sql || !Continues(sql, connection)) throw;
                             Report(sql);
                             if (currentSet is not null)
@@ -845,8 +845,7 @@ internal sealed class SqlServerMultiRunner(
                         }
                         finally
                         {
-                            if (reader is not null) await reader.DisposeAsync().ConfigureAwait(false);
-                            statementStop.Detach(connection);
+                            await stop.FinishAsync(reader).ConfigureAwait(false);
                         }
 
                         var batchFailed = Raised() != raisedBefore;
@@ -1040,8 +1039,10 @@ internal sealed class SqlServerMultiRunner(
         {
             RecordBatchStats(batchNumber, iteration, ordinalInBatch, hadError: true);
             if (currentSet is not null) currentSet.Incomplete = true;
-            status = "failed";
-            target.Messages.Add(error.Message, MessageKind.Error, targetKey: targetKey, dialect: dialect);
+            var unconfirmed = error.Code == "CANCEL_UNCONFIRMED";
+            commitInDoubt = unconfirmed && isTransaction;
+            status = commitInDoubt ? "commitInDoubt" : "failed";
+            if (!unconfirmed) target.Messages.Add(error.Message, MessageKind.Error, targetKey: targetKey, dialect: dialect);
             failure = new MultiTargetError(error.Code, error.Message, batchNumber > 0 ? batchNumber : null, iteration > 0 ? iteration : null);
         }
         catch (SqlException error)

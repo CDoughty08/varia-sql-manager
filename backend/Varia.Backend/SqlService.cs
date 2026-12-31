@@ -220,6 +220,8 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         private volatile bool superseded;
         private volatile bool abandoned;
         public bool UserCancelled => userCancelled;
+        public bool RunsSqlBatches { get; init; }
+        public bool CancelUnconfirmed { get; set; }
         public Plans.LivePlanTarget? PlanTarget;
         public void Cancel() { userCancelled = true; TryCancel(Source); }
         /// <summary>A BigQuery query's job may be left running (query.cancel with detach); false for every other query.</summary>
@@ -1937,7 +1939,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         }
         Name(args.Database);
         using var cancellation = args.TimeoutSeconds == 0 ? new CancellationTokenSource() : new CancellationTokenSource(TimeSpan.FromSeconds(args.TimeoutSeconds));
-        var running = new RunningQuery(args.ConnectionId, args.SessionId, cancellation);
+        var running = new RunningQuery(args.ConnectionId, args.SessionId, cancellation) { RunsSqlBatches = true };
         // Registered before the script is parsed, so a Stop during parsing finds it; a Stop that came even earlier waits in
         // earlyStops.
         if (!Register(args.QueryId, running)) throw new RequestException("DUPLICATE_QUERY", "This query is already running.");
@@ -1949,6 +1951,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         catch
         {
             queries.TryRemove(new(args.QueryId, running));
+            running.Ended.TrySetResult();
             throw;
         }
         // A CANCEL frame for this request: main's backstop means its deadline passed; any other reason stops it like query.cancel.
@@ -2097,7 +2100,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         {
             sessionEntered = TryBeginSessionRun(args.SessionId, args.QueryId);
             if (!sessionEntered) throw new RequestException("SESSION_BUSY", "A query is already running in this tab.");
-            session = Session(args);
+            session = Session(args, token);
             entered = session.TryEnter();
             if (!entered) throw new RequestException("SESSION_BUSY", "A query is already running in this tab.");
             if (!args.NoSession) TrackerFor(session).AdvanceSequence();
@@ -2192,6 +2195,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
                 nameNotes.Add(ResultNames.Unbatched(marker));
             }
             namesBegun = true;
+            using var worker = new SqlBatchWorker();
             for (var b = 0; b < batches.Count && failure is null; b++)
             {
                 batchNumber = b + 1;
@@ -2224,9 +2228,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
                     // RAISERROR WITH NOWAIT) until they stop, and the batch's later statements run meanwhile; StatementStop
                     // cancels inside the next message instead. So the token reaches no SqlClient call of the batch: SqlClient's
                     // own registration would cancel from another thread too, and the two together deadlock.
-                    var statementStop = new ActionService.StatementStop(command, token);
-                    statementStop.Attach(connection);
-                    using var stop = token.UnsafeRegister(static state => ((ActionService.StatementStop)state!).FromOtherThread(), statementStop);
+                    var stop = new SqlBatchStop(command, token, () => messages.Add(SqlBatchStop.Unconfirmed, MessageKind.Error));
                     command.StatementCompleted += (_, e) => { if (e.RecordCount >= 0) messages.Add(e.RecordCount == 1 ? "(1 row affected)" : "(" + e.RecordCount + " rows affected)"); };
                     SqlDataReader? reader = null;
                     // The token fired before the reader reported the batch's end.
@@ -2240,7 +2242,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
                         if (args.IncludeLivePlan && session.ServerConnectionId is { } serverConnectionId)
                             Volatile.Write(ref running.PlanTarget, new Plans.LivePlanTarget(session.Spid!.Value, serverConnectionId, database, batchNumber, iteration));
                         if (capture?.Started == true) capture.BatchSubmitted(batchNumber, iteration);
-                        reader = await command.ExecuteReaderAsync(System.Data.CommandBehavior.SequentialAccess, CancellationToken.None);
+                        reader = await worker.ExecuteAsync(command, token);
                         // Positioned on a result set not yet read, or on the batch's end.
                         var unread = true;
                         while (true)
@@ -2384,7 +2386,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
                                         currentSet = null;
                                     }
                                 }
-                                if (!await reader.NextResultAsync(CancellationToken.None)) break;
+                                if (!await worker.NextAsync(reader, token)) break;
                                 unread = true;
                             }
                             catch (SqlException error) when (!reader.IsClosed && Continues(error, connection))
@@ -2409,7 +2411,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
                     catch (Exception error)
                     {
                         // Do not drain a failed command into later statements unnecessarily.
-                        try { command.Cancel(); } catch (Exception cancel) when (cancel is InvalidOperationException or SqlException) { }
+                        if (reader is not null) await stop.AbortReaderAsync();
                         if (error is not SqlException sql || !Continues(sql, connection)) throw;
                         // A severity 17 to 19 error before the batch's first result set: SqlClient reads the rest of the batch
                         // inside ExecuteReader, discarding its result sets and delivering its messages, and only then raises
@@ -2426,8 +2428,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
                     }
                     finally
                     {
-                        if (reader is not null) await reader.DisposeAsync();
-                        statementStop.Detach(connection);
+                        await stop.FinishAsync(reader);
                     }
                     // Now and then (about once in 600 of the live check's timed WAITFORs under load) SqlClient ends a cancelled
                     // batch's reader as if the batch had finished and raises no "Operation cancelled", though SQL Server
@@ -2454,6 +2455,13 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
                 status = "completedWithErrors";
                 failure = new("SQL_ERROR", ErrorText([]), first.Batch, first.Iteration);
             }
+        }
+        catch (RequestException error) when (error.Code == "CANCEL_UNCONFIRMED")
+        {
+            running.CancelUnconfirmed = true;
+            if (currentSet is not null) currentSet.Incomplete = true;
+            status = "failed";
+            failure = new(error.Code, Stopped(error.Message), batchNumber, iteration);
         }
         catch (SqlException error)
         {
@@ -2515,7 +2523,6 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
             // Every reader (including a failed or cancelled one) has drained/disposed. Stop before observer reads and session cleanup.
             statisticsSample = statistics?.Finish();
             watch.Stop();
-            queries.TryRemove(args.QueryId, out _);
             try
             {
                 // A set cut short keeps the rows it stored.
@@ -2568,7 +2575,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
                         var state = pendingAbandoned ? System.Data.ConnectionState.Closed : session.Connection.State;
                         // A severity 20 error ends the session even while its connection still reads Open (IsSessionLost).
                         // A session whose initial open never completed (e.g. cancelled mid-open) must always be removed so the next run opens fresh.
-                        var lost = !session.HasOpened || pendingAbandoned || state is System.Data.ConnectionState.Closed or System.Data.ConnectionState.Broken || ended is not null && IsSessionLost(ended, state);
+                        var lost = failure?.Code == "CANCEL_UNCONFIRMED" || !session.HasOpened || pendingAbandoned || state is System.Data.ConnectionState.Closed or System.Data.ConnectionState.Broken || ended is not null && IsSessionLost(ended, state);
                         if (!args.NoSession)
                         {
                             observedSession = session;
@@ -2593,7 +2600,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
                             ((ICollection<KeyValuePair<string, QuerySession>>)sessions).Remove(new(args.SessionId, session));
                             session.Close();
                             // A session that failed to open had no state to lose.
-                            if (session.HasOpened)
+                            if (session.HasOpened && !running.CancelUnconfirmed)
                                 messages.Add("The SQL session closed. The next execution opens a new session; previous SET options and temporary objects will be lost.");
                         }
                         else if (!args.NoSession && observedSession is not null && observedAlive && args.ProbeTransactionFallback)
@@ -2610,6 +2617,8 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
                     finally { session.Exit(); }
                 }
                 if (sessionEntered) EndSessionRun(args.SessionId, args.QueryId);
+                queries.TryRemove(new(args.QueryId, running));
+                running.Ended.TrySetResult();
             }
         }
         var output = messages.Snapshot();
@@ -4468,7 +4477,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         // A rollback is the close itself: SQL Server rolls back what a closed session left open, on its own time. An explicit
         // ROLLBACK would hold this request until the rollback finished, since an attention waits for it too.
         if (args.Transaction == "commit" && sessions.TryGetValue(args.SessionId, out var open)) await CommitAsync(args.SessionId, open, token);
-        return CloseSession(args.SessionId);
+        return await CloseSessionAsync(args.SessionId, token);
     }
 
     /// <summary>Commits the session's transaction before it closes. A commit that fails (an uncommittable error, a script
@@ -4550,14 +4559,26 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         }
     }
 
-    private object CloseSession(string sessionId)
+    private async Task<SessionCloseResult> CloseSessionAsync(string sessionId, CancellationToken token)
     {
-        foreach (var query in queries.Values.Where(query => query.SessionId == sessionId)) query.Cancel();
-        var removed = sessions.TryRemove(sessionId, out var session);
+        var runs = queries.Values.Where(query => query.SessionId == sessionId).ToArray();
+        foreach (var query in runs) query.Cancel();
+        // Pair with Session's cancellation check so a run still opening cannot escape this close.
+        QuerySession? session;
+        lock (sessionGate) sessions.TryRemove(sessionId, out session);
         if (session is not null) TrackerFor(session).ForceClear();
         session?.Close();
+        // Close on an active session only marks it for disposal by Exit. Wait for that handoff, never
+        // for SQL Server to finish undoing a large transaction. A multi-server run owns its own connections.
+        var sql = runs.Where(run => run.RunsSqlBatches).ToArray();
+        if (sql.Length > 0)
+        {
+            try { await Task.WhenAll(sql.Select(run => run.Ended.Task)).WaitAsync(TimeSpan.FromSeconds(8), token); }
+            catch (TimeoutException) { throw new RequestException("CANCEL_UNCONFIRMED", SqlBatchStop.Unconfirmed); }
+            if (sql.Any(run => run.CancelUnconfirmed)) throw new RequestException("CANCEL_UNCONFIRMED", SqlBatchStop.Unconfirmed);
+        }
         // The session's results stay until the renderer closes them (results.close) or its next query replaces them.
-        return new SessionCloseResult(removed);
+        return new SessionCloseResult(session is not null);
     }
 
     private async Task OpenSessionAsync(QuerySession session, CancellationToken token)
@@ -4594,7 +4615,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         }
     }
 
-    private QuerySession Session(QueryArgs args)
+    private QuerySession Session(QueryArgs args, CancellationToken token)
     {
         lock (sessionGate)
         {
@@ -4606,6 +4627,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
                 if (existing.ConnectionId != args.ConnectionId) throw new RequestException("SESSION_TARGET", "Close this query session before selecting another server.");
                 return existing;
             }
+            token.ThrowIfCancellationRequested();
             if (sessions.Count + activeEphemeralSqlConnections >= SessionLimit)
                 throw new RequestException("SESSION_LIMIT", "This query was not executed: " + SessionLimit.ToString("N0", CultureInfo.InvariantCulture) + " query tabs already hold SQL sessions, the most Varia SQL Manager keeps open. "
                     + "Close query tabs you no longer need, or disconnect idle ones (Query > Connection > Disconnect), then execute again.");

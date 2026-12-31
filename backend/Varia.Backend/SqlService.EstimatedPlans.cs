@@ -83,7 +83,7 @@ internal sealed partial class SqlService
     {
         // Session() checks the target, limit and competing requests under the existing ownership lock. The gate also
         // excludes transaction-state reads/commit, and stays held through bounded capture cleanup.
-        var session = Session(new QueryArgs(args.ConnectionId, args.SessionId, args.Database, args.Sql, args.RequestId, 0, 0));
+        var session = Session(new QueryArgs(args.ConnectionId, args.SessionId, args.Database, args.Sql, args.RequestId, 0, 0), token);
         if (!session.TryEnter()) throw new RequestException("SESSION_BUSY", "The query session is busy. Wait for its operation to finish before estimating.");
         try
         {

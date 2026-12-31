@@ -25,6 +25,44 @@ internal static class ActionProgressChecks
         await GatesAsync(check);
         await DrainAsync(check);
         await StatementStopAsync(check);
+        await BatchStopAsync(check);
+    }
+
+    private static async Task BatchStopAsync(Action<bool, string> check)
+    {
+        using var connection = new SqlConnection();
+        using var source = new CancellationTokenSource();
+        using var release = new ManualResetEventSlim();
+        var entered = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var closes = 0;
+        var warnings = 0;
+        var stop = new SqlBatchStop(connection, source.Token, () =>
+        {
+            entered.SetResult(Environment.CurrentManagedThreadId);
+            release.Wait(TimeSpan.FromSeconds(30));
+        }, () => { Interlocked.Increment(ref closes); release.Set(); }, () => warnings++);
+        try
+        {
+            var requestThread = Environment.CurrentManagedThreadId;
+            source.Cancel();
+            var sender = await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            var finishing = stop.FinishAsync(null);
+            check(sender != requestThread && !finishing.IsCompleted, "a blocked attention leaves the request thread free and keeps the connection reserved");
+            stop.Escalate();
+            string? code = null;
+            try { await finishing.WaitAsync(TimeSpan.FromSeconds(10)); }
+            catch (RequestException error) { code = error.Code; }
+            stop.Escalate();
+            check(code == "CANCEL_UNCONFIRMED" && closes == 1 && warnings == 1, "escalation closes just once and never claims cancellation succeeded");
+        }
+        finally { release.Set(); }
+
+        using var settled = new CancellationTokenSource();
+        var next = new SqlBatchStop(connection, settled.Token, () => { }, () => closes++, () => warnings++);
+        await next.FinishAsync(null);
+        settled.Cancel();
+        next.Escalate();
+        check(closes == 1 && warnings == 1, "a queued watchdog cannot close the next batch's session");
     }
 
     /// <summary>A host whose connections open only once released, so a job holds its gates for as long as a check needs.</summary>
