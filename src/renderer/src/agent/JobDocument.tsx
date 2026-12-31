@@ -34,7 +34,7 @@ import ReloadQuestion from './ReloadQuestion'
 import DocumentState, { keptNotice, unreadNotice, useDocumentLive } from './DocumentState'
 import CreateSeveral, { SeveralBanner, SeveralState } from './CreateSeveral'
 import JobCopyChanges, { CopyCompare } from './JobCopyChanges'
-import { jobCopySection, jobLastRun, jobLastRunDuration, type JobDocumentService, type JobDocumentState } from './JobDocumentService'
+import { jobCopySection, jobDocumentText, jobLastRun, jobLastRunDuration, type JobDocumentService, type JobDocumentState } from './JobDocumentService'
 import JobHistory, { jobHistoryCopy, liveEndKey, noLiveStore } from './JobHistory'
 import JobSchedules from './JobSchedules'
 import JobSteps from './JobSteps'
@@ -296,8 +296,8 @@ function StaleCompare({ state, service }: { readonly state: JobDocumentState; re
   const stale = state.stale!
   const conflicts = stale.rows.some(row => row.conflict)
   return <div className="agent-job-stale" role="alert">
-    <p><Icon name="warning" />{agentJobText.stale(state.changes)}</p>
-    <p className="field-note">{agentJobText.staleHint} {conflicts ? agentJobText.staleConflict : agentJobText.staleNoConflict}</p>
+    <p><Icon name="warning" />{stale.explorerChange ? jobDocumentText.changed : agentJobText.stale(state.changes)}</p>
+    <p className="field-note">{!stale.explorerChange && agentJobText.staleHint} {conflicts ? agentJobText.staleConflict : agentJobText.staleNoConflict}</p>
     <table className="agent-table" aria-label="What changed since you opened the job">
       <thead><tr><th scope="col">Field</th><th scope="col">On the server now</th><th scope="col">Yours</th></tr></thead>
       <tbody>{stale.rows.map(row => {
