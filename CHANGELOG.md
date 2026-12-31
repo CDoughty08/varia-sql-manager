@@ -99,6 +99,8 @@
 - **The error mark missing in a narrow output pane:** The Messages tab lost its error mark when the output was narrower than 800 pixels. It now shows a red dot.
 - **BigQuery popovers:** Session and Parameters share a plain frame. Colored borders and glows draw attention to warnings and errors.
 - **Re-run of an expired BigQuery result looking like an error:** Its progress was red, and it said that the query was running while Varia was still estimating it or asking about the cost. The strip now says that the query is being estimated until it runs, in the normal colour. The toolbar says Executing while the query runs, without the numbers of the run before.
+- In SSIS Studio, Save Results As and the two white space commands require a grid. They no longer act on a hidden query.
+- Go to Query, Next Query, Previous Query and Quick Open from a separate query window now show SQL Workbench when you choose a query in the main window.
 - **Keyboard focus lost in the results search:** Choosing Cells, Columns or Both took the focus out of the search box.
 - **No position when searching column names:** The count now says which match you are at, such as "2 of 5".
 - **Columns fading when a search finds nothing:** They now stay as they are.
