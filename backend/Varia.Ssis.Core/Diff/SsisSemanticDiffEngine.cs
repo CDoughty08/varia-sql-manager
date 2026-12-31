@@ -830,7 +830,7 @@ public static class SsisSemanticDiffEngine
                 var valStr = valInt switch { 1 => "Failure", 2 => "Completion", _ => "Success" };
                 var evalStr = evalInt switch { 1 => "Expression", 3 => "ExpressionAndConstraint", 4 => "ExpressionOrConstraint", _ => "Constraint" };
                 var expr = GetDtsAttr(c, "Expression");
-                var logicalAnd = !string.Equals(GetDtsAttr(c, "LogicalAnd"), "False", StringComparison.OrdinalIgnoreCase);
+                var logicalAnd = IsTrueAttr(GetDtsAttr(c, "LogicalAnd"));
                 var disabled = IsTrueAttr(GetDtsAttr(c, "Disabled"));
 
                 var matchKey = !string.IsNullOrWhiteSpace(dtsId)

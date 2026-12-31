@@ -1,0 +1,96 @@
+<?xml version="1.0"?>
+<DTS:Executable xmlns:DTS="www.microsoft.com/SqlServer/Dts"
+  DTS:refId="Package"
+  DTS:CreationDate="12/31/2026 12:15:01 PM"
+  DTS:CreationName="Microsoft.Package"
+  DTS:CreatorComputerName="Fixture"
+  DTS:CreatorName="Varia"
+  DTS:DTSID="{2C3FA450-3767-4CE7-8AA3-5874C3F055EF}"
+  DTS:ExecutableType="Microsoft.Package"
+  DTS:LastModifiedProductVersion="17.0.1000.7"
+  DTS:LocaleID="1033"
+  DTS:ObjectName="Precedence"
+  DTS:ProtectionLevel="0"
+  DTS:VersionGUID="{286DF1C5-7451-43F9-9BAB-9EA86BDAB46D}">
+  <DTS:Property
+    DTS:Name="PackageFormatVersion">8</DTS:Property>
+  <DTS:Variables />
+  <DTS:Executables>
+    <DTS:Executable
+      DTS:refId="Package\Both"
+      DTS:CreationName="STOCK:SEQUENCE"
+      DTS:Description="Both"
+      DTS:DTSID="{9BB294CD-5CE4-4709-81C9-5564CCBB3623}"
+      DTS:ExecutableType="STOCK:SEQUENCE"
+      DTS:LocaleID="-1"
+      DTS:ObjectName="Both">
+      <DTS:Variables />
+      <DTS:Executables />
+    </DTS:Executable>
+    <DTS:Executable
+      DTS:refId="Package\Either"
+      DTS:CreationName="STOCK:SEQUENCE"
+      DTS:Description="Either"
+      DTS:DTSID="{5F223956-97C3-4E35-9218-3F46E1DB7283}"
+      DTS:ExecutableType="STOCK:SEQUENCE"
+      DTS:LocaleID="-1"
+      DTS:ObjectName="Either">
+      <DTS:Variables />
+      <DTS:Executables />
+    </DTS:Executable>
+    <DTS:Executable
+      DTS:refId="Package\Left"
+      DTS:CreationName="STOCK:SEQUENCE"
+      DTS:Description="Left"
+      DTS:DTSID="{F1FB29CF-A505-483F-801A-5890BEFF37FC}"
+      DTS:ExecutableType="STOCK:SEQUENCE"
+      DTS:LocaleID="-1"
+      DTS:ObjectName="Left">
+      <DTS:Variables />
+      <DTS:Executables />
+    </DTS:Executable>
+    <DTS:Executable
+      DTS:refId="Package\Right"
+      DTS:CreationName="STOCK:SEQUENCE"
+      DTS:Description="Right"
+      DTS:DTSID="{C4F44BA5-F993-4994-B7E6-F8441173A242}"
+      DTS:ExecutableType="STOCK:SEQUENCE"
+      DTS:LocaleID="-1"
+      DTS:ObjectName="Right">
+      <DTS:Variables />
+      <DTS:Executables />
+    </DTS:Executable>
+  </DTS:Executables>
+  <DTS:PrecedenceConstraints>
+    <DTS:PrecedenceConstraint
+      DTS:refId="Package.PrecedenceConstraints[Left to Both]"
+      DTS:CreationName=""
+      DTS:DTSID="{EE31DF27-2134-49AC-A135-462F2ECD974E}"
+      DTS:From="Package\Left"
+      DTS:LogicalAnd="True"
+      DTS:ObjectName="Left to Both"
+      DTS:To="Package\Both" />
+    <DTS:PrecedenceConstraint
+      DTS:refId="Package.PrecedenceConstraints[Left to Either]"
+      DTS:CreationName=""
+      DTS:DTSID="{6F515785-8078-4B5D-84BA-925C226E8604}"
+      DTS:From="Package\Left"
+      DTS:ObjectName="Left to Either"
+      DTS:To="Package\Either" />
+    <DTS:PrecedenceConstraint
+      DTS:refId="Package.PrecedenceConstraints[Right to Both]"
+      DTS:CreationName=""
+      DTS:DTSID="{F53C7CD3-EE72-432B-BBEA-D7220B556E18}"
+      DTS:From="Package\Right"
+      DTS:LogicalAnd="True"
+      DTS:ObjectName="Right to Both"
+      DTS:To="Package\Both" />
+    <DTS:PrecedenceConstraint
+      DTS:refId="Package.PrecedenceConstraints[Right to Either]"
+      DTS:CreationName=""
+      DTS:DTSID="{3E3BD365-4522-4150-A2C8-91E6C7B6F644}"
+      DTS:From="Package\Right"
+      DTS:ObjectName="Right to Either"
+      DTS:To="Package\Either" />
+  </DTS:PrecedenceConstraints>
+</DTS:Executable>

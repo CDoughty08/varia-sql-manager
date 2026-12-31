@@ -17,6 +17,7 @@ internal static class SsisSemanticDiffChecks
         try
         {
             TestLayer1AndCanvasOverlays(check);
+            TestConstraintLogicalAnd(check);
             TestLayer2RedactionAndLayer3LanguageDetection(check);
             TestQuotedConnectionStringAndVariableExpressionRedaction(check);
             TestLayer4ComponentHintsAndSecurityBounds(check, tempRoot);
@@ -189,6 +190,35 @@ internal static class SsisSemanticDiffChecks
                 && p.BeforeValue!.Contains("len=50", StringComparison.Ordinal)
                 && p.AfterValue!.Contains("len=200", StringComparison.Ordinal)),
             "Layer 1 detects Data Flow lineageId column metadata change (len 50 -> 200)");
+    }
+
+    private static void TestConstraintLogicalAnd(Action<bool, string> check)
+    {
+        static string Package(string attribute) => $"""
+            <DTS:Executable xmlns:DTS="www.microsoft.com/SqlServer/Dts" DTS:ExecutableType="Microsoft.Package" DTS:ObjectName="Join">
+              <DTS:Executables>
+                <DTS:Executable DTS:refId="Package\A" DTS:ObjectName="A" />
+                <DTS:Executable DTS:refId="Package\B" DTS:ObjectName="B" />
+                <DTS:Executable DTS:refId="Package\Target" DTS:ObjectName="Target" />
+              </DTS:Executables>
+              <DTS:PrecedenceConstraints>
+                <DTS:PrecedenceConstraint DTS:From="Package\A" DTS:To="Package\Target" {attribute} />
+                <DTS:PrecedenceConstraint DTS:From="Package\B" DTS:To="Package\Target" {attribute} />
+              </DTS:PrecedenceConstraints>
+            </DTS:Executable>
+            """;
+
+        foreach (var value in new[] { "False", "0", "True", "1", "-1" })
+        {
+            var diff = SsisSemanticDiffEngine.Compare(SemanticDiffFileKinds.Dtsx, Package(""), Package($"DTS:LogicalAnd=\"{value}\""), "Join.dtsx");
+            var expectAnd = value is "True" or "1" or "-1";
+            var edges = diff.ControlFlowCanvas!.Edges;
+            check(edges.Count == 2 && edges.All(edge => edge.LogicalAnd == expectAnd && edge.DiffStatus == (expectAnd ? "modified" : "unchanged")),
+                $"Constraint canvas treats omitted LogicalAnd as OR when compared with {value}");
+            check(diff.Items.Count == (expectAnd ? 2 : 0) && diff.Items.All(item => item.Category == "constraint"
+                && item.Properties is [{ Path: "LogicalAnd", BeforeValue: "False", AfterValue: "True" }]),
+                $"Constraint diff reports only a change of join semantics when LogicalAnd becomes {value}");
+        }
     }
 
     private static void TestLayer2RedactionAndLayer3LanguageDetection(Action<bool, string> check)
