@@ -515,7 +515,7 @@ export class SsisConnectionsService {
       }
     }
 
-    const encryptMode: NonNullable<ConnectionOptions['encrypt']> = encrypt ? 'mandatory' : 'optional'
+    const encryptMode: NonNullable<ConnectionOptions['encrypt']> = encrypt === 'strict' ? 'strict' : encrypt ? 'mandatory' : 'optional'
 
     const options: Omit<ConnectionOptions, 'password'> = matchedProfile
       ? {

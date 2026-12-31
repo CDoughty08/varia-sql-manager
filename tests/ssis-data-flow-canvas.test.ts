@@ -28,6 +28,7 @@ import {
   placePathPill,
   moveComponentsLayoutOnly,
   renameDataFlowComponent,
+  toComponentEdits,
   type DataFlowModelState
 } from '../src/renderer/src/ssis-studio/canvas/DataFlowGraph'
 import ColumnLineagePanel from '../src/renderer/src/ssis-studio/canvas/ColumnLineagePanel'
@@ -271,6 +272,28 @@ describe('SSIS Data Flow canvas, lineage engine & metadata refresh (PR 3B)', () 
     expect(ssisRefreshMetadataSchema.safeParse({ ...validRefresh, connectionId: 'not-a-uuid' }).success).toBe(false)
     expect(ssisRefreshMetadataSchema.safeParse({ ...validRefresh, trusted: true }).success).toBe(false)
     expect(ssisDataFlowToolbox.length).toBeGreaterThanOrEqual(12)
+  })
+
+  it.each([
+    ['AdoNetSource', 'Source', 'Microsoft.DataReaderSourceAdapter'],
+    ['AdoNetDestination', 'Destination', 'Microsoft.ADONETDestination']
+  ] as const)('saves %s toolbox drops with the SSIS managed adapter identity and legal names', (kind, role, type) => {
+    const task = 'Package\\Flow'
+    const model = { components: [], paths: [], layout: emptyLayout }
+    const first = addDataFlowComponentFromToolbox(model, kind, { x: 0, y: 0 }, task)
+    const second = addDataFlowComponentFromToolbox(first.state, kind, { x: 0, y: 200 }, task)
+    const edits = toComponentEdits(second.state.components)
+    expect(first.created.displayLabel).toBe('ADO.NET ' + role)
+    expect(edits.map(c => c.name)).toEqual(['ADO NET ' + role, 'ADO NET ' + role + ' 1'])
+    for (const edit of edits) {
+      expect(edit.refId).toBe(task + '\\' + edit.name)
+      expect(edit.componentClassId).toBe('Microsoft.ManagedComponentHost')
+      expect(edit.properties).toContainEqual({ name: 'UserComponentTypeName', value: type, dataType: 'System.String' })
+      expect(edit.inputDetails?.map(port => port.name)).toEqual(role === 'Source' ? [] : ['ADO NET Destination Input'])
+      expect(edit.outputDetails?.map(port => port.name)).toEqual(role === 'Source'
+        ? ['ADO NET Source Output', 'ADO NET Source Error Output']
+        : ['ADO NET Destination Error Output'])
+    }
   })
 
   it('builds topological Data Flow scene with column pills, overflow badge, dual ports, and accurate hit-testing', () => {

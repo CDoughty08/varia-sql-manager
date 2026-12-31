@@ -1164,8 +1164,38 @@ try {
   await application.evaluate(({ dialog }) => { dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: false }) })
   console.log('Options checks: with no key store Options says the index is not saved and how to opt in, the three saving settings reach the backend at once, the Memory panel follows, and Clear Saved Search Indexes runs from the palette after its confirmation (Cancel clears nothing).')
 
+  await openOptions()
+  expect(options).not.toBe(page)
+  await search().focus()
+  await expect(search()).toBeFocused()
+  const child = await application.browserWindow(options)
+  await child.evaluate(window => window.close())
+  await closed()
   expect(failures).toEqual([])
-  await close()
+  console.log('Options checks: title-bar close with a focused field returns without a renderer error.')
+
+  await openOptions()
+  expect(options).not.toBe(page)
+  // An uncaught error during teardown would block exit on a native error box. Record it in the
+  // smoke profile so the assertion survives the main process, and let the process finish exiting.
+  const errors = join(profile, 'shutdown-errors.log')
+  await writeFile(errors, '')
+  await application.evaluate(({ dialog }, file) => {
+    const { appendFileSync } = process.getBuiltinModule('node:fs')
+    process.on('uncaughtExceptionMonitor', error => appendFileSync(file, String(error.stack ?? error)))
+    dialog.showErrorBox = (title, message) => appendFileSync(file, title + ' ' + message)
+  }, errors)
+  const main = await application.browserWindow(page)
+  const exited = application.waitForEvent('close', { timeout: 30000 })
+  await main.evaluate(window => { setImmediate(() => window.close()) })
+  if (mac) {
+    await expect.poll(() => page.isClosed()).toBe(true)
+    await application.close()
+  }
+  await exited
+  expect(await readFile(errors, 'utf8')).toBe('')
+  expect(failures).toEqual([])
+  console.log('Options checks: closing the main window with Options open exits cleanly.')
   console.log('Options suite passed.')
 } catch (error) {
   console.error(error)

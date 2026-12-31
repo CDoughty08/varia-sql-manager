@@ -1002,6 +1002,67 @@ describe('ScriptEditorTab', () => {
 })
 
 describe('SsisScriptEditorHost bounds & atomic validation', () => {
+  it('opens Tier A with the Build Script references for the manifest version, keeping paths out of the renderer', async () => {
+    const temp = await mkdtemp(join(tmpdir(), 'varia-script-host-refs-'))
+    try {
+      const canonicalRoot = realpathSync.native(temp)
+      const sourcePath = 'scripts/Task'
+      const folder = join(canonicalRoot, sourcePath)
+      await mkdir(folder, { recursive: true })
+      await writeFile(join(folder, 'ScriptMain.cs'), 'public class ScriptMain {}')
+      const manifest = join(folder, 'varia.script.json')
+      await writeFile(manifest, JSON.stringify({
+        tier: 'tierA', targetServerVersion: 'SQLServer2025',
+        configuredRefDir: 'untrusted', allowlistedReferencePaths: ['untrusted/Microsoft.SqlServer.ScriptTask.dll']
+      }))
+      const names = ['Microsoft.SqlServer.ManagedDTS.dll', 'Microsoft.SqlServer.ScriptTask.dll']
+      const paths = names.map(name => join(canonicalRoot, 'installed', name))
+      const discover = vi.fn(async () => ({ complete: false, resolved: paths.map(filePath => ({ filePath })) }))
+      const open = vi.fn(async () => ({ sessionId: 'sess-ref', version: 1, referenceCount: 2, referenceNames: names }))
+      const host = new SsisScriptEditorHost({
+        backend: { request: discover as never },
+        scriptLang: { state: { status: 'standby' }, request: open as never },
+        registry: { get: () => ({ id: 'project', canonicalRoot, kind: 'project' } as never) },
+        trust: { isTrusted: async () => false }
+      })
+      const input = { projectId: 'project', sourcePath }
+      const view = await host.openScript(input)
+      expect(discover).toHaveBeenCalledExactlyOnceWith('ssisStudio.scripts.discoverRefs', { targetServerVersion: 'SQLServer2025' })
+      expect(open).toHaveBeenCalledWith('scriptLang.openSession', expect.objectContaining({
+        tier: 'tierA', targetServerVersion: 'SQLServer2025', allowlistedReferencePaths: paths, optionalReferences: true
+      }), expect.anything())
+      expect(view.referenceNames).toEqual(names)
+      expect(JSON.stringify(view)).not.toContain('installed')
+      await host.closeSession({ sessionId: view.sessionId })
+      open.mockClear()
+      await writeFile(manifest, JSON.stringify({ tier: 'tierB' }))
+      const tierB = await host.openScript(input)
+      expect(discover).toHaveBeenCalledTimes(1)
+      expect(open).toHaveBeenCalledWith('scriptLang.openSession', expect.not.objectContaining({
+        allowlistedReferencePaths: expect.anything()
+      }), expect.anything())
+      await host.closeSession({ sessionId: tierB.sessionId })
+      await writeFile(manifest, JSON.stringify({ tier: 'tierA' }))
+      discover.mockRejectedValueOnce(new Error('Discovery unavailable'))
+      open.mockClear()
+      const fallback = await host.openScript(input)
+      expect(discover).toHaveBeenLastCalledWith('ssisStudio.scripts.discoverRefs', { targetServerVersion: 'SQLServer2022' })
+      expect(open).toHaveBeenCalledWith('scriptLang.openSession', expect.not.objectContaining({
+        allowlistedReferencePaths: expect.anything()
+      }), expect.anything())
+      await host.closeSession({ sessionId: fallback.sessionId })
+      open.mockClear()
+      discover.mockImplementationOnce(async () => {
+        host.closeSessionsForProject(input.projectId)
+        return { complete: false, resolved: [] }
+      })
+      await expect(host.openScript(input)).rejects.toThrow(/closed while opening/)
+      expect(open).not.toHaveBeenCalled()
+    } finally {
+      await rm(temp, { recursive: true, force: true })
+    }
+  })
+
   it('enforces pre-read byte cap, enumeration file cap, baseDir containment, and validates before writing disk on saveFile', async () => {
     const temp = await mkdtemp(join(tmpdir(), 'varia-script-host-bounds-'))
     try {

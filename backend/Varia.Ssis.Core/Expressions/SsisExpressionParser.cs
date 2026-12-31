@@ -5,7 +5,8 @@ namespace Varia.Ssis.Core.Expressions;
 
 public static class SsisExpressionParser
 {
-    public static SsisExpressionParseResult Parse(string? input, SsisExpressionLimits? limits = null, bool allowAssignment = false)
+    public static SsisExpressionParseResult Parse(string? input, SsisExpressionLimits? limits = null, bool allowAssignment = false,
+        Func<string, bool>? isInputColumn = null)
     {
         var effectiveLimits = limits ?? SsisExpressionLimits.Default;
         var (allTokens, lexDiagnostics) = SsisExpressionLexer.Tokenize(input, effectiveLimits);
@@ -28,7 +29,7 @@ public static class SsisExpressionParser
             return new SsisExpressionParseResult(null, allTokens, diagnostics, []);
         }
 
-        var parser = new ParserState(significant, effectiveLimits, diagnostics, allowAssignment);
+        var parser = new ParserState(significant, effectiveLimits, diagnostics, allowAssignment, isInputColumn);
         var root = parser.ParseRoot();
         return new SsisExpressionParseResult(root, allTokens, diagnostics, parser.References);
     }
@@ -37,7 +38,8 @@ public static class SsisExpressionParser
         List<SsisExpressionToken> tokens,
         SsisExpressionLimits limits,
         List<SsisExpressionDiagnostic> diagnostics,
-        bool allowAssignment)
+        bool allowAssignment,
+        Func<string, bool>? isInputColumn)
     {
         private int index;
         private int depth;
@@ -281,7 +283,7 @@ public static class SsisExpressionParser
             return left;
         }
 
-        // Unary: +, -, !, ~, (DT_...) cast (right-associative)
+        // Unary: -, !, ~, (DT_...) cast (right-associative)
         private SsisExprNode ParseUnary()
         {
             if (limitTriggered) return new SsisErrorNode(Current.Start, Current.Length);
@@ -305,7 +307,7 @@ public static class SsisExpressionParser
                 }
             }
 
-            if (Current.Kind == SsisExpressionTokenKind.Operator && Current.Text is "+" or "-" or "!" or "~")
+            if (Current.Kind == SsisExpressionTokenKind.Operator && Current.Text is "-" or "!" or "~")
             {
                 var op = Advance();
                 if (!EnterDepth(op)) return new SsisErrorNode(op.Start, op.Length);
@@ -343,6 +345,8 @@ public static class SsisExpressionParser
                     Advance();
                     return TrackNode(ParseNumericLiteral(tok));
 
+                case SsisExpressionTokenKind.ColumnRef when isInputColumn is not null
+                    && tok.Text.Equals("[NULL]", StringComparison.OrdinalIgnoreCase) && Peek(1).Text == "(":
                 case SsisExpressionTokenKind.NullKeyword:
                     Advance();
                     if (Current.Kind == SsisExpressionTokenKind.Punctuation && Current.Text == "(")
@@ -365,8 +369,10 @@ public static class SsisExpressionParser
                     var colName = tok.Text.Length >= 2 && tok.Text.StartsWith('[') && tok.Text.EndsWith(']')
                         ? tok.Text[1..^1]
                         : tok.Text.TrimStart('[');
-                    References.Add(new SsisExpressionReference(tok.Text, "Column", colName, IsColumn: true, tok.Start, tok.Length));
-                    return TrackNode(new SsisVariableRefNode(tok.Text, "Column", colName, IsColumn: true, tok.Start, tok.Length));
+                    // SSDT brackets function names in stored Data Flow expressions. [UPPER] by itself is still a column.
+                    if (isInputColumn is not null && Current.Text == "(")
+                        return ParseFunctionCall(tok with { Text = colName });
+                    return ColumnReference(tok, colName);
 
                 case SsisExpressionTokenKind.LineageRef:
                     Advance();
@@ -384,8 +390,8 @@ public static class SsisExpressionParser
                     {
                         return ParseFunctionCall(tok);
                     }
-                    // Bare identifier in SSIS expressions is treated as an unqualified variable/column reference
-                    // or syntax error; emit a clear diagnostic for bare unknown identifier.
+                    if (isInputColumn?.Invoke(tok.Text) == true)
+                        return ColumnReference(tok, tok.Text);
                     diagnostics.Add(new SsisExpressionDiagnostic(
                         SsisExpressionDiagnosticCodes.UnexpectedToken,
                         SsisExpressionDiagnosticSeverity.Error,
@@ -428,6 +434,12 @@ public static class SsisExpressionParser
                         Math.Max(1, tok.Length)));
                     return TrackNode(new SsisErrorNode(tok.Start, Math.Max(1, tok.Length)));
             }
+        }
+
+        private SsisExprNode ColumnReference(SsisExpressionToken token, string name)
+        {
+            References.Add(new SsisExpressionReference(token.Text, "Column", name, IsColumn: true, token.Start, token.Length));
+            return TrackNode(new SsisVariableRefNode(token.Text, "Column", name, IsColumn: true, token.Start, token.Length));
         }
 
         private SsisExprNode ParseFunctionCall(SsisExpressionToken fnTok)
@@ -690,7 +702,8 @@ public static class SsisExpressionParser
                 // In SSIS, decimal literals like 0.00 or 12.34 evaluate as DT_NUMERIC/decimal unless scientific notation
                 if (!upper.Contains('E'))
                 {
-                    if (decimal.TryParse(raw, NumberStyles.Number, CultureInfo.InvariantCulture, out var dec))
+                    // decimal.TryParse silently rounds long fractions, even to zero.
+                    if (PrecisionOf(raw) <= 28 && decimal.TryParse(raw, NumberStyles.Number, CultureInfo.InvariantCulture, out var dec))
                     {
                         var scale = ScaleOf(dec);
                         var precision = Math.Clamp(PrecisionOf(raw), Math.Max(1, scale), 38);
@@ -715,9 +728,9 @@ public static class SsisExpressionParser
                 var isLong = upper.Contains('L');
                 if (unsigned)
                 {
-                    if (ulong.TryParse(body, NumberStyles.Integer, CultureInfo.InvariantCulture, out var u))
+                    if (ulong.TryParse(body, NumberStyles.Integer, CultureInfo.InvariantCulture, out var u) && (isLong || u <= uint.MaxValue))
                     {
-                        if (!isLong && u <= uint.MaxValue) return new SsisLiteralNode(new SsisValue(SsisDataType.UI4, (uint)u), tok.Start, tok.Length);
+                        if (!isLong) return new SsisLiteralNode(new SsisValue(SsisDataType.UI4, (uint)u), tok.Start, tok.Length);
                         return new SsisLiteralNode(new SsisValue(SsisDataType.UI8, u), tok.Start, tok.Length);
                     }
                 }
@@ -725,12 +738,9 @@ public static class SsisExpressionParser
                 {
                     if (!isLong && int.TryParse(body, NumberStyles.Integer, CultureInfo.InvariantCulture, out var i4))
                         return new SsisLiteralNode(SsisValue.FromI4(i4), tok.Start, tok.Length);
-                    if (long.TryParse(body, NumberStyles.Integer, CultureInfo.InvariantCulture, out var i8))
+                    // Decimal integer literals are DT_I4 unless explicitly suffixed with L.
+                    if (isLong && long.TryParse(body, NumberStyles.Integer, CultureInfo.InvariantCulture, out var i8))
                         return new SsisLiteralNode(SsisValue.FromI8(i8), tok.Start, tok.Length);
-                    if (decimal.TryParse(body, NumberStyles.Integer, CultureInfo.InvariantCulture, out var dec))
-                        return new SsisLiteralNode(SsisValue.FromNumeric(dec, Math.Clamp(body.Length, 1, 38), 0), tok.Start, tok.Length);
-                    if (SsisValue.TryParseSqlDecimal(body, out var sd))
-                        return new SsisLiteralNode(SsisValue.FromSqlDecimal(sd, Math.Clamp(body.Length, 1, 38), 0), tok.Start, tok.Length);
                 }
             }
 

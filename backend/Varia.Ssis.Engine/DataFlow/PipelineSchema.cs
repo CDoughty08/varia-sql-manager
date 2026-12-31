@@ -11,6 +11,7 @@ namespace Varia.Ssis.Engine.DataFlow;
 public sealed class PipelineSchema
 {
     private readonly Dictionary<string, int> _byName = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string>? _ambiguousNames;
     private readonly Dictionary<string, int> _byLineageId = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<int, int> _byNumericLineageId = [];
 
@@ -22,9 +23,9 @@ public sealed class PipelineSchema
         {
             var c = columns[i].Index == i ? columns[i] : columns[i] with { Index = i };
             normalized[i] = c;
-            if (!string.IsNullOrEmpty(c.Name))
+            if (!string.IsNullOrEmpty(c.Name) && !_byName.TryAdd(c.Name, i))
             {
-                _byName.TryAdd(c.Name, i);
+                (_ambiguousNames ??= new(StringComparer.OrdinalIgnoreCase)).Add(c.Name);
             }
             if (!string.IsNullOrEmpty(c.LineageId))
             {
@@ -58,6 +59,9 @@ public sealed class PipelineSchema
 
     public bool TryGetOrdinalByName(string name, out int ordinal) =>
         _byName.TryGetValue(name, out ordinal);
+
+    internal bool HasUniqueColumnName(string name) =>
+        _byName.ContainsKey(name) && _ambiguousNames?.Contains(name) != true;
 
     public bool TryGetOrdinalByLineageId(string lineageId, out int ordinal)
     {

@@ -303,7 +303,7 @@ const popouts = new PopoutWindows<BrowserWindow>({
       applyWindowChrome()
     }
   },
-  changed: open => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.setBackgroundThrottling(open === 0 && !testSeams) },
+  changed: open => { if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) mainWindow.webContents.setBackgroundThrottling(open === 0 && !testSeams) },
   parent: () => mainWindow ?? undefined,
   parentFocusSeq: () => mainFocusSeq,
   holdClose: () => closePending && !closeApproved && !!mainWindow && !mainWindow.isDestroyed() && rendererCanConfirm(mainWindow),
