@@ -792,7 +792,7 @@ function reloadCheckpoint(pins?: ReloadPins): Extract<SessionCheckpoint, { kind:
   const session = pins?.session ?? { documents: [], activeIndex: -1 }
   return {
     kind: 'reload', generation: rendererGeneration + 1, sourceGeneration: rendererGeneration,
-    ...encodeReloadSession(sessionInput(session), pins?.recoveryIds ?? [])
+    ...encodeReloadSession(sessionInput(session), pins?.recoveryIds ?? [], id => recovery.reserved(id, rendererGeneration))
   }
 }
 
@@ -2501,7 +2501,10 @@ app.whenReady().then(async () => {
   handle('varia:recovery-take', async (value): Promise<RecoveredDocument> => {
     const generation = pageGeneration, record = await recovery.take(recoveryTakeSchema.parse(value).id, generation)
     if (record.targetId && record.target && isKeptCustomKind(record.kind) && generation === rendererGeneration && generation === pageGeneration) connectionAuthentication.recover(record.targetId, record.target)
-    const file = record.path && !isKeptCustomKind(record.kind) && generation === rendererGeneration ? await files.register(record.path, record.kind, { baseSha256: record.fileSha256 }) : undefined
+    const file = record.path && !isKeptCustomKind(record.kind) && generation === rendererGeneration
+      ? (record.restoredFileId ? files.resumeRecovery(record.restoredFileId, record.path, record.kind, record.fileSha256) : undefined)
+        ?? await files.register(record.path, record.kind, { baseSha256: record.fileSha256 })
+      : undefined
     // A BigQuery copy brings its job key back, with the jobs main still has records of under it, to re-attach to.
     const jobs = record.jobKey ? await jobRecords.load().then(() => restoredJobs(jobRecords.forKeys([record.jobKey!])), () => []) : []
     return { text: record.text, name: record.name, kind: record.kind, eol: record.eol, ...file ? { file } : {}, ...record.provider ? { provider: record.provider } : {},
@@ -2571,7 +2574,7 @@ app.whenReady().then(async () => {
     }
     const restoreFiles = files
     const targets = restoreFiles.targets()
-    const { documents, activeIndex, places, problems } = await restoreSessionDocuments({
+    const { documents: reopened, activeIndex, places, problems } = await restoreSessionDocuments({
       documents: record?.documents ?? [],
       activeIndex: record?.activeIndex ?? -1,
       reopen: document => reopenDocument(document, targets, restoreFiles),
@@ -2586,6 +2589,7 @@ app.whenReady().then(async () => {
       jobsForKey: jobKey => restoredJobs(jobRecords.forKeys([jobKey])),
       cancelled: () => generation !== rendererGeneration
     })
+    const documents = await recovery.bindSession(reopened, generation)
     // The editor groups follow the tabs that reopened; a group whose files are all gone goes.
     const groups = record?.groups ? remapEditorGroups(record.groups, index => places.get(index)) : undefined
     let ssisRestoreToken: string | undefined

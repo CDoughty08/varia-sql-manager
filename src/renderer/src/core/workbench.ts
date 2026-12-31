@@ -787,6 +787,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       if (!pinnedOnly || documents.getSnapshot().documents.some(tab => tab.pinned) || hasPinnedSsisTabs || connectionTargets.getSnapshot().length)
         return keptSession(documents, id => connections.get(id)?.server, {
           pinnedOnly,
+          recoveryId: (id): string => recovery.sessionId(id),
           groups: editorGroups,
           connectionTargets,
           explorerExpansion: () => explorer.savedExpansion(),
@@ -805,8 +806,9 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   })
   const recentFiles = new RecentFilesService(api)
   const recovery = new RecoveryService({
-    api, documents, files, settings, warn: message => commands.reportWarning(message),
+    api, documents, queries, files, settings, warn: message => commands.reportWarning(message),
     server: id => { const connection = connections.get(id); return connection ? connection.displayName || connection.server : undefined },
+    multiServer: id => connections.get(id)?.server,
     ...recoveryTargetBindings(connectionTargets),
     restoredJobs: (tabId, jobs) => queries.restoreJobs(tabId, jobs)
   })
@@ -1446,7 +1448,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     const hasOpenSsisWorkspaces = ssisSnap.workspaces.length > 0 || ssisSnap.workspace.kind !== 'none'
     return reloadSession(documents, id => connections.get(id)?.server, {
       restoreQueries,
-      recoveryId: id => recovery.copyId(id),
+      recoveryId: id => recovery.reloadId(id),
       groups: editorGroups,
       connectionTargets,
       explorerExpansion: () => explorer.savedExpansion(),
@@ -1916,7 +1918,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     files,
     groups: editorGroups,
     connectionTargets,
-    resumeRecovery: (tabId, id) => recovery.resume(tabId, id),
+    resumeRecovery: (tabId, id, state) => recovery.resumeSession(tabId, id, state),
     restoredJobs: (tabId, jobs) => queries.restoreJobs(tabId, jobs),
     restoreWorkspace: next => { if (next === 'ssis') workspace.switchTo('ssis') },
     restoreSsisSession: payload => restoreSsisSession(payload, {

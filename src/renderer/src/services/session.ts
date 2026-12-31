@@ -88,7 +88,8 @@ const associations = (documents: readonly QueryDocument[]) => JSON.stringify(doc
  * With editor groups, the documents are in group order, and the groups they are in are kept by each one's place.
  */
 export function keptSession(documents: Pick<DocumentService, 'getSnapshot' | 'getModel' | 'isFilling'> & Partial<Pick<DocumentService, 'getText' | 'keepCustom' | 'closeRefusal' | 'editRevision' | 'queryPositions'>>, server: (connectionId: string) => string | undefined,
-  { budget = sessionLimits.totalBytes - sessionLimits.slackBytes, pinnedOnly = false, groups, connectionTargets, explorerExpansion, assertConnectionsReady, cache, activeWorkspace, ssisActiveSolutionId, ssisDocuments, ssisGroups, hasOpenSsisWorkspaces }: {
+  { budget = sessionLimits.totalBytes - sessionLimits.slackBytes, pinnedOnly = false, groups, connectionTargets, explorerExpansion, assertConnectionsReady, cache, recoveryId, activeWorkspace, ssisActiveSolutionId, ssisDocuments, ssisGroups, hasOpenSsisWorkspaces }: {
+    recoveryId?: (tabId: string) => string | undefined
     budget?: number; pinnedOnly?: boolean; groups?: Pick<EditorGroupService, 'capture'>; connectionTargets?: Pick<ConnectionTargetService, 'exportWorkspace'>
     /** Object Explorer's expanded nodes per target (`ExplorerService.savedExpansion`), kept with the workspace for the next start. */
     explorerExpansion?: () => ReadonlyMap<string, readonly string[] | null>
@@ -272,6 +273,8 @@ export function keptSession(documents: Pick<DocumentService, 'getSnapshot' | 'ge
         ...targetId ? { targetId, attachWanted: document.attachWanted ?? !!document.connectionId } : {}, ...bigQuery ? { provider: 'bigquery' as const, ...document.jobKey ? { jobKey: document.jobKey } : {} } : {}
       }
     }
+    const copy = recoveryId?.(document.id)
+    if (copy) meta = { ...meta, recoveryId: copy }
     const cacheKey = cache && documents.editRevision ? JSON.stringify(['text', documents.editRevision(document.id), needsText, document.file?.path ?? '', meta]) : undefined
     const hit = cacheKey ? cache!.get(document.id) : undefined
     let entry: SessionDocumentWrite
@@ -356,7 +359,7 @@ export interface SessionRestoreOptions {
   /** Where the reopened tabs go back into their editor groups. */
   readonly groups?: Pick<EditorGroupService, 'restore'>
   readonly connectionTargets?: Pick<ConnectionTargetService, 'restore'>
-  readonly resumeRecovery?: (tabId: string, recoveryId: string) => void
+  readonly resumeRecovery?: (tabId: string, recoveryId: string, state?: RestoredSession['documents'][number]['recoveryState']) => void
   /** A reopened BigQuery tab's jobs, to re-attach to once it connects (QueryService.restoreJobs). */
   readonly restoredJobs?: (tabId: string, jobs: NonNullable<RestoredSession['documents'][number]['jobs']>) => void
   /** Restores the previously active main-window workspace (`'sql' | 'ssis'`). */
@@ -409,7 +412,7 @@ export async function restoreSession({ api, documents, files, groups, connection
           const open = document.file ? documents.getSnapshot().documents.find(tab => tab.file?.id === document.file?.id) : undefined
           const id = open?.id ?? documents.reopen(document).id
           if (open && document.pinned) documents.setPinned(id, true)
-          if (!open && document.recoveryId) resumeRecovery?.(id, document.recoveryId)
+          if (!open && document.recoveryId) resumeRecovery?.(id, document.recoveryId, document.recoveryState)
           if (!open && document.jobs?.length) restoredJobs?.(id, document.jobs)
           if (!open) opened++
           ids[index] = id
