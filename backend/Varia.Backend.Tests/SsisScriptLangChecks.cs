@@ -6,6 +6,7 @@ using System.Text.Json;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Varia.Backend.Protocol;
+using Varia.Backend.SsisStudio;
 using Varia.Ssis.Core;
 using Varia.Ssis.Core.Scripts;
 using Varia.Ssis.ScriptLangHost;
@@ -969,6 +970,24 @@ static class SsisScriptLangChecks
             var refProvider = new DefaultScriptReferenceProvider();
             using var engine = new ScriptLangWorkspaceEngine(refProvider, defaultOperationTimeout: ScriptLangTestLimits.ColdCompile);
 
+            // Discovery can race a removal, or return an installed DLL under a junction.
+            // The editor should still load every safe reference and skip only the rejected paths.
+            File.Copy(dllPath, Path.Combine(realSub, "Microsoft.SqlServer.ScriptTask.dll"));
+            var partial = await engine.OpenSessionAsync(new ScriptLangOpenSessionRequest(
+                ProjectName: "PartialDiscovery",
+                Files: [new ScriptLangFileInput("ScriptMain.cs", "public sealed class U {}")],
+                AllowlistedReferencePaths: [
+                    Path.Combine(realSub, "Microsoft.SqlServer.DTSRuntimeWrap.dll"),
+                    Path.Combine(linkParent, "nested", "Microsoft.SqlServer.ScriptTask.dll"),
+                    dllPath],
+                OptionalReferences: true));
+            check(partial.ReferenceNames.Contains("Microsoft.SqlServer.ManagedDTS.dll")
+                && !partial.ReferenceNames.Contains("Microsoft.SqlServer.DTSRuntimeWrap.dll")
+                && !partial.ReferenceNames.Contains("Microsoft.SqlServer.ScriptTask.dll")
+                && refProvider.CachedExternalReferenceCount == 1,
+                "Optional references keep the editor open with safe metadata only after a missing DLL and a blocked junction");
+            engine.CloseSession(new ScriptLangCloseSessionRequest(partial.SessionId));
+
             var s1 = await engine.OpenSessionAsync(new ScriptLangOpenSessionRequest(
                 ProjectName: "CacheV1",
                 Files: [new ScriptLangFileInput("ScriptMain.cs", "public sealed class U { public int Go() => Varia.TestDts.DtsMarkerV1.Ping(); }")],
@@ -1124,7 +1143,14 @@ static class SsisScriptLangChecks
             // Emit clean-room allowlisted SSIS Tier A metadata stubs so Roslyn validates every Tier A starter + *.g.cs wrapper.
             var stubDir = Path.Combine(tempRoot, "ssis-stubs");
             Directory.CreateDirectory(stubDir);
-            var tierAStubPaths = EmitTierASsisMetadataStubs(stubDir);
+            var emitted = EmitTierASsisMetadataStubs(stubDir);
+            var refs = DiscoverScriptRefsHandler.ToResult(SsisReferenceAssemblyLocator.Discover(
+                SsisTargetServerVersion.SqlServer2022,
+                new SsisReferenceDiscoveryOptions(ConfiguredRefDir: stubDir, AllowSyntheticStubs: true, SearchLocalWindowsSql: false)));
+            var tierAStubPaths = refs.Resolved.Select(r => r.FilePath).ToList();
+            check(refs.Complete && tierAStubPaths.All(File.Exists)
+                && emitted.Select(Path.GetFileName).Order().SequenceEqual(tierAStubPaths.Select(Path.GetFileName).Order()),
+                "Build reference discovery returns all six Tier A metadata paths to Main");
 
             using var tierAEngine = new ScriptLangWorkspaceEngine(defaultOperationTimeout: ScriptLangTestLimits.ColdCompile);
 
@@ -1161,6 +1187,15 @@ static class SsisScriptLangChecks
                 var errors = diags.Items.Where(d => d.Severity == "error").ToList();
                 check(errors.Count == 0,
                     $"Tier A ScriptTask starter (withVars={withVars}) compiles with 0 Roslyn errors ({string.Join("; ", errors.Select(e => $"{e.Id}:{e.Message}"))})");
+                var lines = starter.Single().Content.Split('\n');
+                var line = Array.FindIndex(lines, text => text.Contains("Dts.TaskResult", StringComparison.Ordinal));
+                lines[line] = "            Dts.";
+                await tierAEngine.UpdateDocumentAsync(new ScriptLangUpdateDocumentRequest(
+                    sess.SessionId, ScriptLangLimits.PrimaryProjectId, "ScriptMain.cs", string.Join('\n', lines)));
+                var completion = await tierAEngine.CompleteAsync(new ScriptLangPositionRequest(
+                    sess.SessionId, ScriptLangLimits.PrimaryProjectId, "ScriptMain.cs", line + 1, lines[line].Length + 1));
+                check(completion.Items.Any(item => item.Label == "TaskResult") && completion.Items.Any(item => item.Label == "Variables"),
+                    $"Tier A ScriptTask starter (withVars={withVars}) completes Dts. using discovered references");
                 tierAEngine.CloseSession(new ScriptLangCloseSessionRequest(sess.SessionId));
             }
 

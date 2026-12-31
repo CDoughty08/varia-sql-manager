@@ -317,7 +317,7 @@ public sealed class DerivedColumnOperator : IPipelineOperator
                 var targetCol = outSchema[targetOrd];
                 var errDisp = PipelineTypeConverter.ParseDisposition(PipelineSchema.GetUnknownAttr(ic, "errorRowDisposition"), targetCol.ErrorRowDisposition);
                 var truncDisp = PipelineTypeConverter.ParseDisposition(PipelineSchema.GetUnknownAttr(ic, "truncationRowDisposition"), targetCol.TruncationRowDisposition);
-                var parsed = ParseOrThrow(expr, context.Component.Name, targetCol.Name);
+                var parsed = ParseOrThrow(expr, inputSchema, context.Component.Name, targetCol.Name);
                 rules.Add(new CompiledRule(targetOrd, targetCol.NumericLineageId, targetCol.DataType, errDisp, truncDisp, parsed, CompiledBatchExpression.TryCompile(parsed.Root, inputSchema)));
             }
         }
@@ -337,7 +337,7 @@ public sealed class DerivedColumnOperator : IPipelineOperator
                     continue;
                 }
                 var targetCol = outSchema[targetOrd];
-                var parsed = ParseOrThrow(expr, context.Component.Name, targetCol.Name);
+                var parsed = ParseOrThrow(expr, inputSchema, context.Component.Name, targetCol.Name);
                 rules.Add(new CompiledRule(targetOrd, targetCol.NumericLineageId, targetCol.DataType, targetCol.ErrorRowDisposition, targetCol.TruncationRowDisposition, parsed, CompiledBatchExpression.TryCompile(parsed.Root, inputSchema)));
             }
         }
@@ -345,9 +345,9 @@ public sealed class DerivedColumnOperator : IPipelineOperator
         return rules;
     }
 
-    private static SsisExpressionParseResult ParseOrThrow(string expression, string componentName, string colName)
+    private static SsisExpressionParseResult ParseOrThrow(string expression, PipelineSchema inputSchema, string componentName, string colName)
     {
-        var parsed = SsisExpressionEngine.Parse(expression);
+        var parsed = RowExpressionScope.Parse(expression, inputSchema);
         if (parsed.HasErrors || parsed.Root is null)
         {
             var err = parsed.Diagnostics.FirstOrDefault(d => d.Severity == SsisExpressionDiagnosticSeverity.Error)?.Message

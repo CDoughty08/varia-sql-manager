@@ -78,6 +78,7 @@ export interface RunBarProps {
   readonly onToggleHeatMap?: () => void
   readonly onOpenImportSsisDb?: () => void
   readonly onToggleTimeline?: () => void
+  readonly onRestartWindowsHost?: () => void
   readonly onRunPackage: () => void
   readonly onRunSelected: () => void
   readonly onValidatePackage?: () => void
@@ -188,6 +189,7 @@ export default function RunBar({
   onToggleHeatMap,
   onOpenImportSsisDb,
   onToggleTimeline,
+  onRestartWindowsHost,
   onRunPackage,
   onRunSelected,
   onValidatePackage,
@@ -495,6 +497,19 @@ export default function RunBar({
       <Icon name="debug-stop" />
       <span {...overflowLabel(3)}>Stop</span>
     </button>
+
+    {onRestartWindowsHost && <button
+      type="button"
+      {...overflowItem}
+      className="ui-button ssis-run-btn"
+      data-control-variant="secondary"
+      aria-label="Restart Windows Host"
+      title="Restart Windows Host for the next request without rerunning this package."
+      onClick={onRestartWindowsHost}
+    >
+      <Icon name="debug-restart" />
+      <span {...overflowLabel(2)}>Restart Windows Host</span>
+    </button>}
 
     {onValidatePackage && <button
       type="button"

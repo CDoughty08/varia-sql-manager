@@ -2,6 +2,7 @@ import { editorGroupLimits } from '../../../shared/editor-groups'
 import { documentProvider, isQueryDocument, isTextDocument, type QueryTab } from '../documents'
 import type { CommandArgs, Disposable } from '../core/types'
 import { windows } from '../core/windows'
+import { revealQueryWorkspace } from '../services/workspace'
 import { queryHintActions } from '../editor/query-hint-actions'
 import type { Workbench } from '../core/workbench'
 import { triggerEditorAction } from '../editor/actions'
@@ -35,7 +36,8 @@ interface SharedTabDocs {
  * Document & editor-group commands: Monaco action wrappers, word wrap, insert or overtype, workspace-aware moving
  * between open documents in tab order, pinning, and editor groups' splits and moves (docs/editor-groups.md).
  */
-export function editorContribution({ commands, documents, editorOptions, editorGroups, inputMode, tabRename, ssisDocuments, ssisEditorGroups, queryHints }: Pick<Workbench, 'commands' | 'documents' | 'editorOptions' | 'editorGroups' | 'inputMode' | 'tabRename'> & {
+export function editorContribution({ commands, documents, workspace, editorOptions, editorGroups, inputMode, tabRename, ssisDocuments, ssisEditorGroups, queryHints }: Pick<Workbench, 'commands' | 'documents' | 'editorOptions' | 'editorGroups' | 'inputMode' | 'tabRename'> & {
+  readonly workspace?: Workbench['workspace']
   readonly queryHints?: Workbench['queryHints']
   readonly ssisDocuments?: Workbench['ssisDocuments']
   readonly ssisEditorGroups?: Workbench['ssisEditorGroups']
@@ -65,6 +67,7 @@ export function editorContribution({ commands, documents, editorOptions, editorG
     const index = Math.max(0, list.findIndex(document => document.id === activeId))
     const next = list[(index + delta + list.length) % list.length].id, fromTab = groups.focusedDocument() !== undefined
     const crossedWindow = groups.windowOf(activeId) !== groups.windowOf(next), follow = ssis && documentHasKeyboard()
+    if (!ssis) revealQueryWorkspace(workspace, editorGroups, next)
     docs.activate(next)
     if (fromTab) groups.focusTab(next)
     else if (follow) groups.focusDocument(next)
@@ -78,6 +81,7 @@ export function editorContribution({ commands, documents, editorOptions, editorG
     if (target === undefined) return
     const fromTab = groups.focusedDocument() !== undefined
     const crossedWindow = groups.windowOf(activeId) !== groups.windowOf(target), follow = ssis && documentHasKeyboard()
+    if (!ssis) revealQueryWorkspace(workspace, editorGroups, target)
     docs.activate(target)
     if (fromTab) groups.focusTab(target)
     else if (follow) groups.focusDocument(target)

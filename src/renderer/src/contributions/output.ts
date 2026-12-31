@@ -303,11 +303,16 @@ export function outputContribution({ commands, results, queries, menuTargets, do
     }
   })
   // Live and standalone grids share the Options choice. Never treat a stale query address as a global change.
-  const ssisWhitespace = (args?: CommandArgs) => !args?.target && args?.tabId === undefined &&
-    args?.outputQueryId === undefined && args?.outputEntry === undefined && commands.effectiveWorkspace(args) === 'ssis'
+  // In SSIS Studio only a focused or explicitly addressed grid owns these commands. Keep a
+  // missing target empty during capture so it cannot borrow an off-screen query or its prompt.
+  const missingSsisGrid = (args?: CommandArgs) => {
+    if (args?.tabId || commands.effectiveWorkspace(args) !== 'ssis') return false
+    const view = commandView(menuTargets, args)?.view
+    return view !== 'live' && view !== 'grid'
+  }
   const whitespaceTarget = (args?: CommandArgs) => {
     const shared = { id: undefined, current: settings.getSnapshot().values['queryResults.grid.whitespace'] }
-    if (ssisWhitespace(args)) return shared
+    if (missingSsisGrid(args)) return
     const view = commandView(menuTargets, args)
     if (view?.view === 'live') return shared
     if (view?.bare) return outputRun(sources, args, view) ? shared : undefined
@@ -320,7 +325,7 @@ export function outputContribution({ commands, results, queries, menuTargets, do
   }
   const whitespaceCommand = (mode: 'spaces' | 'all') => ({
     // Use the same empty owner as a live grid so a hidden SQL query's prompt cannot intercept the command.
-    capture: (args?: CommandArgs) => ssisWhitespace(args) ? { ...args, tabId: '' } : capture(args),
+    capture: (args?: CommandArgs) => missingSsisGrid(args) ? { ...args, tabId: '' } : capture(args),
     when: (args?: CommandArgs) => !!whitespaceTarget(args),
     targetState: (args?: CommandArgs) => {
       const current = whitespaceTarget(args)?.current
@@ -387,6 +392,7 @@ export function outputContribution({ commands, results, queries, menuTargets, do
   const canSearchTab = (run: ReturnType<typeof searchRun>) => !!run && !(tabs(run.tabId) && isSummaryActive(run.tab))
   /** A grid button or menu names the exact result. Else use that query's focused grid (or its first in Stacked). */
   const saveTarget = (args?: CommandArgs): { tabId: string; key: string } | { live: LiveOutput } | { reason: string | undefined } => {
+    if (missingSsisGrid(args)) return { reason: 'Select a result grid first.' }
     const live = liveOf(args)
     if (live) return live.hasRows() && (live.canSave?.() ?? true) ? { live } : { reason: undefined }
     const run = outputRun(sources, args)
@@ -677,7 +683,7 @@ export function outputContribution({ commands, results, queries, menuTargets, do
       }
     }),
     commands.register('output.saveResultsAs', {
-      capture: args => captureTool(sources, args, 'first'),
+      capture: args => missingSsisGrid(args) ? { ...args, tabId: '' } : captureTool(sources, args, 'first'),
       unavailable: args => { const target = saveTarget(args); return 'reason' in target ? target.reason : undefined },
       when: args => !('reason' in saveTarget(args)),
       run: async args => {

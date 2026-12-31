@@ -188,7 +188,7 @@ public sealed class ScriptLangWorkspaceEngine : IDisposable
         {
             ct.ThrowIfCancellationRequested();
             var resolvedRefs = referenceProvider.ResolveReferences(
-                new ScriptReferenceRequest(tier, tfm, request.TargetServerVersion, allowlistedRefs),
+                new ScriptReferenceRequest(tier, tfm, request.TargetServerVersion, allowlistedRefs, request.OptionalReferences),
                 ct);
 
             var totalFiles = 0;

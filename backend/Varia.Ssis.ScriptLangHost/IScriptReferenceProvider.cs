@@ -7,7 +7,8 @@ public sealed record ScriptReferenceRequest(
     string Tier,
     string TargetFramework,
     string? TargetServerVersion,
-    IReadOnlyList<string> AllowlistedReferencePaths);
+    IReadOnlyList<string> AllowlistedReferencePaths,
+    bool OptionalReferences = false);
 
 public sealed record ScriptReferenceResolution(
     IReadOnlyList<MetadataReference> References,
@@ -195,26 +196,33 @@ public sealed class DefaultScriptReferenceProvider : IScriptReferenceProvider
         foreach (var rawPath in request.AllowlistedReferencePaths)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            string fullPath;
             try
             {
-                fullPath = ScriptLangPathGuard.ValidateAllowlistedReferencePath(rawPath, AllowlistedExternalAssemblies);
+                var fullPath = ScriptLangPathGuard.ValidateAllowlistedReferencePath(rawPath, AllowlistedExternalAssemblies);
+                var fileName = Path.GetFileName(fullPath);
+                if (seen.Contains(fileName))
+                {
+                    continue;
+                }
+
+                references.Add(LoadOrGetCachedExternalReference(fullPath));
+                names.Add(fileName);
+                seen.Add(fileName);
             }
             catch (ScriptLangException ex) when (ex.Code is ScriptLangErrorCodes.NotFound or ScriptLangErrorCodes.ReferenceForbidden)
             {
                 TryEvictPath(rawPath);
-                throw;
+                // Installed metadata is optional for editing. Explicit references remain strict.
+                if (!request.OptionalReferences)
+                {
+                    throw;
+                }
             }
-
-            var fileName = Path.GetFileName(fullPath);
-            if (!seen.Add(fileName))
+            catch (Exception ex) when (request.OptionalReferences && ex is IOException or UnauthorizedAccessException)
             {
-                continue;
+                // The file can disappear or become unreadable after path validation.
+                TryEvictPath(rawPath);
             }
-
-            var reference = LoadOrGetCachedExternalReference(fullPath);
-            references.Add(reference);
-            names.Add(fileName);
         }
 
         return new ScriptReferenceResolution(references, names);

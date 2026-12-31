@@ -1,0 +1,132 @@
+<!-- Extracted from an SSIS 17 package written by Application.SaveToXml. Each group uses native enum values 0, 1 and 2. -->
+<Enumerators xmlns:DTS="www.microsoft.com/SqlServer/Dts">
+  <DTS:ForEachEnumerator
+    DTS:CreationName="Microsoft.ForEachADOEnumerator"
+    DTS:DTSID="{7B501985-504F-4186-839C-B3C9E2116849}"
+    DTS:ObjectName="{7B501985-504F-4186-839C-B3C9E2116849}">
+    <DTS:ObjectData>
+      <FEEADO
+        EnumType="EnumerateTables"
+        VarName="User::Rows" />
+    </DTS:ObjectData>
+  </DTS:ForEachEnumerator>
+  <DTS:ForEachEnumerator
+    DTS:CreationName="Microsoft.ForEachADOEnumerator"
+    DTS:DTSID="{6C373E08-3227-4202-88C9-54CFE5019C50}"
+    DTS:ObjectName="{6C373E08-3227-4202-88C9-54CFE5019C50}">
+    <DTS:ObjectData>
+      <FEEADO
+        EnumType="EnumerateAllRows"
+        VarName="User::Rows" />
+    </DTS:ObjectData>
+  </DTS:ForEachEnumerator>
+  <DTS:ForEachEnumerator
+    DTS:CreationName="Microsoft.ForEachADOEnumerator"
+    DTS:DTSID="{3B584999-03C9-46E0-A3CF-BAE4492391FE}"
+    DTS:ObjectName="{3B584999-03C9-46E0-A3CF-BAE4492391FE}">
+    <DTS:ObjectData>
+      <FEEADO
+        EnumType="EnumerateRowsInFirstTable"
+        VarName="User::Rows" />
+    </DTS:ObjectData>
+  </DTS:ForEachEnumerator>
+  <DTS:ForEachEnumerator
+    DTS:CreationName="Microsoft.ForEachFileEnumerator"
+    DTS:DTSID="{F89CA1D3-C8F5-4D5A-B7C1-16456C0D6481}"
+    DTS:ObjectName="{F89CA1D3-C8F5-4D5A-B7C1-16456C0D6481}">
+    <DTS:ObjectData>
+      <ForEachFileEnumeratorProperties>
+        <FEFEProperty
+          Folder="C:\Input" />
+        <FEFEProperty
+          FileSpec="orders_*.csv" />
+        <FEFEProperty
+          FileNameRetrievalType="0" />
+        <FEFEProperty
+          Recurse="-1" />
+      </ForEachFileEnumeratorProperties>
+    </DTS:ObjectData>
+  </DTS:ForEachEnumerator>
+  <DTS:ForEachEnumerator
+    DTS:CreationName="Microsoft.ForEachFileEnumerator"
+    DTS:DTSID="{ED094227-B8C3-4EED-9EA5-74C03D3D26E7}"
+    DTS:ObjectName="{ED094227-B8C3-4EED-9EA5-74C03D3D26E7}">
+    <DTS:ObjectData>
+      <ForEachFileEnumeratorProperties>
+        <FEFEProperty
+          Folder="C:\Input" />
+        <FEFEProperty
+          FileSpec="orders_*.csv" />
+        <FEFEProperty
+          FileNameRetrievalType="1" />
+        <FEFEProperty
+          Recurse="-1" />
+      </ForEachFileEnumeratorProperties>
+    </DTS:ObjectData>
+  </DTS:ForEachEnumerator>
+  <DTS:ForEachEnumerator
+    DTS:CreationName="Microsoft.ForEachFileEnumerator"
+    DTS:DTSID="{F6EDF7EB-00F4-4F14-8DAB-D47D2E991718}"
+    DTS:ObjectName="{F6EDF7EB-00F4-4F14-8DAB-D47D2E991718}">
+    <DTS:ObjectData>
+      <ForEachFileEnumeratorProperties>
+        <FEFEProperty
+          Folder="C:\Input" />
+        <FEFEProperty
+          FileSpec="orders_*.csv" />
+        <FEFEProperty
+          FileNameRetrievalType="2" />
+        <FEFEProperty
+          Recurse="-1" />
+      </ForEachFileEnumeratorProperties>
+    </DTS:ObjectData>
+  </DTS:ForEachEnumerator>
+  <DTS:ForEachEnumerator
+    DTS:CreationName="Microsoft.ForEachNodeListEnumerator"
+    DTS:DTSID="{42B0D670-2020-4BB6-87AF-8D118FE9CF05}"
+    DTS:ObjectName="{42B0D670-2020-4BB6-87AF-8D118FE9CF05}">
+    <DTS:ObjectData>
+      <FEENODELIST
+        EnumerationType="NodeText"
+        OuterXPathSourceType="DirectInput"
+        OuterXPathString="//Order"
+        InnerElementType="NodeText"
+        InnerXPathSourceType="DirectInput"
+        InnerXPathString=""
+        SourceType="FileConnection"
+        SourceDocument="InputXmlFile" />
+    </DTS:ObjectData>
+  </DTS:ForEachEnumerator>
+  <DTS:ForEachEnumerator
+    DTS:CreationName="Microsoft.ForEachNodeListEnumerator"
+    DTS:DTSID="{CAF6F3CA-902D-41FD-93D8-925110421FB8}"
+    DTS:ObjectName="{CAF6F3CA-902D-41FD-93D8-925110421FB8}">
+    <DTS:ObjectData>
+      <FEENODELIST
+        EnumerationType="NodeText"
+        OuterXPathSourceType="DirectInput"
+        OuterXPathString="//Order"
+        InnerElementType="NodeText"
+        InnerXPathSourceType="DirectInput"
+        InnerXPathString=""
+        SourceType="Variable"
+        SourceDocument="User::XmlDoc" />
+    </DTS:ObjectData>
+  </DTS:ForEachEnumerator>
+  <DTS:ForEachEnumerator
+    DTS:CreationName="Microsoft.ForEachNodeListEnumerator"
+    DTS:DTSID="{188F2B4B-9098-4D64-9567-B0CAD6D54CCB}"
+    DTS:ObjectName="{188F2B4B-9098-4D64-9567-B0CAD6D54CCB}">
+    <DTS:ObjectData>
+      <FEENODELIST
+        EnumerationType="NodeText"
+        OuterXPathSourceType="DirectInput"
+        OuterXPathString="//Order"
+        InnerElementType="NodeText"
+        InnerXPathSourceType="DirectInput"
+        InnerXPathString=""
+        SourceType="DirectInput"
+        SourceDocument="&lt;Orders&gt;&lt;Order/&gt;&lt;/Orders&gt;" />
+    </DTS:ObjectData>
+  </DTS:ForEachEnumerator>
+</Enumerators>

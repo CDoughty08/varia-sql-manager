@@ -375,6 +375,18 @@ export class SsisExecutionEventReducer {
             droppedCount: Math.max(base.droppedCount, event.droppedEvents),
             summary: event.message
           }
+          // A lost host can only send a terminal summary. Make that error visible even when
+          // other output hides the empty-state summary or the log is filtered to Errors.
+          if (event.status === 'failed' && (base.errorCount === 0 || event.code === 'HOST_LOST' || event.code === 'HOST_UNAVAILABLE')) {
+            const message = event.message || 'Package execution failed.'
+            const last = base.logs.at(-1)
+            if (last?.level !== 'error' || last.message !== message) {
+              const failure: SsisExecutionLogEntry = {
+                seq: (last?.seq ?? 0) + 1, timestamp: new Date().toISOString(), level: 'error', source: 'Execution', message
+              }
+              next = withinLimit({ ...next, logs: [...base.logs, failure], errorCount: Math.max(next.errorCount, base.errorCount + 1) })
+            }
+          }
           const hasPerf = (event.spans && event.spans.length > 0) || (event.nodeStats && event.nodeStats.length > 0)
           const nextPerfSnapshot = hasPerf
             ? buildLocalPerfSnapshot({
