@@ -57,6 +57,8 @@
 - **Plain parameters showing a sensitive parameter's value:** In Execute Package, a parameter bound to the same environment variable as a sensitive one showed the variable's value. The value is now masked for both.
 - **Queued changes in the Environment Matrix** follow the matrix when it reloads. A change that no longer does what you queued leaves the queue instead of writing an outdated value.
 - **SSIS Studio** keeps your solutions, pinned tabs and split editor groups if you close or reload Varia while they are reopening.
+- Closing Varia with Options or About open no longer interrupts shutdown with a JavaScript error box.
+- Closing the Options window while typing in a field no longer logs a focus error.
 - **Plan comparison toggles that did not look pressed:** Differences and Pairing list now look pressed while they are on, and Compare selected plans is the filled button.
 - **Plan comparison** prompts you to choose two plans, skips zero counts and labels saved files by name and revision. The bars beside changed operators stay the same width in both lists, even when selected.
 - **Refresh dropping an AUTO_CLOSE database from Search Objects:** If the database was just being opened by another session, Refresh could leave it out of the index without saying so. It is now indexed.
