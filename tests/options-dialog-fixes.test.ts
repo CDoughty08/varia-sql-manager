@@ -26,6 +26,16 @@ import { deferred } from './fixtures/documents'
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 describe('OptionsDialog & PropertyGrid fixes (H25, M18, M24, P13b)', () => {
+  it('keeps the Options actions and discard prompt reachable in a short or narrow window', () => {
+    const rules = stylesheetRules()
+    const declarations = (selector: string) => rules.filter(rule => rule.selector === selector).flatMap(rule => rule.declarations)
+    const footer = declarations('.options-dialog > .dialog-footer')
+    expect(footer).toContainEqual({ property: 'flex-wrap', value: 'wrap' })
+    expect(footer).toContainEqual({ property: 'overflow', value: 'auto' })
+    expect(declarations('.options-dialog > .dialog-footer > .options-staged')).toContainEqual({ property: 'white-space', value: 'normal' })
+    expect(declarations('.options-dialog > .options-body')).toContainEqual({ property: 'overflow', value: 'auto' })
+  })
+
   let host: HTMLElement
   let root: Root
 

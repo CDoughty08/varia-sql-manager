@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { dialogLimits, dialogWindowKinds, minimumCssLength, type DialogWindowKind } from '../../../shared/popouts'
+import { dialogCoordinate, dialogLimits, dialogOverlap, dialogWindowKinds, minimumCssLength, type DialogWindowKind } from '../../../shared/popouts'
 import type { Platform } from '../../../shared/commands/keybindings'
 import type { IconId } from '../../../shared/icons'
 import { useOptionalWorkbench } from '../core/WorkbenchContext'
@@ -81,25 +81,17 @@ function wantedSize(kind: DialogWindowKind, stored: string | null | undefined): 
 /** The size on the screen main gives a dialog window of `size` CSS pixels at `zoom`. */
 const dipSize = (kind: DialogWindowKind, size: Size, zoom: number): Size =>
   ({ width: Math.max(dialogWindowKinds[kind].minWidth, Math.round(size.width * zoom)), height: Math.max(dialogWindowKinds[kind].minHeight, Math.round(size.height * zoom)) })
-const overlap = (a: Area, b: Area): number =>
-  Math.max(0, Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x)) * Math.max(0, Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y))
-/** One coordinate of a window that was `was` long there and is now `now`: moved in where it reaches further past the far edge
- *  (by more than rounding) than the user left it, else as it is. */
-const movedIn = (at: number, was: number, now: number, start: number, length: number): number => {
-  const past = (size: number) => Math.max(0, at + size - (start + length))
-  return past(now) > past(was) + 1 ? Math.max(start, start + length - now) : at
-}
-/**
- * Where a window remembered at `value` opens at `size` and `zoom`: its place, moved in on its display as far as a zoom since
- * then needs, or a zoomed dialog would have its buttons below the screen. A window the user left over an edge stays so.
- */
+/** Keep a saved position on its display, moving only as far as needed to expose all four edges. */
 function remembered(kind: DialogWindowKind, value: StoredBounds, place: { readonly x: number; readonly y: number }, size: Size, zoom: number, current: Area): { x: number; y: number } {
   const was = { ...place, ...dipSize(kind, value, value.zoom) }, now = dipSize(kind, size, zoom)
-  // The current screen's area is the up-to-date one. Without a stored area, a window mostly elsewhere is on an unknown display.
-  const here = overlap(was, current), there = value.area ? overlap(was, value.area) : was.width * was.height / 2
-  const area = here > 0 && here >= there ? current : value.area
+  // Keep other displays' saved positions. Main checks them against the current monitor layout.
+  const here = dialogOverlap(was, current), saved = value.area
+  const sameDisplay = saved && saved.x === current.x && saved.y === current.y
+  // Legacy entries have no work area. Let main locate them if most of the window is on another display.
+  const there = saved ? dialogOverlap(was, saved) : was.width * was.height / 2
+  const area = sameDisplay || here > 0 && here >= there ? current : saved
   if (!area) return place
-  return { x: Math.round(movedIn(place.x, was.width, now.width, area.x, area.width)), y: Math.round(movedIn(place.y, was.height, now.height, area.y, area.height)) }
+  return { x: dialogCoordinate(place.x, now.width, area.x, area.width), y: dialogCoordinate(place.y, now.height, area.y, area.height) }
 }
 
 /**
@@ -120,8 +112,8 @@ export function dialogWindowSize(kind: DialogWindowKind, screen: Size, stored: s
 
 /**
  * Centred over the anchor window (active popout or main window): `x` and `y` are in screen DIPs (matching `screenX` /
- * `outerWidth` and `scaleBounds`, clamped to `availTop` so a maximized Windows anchor with `screenY = -8` never places
- * the dialog above the work area), while `width` and `height` remain in CSS pixels (scaled by `zoom` in main, at least
+ * `outerWidth` and `scaleBounds`, clamped to the anchor's work area), while `width` and `height` remain in CSS pixels
+ * (scaled by `zoom` in main, at least
  * `minDip` when zoomed out).
  */
 export interface AnchorWindow {
@@ -132,22 +124,24 @@ export interface AnchorWindow {
   readonly screen?: { readonly availWidth?: number; readonly availHeight?: number; readonly availLeft?: number; readonly availTop?: number }
 }
 
-export function centredBounds(anchor: AnchorWindow, size: Size, zoom = 1, minDip?: Size): Size & { x: number; y: number } {
+export function centredBounds(anchor: AnchorWindow, size: Size, zoom = 1, minDip?: Size, screen?: Size): Size & { x: number; y: number } {
   const scale = safeScale(zoom)
   const dipWidth = Math.max(minDip?.width ?? 0, Math.round(size.width * scale))
   const dipHeight = Math.max(minDip?.height ?? 0, Math.round(size.height * scale))
-  const availTop = typeof anchor.screen?.availTop === 'number' && Number.isFinite(anchor.screen.availTop) ? Math.round(anchor.screen.availTop) : undefined
-  const rawY = Math.round(anchor.screenY + Math.max(0, (anchor.outerHeight - dipHeight) / 2))
+  const x = Math.round(anchor.screenX + (anchor.outerWidth - dipWidth) / 2)
+  const y = Math.round(anchor.screenY + Math.max(0, (anchor.outerHeight - dipHeight) / 2))
+  const { availLeft, availTop, availWidth, availHeight } = anchor.screen ?? {}
+  const width = screen?.width ?? availWidth, height = screen?.height ?? availHeight
   return {
-    x: Math.round(anchor.screenX + (anchor.outerWidth - dipWidth) / 2),
-    y: availTop !== undefined ? Math.max(availTop, rawY) : rawY,
+    x: safeCoord(availLeft) ? dialogCoordinate(x, dipWidth, availLeft, width || Infinity) : x,
+    y: safeCoord(availTop) ? dialogCoordinate(y, dipHeight, availTop, height || Infinity) : y,
     ...size
   }
 }
 
 /**
  * Full window bounds for a dialog window: restores the user's saved position and size when both remain valid and fit
- * within the current screen, moved in where a zoom since then has made it reach past the screen's edge (`remembered`);
+ * within the current screen, moved in where the dialog would reach past a work area edge (`remembered`);
  * otherwise falls back to centred (and default size if the saved size was too large).
  */
 export function dialogWindowBounds(
@@ -167,7 +161,7 @@ export function dialogWindowBounds(
       return { ...remembered(kind, value, value.place, size, safeScale(zoom), current), ...size, positioned: true }
     }
   }
-  return { ...centredBounds(main, size, zoom, { width: limits.minWidth, height: limits.minHeight }), positioned: false }
+  return { ...centredBounds(main, size, zoom, { width: limits.minWidth, height: limits.minHeight }, screen), positioned: false }
 }
 
 interface SavedBounds extends Size { readonly x?: number; readonly y?: number; readonly zoom?: number; readonly area?: Area }
@@ -198,7 +192,7 @@ interface OpenedBounds {
   readonly kept: KeptSize
   readonly x: KeptLength
   readonly y: KeptLength
-  readonly at: { readonly x: number; readonly y: number }
+  readonly at: Area
   /** The zoom to save with bounds the user leaves alone: the one they were left at, when they were remembered. */
   readonly zoom: number
   /** It did not open as the user left it (or at the default size), which did not fit or was off every screen: leaving it
@@ -237,13 +231,13 @@ function openHost(
   let at: Size & { readonly x: number; readonly y: number } = first
   let opened = openWindowWithBounds(kind, first)
   if (!opened && first.positioned) {
-    at = centredBounds(hostAnchor, firstSize, zoom, minDip)
+    at = centredBounds(hostAnchor, firstSize, zoom, minDip, screen)
     opened = openWindowWithBounds(kind, at)
   }
   if (!opened) {
     const fallbackSize = dialogWindowSize(kind, screen, null, zoom)
     if (fallbackSize.width !== first.width || fallbackSize.height !== first.height) {
-      at = centredBounds(hostAnchor, fallbackSize, zoom, minDip)
+      at = centredBounds(hostAnchor, fallbackSize, zoom, minDip, screen)
       opened = openWindowWithBounds(kind, at)
     }
   }
@@ -278,7 +272,7 @@ function openHost(
     kept: new KeptSize(new KeptLength(at.width, width, 16, 24), new KeptLength(at.height, height, 16, 24), zoom),
     x: new KeptLength(at.x, at.x, 16, 16),
     y: new KeptLength(at.y, at.y, 16, 16),
-    at: { x: at.x, y: at.y },
+    at: { x: at.x, y: at.y, width: Math.round(width), height: Math.round(height) },
     zoom: left?.zoom ?? zoom,
     refitted: (left?.place && (at.x !== left.place.x || at.y !== left.place.y)) || at.width !== wanted.width || at.height !== wanted.height
   }
@@ -339,10 +333,15 @@ function readChildBounds(
   // window as it is, main raises a zoomed-out window to its minimum, and display scaling rounds it.
   const size = opened.kept.read({ width: reportedWidth, height: reportedHeight }, { width, height }, zoom)
   const place = x !== undefined && y !== undefined ? { x: opened.x.read(child.screenX, x), y: opened.y.read(child.screenY, y) } : undefined
-  if (opened.refitted && size.width === openedSize.width && size.height === openedSize.height && !opened.kept.changed && !opened.x.changed && !opened.y.changed) return undefined
   const untouched = size.width === openedSize.width && size.height === openedSize.height && place?.x === opened.at.x && place.y === opened.at.y
   const { availLeft, availTop, availWidth, availHeight } = (child.screen ?? {}) as Partial<Screen> & { availLeft?: number; availTop?: number }
   const area = safeCoord(availLeft) && safeCoord(availTop) && safeDim(availWidth) && safeDim(availHeight) ? { x: availLeft, y: availTop, width: availWidth, height: availHeight } : undefined
+  // Main can refit a saved dialog on a different display whose usable area has changed since it was saved.
+  // A disjoint display means the user moved the window there before the first save poll.
+  const overlap = area ? dialogOverlap(opened.at, area) : 0
+  const nativeFit = overlap > 0 && overlap < opened.at.width * opened.at.height
+  const refitted = nativeFit || opened.refitted && size.width === openedSize.width && size.height === openedSize.height
+  if (refitted && !opened.kept.changed && !opened.x.changed && !opened.y.changed) return undefined
   // `kept.zoom`, not the zoom now: the size kept is the window's length on the screen at that one.
   return { ...place, ...size, zoom: untouched ? opened.zoom : opened.kept.zoom, ...area ? { area } : {} }
 }
