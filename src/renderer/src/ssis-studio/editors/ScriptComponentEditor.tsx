@@ -13,6 +13,7 @@ import type {
 import {
   applyScriptComponentConfig,
   extractScriptComponentConfig,
+  formatDfConnectionManagerId,
   formatSsisDataTypeOptionLabel,
   normalizeDerivedColumnFacets,
   parseScriptVariableCsv,
@@ -484,7 +485,7 @@ export default function ScriptComponentEditor({
     const row: ScriptComponentConnectionConfig = {
       id: `sc-conn-${crypto.randomUUID()}`,
       name: uniqueName('Connection', config.connections.length + 1, config.connections.map(connection => connection.name)),
-      connectionManagerId: firstConn?.dtsId || firstConn?.id || undefined,
+      connectionManagerId: firstConn && formatDfConnectionManagerId(firstConn),
       connectionManagerRefId: firstConn ? `${firstConn.scope === 'project' ? 'Project' : 'Package'}.ConnectionManagers[${firstConn.name}]` : ''
     }
     updateConfig(prev => ({ ...prev, connections: [...prev.connections, row] }))
@@ -1211,7 +1212,7 @@ export default function ScriptComponentEditor({
                         )
                         updateConnectionRow(idx, {
                           connectionManagerRefId: val,
-                          connectionManagerId: hit?.dtsId || hit?.id || val
+                          connectionManagerId: hit ? formatDfConnectionManagerId(hit) : val
                         })
                       }}
                     >

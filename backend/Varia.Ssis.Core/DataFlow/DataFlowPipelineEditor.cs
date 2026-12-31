@@ -392,6 +392,7 @@ public static class DataFlowPipelineEditor
         {
             CascadePathEndpointsOnce(pipeline.Components, pathCascadeEntries, renamePairs);
         }
+        DataFlowNativeMetadata.Complete(pipeline);
     }
 
     /// <summary>
@@ -420,17 +421,12 @@ public static class DataFlowPipelineEditor
             component.Outputs.Insert(0, primaryOutput);
         }
 
-        var existingByName = new Dictionary<string, DtsxPipelineColumn>(StringComparer.OrdinalIgnoreCase);
-        foreach (var col in primaryOutput.OutputColumns)
-        {
-            if (!string.IsNullOrWhiteSpace(col.Name)) existingByName.TryAdd(col.Name, col);
-        }
-
-        var existingExtByName = new Dictionary<string, DtsxPipelineColumn>(StringComparer.OrdinalIgnoreCase);
-        foreach (var ext in primaryOutput.ExternalMetadataColumns)
-        {
-            if (!string.IsNullOrWhiteSpace(ext.Name)) existingExtByName.TryAdd(ext.Name, ext);
-        }
+        var existingByName = primaryOutput.OutputColumns.ToLookup(c => c.Name, StringComparer.OrdinalIgnoreCase);
+        var existingExtByName = primaryOutput.ExternalMetadataColumns.ToLookup(c => c.Name, StringComparer.OrdinalIgnoreCase);
+        var claimed = new HashSet<DtsxPipelineColumn>();
+        var requested = refreshedColumns.Select(c => c.Name.Trim()).ToHashSet(StringComparer.Ordinal);
+        var references = primaryOutput.ExternalMetadataColumns.Concat(preserveExistingLineageIds ? primaryOutput.OutputColumns : [])
+            .Select(c => c.RefId).ToHashSet(StringComparer.OrdinalIgnoreCase);
 
         var outRef = DataFlowComponentCatalog.ResolveOutputKey(primaryOutput);
         var updatedOutputCols = new List<DtsxPipelineColumn>(refreshedColumns.Count);
@@ -441,12 +437,12 @@ public static class DataFlowPipelineEditor
             var colName = rc.Name.Trim();
             if (string.IsNullOrEmpty(colName)) continue;
 
-            var matched = preserveExistingLineageIds && existingByName.TryGetValue(colName, out var prev) ? prev : null;
-            var extMatched = existingExtByName.TryGetValue(colName, out var prevExt) ? prevExt : null;
+            var matched = preserveExistingLineageIds ? DataFlowNativeMetadata.ClaimColumn(existingByName, colName, claimed, requested) : null;
+            var extMatched = DataFlowNativeMetadata.ClaimColumn(existingExtByName, colName, claimed, requested);
 
             var extRefId = extMatched is not null && !string.IsNullOrWhiteSpace(extMatched.RefId)
                 ? extMatched.RefId
-                : $"{outRef}.ExternalColumns[{colName}]";
+                : DataFlowNativeMetadata.AllocateRef(references, $"{outRef}.ExternalColumns", colName);
             var extCol = extMatched ?? new DtsxPipelineColumn { RefId = extRefId, Id = extRefId, Name = colName };
             extCol.Name = colName;
             extCol.DataType = rc.DataType;
@@ -458,7 +454,7 @@ public static class DataFlowPipelineEditor
 
             var colRefId = matched is not null && !string.IsNullOrWhiteSpace(matched.RefId)
                 ? matched.RefId
-                : $"{outRef}.Columns[{colName}]";
+                : DataFlowNativeMetadata.AllocateRef(references, $"{outRef}.Columns", colName);
             var lineageId = matched is not null && !string.IsNullOrWhiteSpace(matched.LineageId)
                 ? matched.LineageId
                 : (!string.IsNullOrWhiteSpace(rc.LineageId) ? rc.LineageId : colRefId);
@@ -479,6 +475,7 @@ public static class DataFlowPipelineEditor
         primaryOutput.OutputColumns.AddRange(updatedOutputCols);
         primaryOutput.ExternalMetadataColumns.Clear();
         primaryOutput.ExternalMetadataColumns.AddRange(updatedExtCols);
+        DataFlowNativeMetadata.CompleteSource(component);
         return updatedOutputCols.Count;
     }
 
@@ -766,9 +763,12 @@ public static class DataFlowPipelineEditor
         foreach (var item in incoming)
         {
             if (string.IsNullOrWhiteSpace(item.Name) || !seen.Add(item.Name)) continue;
+            var managerId = item.ConnectionManagerRefId?.StartsWith("Package.ConnectionManagers[", StringComparison.Ordinal) == true
+                ? item.ConnectionManagerRefId
+                : item.ConnectionManagerId;
             if (existingByName.TryGetValue(item.Name, out var existing))
             {
-                existing.ConnectionManagerId = item.ConnectionManagerId;
+                existing.ConnectionManagerId = managerId;
                 existing.ConnectionManagerRefId = item.ConnectionManagerRefId;
                 if (item.Description is not null) existing.Description = item.Description;
                 merged.Add(existing);
@@ -781,7 +781,7 @@ public static class DataFlowPipelineEditor
                     Id = !string.IsNullOrWhiteSpace(item.Id) ? item.Id : refId,
                     RefId = refId,
                     Name = item.Name,
-                    ConnectionManagerId = item.ConnectionManagerId,
+                    ConnectionManagerId = managerId,
                     ConnectionManagerRefId = item.ConnectionManagerRefId,
                     Description = item.Description,
                 });

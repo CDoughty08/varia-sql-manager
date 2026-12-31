@@ -404,6 +404,7 @@ describe('ScriptComponent lossless DTO codec', () => {
     expect(updated.connections).toHaveLength(2)
     expect(updated.connections![0]!.connectionManagerId).toBe('{11111111-2222-3333-4444-555555555555}:external')
     expect(updated.connections![1]!.name).toBe('AuditLogDb')
+    expect(updated.connections![1]!.connectionManagerId).toBe('Package.ConnectionManagers[AuditConn]')
   })
 
   it('allocates sequential numeric lineage IDs for legacy numeric packages and prevents leaking input lineage IDs', () => {
