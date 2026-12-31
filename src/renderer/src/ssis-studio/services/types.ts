@@ -301,7 +301,7 @@ export interface SsisStudioSnapshot {
     readonly openEditor?: boolean
     readonly openTimeline?: boolean
   } | null
-  readonly envMatrixByProject: Readonly<Record<string, SsisEnvMatrixLoadView>>
+  readonly envMatrixByProject: Readonly<Record<string, SsisEnvMatrixLoadView & { readonly connectionId: string }>>
   readonly envPreviewColumnByProject: Readonly<Record<string, string>>
   readonly envPreviewByProject: Readonly<Record<string, SsisProjectEnvPreview>>
   readonly semanticDiffOpen: boolean

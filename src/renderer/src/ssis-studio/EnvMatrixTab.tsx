@@ -28,6 +28,7 @@ import { trapFocus } from '../trap-focus'
 import { GridReadFailureRow, useGridReadFailure } from './GridReadFailure'
 import { useSsisDocumentToasts } from './use-document-toasts'
 import { EnvMatrixSessionStore } from './env-matrix/EnvMatrixSessionStore'
+import UnavailableSyncs from './env-matrix/UnavailableSyncs'
 import {
   buildProjectEnvPreview,
   createIncludesBind,
@@ -54,7 +55,7 @@ export interface EnvMatrixTabProps {
   readonly projectName: string
   readonly trusted: boolean
   readonly connections: readonly LiveConnection[]
-  readonly cachedMatrix?: SsisEnvMatrixLoadView
+  readonly cachedMatrix?: SsisEnvMatrixLoadView & { readonly connectionId: string }
   readonly initialColumns?: readonly SsisEnvServerColumnSpec[]
   readonly initialResultsByGroup?: Readonly<Record<string, SsisEnvMatrixLoadView>>
   readonly activePreviewColumnKey?: string
@@ -161,6 +162,7 @@ export function buildSyncOperationsForItems(
 
   for (const item of queued) {
     const { row, cell, actionKind } = item
+    if (cell.unavailableReason) continue
     const varName = syncVariableName(row, cell)
     const writeOnly = isCellSensitive(cell)
     const sensitive = catalogSensitive(item)
@@ -358,6 +360,12 @@ export default function EnvMatrixTab({
     () => connections.filter(c => isLiveConnection(c) && c.options.provider !== 'bigquery'),
     [connections]
   )
+  const sqlConnectionsRef = useRef(sqlConnections)
+  sqlConnectionsRef.current = sqlConnections
+  // Apply and its follow-up reads may outlive this panel.
+  const isConnected = useCallback((id: string) =>
+    (workbench?.connections?.getSnapshot() ?? sqlConnectionsRef.current)
+      .some(c => c.id === id && isLiveConnection(c) && c.options.provider !== 'bigquery'), [workbench])
 
   const durableStore = sessionStore ?? workbench?.ssisDocuments?.envMatrix
   const localStoreRef = useRef<EnvMatrixSessionStore | null>(null)
@@ -370,11 +378,11 @@ export default function EnvMatrixTab({
   const [, setStoreTick] = useState(0)
 
   const computeSeed = () => {
+    const conn = sqlConnections.find(c => c.id === cachedMatrix?.connectionId)
     let seedCols: readonly SsisEnvServerColumnSpec[] = []
     if (initialColumns && initialColumns.length > 0) {
       seedCols = initialColumns
-    } else if (cachedMatrix?.catalogAvailable && cachedMatrix.columns.length > 0 && sqlConnections[0]) {
-      const conn = sqlConnections[0]
+    } else if (cachedMatrix?.catalogAvailable && cachedMatrix.columns.length > 0 && conn) {
       seedCols = cachedMatrix.columns.map(col => {
         const projFolder = cachedMatrix.folderName || col.folderName
         const projName = cachedMatrix.projectName || projectName
@@ -394,12 +402,12 @@ export default function EnvMatrixTab({
     let seedResults: Readonly<Record<string, SsisEnvMatrixLoadView>> = {}
     if (initialResultsByGroup) {
       seedResults = initialResultsByGroup
-    } else if (cachedMatrix?.catalogAvailable && sqlConnections[0]) {
-      const groupKey = makeLoadGroupKey(sqlConnections[0].id, cachedMatrix.folderName, cachedMatrix.projectName || projectName)
+    } else if (cachedMatrix?.catalogAvailable && conn) {
+      const groupKey = makeLoadGroupKey(conn.id, cachedMatrix.folderName, cachedMatrix.projectName || projectName)
       seedResults = { [groupKey]: cachedMatrix }
     }
-    const seedCatalog: Readonly<Record<string, SsisEnvMatrixLoadView>> = cachedMatrix && sqlConnections[0]
-      ? { [sqlConnections[0].id]: cachedMatrix }
+    const seedCatalog: Readonly<Record<string, SsisEnvMatrixLoadView>> = cachedMatrix && conn
+      ? { [conn.id]: cachedMatrix }
       : {}
     return { initialColumns: seedCols, initialResultsByGroup: seedResults, initialCatalogByConn: seedCatalog }
   }
@@ -496,6 +504,7 @@ export default function EnvMatrixTab({
   // SECURITY: Write-only sensitive drafts stay strictly transient in React local state and never enter EnvMatrixSessionStore.
   const [sensitiveDrafts, setSensitiveDrafts] = useState<Readonly<Record<string, string>>>({})
   const sectionRef = useRef<HTMLElement | null>(null)
+  const packageToggleRef = useRef<HTMLInputElement | null>(null)
   const pickerSeqRef = useRef(0)
   const mountedRef = useRef(true)
   const prevProjectIdRef = useRef(projectId)
@@ -606,7 +615,10 @@ export default function EnvMatrixTab({
         }
       }))
       if (sess.disposed || sess.loadGen !== gen) return
+      // One server can finish its read, then disconnect while the others answer.
       const freshEntries = entries.filter(([groupKey]) => sess.groupLoadSeq.get(groupKey) === perGroupSeq.get(groupKey))
+        .map(([key, id, view]) => [key, id, isConnected(id) ? view
+          : makeUnavailableEnvMatrixView(view.projectName, view.folderName, 'Disconnected')] as const)
       if (freshEntries.length === 0) return
 
       const fetchedResults: Record<string, SsisEnvMatrixLoadView> = {}
@@ -647,7 +659,11 @@ export default function EnvMatrixTab({
           return next
         })
         setQueuedMap(refreshed.queued)
-        const removed = refreshed.resetKeys.filter(key => !refreshed.queued[key])
+        const recovered = refreshed.resetKeys.filter(key => !refreshed.queued[key] && queued[key]?.cell.unavailableReason)
+        if (recovered.length) {
+          setNotice('Previously unavailable syncs were cleared. Review the current values and select the cells again to sync.')
+        }
+        const removed = refreshed.resetKeys.filter(key => !refreshed.queued[key] && !queued[key]?.cell.unavailableReason)
         if (removed.length) {
           const { row, cell } = queued[removed[0]!]!
           const others = removed.length > 1 ? ` and ${removed.length - 1} more` : ''
@@ -676,35 +692,56 @@ export default function EnvMatrixTab({
       sess.activeLoads = Math.max(0, sess.activeLoads - 1)
       if (!sess.disposed && sess.activeLoads === 0) setLoading(false)
     }
-  }, [activeStore, projectId, setApplyModalError, setApplyResultsByConn, setCatalogByConn, setError, setLoading, setQueuedMap, setResultsByGroup])
+  }, [activeStore, isConnected, projectId, setApplyModalError, setApplyResultsByConn, setCatalogByConn, setError, setLoading, setNotice, setQueuedMap, setResultsByGroup])
 
   // Initial discovery across open SQL Server connections when no columns have been configured yet.
   const sqlConnKey = useMemo(() => sqlConnections.map(c => c.id).join(','), [sqlConnections])
-  const sqlConnectionsRef = useRef(sqlConnections)
-  sqlConnectionsRef.current = sqlConnections
-
   // Rebind stale columnSpecs when a SQL Server connection reconnects with a new connectionId.
   useEffect(() => {
     const sess = activeStore.get(projectId)
-    if (!sess || columnSpecs.length === 0 || sqlConnections.length === 0) return
+    if (!sess || columnSpecs.length === 0) return
     const liveById = new Set(sqlConnections.map(c => c.id))
     const staleSpecs = columnSpecs.filter(s => !liveById.has(s.connectionId))
     if (staleSpecs.length === 0) return
 
+    // A disconnect may never deliver a failed matrix read. Invalidate the cached
+    // result before rebinding, including when the last connection goes away.
+    const lost = Object.values(sess.queuedMap).filter(item => !liveById.has(item.cell.connectionId) && !item.cell.unavailableReason)
+    if (lost.length) {
+      const next = { ...sess.queuedMap }
+      for (const item of lost) {
+        sess.draftOverrides.delete(item.key)
+        next[item.key] = { ...item, draftValue: '', cell: { ...item.cell, unavailableReason: 'Disconnected' } }
+      }
+      setQueuedMap(next)
+      setSensitiveDrafts(prev => {
+        const remaining = { ...prev }
+        for (const item of lost) delete remaining[item.key]
+        return remaining
+      })
+    }
+    const disconnected = { ...sess.resultsByGroup }
+    let changed = false
+    for (const group of groupServerColumnSpecs(staleSpecs)) {
+      if (!disconnected[group.groupKey]?.catalogAvailable) continue
+      disconnected[group.groupKey] = makeUnavailableEnvMatrixView(group.projectName, group.projectFolderName, 'Disconnected')
+      changed = true
+    }
+    if (changed) setResultsByGroup(disconnected)
+
     const rebindMap = new Map<string, LiveConnection>()
+    // A second profile on the same server can own an independent queue.
+    const claimed = new Set(columnSpecs.map(c => c.connectionId))
     for (const spec of staleSpecs) {
       if (rebindMap.has(spec.connectionId)) continue
       const prevIdentity = sess.connIdentity.get(spec.connectionId)
-      const byTarget = prevIdentity?.targetId
-        ? sqlConnections.find(c => c.targetId && c.targetId === prevIdentity.targetId)
-        : undefined
-      const byServer = byTarget
-        ?? (prevIdentity?.server
-          ? sqlConnections.find(c => c.server.trim().toLowerCase() === prevIdentity.server)
-          : undefined)
-        ?? sqlConnections.find(c => serverLabelOf(c).trim().toLowerCase() === spec.serverLabel.trim().toLowerCase())
-      if (byServer) {
-        rebindMap.set(spec.connectionId, byServer)
+      const matches = sqlConnections.filter(c => !claimed.has(c.id) && (prevIdentity?.targetId
+        ? c.targetId === prevIdentity.targetId
+        : (!prevIdentity?.server || c.server.trim().toLowerCase() === prevIdentity.server)
+          && serverLabelOf(c).trim().toLowerCase() === spec.serverLabel.trim().toLowerCase()))
+      if (matches.length === 1) {
+        rebindMap.set(spec.connectionId, matches[0]!)
+        claimed.add(matches[0]!.id)
       }
     }
     if (rebindMap.size === 0) return
@@ -767,11 +804,7 @@ export default function EnvMatrixTab({
           continue
         }
         const nextCellKey = cellSyncKey(item.row.rowId, remapped.nextKey)
-        const liveDraft = sess.draftOverrides.get(k)
-        if (liveDraft !== undefined) {
-          sess.draftOverrides.delete(k)
-          sess.draftOverrides.set(nextCellKey, liveDraft)
-        }
+        sess.draftOverrides.delete(k)
         next[nextCellKey] = {
           ...item,
           key: nextCellKey,
@@ -1043,7 +1076,7 @@ export default function EnvMatrixTab({
     activeStore.get(projectId)?.draftOverrides.delete(key)
     editQueue(prev => {
       const existing = prev[key]
-      if (!existing || existing.draftValue === value) return prev
+      if (!existing || existing.cell.unavailableReason || existing.draftValue === value) return prev
       return { ...prev, [key]: { ...existing, draftValue: value } }
     })
   }, [activeStore, projectId, editQueue])
@@ -1086,7 +1119,23 @@ export default function EnvMatrixTab({
     })
   }
 
-  const queuedList = useMemo(() => Object.values(queuedMap), [queuedMap])
+  const { queuedList, unavailable } = useMemo(() => {
+    const live = new Set(sqlConnections.map(conn => conn.id))
+    const queuedList: QueuedCellSync[] = [], unavailable: QueuedCellSync[] = []
+    for (const item of Object.values(queuedMap)) {
+      if (item.cell.unavailableReason || !live.has(item.cell.connectionId)) unavailable.push(item)
+      else queuedList.push(item)
+    }
+    return { queuedList, unavailable }
+  }, [queuedMap, sqlConnections])
+  const removeUnavailable = (key: string) => {
+    session.draftOverrides.delete(key)
+    setQueuedMap(prev => {
+      const next = { ...prev }
+      delete next[key]
+      return next
+    })
+  }
   const targetSyncPlans = useMemo(
     () => buildTargetSyncPlans(queuedList, projectName),
     [projectName, queuedList]
@@ -1101,6 +1150,12 @@ export default function EnvMatrixTab({
       .flatMap(p => p.queuedItems.filter(item => isCellSensitive(item.cell) && item.actionKind !== 'bindParameterToEnvVar')),
     [targetSyncPlans]
   )
+
+  // While an earlier server answers, a later server can disconnect or reload.
+  // The cell object identifies the exact matrix reading the user reviewed.
+  const stillQueued = (plan: TargetSyncPlan) => !session.disposed
+    && isConnected(plan.connectionId)
+    && plan.queuedItems.every(item => session.queuedMap[item.key]?.cell === item.cell)
 
   const handleGenerateScripts = async (onlyConnectionId?: string) => {
     if (session.loading || session.applying) return
@@ -1126,6 +1181,7 @@ export default function EnvMatrixTab({
       const scriptErrors: string[] = []
       for (const plan of plans) {
         if (!mountedRef.current) return
+        if (!stillQueued(plan)) continue
         try {
           const result = await onGenerateSyncScript({
             operations: plan.operations,
@@ -1151,6 +1207,7 @@ export default function EnvMatrixTab({
         }
       }
       if (!mountedRef.current) return
+      if (plans.some(plan => !stillQueued(plan))) scriptErrors.push('The sync queue changed. Review the available targets and generate the scripts again.')
       if (scriptErrors.length > 0) {
         setError(scriptErrors.join(' · '))
         return
@@ -1173,7 +1230,7 @@ export default function EnvMatrixTab({
         setError(err instanceof Error ? err.message : 'Failed to generate sync T-SQL script.')
       }
     } finally {
-      if (mountedRef.current) setScripting(false)
+      if (!session.disposed) setScripting(false)
     }
   }
 
@@ -1242,6 +1299,11 @@ export default function EnvMatrixTab({
     try {
       for (const plan of hydratedPlans) {
         if (sess.disposed) return
+        if (!stillQueued(plan)) {
+          allSucceeded = false
+          applyErrors.push(`Skipped ${plan.serverLabel} because its connection or queued cells changed. Review the matrix before applying again.`)
+          continue
+        }
         const runHandle = onBeginLongRun?.(plan.connectionId, plan.serverLabel, msg => {
           if (!sess.disposed) setNotice(msg)
         })
@@ -1429,6 +1491,7 @@ export default function EnvMatrixTab({
       <label {...overflowItem} className="ssis-sys-toggle">
         <input
           type="checkbox"
+          ref={packageToggleRef}
           checked={includePackageParams}
           disabled={loading}
           onChange={event => {
@@ -1455,10 +1518,16 @@ export default function EnvMatrixTab({
       {mergedMatrix && <button type="button" {...overflowItem} className="ui-button ssis-mini-btn" data-control-variant="secondary" onClick={selectAllSyncableIssues}>
         Select Syncable
       </button>}
-      {queuedList.length > 0 && <button type="button" {...overflowItem} className="ui-button ssis-mini-btn" data-control-variant="secondary" onClick={() => { activeStore.get(projectId)?.draftOverrides.clear(); editQueue({}) }}>
-        Clear ({queuedList.length})
+      {queuedList.length + unavailable.length > 0 && <button type="button" {...overflowItem} className="ui-button ssis-mini-btn" data-control-variant="secondary" onClick={() => { activeStore.get(projectId)?.draftOverrides.clear(); editQueue({}) }}>
+        Clear ({queuedList.length + unavailable.length})
       </button>}
 
+      {unavailable.length > 0 && <UnavailableSyncs items={unavailable} onRemove={removeUnavailable} onFocusLost={() => {
+        const toggle = packageToggleRef.current
+        const more = toggle?.closest('[role="toolbar"]')?.querySelector<HTMLButtonElement>('[data-overflow-trigger] > button')
+        if (toggle?.closest('[data-overflowed]') && more) more.focus()
+        else toggle?.focus()
+      }} />}
       {/* Before the spacer, which gives it room: the buttons after it stay where they are when notices come. */}
       {matrixNotices.length > 0 && <NoticesChip notices={matrixNotices} about="Matrix" warning={blockedServerColumns.length > 0} foldWord={1} />}
 

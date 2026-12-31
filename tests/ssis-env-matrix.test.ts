@@ -240,7 +240,7 @@ describe('SSISDB Environment Matrix schemas & Main IPC handlers (PR 7D)', () => 
         generation: 1,
         options: { server: 'sql-prod', database: 'SSISDB', authentication: 'windows', trustServerCertificate: true }
       }],
-      cachedMatrix: sampleMatrix,
+      cachedMatrix: { ...sampleMatrix, connectionId: connUuid },
       activePreviewColumnKey: makeServerColumnKey(connUuid, 'Finance', 'Prod'),
       onLoadMatrix: async () => sampleMatrix,
       onGenerateSyncScript: async () => ({ script: '', catalogDatabase: 'SSISDB', operationCount: 0, sensitivePlaceholderCount: 0, warnings: [], refusals: [] }),
@@ -1012,7 +1012,7 @@ describe('SSISDB Environment Matrix schemas & Main IPC handlers (PR 7D)', () => 
     const apply = vi.fn().mockResolvedValue({ ok: false, appliedCount: 0, steps: [] })
     const { host } = mountMatrix(createElement(EnvMatrixTab, {
       projectId: 'proj-1', projectName: 'SalesEtl', trusted: true, connections: [connection],
-      cachedMatrix, sessionStore: store, onLoadMatrix: () => reload.promise,
+      cachedMatrix: { ...cachedMatrix, connectionId: connUuid }, sessionStore: store, onLoadMatrix: () => reload.promise,
       onGenerateSyncScript: script, onApplySync: apply, onOpenSqlScript: vi.fn(), onTrustWorkspace: vi.fn(), onPinEnvPreview: vi.fn()
     }))
     const session = store.get('proj-1')!
@@ -1101,6 +1101,178 @@ describe('SSISDB Environment Matrix schemas & Main IPC handlers (PR 7D)', () => 
     ])
   })
 
+  it('never assigns a disconnected server’s cached matrix to the first live connection on reopen', async () => {
+    const onLoadMatrix = vi.fn().mockResolvedValue({ ...sampleMatrix, columns: [], rows: [] })
+    const { host } = mountMatrix(createElement(EnvMatrixTab, {
+      projectId: 'proj-1', projectName: 'SalesEtl', trusted: true,
+      connections: [{ id: connUuid, server: 'QA', database: 'SSISDB', serverVersion: '17.0', generation: 1,
+        options: { server: 'QA', database: 'SSISDB', authentication: 'windows', trustServerCertificate: true } }],
+      cachedMatrix: { ...regionMatrix(false, 'Dev-only'), connectionId: 'offline' },
+      onLoadMatrix, onGenerateSyncScript: vi.fn(), onApplySync: vi.fn(), onOpenSqlScript: vi.fn(), onTrustWorkspace: vi.fn(), onPinEnvPreview: vi.fn()
+    }))
+    await act(async () => { await Promise.resolve() })
+    expect(host.textContent).not.toContain('Dev-only')
+    expect(host.querySelector('input[aria-label^="Sync Region"]')).toBeNull()
+    expect(onLoadMatrix).toHaveBeenCalledWith(expect.objectContaining({ connectionId: connUuid }))
+  })
+
+  async function queueUnavailableRegion(failure: 'offline' | 'missing' | 'all offline' | 'disconnect QA', queueQa = false, sameServer = false, holdDev?: Promise<void>) {
+    const qaId = '22222222-2222-4222-8222-222222222222'
+    const dev = regionMatrix(false, 'West')
+    const qaColumn = sampleMatrix.columns[1]!
+    const qa: SsisEnvMatrixLoadView = {
+      ...dev, columns: [qaColumn],
+      rows: dev.rows.map(row => ({
+        ...row, cells: [{ ...row.cells[0]!, columnId: qaColumn.columnId, environmentName: 'QA' }]
+      }))
+    }
+    const specs = [[connUuid, 'SQL-DEV', 'Dev'], [qaId, 'SQL-QA', 'QA']].map(([connectionId, serverLabel, environmentName]) => ({
+      key: makeServerColumnKey(connectionId, 'Finance', environmentName, 'Finance', 'SalesEtl'),
+      connectionId, serverLabel, environmentName, folderName: 'Finance', projectFolderName: 'Finance', projectName: 'SalesEtl'
+    }))
+    const connections = specs.map(({ connectionId: id, serverLabel: server }) => ({
+      id, server: sameServer ? 'Shared' : server, database: 'SSISDB', serverVersion: '17.0', generation: 1,
+      options: { server, database: 'SSISDB', authentication: 'windows' as const, trustServerCertificate: true }
+    }))
+    const store = new EnvMatrixSessionStore()
+    matrixCleanups.push(() => store.dispose())
+    let unavailable = failure !== 'disconnect QA'
+    const script = vi.fn().mockResolvedValue({ script: '-- sync', catalogDatabase: 'SSISDB', operationCount: 1, sensitivePlaceholderCount: 0, warnings: [], refusals: [] })
+    const open = vi.fn()
+    const apply = vi.fn().mockResolvedValue({ ok: false, appliedCount: 0, steps: [] })
+    const render = (live = connections) => createElement(EnvMatrixTab, {
+      projectId: 'proj-1', projectName: 'SalesEtl', trusted: true, connections: live, sessionStore: store,
+      initialColumns: specs, initialResultsByGroup: {
+        [makeLoadGroupKey(connUuid, 'Finance', 'SalesEtl')]: dev,
+        [makeLoadGroupKey(qaId, 'Finance', 'SalesEtl')]: qa
+      },
+      onLoadMatrix: async ({ connectionId }) => {
+        if (connectionId === connUuid && holdDev) await holdDev
+        if (unavailable && (connectionId === connUuid || failure === 'all offline')) {
+          if (failure === 'missing') return { ...dev, columns: [], environments: [], rows: [] }
+          throw new Error('Catalog unavailable')
+        }
+        return connectionId === connUuid ? dev : qa
+      },
+      onGenerateSyncScript: script, onApplySync: apply, onOpenSqlScript: open, onTrustWorkspace: vi.fn(), onPinEnvPreview: vi.fn()
+    })
+    const { host, root } = mountMatrix(render())
+    const button = (name: string) => [...document.querySelectorAll('button')].find(b =>
+      b.getAttribute('aria-label') === name || b.textContent?.trim().startsWith(name))!
+    const press = (name: string) => act(async () => { button(name).click() })
+    const check = (target: string) => host.querySelector<HTMLInputElement>('input[aria-label="Sync Region on ' + target + '"]')!
+    const draft = (target: string) => host.querySelector<HTMLInputElement>('input[aria-label="Sync Value for Region on ' + target + '"]')!
+    const queue = (target: string, value: string) => {
+      act(() => { check(target).click() })
+      act(() => {
+        const field = draft(target)
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, value)
+        field.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+    }
+    const reload = () => act(async () => { host.querySelector<HTMLInputElement>('.ssis-sys-toggle input')!.click() })
+    queue('SQL-DEV Dev', 'South')
+    if (queueQa) queue('SQL-QA QA', 'East')
+    if (unavailable) {
+      await reload()
+      expect(check('SQL-DEV Dev')).toBeNull()
+    }
+    return {
+      qaId, button, press, check, draft, apply, script, open, reload, session: store.get('proj-1')!,
+      disconnectQa: () => act(() => { root.render(render(connections.filter(conn => conn.id !== qaId))) }),
+      async restore() { unavailable = false; await reload() }
+    }
+  }
+
+  it.each(['offline', 'missing'] as const)('only scripts and applies QA when queued Dev is %s', async failure => {
+    const { press, apply, script, open, qaId } = await queueUnavailableRegion(failure, true)
+    await press('Generate Sync T-SQL')
+    await press('Apply Sync')
+    const preview = document.querySelector('.ssis-env-op-list')!.textContent
+    await press('Apply Ready')
+    const expected = { kind: 'setVariableValue', variableName: 'Region', environmentName: 'QA', value: 'East' }
+    expect.soft(script.mock.calls.map(([input]) => ssisEnvGenerateSyncScriptSchema.parse(input).operations)).toMatchObject([[expected]])
+    expect.soft(open.mock.calls.map(call => call[2])).toEqual([qaId])
+    expect.soft(preview).toContain('Finance/QA')
+    expect(apply.mock.calls.map(([input]) => ssisEnvApplySyncSchema.parse(input))).toMatchObject([
+      { connectionId: qaId, operations: [expected] }
+    ])
+  })
+
+  it('removes one unavailable edit without losing the other server’s draft', async () => {
+    const { button, press, check, draft, session } = await queueUnavailableRegion('offline', true)
+    expect(button('Unavailable (1)')).toBeTruthy()
+    await press('Unavailable (1)')
+    await press('Remove Region on SQL-DEV Dev from queue')
+    expect(Object.values(session.queuedMap).map(item => item.cell.environmentName)).toEqual(['QA'])
+    expect(button('Unavailable (1)')).toBeUndefined()
+    expect(check('SQL-QA QA').checked).toBe(true)
+    expect(draft('SQL-QA QA').value).toBe('East')
+  })
+
+  it('discards an earlier reply if its connection drops before the other server answers', async () => {
+    const dev = deferred<void>()
+    const { reload, disconnectQa, check, button, session } = await queueUnavailableRegion('disconnect QA', true, false, dev.promise)
+    await reload()
+    disconnectQa()
+    await act(async () => { dev.resolve() })
+    expect(session.loading).toBe(false)
+    expect(check('SQL-QA QA')).toBeNull()
+    expect(button('Unavailable (1)')).toBeTruthy()
+    expect(check('SQL-DEV Dev').checked).toBe(true)
+  })
+
+  it('does not rebind an offline profile to another live connection on the same server', async () => {
+    const { session, disconnectQa, qaId, draft } = await queueUnavailableRegion('disconnect QA', true, true)
+    disconnectQa()
+    expect(session.columnSpecs.map(spec => spec.connectionId)).toEqual([connUuid, qaId])
+    expect(Object.values(session.queuedMap).find(item => item.cell.connectionId === qaId)?.cell.unavailableReason).toBeTruthy()
+    expect(draft('SQL-DEV Dev').value).toBe('South')
+  })
+
+  it.each(['script', 'apply'])('skips QA when it disconnects while waiting for Dev to finish %s', async operation => {
+    const { press, script, apply, disconnectQa, session, qaId } = await queueUnavailableRegion('disconnect QA', true)
+    const first = deferred<void>()
+    const send = operation === 'script' ? script : apply
+    send.mockImplementationOnce(async () => {
+      await first.promise
+      return operation === 'script'
+        ? { script: '-- Dev', catalogDatabase: 'SSISDB', operationCount: 1, sensitivePlaceholderCount: 0, warnings: [], refusals: [] }
+        : { ok: true, appliedCount: 1, elapsedMs: 1, steps: [] }
+    })
+    if (operation === 'apply') await press('Apply Sync')
+    await press(operation === 'script' ? 'Generate Sync T-SQL' : 'Apply Ready')
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(send.mock.calls[0][0].operations).toMatchObject([{ environmentName: 'Dev', value: 'South' }])
+    disconnectQa()
+    await act(async () => { first.resolve() })
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(session.applying || session.scripting).toBe(false)
+    if (document.querySelector('.ssis-env-apply-modal')) await press('Cancel')
+    expect(Object.values(session.queuedMap).find(item => item.cell.connectionId === qaId)?.draftValue).toBe('')
+    await press('Unavailable (1)')
+    await press('Remove Region on SQL-QA QA from queue')
+    expect(Object.values(session.queuedMap).some(item => item.cell.connectionId === qaId)).toBe(false)
+  })
+
+  it('disables an entirely unavailable queue and requires a fresh selection after recovery', async () => {
+    const { session, button, check, draft, restore, script, apply } = await queueUnavailableRegion('all offline')
+    expect.soft(Object.values(session.queuedMap).map(item => item.draftValue)).toEqual([''])
+    expect.soft(session.draftOverrides.size).toBe(0)
+    expect.soft(button('Generate Sync T-SQL').disabled).toBe(true)
+    expect.soft(button('Apply Sync').disabled).toBe(true)
+    await restore()
+    expect(check('SQL-DEV Dev').checked).toBe(false)
+    expect(draft('SQL-DEV Dev')).toBeNull()
+    expect(button('Generate Sync T-SQL').disabled).toBe(true)
+    expect(button('Apply Sync').disabled).toBe(true)
+    expect(script).not.toHaveBeenCalled()
+    expect(apply).not.toHaveBeenCalled()
+    act(() => { check('SQL-DEV Dev').click() })
+    expect(draft('SQL-DEV Dev').value).toBe('North')
+    expect(button('Apply Sync').disabled).toBe(false)
+  })
+
   it('drops a Create and its live draft when another session creates the variable during reload', async () => {
     const { session, button, press, check, type, apply, script, reload, host } = queueRegion()
     type('South')
@@ -1180,7 +1352,7 @@ describe('SSISDB Environment Matrix schemas & Main IPC handlers (PR 7D)', () => 
     const sessionStore = new EnvMatrixSessionStore()
     matrixCleanups.push(() => sessionStore.dispose())
     const { host } = mountMatrix(createElement(EnvMatrixTab, {
-      projectId: 'proj-1', projectName: 'SalesEtl', trusted: true, connections: [connection], cachedMatrix: matrix, sessionStore,
+      projectId: 'proj-1', projectName: 'SalesEtl', trusted: true, connections: [connection], cachedMatrix: { ...matrix, connectionId: connUuid }, sessionStore,
       onLoadMatrix: vi.fn(async () => matrix), onGenerateSyncScript: vi.fn(), onApplySync: vi.fn(),
       onOpenSqlScript: vi.fn(), onTrustWorkspace: vi.fn(), onPinEnvPreview: vi.fn()
     }))

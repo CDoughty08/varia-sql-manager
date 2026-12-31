@@ -148,8 +148,18 @@ export function refreshQueuedSyncs<T extends {
     const cell = row?.cells.find(c => c.columnKey === item.cell.columnKey)
     if (!row || !cell || cell.unavailableReason) {
       const loaded = matrix.columns.find(c => c.key === item.cell.columnKey)
-      if (pendingBinds?.has(item) || (loaded?.existsInCatalog && !loaded.catalogError)) resetKeys.push(key)
-      else next[key] = item
+      resetKeys.push(key)
+      // Keep an unavailable target removable, but never carry its draft through
+      // an outage. A confirmed removal from an available target drops it outright.
+      if (loaded && (!loaded.existsInCatalog || loaded.catalogError) && !pendingBinds?.has(item)) {
+        const unavailableReason = loaded.catalogError || 'The environment is unavailable.'
+        next[key] = { ...item, cell: { ...item.cell, unavailableReason }, draftValue: '' }
+      }
+      continue
+    }
+    if (item.cell.unavailableReason) {
+      // Seeing the environment again does not establish that it is the same one.
+      resetKeys.push(key)
       continue
     }
     const actionKind = defaultActionForCell(row, cell)

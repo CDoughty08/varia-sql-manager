@@ -240,7 +240,7 @@ export class SsisDiagnosticsAndDiffController {
           ? existingPreview
           : (view.columns.find(c => c.isReferenced)?.columnId ?? view.columns[0]?.columnId))
       this.host.patch({
-        envMatrixByProject: { ...current.envMatrixByProject, [input.projectId]: view },
+        envMatrixByProject: { ...current.envMatrixByProject, [input.projectId]: { ...view, connectionId: input.connectionId } },
         ...(validPreview ? { envPreviewColumnByProject: { ...current.envPreviewColumnByProject, [input.projectId]: validPreview } } : {})
       })
     }
