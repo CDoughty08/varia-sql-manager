@@ -83,6 +83,7 @@ export interface VariableValidationInputRow extends ValidationInputRow {
 }
 
 export const ssisVariableLabel = (row: { readonly namespace: string; readonly name: string }) => `${row.namespace.trim() || 'User'}::${row.name.trim()}`
+export const isSystemVariable = (row: { readonly namespace: string }) => row.namespace.trim().toLowerCase() === 'system'
 
 /** Variables with the same key are duplicates: SSIS compares names without case. */
 export const ssisVariableKey = (row: { readonly scopeId: string; readonly namespace: string; readonly name: string }) => `${row.scopeId}\0${ssisVariableLabel(row)}`.toLowerCase()
@@ -137,7 +138,7 @@ function validateRows<R extends ValidationInputRow>(rows: readonly R[], rules: R
 }
 
 export function validateVariableRows(rows: readonly VariableValidationInputRow[]): RowsValidation {
-  return validateRows(rows, {
+  return validateRows(rows.filter(row => !isSystemVariable(row)), {
     surface: 'variable',
     noun: 'variable',
     label: ssisVariableLabel,

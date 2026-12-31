@@ -345,6 +345,59 @@ const varsSnapshot: SsisPackageVariablesSnapshot = {
 }
 
 describe('VariablesDock', () => {
+  it('saves user variables without resending system rows and lets the handler change only Propagate', async () => {
+    const packageId = '22222222-2222-4222-8222-222222222222'
+    const handler = { id: 'Package.EventHandlers[OnError]', kind: 'eventHandler' as const, name: 'OnError', path: 'DailyWarehouseLoad / OnError' }
+    const variable = varsSnapshot.variables[0]!
+    const propagate = {
+      ...variable, id: 'prop', dtsId: '{PROP}', scopeId: handler.id, scopeName: handler.name, scopeKind: handler.kind,
+      namespace: 'System', name: 'Propagate', dataType: 11, dataTypeName: 'Boolean', ssisType: 'DT_BOOL',
+      value: '-1', evaluatedPreview: '-1'
+    }
+    const other = { ...propagate, id: 'code', dtsId: '{CODE}', name: 'ErrorCode', dataType: 3, dataTypeName: 'Int32', ssisType: 'DT_I4', value: '42', evaluatedPreview: '42' }
+    const snapshot = { ...varsSnapshot, scopes: [...varsSnapshot.scopes, handler], variables: [propagate, other, variable] }
+    const saveVariables = vi.fn(async (input: { variables: readonly SsisVariableSaveItem[] }) => ({
+      ...snapshot, variables: snapshot.variables.map(v => {
+        const update = input.variables.find(item => item.name === v.name)
+        return update ? { ...v, value: update.value ?? '', evaluatedPreview: update.value ?? '' } : v
+      })
+    }))
+    const host = mount(createElement(VariablesDock, {
+      packageId, packageName: snapshot.packageName, loadVariables: async () => snapshot, saveVariables
+    }))
+    await act(async () => { await Promise.resolve() })
+    const save = async () => {
+      await act(async () => { host.querySelector<HTMLButtonElement>('button[title="Save Variables"]')!.click() })
+      const sent = saveVariables.mock.calls.at(-1)![0]
+      expect(ssisSavePackageVariablesSchema.safeParse(sent).success).toBe(true)
+      return sent.variables
+    }
+    expect(host.querySelector('tr[data-var-name="System::Propagate"]')).toBeNull()
+    act(() => setInputValue(host.querySelector<HTMLInputElement>('input[aria-label="Value for StagingRowCount"]')!, '7'))
+    expect((await save()).map(row => row.name)).toEqual(['StagingRowCount'])
+    const show = host.querySelector<HTMLInputElement>('input[aria-label="Show System variables"]')!
+    act(() => { show.click() })
+    const row = host.querySelector('tr[data-var-name="System::Propagate"]')!
+    expect(row.querySelector('input,button')).toBeNull()
+    expect(row.querySelectorAll('select')).toHaveLength(1)
+    expect(row.querySelector('td:nth-child(6)')!.textContent).toBe('True')
+    expect(host.querySelector('tr[data-var-name="System::ErrorCode"]')!.querySelector('input,select,button')).toBeNull()
+    act(() => {
+      const value = row.querySelector('select')!
+      value.value = 'False'
+      value.dispatchEvent(new Event('change', { bubbles: true }))
+      show.click()
+    })
+    const changes = await save()
+    expect(changes).toHaveLength(2)
+    expect(changes[0]).toMatchObject({ name: 'Propagate', namespace: 'System', value: 'False', scopeId: handler.id })
+    for (const patch of [{ dataType: 8 }, { readOnly: true }, { name: 'Other' }, { sensitive: true }, { expression: 'TRUE', evaluateAsExpression: true }]) {
+      expect(ssisSavePackageVariablesSchema.safeParse({ packageId, variables: [{ ...changes[0], ...patch }] }).success).toBe(false)
+    }
+    act(() => setInputValue(host.querySelector<HTMLInputElement>('input[aria-label="Value for StagingRowCount"]')!, '8'))
+    expect((await save()).map(item => item.name)).toEqual(['StagingRowCount'])
+  })
+
   it('lands on the variable a problem names, also when the filters hide it', async () => {
     const store = new VariablesSessionStore({ loadVariables: async () => varsSnapshot, saveVariables: async () => varsSnapshot, registerDirtyDocument: () => ({ dispose: () => {} }), markDocumentClean: () => {} })
     cleanups.push(() => store.dispose())
