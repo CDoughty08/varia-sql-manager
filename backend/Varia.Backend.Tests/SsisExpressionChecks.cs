@@ -23,7 +23,77 @@ internal static class SsisExpressionChecks
         CheckUnsavedVariables(check);
         await CheckBackendHandlersAndSecretIsolationAsync(check, json);
         await CheckNewRowUnderAFormerNameAsync(check, json);
+        await CheckEventHandlerVariablesAsync(check, json);
         await SsisUnreadableFileChecks.RunAsync(check, json);
+    }
+
+    private static async Task CheckEventHandlerVariablesAsync(Action<bool, string> check, JsonSerializerOptions json)
+    {
+        var root = Directory.CreateTempSubdirectory("varia-event-variables-");
+        try
+        {
+            var path = Path.Combine(root.FullName, "Events.dtsx");
+            const string session = "event-variables", id = "{99999999-AAAA-4444-8888-111111111111}";
+            var package = new DtsxPackage { ObjectName = "Events", DtsId = Guid.NewGuid().ToString("B") };
+            var handler = new DtsxEventHandler { EventName = "OnError", RefId = "Package.EventHandlers[OnError]" };
+            var propagate = new DtsxVariable { ObjectName = "Propagate", Namespace = "System", DtsId = id, DataType = 11, Value = "-1" };
+            propagate.UnknownAttributes[SsisNamespaces.Dts + "IncludeInDebugDump"] = "6789";
+            handler.Variables.Add(propagate);
+            handler.Variables.Add(new DtsxVariable { ObjectName = "ErrorCode", Namespace = "System", DataType = 3, Value = "42", ReadOnly = true });
+            package.EventHandlers.Add(handler);
+            File.WriteAllText(path, DtsxSerializer.Write(package));
+            using var dispatcher = new SsisStudioDispatcher();
+            async Task<SsisStudioPackageVariablesResult> Save(params SsisStudioVariableWriteDto[] rows) =>
+                (SsisStudioPackageVariablesResult)await dispatcher.DispatchAsync("ssisStudio.savePackageVariables",
+                    JsonSerializer.SerializeToElement(new SsisStudioSavePackageVariablesArgs(session, root.FullName, path, null, null, [.. rows]), json),
+                    json, CancellationToken.None);
+            var user = new SsisStudioVariableWriteDto(null, "Package", "User", "Batch", 3, "5", false, false, false, false, false, "");
+            var snapshot = await Save(user);
+            check(snapshot.Variables.Any(v => v.Name == "Propagate" && v.Value == "-1" && v.EvaluatedPreview == "True")
+                && snapshot.Variables.Any(v => v.Name == "ErrorCode" && v.Value == "42") && snapshot.Variables.Any(v => v.Name == "Batch"),
+                "Saving a user variable retains the omitted system variables and previews the native Boolean");
+            var scope = snapshot.Scopes.Single(s => s.Kind == "eventHandler");
+            var change = new SsisStudioVariableWriteDto(id, scope.Id, "System", "Propagate", 11, "False", false, false, false, false, false, "");
+            await Save(user, change);
+            var stored = DtsxSerializer.Parse(File.ReadAllText(path)).EventHandlers.Single().Variables.Single(v => v.ObjectName == "Propagate");
+            check(stored.Value == "0" && stored.DtsId == id && stored.UnknownAttributes[SsisNamespaces.Dts + "IncludeInDebugDump"] == "6789",
+                "Changing Propagate updates only its native Boolean value and keeps system metadata");
+            var saved = File.ReadAllText(path);
+            foreach (var invalid in new[] { change with { ScopeId = "Package" }, change with { Name = "ErrorCode" },
+                change with { DataType = 8 }, change with { DtsId = Guid.NewGuid().ToString("B") },
+                change with { EvaluateAsExpression = true, Expression = "TRUE" } })
+            {
+                var refused = false;
+                try { await Save(invalid); }
+                catch (RequestException error) when (error.Code == "INVALID_PARAMS") { refused = true; }
+                check(refused && File.ReadAllText(path) == saved, "Only a stored event handler Propagate value may be edited");
+            }
+            await Save(change with { Value = "True" });
+            var reopened = DtsxSerializer.Parse(File.ReadAllText(path));
+            check(reopened.Variables.Count == 0 && reopened.EventHandlers.Single().Variables.Single(v => v.DtsId == id).Value == "-1",
+                "Removing the last user variable keeps Propagate and restores the SSIS True representation");
+
+            const int limit = ExpressionHandlerLimits.MaxVariablesPerPackage;
+            var full = Enumerable.Range(0, limit - 2).Select(i => user with { Name = $"Counter{i}" }).ToArray();
+            full[^1] = full[^1] with { ScopeId = scope.Id, Name = "LastInHandler" };
+            var atLimit = await Save([.. full, change]);
+            check(atLimit.Variables.Count == limit && atLimit.Variables.Last().Name == "LastInHandler",
+                "An edited Propagate still occupies one row at the package limit");
+            async Task CheckRefusedAtLimit(SsisStudioVariableWriteDto[] rows, string message)
+            {
+                var before = File.ReadAllText(path);
+                var refused = false;
+                try { await Save(rows); }
+                catch (RequestException error) when (error.Code == "INVALID_PARAMS") { refused = true; }
+                check(refused && File.ReadAllText(path) == before, message);
+            }
+            await CheckRefusedAtLimit([.. full, user], "Omitting system rows does not let an extra user variable hide a handler variable");
+            var oversized = DtsxSerializer.Parse(File.ReadAllText(path));
+            oversized.Variables.Add(new DtsxVariable { ObjectName = "Extra" });
+            File.WriteAllText(path, DtsxSerializer.Write(oversized));
+            await CheckRefusedAtLimit([user], "An already truncated variable list cannot replace the contents on disk");
+        }
+        finally { root.Delete(recursive: true); }
     }
 
     private static void CheckPrecedenceAndShortCircuit(Action<bool, string> check)

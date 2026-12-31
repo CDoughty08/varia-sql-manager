@@ -1834,7 +1834,8 @@ export default function PackageDesignerTab({
         await reloadPackageGraph().catch(() => {})
         if (!mountedRef.current) return
       }
-      await ssisStudio.openScript({
+      await ssisDocuments.openScript({
+        ...(solutionId ? { solutionId } : {}),
         ...(projectId ? { projectId } : {}),
         packageId,
         sourcePath: ext.sourcePath,
@@ -1842,13 +1843,13 @@ export default function PackageDesignerTab({
         packageName: graphMeta.packageName,
         targetId,
         kind: 'scriptTask'
-      }, { forceReopen: true })
+      })
     } catch (error) {
       const msg = error instanceof Error ? error.message : 'Could not open Script Editor for this Script Task.'
       if (mountedRef.current) setSaveError(msg)
       if (options?.throwOnError) throw (error instanceof Error ? error : new Error(msg))
     }
-  }, [selectedNodes, graphMeta, ensureAllPackageChangesSaved, ssisStudio, projectId, packageId, reloadPackageGraph])
+  }, [selectedNodes, graphMeta, ensureAllPackageChangesSaved, ssisStudio, ssisDocuments, solutionId, projectId, packageId, reloadPackageGraph])
 
   const handleLinkSharedScriptTask = useCallback((sharedSourcePath: string, isOpen: () => boolean): Promise<SsisExecutableDto> => {
     const edited = editedTaskRef.current

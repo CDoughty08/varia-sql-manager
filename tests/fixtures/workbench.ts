@@ -551,7 +551,7 @@ export function workbenchFixture(options: { placeFocus?: (place: () => void) => 
   const recentFiles = new RecentFilesService(api)
   // AutoRecover's timer runs only when a test advances it.
   const recoveryTimers = manualTimers()
-  const recovery = new RecoveryService({ api, documents, files, settings, warn: message => commands.reportWarning(message), timers: recoveryTimers.timers, server: id => connections.get(id)?.server,
+  const recovery = new RecoveryService({ api, documents, queries, files, settings, warn: message => commands.reportWarning(message), timers: recoveryTimers.timers, server: id => connections.get(id)?.server,
     ...recoveryTargetBindings(connectionTargets),
     restoredJobs: (tabId, jobs) => queries.restoreJobs(tabId, jobs) })
   const resultSelection = new ResultSelectionService(results)

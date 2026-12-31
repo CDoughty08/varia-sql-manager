@@ -18,13 +18,14 @@ import PaneKeyboard from './properties/PaneKeyboard'
 import ReservedLabel from '../kit/ReservedLabel'
 import ToolbarOverflow, { overflowItem } from './ToolbarOverflow'
 import { ssisVariableType } from '../../../shared/ssis-studio/data-types'
-import { normalizeSsisBoolOption, validateVariableRows } from '../../../shared/ssis-studio/variable-validation'
+import { isSystemVariable, normalizeSsisBoolOption, validateVariableRows } from '../../../shared/ssis-studio/variable-validation'
 import GridNameField from './GridNameField'
 import { GridReadFailureRow, useGridReadFailure } from './GridReadFailure'
 import { useSsisDocumentToasts } from './use-document-toasts'
 import { useSavePane } from './use-save-pane'
 import { gridExpressionScope, useVariablePreviews } from './variables/variable-previews'
 import {
+  canSetPropagation,
   VariablesSessionStore,
   type EditableVariableRow
 } from './variables/VariablesSessionStore'
@@ -246,9 +247,11 @@ export default function VariablesDock({
     await settlePreviews()
   }
 
-  const filteredUserRows = useMemo(() => {
+  const userCount = rows.filter(row => !isSystemVariable(row)).length
+  const filteredRows = useMemo(() => {
     const q = filter.trim().toLowerCase()
     return rows.filter(row => {
+      if (!showSystem && isSystemVariable(row)) return false
       // A row whose name was cleared stays, or the filter would hide the field that has to be filled in.
       if (row.name.trim() === '') return true
       if (scopeFilter === 'kind:package' && row.scopeKind !== 'package') return false
@@ -267,7 +270,7 @@ export default function VariablesDock({
         || row.expression.toLowerCase().includes(q)
         || (row.evaluatedPreview && row.evaluatedPreview.toLowerCase().includes(q))
     })
-  }, [filter, rows, scopeFilter])
+  }, [filter, rows, scopeFilter, showSystem])
 
   const filteredSystemRows = useMemo(() => {
     if (!showSystem || !snapshot) return []
@@ -287,16 +290,16 @@ export default function VariablesDock({
   // A jump to a variable lands on its name, once its row is there.
   const rowsRef = useRef<HTMLTableSectionElement>(null)
   useEffect(() => {
-    const row = activeStore.takeReveal(packageId, filteredUserRows)
-    if (row) rowsRef.current?.children[filteredUserRows.indexOf(row)]?.querySelector('input')?.focus()
-  }, [activeStore, packageId, filteredUserRows, session.reveal, loading])
+    const row = activeStore.takeReveal(packageId, filteredRows)
+    if (row) rowsRef.current?.children[filteredRows.indexOf(row)]?.querySelector<HTMLElement>('input,select')?.focus()
+  }, [activeStore, packageId, filteredRows, session.reveal, loading])
 
   return <><PaneKeyboard pane="variables" /><section ref={sectionRef} className="ssis-variables-dock" aria-label={`Package Variables — ${packageName}`} tabIndex={-1} {...savePane}>
     <div className="ssis-dock-bar" role="toolbar" aria-label="Package Variables toolbar">
       <div className="ssis-dock-title-group">
         <Icon name="ssis-expression" />
         <strong className="ssis-dock-title">{ssisPaneTitles.variables}</strong>
-        <span className="ssis-pill neutral">{rows.length}</span>
+        <span className="ssis-pill neutral">{userCount}</span>
         <span
           className={`ssis-pill ssis-dock-pkg-name${activePackageName ? ' warn' : ''}`}
           title={activePackageName ? `These are the variables of ${packageName}, not of the open package ${activePackageName}. Once you save or discard your changes, the pane shows the open package again.` : packageName}
@@ -384,12 +387,34 @@ export default function VariablesDock({
         <tbody ref={rowsRef}>
           {readFailure ? <GridReadFailureRow failure={readFailure} loadingText="Loading variables…" colSpan={7} /> : loading && rows.length === 0 ? <tr>
             <td colSpan={7} className="ssis-grid-empty">Loading variables…</td>
-          </tr> : filteredUserRows.length === 0 && filteredSystemRows.length === 0 ? <tr>
+          </tr> : filteredRows.length === 0 && filteredSystemRows.length === 0 ? <tr>
             <td colSpan={7} className="ssis-grid-empty">
-              {rows.length === 0 ? 'No user variables in this package yet. Click Add Variable to create one.' : 'No variables match the current scope or filter.'}
+              {userCount === 0 && !showSystem ? 'No user variables in this package yet. Click Add Variable to create one.' : 'No variables match the current scope or filter.'}
             </td>
           </tr> : <>
-            {filteredUserRows.map(row => {
+            {filteredRows.map(row => {
+              if (isSystemVariable(row)) {
+                const editable = canSetPropagation(row)
+                const scope = scopes.find(s => s.id === row.scopeId)?.path ?? row.scopeName
+                const value = row.dataType === 11 && !row.sensitive ? normalizeSsisBoolOption(row.value) : null
+                const preview = !row.evaluateAsExpression && value ? value : row.evaluatedPreview
+                return <tr key={row.localKey} className="is-system-var" data-var-name={`${row.namespace}::${row.name}`}>
+                  <td className="ssis-cell-mono"><span className="ssis-ns-prefix">System::</span>{row.name}</td>
+                  <td title={scope}>{row.scopeName}</td>
+                  <td className="ssis-cell-mono">{row.ssisType}</td>
+                  <td className="ssis-cell-mono">
+                    {editable ? <select className="ui-field ssis-grid-select" aria-label={`Value for Propagate in ${scope}`}
+                      value={value ?? ''} onChange={event => updateRow(row.localKey, { value: event.target.value })}>
+                      {value === null && <option value="" disabled>Invalid Boolean</option>}
+                      <option value="False">False</option>
+                      <option value="True">True</option>
+                    </select> : row.sensitive ? 'Masked' : value ?? row.value ?? '(empty)'}
+                  </td>
+                  <td className="ssis-muted-cell">{editable ? '' : 'read-only'}</td>
+                  <td className="ssis-cell-mono ssis-muted-cell">{row.sensitive ? 'Masked' : row.evaluationError ?? preview ?? '(empty)'}</td>
+                  <td className="ssis-col-actions" />
+                </tr>
+              }
               const rowValidation = validation.byKey.get(row.localKey)
               const nameError = rowValidation?.nameError ?? null
               const typeError = rowValidation?.typeError ?? null

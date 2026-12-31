@@ -122,6 +122,8 @@ export interface QueryPositions {
  * document (AG-6g) keeps its state as `text`, with its connection target, and never a file, provider or job key.
  */
 export interface SessionDocumentWrite extends QueryPositions {
+  /** Stable identity for this tab's AutoRecover copy, even if the timer hasn't fired yet. */
+  readonly recoveryId?: string
   readonly name: string
   readonly baseName?: string
   readonly kind: KeptDocumentKind
@@ -185,6 +187,8 @@ export interface RestoredDocument extends QueryPositions {
   readonly dirty: boolean
   readonly pinned?: boolean
   readonly recoveryId?: string
+  /** A pending copy must remain untouched until the user decides. */
+  readonly recoveryState?: 'new' | 'current' | 'pending'
   readonly text: string
   readonly file?: SqlFile
   readonly server?: string

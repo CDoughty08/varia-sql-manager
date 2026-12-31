@@ -127,7 +127,11 @@ zod schemas on request and file, invalid files quarantined.
 - **Take and keep.** The next start takes the file and renames it `previous.json`, kept until that run closes. A new
   session replaces both; a close with nothing to reopen deletes both.
 - **Crashes.** A run that crashes after restoring leaves `previous.json`, which the next process's first page reopens,
-  while AutoRecover offers later changes in its Recover dialog. A renderer crash after the restore is the same: Reload
+  while AutoRecover offers later changes in its Recover dialog. A text tab keeps its own AutoRecover ID across starts.
+  An identical copy stays out of the dialog. **Recover Selected** puts later edits in the matching tab, keeping the file
+  link and letting you undo the replacement in one step. The query reopens disconnected with the recovered engine
+  and target hints. Cross-Engine queries use File view so Undo covers both panes. New edits after postponing get a separate
+  backup. A copy without a matching tab opens separately. A renderer crash after the restore is the same: Reload
   reopens `previous.json` (the only copy of the restored text until a close keeps the tabs or AutoRecover's interval
   comes round).
 - **Reloads.** Within one process a reload otherwise reopens only a session written since (macOS: closing the window and

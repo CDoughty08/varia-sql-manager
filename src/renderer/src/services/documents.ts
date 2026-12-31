@@ -1,5 +1,5 @@
 import type { editor } from 'monaco-editor'
-import type { DocumentKind, LineEnding, RestoredDocument, VariaApi } from '../../../shared/contracts'
+import type { DocumentKind, LineEnding, RecoveredDocument, RestoredDocument, VariaApi } from '../../../shared/contracts'
 import { cleanTabName, isKeptCustomKind, type KeptDocumentKind, type QueryPosition, type QueryPositions } from '../../../shared/files/session'
 import { parseCrossEngineSql, serializeCrossEngineSql, type ParseCrossEngineResult } from '../../../shared/multi-query'
 import { bigQueryCommitTimeout, type SessionCloseNote, type SessionEnd, type SessionPlanEntry } from '../../../shared/sessions'
@@ -380,9 +380,12 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
   }
   /** Switches a Cross-Engine tab between dual-dialect Split mode and canonical single-file `-- #Dialect` mode without pushing a destructive wipe onto the undo stack. */
   setCrossView(id: string, view: 'split' | 'file'): CrossViewSwitchResult {
+    if (this.getSnapshot().busy) return { ok: false, reason: 'Wait for the current document operation to finish before switching views.' }
+    return this.switchCrossView(id, view)
+  }
+  private switchCrossView(id: string, view: 'split' | 'file'): CrossViewSwitchResult {
     const document = this.get(id), entry = this.entries.get(id)
     if (this.disposed || !document || !entry || document.multiMode !== 'cross') return { ok: false, reason: 'Not a Cross-Engine query tab.' }
-    if (this.getSnapshot().busy) return { ok: false, reason: 'Wait for the current document operation to finish before switching views.' }
     const currentView = document.crossView ?? 'split'
     if (currentView === view) return { ok: true }
     const wasDirty = document.dirty
@@ -1437,6 +1440,32 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
     this.applyTextEdit(model, text, eol)
     if (document.multiMode === 'cross') entry.savedCrossBaseline = { text: model.getValue(), eol }
     this.replace(id, { file, ...this.named(id, file.name), savedVersionId: model.getAlternativeVersionId(), dirty: false })
+  }
+  /** Keep the restored editor, file and undo history. Both halves of a cross-engine query undo together in File view. */
+  recoverText(id: string, recovered: RecoveredDocument): boolean {
+    const document = this.get(id), entry = this.entries.get(id)
+    if (!document || !entry || this.disposed || entry.fill) return false
+    const { kind, file, name, text, eol, jobKey, multiMode, multiTargets } = recovered
+    if ((document.kind ?? 'sql') !== kind || document.file?.id !== file?.id) return false
+    if (document.multiMode === 'cross' && !this.switchCrossView(id, 'file').ok) return false
+    // As for a newly recovered tab, never pair later text with the session's earlier live targets.
+    // Detach before editing so even automatic dry runs cannot use the old connection.
+    if (kind === 'sql') {
+      const provider = recovered.provider ?? (multiMode === 'same' ? multiTargets?.[0]?.provider : undefined) ?? 'sqlserver'
+      if (provider !== (document.provider ?? 'sqlserver')) this.options.setLanguage?.(entry.model, queryLanguages[provider])
+      this.replace(id, {
+        connectionId: undefined, targetId: undefined, attachWanted: undefined, lastServer: undefined, sessionNotice: undefined,
+        provider: provider === 'sqlserver' ? undefined : provider, jobKey, bigQueryMode: undefined,
+        database: multiMode || provider === 'bigquery' ? '' : 'master', multiMode, multiTargets: multiMode ? multiTargets ?? [] : undefined,
+        crossView: multiMode === 'cross' ? 'file' : undefined, activePane: multiMode === 'cross' ? 'primary' : undefined,
+        includeActualPlan: undefined, includeLivePlan: undefined, includeClientStatistics: undefined
+      })
+    }
+    this.applyTextEdit(entry.model, text, eol)
+    if (document.name !== name) this.rename(id, name)
+    if (!this.get(id)?.dirty) this.markUnsaved(id)
+    this.activate(id)
+    return true
   }
   /** The document's file was deleted outside: it has unsaved changes until Save writes the file again. */
   markUnsaved(id: string): void {

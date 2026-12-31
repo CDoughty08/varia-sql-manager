@@ -69,6 +69,23 @@ internal static partial class SsisConnectionSecretHelper
         return $"proj:{normalizedKey}";
     }
 
+    // Resolve the same canonical slot as Test Connection. A password entered this session
+    // takes precedence over the unlocked file, including a separate DTS:Password element.
+    public static string? ExecutionConnectionString(
+        SsisStudioWorkspaceState state, string? sessionId, string? projectKey, ConnectionManagerDocument connection,
+        string? connectionRelativePath, string? packageRelativePath)
+    {
+        if (!IsSqlServerConnection(connection.CreationName, connection.ConnectionString)) return null;
+        var key = !string.IsNullOrWhiteSpace(connection.DtsId) ? connection.DtsId : connectionRelativePath ?? connection.ObjectName;
+        var owner = SecretSlotOwnerId(packageRelativePath is null ? "project" : "package", key, packageRelativePath);
+        var password = !string.IsNullOrWhiteSpace(sessionId) && !string.IsNullOrWhiteSpace(projectKey)
+            && state.TryGetSecret(sessionId, projectKey, "connectionPassword", owner, "Password", out var staged)
+            && !string.IsNullOrEmpty(staged)
+                ? staged
+                : ExtractPassword(connection.ConnectionString, connection.RawObjectData);
+        return string.IsNullOrEmpty(password) ? null : MergePassword(connection.ConnectionString ?? string.Empty, password);
+    }
+
     public static string? ExtractPassword(string? connectionString, XElement? rawObjectData = null)
     {
         if (!string.IsNullOrEmpty(connectionString))
@@ -88,7 +105,11 @@ internal static partial class SsisConnectionSecretHelper
         {
             foreach (var el in rawObjectData.Descendants())
             {
-                if (el.Name.LocalName.Equals("Password", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(el.Value))
+                if (!el.Name.LocalName.Equals("Password", StringComparison.OrdinalIgnoreCase) || string.IsNullOrEmpty(el.Value))
+                    continue;
+                // SSIS also uses a Password node for other encrypted keys such as AccessToken.
+                var name = el.Attributes().FirstOrDefault(a => a.Name.LocalName.Equals("Name", StringComparison.OrdinalIgnoreCase))?.Value;
+                if (name is null || name.Equals("Password", StringComparison.OrdinalIgnoreCase) || name.Equals("Pwd", StringComparison.OrdinalIgnoreCase))
                     return el.Value;
             }
         }
@@ -334,7 +355,7 @@ internal static partial class SsisConnectionSecretHelper
     }
 
     private static string QuoteIfNeeded(string value) =>
-        value.IndexOfAny([';', '=', '"', '\'', '{', '}']) >= 0 || value.StartsWith(' ') || value.EndsWith(' ')
+        value.IndexOfAny([';', '=', '"', '\'', '{', '}']) >= 0 || value.AsSpan().Trim().Length != value.Length
             ? $"\"{value.Replace("\"", "\"\"", StringComparison.Ordinal)}\""
             : value;
 }

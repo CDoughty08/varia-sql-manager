@@ -574,7 +574,9 @@ internal static class SsisStudioExpressionHelpers
                     }
                     else
                     {
-                        evaluatedPreview = v.Value;
+                        evaluatedPreview = dt.IsBoolean && SsisValue.TryParseDesignValue(v.Value, dt, out var boolean)
+                            ? boolean.FormatDisplay()
+                            : v.Value;
                     }
                 }
 
@@ -1076,6 +1078,23 @@ internal sealed class SavePackageVariablesHandler(SsisStudioWorkspaceState state
 
     private static bool IsDrivenByExpression(SsisStudioVariableWriteDto item) => item.EvaluateAsExpression && !string.IsNullOrWhiteSpace(item.Expression);
 
+    private static bool IsSystem(string? ns) => string.Equals(ns?.Trim(), "System", StringComparison.OrdinalIgnoreCase);
+
+    private static void SetPropagation(SsisStudioExpressionHelpers.ScopeEntry scope, SsisStudioVariableWriteDto item)
+    {
+        var stored = scope.Variables.Where(v => IsSystem(v.Namespace) && v.ObjectName == "Propagate").ToList();
+        if (scope.Kind != "eventHandler" || stored.Count != 1 || item.Name != "Propagate"
+            || item.Previous is not null || !string.Equals(item.DtsId ?? "", stored[0].DtsId, StringComparison.OrdinalIgnoreCase)
+            || stored[0].DataType != 11 || item.DataType != 11 || item.Value is not ("True" or "False")
+            || stored[0].ReadOnly || stored[0].Sensitive || stored[0].EvaluateAsExpression
+            || item.Sensitive || item.ClearSecret || item.ReadOnly || item.EvaluateAsExpression
+            || !string.IsNullOrEmpty(item.Expression) || item.RaiseChangedEvent != stored[0].RaiseChangedEvent)
+            throw new RequestException("INVALID_PARAMS", "Only the Boolean value of an event handler's System::Propagate can be changed.");
+
+        // SSIS writes VARIANT_BOOL as -1 or 0. Keep the handler's own variable and metadata.
+        stored[0].Value = item.Value == "True" ? "-1" : "0";
+    }
+
     public async Task<object> HandleAsync(JsonElement parameters, JsonSerializerOptions json, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
@@ -1109,7 +1128,7 @@ internal sealed class SavePackageVariablesHandler(SsisStudioWorkspaceState state
                 throw new RequestException("INVALID_PARAMS", $"Row {rowNum}: Unsupported variable dataType code {item.DataType}.");
             var trimmedNs = item.Namespace.Trim();
             var trimmedName = item.Name.Trim();
-            if (trimmedNs.Equals("System", StringComparison.OrdinalIgnoreCase))
+            if (IsSystem(item.Previous?.Namespace) || (IsSystem(trimmedNs) && trimmedName != "Propagate"))
                 throw new RequestException("INVALID_PARAMS", "System:: variables are read-only and cannot be modified.");
             if (SsisDesignValidation.ValidateName(trimmedName, "Variable name") is { } nameError)
                 throw RowRefusal.Name(rowNum, $"{trimmedNs}::{trimmedName}", nameError);
@@ -1171,19 +1190,33 @@ internal sealed class SavePackageVariablesHandler(SsisStudioWorkspaceState state
         // track old sensitive slots for scrubbing, and detect scope/namespace/name changes for RefId recomputation.
         var existing = new List<SsisStudioExpressionHelpers.StoredVariable>();
         var oldSensitiveSlots = new List<(string ScopeId, string ObjectName)>();
+        var writtenIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var systemCount = 0;
         foreach (var scope in scopes)
         {
             foreach (var v in scope.Variables)
             {
+                if (IsSystem(v.Namespace))
+                {
+                    systemCount++;
+                    writtenIds.Add(v.DtsId);
+                    continue;
+                }
                 existing.Add(new(scope.Id, v));
                 if (v.Sensitive) oldSensitiveSlots.Add((scope.Id, v.ObjectName));
             }
         }
 
+        // A replacement list built from a clipped snapshot would delete every unseen user row.
+        // Propagate edits update retained rows in place and do not consume another slot.
+        if (systemCount + Math.Max(existing.Count, args.Variables.Count(item => !IsSystem(item.Namespace))) > ExpressionHandlerLimits.MaxVariablesPerPackage)
+            throw new RequestException("INVALID_PARAMS",
+                $"Cannot save more than {ExpressionHandlerLimits.MaxVariablesPerPackage} variables per package, including stored system variables.");
+
         static string NamespaceOf(string? value) => string.IsNullOrWhiteSpace(value) ? "User" : value.Trim();
         static string KeyOf(string scopeId, string? ns, string name) => $"{scopeId}\0{NamespaceOf(ns)}\0{name}";
         var stored = SsisStudioExpressionHelpers.MatchStored(
-            args.Variables, existing, v => v.DtsId, s => s.Variable.DtsId,
+            args.Variables, existing, v => IsSystem(v.Namespace) ? null : v.DtsId, s => s.Variable.DtsId,
             s => KeyOf(s.ScopeId, s.Variable.Namespace, s.Variable.ObjectName),
             v => v.Previous is { } previous ? KeyOf(previous.ScopeId, previous.Namespace, previous.Name) : null, v => KeyOf(v.ScopeId, v.Namespace, v.Name.Trim()));
 
@@ -1198,6 +1231,11 @@ internal sealed class SavePackageVariablesHandler(SsisStudioWorkspaceState state
                 throw new RequestException("INVALID_PARAMS", $"Scope '{item.ScopeId}' does not exist in package '{package.ObjectName}'.");
             var trimmedName = item.Name.Trim();
             var ns = NamespaceOf(item.Namespace);
+            if (IsSystem(ns))
+            {
+                SetPropagation(targetScope, item);
+                continue;
+            }
             if (!fileNamespaces.Contains(ns) && SsisDesignValidation.ValidateNamespace(ns) is { } namespaceError)
                 throw RowRefusal.Name(i + 1, $"{ns}::{trimmedName}", namespaceError);
             if (!item.Sensitive || item.ClearSecret || IsDrivenByExpression(item))
@@ -1224,13 +1262,14 @@ internal sealed class SavePackageVariablesHandler(SsisStudioWorkspaceState state
 
         foreach (var scope in scopes)
         {
-            scope.Variables.Clear();
+            // Only user variables are a replacement list. Unchanged system rows are omitted.
+            scope.Variables.RemoveAll(v => !IsSystem(v.Namespace));
         }
 
         var keptSensitiveSlots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var writtenIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var (index, item) in args.Variables.Index())
         {
+            if (IsSystem(item.Namespace)) continue;
             if (!scopesById.TryGetValue(item.ScopeId, out var targetScope))
                 throw new RequestException("INVALID_PARAMS", $"Scope '{item.ScopeId}' does not exist in package '{package.ObjectName}'.");
 
