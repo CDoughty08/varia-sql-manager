@@ -1,7 +1,7 @@
 import type { ExplorerNode as WireNode, VariaApi } from '../../../shared/contracts'
 import { cloudEngineEditions, explorerLimits, filterProperties, folderFilterFor, folderSpecs, kindSpecs, nodeStatuses, parentKinds, serverEngineOf, systemFolderIds, type FolderId, type FilterProperty, type NodeKind, type NodeStatus, type ServerEngine } from '../../../shared/explorer/catalog.ts'
 import { displayText, insertTextFor, refKey, type DateFilter, type ExplorerFilter, type ExplorerNodeRef, type ExplorerTarget, type ObjectRef, type ParentRef } from '../../../shared/explorer/refs.ts'
-import { isBigQueryPropertyKind } from '../../../shared/bigquery/objects'
+import { bigQueryDefaultDatasetFor, isBigQueryPropertyKind } from '../../../shared/bigquery/objects'
 import { bigQueryProjectSchema } from '../../../shared/connections'
 import { connectionFolderMemberKey, groupConnectionsByFolder, type ConnectionFoldersState, type GroupedConnections } from '../../../shared/connection-folders.ts'
 import { isPinnableObjectRef, pinObjectPathKey, serverTargetKey, type PinnedExplorerObject, type PinObjectInput } from '../../../shared/explorer/pins.ts'
@@ -1245,8 +1245,12 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
   /** The server and database a new query for the row should use (the database is the node's, if it has one). */
   queryTarget(id: number | undefined = this.selected): { connectionId: string; database?: string } | undefined {
     const node = id === undefined ? undefined : this.nodes.get(rowOwner(id))
-    if (!node || !this.connections.getSnapshot().some(connection => connection.id === node.connectionId && connectionAvailable(connection))) return undefined
-    const object = objectOf(node.ref), database = object.kind === 'database' ? object.name : object.database
+    if (!node) return undefined
+    const connection = this.connectionOf(node.connectionId)
+    if (!connection || !connectionAvailable(connection)) return undefined
+    const object = objectOf(node.ref)
+    const database = connection.options.provider === 'bigquery' ? bigQueryDefaultDatasetFor(object, connection.server)
+      : object.kind === 'database' ? object.name : object.database
     return database === undefined ? { connectionId: node.connectionId } : { connectionId: node.connectionId, database }
   }
   /**

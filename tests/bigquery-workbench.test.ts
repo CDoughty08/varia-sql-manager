@@ -8,7 +8,8 @@ import type { LiveConnection } from '../src/renderer/src/services/connections'
 import { executePendingQuery } from '../src/renderer/src/services/connection-opening'
 import { connectBigQueryProfile } from '../src/renderer/src/services/connect-profile'
 import { BigQueryPropertiesService } from '../src/renderer/src/explorer/BigQueryPropertiesService'
-import type { VariaApi } from '../src/shared/contracts'
+import { revealPaths } from '../src/renderer/src/search/ObjectSearchService'
+import type { ExplorerNode, VariaApi } from '../src/shared/contracts'
 import { deferred, TestEditor } from './fixtures/documents'
 import { readyBackend, workbenchFixture } from './fixtures/workbench'
 
@@ -429,6 +430,71 @@ describe('BigQuery connections in the workbench', () => {
       // Searching all servers belongs to none, so New Query takes the server selected in Object Explorer, with its own default.
       expect(value.explorer.queryTarget()?.connectionId).toBe(bqDefaultId)
       expect(value.documents.active).toMatchObject({ connectionId: bqDefaultId, database: 'varia_fixture', provider: 'bigquery' })
+    } finally { value.dispose() }
+  })
+
+  it.each([
+    ['varia-alpha', '', 'varia_fixture'],
+    ['varia-alpha', 'sales', 'varia_fixture'],
+    ['varia-beta', '', ''],
+    ['varia-beta', 'sales', 'sales']
+  ])('resolves Ctrl+N from a dataset and its table under %s with connection default "%s"', async (project, database, expected) => {
+    const value = workbenchFixture()
+    const { api, connections, explorer, commands, documents, focused } = value
+    const connectionId = id(83)
+    const dataset = { kind: 'bqDataset', project, name: 'varia_fixture' } as const
+    const table = { kind: 'bqTable', project, dataset: dataset.name, name: 'orders' } as const
+    try {
+      api.push(readyBackend())
+      api.explorerChildren.mockImplementation(async ({ node }) => {
+        const nodes: ExplorerNode[] = []
+        if (node.type === 'object' && node.object.kind === 'bqProject' && node.object.name === project) {
+          nodes.push({ ref: { type: 'object', object: dataset }, label: dataset.name, icon: 'database', hasChildren: true })
+        } else if (node.type === 'object' && node.object.kind === 'bqDataset') {
+          nodes.push({ ref: { type: 'folder', owner: dataset, folder: 'bqTables' }, label: 'Tables', icon: 'folder', hasChildren: true })
+        } else if (node.type === 'folder' && node.folder === 'bqTables') {
+          nodes.push({ ref: { type: 'object', object: table }, label: table.name, icon: 'table', hasChildren: true })
+        }
+        return { ok: true, value: { nodes, total: nodes.length, elapsedMs: 1 } }
+      })
+      connections.add({ id: connectionId, generation: 1, server: principal.project, database, serverVersion: 'BigQuery', providerId: 'bigquery' },
+        { provider: 'bigquery', project: principal.project, authentication: 'gcloud', ...(database ? { dataset: database } : {}) })
+      explorer.ensureBigQueryProject(connectionId, project)
+      for (const hit of [{ object: dataset, folder: '', label: dataset.name }, { object: table, folder: 'bqTables', label: table.name }] as const) {
+        const found = await explorer.seek(connectionId, revealPaths(hit))
+        if (!found.ok) throw new Error(found.message)
+        expect(explorer.menuNode(found.nodeId)?.kind).toBe(hit.object.kind)
+        const previous = documents.newQuery('', undefined, connectionId, 'unrelated')
+        explorer.select(found.nodeId)
+        expect(explorer.queryTarget()?.database).toBe(project === principal.project ? dataset.name : undefined)
+        focused.panel = 'explorer'
+        expect(await commands.execute('file.new', undefined, 'keybinding')).toBe(true)
+        expect(documents.active).not.toBe(previous)
+        expect.soft(documents.active, hit.object.kind).toMatchObject({ connectionId, database: expected, provider: 'bigquery' })
+        expect(documents.getModel(documents.active!.id)?.getLanguageId()).toBe('googlesql')
+      }
+      expect(connections.get(connectionId)?.database).toBe(database)
+      expect(api.execute).not.toHaveBeenCalled()
+    } finally { value.dispose() }
+  })
+
+  it('keeps Ctrl+N on the selected SQL Server table’s database in Object Explorer', async () => {
+    const value = workbenchFixture()
+    const { api, connections, explorer, commands, documents, focused } = value
+    const connectionId = id(84)
+    try {
+      api.push(readyBackend())
+      connections.add({ id: connectionId, generation: 1, server: 'sql-dev', database: 'master', serverVersion: '17' },
+        { server: 'sql-dev', database: 'master', authentication: 'windows', trustServerCertificate: false })
+      const found = await explorer.seek(connectionId, revealPaths({
+        object: { kind: 'table', database: 'AppData', schema: 'dbo', name: 'Orders' }, folder: 'tables', label: 'dbo.Orders'
+      }))
+      if (!found.ok) throw new Error(found.message)
+      explorer.select(found.nodeId)
+      focused.panel = 'explorer'
+      expect(await commands.execute('file.new', undefined, 'keybinding')).toBe(true)
+      expect(documents.active).toMatchObject({ connectionId, database: 'AppData' })
+      expect(documents.getModel(documents.active!.id)?.getLanguageId()).toBe('sql')
     } finally { value.dispose() }
   })
 

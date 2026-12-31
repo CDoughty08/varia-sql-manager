@@ -885,6 +885,9 @@ Messages).
 A BigQuery connection's tree loads through `explorer.children`, the method SQL Server's uses, from BigQuery's free REST
 listers; nothing in it runs a job.
 
+- **New Query.** With focus in Object Explorer, select a dataset or one of its objects and press **Ctrl+N**.
+  The new tab uses that dataset if it belongs to the billing project. For other projects the tab keeps the
+  connection's default dataset, which can be empty. Qualify those tables with their project and dataset.
 - **Shape & Starred Projects.** The connection node lists the billing project (sublabel "billing project"), then the
   principal's **Starred projects** (persisted per verified Google principal in `bigquery-connections.json`, mirroring
   BigQuery Studio's explorer starring UX without altering connection identity), then **session-only (unstarred) projects**

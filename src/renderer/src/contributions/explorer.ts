@@ -6,7 +6,7 @@ import type { ConnectionTarget } from '../../../shared/connection-targets'
 import { explorerPinsLimits } from '../../../shared/explorer/pins.ts'
 import { insertTextFor } from '../../../shared/explorer/refs.ts'
 import { bigQueryPath } from '../../../shared/bigquery/names.ts'
-import { bigQueryPreviewRows } from '../../../shared/bigquery/objects'
+import { bigQueryDefaultDatasetFor, bigQueryPreviewRows } from '../../../shared/bigquery/objects'
 import { mergeProjects } from '../bigquery-connect-form'
 import type { CommandArgs, Disposable } from '../core/types'
 import type { Workbench } from '../core/workbench'
@@ -391,9 +391,7 @@ export function explorerContribution({ commands, documents, connections, explore
         const node = hit ?? (args?.target?.kind === 'searchHit' ? undefined : queryNode(args)), connection = node && connections.get(node.connectionId)
         if (!node || !connection || node.ref.type !== 'object') return
         const object = node.ref.object
-        // A BigQuery object's dataset is the new query's when it is in the billing project, as Preview Rows' is.
-        const dataset = object.kind === 'bqDataset' ? object.name : object.dataset
-        const database = hit ? (object.project === connection.server && dataset !== undefined ? dataset : connection.database)
+        const database = hit ? bigQueryDefaultDatasetFor(object, connection.server)
           : object.kind === 'database' ? object.name : undefined
         documents.newQuery('', undefined, connection.id, database ?? connection.database)
         // The menu returned focus to the tree; the new query's editor may mount only on a later frame.
@@ -440,7 +438,7 @@ export function explorerContribution({ commands, documents, connections, explore
         if (project === undefined || dataset === undefined || name === undefined) return
         const sql = `-- Preview Rows read the first ${bigQueryPreviewRows.toLocaleString('en-US')} rows, which is free and runs no job.\n`
           + `-- Execute runs this query instead, which BigQuery bills.\nSELECT *\nFROM ${bigQueryPath(project, dataset, name)}\nLIMIT ${bigQueryPreviewRows};\n`
-        const document = documents.newQuery(sql, undefined, connection.id, project === connection.server ? dataset : connection.database)
+        const document = documents.newQuery(sql, undefined, connection.id, bigQueryDefaultDatasetFor(node.ref.object, connection.server) ?? connection.database)
         frame(() => documents.boundEditor?.focus())
         await queries?.execute(document.id, { project, dataset, table: name })
       }
