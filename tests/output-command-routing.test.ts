@@ -194,6 +194,23 @@ describe('output commands addressed to another query', () => {
     expect(workspace.active).toBe('ssis')
   })
 
+  it('never borrows a hidden query for Save or whitespace in SSIS, but keeps a named or focused grid', async () => {
+    const { commands, workspace, results, a, capture, grid } = await pair()
+    const save = vi.spyOn(results, 'saveAs').mockResolvedValue(undefined)
+    workspace.switchTo('ssis')
+    vi.mocked(windows.activeElement).mockReturnValue(document.body)
+    for (const command of ['output.saveResultsAs', 'output.showSpaces', 'output.showAllWhitespace'] as const) {
+      expect(commands.isEnabled(command), command).toBe(false)
+      expect(await commands.execute(command, undefined, 'palette'), command).toBe(false)
+    }
+    expect(save).not.toHaveBeenCalled()
+    expect(await commands.execute('output.saveResultsAs', capture(a), 'menu')).toBe(true)
+    vi.mocked(windows.activeElement).mockReturnValue(grid(a))
+    expect(await commands.execute('output.saveResultsAs', undefined, 'palette')).toBe(true)
+    expect(save).toHaveBeenCalledTimes(2)
+    expect(save.mock.calls.every(([id]) => id === a)).toBe(true)
+  })
+
   it('opens Find for the named query even with another grid focused', async () => {
     const { a, b, commands, tab, resultsSearch, documents } = await pair()
     expect(await commands.execute('output.find', { tabId: a }, 'toolbar')).toBe(true)
