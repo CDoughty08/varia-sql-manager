@@ -39,16 +39,29 @@ export function withAuthentication(options: BigQueryConnectionOptions, authentic
 /** Whether the options can sign in: the mode's key file is chosen. */
 export function bigQueryCredentialReady(options: BigQueryConnectionOptions): boolean { return !usesKeyFile(options.authentication) || !!options.keyFile }
 
+export const projectProblems = {
+  length: 'Enter a Google Cloud project ID like my-project-123 (6 to 30 characters).',
+  characters: 'Use only lowercase letters, digits and hyphens in the project ID.',
+  ends: 'Start the project ID with a letter and end with a letter or digit.',
+  domain: 'Enter a domain-scoped project ID like example.com:my-project-123.'
+}
+
 /** The project field's problem, or undefined when it holds a valid project id. */
 export function projectError(project: string): string | undefined {
   const value = project.trim()
-  if (!value) return 'Enter a project.'
-  const parsed = bigQueryProjectSchema.safeParse(value)
-  return parsed.success ? undefined : parsed.error.issues[0]?.message ?? 'Enter a Google Cloud project id.'
+  if (!value) return 'Enter a Google Cloud project ID to connect.'
+  if (bigQueryProjectSchema.safeParse(value).success) return undefined
+  if (value.includes(':')) return projectProblems.domain
+  if (value.length < 6 || value.length > 30) return projectProblems.length
+  return /[^a-z0-9-]/.test(value) ? projectProblems.characters : projectProblems.ends
 }
 
-/** Whether Connect, Test Connection and Save can go ahead. */
-export function bigQueryReady(options: BigQueryConnectionOptions): boolean { return bigQueryCredentialReady(options) && !projectError(options.project) }
+/** The first field that blocks Connect, Test Connection and Save. */
+export function bigQueryConnectProblem(options: BigQueryConnectionOptions): string | undefined {
+  return projectError(options.project) ?? (bigQueryCredentialReady(options) ? undefined : 'Choose a BigQuery credential to connect.')
+}
+
+export function bigQueryReady(options: BigQueryConnectionOptions): boolean { return !bigQueryConnectProblem(options) }
 
 /**
  * The form's options as main takes them: trimmed, and with empty optional fields left out (a cleared Location is

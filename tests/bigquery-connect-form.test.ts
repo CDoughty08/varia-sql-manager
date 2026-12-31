@@ -39,10 +39,13 @@ describe('Connect dialog: BigQuery fields', () => {
     expect(withAuthentication({ ...keyed, keyFile }, 'serviceAccountKey')).toHaveProperty('keyFile', keyFile)
   })
   it('checks the project id as BigQuery spells one', () => {
-    expect(projectError('')).toBe('Enter a project.')
+    expect(projectError('')).toBe('Enter a Google Cloud project ID to connect.')
     expect(projectError('varia-alpha')).toBeUndefined()
     expect(projectError('example.com:varia-alpha')).toBeUndefined()
-    expect(projectError('Varia Alpha')).toBe('Enter a Google Cloud project id.')
+    expect(projectError('bad')).toBe('Enter a Google Cloud project ID like my-project-123 (6 to 30 characters).')
+    expect(projectError('Varia Alpha')).toBe('Use only lowercase letters, digits and hyphens in the project ID.')
+    for (const invalid of ['1sales', 'sales-']) expect(projectError(invalid)).toBe('Start the project ID with a letter and end with a letter or digit.')
+    expect(projectError('example.com:bad')).toBe('Enter a domain-scoped project ID like example.com:my-project-123.')
     expect(bigQueryReady({ ...bigQueryDefaults(), project: 'no' })).toBe(false)
   })
   it('sends the form trimmed, leaving empty fields out, and refuses what the schema refuses', () => {

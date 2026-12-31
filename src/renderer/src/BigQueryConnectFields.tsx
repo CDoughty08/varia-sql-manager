@@ -5,8 +5,8 @@ import { bigQueryAuthenticationLabels, bigQueryKeyFileLabels } from '../../share
 import { bigQueryLimits } from '../../shared/connections'
 import { z } from 'zod'
 import Icon from './Icon'
-import { LoadStatus, noLoadNote, NoteSpace, type LoadNote, type RoomFor } from './connect-notes'
-import { advancedCostPrompt, advancedCostThreshold, parseCostThreshold, shownCostThreshold, bigQueryCredentialReady, bigQueryFormOptions, bigQueryReady, byteUnits, joinBytes, mergeProjects, projectError, splitBytes, type ByteUnit } from './bigquery-connect-form'
+import { LoadStatus, noLoadNote, NoteSpace, withIcon, type LoadNote, type RoomFor } from './connect-notes'
+import { advancedCostPrompt, advancedCostThreshold, parseCostThreshold, shownCostThreshold, bigQueryCredentialReady, bigQueryFormOptions, bigQueryReady, byteUnits, joinBytes, mergeProjects, projectError, projectProblems, splitBytes, type ByteUnit } from './bigquery-connect-form'
 
 /** Location's choices: Automatic (the dataset's), the multi-regions, then common regions. Any other a profile names is
  *  listed as well. */
@@ -23,7 +23,7 @@ const noDatasets = 'This account sees no datasets here. You can type a name.'
 const datasetsListed = (count: number) => `${count} ${count === 1 ? 'dataset' : 'datasets'} available.`
 const datasetPlace = (location: string) => `This dataset is in ${location}.`
 /** The room each field's line keeps; only a failure's words need more. */
-const projectNotes: readonly RoomFor[] = [projectsLoading, noProjects, projectsLoaded(maxProjectPages * 1000), firstProjects(maxProjectPages * 1000), [projectError('-')!, 'icon']]
+const projectNotes: readonly RoomFor[] = [projectsLoading, noProjects, projectsLoaded(maxProjectPages * 1000), firstProjects(maxProjectPages * 1000), ...withIcon(projectProblems)]
 const datasetNotes: readonly RoomFor[] = [datasetsLoading, noDatasets, `${datasetsListed(1000)} ${datasetPlace([...bigQueryLocations].sort((a, b) => b.length - a.length)[0])}`]
 
 /** A usual account of each kind, for the room its line keeps. */

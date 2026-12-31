@@ -21,6 +21,7 @@ const closeAll = () => cleanups.splice(0).reverse().forEach(cleanup => cleanup()
 afterEach(() => { closeAll(); vi.restoreAllMocks() })
 const id = (value: number) => `00000000-0000-4000-8000-${String(value).padStart(12, '0')}`
 const keyFile = '6f0c2b8e-4d1a-4c3b-9e2f-1a2b3c4d5e6f'
+const invalidProject = 'Enter a Google Cloud project ID like my-project-123 (6 to 30 characters).'
 
 async function mount(setup: { initial?: ProviderConnectionOptions; bigQuery?: BigQueryConnectionProfile[]; sqlLastConnected?: string; initialEngine?: 'sqlserver' | 'bigquery'; opened?: BigQueryConnectionOptions } = {}) {
   const workbench = workbenchFixture(), host = document.body.appendChild(document.createElement('div')), root = createRoot(host)
@@ -263,6 +264,47 @@ describe('Connect dialog: BigQuery', () => {
     await vi.waitFor(() => expect(view.host.querySelector('.bq-account')?.textContent).toContain('gcloud auth application-default login'))
     await view.click('Check again')
     await vi.waitFor(() => expect(view.host.querySelector('.bq-account')?.textContent).toContain('ada@example.com'))
+  })
+
+  it.each([true, false])('explains an invalid project before any missing credential and clears the error on correction (key selected: %s)', async hasKey => {
+    const view = await mount({ initial: { provider: 'bigquery', project: 'varia-alpha', authentication: 'gcloud' } })
+    await view.set('#connect-bq-auth', 'serviceAccountKey')
+    if (hasKey) await view.click('Browse…')
+    const project = view.$('#connect-bq-project')!
+    const actions = ['Connect', 'Save', 'Test Connection'].map(view.button)
+    const expectDisabled = (reason: string) => {
+      const footer = view.$('.connect-unavailable-note')!
+      expect(footer.textContent).toBe(reason)
+      for (const button of actions) {
+        expect(button.disabled).toBe(true)
+        expect(button.title).toBe(reason)
+        expect(document.getElementById(button.getAttribute('aria-describedby')!)).toBe(footer)
+      }
+    }
+
+    await view.set('#connect-bq-project', '')
+    expect(project.hasAttribute('aria-invalid')).toBe(false)
+    expect(project.hasAttribute('aria-describedby')).toBe(false)
+    expectDisabled('Enter a Google Cloud project ID to connect.')
+
+    await view.set('#connect-bq-project', 'bad')
+    expect(project.getAttribute('aria-invalid')).toBe('true')
+    expect(document.getElementById(project.getAttribute('aria-describedby')!)?.textContent).toBe(invalidProject)
+    expectDisabled(invalidProject)
+
+    await view.set('#connect-bq-project', 'varia-beta')
+    expect(project.hasAttribute('aria-invalid')).toBe(false)
+    expect(project.hasAttribute('aria-describedby')).toBe(false)
+    if (!hasKey) {
+      expectDisabled('Choose a BigQuery credential to connect.')
+      await view.click('Browse…')
+    }
+    expect(view.$('.connect-unavailable-note')).toBeNull()
+    for (const button of actions) {
+      expect(button.disabled).toBe(false)
+      expect(button.hasAttribute('aria-describedby')).toBe(false)
+      expect(button.title).not.toBe(invalidProject)
+    }
   })
 
   it('picks a key file through main, naming it by file name only, and asks about a federation token file first', async () => {
@@ -635,9 +677,12 @@ describe('Connect dialog: BigQuery', () => {
     const fields = ['#connect-bq-project', '#connect-bq-dataset']
     for (const field of fields) expect([row(field).className, note(field)]).toEqual(['property-row connect-note-row', ['', null, false]])
     await view.set('#connect-bq-project', 'BAD Project!')
-    expect(note('#connect-bq-project')).toEqual(['Enter a Google Cloud project id.', 'error', true])
+    expect(note('#connect-bq-project')).toEqual(['Use only lowercase letters, digits and hyphens in the project ID.', 'error', true])
     expect(view.$('#connect-bq-project')!.getAttribute('aria-describedby')).toBe(row('#connect-bq-project').querySelector('.field-note')!.id)
-    expect(room('#connect-bq-project')).toContain('Enter a Google Cloud project id.')
+    expect(room('#connect-bq-project')).toEqual(expect.arrayContaining([
+      invalidProject, 'Use only lowercase letters, digits and hyphens in the project ID.',
+      'Start the project ID with a letter and end with a letter or digit.', 'Enter a domain-scoped project ID like example.com:my-project-123.'
+    ]))
     await view.set('#connect-bq-project', 'varia-alpha')
     view.api.bigQueryProjects.mockResolvedValueOnce({ ok: true, value: { projects: [] } })
     await view.click('Load Projects')

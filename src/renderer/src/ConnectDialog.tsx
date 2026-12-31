@@ -15,7 +15,7 @@ import type { BigQueryConnectionProfile, BigQueryLibraryView, PickedKeyFile } fr
 import type { ProviderId } from '../../shared/providers'
 import type { BigQueryAuthenticationMode } from '../../shared/auth'
 import { BigQueryAdvanced, BigQueryConnectFields, accountText, bigQueryAdvancedCount, bigQueryAdvancedDraftFrom, bigQueryAdvancedSummary, bigQueryAdvancedValidationError, typedProjectProblem, useBigQueryLists, type BigQueryAdvancedDraft } from './BigQueryConnectFields'
-import { bigQueryCredentialReady, bigQueryDefaults, bigQueryFormOptions, bigQueryReady, bigQueryRowDetail, bigQueryRowText, lastServerType, savedCostPrompt, savedCostThreshold, serverTypeLabels, switchServerType, undoServerType, withAuthentication, withoutCostPreferences, shownCostThreshold, type ServerTypeState, bigQueryFormShape } from './bigquery-connect-form'
+import { bigQueryConnectProblem, bigQueryCredentialReady, bigQueryDefaults, bigQueryFormOptions, bigQueryReady, bigQueryRowDetail, bigQueryRowText, lastServerType, savedCostPrompt, savedCostThreshold, serverTypeLabels, switchServerType, undoServerType, withAuthentication, withoutCostPreferences, shownCostThreshold, type ServerTypeState, bigQueryFormShape } from './bigquery-connect-form'
 import { connectionPresets } from '../../shared/theme/connection-colors'
 import { dialogWindowKinds } from '../../shared/popouts'
 import Icon from './Icon'
@@ -525,14 +525,13 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
   const sqlAdvancedError = sqlAdvancedErrorEntry?.[1] ?? ''
   const bigQueryAdvancedError = useMemo(() => bigQueryAdvancedValidationError(bigQueryAdvancedDraft), [bigQueryAdvancedDraft])
   const activeAdvancedError = isBigQuery ? bigQueryAdvancedError : sqlAdvancedError
-  const ready = isBigQuery ? bigQueryReady(bigQuery) && !bigQueryAdvancedError : authReady && !sqlAdvancedError
+  const bigQueryProblem = isBigQuery ? bigQueryConnectProblem(bigQuery) : undefined
+  const ready = isBigQuery ? !bigQueryProblem && !bigQueryAdvancedError : authReady && !sqlAdvancedError
   const unavailableReasonId = useId()
   const connectUnavailableReason = activeAdvancedError
     || (changePasswordPrompt ? 'Finish changing the password first.' : '')
     || (!loaded ? 'Loading saved connections…' : '')
-    || (isBigQuery && !bigQueryReady(bigQuery)
-      ? (!bigQuery.project?.trim() ? 'Enter a Google Cloud project ID to connect.' : 'Choose a BigQuery credential to connect.')
-      : '')
+    || bigQueryProblem
     || (!isBigQuery && !authReady ? 'Enter a login name to connect.' : '')
 
   /** The open connections: the entries they were made from, and their labels by the settings they were made with. */
