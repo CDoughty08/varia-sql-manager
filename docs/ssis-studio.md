@@ -390,6 +390,8 @@ For predominantly cross-platform packages containing one or more Windows-only **
 
 ## Local, Remote & Hybrid Execution Telemetry: Live Data Viewers, Heat Map & Gantt Timeline
 
+**Local Windows** uses the SSIS version targeted by the project when available, otherwise the newest installed version that Varia supports. Repeat runs on the same runtime reuse the Windows host and its installed component list. Restart Varia after installing a new SSIS component.
+
 In Trusted Mode, the package designer's **Run Bar** drives unified execution across **Local Windows** (`Varia.SsisHost`), **Local (.NET Cross-Platform)** (`Varia.Ssis.Runner`), **Remote Windows Host** (`VariaRemoteHostService`), and **Hybrid Split** behind one shared telemetry contract:
 
 - **Windows host recovery:** A task can write to the console without interrupting the run. If the Windows host stops, look in **Build & Execution Output** under **Errors**. If it stops repeatedly, choose **Restart Windows Host** on the Run Bar or in its **More actions** menu. This resets the local host for the next request. Check which tasks finished before starting the package again.
