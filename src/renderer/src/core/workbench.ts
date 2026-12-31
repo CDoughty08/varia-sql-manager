@@ -876,6 +876,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     api, starts, connections, explorer, documents, files, serverFiles, longRuns, focusEditor: () => focusLater(() => documents.focusActive()),
     // Database Properties documents of a database a dialog took offline or brought online follow it.
     databaseState: (connectionId, database, offline) => properties.databaseStateChanged(connectionId, database, offline),
+    recheckSessions: (connectionId, database, tabs) => databaseHooks.recheckSessions(connectionId, database, [], tabs),
     databaseGone: gone => databaseGone(gone), tabNames: ids => queries.tabNames(ids),
     notify: message => notifications.notify({ severity: 'info', message, key: objectActionNoticeKey }),
     refreshStatus: connectionId => explorerStatus.refresh(connectionId)
@@ -920,6 +921,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     focus: id => ssisCatalogFocus.focus(id)
   })
   const properties = new DatabasePropertiesService({
+    recheckSessions: (connectionId, database) => databaseHooks.recheckSessions(connectionId, database),
     api, documents, files, connections, explorer, targetIdOf, focusEditor: () => focusLater(() => documents.focusActive()), close: id => { void files.close(id) },
     // The current section's item in the list: one tab stop, from which the keys move through the sections.
     focus: id => focusLater(() => findInWindows(`[data-properties="${CSS.escape(id)}"] .document-nav-item[tabindex="0"]`)?.focus())
@@ -1431,10 +1433,11 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   const shortcutsBinding = userShortcuts.bind({ keybindings, gestures: gesturesFor(platform) })
   if (!shortcuts) void userShortcuts.load()
   const menuState = new MenuStatePublisher({ commands, context, mainWorkspace: () => windows.workspaceOf(windows.main), commandArgs: (id, ws) => windowGroupArgs(id, ws, true), send: state => api.setMenuState(state) })
+  const databaseHooks = databaseRenameHooks({ documents, queries, connections, targets, properties })
   const actions = new ObjectActionService({
     api, explorer, documents, queries, connections, selectTopCount: () => settings.get('objectExplorer.selectTopRows'),
     report: { error: message => commands.reportError(message), warning: message => commands.reportWarning(message), clear: message => commands.clearError(message), notice: message => notifications.notify({ severity: 'info', message, key: objectActionNoticeKey }) },
-    databases: databaseRenameHooks({ documents, queries, connections, targets, properties }),
+    databases: databaseHooks,
     notify: notice => { notifications.notify(notice) }
   })
   const cleanup = events.subscribe(event => { if (event.type === 'documents.closed') queries.forget(event.tabId) })

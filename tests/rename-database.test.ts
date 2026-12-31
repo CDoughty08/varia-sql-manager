@@ -61,6 +61,55 @@ describe('Rename of a database (D3c)', () => {
     // Every connection to the server, whatever its spelling, and a window that never ran; not another server's, nor another database's.
     expect([tabs.first, tabs.second, tabs.idle, tabs.other, tabs.master].map(tab => documents.get(tab.id)?.database)).toEqual(['Sales', 'Sales', 'Sales', 'AppData', 'master'])
   })
+  it('rechecks closed sessions on both logins before the original database name disappears', async () => {
+    const { actions, api, node, queries, sessionStates, tabs, documents } = await setup()
+    for (const tab of [tabs.first, tabs.second, tabs.other, tabs.master]) sessionStates.set(tab.id, 1)
+    await queries.inspectTransaction(tabs.first.id)
+    expect(queries.getSnapshot()[tabs.first.id]?.transaction?.tranCount).toBe(1)
+    const message = vi.spyOn(queries, 'addSessionMessage')
+    api.describeObject.mockResolvedValueOnce(facts({ sessions: 2, withTransaction: 2 }))
+    api.confirmAction.mockResolvedValueOnce({ ok: true, value: 'closeAndRename' })
+    api.executeObjectAction.mockImplementationOnce(async () => {
+      api.querySessionState.mockClear()
+      sessionStates.delete(tabs.first.id)
+      sessionStates.delete(tabs.second.id)
+      return done('Close existing connections', 'Rename', 'Restore multi-user access')
+    })
+    await actions.commitRename(node(), 'Sales')
+    await vi.waitFor(() => expect(message).toHaveBeenCalledTimes(2))
+    expect(api.querySessionState.mock.calls.map(([id]) => id).sort()).toEqual([tabs.first.id, tabs.second.id].sort())
+    for (const tab of [tabs.first, tabs.second]) {
+      expect(queries.getSnapshot()[tab.id]?.transaction).toBeUndefined()
+      expect(queries.getSnapshot()[tab.id]?.session).toBeUndefined()
+      expect(documents.get(tab.id)).toMatchObject({ database: 'Sales', sessionNotice: 'lost' })
+      expect(message).toHaveBeenCalledWith(tab.id, expect.stringContaining('session was closed'))
+    }
+    expect(queries.getSnapshot()[tabs.other.id]?.session?.spid).toBe(60)
+  })
+  it('checks for a lost session when the submitted rename fails to return a reply', async () => {
+    const { actions, api, node, queries, sessionStates, tabs } = await setup()
+    sessionStates.set(tabs.first.id, 1)
+    api.describeObject.mockResolvedValueOnce(facts({ sessions: 1, withTransaction: 1 }))
+    api.confirmAction.mockResolvedValueOnce({ ok: true, value: 'closeAndRename' })
+    api.executeObjectAction.mockImplementationOnce(async () => {
+      sessionStates.delete(tabs.first.id)
+      throw new Error('Reply lost.')
+    })
+    await actions.commitRename(node(), 'Sales')
+    await vi.waitFor(() => expect(queries.getSnapshot()[tabs.first.id]?.session).toBeUndefined())
+  })
+  it('ignores late session loss after another query execution replaced the session', async () => {
+    const { api, queries, tabs, documents } = await setup()
+    const pending = deferred<{ ok: false; code: 'SESSION_LOST'; error: string }>()
+    api.querySessionState.mockReturnValueOnce(pending.promise)
+    const probe = queries.inspectTransaction(tabs.first.id, 'databaseAction')
+    api.execute.mockResolvedValueOnce({ ok: true, value: { ...queryOutput, database: 'AppData', spid: 77 } })
+    await queries.execute(tabs.first.id)
+    pending.resolve({ ok: false, code: 'SESSION_LOST', error: 'Closed.' })
+    await probe
+    expect(queries.getSnapshot()[tabs.first.id]?.session?.spid).toBe(77)
+    expect(documents.get(tabs.first.id)?.sessionNotice).toBeUndefined()
+  })
   it('asks before closing other connections, naming its own windows with open transactions, and closes them on Close Connections and Rename', async () => {
     const { actions, api, node, sessionStates, tabs } = await setup()
     sessionStates.set(tabs.first.id, 2)
@@ -331,6 +380,20 @@ describe('a greyed database action in the palette', () => {
 })
 
 describe('database rename hooks', () => {
+  it('rechecks identified cross-database transactions and the last run after a selector change', () => {
+    const documents = ['identified', 'changed', 'unrelated', 'busy'].map(id => ({ id, kind: 'sql', connectionId: 'a', database: 'master' }))
+    const inspectTransaction = vi.fn(async () => {})
+    const hooks = databaseRenameHooks({
+      documents: { getSnapshot: () => ({ documents }) } as never,
+      queries: { inspectTransaction, getSnapshot: () => Object.fromEntries(documents.map(({ id }) => [id, {
+        session: { connectionId: 'a', spid: 1 }, summary: { database: id === 'changed' ? 'AppData' : 'master' }, running: id === 'busy' ? {} : undefined
+      }])) } as never,
+      connections: { getSnapshot: () => [{ id: 'a', server: 's' }], subscribe: () => () => {} } as never,
+      targets: { changeDatabase: vi.fn() }, properties: { databaseRenamed: vi.fn() }
+    })
+    hooks.recheckSessions('a', 'AppData', [], ['identified', 'busy'])
+    expect(inspectTransaction.mock.calls).toEqual([['identified', 'databaseAction'], ['changed', 'databaseAction']])
+  })
   it('reads the open transaction of at most ownTabReads windows, counting the rest', async () => {
     const documents = Array.from({ length: ownTabReads + 4 }, (_, index) => ({ id: `t${index}`, name: `q${index}.sql`, kind: 'sql', connectionId: 'a', database: 'AppData' }))
     const transactionState = vi.fn(async () => ({ transactions: 1 }))

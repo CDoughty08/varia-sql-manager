@@ -574,6 +574,7 @@ export function workbenchFixture(options: { placeFocus?: (place: () => void) => 
   const dialogs = new ObjectDialogService({
     api, get starts() { return starts }, connections, explorer, documents, files, focusEditor,
     databaseState: (connectionId, database, offline) => properties.databaseStateChanged(connectionId, database, offline),
+    recheckSessions: (connectionId, database, tabs) => databaseHooks.recheckSessions(connectionId, database, [], tabs),
     databaseGone: gone => databaseGone(gone), tabNames: ids => queries.tabNames(ids)
   })
   const longRuns = new LongRunService({ api })
@@ -589,7 +590,9 @@ export function workbenchFixture(options: { placeFocus?: (place: () => void) => 
     notices: { notify: toast => notifications.notify(toast), dismissByKey: (key, options) => notifications.dismissByKey(key, options) } })
   const ssisProperties = new SsisPropertiesService({ api, documents, connections, targetIdOf, notify: toast => { notifications.notify(toast) } })
   const ssisCatalogProperties = new CatalogPropertiesService({ api, documents, files, connections, targetIdOf, focusEditor })
-  const properties = new DatabasePropertiesService({ api, documents, files, connections, explorer, targetIdOf, focusEditor, close: id => { void files.close(id) }, ...(options.timers ? { timers: options.timers } : {}) })
+  const properties = new DatabasePropertiesService({
+    recheckSessions: (connectionId, database) => databaseHooks.recheckSessions(connectionId, database),
+    api, documents, files, connections, explorer, targetIdOf, focusEditor, close: id => { void files.close(id) }, ...(options.timers ? { timers: options.timers } : {}) })
   const tableProperties = new TablePropertiesService({ api, documents, files, connections, targetIdOf, scriptingOptions, results, focusEditor, ...(options.timers ? { timers: options.timers } : {}) })
   const newDatabase = new NewDatabaseService({ api, documents, files, connections, explorer, longRuns, focusEditor, targetIdOf,
     focusProblem: id => { if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => focusNewDatabaseProblem(id)) }, ...(options.timers ? { timers: options.timers } : {}) })
@@ -742,11 +745,12 @@ export function workbenchFixture(options: { placeFocus?: (place: () => void) => 
   })
   const commands = new CommandService({ state: (ws, documentId) => context.getState(ws, documentId), modalOpen: options.modal, held: (id, args) => outputHeld({ documents, menuTargets }, id, args), workspace: () => workspace.active })
   const stopConnectionBindings = api.onConnectionBindingsChanged(update => { if (connections.bindingsChanged(update) && update.warning) commands.reportWarning(update.warning) })
+  const databaseHooks = databaseRenameHooks({ documents, queries, connections, targets, properties })
   const actions = new ObjectActionService({
     api, explorer, documents, queries, connections, selectTopCount: () => settings.get('objectExplorer.selectTopRows'),
     report: { error: message => commands.reportError(message), warning: message => commands.reportWarning(message), clear: message => commands.clearError(message), notice: message => notifications.notify({ severity: 'info', message, key: objectActionNoticeKey }) },
     ...(options.timers ? { timers: options.timers } : {}),
-    databases: databaseRenameHooks({ documents, queries, connections, targets, properties }), notify: notice => { notifications.notify(notice) }
+    databases: databaseHooks, notify: notice => { notifications.notify(notice) }
   })
   const inspector = new InspectorService({ platform, activeElement })
   const keybindings = new KeybindingService({ platform, commands, context, modalOpen: options.modal ?? (() => false), workspace: () => workspace.active,

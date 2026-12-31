@@ -271,6 +271,10 @@ export class ObjectActionService extends SnapshotStore<ObjectActionSnapshot> imp
     })
     if (!outcome) return true
     const { result, thrown, dropped, stopped } = outcome
+    // Closing other sessions can succeed even when the subsequent rename fails.
+    if (!dropped && !this.disposed && plan?.closeConnections && object.name !== undefined) {
+      try { this.options.databases?.recheckSessions(node.connectionId, object.name, plan.facts.connections) } catch (failure) { onUnexpectedError(failure) }
+    }
     if (thrown !== undefined) { if (!dropped) this.options.report.error(thrown instanceof Error ? thrown.message : 'The rename failed.'); return true }
     if (dropped || this.disposed || !result) return true
     if (!result.ok) {
