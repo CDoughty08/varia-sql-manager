@@ -76,7 +76,12 @@ import type { ScriptBuildRunner } from './script-build-runner'
 import { asFailure } from './failure'
 
 export interface SsisScriptBackendClient {
-  request<M extends 'ssisStudio.scripts.stageTierA' | 'ssisStudio.scripts.finalizeTierA' | 'ssisStudio.scripts.stageTierB' | 'ssisStudio.scripts.finalizeTierB'>(
+  request<M extends
+    | 'ssisStudio.scripts.discoverRefs'
+    | 'ssisStudio.scripts.stageTierA'
+    | 'ssisStudio.scripts.finalizeTierA'
+    | 'ssisStudio.scripts.stageTierB'
+    | 'ssisStudio.scripts.finalizeTierB'>(
     method: M,
     params: SsisStudioScriptMainMethods[M]['params']
   ): Promise<SsisStudioScriptMainMethods[M]['result']>
@@ -874,6 +879,16 @@ export class SsisScriptEditorHost {
       })
     }
 
+    // Use the same metadata discovery and target version as stageTierA. Never accept reference paths
+    // from the renderer or a workspace manifest. Tier B has a separate SDK provider.
+    const discovery = tier === 'tierA'
+      ? await this.deps.backend?.request('ssisStudio.scripts.discoverRefs', { targetServerVersion }).catch(() => undefined)
+      : undefined
+    const allowlistedReferencePaths = discovery?.resolved?.map(ref => ref.filePath) ?? []
+    const cancelledByClose = () => this.resetEpoch !== startResetEpoch
+      || (this.projectEpochs.get(handleId) ?? 0) !== startProjectEpoch
+    if (cancelledByClose()) throw new Error('Script editor session was closed while opening.')
+
     let generation = 0
     const opened = await this.deps.scriptLang.request('scriptLang.openSession', {
       projectName,
@@ -881,15 +896,14 @@ export class SsisScriptEditorHost {
       tier,
       targetServerVersion,
       files: langPrimaryFiles,
+      ...(allowlistedReferencePaths.length > 0 ? { allowlistedReferencePaths, optionalReferences: true } : {}),
       ...(langSharedLibs.length > 0 ? { sharedLibraries: langSharedLibs } : {})
     }, {
       onSent: (_id, gen) => { generation = gen }
     })
 
     const trusted = await this.deps.trust.isTrusted(canonicalRoot)
-    const cancelledByClose = this.resetEpoch !== startResetEpoch
-      || (this.projectEpochs.get(handleId) ?? 0) !== startProjectEpoch
-    if (cancelledByClose) {
+    if (cancelledByClose()) {
       void this.deps.scriptLang.request('scriptLang.closeSession', { sessionId: opened.sessionId }, { generation }).catch(() => {})
       throw new Error('Script editor session was closed while opening.')
     }

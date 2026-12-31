@@ -27,6 +27,9 @@ internal sealed class RowExpressionScope
         _rowIndex = rowIndex;
     }
 
+    public static SsisExpressionParseResult Parse(string expression, PipelineSchema inputSchema) =>
+        SsisExpressionParser.Parse(expression, isInputColumn: inputSchema.HasUniqueColumnName);
+
     public SsisExpressionEvaluationResult Evaluate(SsisExpressionParseResult compiled) =>
         SsisExpressionEngine.EvaluateParsed(compiled, _ctx);
 

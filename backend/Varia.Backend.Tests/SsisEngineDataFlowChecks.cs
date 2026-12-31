@@ -43,6 +43,7 @@ internal static class SsisEngineDataFlowChecks
         await CheckFlatFileCodePagesAndFormatsAsync(check);
         await CheckErrorDispositionAndDataConversionAsync(check);
         await CheckDerivedSplitCopyCharMapAuditRowCountAsync(check);
+        await CheckSsdtTransformExpressionsAsync(check);
         await CheckMulticastUnionAllSortAggregateSpillAsync(check);
         await CheckMergeAndMergeJoinAsync(check);
         await CheckLookupFullPartialNoCacheAsync(check);
@@ -588,6 +589,97 @@ internal static class SsisEngineDataFlowChecks
     // -------------------------------------------------------------------------
     // 6. Derived Column (#{LineageId}, add+replace), Conditional Split, Copy Column, Character Map, Audit, Row Count
     // -------------------------------------------------------------------------
+    private static async Task CheckSsdtTransformExpressionsAsync(Action<bool, string> check)
+    {
+        const string customer = @"Package\Load\Flat File Source.Outputs[Flat File Source Output].Columns[Customer]";
+        const string normalized = @"Package\Load\Derived Column.Outputs[Derived Column Output].Columns[Normalized]";
+        var schema = new PipelineSchema([new PipelineColumnDef(0, "UPPER", customer, 9, SsisDataType.I4)]);
+        var parsed = RowExpressionScope.Parse("[UPPER] ([UPPER]) + \"[UPPER](Unknown)\"", schema);
+        check(!parsed.HasErrors && parsed.References is [{ Token: "[UPPER]", Start: 9, Length: 7, IsColumn: true }],
+            "Only a function call consumes the bracketed name. Columns, strings and source offsets stay intact");
+        check(RowExpressionScope.Parse("Missing", schema).HasErrors && SsisExpressionEngine.Parse("UPPER").HasErrors,
+            "Bare names still require an actual Data Flow input column");
+        var merged = new PipelineSchema([new PipelineColumnDef(0, "Customer", customer, 9, SsisDataType.Wstr(40)),
+            new PipelineColumnDef(1, "customer", "10", 10, SsisDataType.Wstr(40))]);
+        check(RowExpressionScope.Parse("Customer", merged).HasErrors
+            && !RowExpressionScope.Parse("[UPPER](#{" + customer + "})", merged).HasErrors,
+            "An ambiguous bare name does not silently select the first merged column. Lineage IDs still work");
+        var typedNull = RowExpressionScope.Parse("[NULL](DT_WSTR, 50)", schema);
+        check(!typedNull.HasErrors && typedNull.Root is SsisLiteralNode { Value.RawValue: null, Value.DataType.Length: 50 }
+            && RowExpressionScope.Parse("[NULL]", schema).Root is SsisVariableRefNode { Name: "NULL", IsColumn: true },
+            "A bracketed typed NULL is distinct from a column named NULL");
+        var csv = Path.GetTempFileName();
+        try
+        {
+            await File.WriteAllTextAsync(csv, "alice\r\nbob\r\n");
+            var failures = new List<string>();
+            foreach (var (name, derive, condition) in new[]
+            {
+                ("lineage", "UPPER(#{" + customer + "})", "#{" + normalized + "} == \"ALICE\""),
+                ("SSDT", "[UPPER](#{" + customer + "})", "[LOWER](#{" + normalized + "}) == \"alice\""),
+                ("bracketed derive", "[UPPER]([TRIM](#{" + customer + "}))", "[Normalized] == \"ALICE\""),
+                ("bracketed split", "UPPER([Customer])", "[LOWER](#{" + normalized + "}) == \"alice\""),
+                ("bare derive", "UPPER(Customer)", "[Normalized] == \"ALICE\""),
+                ("bare split", "UPPER([Customer])", "Normalized == \"ALICE\""),
+                ("variable and literal", "[UPPER](Customer) + @[User::Suffix]", "Normalized == \"ALICE[UPPER](Customer)\""),
+            })
+            {
+                var flow = new DtsxDataFlowPipeline
+                {
+                    Components =
+                    {
+                        MakeFlatFileSource("Customers", "Src", [MakeCol("Customer", customer, "wstr", length: 40)]),
+                        new DtsxPipelineComponent
+                        {
+                            Name = "Derive", Id = "Derive", ComponentClassId = "Microsoft.DerivedColumn",
+                            Inputs = { new DtsxComponentInput { Id = "Derive.In", Name = "In" } },
+                            Outputs = { new DtsxComponentOutput
+                            {
+                                Id = "Derive.Out", Name = "Derived Column Output", SynchronousInputId = "Derive.In",
+                                OutputColumns = { MakeCol("Normalized", normalized, "wstr", length: 80,
+                                    props: [("Expression", derive), ("FriendlyExpression", "\"ignored\"")]) },
+                            } },
+                        },
+                        new DtsxPipelineComponent
+                        {
+                            Name = "Split", Id = "Split", ComponentClassId = "Microsoft.ConditionalSplit",
+                            Inputs = { new DtsxComponentInput { Id = "Split.In", Name = "In" } },
+                            Outputs =
+                            {
+                                MakeCondOutput("Match", "Match", "Split.In", 0, false, condition),
+                                MakeCondOutput("Rest", "Rest", "Split.In", 1, true, null),
+                            },
+                        },
+                        MakeRowCount("Count", "User::Matches"),
+                        MakeRowCount("Other", "User::Others"),
+                    },
+                    Paths =
+                    {
+                        new DtsxPipelinePath { Id = "p1", StartId = "Customers.Out", EndId = "Derive.In" },
+                        new DtsxPipelinePath { Id = "p2", StartId = "Derive.Out", EndId = "Split.In" },
+                        new DtsxPipelinePath { Id = "p3", StartId = "Match", EndId = "Count.In" },
+                        new DtsxPipelinePath { Id = "p4", StartId = "Rest", EndId = "Other.In" },
+                    },
+                };
+                var package = new DtsxPackage
+                {
+                    ObjectName = "Customers", DtsId = "{D3000000-0000-0000-0000-000000000002}",
+                    Variables = { MakeVar("Matches", 3, "0"), MakeVar("Others", 3, "0"), MakeVar("Suffix", 8, "[UPPER](Customer)") },
+                    ConnectionManagers = { MakeFlatFileConn("Src", csv, "Delimited", 65001, "", 0, false, [("Customer", "\r\n", 40, false)]) },
+                    Executables = { MakeDataFlowTask("Load", flow) },
+                };
+                var result = await new SsisEngineExecutor().ExecutePackageAsync(DtsxSerializer.Parse(DtsxSerializer.Write(package)));
+                if (!result.Succeeded || !Equals(result.FinalVariables["User::Matches"], 1) || !Equals(result.FinalVariables["User::Others"], 1))
+                    failures.Add(name);
+            }
+            check(failures.Count == 0, $"Derived Column and Conditional Split run SSDT expressions. Failed cases: {string.Join(", ", failures)}");
+        }
+        finally
+        {
+            File.Delete(csv);
+        }
+    }
+
     private static async Task CheckDerivedSplitCopyCharMapAuditRowCountAsync(Action<bool, string> check)
     {
         var tempDir = Path.Combine(Path.GetTempPath(), "varia-ssis-xform-" + Guid.NewGuid().ToString("N"));
