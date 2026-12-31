@@ -15,8 +15,11 @@ namespace Varia.Backend.Search;
 /// slice), and end on scan deadline, 10 s idle timer (running only between <c>explorer.search.more</c> calls), explicit
 /// <c>explorer.search.close</c>, disconnect, <c>invalidated</c>, or backend disposal.
 /// </summary>
-internal sealed class ColdSearchManager : IDisposable
+internal sealed class ColdSearchManager(Func<string, DatabaseIndex, long, long, long?> markChanged) : IDisposable
 {
+    internal long? MarkChanged(string connectionId, DatabaseIndex unit, long pinned, long newer) =>
+        markChanged(connectionId, unit, pinned, newer);
+
     private readonly object gate = new();
     private readonly ColdSearchPool pool = new();
     private readonly Dictionary<(string ConnectionId, string Surface), ColdSearchSession> bySurface = new();
@@ -235,6 +238,7 @@ internal sealed class ColdSearchSession
     private int emittedColdCount;
     private int unitsDone;
     private bool partial;
+    private Dictionary<ScanUnit, long>? changed;
     private volatile bool finished;
 
     // Diagnostics counters (for benchmarks and tests).
@@ -551,7 +555,26 @@ internal sealed class ColdSearchSession
                     finished = true;
                     partial = true;
                 }
-                return new(batchHits, batchPatches, totalAdded, partial, finished, totalWatch.ElapsedMilliseconds, unitsDone, units.Count);
+                // Report replacements only after releasing the SQLite reader and scan slot, never under their locks.
+                int? changedDatabases = null;
+                long? staleMark = null;
+                if (finished && changed is { Count: > 0 })
+                {
+                    foreach (var (unit, generation) in changed)
+                    {
+                        if (manager.MarkChanged(ConnectionId, unit.Unit, unit.PinnedGeneration, generation) is not { } mark)
+                        {
+                            // This connection itself replaced the pinned copy while we were scanning.
+                            partial = true;
+                            continue;
+                        }
+                        changedDatabases = (changedDatabases ?? 0) + 1;
+                        if (mark > (staleMark ?? 0)) staleMark = mark;
+                    }
+                    changed.Clear();
+                }
+                return new(batchHits, batchPatches, totalAdded, partial, finished, totalWatch.ElapsedMilliseconds, unitsDone, units.Count,
+                    changedDatabases, staleMark);
             }
             finally
             {
@@ -622,6 +645,9 @@ internal sealed class ColdSearchSession
                 unitIndex++;
                 continue;
             }
+            if (u.Stage == UnitStage.Init && u.ScopeChildComplete && !u.Skipped && u.Summary is not null
+                && u.ScopeChildBlocksSeen < u.Summary.Blocks[(int)IndexSection.ChildNames] && !TrySkipNewer(dbSlice, u))
+                partial = true;
             if (u.Skipped)
             {
                 ClearUnitPending(u);
@@ -636,10 +662,10 @@ internal sealed class ColdSearchSession
             {
                 if (!LoadSingleUnitMetadata(dbSlice, u))
                 {
+                    if (!u.Skipped) partial = true;
                     u.Skipped = true;
                     ClearUnitPending(u);
                     u.Stage = UnitStage.Done;
-                    partial = true;
                     unitsDone++;
                     unitIndex++;
                     continue;
@@ -726,6 +752,37 @@ internal sealed class ColdSearchSession
 
     // ---- Metadata loading (pinned generation verification) ----
 
+    private void SkipReplaced(ScanUnit unit, long generation)
+    {
+        unit.Skipped = true;
+        if (unit.Kind == IndexUnitKind.Database && generation > unit.PinnedGeneration)
+            (changed ??= [])[unit] = generation;
+        else partial = true;
+    }
+
+    // Blocks can disappear between slices. Conversely a new save writes blocks before it replaces
+    // the header, so a larger generation on a child row alone does not mean it is current yet.
+    private bool TrySkipNewer(IndexDb.IndexDbSlice dbSlice, ScanUnit unit)
+    {
+        if (unit.Kind != IndexUnitKind.Database) return false;
+        using var cmd = dbSlice.Command(IndexDbSql.UnitGeneration);
+        cmd.Parameters.AddWithValue("@id", unit.UnitId);
+        using var reader = cmd.ExecuteReader();
+        if (!reader.Read() || !TryReadInt64(reader, 0, out var generation) || generation <= unit.PinnedGeneration)
+            return false;
+        SkipReplaced(unit, generation);
+        return true;
+    }
+
+    private void SkipMissingBlock(IndexDb.IndexDbSlice dbSlice, ScanUnit unit)
+    {
+        if (!TrySkipNewer(dbSlice, unit))
+        {
+            unit.Skipped = true;
+            partial = true;
+        }
+    }
+
     private bool LoadSingleUnitMetadata(IndexDb.IndexDbSlice dbSlice, ScanUnit u)
     {
         u.MetadataLoaded = true;
@@ -736,7 +793,11 @@ internal sealed class ColdSearchSession
         using var reader = cmd.ExecuteReader();
         if (!reader.Read() || reader.IsDBNull(0) || reader.GetFieldType(0) != typeof(long)) return false;
         var currentGen = reader.GetInt64(0);
-        if (currentGen != u.PinnedGeneration) return false;
+        if (currentGen != u.PinnedGeneration)
+        {
+            SkipReplaced(u, currentGen);
+            return false;
+        }
         var salt = BoundedBlob(reader, 1, 14, IndexStoreKeys.SaltBytes);
         var header = BoundedBlob(reader, 2, 13, IndexStore.MostSealedHeader);
         if (salt is not { Length: IndexStoreKeys.SaltBytes } || header is null)
@@ -789,8 +850,7 @@ internal sealed class ColdSearchSession
                 u.MetadataLoaded = true;
                 if (gen != u.PinnedGeneration)
                 {
-                    u.Skipped = true;
-                    partial = true;
+                    SkipReplaced(u, gen);
                     continue;
                 }
                 var salt = BoundedBlob(reader, 3, 14, IndexStoreKeys.SaltBytes);
@@ -895,7 +955,12 @@ internal sealed class ColdSearchSession
                     scopeChildCursorGen = gen;
                     scopeChildCursorBlock = blockNo;
                     if (!unitById.TryGetValue(new UnitIdKey(id), out var u)) continue;
-                    if (!u.ScanChildNames || u.Skipped || u.Salt is null || u.Summary is null || gen != u.PinnedGeneration) continue;
+                    if (!u.ScanChildNames || u.Skipped || u.Salt is null || u.Summary is null) continue;
+                    if (gen != u.PinnedGeneration)
+                    {
+                        if (gen > u.PinnedGeneration && blockNo == 0) TrySkipNewer(dbSlice, u);
+                        continue;
+                    }
 
                     if (!ReferenceEquals(currentUnit, u))
                     {
@@ -953,8 +1018,6 @@ internal sealed class ColdSearchSession
                     {
                         if (!u.ScanChildNames) continue;
                         u.ScopeChildComplete = true;
-                        if (!u.Skipped && u.Summary is not null && u.ScopeChildBlocksSeen < u.Summary.Blocks[(int)IndexSection.ChildNames])
-                            partial = true;
                     }
                     scopeChildDone = true;
                     return;
@@ -1173,7 +1236,7 @@ internal sealed class ColdSearchSession
                 cmd.Parameters.AddWithValue("@unit", u.UnitId);
                 cmd.Parameters.AddWithValue("@generation", u.PinnedGeneration);
                 using var reader = cmd.ExecuteReader();
-                if (!reader.Read()) { u.Skipped = true; partial = true; return BlockOutcome.Ok; }
+                if (!reader.Read()) { SkipMissingBlock(dbSlice, u); return BlockOutcome.Ok; }
                 var blobLen = ReadBlobIntoScratch(dbSlice, "unit_names", reader, 0, 1, 2, IndexStore.MostSealedNamesBlock, slot.BufferA);
                 if (blobLen < 0) return BlockOutcome.Damaged;
                 sliceBytes += blobLen;
@@ -1201,7 +1264,7 @@ internal sealed class ColdSearchSession
                     rows++;
                     if (!TryReadInt64(reader, 0, out var blockNoLong) || blockNoLong < 0 || blockNoLong > int.MaxValue) return BlockOutcome.Damaged;
                     var blockNo = (int)blockNoLong;
-                    if (blockNo != filter.NextBlock) { u.Skipped = true; partial = true; return BlockOutcome.Ok; }
+                    if (blockNo != filter.NextBlock) { SkipMissingBlock(dbSlice, u); return BlockOutcome.Ok; }
                     var blobLen = ReadBlobIntoScratch(dbSlice, "parts", reader, 1, 2, 3, IndexStore.MostSealedNamesBlock, slot.BufferA);
                     if (blobLen < 0) return BlockOutcome.Damaged;
                     sliceBytes += blobLen;
@@ -1215,7 +1278,7 @@ internal sealed class ColdSearchSession
                     if (!filter.FeedBlock(slot.Scratch.AsSpan(rawOffset, rawLen), isLast)) return BlockOutcome.Damaged;
                     if (filter.Finished || readThisSlice >= MaxNamesBlocksPerSlice) break;
                 }
-                if (rows == 0) { u.Skipped = true; partial = true; return BlockOutcome.Ok; }
+                if (rows == 0) { SkipMissingBlock(dbSlice, u); return BlockOutcome.Ok; }
             }
         }
         return filter.Finished ? BlockOutcome.Ok : BlockOutcome.YieldForNames;
@@ -1273,9 +1336,7 @@ internal sealed class ColdSearchSession
                 var blockNo = (int)blockNoLong;
                 if (blockNo != u.NextBlock)
                 {
-                    // Missing block (replaced generation or damage): skip unit and mark partial.
-                    u.Skipped = true;
-                    partial = true;
+                    SkipMissingBlock(dbSlice, u);
                     return true;
                 }
                 var blobLen = ReadBlobIntoScratch(dbSlice, "unit_child_names", reader, 1, 2, 3, IndexStore.MostSealedBlock, slot.BufferA);
@@ -1302,9 +1363,7 @@ internal sealed class ColdSearchSession
             }
             if (rows == 0)
             {
-                // Generation replaced & deleted mid-scan: skip unit and mark partial.
-                u.Skipped = true;
-                partial = true;
+                SkipMissingBlock(dbSlice, u);
                 return true;
             }
         }
@@ -1343,8 +1402,7 @@ internal sealed class ColdSearchSession
         using var reader = cmd.ExecuteReader();
         if (!reader.Read() || !TryReadInt64(reader, 0, out var readBlockNo) || readBlockNo != pending.BlockNo)
         {
-            u.Skipped = true;
-            partial = true;
+            SkipMissingBlock(dbSlice, u);
             return BlockOutcome.Ok;
         }
         var blobLen = ReadBlobIntoScratch(dbSlice, "unit_child_names", reader, 1, 2, 3, IndexStore.MostSealedBlock, slot.BufferA);
@@ -1476,7 +1534,7 @@ internal sealed class ColdSearchSession
             {
                 if (rawOffset != savedAt) Buffer.BlockCopy(slot.Scratch, rawOffset, slot.Scratch, savedAt, rawLen);
                 var loadedShapes = LoadDiskShapesFromBlock0(dbSlice, slot, opener, u, maxTempBytes: ColdSearchPool.HalfScratchBytes, ref sliceBytes);
-                if (loadedShapes is null) return BlockOutcome.Damaged;
+                if (loadedShapes is null) return TrySkipNewer(dbSlice, u) ? BlockOutcome.Ok : BlockOutcome.Damaged;
                 u.DiskShapes = loadedShapes;
                 return DecodeAndMatchChildNamesBlock(slot.Scratch.AsSpan(savedAt, rawLen), first, n, m, strOffsets, strLengths, strForms,
                     u, namesLease, null, loadedShapes, slot, rawInFirstHalf: false, batchHits, ref totalAdded, token)
@@ -1484,7 +1542,7 @@ internal sealed class ColdSearchSession
             }
             var rawCopy = raw.ToArray();
             var fallbackShapes = LoadDiskShapesFromBlock0(dbSlice, slot, opener, u, maxTempBytes: ColdSearchPool.SlotScratchBytes, ref sliceBytes);
-            if (fallbackShapes is null) return BlockOutcome.Damaged;
+            if (fallbackShapes is null) return TrySkipNewer(dbSlice, u) ? BlockOutcome.Ok : BlockOutcome.Damaged;
             u.DiskShapes = fallbackShapes;
             return DecodeAndMatchChildNamesBlock(rawCopy, first, n, m, strOffsets, strLengths, strForms, u, namesLease, null, fallbackShapes, slot, rawInFirstHalf: false, batchHits, ref totalAdded, token)
                 ? BlockOutcome.Ok : BlockOutcome.Damaged;
@@ -1718,8 +1776,7 @@ internal sealed class ColdSearchSession
                 var blockNo = (int)blockNoLong;
                 if (blockNo != u.NextBlock)
                 {
-                    u.Skipped = true;
-                    partial = true;
+                    SkipMissingBlock(dbSlice, u);
                     return true;
                 }
                 // Drop any prior in-slot stub Names reference because reading this Definitions block reuses slot.Scratch.
@@ -1748,8 +1805,7 @@ internal sealed class ColdSearchSession
             }
             if (rows == 0)
             {
-                u.Skipped = true;
-                partial = true;
+                SkipMissingBlock(dbSlice, u);
                 return true;
             }
         }
@@ -2093,7 +2149,7 @@ internal sealed class ColdSearchSession
             if (needsDetailShapes)
             {
                 var loadedShapes = LoadDiskShapesFromBlock0(dbSlice, slot, opener, u, maxTempBytes: ColdSearchPool.SlotScratchBytes, ref sliceBytes);
-                if (loadedShapes is null) return BlockOutcome.Damaged;
+                if (loadedShapes is null) return TrySkipNewer(dbSlice, u) ? BlockOutcome.Ok : BlockOutcome.Damaged;
                 diskShapes = u.DiskShapes = loadedShapes;
             }
             else
@@ -2303,7 +2359,7 @@ internal sealed class ColdSearchSession
             cmd.Parameters.AddWithValue("@unit", u.UnitId);
             cmd.Parameters.AddWithValue("@generation", u.PinnedGeneration);
             using var reader = cmd.ExecuteReader();
-            if (!reader.Read()) { u.Skipped = true; partial = true; return null; }
+            if (!reader.Read()) { SkipMissingBlock(dbSlice, u); return null; }
             var blobLen = ReadBlobIntoScratch(dbSlice, "unit_names", reader, 0, 1, 2, IndexStore.MostSealedNamesBlock, slot.Scratch.AsSpan(0, readLimit));
             if (blobLen < 0 || !AppendNamesBlock(0, blobLen))
             {
@@ -2340,7 +2396,7 @@ internal sealed class ColdSearchSession
                         return null;
                     }
                     var blockNo = (int)blockNoLong;
-                    if (blockNo != nextBlock) { u.Skipped = true; partial = true; return null; }
+                    if (blockNo != nextBlock) { SkipMissingBlock(dbSlice, u); return null; }
                     var blobLen = ReadBlobIntoScratch(dbSlice, "parts", reader, 1, 2, 3, IndexStore.MostSealedNamesBlock, slot.Scratch.AsSpan(0, readLimit));
                     if (blobLen < 0 || !AppendNamesBlock(blockNo, blobLen))
                     {
@@ -2352,7 +2408,7 @@ internal sealed class ColdSearchSession
                     sliceBytes += blobLen;
                     nextBlock++;
                 }
-                if (rows == 0) { u.Skipped = true; partial = true; return null; }
+                if (rows == 0) { SkipMissingBlock(dbSlice, u); return null; }
             }
         }
 
@@ -2387,7 +2443,7 @@ internal sealed class ColdSearchSession
                 cmd.Parameters.AddWithValue("@unit", u.UnitId);
                 cmd.Parameters.AddWithValue("@generation", u.PinnedGeneration);
                 using var reader = cmd.ExecuteReader();
-                if (!reader.Read()) { u.Skipped = true; partial = true; u.NamesStreamer = null; return (BlockOutcome.Ok, null); }
+                if (!reader.Read()) { SkipMissingBlock(dbSlice, u); u.NamesStreamer = null; return (BlockOutcome.Ok, null); }
                 var blobLen = ReadBlobIntoScratch(dbSlice, "unit_names", reader, 0, 1, 2, IndexStore.MostSealedNamesBlock, slot.BufferA);
                 if (blobLen < 0) return (BlockOutcome.Damaged, null);
                 sliceBytes += blobLen;
@@ -2415,7 +2471,7 @@ internal sealed class ColdSearchSession
                     rows++;
                     if (!TryReadInt64(reader, 0, out var blockNoLong) || blockNoLong < 0 || blockNoLong > int.MaxValue) return (BlockOutcome.Damaged, null);
                     var blockNo = (int)blockNoLong;
-                    if (blockNo != streamer.NextBlock) { u.Skipped = true; partial = true; u.NamesStreamer = null; return (BlockOutcome.Ok, null); }
+                    if (blockNo != streamer.NextBlock) { SkipMissingBlock(dbSlice, u); u.NamesStreamer = null; return (BlockOutcome.Ok, null); }
                     var blobLen = ReadBlobIntoScratch(dbSlice, "parts", reader, 1, 2, 3, IndexStore.MostSealedNamesBlock, slot.BufferA);
                     if (blobLen < 0) return (BlockOutcome.Damaged, null);
                     sliceBytes += blobLen;
@@ -2429,7 +2485,7 @@ internal sealed class ColdSearchSession
                     if (!streamer.FeedBlock(slot.Scratch.AsSpan(rawOffset, rawLen), isLast)) return (BlockOutcome.Damaged, null);
                     if (streamer.Finished || readThisSlice >= MaxNamesBlocksPerSlice) break;
                 }
-                if (rows == 0) { u.Skipped = true; partial = true; u.NamesStreamer = null; return (BlockOutcome.Ok, null); }
+                if (rows == 0) { SkipMissingBlock(dbSlice, u); u.NamesStreamer = null; return (BlockOutcome.Ok, null); }
             }
         }
 

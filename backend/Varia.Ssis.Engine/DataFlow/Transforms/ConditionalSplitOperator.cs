@@ -243,7 +243,7 @@ public sealed class ConditionalSplitOperator : IPipelineOperator
             CompiledBatchExpression? fast = null;
             if (!isDefault && !string.IsNullOrWhiteSpace(expr))
             {
-                parsed = SsisExpressionEngine.Parse(expr);
+                parsed = RowExpressionScope.Parse(expr, inputSchema);
                 if (parsed.HasErrors || parsed.Root is null)
                 {
                     var err = parsed.Diagnostics.FirstOrDefault(dg => dg.Severity == SsisExpressionDiagnosticSeverity.Error)?.Message

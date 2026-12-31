@@ -823,7 +823,7 @@ internal sealed partial class ActionService : IDisposable
             command.CommandText = ActionSql.ModuleCall;
             command.CommandTimeout = 0;
             Add(command, "@db", SqlDbType.NVarChar, 128, target.Database);
-            Add(command, "@stmt", SqlDbType.NVarChar, -1, ActionSql.Object(target.Kind, band));
+            Add(command, "@stmt", SqlDbType.NVarChar, -1, ActionSql.Object(target.Kind, band, includeDependents: take > 0));
             Add(command, "@decl", SqlDbType.NVarChar, -1, ActionSql.Declarations);
             Add(command, "@schema", SqlDbType.NVarChar, 128, target.Schema);
             Add(command, "@name", SqlDbType.NVarChar, 128, target.Name);
@@ -847,7 +847,12 @@ internal sealed partial class ActionService : IDisposable
                 {
                     var count = 0;
                     while (await reader.ReadAsync(token))
-                        if (++count <= limit)
+                        if (reader.FieldCount == 1 && reader.GetName(0) == "refused")
+                        {
+                            // Script previews show only the first eight warnings.
+                            warnings.Insert(0, new("Schema-bound dependents could not be listed with your permissions. SQL Server may refuse the DROP.", false));
+                        }
+                        else if (++count <= limit)
                         {
                             var noun = reader.GetString(2).Trim() switch { "V" => "view", "FN" or "IF" or "TF" => "function", _ => "object" };
                             warnings.Add(new("Referenced by schema-bound " + noun + " " + ScriptingErrors.Display(reader.GetString(0) + "." + reader.GetString(1)) + "; the DROP fails until it is changed.", true));
@@ -1553,7 +1558,8 @@ internal sealed partial class ActionService : IDisposable
     {
         if (target.Kind == "login" && args.Action == "delete") return await ScriptLoginDeleteAsync(connection, args, target, token);
         var database = ScriptDatabase(target);
-        var (subject, error) = await ResolveAsync(connection, target, args.Action, args.NewName, band, (int)catalog.Limit("dependents") + 1, token);
+        var take = args.Action == "delete" ? (int)catalog.Limit("dependents") + 1 : 0;
+        var (subject, error) = await ResolveAsync(connection, target, args.Action, args.NewName, band, take, token);
         if (subject is null) return new(null, database, [], error);
         var text = (args.Action == "detach" && args.UpdateStatistics == false ? DetachSkipChecksComment : "") + ScriptText(Plan(args, subject.Target, FactsOf(subject)));
         if (text.Length > ScriptLimit(args.Action)) return new(null, database, [], Error("SQL_ERROR", "The script is too large."));

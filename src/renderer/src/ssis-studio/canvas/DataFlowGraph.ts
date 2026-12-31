@@ -1314,9 +1314,9 @@ export function addDataFlowComponentFromToolbox(
             }
           ]
         : [{
-            id: `${refId}.Inputs[${spec.label} Input]`,
-            refId: `${refId}.Inputs[${spec.label} Input]`,
-            name: `${spec.label} Input`,
+            id: `${refId}.Inputs[${spec.defaultName} Input]`,
+            refId: `${refId}.Inputs[${spec.defaultName} Input]`,
+            name: `${spec.defaultName} Input`,
             isErrorOut: false,
             columnCount: 0
           }]
@@ -1328,7 +1328,7 @@ export function addDataFlowComponentFromToolbox(
       ? 'Lookup Match Output'
       : kind === 'Multicast'
         ? 'Multicast Output 1'
-        : `${spec.label} Output`
+        : `${spec.defaultName} Output`
     outputs.push({
       id: `${refId}.Outputs[${outName}]`,
       refId: `${refId}.Outputs[${outName}]`,
@@ -1350,7 +1350,7 @@ export function addDataFlowComponentFromToolbox(
     }
   }
   if (!['Multicast', 'UnionAll', 'RowCount', 'CopyColumn', 'Sort', 'Aggregate', 'MergeJoin'].includes(kind)) {
-    const errName = `${spec.label} Error Output`
+    const errName = `${spec.defaultName} Error Output`
     outputs.push({
       id: `${refId}.Outputs[${errName}]`,
       refId: `${refId}.Outputs[${errName}]`,
@@ -1371,6 +1371,9 @@ export function addDataFlowComponentFromToolbox(
     refId,
     name,
     componentClassId: spec.componentClassId,
+    ...(spec.userComponentTypeName ? {
+      properties: [{ name: 'UserComponentTypeName', value: spec.userComponentTypeName, dataType: 'System.String' }]
+    } : {}),
     kind: spec.kind,
     role: spec.role,
     displayLabel: spec.label,
