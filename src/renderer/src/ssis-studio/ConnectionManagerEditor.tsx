@@ -37,6 +37,7 @@ export interface ConnectionManagerEditorProps {
   readonly isStandalone?: boolean
   readonly standalonePackage?: SsisPackageNode
   readonly initialScope?: SsisConnectionScope
+  readonly initialPackageId?: string
   readonly initialConnection?: SsisConnectionManagerView
   readonly trusted: boolean
   readonly onSave: (input: SsisSaveConnectionManagerInput, pendingPassword?: string) => Promise<void>
@@ -61,6 +62,7 @@ export default function ConnectionManagerEditor({
   isStandalone = false,
   standalonePackage,
   initialScope,
+  initialPackageId,
   initialConnection,
   trusted,
   onSave,
@@ -91,9 +93,10 @@ export default function ConnectionManagerEditor({
   const [scope, setScope] = useState<SsisConnectionScope>(
     isStandalone ? 'package' : (initialConnection?.scope ?? initialScope ?? 'project')
   )
-  const [packageId, setPackageId] = useState<string>(
-    initialConnection?.packageId ?? packages[0]?.id ?? ''
+  const [packageId, setPackageId] = useState<string>(() =>
+    initialConnection?.packageId ?? packages.find(pkg => pkg.id === initialPackageId)?.id ?? packages[0]?.id ?? ''
   )
+  const targetPackage = packages.find(pkg => pkg.id === packageId)
   const [kind, setKind] = useState<SsisConnectionKind>(initialKind)
   const [customCreationName, setCustomCreationName] = useState<string>(
     initialConnection?.creationName ?? defaultCreationNameForKind(initialKind)
@@ -220,7 +223,7 @@ export default function ConnectionManagerEditor({
 
   const [initialSnapshot] = useState(() => JSON.stringify({
     scope: isStandalone ? 'package' : (initialConnection?.scope ?? initialScope ?? 'project'),
-    packageId: initialConnection?.packageId ?? packages[0]?.id ?? '',
+    packageId,
     kind: initialKind,
     customCreationName: initialConnection?.creationName ?? defaultCreationNameForKind(initialKind),
     name: initialConnection?.name ?? '',
@@ -543,7 +546,7 @@ export default function ConnectionManagerEditor({
               onChange={event => setScope(event.target.value as SsisConnectionScope)}
             >
               {!isStandalone && <option value="project">Project (.conmgr — shared across packages)</option>}
-              <option value="package">Package (stored inside .dtsx)</option>
+              <option value="package">Package ({targetPackage?.name ?? 'stored inside .dtsx'})</option>
             </select>
           </div>
 
