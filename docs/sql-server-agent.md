@@ -1061,7 +1061,8 @@ error logs; at most `historyJobs` jobs may be checked unless all are. The filter
 30 days or All), Outcome, a text filter, Step # and Clear. The window uses the server's clock from the same sample.
 **Filter Runs** matches job names, step names and messages. **Filter Logs** matches error log messages. When you
 check both jobs and error logs, **Filter Text** searches both. Each Message column takes the width the others leave
-(`fillColumn` in `GridView.ts`), unless you size it.
+(`fillColumn` in `GridView.ts`), unless you size it. When no entries match, the viewer clears the message
+and keeps reading. An empty archive leaves the other checked logs visible.
 
 While Agent cannot run jobs, a header chip (**Agent stopped**, **Agent XPs off**, **Agent unavailable**) says why, as in
 Job Activity Monitor but without **Start Agent…**; with Agent stopped it says that no new job history is written.
