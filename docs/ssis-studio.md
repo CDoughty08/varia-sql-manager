@@ -202,6 +202,8 @@ Script Task and Data Flow Script Component code lives as clean Git-tracked `.cs`
 
 ### Isolated Roslyn Editor (`Varia.Ssis.ScriptLangHost`)
 
+If the script is already open, **Edit Script…** brings its existing tab forward with unsaved changes intact.
+
 Select any Script Task or Data Flow Script Component and click **Edit Script…** (or press **F7** on the canvas, or right-click **Edit Script…** / open from Solution Explorer) to save pending `.dtsx` edits transactionally, scaffold or extract the script into `scripts/<Package>/<Task>/` (supporting both project packages and standalone `.dtsx` packages), and open Varia's inline Monaco C# editor backed by the lazy-spawned `.NET 11` **`Varia.Ssis.ScriptLangHost`** sidecar:
 
 - Live compiler diagnostics, squiggles, IntelliSense completion, hover tooltips, and cross-project **Go to Definition (F12)** into solution-local shared C# class libraries.
