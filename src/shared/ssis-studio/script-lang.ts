@@ -173,6 +173,7 @@ export interface SsisScriptTierABuildOutcome {
   readonly assemblyByteLength?: number
   readonly embeddedDependencies?: readonly string[]
   readonly missingReferences?: readonly string[]
+  readonly referenceNote?: string
   readonly tier?: SsisScriptTier
   readonly workerSha256Hex?: string
   readonly deliveryMode?: SsisProxyDeliveryMode

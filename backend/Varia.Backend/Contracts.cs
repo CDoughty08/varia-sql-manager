@@ -1907,7 +1907,8 @@ internal sealed record SsisStudioScriptsStageTierAArgs(
     string? TargetServerVersionOverride = null,
     string? SolutionSessionId = null,
     string? ProjectKey = null,
-    bool AllowUserKeyForLocalHost = false);
+    bool AllowUserKeyForLocalHost = false,
+    bool AllowInstalledFallback = false);
 internal sealed record SsisStudioSharedLibraryStagedDto(
     string SourceRelativePath,
     string AssemblyName,
@@ -1956,7 +1957,8 @@ internal sealed record SsisStudioScriptsDiscoverRefsArgs(
     string? TargetServerVersion = null,
     string? ConfiguredRefDir = null,
     string? LocalRefCacheRoot = null,
-    bool? ExtractToCache = null);
+    bool? ExtractToCache = null,
+    bool AllowInstalledFallback = false);
 internal sealed record SsisStudioRefAssemblyDto(
     string AssemblyName,
     string FilePath,

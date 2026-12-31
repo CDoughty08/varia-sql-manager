@@ -35,6 +35,7 @@
 - Data Viewer exports keep the selected rows in display order when the shared sample buffer fills. A warning reports how many rows the export left out.
 - SSIS Studio now asks before closing a solution while a package is starting. Stopping it prevents a delayed launch from running after close or leaving a package stuck at **Starting**.
 - The SSIS script editor uses the same SSIS references as **Build Script** for Tier A tasks and components. With the matching references installed, valid starter scripts and generated wrappers open without false errors and `Dts.` offers completions.
+- **Build Script** can use another installed SSIS version for a local Tier A build. **Build Output** identifies that version or names the missing installation. The project and deployment targets stay unchanged.
 - SQL Server scripts reopened from **Query History** start in the original database. If SQL Server reports a different final database, the details show it too.
 - **Query History** checks the original connection and account before reopening SQL. Connections with the same display name can no longer redirect a query to a different server.
 - **Environment Matrix** removes a queued Create if another session created the variable. If your own Create succeeds and Bind fails, you can retry just the Bind even when you applied immediately after typing. Edits made while another server responds stay queued for review.

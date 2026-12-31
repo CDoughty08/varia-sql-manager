@@ -44,7 +44,7 @@ export default function SsisStudioGuide({ documentId }: GuideProps) {
       <SsisToolboxAndSchemaVisual />
     </>,
     reuse: <>
-      <p>In a Tier A Script Task, type <code>Dts.</code> to see available members. If the editor cannot resolve SSIS types, check that the SSIS references for the script’s target SQL Server version are installed, then reopen the script. The editor and <strong>Build Script</strong> use the same SSIS references.</p>
+      <p>In a Tier A Script Task, type <code>Dts.</code> to see available members. If the target SSIS runtime is missing, the editor, <strong>Build Script</strong> and Local Windows runs can use the newest one installed on this computer. Check <strong>Build Output</strong> for the version used or the one to install. Reopen the script after installing references. Use matching references for deployment.</p>
       <ul className="help-ssis-action-list">
         <li><strong>Linked Shared Scripts:</strong> Drag a shared script from the Toolbox’s <strong>Solution Library</strong> to insert linked by default, use <GestureRef id="ssisLibrary.insertCopy" /> to insert an independent copy, or run <CommandRef id="ssisCanvas.detachScriptToLocalCopy" context="ssisStudio" /> to fork a local copy later.</li>
         <li><strong>Cross-Project Blueprints:</strong> Select tasks, containers or Data Flow transforms and run <CommandRef id="ssisCanvas.saveAsBlueprint" context="ssisStudio" /> to export a secret-stripped template. Drag from the Solution Library or run <CommandRef id="ssisCanvas.insertBlueprint" context="ssisStudio" /> to bind slots and expand into pure standard <code>.dtsx</code> XML.</li>

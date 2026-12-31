@@ -72,7 +72,7 @@ import { localXmlName, parseXmlElement, type XmlElementNode } from '../../shared
 import type { ScriptLangSupervisor } from '../ssis-lang-host'
 import { canonicalizeWorkspaceRoot, nativeRealpath, resolveContainedChild, resolveContainedPath, SsisPathViolationError, type SsisWorkspaceRegistry } from '../ssis-workspace-registry'
 import type { SsisWorkspaceTrustStore } from '../ssis-workspace-trust'
-import type { ScriptBuildRunner } from './script-build-runner'
+import { tierAReferenceNote, type ScriptBuildRunner } from './script-build-runner'
 import { asFailure } from './failure'
 
 export interface SsisScriptBackendClient {
@@ -882,7 +882,7 @@ export class SsisScriptEditorHost {
     // Use the same metadata discovery and target version as stageTierA. Never accept reference paths
     // from the renderer or a workspace manifest. Tier B has a separate SDK provider.
     const discovery = tier === 'tierA'
-      ? await this.deps.backend?.request('ssisStudio.scripts.discoverRefs', { targetServerVersion }).catch(() => undefined)
+      ? await this.deps.backend?.request('ssisStudio.scripts.discoverRefs', { targetServerVersion, allowInstalledFallback: true }).catch(() => undefined)
       : undefined
     const allowlistedReferencePaths = discovery?.resolved?.map(ref => ref.filePath) ?? []
     const cancelledByClose = () => this.resetEpoch !== startResetEpoch
@@ -1149,8 +1149,10 @@ export class SsisScriptEditorHost {
           stagingRoot,
           sourcePath: session.sourcePath,
           targetServerVersion: session.targetServerVersion,
+          allowInstalledFallback: true,
           ...(session.isLinked ? { vstaProjectNameOverride: session.vstaProjectName } : {})
         })
+        const referenceNote = tierAReferenceNote(session.targetServerVersion, staged)
 
         if (isBuildAborted()) return cancelledOutcome()
 
@@ -1178,6 +1180,7 @@ export class SsisScriptEditorHost {
             outputTruncated: buildResult.outputTruncated,
             diagnostics: buildResult.diagnostics,
             warnings: [],
+            referenceNote,
             missingReferences: staged.missingReferences
           }
         }
@@ -1204,6 +1207,7 @@ export class SsisScriptEditorHost {
           assemblyName: finalized.assemblyName,
           assemblyByteLength: finalized.assemblyByteLength,
           embeddedDependencies: finalized.embeddedDependencies,
+          referenceNote,
           missingReferences: staged.missingReferences
         }
       } catch (error) {
