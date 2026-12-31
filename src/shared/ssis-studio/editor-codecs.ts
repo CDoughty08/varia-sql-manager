@@ -2484,10 +2484,21 @@ function mergeDestinationInputColumns(
 ): { readonly inputColumns: readonly SsisDataFlowColumnDetailDto[]; readonly externalMetadataColumns: readonly SsisDataFlowColumnDetailDto[] } {
   const inRef = baseIn.refId || baseIn.id
   const existingByLid = new Map<string, SsisDataFlowColumnDetailDto>()
-  const existingByName = new Map<string, SsisDataFlowColumnDetailDto>()
+  const existingByName = new Map<string, SsisDataFlowColumnDetailDto | undefined>()
   for (const col of baseIn.inputColumns) {
     if (col.lineageId) existingByLid.set(col.lineageId, col)
-    existingByName.set((col.cachedName || col.name).toLowerCase(), col)
+    const key = (col.cachedName || col.name).toLowerCase()
+    existingByName.set(key, existingByName.has(key) ? undefined : col)
+  }
+  // Reserve existing input identities for their lineage. A case-folded name alone cannot
+  // distinguish e.g. ID and id, or two columns from a merge with the same cached name.
+  const mappedNames = new Set<string>()
+  for (const mapping of mappings) {
+    const key = mapping.inputColumnName.trim().toLowerCase()
+    if (mappedNames.has(key)) existingByName.delete(key)
+    mappedNames.add(key)
+    const claimed = existingByLid.get(mapping.inputColumnLineageId)
+    if (claimed) existingByName.delete((claimed.cachedName || claimed.name).toLowerCase())
   }
 
   const extCols: SsisDataFlowColumnDetailDto[] = [...externalColumns]

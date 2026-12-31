@@ -1951,6 +1951,21 @@ describe('what the designers pass on', () => {
     expect(refreshMetadata).toHaveBeenCalledWith(expect.objectContaining({ taskId: flowId, componentId: 'Package\\Seq\\Again\\Source' }))
   })
 
+  it('asks to save a new Data Flow before refreshing metadata for its source', async () => {
+    const refreshMetadata = vi.fn()
+    const { host, press, engine } = await mountDesigner('Data Flow', nightly, 0, {
+      studio: { loadDataFlow: async () => { throw new Error('Data Flow task was not found') }, refreshMetadata },
+      view: { packageDirty: true }
+    })
+    await act(async () => { host.querySelector('[data-ssis-df-toolbox-kind="OleDbSource"]')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })) })
+    expect(engine.items).toHaveLength(1)
+    act(() => engine.options.dataFlow!.onSelectComponents(new Set([engine.items[0]!.id])))
+    await press('Refresh Metadata')
+    await press('Run Metadata Refresh')
+    expect(refreshMetadata).not.toHaveBeenCalled()
+    expect(host.textContent).toContain('Save the package')
+  })
+
   it('saves the place of a script component that comes back taller once detached, and moves nothing else', async () => {
     const linked = { ...component('s', 'ScriptComponent'), refId: `${flowRef}\\s` }
     const column = (name: string) => ({

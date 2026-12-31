@@ -2464,6 +2464,12 @@ export class DataFlowHistory {
     return rekey
   }
 
+  /** Metadata refresh reads the saved package. A replacement can reuse a deleted component's id. */
+  hasSavedComponent(id: string): boolean {
+    const identity = this.identitiesIn(this.current).get(id)
+    return identity !== undefined && this.inPackage.has(identity)
+  }
+
   /** The component that has `id` now, to find it again with `componentOf`. One that is not there is a component that nothing has yet. */
   identityOf(id: string): DataFlowComponentIdentity { return this.identitiesIn(this.current).get(id) ?? this.newIdentity(id) }
 

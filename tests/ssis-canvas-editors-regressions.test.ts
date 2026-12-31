@@ -592,6 +592,65 @@ describe('UI-133: Flat File and OLE DB editors filter connections without wrong-
     }
   })
 
+  it.each([true, false])('auto-maps only known OLE DB destination names (metadata present: %s)', available => {
+    const externalMetadataColumns = available ? [{ id: 'key', refId: 'external-key', name: 'CustomerId', dataType: 'i4' }] : []
+    const component = makeDfComp('dest', 'Dest', 'Destination', 'OleDbDestination', {
+      inputDetails: [{ id: 'dest-in', refId: 'dest-in', name: 'Input', inputColumns: [], externalMetadataColumns }]
+    })
+    const upstreamColumns = ['Unrelated', 'customerID'].map(name => ({
+      name, lineageId: 'from-' + name, formattedType: 'DT_I4', componentId: 'src', componentName: 'Source',
+      originComponentId: 'src', originComponentName: 'Source', isErrorColumn: false, isRenamed: false, hasBrokenLineage: false
+    }))
+    const onApply = vi.fn()
+    const host = mount(createElement(OleDbEditor, { component, upstreamColumns, connections: [], onApply, onCancel: vi.fn() }))
+    const click = (name: string) => act(() => { [...host.querySelectorAll('button')].find(button => button.textContent?.includes(name))!.click() })
+    click('Column Mappings')
+    click('Auto-Map by Name')
+    expect(host.textContent).toContain(available ? 'Mapped 1 of 2' : 'Mapped 0 of 2')
+    click('Apply')
+    const saved = onApply.mock.lastCall![0] as SsisDataFlowComponentDto
+    const input = saved.inputDetails![0]!
+    expect(input.inputColumns).toHaveLength(available ? 1 : 0)
+    if (available) expect(input.inputColumns[0]).toMatchObject({ lineageId: 'from-customerID', externalMetadataColumnId: 'external-key' })
+    expect(input.externalMetadataColumns.map(col => col.name)).toEqual(available ? ['CustomerId'] : [])
+  })
+
+  it('auto-maps only known unique pairs, respects exact case and refuses stale destination metadata', () => {
+    const externalMetadataColumns = ['ID', 'id', 'Account', 'Code', 'Cost', 'COST'].map((name, index) => ({ id: 'ext-' + index, name }))
+    const upstreamColumns = ['id', 'ID', 'Account', 'Account', 'CODE', 'Code', 'cost'].map((name, index) => ({
+      name, lineageId: 'col-' + index, formattedType: 'DT_I4', componentId: 'src', componentName: 'Source',
+      originComponentId: 'src', originComponentName: 'Source', isErrorColumn: false, isRenamed: false, hasBrokenLineage: false
+    }))
+    const inputColumns = upstreamColumns.slice(0, 1).map(({ name, lineageId }, index) => ({
+      name, lineageId, id: 'saved-' + index, refId: 'saved-' + index, externalMetadataColumnId: 'ext-' + (1 - index)
+    }))
+    const component = makeDfComp('dest', 'Dest', 'Destination', 'OleDbDestination', {
+      inputDetails: [{ id: 'dest-in', refId: 'dest-in', name: 'Input', inputColumns, externalMetadataColumns }]
+    })
+    const onApply = vi.fn()
+    const host = mount(createElement(OleDbEditor, { component, upstreamColumns, connections: [], onApply, onCancel: vi.fn() }))
+    const button = (name: string) => [...host.querySelectorAll('button')].find(el => el.textContent?.includes(name))!
+    const click = (name: string) => act(() => { button(name).click() })
+    const target = host.querySelector<HTMLInputElement>('input[placeholder="[dw].[FactSales]"]')!
+    act(() => { setField(target, 'AnotherTable') })
+    click('Column Mappings')
+    expect(button('Auto-Map by Name').disabled).toBe(true)
+    click('Connection & Fast Load')
+    act(() => { setField(host.querySelector<HTMLInputElement>('input[placeholder="[dw].[FactSales]"]')!, '') })
+    click('Column Mappings')
+    click('Auto-Map by Name')
+    expect(host.textContent).toContain('Mapped 3 of 7')
+    click('Apply')
+    const saved = onApply.mock.lastCall![0] as SsisDataFlowComponentDto
+    const inputs = saved.inputDetails![0]!.inputColumns
+    expect(inputs[0]!.refId).toBe('saved-0')
+    expect(new Set(inputs.map(col => col.refId)).size).toBe(3)
+    expect(inputs.map(col => col.cachedName)).toEqual(['id', 'ID', 'Code'])
+    expect(inputs.map(col => [col.lineageId, col.externalMetadataColumnId])).toEqual([
+      ['col-0', 'ext-1'], ['col-1', 'ext-0'], ['col-5', 'ext-3']
+    ])
+  })
+
   it('uses the package reference for both connection attributes when applying an OLE DB selection', () => {
     for (const role of ['Source', 'Destination'] as const) {
       const onApply = vi.fn()

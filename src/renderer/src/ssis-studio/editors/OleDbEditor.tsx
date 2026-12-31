@@ -226,6 +226,16 @@ function OleDbSourceForm({ component, connections, nameProblem, onApply, onCance
   </div>
 }
 
+// Keep ambiguous names out of automatic mappings, including duplicate inputs after a merge.
+function uniqueColumns<T extends { readonly name: string }>(columns: readonly T[], fold: boolean): Map<string, T | undefined> {
+  const names = new Map<string, T | undefined>()
+  for (const column of columns) {
+    const key = fold ? column.name.toLowerCase() : column.name
+    names.set(key, names.has(key) ? undefined : column)
+  }
+  return names
+}
+
 function OleDbDestinationForm({ component, upstreamColumns, connections, nameProblem, onApply, onCancel, onDirtyChange }: OleDbEditorProps) {
   const [tab, setTab] = useState<'connection' | 'mappings'>('connection')
   const [config, setConfig] = useItemState<OleDbDestinationConfig>(() => parseOleDbDestinationConfig(component))
@@ -247,7 +257,13 @@ function OleDbDestinationForm({ component, upstreamColumns, connections, namePro
   const isFastLoadMode = config.accessMode === 'FastLoad' || config.accessMode === 'OpenRowsetFromVariableFastLoad'
   const isVariableMode = config.accessMode === 'OpenRowsetFromVariable' || config.accessMode === 'OpenRowsetFromVariableFastLoad'
 
+  const targetChanged = config.connectionManagerRef !== stored.connectionManagerRef
+    || config.accessMode !== stored.accessMode || config.openRowset !== stored.openRowset
+    || config.openRowsetVariable !== stored.openRowsetVariable || config.sqlCommand !== stored.sqlCommand
+  const [autoMapped, setAutoMapped] = useItemState<number | undefined>(() => undefined)
+
   const addMapping = () => {
+    setAutoMapped(undefined)
     onDirtyChange?.(true)
     const col = upstreamColumns[config.mappings.length] ?? upstreamColumns[0]
     const next: DestinationColumnMapping = {
@@ -261,22 +277,32 @@ function OleDbDestinationForm({ component, upstreamColumns, connections, namePro
   }
 
   const autoMapByName = () => {
-    onDirtyChange?.(true)
-    const extByLower = new Map(config.externalColumns.map(c => [c.name.toLowerCase(), c]))
-    const mapped: DestinationColumnMapping[] = upstreamColumns.map((col, idx) => {
-      const ext = extByLower.get(col.name.toLowerCase())
-      return {
-        id: `od-auto-${idx}`,
+    const inputs = uniqueColumns(upstreamColumns, false)
+    const targets = uniqueColumns(config.externalColumns, false)
+    const foldedInputs = uniqueColumns(upstreamColumns, true)
+    const foldedTargets = uniqueColumns(config.externalColumns, true)
+    const mapped: DestinationColumnMapping[] = []
+    for (const col of upstreamColumns) {
+      if (!inputs.get(col.name)) continue
+      const key = col.name.toLowerCase()
+      const ext = targets.get(col.name) ?? (foldedInputs.get(key) ? foldedTargets.get(key) : undefined)
+      if (!ext) continue
+      mapped.push({
+        id: `od-auto-${mapped.length}`,
         inputColumnLineageId: col.lineageId,
         inputColumnName: col.name,
-        externalColumnId: ext?.refId ?? ext?.id ?? '',
-        externalColumnName: ext?.name ?? col.name
-      }
-    })
+        externalColumnId: ext.refId ?? ext.id ?? '',
+        externalColumnName: ext.name
+      })
+    }
+    setAutoMapped(mapped.length)
+    if (!mapped.length) return
+    onDirtyChange?.(true)
     setConfig(prev => ({ ...prev, mappings: mapped }))
   }
 
   const updateMapping = (id: string, patch: Partial<DestinationColumnMapping>) => {
+    setAutoMapped(undefined)
     onDirtyChange?.(true)
     setConfig(prev => ({
       ...prev,
@@ -285,6 +311,7 @@ function OleDbDestinationForm({ component, upstreamColumns, connections, namePro
   }
 
   const removeMapping = (id: string) => {
+    setAutoMapped(undefined)
     onDirtyChange?.(true)
     setConfig(prev => ({ ...prev, mappings: prev.mappings.filter(m => m.id !== id) }))
   }
@@ -446,10 +473,16 @@ function OleDbDestinationForm({ component, upstreamColumns, connections, namePro
         <div className="ssis-ed-section-head">
           <div>
             <strong>Input to destination column mappings</strong>
-            <span className="ssis-ed-hint">Map upstream pipeline columns to target table external columns.</span>
+            <span role="status" className="ssis-ed-hint">
+              {targetChanged
+                ? 'Refresh destination metadata after changing the target.'
+                : autoMapped === undefined
+                  ? 'Map inputs to saved destination columns.'
+                  : `Mapped ${autoMapped} of ${upstreamColumns.length} inputs.${autoMapped ? '' : ' No mappings changed.'}`}
+            </span>
           </div>
           <div className="ssis-ed-row-actions">
-            {upstreamColumns.length > 0 && <button type="button" className="ui-button" data-control-variant="secondary" onClick={autoMapByName}>
+            {upstreamColumns.length > 0 && <button type="button" className="ui-button" data-control-variant="secondary" disabled={targetChanged} onClick={autoMapByName}>
               <Icon name="sync" />
               <span>Auto-Map by Name</span>
             </button>}

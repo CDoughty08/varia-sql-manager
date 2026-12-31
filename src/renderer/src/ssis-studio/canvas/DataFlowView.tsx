@@ -2190,7 +2190,7 @@ export default function DataFlowView({
   }, [refuseEdit, withoutLink])
 
   const handleRunMetadataRefresh = useCallback(() => changeShownDataFlow(async (targetHistory, targetGeneration) => {
-    if (!resolvedTaskId || !refreshTargetCompId) return
+    if (!resolvedTaskId || !refreshTargetCompId || !targetHistory?.hasSavedComponent(refreshTargetCompId)) return
     const logicalRevBefore = targetHistory?.logicalRevision ?? 0
     setRefreshBusy(true)
     setRefreshNotice(null)
@@ -3655,6 +3655,7 @@ export default function DataFlowView({
 
   const taskText = (task: (typeof dataFlowTasks)[number]) => `${task.objectName}${taskSessionsRef.current.get(task.id)?.history.isLogicalDirty ? unsavedMark : ''}`
   const anyDataFlowDirty = isLogicalDirty || hasDirtyComponentEditor
+  const refreshNeedsSave = !!refreshTargetCompId && !historyRef.current?.hasSavedComponent(refreshTargetCompId)
 
   const dataFlowActionControls = <>
     <label className="ssis-df-task-picker">
@@ -3886,14 +3887,16 @@ export default function DataFlowView({
         <button
           type="button"
           className="ui-button primary"
-          disabled={!workspaceTrusted || refreshBusy || !refreshTargetCompId}
+          disabled={!workspaceTrusted || refreshBusy || !refreshTargetCompId || refreshNeedsSave}
           onClick={() => { void handleRunMetadataRefresh() }}
         >
           <Icon name={refreshBusy ? 'loading' : 'refresh'} spin={refreshBusy} />
           <span>{refreshBusy ? 'Refreshing Metadata…' : 'Run Metadata Refresh'}</span>
         </button>
         <span className="ssis-df-refresh-hint">
-          Explicitly triggered only · Zero plaintext temp files · Fail-closed on encrypted packages
+          {refreshNeedsSave
+            ? 'Save the package and data flow before refreshing metadata for a new component.'
+            : 'Explicitly triggered only · Zero plaintext temp files · Fail-closed on encrypted packages'}
         </span>
       </div>
     </section>}
