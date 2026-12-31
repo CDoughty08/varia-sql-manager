@@ -416,6 +416,39 @@ describe('PR 3 SSIS Audit Main/Execution/Security Regression Suite', () => {
       expect(confirmTrust).toHaveBeenCalledTimes(2)
     })
 
+    it('asks in main before stripping passwords and authorizes only the names the backend just reported', async () => {
+      const { ipcMain, invoke } = makeIpcHarness()
+      const names = 'Orders.dtsx — Source\nOrders.dtsx — Destination'
+      const confirmPasswordRemoval = vi.fn(async () => false)
+      const save = vi.fn(async (_input: unknown, approved?: string) => {
+        if (approved !== names) throw new BackendError('SSIS_PASSWORD_REMOVAL', names)
+        return {}
+      })
+      registerSsisStudioIpc({
+        ipcMain, trusted: () => true, getWindow: () => null, confirmPasswordRemoval,
+        session: { saveProjectProperties: save } as unknown as SsisStudioSessionService,
+        connections: { saveConnection: save } as unknown as SsisConnectionsService
+      })
+      const projectId = randomUUID()
+      const input = {
+        projectId, scope: 'package', packageId: randomUUID(), name: 'Files', creationName: 'FILE',
+        connectionString: 'file', delayValidation: false, retainSameConnection: false, propertyExpressions: []
+      }
+      const submit = (arg: unknown) => invoke<ApiResult<unknown>>('varia:ssis-studio-save-connection', arg)
+      expect((await submit({ ...input, confirmedPasswordRemoval: names })).ok).toBe(false)
+      expect(save).not.toHaveBeenCalled()
+      expect(await submit(input)).toMatchObject({ ok: false, code: 'CANCELLED' })
+      expect(confirmPasswordRemoval).toHaveBeenCalledWith(names)
+      expect(save).toHaveBeenCalledTimes(1)
+      confirmPasswordRemoval.mockResolvedValue(true)
+      expect((await submit(input)).ok).toBe(true)
+      expect(save).toHaveBeenLastCalledWith(input, names)
+      const downgrade = { projectId, protectionLevel: 'DontSaveSensitive', cascadeProtectionLevel: true }
+      expect(await invoke('varia:ssis-studio-save-project-properties', downgrade)).toMatchObject({ ok: true })
+      expect(save).toHaveBeenLastCalledWith(downgrade, names)
+      expect(confirmPasswordRemoval).toHaveBeenCalledTimes(3)
+    })
+
     it('tells the renderer which row a save was refused for, and nothing else of the details', async () => {
       const { ipcMain, invoke } = makeIpcHarness()
       let details: ErrorDetails = { row: 2, field: 'value', exception: 'System.Exception (0x80131500)' }
