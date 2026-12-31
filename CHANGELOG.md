@@ -14,6 +14,7 @@
 - BigQuery connections show the exact saved **Maximum Bytes Billed** limit, including fractions of a MiB.
 - Results sort SQL Server `_BIN2` text by code point. Filters and comparisons distinguish values that differ by a soft hyphen or a zero-width space.
 - Connect points to **Server Name** before loading databases, testing, saving or connecting when a SQL Server name is missing.
+- SSIS Studio opens **Properties** on the right with your first solution or package, even if you restarted from the Start Page. It respects your saved layout.
 - SSIS Studio now uses the SQL Server password you entered for a connection or saved in an encrypted project when you run or validate a package.
 - Connect now identifies an invalid BigQuery project ID in the footer and button hints before asking for a missing credential.
 - **Edit Script…** and **F7** on a Script Task or Script Component now open its C# editor tab. If the script is already open, they bring its tab forward.
