@@ -3224,7 +3224,7 @@ and reports that block skipped.
 | Method | Deadline | Notes |
 | --- | --- | --- |
 | `scriptLang.health` | 10 s | Reports runtime, Roslyn version, active/max sessions, and `analyzersEnabled: false` |
-| `scriptLang.openSession` | 15 s | Creates a bounded `AdhocWorkspace` with primary script files, optional solution-local shared C# libraries, and allowlisted metadata refs |
+| `scriptLang.openSession` | 15 s | Creates a bounded `AdhocWorkspace` with primary script files, optional solution-local shared C# libraries, and allowlisted metadata refs. For Tier A, Main passes paths from `ssisStudio.scripts.discoverRefs` for the target version directly to the language host. These discovered references are optional. The host skips missing, unreadable or forbidden paths after applying its normal checks. Only assembly names and counts reach the renderer. |
 | `scriptLang.updateDocument` | 10 s | Updates an editable document's text inside the primary project or a referenced shared C# library |
 | `scriptLang.diagnostics` | 15 s | Returns bounded Roslyn diagnostics (`≤ 256`) across script and shared library files |
 | `scriptLang.complete` | 10 s | Returns bounded IntelliSense completions (`≤ 200`) including cross-project shared library symbols |
