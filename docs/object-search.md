@@ -5,6 +5,9 @@ Object Explorer lists, from logins and databases down to columns and parameters.
 inside definitions (procedures, functions, views and triggers, and constraint, computed column and plan guide
 expressions).
 
+When you rename a database in Object Explorer, Search Objects updates the database filter and repeats your search
+under the new name. Searches on other servers keep their own filters.
+
 ## Where to search
 
 **Object Explorer's search box** (top of the pane). Search in Object Explorer (Ctrl+Shift+F, Cmd+Shift+F on macOS; Ctrl+F or

@@ -5,6 +5,7 @@ import { defaultRules, platforms, resolveKeybinding, type Platform } from '../sr
 import { CommandService } from '../src/renderer/src/core/commands'
 import { KeybindingService, nativeChordTimeout, type KeyDownEvent, type MenuKeyRouter } from '../src/renderer/src/core/keybindings'
 import { workbenchFixture } from './fixtures/workbench'
+import { resolveShortcut } from '../src/shared/commands/shortcut-rules'
 import { effectiveRules } from '../src/shared/commands/effective'
 import { emptyShortcutFile, type ShortcutFile } from '../src/shared/commands/shortcut-schema'
 
@@ -313,7 +314,7 @@ describe('keybinding dispatch', () => {
     expect(press(letter('u', platform)).consumed).toBe(false)
     expect(press(letter('u', platform)).consumed).toBe(true)
     expect(ran()).toEqual(['query.changeDatabase'])
-    // Outside editor text, Ctrl/⌘+K is not a prefix.
+    // Outside editor text, Ctrl/⌘+K does not reserve Ctrl/⌘+U.
     state.textFocus = false
     press(letter('k', platform))
     expect(press(letter('u', platform)).consumed).toBe(true)
@@ -328,7 +329,7 @@ describe('keybinding dispatch', () => {
       expect(press(letter(character, platform)).consumed, character).toBe(false)
     }
     expect(ran()).toEqual([])
-    // Outside editor text Ctrl/⌘+K does nothing, so New Query still has its key.
+    // Outside editor text, New Query still has its key after Ctrl/⌘+K.
     state.textFocus = false
     press(letter('k', platform))
     expect(press(letter('n', platform)).consumed).toBe(true)
@@ -372,6 +373,58 @@ describe('keybinding dispatch', () => {
     expect(press(letter('u', platform)).consumed).toBe(true)
     expect(ran()).toEqual(['query.execute', 'query.changeDatabase', 'query.changeDatabase'])
   })
+  it.each(platforms)('runs group chords in Explorer and on the SSIS canvas on %s', platform => {
+    for (const activeWorkspace of ['sql', 'ssis'] as const) {
+      const { press, ran } = service(platform, { values: { activePanel: activeWorkspace === 'sql' ? 'explorer' : 'editor', activeWorkspace } })
+      for (const second of [key('Backslash', '\\', mod(platform)), key('ArrowLeft', 'ArrowLeft', mod(platform)), key('ArrowRight', 'ArrowRight', mod(platform))]) {
+        expect(press(letter('k', platform)).consumed).toBe(true)
+        expect(press(letter('k', platform, { repeat: true })).consumed).toBe(true)
+        press(key('ControlLeft', 'Control', mod(platform)))
+        expect(press(second).consumed).toBe(true)
+      }
+      expect(ran()).toEqual(['editor.splitDown', 'editor.focusPreviousGroup', 'editor.focusNextGroup'])
+    }
+  })
+  it('respects a removed split chord and keeps user group bindings in query text', () => {
+    const { keybindings, press, ran } = service('win32', { values: { activePanel: 'explorer' } })
+    const custom = resolveShortcut({ command: 'editor.splitDown', key: 'ctrl+k ctrl+q', scope: 'queryEditor' }, 'win32')
+    keybindings.setRules([...defaultRules('win32').filter(rule => rule.command !== 'editor.splitDown'), custom])
+    press(letter('k', 'win32'))
+    press(letter('q', 'win32'))
+    press(letter('k', 'win32'))
+    press(key('Backslash', '\\', { ctrl: true }))
+    expect(ran()).not.toContain('editor.splitDown')
+    expect(ran().at(-1)).toBe('editor.splitRight')
+  })
+  it('drops a group prefix when focus moves from Explorer into Monaco', () => {
+    const { keybindings, press, ran } = service('win32', { values: { activePanel: 'explorer' } })
+    const target = new EventTarget(), attached = keybindings.attach(target)
+    press(letter('k', 'win32'))
+    target.dispatchEvent(Object.assign(new Event('focusout'), { relatedTarget: editorNode }))
+    press(key('Backslash', '\\', { ctrl: true }))
+    expect(ran()).toEqual(['editor.splitRight'])
+    attached.dispose()
+  })
+  it('leaves unrelated keys alone outside editor text and drops an expired or interrupted group chord', () => {
+    const { press, ran, state, keybindings } = service('win32', { values: { activePanel: 'explorer' } })
+    const prefix = () => press(letter('k', 'win32'))
+    const second = () => press(key('Backslash', '\\', { ctrl: true }))
+    prefix()
+    expect(press(letter('c', 'win32')).consumed).toBe(false)
+    prefix()
+    state.now += nativeChordTimeout + 1
+    second()
+    const target = new EventTarget(), attached = keybindings.attach(target)
+    prefix()
+    target.dispatchEvent(new Event('blur'))
+    second()
+    attached.dispose()
+    state.modal = true
+    expect(prefix().consumed).toBe(false)
+    state.modal = false
+    second()
+    expect(ran()).toEqual(['editor.splitRight', 'editor.splitRight', 'editor.splitRight'])
+  })
   describe('a chord begun over an open menu, which Monaco never sees', () => {
     /** A menu open for `tab`'s tab, or for something else; a shortcut closes it. */
     const overMenu = (tab?: string, options: Parameters<typeof service>[1] = { values: editorText, textFocus: true }) => {
@@ -394,6 +447,11 @@ describe('keybinding dispatch', () => {
         expect(press(backslash()).consumed).toBe(true)
         expect(execute.mock.calls).toEqual([['editor.splitDown', { tabId: 'tab-1' }, 'keybinding']])
       }
+    })
+    it('keeps group navigation available for a tab menu opened outside editor text', () => {
+      const { press, ran } = overMenu('tab-1', { values: { activePanel: 'explorer' } })
+      expect(press(key('ArrowLeft', 'ArrowLeft', { ctrl: true })).consumed).toBe(true)
+      expect(ran()).toEqual(['editor.focusPreviousGroup'])
     })
     it('runs any other in the editor\'s text only', () => {
       for (const tab of ['tab-1', undefined]) {

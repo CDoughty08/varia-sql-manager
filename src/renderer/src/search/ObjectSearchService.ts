@@ -1067,6 +1067,19 @@ export class ObjectSearchService extends SnapshotStore<ObjectSearchSnapshot> imp
     else void this.search(id)
   }
 
+  /** Move the database chip and discard old hits before issuing the same search against the new name. */
+  databaseRenamed(connections: ReadonlySet<string>, database: string, newName: string): void {
+    for (const document of Object.values(this.getSnapshot().documents)) {
+      const { id, connectionId } = document
+      if (document.allServers || !connections.has(connectionId) || document.database !== database) continue
+      this.cancelSearch(document)
+      this.putDocument({ id, connectionId, ...this.query(document), database: newName })
+      void this.search(id)
+    }
+    // Refresh existing indexes only. Both the missing old name and newly discoverable database matter.
+    for (const id of connections) this.refreshBigQuery(id, { stale: true, checkAll: true })
+  }
+
   /** Points a tab at another connected server. */
   setConnection(id: string, connectionId: string): void {
     const document = this.getSnapshot().documents[id]
