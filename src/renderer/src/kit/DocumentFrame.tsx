@@ -3,6 +3,7 @@ import { commandDescriptor } from '../../../shared/commands/catalog'
 import type { Platform } from '../../../shared/commands/keybindings'
 import { menuTitle } from '../../../shared/commands/menus'
 import type { IconId } from '../../../shared/icons'
+import { nameEnds } from '../../../shared/server-name'
 import { commandTitle, type SettingsValues } from '../../../shared/settings/catalog'
 import { nextFrame } from '../core/frame'
 import type { CommandArgs, CommandId } from '../core/types'
@@ -12,6 +13,7 @@ import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
 import { frameLimits, pendingReveal, restoredSection, revealBy, scrolledTo, sectionKey, sectionLabel, selectSection, setScriptOpen, spySection, toggleSection, resizeScript, verbTooltip, type FrameState, type SectionInfo } from './document-frame'
 import { useHeldFocus } from './held-focus'
+import MiddleEllipsis from './MiddleEllipsis'
 import ScriptDrawer, { type ScriptDrawerProps } from './ScriptDrawer'
 import { PillTooltips } from './StatusPill'
 
@@ -96,6 +98,10 @@ export function placeAfterPath(path: HTMLElement): void {
 export function DocumentHeader({ id, title, crumbs = [], subtitle, state, tools, verbs = [] }: HeaderProps) {
   // Only the first primary verb is filled, so a document never offers two equal calls to action.
   const primary = verbs.findIndex(verb => verb.emphasis === 'primary')
+  const connection = crumbs[0] && nameEnds(crumbs[0].label)
+  const detail = subtitle && subtitle !== title && !crumbs.some(crumb => crumb.label === subtitle) ? subtitle : undefined
+  // The subtitle and even the path can give up their entire width. Keep their context on the title.
+  const headingTitle = [title, detail, crumbs[0]?.title ?? crumbs[0]?.label].filter(Boolean).join('\n')
   const path = useRef<HTMLElement>(null), steps = crumbs.map(crumb => crumb.label).join('\n')
   useLayoutEffect(() => {
     const shown = path.current
@@ -132,13 +138,15 @@ export function DocumentHeader({ id, title, crumbs = [], subtitle, state, tools,
   return <header className="document-header">
     <div className="document-heading">
       {crumbs.length > 0 && <nav ref={path} className="document-crumbs" aria-label="Location">
-        <ol>{crumbs.map((crumb, index) => <li key={index} title={crumb.title ?? crumb.label}>
-          <span className="document-crumb">{crumb.label}</span><Icon name="chevron-right" />
-        </li>)}</ol>
+        <ol>{crumbs.map((crumb, index) => {
+          const split = index === 0 && connection?.end ? connection : undefined
+          return <li key={index} title={crumb.title ?? crumb.label} aria-label={split ? crumb.label : undefined}>
+            <span className="document-crumb" aria-hidden={split ? true : undefined}>{split ? <MiddleEllipsis {...split} /> : crumb.label}</span><Icon name="chevron-right" />
+          </li>
+        })}</ol>
       </nav>}
-      {/* The title is cut on one line where the header is narrow, so its tooltip is the whole of it. */}
-      <h1 className="document-title" id={`${id}-title`} title={title}>{title}</h1>
-      {subtitle && subtitle !== title && !crumbs.some(crumb => crumb.label === subtitle) && <span className="document-subtitle">{subtitle}</span>}
+      <h1 className="document-title" id={`${id}-title`} title={headingTitle}>{title}</h1>
+      {detail && <span className="document-subtitle" title={detail}>{detail}</span>}
       {state && <PillTooltips.Provider value={true}>{state}</PillTooltips.Provider>}
     </div>
     {(tools || verbs.length > 0) && <div ref={actions} className="document-actions" role="group" aria-label={`${title} actions`} onFocusCapture={focused} onBlurCapture={held.onBlurCapture}>

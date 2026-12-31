@@ -111,7 +111,7 @@ keep their place.
   for an alert's, an operator's and a proxy's. A long owner is cut where its row ends, with the whole name in its tooltip. New Job shows only
   its header until the start panel is there.
 - **A narrow document's header** (640 px or less) keeps its path, title and state on one line, over a row for its buttons, so a
-  state that comes, changes or goes never moves the page. The path is cut first.
+  state that comes, changes or goes never moves the page. The subtitle shortens first. Hover over the title for the subtitle and connection.
 - **Progress** shows in the room the header has left over, or as a spinner alone, except in Agent Overview and the Log
   File Viewer.
 - **Reload to edit** shows in the header after a save whose result could not be read back (**Refresh to see changes** in
@@ -125,8 +125,8 @@ keep their place.
   document.
 - **Commands in the header** follow their own document, also while a tab in another group or window is the active one
   (`document-args.ts`).
-- **Narrow headers** give way in order: the path a step at a time (the server's name last), the words after the title,
-  the state's words down to its icon, then the title. A job's **Compare…** and **Copy to Server…** become icons.
+- **Narrow headers** shorten the subtitle first, then the path one step at a time, keeping the server in view.
+  The state can shrink to its icon before the title shortens. A job's **Compare…** and **Copy to Server…** become icons.
 - **Something new opens clean**, the same for New Job, New Alert, New Operator, New Proxy, New Credential and a new
   schedule (`src/shared/agent/required.ts`). A required field says that it is empty once it is left empty (picking
   another schedule leaves the one shown) or Save (Ctrl+S) is tried, in room kept for it, so neither the error nor Create

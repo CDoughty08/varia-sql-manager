@@ -74,6 +74,36 @@ const settle = () => page.waitForTimeout(300)
 /** What a codicon draws: its glyph rule's content, `none` without Monaco's rules. */
 const glyph = locator => locator.evaluate(element => getComputedStyle(element, '::before').content)
 const drawn = async (locator, name) => expect(await glyph(locator), `${name} draws its glyph`).toMatch(/^"[^"]+"$/)
+// A clipped second line can still have a nonzero bounding box. Check that the final instance digits
+// actually fall inside the visible text, including when two targets differ only in those digits.
+async function checkServer(subtitle, wide = false) {
+  const first = documentCrumbs(frame).first()
+  for (const [node, year] of [['02', '2025'], ['01', '2026'], ['01', '2025']]) {
+    const server = `sqlprod-cluster-node-${node}.corp.example.com\\INSTANCE${year}`
+    await page.evaluate(name => window.__frameFixture.setServer(name), server)
+    await expect(first).toHaveAttribute('title', server)
+    await expect(first).toHaveText(server)
+    await expect(first).toHaveAccessibleName(server)
+    await expect(frame.getByRole('heading', { level: 1 })).toHaveAttribute('title', [title, subtitle, server].join('\n'))
+    for (const part of wide ? [`node-${node}`, year] : [year]) {
+      await expect.poll(() => first.evaluate((item, value) => {
+        const walker = document.createTreeWalker(item.firstElementChild, NodeFilter.SHOW_TEXT)
+        for (let text = walker.nextNode(); text; text = walker.nextNode()) {
+          const start = text.data.indexOf(value)
+          if (start < 0) continue
+          const range = document.createRange()
+          range.setStart(text, start)
+          range.setEnd(text, start + value.length)
+          const box = range.getBoundingClientRect()
+          return box.width > 0 && [box.left + 1, box.right - 1].every(x => text.parentElement.contains(document.elementFromPoint(x, box.top + box.height / 2)))
+        }
+        return false
+      }, part), { message: `${part} can be identified beside Save` }).toBe(true)
+    }
+    await page.getByRole('button', { name: 'Save', exact: true }).click({ trial: true })
+  }
+}
+
 /** The space before and after each crumb's chevron: after it comes the next crumb, or the title. */
 const chevronSpacing = async () => {
   const titleLeft = (await frame.getByRole('heading', { level: 1 }).boundingBox()).x
@@ -312,11 +342,15 @@ try {
 
   // The header stays one row whatever its words: a long subtitle is cut rather than pushing the verbs under the title,
   // and a live document's pill changing its words does not move the content under the header.
-  const longSubtitle = 'Database Properties of a database with a long name on a server far away from here at the end of the hall'
+  const serverWidth = () => documentCrumbs(frame).first().evaluate(item => item.firstElementChild.getBoundingClientRect().width)
+  const normal = await serverWidth()
+  const longSubtitle = 'Database Properties of a database with a long name on a server far away from here at the end of the hall. '.repeat(2).trim()
   await page.evaluate(subtitle => window.__frameFixture.setSubtitle(subtitle), longSubtitle)
   await expect(frame.getByText(longSubtitle)).toBeVisible()
   expect(await headerHeight(), 'a long subtitle keeps the header on one row').toBe(oneRow)
   expect(await frame.getByText(longSubtitle).evaluate(element => element.scrollWidth > element.clientWidth), 'the subtitle is cut').toBe(true)
+  expect(await serverWidth(), 'the subtitle gives way before the server').toBeCloseTo(normal, 0)
+  await checkServer(longSubtitle, true)
   const verbRow = async () => { const verb = await page.getByRole('button', { name: 'Save', exact: true }).boundingBox(), heading = await frame.getByRole('heading', { level: 1 }).boundingBox(); return Math.abs((verb.y + verb.height / 2) - (heading.y + heading.height / 2)) }
   expect(await verbRow(), 'the verbs stay on the title\'s row').toBeLessThanOrEqual(4)
   for (const label of ['Stopped · backend unavailable', 'Live · every 2 s', 'Paused · resumes when shown again in this window']) {
@@ -333,6 +367,11 @@ try {
   await expect.poll(() => item('shipping').evaluate(element => element.firstElementChild.scrollWidth > element.firstElementChild.clientWidth), 'the long title is cut').toBe(true)
   await expect(item('shipping')).toHaveAttribute('title', 'Transaction Log Shipping')
   await expect(item('files')).toHaveAttribute('title', 'Files (needs attention)')
+
+  await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(684, 800))
+  await expect.poll(() => page.evaluate(() => innerWidth)).toBe(684)
+  await checkServer('Database Properties')
+  expect(await headerHeight(), 'the server stays on the single row with Save').toBe(oneRow)
 
   // A narrow document lays the list across the top, where Right and Left move as Down and Up do, and the list scrolls
   // to show the section the keys reach.

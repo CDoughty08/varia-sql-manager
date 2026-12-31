@@ -146,10 +146,10 @@ describe('document frame markup', () => {
     expect(markup).toBe('<header class="document-header"><div class="document-heading">'
       + '<nav class="document-crumbs" aria-label="Location"><ol>'
       + '<li title="localhost (SQL Server 17.0)"><span class="document-crumb">localhost</span><span class="codicon codicon-chevron-right" data-icon="chevron-right" aria-hidden="true"></span></li>'
-      // A crumb is cut at 32 characters, so its tooltip is its label when the document gives no other.
+      // A truncated crumb keeps its full label in the tooltip when the document gives no other.
       + '<li title="Databases"><span class="document-crumb">Databases</span><span class="codicon codicon-chevron-right" data-icon="chevron-right" aria-hidden="true"></span></li></ol></nav>'
       // So is the title, on one line where the header is narrow.
-      + '<h1 class="document-title" id="doc-1-title" title="AdventureWorks">AdventureWorks</h1><span class="document-subtitle">Database</span><span class="status-pill">Unsaved changes</span></div>'
+      + '<h1 class="document-title" id="doc-1-title" title="AdventureWorks\nDatabase\nlocalhost (SQL Server 17.0)">AdventureWorks</h1><span class="document-subtitle" title="Database">Database</span><span class="status-pill">Unsaved changes</span></div>'
       + '<div class="document-actions" role="group" aria-label="AdventureWorks actions"><button type="button">Every 2 s</button>'
       + '<button type="button" class="document-verb danger" title="Stop"><span class="codicon codicon-debug-stop" data-icon="debug-stop" aria-hidden="true"></span><span class="document-verb-label">Stop</span></button>'
       + '<button type="button" class="document-verb outline" title="Refresh"><span class="codicon codicon-refresh" data-icon="refresh" aria-hidden="true"></span><span class="document-verb-label">Refresh</span></button>'
@@ -162,6 +162,14 @@ describe('document frame markup', () => {
       expect(html(createElement(DocumentHeader, { id: 'd', title: title!, subtitle, crumbs: [{ label: 'server-a' }, { label: 'SQL Server Agent' }] }))).not.toContain('document-subtitle')
     // No crumbs, no controls: the title alone.
     expect(html(createElement(DocumentHeader, { id: 'd', title: 'Activity Monitor' }))).toBe('<header class="document-header"><div class="document-heading"><h1 class="document-title" id="d-title" title="Activity Monitor">Activity Monitor</h1></div></header>')
+  })
+  it('names a split server once and keeps the full connection and source on the document title', () => {
+    const label = 'sqlprod-cluster-node-01.corp.example.com\\INSTANCE2025'
+    const markup = html(createElement(DocumentHeader, {
+      id: 'restore', title: 'Restore Database', subtitle: 'from Finance', crumbs: [{ label, title: label + ' (reader)' }]
+    }))
+    expect(markup).toContain(`<li title="${label} (reader)" aria-label="${label}"><span class="document-crumb" aria-hidden="true">`)
+    expect(markup).toContain(`title="Restore Database\nfrom Finance\n${label} (reader)"`)
   })
   it('keeps the verbs of New Database and Restore in a row of their own where they would wrap, as Stop alone would not', () => {
     const narrow = ['@container (max-width: 640px)']
