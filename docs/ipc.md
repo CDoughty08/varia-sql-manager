@@ -743,7 +743,7 @@ pool. Refusals: Azure SQL Database, Managed Instance and other cloud editions, b
   running, 128 tombstones). Requires SQL Server 2016+ / Azure SQL Database / Azure SQL Managed Instance (`waitTime` gated
   strictly to SQL Server 2017+ / Azure SQL Database / Azure SQL Managed Instance, returning `NOT_SUPPORTED` before opening
   a connection otherwise). Answers `{ operation, database, elapsedMs, options?, capabilities?, summary?, rows? (≤ 200),
-  truncated?, detail? (≤ 100 plans, ≤ 100 distinct intervals, ≤ 262,144-char SQL text), plan? (≤ 16,711,680 UTF-8 bytes),
+  truncated?, detail? (server timestamp asOf, ≤ 100 plans, ≤ 100 distinct intervals, ≤ 262,144-char SQL text), plan? (≤ 16,711,680 UTF-8 bytes),
   error? }`. Value codes: `NOT_SUPPORTED`, `PERMISSION_DENIED`, `DATABASE_UNAVAILABLE`, `QUERY_STORE_OFF`, `BLOCKED`,
   `TIMEOUT`, `NOT_FOUND`, `TOO_LARGE`, `CONNECTION_LOST`, `SQL_ERROR`. Envelope: `INVALID_PARAMS`, `NOT_CONNECTED`,
   `UNSUPPORTED_PROVIDER`, `BUSY`, `CANCELLED`, `TIMEOUT`, `BACKEND_ERROR`.
