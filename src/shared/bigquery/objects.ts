@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import type { ObjectRef } from '../explorer/refs'
 import { bigQueryFieldPathMax, isBigQueryName, type BigQueryNameKind } from './names'
 
 /**
@@ -8,6 +9,12 @@ import { bigQueryFieldPathMax, isBigQueryName, type BigQueryNameKind } from './n
  * BigQueryService (C#) checks the same names with BqNames.
  */
 const name = (kind: BigQueryNameKind) => z.string().min(1).max(kind === 'project' ? 128 : 1024).refine(value => isBigQueryName(kind, value), `This is not a BigQuery ${kind} name.`)
+
+/** A query tab's default dataset is always relative to its connection's billing project. */
+export function bigQueryDefaultDatasetFor(object: ObjectRef, billingProject: string): string | undefined {
+  if (object.project !== billingProject) return undefined
+  return object.kind === 'bqDataset' ? object.name : object.dataset
+}
 
 /** The rows Preview Rows reads at most (SqlService.BigQueryPreviewRows). */
 export const bigQueryPreviewRows = 1000
