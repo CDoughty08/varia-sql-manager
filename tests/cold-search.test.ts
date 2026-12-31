@@ -5,7 +5,7 @@ import { requestSchemas } from '../src/main/validation'
 import { cancellableRequests } from '../src/main/backend/renderer-requests'
 import { SnapshotStore } from '../src/renderer/src/core/store'
 import { ObjectSearchService, applyColdBatch, mergeOnDiskKind, quickSearchId, explorerSearchId, searchSurfaceOf, serverGroups, serverHitKey } from '../src/renderer/src/search/ObjectSearchService'
-import { onDiskNote } from '../src/renderer/src/search/SearchPanel'
+import { allServersSummary, changedDatabaseSummary, onDiskNote } from '../src/renderer/src/search/SearchPanel'
 import { applyScrollAnchor, captureScrollAnchor, computeScrollAnchorDelta } from '../src/renderer/src/search/scroll-anchor'
 import type { LiveConnection } from '../src/renderer/src/services/connections'
 import type { SettingKey, SettingValue } from '../src/shared/settings/catalog'
@@ -290,6 +290,72 @@ describe('Lane T-5 cold batch application, patches, exact matches, and scroll an
 })
 
 describe('Lane T-5 ObjectSearchService cold streaming & lifecycle', () => {
+  it('keeps a repeated change distinct from a deadline without retrying an unchanged mark', async () => {
+    const h = createHarness([makeConnection(connA, 'Sales')])
+    h.service.build(connA)
+    await vi.waitFor(() => expect(h.service.getSnapshot().indexes[connA]?.status).toBeDefined())
+    h.api.explorerIndex.mockClear()
+    h.searchHandlers.set(connA, async () => ({ ok: true, value: {
+      hits: [], total: 0, partial: false, elapsedMs: 1, index: readyIndex,
+      cold: { searchId: searchId1, unitsDone: 0, unitsTotal: 2, done: false }
+    } }))
+    const changed = async () => ({ ok: true as const, value: {
+      hits: [], patches: [], totalAdded: 0, done: true, partial: false, unitsDone: 2, unitsTotal: 2,
+      elapsedMs: 2, changedDatabases: 2, staleMark: 8
+    } })
+    h.moreQueues.set(searchId1, [changed, changed])
+    try {
+      const id = h.service.open(connA, 'Orders')!
+      await vi.waitFor(() => expect(h.moreCalls).toHaveLength(2))
+      expect(h.api.explorerIndex).toHaveBeenCalledTimes(1)
+      const { documents, indexes } = h.service.getSnapshot()
+      expect(documents[id]?.result).toMatchObject({ changedDatabases: 2, partial: false })
+      expect(changedDatabaseSummary(2, indexes[connA])).toContain('refresh the index')
+      expect(changedDatabaseSummary(2, { ...indexes[connA]!, requestId: 'running' })).toContain('2 databases changed · reading them again')
+    } finally {
+      h.service.dispose()
+    }
+  })
+
+  it('checks the older connection once when a saved database changes and reruns only its search', async () => {
+    const h = createHarness([makeConnection(connA, 'Sales'), makeConnection(connB, 'Master')])
+    h.service.build(connA)
+    h.service.build(connB)
+    await vi.waitFor(() => expect(h.service.getSnapshot().indexes[connB]?.status?.state).toBe('ready'))
+    h.api.explorerIndex.mockClear()
+    let finish!: () => void
+    h.api.explorerIndex.mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve({ ok: true, value: { status: readyIndex, elapsedMs: 2 } })
+    }))
+    const updated = { hits: [makeHit('Invoice'), makeHit('InvoiceId')], total: 2, partial: false, elapsedMs: 2, index: readyIndex }
+    h.searchHandlers.set(connA, async () => ({ ok: true, value: updated }))
+    h.searchHandlers.set(connB, async () => ({ ok: true, value: {
+      ...updated, hits: [makeHit('Invoice')], total: 1,
+      cold: { searchId: searchId1, unitsDone: 0, unitsTotal: 1, done: false }
+    } }))
+    h.moreQueues.set(searchId1, [async () => ({ ok: true, value: {
+      hits: [], patches: [], totalAdded: 0, done: true, partial: false, unitsDone: 1, unitsTotal: 1,
+      elapsedMs: 5, changedDatabases: 1, staleMark: 7
+    } })])
+    try {
+      const id = h.service.open(undefined, 'Invoice', true)!
+      await vi.waitFor(() => expect(h.api.explorerIndex).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ connectionId: connB, stale: true })))
+      const { documents, indexes } = h.service.getSnapshot()
+      const summary = allServersSummary(documents[id]!, indexes)
+      expect(summary).toContain('1 database changed')
+      expect(summary).toContain('reading it again')
+      expect(summary).not.toContain('narrow')
+      h.searchHandlers.set(connB, async () => ({ ok: true, value: updated }))
+      finish()
+      await vi.waitFor(() => expect(h.service.getSnapshot().documents[id]?.result?.total).toBe(4))
+      expect(h.searchCalls.filter(call => call.connectionId === connA)).toHaveLength(1)
+      expect(h.searchCalls.filter(call => call.connectionId === connB)).toHaveLength(2)
+      expect(h.service.getSnapshot().documents[id]?.result?.changedDatabases).toBeUndefined()
+    } finally {
+      h.service.dispose()
+    }
+  })
+
   it('streams cold batches sequentially, preserves selection by serverHitKey, and jumps to exactOnDisk link', async () => {
     const h = createHarness([makeConnection(connA, 'SQL-1')])
     let releaseSecond!: () => void

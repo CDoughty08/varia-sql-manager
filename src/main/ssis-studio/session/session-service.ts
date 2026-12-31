@@ -361,6 +361,16 @@ export class SsisStudioSessionService {
   forgetProjectPassword(entryId: string): Promise<SsisWorkspaceSnapshot> { return this.projectLifecycle.forgetProjectPassword(entryId) }
   clearVault(): Promise<SsisWorkspaceSnapshot> { return this.projectLifecycle.clearVault() }
 
+  async restartFailedHost(): Promise<SsisHostStatusView> {
+    const host = this.deps.host
+    // A delayed click must never retire a replacement host with running jobs or open editors.
+    if (host?.supported && host.state.status === 'failed' && host.restart) {
+      await host.restart()
+      await this.emitWorkspaceChanged()
+    }
+    return mapHostState(host, this.installedBands)
+  }
+
   async probeHost(): Promise<SsisHostStatusView> {
     if (!this.deps.host?.supported) return { supported: false, status: 'unsupported' }
     const active = activeSolutionOf(this.sessions, this.activeSolutionId)

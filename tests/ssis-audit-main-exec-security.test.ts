@@ -1905,7 +1905,8 @@ describe('PR 3 SSIS Audit Main/Execution/Security Regression Suite', () => {
         trust: { isTrusted: async () => true },
         buildRunner: { runTierABuild: runTierASpy, cancel: vi.fn(async () => false) },
         backend: {
-          request: vi.fn(async () => {
+          request: vi.fn(async (method: string) => {
+            if (method === 'ssisStudio.scripts.discoverRefs') return { resolved: [] }
             await new Promise<void>(r => { releaseStage = r })
             return {
               stagingDir: stageDir,

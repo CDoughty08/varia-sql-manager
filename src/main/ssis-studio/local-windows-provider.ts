@@ -12,7 +12,7 @@ import {
   type SsisExecutionTargetCapabilities,
   type SsisExecutionTargetOs
 } from '../../shared/ssis-studio/portability.ts'
-import type { SsisHostRequestOptions } from '../ssis-host/supervisor'
+import type { SsisHostProbeOptions, SsisHostRequestOptions } from '../ssis-host/supervisor'
 import type { ISsisExecutionProvider } from './execution-router'
 
 /**
@@ -23,7 +23,7 @@ export interface LocalWindowsHostLike {
   readonly supported: boolean
   readonly state: SsisHostState
   readonly targetBand?: SsisHostTargetBand
-  probe(targetBand?: SsisHostTargetBand): Promise<SsisHostProbeResult>
+  probe(targetBand?: SsisHostTargetBand, options?: SsisHostProbeOptions): Promise<SsisHostProbeResult>
   stageSnapshot(
     bytes: Uint8Array,
     options: { kind: 'package' | 'project'; targetBand?: SsisHostTargetBand; chunkBytes?: number }
@@ -173,7 +173,7 @@ export class LocalWindowsExecutionProvider implements ISsisExecutionProvider {
   }
 
   async probe(targetBand?: SsisHostTargetBand): Promise<SsisHostProbeResult> {
-    const result = await this.host.probe(targetBand)
+    const result = await this.host.probe(targetBand, { allowInstalledFallback: true })
     if (result.supported) this.lastProbe = result
     return result
   }

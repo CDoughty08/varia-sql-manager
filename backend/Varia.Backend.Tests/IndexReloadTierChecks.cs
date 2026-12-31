@@ -41,6 +41,7 @@ internal static class IndexReloadTierChecks
     public static async Task RunAsync(Action<bool, string> check)
     {
         await SqlTieredConnectAndColdUseAsync(check);
+        await SqlSharedLoginColdRefreshAsync(check);
         await SqlOverCapPriorityAndStubsAsync(check);
         await BigQueryTieredConnectAndPass1Async(check);
         await BigQueryOverCapOrderAndNoCliffAsync(check);
@@ -58,7 +59,8 @@ internal static class IndexReloadTierChecks
         public ServerProfile Profile(string connectionId) => profile;
         public SqlConnection Connection(string connectionId, string? database) => throw new NotSupportedException("Offline T-4 test host does not open SQL connections.");
         public Task OpenAsync(SqlConnection connection, CancellationToken token) => throw new NotSupportedException("Offline T-4 test host does not open SQL connections.");
-        public string? HomeDatabase(string connectionId) => "master";
+        public Dictionary<string, string> HomeDatabases { get; } = [];
+        public string? HomeDatabase(string connectionId) => HomeDatabases.GetValueOrDefault(connectionId, "master");
         public IReadOnlyList<string> PriorityDatabases(string connectionId) => Priority;
     }
 
@@ -158,6 +160,95 @@ internal static class IndexReloadTierChecks
         var args = new ObjectIndexArgs(connectionId, Guid.NewGuid().ToString(),
             StarredProjects: starred, AllProjects: allProjects);
         return await service.IndexBigQueryAsync(args, source, CancellationToken.None);
+    }
+
+    private static async Task SqlSharedLoginColdRefreshAsync(Action<bool, string> check)
+    {
+        using var folder = new BigQueryReloadChecks.Folder();
+        var host = new FakeSqlHost();
+        using var service = NewService(folder, host);
+        var writer = Guid.NewGuid().ToString();
+        var reader = Guid.NewGuid().ToString();
+        const string db = "SalesDb";
+        host.HomeDatabases[writer] = db;
+        var scope = service.ScopeOf(writer, host.Profile(writer))!;
+        var index = service.IndexForChecks(writer, scope);
+        // More than 32 databases also exercises the scope-wide header path without a database chip.
+        var names = Enumerable.Range(1, 32).Select(i => $"Archive{i}").Append(db).ToList();
+        var original = MakeSqlSync(10, "original");
+        var changed = MakeSqlSync(10, "added");
+        foreach (var name in names)
+            index.Put(BuildRichSqlUnit(service.Budget, service.Pool, name, "original", 1, 1,
+                original.Sync.ToBytes(), service.Store.ReadNumber()));
+        await service.Store.Idle();
+
+        var now = original.Print;
+        service.SqlListDatabasesForChecks = (_, _) => Task.FromResult(names.ToList());
+        service.SqlFingerprintForChecks = (name, _) => Task.FromResult<SqlFingerprint?>(name == db ? now : original.Print);
+        service.SqlDatabaseReaderForChecks = (_, _, _, _, _, _) => throw new InvalidOperationException("A verified saved copy should suffice.");
+        await service.IndexAsync(new(reader, Guid.NewGuid().ToString()), CancellationToken.None);
+        var before = service.IndexOf(reader)!.Get(db)!;
+        check(before.Generation == index.Get(db)!.Generation && !before.IsHot(IndexLedgerTier.Children),
+            "Same server and login with different home databases share the saved index, with columns on disk");
+        now = changed.Print;
+        index.Put(BuildRichSqlUnit(service.Budget, service.Pool, db, "added", 1, 4,
+            changed.Sync.ToBytes(), service.Store.ReadNumber()));
+        await service.Store.Idle();
+        check(index.Get(db)!.Generation > before.Generation, "The other connection saved a newer database");
+
+        long? mark = null;
+        foreach (var chip in new string?[] { db, null })
+        {
+            var initial = service.Search(new(reader, Guid.NewGuid().ToString(), "added", In: "names",
+                Database: chip, Surface: "tab:changed"), CancellationToken.None);
+            check(initial.Cold?.UnitsTotal == (chip is null ? names.Count : 1), "Cold search covers the selected scope");
+            ObjectSearchMoreResult batch;
+            do
+            {
+                batch = await service.SearchMoreAsync(new(reader, initial.Cold!.SearchId), CancellationToken.None);
+                check(!batch.Partial && batch.Hits.Count == 0, "A changed database is not a search cutoff or a source of mixed-generation hits");
+            } while (!batch.Done);
+            check(batch is { ChangedDatabases: 1, StaleMark: > 0 } && (mark is null || mark == batch.StaleMark)
+                && service.DueOf(reader).SequenceEqual([db]) && service.DueOf(writer).Count == 0,
+                "A scoped or server-wide scan requests one freshness check on only the older connection");
+            mark = batch.StaleMark;
+        }
+        var refreshed = await service.IndexAsync(new(reader, Guid.NewGuid().ToString(), Stale: true), CancellationToken.None);
+        var expected = await SearchWithColdAsync(service, writer, "added", "tab:writer", database: db);
+        var actual = await SearchWithColdAsync(service, reader, "added", "tab:changed", database: db);
+        check(refreshed.Status.StaleMark is null && service.IndexOf(reader)!.Get(db)!.Generation == index.Get(db)!.Generation
+            && expected.Count == 6 && actual.Order().SequenceEqual(expected.Order()),
+            "After the targeted check both connections find the same table, procedure and four columns without a manual refresh");
+
+        // Stop the scope-wide scan after its header pass and a single-database scan after its first child block.
+        service.Limits.ColdIdleTimeout = TimeSpan.Zero;
+        service.Limits.ColdSliceBytes = 1;
+        var pending = new List<ObjectSearchMoreArgs>();
+        foreach (var chip in new string?[] { null, db })
+        {
+            var started = service.Search(new(reader, Guid.NewGuid().ToString(), "added", In: "all",
+                Database: chip, Surface: "tab:between" + chip), CancellationToken.None);
+            var next = new ObjectSearchMoreArgs(reader, started.Cold!.SearchId);
+            var first = await service.SearchMoreAsync(next, CancellationToken.None);
+            check(!first.Done && first.UnitsDone == 0 && !first.Partial, "The scan still has work on disk");
+            pending.Add(next);
+        }
+        service.Limits.ColdSliceBytes = long.MaxValue;
+        // Even if the database fingerprint stayed the same, the old copy's cold blocks are gone.
+        index.Put(BuildRichSqlUnit(service.Budget, service.Pool, db, "added", 1, 4,
+            changed.Sync.ToBytes(), service.Store.ReadNumber()));
+        await service.Store.Idle();
+        foreach (var next in pending)
+        {
+            ObjectSearchMoreResult last;
+            do last = await service.SearchMoreAsync(next, CancellationToken.None); while (!last.Done);
+            check(last.ChangedDatabases == 1 && last.StaleMark > mark && !last.Partial && service.DueOf(reader).SequenceEqual([db]),
+                "A replacement between scope or per-database slices gets a fresh mark instead of a cutoff");
+        }
+        await service.IndexAsync(new(reader, Guid.NewGuid().ToString(), Stale: true), CancellationToken.None);
+        actual = await SearchWithColdAsync(service, reader, "added", "tab:changed", database: db);
+        check(service.DueOf(reader).Count == 0 && actual.Order().SequenceEqual(expected.Order()),
+            "An unchanged fingerprint still adopts the current saved generation with its columns");
     }
 
     // ---- 1. SQL Server startup reload loads Names only; cold search & on-demand lookup work ----

@@ -337,7 +337,10 @@ export function ForEachLoopEditor({
     onApply(buildUpdated())
     return true
   }
-  useRegisterSsisEditorApply(handleSave, buildUpdated)
+  // Treat a repair of legacy SSIS names as a change on Apply. Otherwise the merge keeps the original XML.
+  useRegisterSsisEditorApply(handleSave, () => parseResult.ok && parseResult.hasLegacyNames
+    ? { ...buildUpdated(), forEachXml: executable.forEachXml }
+    : buildUpdated())
 
   const totalExpressionsCount = enumExprs.length + propertyExpressions.length
 
