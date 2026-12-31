@@ -605,10 +605,13 @@ public static class ConnectionManagerSerializer
         return ParseElement(document.Root ?? throw new SsisCoreException(SsisErrorCodes.InvalidFormat, "Empty .conmgr XML document."));
     }
 
-    public static string Write(ConnectionManagerDocument document, bool stripSensitive = false)
+    public static string Write(ConnectionManagerDocument document, bool stripSensitive = false) =>
+        Write(document, stripSensitive, executionConnectionString: null);
+
+    internal static string Write(ConnectionManagerDocument document, bool stripSensitive, string? executionConnectionString)
     {
         ArgumentNullException.ThrowIfNull(document);
-        var element = ToElement(document, includeNamespaceDeclaration: true, stripSensitive: stripSensitive);
+        var element = ToElement(document, includeNamespaceDeclaration: true, stripSensitive, executionConnectionString);
         return SsisXml.WriteCanonical(SsisXml.CreateCanonicalDocument(element));
     }
 
@@ -676,7 +679,8 @@ public static class ConnectionManagerSerializer
         return conn;
     }
 
-    internal static XElement ToElement(ConnectionManagerDocument document, bool includeNamespaceDeclaration, bool stripSensitive)
+    internal static XElement ToElement(ConnectionManagerDocument document, bool includeNamespaceDeclaration,
+        bool stripSensitive, string? executionConnectionString = null)
     {
         var root = new XElement(SsisNamespaces.Dts + "ConnectionManager");
         if (includeNamespaceDeclaration)
@@ -773,6 +777,13 @@ public static class ConnectionManagerSerializer
             if (stripSensitive)
             {
                 ConnectionManagerDocument.StripSensitiveFromElement(objectData);
+            }
+            // A live snapshot can restore just this connection after the normal ServerStorage
+            // scrub. Leave all other sensitive nodes, attributes and parameters stripped.
+            if (executionConnectionString is not null)
+            {
+                objectData.Element(SsisNamespaces.Dts + "ConnectionManager")?
+                    .SetAttributeValue(SsisNamespaces.Dts + "ConnectionString", executionConnectionString);
             }
             root.Add(objectData);
         }

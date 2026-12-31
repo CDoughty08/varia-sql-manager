@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Xml.Linq;
+using Microsoft.Data.SqlClient;
 using Varia.Backend;
 using Varia.Backend.SsisStudio;
 using Varia.Ssis.Core;
@@ -10,6 +11,7 @@ using Varia.Ssis.Core.Crypto;
 using Varia.Ssis.Core.Diagnostics;
 using Varia.Ssis.Core.Packaging;
 using Varia.Ssis.Core.Scripts;
+using Varia.Ssis.Engine.Connections;
 
 namespace Varia.Backend.Tests;
 
@@ -509,6 +511,142 @@ SELECT OrderId, 'SELECT * FROM fake' AS Note FROM dbo.Orders</property>
         }
     }
 
+    private static async Task CheckRunConnectionPasswordsAsync(Action<bool, string> check, JsonSerializerOptions json,
+        SsisStudioDispatcher dispatcher, string root, string session)
+    {
+        const string key = "password-project";
+        const string id = "{ABCD0001-0000-0000-0000-000000000017}";
+        const string sql = "Provider=MSOLEDBSQL;Data Source=invalid.example;User ID=fixture;";
+        var projectDir = Directory.CreateDirectory(Path.Combine(root, "Credentials")).FullName;
+        var projectPath = Path.Combine(projectDir, "Credentials.dtproj");
+        var packagePath = Path.Combine(Directory.CreateDirectory(Path.Combine(projectDir, "Nested")).FullName, "Load.dtsx");
+        var connectionPath = Path.Combine(projectDir, "Db.conmgr");
+        File.WriteAllText(projectPath, """
+            <Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+              <DeploymentModel>Project</DeploymentModel>
+              <DeploymentModelSpecificContent><Manifest>
+                <SSIS:Project xmlns:SSIS="www.microsoft.com/SqlServer/SSIS" SSIS:ProtectionLevel="EncryptSensitiveWithPassword">
+                  <SSIS:Properties><SSIS:Property SSIS:Name="Name">Credentials</SSIS:Property></SSIS:Properties>
+                  <SSIS:Packages><SSIS:Package SSIS:Name="Nested\Load.dtsx" SSIS:EntryPoint="1" /></SSIS:Packages>
+                  <SSIS:ConnectionManagers><SSIS:ConnectionManager SSIS:Name="Db.conmgr" /></SSIS:ConnectionManagers>
+                </SSIS:Project>
+              </Manifest></DeploymentModelSpecificContent>
+            </Project>
+            """);
+        var projectPassword = Guid.NewGuid().ToString("N");
+        var saved = Guid.NewGuid().ToString("N");
+        var typed = Guid.NewGuid().ToString("N") + ";a=\"b\"";
+        var packageOnly = Guid.NewGuid().ToString("N");
+        var standalone = "\t" + Guid.NewGuid().ToString("N") + "\u00a0";
+        var unrelated = Guid.NewGuid().ToString("N");
+        var projectConnection = new ConnectionManagerDocument
+        {
+            DtsId = id, ObjectName = "Db", CreationName = "OLEDB", ConnectionString = sql + "Pwd=" + saved + ";"
+        };
+        var encrypted = SsisPasswordCryptoProvider.Instance.EncryptConnectionManagerXml(
+            ConnectionManagerSerializer.Write(projectConnection), projectPassword, SsisProtectionLevel.EncryptSensitiveWithPassword);
+        if (encrypted.Contains(saved, StringComparison.Ordinal)) throw new InvalidOperationException("Unencrypted fixture.");
+        File.WriteAllText(connectionPath, encrypted);
+        // Deliberately reuse the project manager's ID. A package slot is scoped to its project-relative path.
+        var package = new DtsxPackage { ObjectName = "Load", ProtectionLevel = SsisProtectionLevel.DontSaveSensitive };
+        package.ConnectionManagers.Add(new ConnectionManagerDocument
+        {
+            DtsId = id, ObjectName = "Local", CreationName = "OLEDB", ConnectionString = sql
+        });
+        var source = DtsxSerializer.Write(package);
+        File.WriteAllText(packagePath, source);
+        dispatcher.State.SetProjectPassword(session, key, projectPassword);
+        void Set(string projectKey, string? relativePackagePath, string value) =>
+            dispatcher.State.SetSecret(session, projectKey, "connectionPassword",
+                SsisConnectionSecretHelper.SecretSlotOwnerId(relativePackagePath is null ? "project" : "package", id, relativePackagePath),
+                "Password", value);
+        Set(key, "Nested/Load.dtsx", packageOnly);
+        Set("standalone:load", "Credentials/Nested/Load.dtsx", standalone);
+
+        static async Task<string> SqlPassword(ConnectionManagerDocument connection)
+        {
+            await using var manager = new SsisEngineConnectionManager([connection]);
+            var resolved = manager.Resolve(connection.ObjectName);
+            return new SqlConnectionStringBuilder(resolved.ConnectionString).Password;
+        }
+
+        async Task<(string Project, string Package)> Build(bool live, bool forLocalDotNet)
+        {
+            var args = JsonSerializer.SerializeToElement(new
+            {
+                rootPath = root, packagePath, projectPath, solutionSessionId = session, projectKey = key, forLocalDotNet,
+                compiledScripts = Array.Empty<SsisStudioCompiledScriptRefDto>(), useConnectionPasswords = live
+            }, json);
+            var result = (SsisStudioBuildValidationProjectStreamResult)await dispatcher.DispatchAsync(
+                "ssisStudio.diagnostics.buildValidationProjectStream", args, json, CancellationToken.None);
+            using var zip = new ZipArchive(new MemoryStream(Convert.FromBase64String(result.IspacBase64!)), ZipArchiveMode.Read);
+            string Read(string entry)
+            {
+                using var reader = new StreamReader(zip.GetEntry(entry)!.Open());
+                return reader.ReadToEnd();
+            }
+            var xml = Read("Load.dtsx");
+            check(!xml.Contains(unrelated, StringComparison.Ordinal),
+                "Restoring a SQL password does not restore unrelated credentials or sensitive parameters");
+            return (await SqlPassword(ConnectionManagerSerializer.Parse(Read("Db.conmgr"))),
+                await SqlPassword(DtsxSerializer.Parse(xml).ConnectionManagers.Single()));
+        }
+
+        var local = await Build(live: true, forLocalDotNet: true);
+        check(local.Project == saved, "Run restores the decrypted OLE DB password in the SQL client connection");
+        check(local.Package == packageOnly, "Run restores a session-only package password under its nested path");
+        Set(key, null, typed);
+        var windows = await Build(live: true, forLocalDotNet: false);
+        check(windows.Project == typed && windows.Package == packageOnly,
+            "Windows Run prefers the current quoted password without overwriting the package slot");
+        var editor = await Build(live: false, forLocalDotNet: false);
+        check(editor == ("", ""), "Editor project streams retain ServerStorage credential stripping");
+
+        async Task<string> ReadStandalone(string projectKey, bool live)
+        {
+            var args = JsonSerializer.SerializeToElement(new
+            {
+                rootPath = root, packagePath, solutionSessionId = session, projectKey,
+                compiledScripts = Array.Empty<SsisStudioCompiledScriptRefDto>(), useConnectionPasswords = live
+            }, json);
+            var result = (SsisStudioReadPackageXmlResult)await dispatcher.DispatchAsync(
+                "ssisStudio.readPackageXml", args, json, CancellationToken.None);
+            return await SqlPassword(DtsxSerializer.Parse(result.PackageXml).ConnectionManagers.Single());
+        }
+        check(await ReadStandalone("standalone:load", live: true) == standalone,
+            "Standalone Run preserves leading and trailing whitespace in its own session password");
+        check(await ReadStandalone(key, live: true) == "" && await ReadStandalone("standalone:load", live: false) == "",
+            "A different project or an editor read cannot pick up a standalone password");
+        check(File.ReadAllText(connectionPath) == encrypted && File.ReadAllText(packagePath) == source
+            && !Directory.Exists(Path.Combine(projectDir, "bin")), "Run keeps credentials off disk");
+
+        // SSIS stores several credentials as DTS:Password elements, distinguished by DTS:Name.
+        // The first one here is an access token. It must never become a SQL login password.
+        package.ProtectionLevel = SsisProtectionLevel.EncryptSensitiveWithPassword;
+        package.ConnectionManagers[0].DtsId = "{ABCD0001-0000-0000-0000-000000000018}";
+        package.ConnectionManagers[0].ConnectionString = sql + "AccessToken=" + unrelated + ";Password=" + saved + ";";
+        package.PackageParameters.Add(new DtsxPackageParameter { ObjectName = "Private", Sensitive = true, Value = unrelated });
+        var protectedXml = SsisPasswordCryptoProvider.Instance.EncryptPackageXml(
+            DtsxSerializer.Write(package), projectPassword, package.ProtectionLevel);
+        if (protectedXml.Contains(saved, StringComparison.Ordinal) || protectedXml.Contains(unrelated, StringComparison.Ordinal))
+            throw new InvalidOperationException("Unencrypted fixture.");
+        File.WriteAllText(packagePath, protectedXml);
+        var unlocked = await Build(live: true, forLocalDotNet: true);
+        check(unlocked.Package == saved, "Run restores only the primary password from the unlocked package");
+        using var output = new MemoryStream();
+        IspacBuilder.BuildToStream(new IspacBuildRequest(root, projectPath, SourcePassword: projectPassword,
+            ProtectionLevelOverride: SsisProtectionLevel.ServerStorage), output);
+        output.Position = 0;
+        using var export = new ZipArchive(output, ZipArchiveMode.Read);
+        foreach (var entry in export.Entries)
+        {
+            using var reader = new StreamReader(entry.Open());
+            var text = reader.ReadToEnd();
+            check(!text.Contains(saved, StringComparison.Ordinal) && !text.Contains(unrelated, StringComparison.Ordinal),
+                "Ordinary ServerStorage builds still exclude credentials from every entry");
+        }
+    }
+
     private static async Task CheckRunScriptsAsync(Action<bool, string> check, JsonSerializerOptions json,
         SsisStudioDispatcher dispatcher, string root, string projectPath, string packagePath)
     {
@@ -713,6 +851,7 @@ SELECT OrderId, 'SELECT * FROM fake' AS Note FROM dbo.Orders</property>
             }
 
             await CheckRunScriptsAsync(check, json, dispatcher, tempRoot, dtprojPath, pkgPath);
+            await CheckRunConnectionPasswordsAsync(check, json, dispatcher, tempRoot, sessionId);
 
             // 2. Test bounded chunked-read sibling by padding a package past the minimum 64 KiB inline threshold.
             var paddedPkg = Path.Combine(projDir, "Main.dtsx");

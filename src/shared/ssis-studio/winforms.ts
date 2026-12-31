@@ -139,6 +139,7 @@ export interface SsisStudioWinFormsMainMethods {
     params: {
       readonly compiledScripts?: readonly SsisStudioCompiledScriptRef[]
       readonly forLocalDotNet?: boolean
+      readonly useConnectionPasswords?: boolean
       readonly solutionSessionId?: string
       readonly projectKey?: string
       readonly rootPath: string

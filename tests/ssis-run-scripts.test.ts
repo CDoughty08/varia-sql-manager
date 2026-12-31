@@ -85,8 +85,10 @@ function setup(standalone: boolean, tier: 'tierA' | 'tierB' = 'tierA', targetSer
       case 'ssisStudio.scripts.finalizeTierA': return { assemblyName: params.vstaProjectName }
       case 'ssisStudio.scripts.finalizeTierB': return { workerAssemblyName, shimCompiled: Boolean(params.shimOutputDir) }
       case 'ssisStudio.readPackageXml':
+        expect(params).toMatchObject({ packagePath, projectKey, solutionSessionId: target.solutionSessionId, useConnectionPasswords: true })
         return { packageName, packageXml: materialize(params.compiledScripts as SsisStudioCompiledScriptRef[]).toString() }
       case 'ssisStudio.diagnostics.buildValidationProjectStream': {
+        expect(params).toMatchObject({ packagePath, projectKey, solutionSessionId: target.solutionSessionId, useConnectionPasswords: true })
         const bytes = materialize(params.compiledScripts as SsisStudioCompiledScriptRef[])
         return {
           packageEntryName: packageName, chunked: false, totalBytes: bytes.length,
