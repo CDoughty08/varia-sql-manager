@@ -16145,7 +16145,9 @@ button.ui-button.query-bar-action.query-lock-button[data-blocked]:hover:not(:dis
 .qs-toolbar .document-header { padding: 0; max-width: max(18em, 100cqi - 94ch - 372px); font-size: var(--varia-size-xs); }
 .qs-toolbar .document-heading { flex: 1 1 auto; flex-wrap: nowrap; }
 .qs-toolbar .document-crumbs ol { flex-wrap: nowrap; }
-.qs-toolbar .document-crumbs li { flex-shrink: 1; }
+/* Query Store keeps both steps on one line with the filters. Share the space and show the server prefix. */
+.qs-toolbar .document-crumbs li { flex: 1 1 7ch; }
+.qs-toolbar .document-crumb .middle-ellipsis > span:first-child { min-width: calc-size(max-content, min(size, 5ch, 75%)); }
 .qs-toolbar .document-title { flex: none; }
 /* In a narrow split, leave space for the scrolling filters and keep both pinned buttons named. */
 @container (max-width: 360px) {

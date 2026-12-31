@@ -1853,6 +1853,20 @@ export const documentFrame = (page, title) => page.getByRole('region', named(tit
 /** The header row, for its height (it has no role of its own inside the frame's region). */
 export const documentHeader = frame => frame.locator(part.documentHeader)
 export const documentCrumbs = frame => frame.getByRole('navigation', { name: 'Location', exact: true }).getByRole('listitem')
+/** A crumb may be plain text, split in the middle, or wrapped onto a hidden line. Check both ends of the visible fragment. */
+export const documentCrumbShows = (step, fragment) => step.evaluate((item, value) => {
+  const walker = document.createTreeWalker(item.firstElementChild, NodeFilter.SHOW_TEXT)
+  for (let text = walker.nextNode(); text; text = walker.nextNode()) {
+    const start = text.data.indexOf(value)
+    if (start < 0) continue
+    const range = document.createRange()
+    range.setStart(text, start)
+    range.setEnd(text, start + value.length)
+    const box = range.getBoundingClientRect()
+    return box.width > 0 && [box.left + 1, box.right - 1].every(x => text.parentElement.contains(document.elementFromPoint(x, box.top + box.height / 2)))
+  }
+  return false
+}, fragment)
 /** The header's age of what it shows (a StaleBadge), beside its state pill (documentState). */
 export const documentStaleBadge = frame => documentHeader(frame).locator(part.staleBadge)
 /** The fact line's values, in order. */

@@ -4,7 +4,7 @@
 // the header's verbs, its one row whatever its words, its icons and chevrons, and the narrow layout. The fixture page (tests/fixtures/document-frame) is built here with Vite and
 // runs in a hidden, sandboxed window of its own.
 import { electron, expect } from './fixtures/smoke.mjs'
-import { currentSectionItem, documentCrumbs, documentFrame, documentHeader, frameSection, scriptActions, scriptDrawer, scriptNotice, scriptSplitter, scriptText, scriptToggle, sectionColumn, sectionItem, sectionList, sectionTabStop, sectionToggle } from './fixtures/ui.mjs'
+import { currentSectionItem, documentCrumbs, documentCrumbShows, documentFrame, documentHeader, frameSection, scriptActions, scriptDrawer, scriptNotice, scriptSplitter, scriptText, scriptToggle, sectionColumn, sectionItem, sectionList, sectionTabStop, sectionToggle } from './fixtures/ui.mjs'
 import react from '@vitejs/plugin-react'
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
@@ -86,19 +86,7 @@ async function checkServer(subtitle, wide = false) {
     await expect(first).toHaveAccessibleName(server)
     await expect(frame.getByRole('heading', { level: 1 })).toHaveAttribute('title', [title, subtitle, server].join('\n'))
     for (const part of wide ? [`node-${node}`, year] : [year]) {
-      await expect.poll(() => first.evaluate((item, value) => {
-        const walker = document.createTreeWalker(item.firstElementChild, NodeFilter.SHOW_TEXT)
-        for (let text = walker.nextNode(); text; text = walker.nextNode()) {
-          const start = text.data.indexOf(value)
-          if (start < 0) continue
-          const range = document.createRange()
-          range.setStart(text, start)
-          range.setEnd(text, start + value.length)
-          const box = range.getBoundingClientRect()
-          return box.width > 0 && [box.left + 1, box.right - 1].every(x => text.parentElement.contains(document.elementFromPoint(x, box.top + box.height / 2)))
-        }
-        return false
-      }, part), { message: `${part} can be identified beside Save` }).toBe(true)
+      await expect.poll(() => documentCrumbShows(first, part), { message: `${part} can be identified beside Save` }).toBe(true)
     }
     await page.getByRole('button', { name: 'Save', exact: true }).click({ trial: true })
   }
