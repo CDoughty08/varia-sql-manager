@@ -82,6 +82,18 @@ describe('PR 6A composite script build memoization & source tree hashing', () =>
     expect(computeScriptBuildMemoKey({ ...base, runtimeDeployment: 'selfContained' })).not.toBe(baseKey)
   })
 
+  it('hashes 512 sources alongside the manifest and ignores unrelated trailing files', async () => {
+    const root = makeTempDir('varia-script-limit-')
+    const folder = join(root, 'script')
+    mkdirSync(folder)
+    writeFileSync(join(folder, 'varia.script.json'), '{}')
+    for (let i = 0; i < 512; i++) writeFileSync(join(folder, i + '.cs'), '// source')
+    writeFileSync(join(folder, 'z.txt'), 'ignored')
+    await expect(hashScriptSourceTree(root, 'script', false)).resolves.toHaveProperty('sourceContentHash')
+    writeFileSync(join(folder, 'z.cs'), '// one too many')
+    await expect(hashScriptSourceTree(root, 'script', false)).rejects.toThrow(/file hashing limit/)
+  }, 30000)
+
   it('hashes script sources while skipping stray *.g.cs and reacts to shared library edits', async () => {
     const root = makeTempDir('varia-pr6a-hash-')
     const sharedDir = join(root, 'shared-scripts', 'AuditLogger')
@@ -90,7 +102,8 @@ describe('PR 6A composite script build memoization & source tree hashing', () =>
     mkdirSync(sharedLibDir, { recursive: true })
 
     writeFileSync(join(sharedDir, 'AuditLogger.cs'), 'public class AuditLogger { public void Run() {} }\n')
-    writeFileSync(join(sharedDir, 'varia.script.json'), JSON.stringify({
+    // Manifests written by Windows tools can start with a UTF-8 BOM.
+    writeFileSync(join(sharedDir, 'varia.script.json'), '\uFEFF' + JSON.stringify({
       isShared: true,
       kind: 'scriptTask',
       tier: 'tierA',
@@ -104,6 +117,8 @@ describe('PR 6A composite script build memoization & source tree hashing', () =>
     writeFileSync(join(sharedDir, 'StaleWrapper.g.cs'), '// stray generated file\n')
     const h2 = await hashScriptSourceTree(root, 'shared-scripts/AuditLogger')
     expect(h2.sourceContentHash).toBe(h1.sourceContentHash)
+    const local = await hashScriptSourceTree(root, 'shared-scripts/AuditLogger', false)
+    expect(local.sourceContentHash).not.toBe(h1.sourceContentHash)
     expect(h2.sharedLibsContentHash).toBe(h1.sharedLibsContentHash)
 
     // Editing the actual C# source MUST alter sourceContentHash.

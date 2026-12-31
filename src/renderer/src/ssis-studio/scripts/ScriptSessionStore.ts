@@ -190,10 +190,14 @@ export class ScriptSessionStore implements Disposable {
         {
           id: docId,
           projectId: record.session.projectId,
+          scriptFile: {
+            path: file.isSharedLibrary ? file.displayPath : `${record.session.sourcePath}/${file.relativePath}`,
+            shared: file.isSharedLibrary || !!record.session.isLinked
+          },
           name: `${record.session.scriptName}/${file.relativePath}`,
           revision: rev
         },
-        () => this.saveFile(record.key, fKey)
+        () => this.saveFile(record.key, fKey, undefined, rev)
       )
       record.dirtyDisposers.set(fKey, disposer)
     } else {
@@ -256,18 +260,7 @@ export class ScriptSessionStore implements Disposable {
         record.dirtyDisposers.delete(fKey)
         this.host.markDocumentClean?.(`ssis-script:${previousSessionId}:${fKey}`)
         if (file) {
-          const rev = (record.dirtyRevisions.get(fKey) ?? 0) + 1
-          record.dirtyRevisions.set(fKey, rev)
-          const disposer = this.host.registerDirtyDocument(
-            {
-              id: this.dirtyDocId(record, fKey),
-              projectId: session.projectId,
-              name: `${session.scriptName}/${file.relativePath}`,
-              revision: rev
-            },
-            () => this.saveFile(record.key, fKey)
-          )
-          record.dirtyDisposers.set(fKey, disposer)
+          this.setFileDirtyState(record, fKey, true)
           if (file.language === 'csharp' && !file.readOnly) {
             record.syncedText.set(fKey, file.content)
             void this.flushPendingUpdate(record.key, fKey, true)
@@ -439,20 +432,22 @@ export class ScriptSessionStore implements Disposable {
     })
   }
 
-  async saveFile(key: string, fKey: string, apiOverride?: ScriptStoreApi): Promise<boolean> {
+  async saveFile(key: string, fKey: string, apiOverride?: ScriptStoreApi, expectedRevision?: number): Promise<boolean> {
     const record = this.sessions.get(key)
-    if (!record || record.disposed) return true
+    if (!record || record.disposed) return expectedRevision === undefined
     const timer = record.debounceTimers.get(fKey)
     if (timer !== undefined) {
       clearTimeout(timer)
       record.debounceTimers.delete(fKey)
     }
     return this.enqueueFileOp(record, fKey, async () => {
-      if (this.disposed || record.disposed) return true
+      if (this.disposed || record.disposed) return expectedRevision === undefined
       const file = record.fileByKey.get(fKey)
       const model = record.models.get(fKey)
       const saveScriptFile = this.resolveApi(record, apiOverride)?.saveScriptFile
-      if (!file || file.readOnly || !model || model.isDisposed?.() || !saveScriptFile) return true
+      if (!file || file.readOnly || !model || model.isDisposed?.() || !saveScriptFile) return !record.dirtyKeys.has(fKey)
+      // A confirmation may have been followed by another edit while an earlier file operation drained.
+      if (expectedRevision !== undefined && (!record.dirtyKeys.has(fKey) || record.dirtyRevisions.get(fKey) !== expectedRevision)) return false
       record.savingCount += 1
       this.notify(key)
       try {
@@ -465,7 +460,7 @@ export class ScriptSessionStore implements Disposable {
           relativePath: file.relativePath,
           content
         })
-        if (this.disposed || record.disposed) return res.ok
+        if (this.disposed || record.disposed) return expectedRevision === undefined && res.ok
         if (!res.ok) {
           record.statusMessage = res.error
           this.notify(key)
@@ -481,6 +476,9 @@ export class ScriptSessionStore implements Disposable {
           record.dirtyDisposers.get(fKey)?.dispose()
           record.dirtyDisposers.delete(fKey)
           this.host.markDocumentClean?.(this.dirtyDocId(record, fKey))
+        } else if (!model.isDisposed?.() && !record.dirtyKeys.has(fKey)) {
+          // Undo to the old saved text during the write leaves it different from what was just saved.
+          this.setFileDirtyState(record, fKey, true)
         }
         record.statusMessage = `Saved ${file.relativePath}`
         this.notify(key)

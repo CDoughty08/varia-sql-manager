@@ -1,5 +1,6 @@
 // Shared contracts & strict zod schemas for Windows WinForms IDtsTaskUI / IDtsComponentUI hosting (PR 3C-2).
 import { z } from 'zod'
+import type { SsisStudioCompiledScriptRef } from './deploy.ts'
 import type { SsisHostTargetBandView } from './contracts.ts'
 import type { SsisOutsideChange } from './package-files.ts'
 
@@ -136,6 +137,8 @@ export const ssisOpenWinFormsSchema = z.object({
 export interface SsisStudioWinFormsMainMethods {
   'ssisStudio.readPackageXml': {
     params: {
+      readonly compiledScripts?: readonly SsisStudioCompiledScriptRef[]
+      readonly forLocalDotNet?: boolean
       readonly solutionSessionId?: string
       readonly projectKey?: string
       readonly rootPath: string

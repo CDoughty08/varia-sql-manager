@@ -28,6 +28,7 @@ import type { Disposable } from '../../core/types'
 import type { LongRunService } from '../../services/long-runs'
 import type { SsisExecutionEventReducer } from './execution-reducer'
 import { SsisPackageRunGuard, type PendingLaunch } from './package-run-guard'
+import { requireSavedScripts } from './script-saves'
 import { promptLimits } from '../../../../shared/actions/prompts'
 import { isExecutionActive, unwrap, type SsisPackageExecutionState, type SsisServiceHost } from './types'
 import { activeWorkspacesFromSnapshot, projectByIdInWorkspaces } from './workspace-collection'
@@ -211,6 +212,7 @@ export class SsisExecutionController {
     const closings = this.viewerClosings.get(input.packageId)
     const pendingToken = this.reducer.rememberPendingStart(input.packageId, requestedAtMs)
     try {
+      requireSavedScripts(this.host.getSnapshot(), input.packageId)
       const reply = await ssis.startExecution(effectiveInput)
       if (state.cancelled) {
         if (reply.ok && reply.value.supported) {

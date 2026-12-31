@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.Json;
 using Varia.Ssis.Core;
 using Varia.Ssis.Core.Crypto;
+using Varia.Ssis.Core.Packaging;
 using Varia.Ssis.Core.Scripts;
 
 namespace Varia.Backend.SsisStudio;
@@ -30,7 +31,9 @@ internal sealed class InspectPackageScriptsHandler(SsisStudioWorkspaceState stat
 
         var canonicalRoot = SsisPathGuard.CanonicalizeRoot(args.RootPath);
         var resolvedPkg = SsisPathGuard.ResolveContainedPath(canonicalRoot, args.PackagePath);
-        var (package, _) = PackageGraphMapper.LoadPackageForEditing(state, canonicalRoot, resolvedPkg, args.SolutionSessionId, args.ProjectKey);
+        var package = LoadForBuild(state, canonicalRoot, resolvedPkg, args.SolutionSessionId, args.ProjectKey, args.AllowUserKeyForLocalHost);
+        if (package is null)
+            return Task.FromResult<object>(new SsisStudioScriptsInspectResult(Path.GetFileNameWithoutExtension(resolvedPkg), []));
         var entries = ExternalizedScriptStore.InspectPackageScripts(canonicalRoot, resolvedPkg, package);
 
         var dtos = entries
@@ -55,10 +58,26 @@ internal sealed class InspectPackageScriptsHandler(SsisStudioWorkspaceState stat
                 e.Binding?.OutputColumnBindings is not null ? new Dictionary<string, string>(e.Binding.OutputColumnBindings, StringComparer.Ordinal) : null,
                 ScriptContractScanner.ComputeBindingHash(e.Binding),
                 e.Manifest?.RuntimeDeployment,
-                e.Manifest?.ProxyDeliveryMode))
+                e.Manifest?.ProxyDeliveryMode,
+                SsisEnumParsing.TryParseTargetServerVersion(e.Manifest?.TargetServerVersion, out var band) ? band.ToDtprojString() : null))
             .ToList();
 
-        return Task.FromResult<object>(new SsisStudioScriptsInspectResult(package.ObjectName, dtos));
+        return Task.FromResult<object>(new SsisStudioScriptsInspectResult(package.ObjectName, dtos,
+            dtos.Count > 0 ? SsisFileRevisions.HashFile(resolvedPkg) : null));
+    }
+
+    internal static DtsxPackage? LoadForBuild(SsisStudioWorkspaceState state, string root, string path,
+        string? sessionId, string? projectKey, bool allowUserKeyForLocalHost)
+    {
+        // ManagedDTS alone can open UserKey payloads. Inspect only the visible structure of
+        // partially encrypted packages, leaving fully encrypted files to the Windows host.
+        if (allowUserKeyForLocalHost)
+        {
+            var doc = SsisXml.LoadFile(root, path);
+            if (IspacBuilder.HasDpapiEncryptedPayload(doc))
+                return doc.Root?.Name.LocalName == "EncryptedData" ? null : DtsxSerializer.Parse(SsisXml.WriteCanonical(doc));
+        }
+        return PackageGraphMapper.LoadPackageForEditing(state, root, path, sessionId, projectKey).Package;
     }
 }
 
@@ -240,7 +259,9 @@ internal sealed class StageTierAScriptHandler(SsisStudioWorkspaceState state) : 
         if (!string.IsNullOrWhiteSpace(args.PackagePath))
         {
             resolvedPkg = SsisPathGuard.ResolveContainedPath(canonicalRoot, args.PackagePath);
-            (package, _) = PackageGraphMapper.LoadPackageForEditing(state, canonicalRoot, resolvedPkg, args.SolutionSessionId, args.ProjectKey);
+            package = InspectPackageScriptsHandler.LoadForBuild(state, canonicalRoot, resolvedPkg,
+                args.SolutionSessionId, args.ProjectKey, args.AllowUserKeyForLocalHost)
+                ?? throw new RequestException("INVALID_PARAMS", "Cannot stage a script in a fully encrypted package.");
         }
 
         var refOptions = new SsisReferenceDiscoveryOptions(
@@ -461,7 +482,9 @@ internal sealed class StageTierBScriptHandler(SsisStudioWorkspaceState state) : 
         if (!string.IsNullOrWhiteSpace(args.PackagePath))
         {
             resolvedPkg = SsisPathGuard.ResolveContainedPath(canonicalRoot, args.PackagePath);
-            (package, _) = PackageGraphMapper.LoadPackageForEditing(state, canonicalRoot, resolvedPkg, args.SolutionSessionId, args.ProjectKey);
+            package = InspectPackageScriptsHandler.LoadForBuild(state, canonicalRoot, resolvedPkg,
+                args.SolutionSessionId, args.ProjectKey, args.AllowUserKeyForLocalHost)
+                ?? throw new RequestException("INVALID_PARAMS", "Cannot stage a script in a fully encrypted package.");
         }
 
         var refOptions = new SsisReferenceDiscoveryOptions(

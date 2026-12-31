@@ -208,6 +208,10 @@ Select any Script Task or Data Flow Script Component and click **Edit Script…*
 - **Header workflow actions:** Jump directly back to **Task Settings…** / **Component Settings…**, click **Sync Wrappers** to regenerate `DtsVariables.g.cs` / `BufferWrapper.g.cs` / `ComponentWrapper.g.cs` from current package metadata, or click **Promote…** to flush dirty buffers and promote a package-local script into `shared-scripts/<Name>/` (failing closed with `ALREADY_EXISTS` on name collisions).
 - Runs in a bounded Roslyn `AdhocWorkspace` with allowlisted metadata references only (analyzers disabled, `#r`/`#load` directives refused, zero SQL/Entra/BigQuery credentials).
 
+**Run Package** and **Validate Package** ask you to save unsaved script files first. Cancel keeps the edits open and stops the request. Varia builds changed scripts in the project, including linked scripts, and includes the compiled code in the in-memory copy sent to the selected host. The same applies to a standalone package. If a script cannot be built or lacks a usable assembly, open the script and resolve the build error before trying again. This check covers all readable scripts in the project, including for a partial run, since a task can call another package. Fully UserKey-encrypted files can only be opened by the Windows host. The source package stays in its original format.
+
+A Windows Tier B proxy checks that the deployed worker matches the one built with it. Deploy the matching worker and its dependencies to the configured location if the host reports a mismatch.
+
 ### Tier A (`net472` Native, Default) vs. Tier B (`.NET 11` Out-of-Process Proxy)
 
 | Aspect | Tier A · `net472` (Default) | Tier B · `.NET 11` Proxy (Opt-In) |

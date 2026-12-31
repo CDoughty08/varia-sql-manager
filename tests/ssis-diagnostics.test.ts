@@ -11,6 +11,7 @@ import { SsisHostSupervisor } from '../src/main/ssis-host/supervisor'
 import type { SsisHostSpawnSpec } from '../src/main/ssis-host/spawn-spec'
 import { SsisHostValidateClient } from '../src/main/ssis-host/validate-client'
 import { SsisDiagnosticsService, SsisDiagnosticsUntrustedError } from '../src/main/ssis-studio/diagnostics'
+import { createRoutedSsisHostTransport, SsisExecutionRouter, type ISsisExecutionProvider } from '../src/main/ssis-studio/execution-router'
 import {
   ssisLintPackageSchema,
   ssisValidatePackageSchema,
@@ -189,6 +190,67 @@ describe('PR 7G — SsisHostValidateClient & SsisDiagnosticsService contracts', 
       packageXml: '<DTS:Executable>' + 'A'.repeat(64) + '</DTS:Executable>'
     })).rejects.toThrow('Simulated host transport failure')
     expect(abortStage).toHaveBeenCalledWith('stage-abort-1', { generation: 7 })
+  })
+
+  it.each(['package', 'project', 'removed'] as const)('pins validation to the target chosen before compilation (%s)', async variant => {
+    const mode = variant === 'project' ? 'project' : 'package'
+    const router = new SsisExecutionRouter({ initialSelectedTargetId: 'local' })
+    function register(targetId: string, kind: 'localWindows' | 'remoteWindows') {
+      const probe = vi.fn<NonNullable<ISsisExecutionProvider['probe']>>().mockResolvedValue({
+        supported: true, arch: 'x64', runtime: 'mock', dpapiAvailable: true, staReady: true,
+        bands: [{ band: '16.0', sqlVersion: '2022', installed: true }]
+      })
+      const stageSnapshot = vi.fn(async () => ({ stageId: 'snapshot', generation: 1, bytes: 3, sha256: '' }))
+      const validatePackage = vi.fn<ISsisExecutionProvider['validatePackage']>().mockResolvedValue({
+        ok: true, mode, status: 'succeeded', elapsedMs: 1, errorCount: 0, warningCount: 0,
+        infoCount: 0, truncated: false, diagnostics: [], message: 'Validated'
+      })
+      router.register({
+        targetId, kind, label: targetId, shortLabel: targetId, supported: true,
+        probe, stageSnapshot, validatePackage, getCapabilities: vi.fn(),
+        runExecution: vi.fn(), stopExecution: vi.fn(), resumeExecution: vi.fn()
+      })
+      return { probe, stageSnapshot, validatePackage }
+    }
+    const local = register('local', 'localWindows'), remote = register('remote', 'remoteWindows')
+    const bytes = Buffer.from('pkg')
+    const service = new SsisDiagnosticsService({
+      router,
+      trust: { isTrusted: async () => true },
+      validateClient: new SsisHostValidateClient({ host: createRoutedSsisHostTransport(router) }),
+      compileScripts: async () => {
+        await router.selectTarget('remote')
+        if (variant === 'removed') router.unregister('local')
+        return { scripts: [], [Symbol.dispose]() {} }
+      },
+      session: {
+        resolvePackageTarget: () => ({
+          packageId: 'pkg', solutionSessionId: 'session', canonicalRoot: '/workspace',
+          relativePath: 'Main.dtsx', canonicalPath: '/workspace/Main.dtsx',
+          ...(mode === 'project' ? { projectId: 'proj', projectKey: 'key' } : {})
+        }),
+        resolveConnectionProject: vi.fn().mockReturnValue({ canonicalPath: '/workspace/Test.dtproj', isStandalone: false }),
+        invokeBackend: vi.fn().mockResolvedValue(mode === 'project'
+          ? { packageEntryName: 'Main.dtsx', chunked: false, totalBytes: bytes.length,
+              sha256: createHash('sha256').update(bytes).digest('hex'), ispacBase64: bytes.toString('base64') }
+          : { packageName: 'Main', packageXml: '<Executable />' })
+      }
+    })
+    const result = await service.validatePackage({ packageId: 'pkg' })
+    expect(router.selectedTargetId).toBe('remote')
+    expect(remote.probe).not.toHaveBeenCalled()
+    expect(remote.stageSnapshot).not.toHaveBeenCalled()
+    expect(remote.validatePackage).not.toHaveBeenCalled()
+    if (variant === 'removed') {
+      expect(result).toMatchObject({ supported: false, reason: 'host-unavailable' })
+      expect(local.validatePackage).not.toHaveBeenCalled()
+    } else {
+      expect(result).toMatchObject({ supported: true, ok: true })
+      expect(local.probe).toHaveBeenCalledOnce()
+      expect(local.stageSnapshot).toHaveBeenCalledTimes(mode === 'project' ? 1 : 0)
+      expect(local.validatePackage).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ kind: mode, allowUserKey: true }), expect.anything())
+    }
   })
 
   it('SsisDiagnosticsService allows offline lintPackage in Restricted Mode while blocking live validatePackage', async () => {

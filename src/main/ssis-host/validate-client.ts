@@ -16,6 +16,8 @@ import type { SsisHostRequestOptions } from './supervisor'
  */
 export interface SsisHostValidateTransport {
   readonly supported: boolean
+  /** Bind probe, staging, validation and cleanup to the target chosen before compilation. */
+  resolveExecutionTransport?(targetId?: string): SsisHostValidateTransport | undefined
   probe(targetBand?: SsisHostTargetBand): Promise<SsisHostProbeResult>
   stageSnapshot(
     bytes: Uint8Array,
@@ -30,6 +32,7 @@ export interface SsisHostValidateTransport {
 
 export interface HostValidateStandaloneParams {
   readonly trusted: boolean
+  readonly targetId?: string
   readonly packageId: string
   readonly packageName: string
   readonly targetBand: SsisHostTargetBand
@@ -40,6 +43,7 @@ export interface HostValidateStandaloneParams {
 
 export interface HostValidateProjectParams {
   readonly trusted: boolean
+  readonly targetId?: string
   readonly packageId: string
   readonly packageName: string
   readonly packageEntryName: string
@@ -78,7 +82,7 @@ export class SsisHostValidateClient {
   async validateStandalone(params: HostValidateStandaloneParams): Promise<SsisValidatePackageResult> {
     this.requireTrusted(params.trusted)
 
-    const ready = await this.probeReadyBand(params.packageId, params.targetBand)
+    const ready = await this.probeReadyBand(params.packageId, params.targetBand, params.targetId)
     if (!ready.ok) return ready.unsupported
 
     const { host, effectiveBand } = ready
@@ -131,7 +135,7 @@ export class SsisHostValidateClient {
   async validateProject(params: HostValidateProjectParams): Promise<SsisValidatePackageResult> {
     this.requireTrusted(params.trusted)
 
-    const ready = await this.probeReadyBand(params.packageId, params.targetBand)
+    const ready = await this.probeReadyBand(params.packageId, params.targetBand, params.targetId)
     if (!ready.ok) return ready.unsupported
 
     const { host, effectiveBand } = ready
@@ -173,13 +177,24 @@ export class SsisHostValidateClient {
 
   private async probeReadyBand(
     packageId: string,
-    targetBand: SsisHostTargetBand
+    targetBand: SsisHostTargetBand,
+    targetId?: string
   ): Promise<
     | { readonly ok: true; readonly host: SsisHostValidateTransport; readonly effectiveBand: SsisHostTargetBand }
     | { readonly ok: false; readonly unsupported: Extract<SsisValidatePackageResult, { readonly supported: false }> }
   > {
-    const host = this.deps.host
+    const rawHost = this.deps.host
+    const host = rawHost?.resolveExecutionTransport ? rawHost.resolveExecutionTransport(targetId) : rawHost
     if (!host || !host.supported) {
+      if (targetId) {
+        return {
+          ok: false,
+          unsupported: {
+            supported: false, reason: 'host-unavailable', packageId,
+            message: 'The selected SSIS validation target is no longer available. Choose a target and try again.'
+          }
+        }
+      }
       return {
         ok: false,
         unsupported: {

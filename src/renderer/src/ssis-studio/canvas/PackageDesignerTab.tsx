@@ -1084,8 +1084,13 @@ export default function PackageDesignerTab({
     return true
   }, [packageId, ssisStudio])
 
-  const confirmOpenEditorsThenSavePackage = useCallback(async (): Promise<boolean> =>
-    await confirmOpenEditors() && ensureAllPackageChangesSaved(), [confirmOpenEditors, ensureAllPackageChangesSaved])
+  const prepareExecution = useCallback(async (action: 'run' | 'validate'): Promise<boolean> => {
+    const current = () => mountedRef.current && (action !== 'run' || !launchAbortedRef.current)
+    if (!await confirmOpenEditors() || !current()) return false
+    if (ssisStudio.getSnapshot().dirtyDocuments?.some(doc => doc.id.startsWith('ssis-script:'))
+      && !await ssisStudio.confirmScriptSaves(packageId, action, current)) return false
+    return current() && await ensureAllPackageChangesSaved() && current()
+  }, [confirmOpenEditors, ensureAllPackageChangesSaved, ssisStudio, packageId])
 
   /** The same for another editor of a task, which gets it as the saved package has it: applying the open editor may have renamed it. */
   const saveForEditorOf = useCallback(async (exec: SsisExecutableDto, ignoreDirtyDocId?: string): Promise<SsisExecutableDto | null> => {
@@ -2273,16 +2278,15 @@ export default function PackageDesignerTab({
       return
     }
     try {
-      if (!await confirmOpenEditors()) return
+      if (!await prepareExecution('validate')) return
       setActiveDockTab('problems')
       setOutputOpen(true)
-      if (!await ensureAllPackageChangesSaved() || !mountedRef.current) return
       await ssisStudio.validatePackage(packageId)
     } catch (error) {
       if (!mountedRef.current) return
       setSaveError(error instanceof Error ? error.message : 'Could not validate SSIS package.')
     }
-  }, [model, graphMeta, projectTrusted, confirmOpenEditors, ensureAllPackageChangesSaved, ssisStudio, packageId])
+  }, [model, graphMeta, projectTrusted, prepareExecution, ssisStudio, packageId])
 
   const availableConnections = useMemo(() => {
     const key = projectId ?? packageId
@@ -2579,7 +2583,7 @@ export default function PackageDesignerTab({
     setStartingExecution(true)
     let started = false
     try {
-      const saved = await confirmOpenEditorsThenSavePackage()
+      const saved = await prepareExecution('run')
       if (!saved || !mountedRef.current || launchAbortedRef.current) return
 
       let scope: 'package' | 'container' | 'subset' = 'package'
@@ -2638,7 +2642,7 @@ export default function PackageDesignerTab({
         setStartingRun(null)
       }
     }
-  }, [model, graphMeta, projectTrusted, confirmOpenEditorsThenSavePackage, selectedNodes, ssisStudio, packageId, packageName, pauseAtStart, activeDockTab, outputOpen])
+  }, [model, graphMeta, projectTrusted, prepareExecution, selectedNodes, ssisStudio, packageId, packageName, pauseAtStart, activeDockTab, outputOpen])
 
   const handleResumeExecution = useCallback(async (runId: string) => {
     setExecActionBusy(true)

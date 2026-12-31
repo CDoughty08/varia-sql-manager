@@ -108,7 +108,7 @@ async function collectSortedFilesForHash(
   out: Array<{ rel: string; abs: string }>,
   visitedDirs: Set<string>
 ): Promise<void> {
-  if (depth > 16 || out.length >= 512 || visitedDirs.size >= MAX_HASH_VISITED_DIRS) return
+  if (depth > 32 || visitedDirs.size >= MAX_HASH_VISITED_DIRS) throw new Error('Script inputs exceed the directory traversal limit.')
   const dirKey = normalizeVisitedDirKey(currentDir)
   if (visitedDirs.has(dirKey)) return
   visitedDirs.add(dirKey)
@@ -116,7 +116,6 @@ async function collectSortedFilesForHash(
   const entries = await fsReaddir(currentDir, { withFileTypes: true })
   entries.sort((a, b) => a.name.localeCompare(b.name, 'en'))
   for (const entry of entries) {
-    if (out.length >= 512 || visitedDirs.size >= MAX_HASH_VISITED_DIRS) break
     if (hashSkippedDirs.has(entry.name.toLowerCase())) continue
     const child = await resolveContainedChild(canonicalRoot, currentDir, entry.name)
     if (child.isDirectory) {
@@ -124,6 +123,8 @@ async function collectSortedFilesForHash(
     } else if (child.isFile) {
       const relFromBase = relative(baseDir, child.canonicalPath).replace(/\\/g, '/')
       if (predicate(relFromBase, entry.name)) {
+        // 512 source files plus the script manifest or shared library project file.
+        if (out.length >= 513) throw new Error('Script inputs exceed the file hashing limit.')
         out.push({ rel: relFromBase, abs: child.canonicalPath })
       }
     }
@@ -132,13 +133,14 @@ async function collectSortedFilesForHash(
 
 /**
  * Computes deterministic SHA-256 content hashes for an externalized/linked script folder
- * (`sourceContentHash`, excluding generated `*.g.cs` files) and all solution-local shared libraries
+ * (`sourceContentHash`, excluding generated `*.g.cs` in linked folders) and all solution-local shared libraries
  * declared in `varia.script.json` (`sharedLibsContentHash`), strictly enforced within `canonicalRoot`
  * with symlink-cycle protection and bounded per-file / cumulative byte budgets.
  */
 export async function hashScriptSourceTree(
   rootPath: string,
-  sourcePath: string
+  sourcePath: string,
+  linked = true
 ): Promise<{ readonly sourceContentHash: string; readonly sharedLibsContentHash: string }> {
   const canonicalRoot = await canonicalizeWorkspaceRoot(rootPath)
   const scriptDir = await resolveContainedPath(canonicalRoot, sourcePath)
@@ -153,7 +155,7 @@ export async function hashScriptSourceTree(
       const lower = name.toLowerCase()
       if (lower === 'varia.script.json') return true
       if (extname(lower) !== '.cs') return false
-      return !rel.toLowerCase().endsWith('.g.cs')
+      return !linked || !rel.toLowerCase().endsWith('.g.cs')
     },
     sourceFiles,
     visitedDirs
@@ -169,7 +171,7 @@ export async function hashScriptSourceTree(
     srcHash.update(file.rel, 'utf8').update('\0').update(text, 'utf8').update('\0')
     if (file.rel.toLowerCase() === 'varia.script.json') {
       try {
-        const parsed = JSON.parse(text) as { sharedLibraries?: Array<{ path?: string }> }
+        const parsed = JSON.parse(text.replace(/^\uFEFF/, '')) as { sharedLibraries?: Array<{ path?: string }> }
         if (Array.isArray(parsed.sharedLibraries)) sharedLibraries = parsed.sharedLibraries
       } catch {
         // Ignore malformed manifest here; staging validates strictly.

@@ -2843,6 +2843,23 @@ describe('an open editor with changes', () => {
   })
 
   it.each([
+    ['Validate', 'validatePackage', 'validate'],
+    ['Run Package', 'startLocalExecution', 'run']
+  ])('requires approval to save dirty script editors before %s', async (button, method, action) => {
+    const confirmScriptSaves = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true)
+    const start = vi.fn(async () => ({ supported: true, runId: 'run-1' }))
+    const { press } = await mountDesigner('Control Flow', nightly, 2, {
+      snapshot: { dirtyDocuments: [{ id: 'ssis-script:sess:ScriptMain.cs', name: 'ScriptMain.cs' }] },
+      studio: { confirmScriptSaves, [method]: start }
+    })
+    await press(button)
+    expect(confirmScriptSaves).toHaveBeenCalledWith(packageId, action, expect.any(Function))
+    expect(start).not.toHaveBeenCalled()
+    await press(button)
+    await vi.waitFor(() => expect(start).toHaveBeenCalledTimes(1))
+  })
+
+  it.each([
     ['Validate', 'validatePackage'],
     ['Run Package', 'startLocalExecution']
   ])('is asked about before %s', async (button, method) => {
