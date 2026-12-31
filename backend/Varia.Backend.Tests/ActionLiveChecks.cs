@@ -254,6 +254,7 @@ internal static class ActionLiveChecks
             }, json), json);
             limitedId = limited.Id;
             var client = new Client(service, limited.Id, json);
+            await SchemaControlAsync(check, service, info, json, client, login);
             var database = new ObjectRefDto("database", Name: owned);
             static bool Unknown(ActionDescribeResult described) =>
                 described is { Error: null, DeleteTarget: { Sessions: null, WithTransaction: null, Blockers: null, BlockersTruncated: null, TransactionTabs: null } };
@@ -319,6 +320,32 @@ internal static class ActionLiveChecks
             await Query(service, info, json, "DECLARE @kill nvarchar(max) = N'';\nSELECT @kill += N'KILL ' + CONVERT(nvarchar(11), s.session_id) + N';' FROM sys.dm_exec_sessions AS s "
                 + "WHERE s.login_name = " + Literal(scratch.Login!) + ";\nEXEC (@kill);");
         }
+    }
+
+    // Use the test login in a different marked database. In the database it owns it can read all dependencies.
+    private static async Task SchemaControlAsync(Action<bool, string> check, SqlService service, ConnectionInfo info,
+        JsonSerializerOptions json, Client client, string quotedLogin)
+    {
+        await using var scratch = ScratchDatabase.Bare((text, database) => Query(service, info, json, text, database));
+        var db = await scratch.CreateActionsAsync();
+        var setup = await Query(service, info, json, "CREATE USER [SchemaUser] FOR LOGIN " + quotedLogin
+            + "; GRANT CONTROL ON SCHEMA::dbo TO [SchemaUser]; CREATE TABLE dbo.BeforeRename (id int);"
+            + " CREATE TABLE dbo.BeforeDelete (id int);", db);
+        if (setup.Status != "completed") throw new InvalidOperationException("Schema permissions fixture failed: " + setup.Error);
+
+        var rename = await client.Rename(new ObjectRefDto("table", db, "dbo", "BeforeRename"), "AfterRename");
+        var target = new ObjectRefDto("table", db, "dbo", "BeforeDelete");
+        var describe = await client.Describe(target);
+        var script = await client.Script(new ActionArgs("delete", client.ConnectionId, Guid.NewGuid().ToString(), target, null, false, false));
+        var delete = await client.Delete(target);
+        var objects = await Query(service, info, json, "SELECT CASE WHEN OBJECT_ID('dbo.AfterRename', 'U') IS NOT NULL"
+            + " AND OBJECT_ID('dbo.BeforeRename', 'U') IS NULL AND OBJECT_ID('dbo.BeforeDelete', 'U') IS NULL THEN 1 ELSE 0 END;", db);
+        check(Done(rename) && Done(delete) && objects.Scalar == "1",
+            $"CONTROL on the schema permits rename and delete without catalog access (rename: {rename.Error?.Message}, delete: {delete.Error?.Message})");
+        check(describe is { Error: null, DeleteTarget.Warnings: [{ Blocking: false, Text: var warning }] }
+            && warning.Contains("could not be listed", StringComparison.Ordinal)
+            && script is { Error: null, Text: not null } && script.Warnings.SequenceEqual([warning]),
+            $"Delete Object and its script warn about unreadable dependents (describe: {describe.Error?.Message}, script: {script.Error?.Message})");
     }
 
     private static async Task ScratchAsync(Action<bool, string> check, SqlService service, Client client, JsonSerializerOptions json, Func<string, string, string?, Task<SqlRun>> sql,

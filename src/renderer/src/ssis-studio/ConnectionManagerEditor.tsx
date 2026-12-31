@@ -6,6 +6,7 @@ import {
   connectionKindLabel,
   connectionSecretSlotOwnerId,
   defaultCreationNameForKind,
+  isMsOleDbSql19,
   sanitizeSsisConnectionString,
   ssisConnectionExpressionProperties,
   ssisConnectionKinds,
@@ -113,7 +114,7 @@ export default function ConnectionManagerEditor({
   const [provider, setProvider] = useState<string>(initialFields.provider ?? (initialKind === 'excel' ? 'Microsoft.ACE.OLEDB.12.0' : 'MSOLEDBSQL.1'))
   const [integratedSecurity, setIntegratedSecurity] = useState<boolean>(initialIntegratedSecurity)
   const [userId, setUserId] = useState<string>(initialFields.userId ?? '')
-  const [encrypt, setEncrypt] = useState<boolean | undefined>(isEdit ? initialFields.encrypt : (initialFields.encrypt ?? true))
+  const [encrypt, setEncrypt] = useState<SsisConnectionParsedFields['encrypt']>(isEdit ? initialFields.encrypt : (initialFields.encrypt ?? true))
   const [trustServerCertificate, setTrustServerCertificate] = useState<boolean | undefined>(
     isEdit ? initialFields.trustServerCertificate : (initialFields.trustServerCertificate ?? false)
   )
@@ -360,8 +361,12 @@ export default function ConnectionManagerEditor({
   const errorRef = useRef<HTMLParagraphElement>(null)
   useEffect(() => { if (error) errorRef.current?.scrollIntoView({ block: 'nearest' }) }, [error])
 
+  const unsupportedStrict = kind === 'oledb' && encrypt === 'strict' && !isMsOleDbSql19(provider)
+  const strictError = 'Strict encryption requires MSOLEDBSQL19. Choose that provider or change Encrypt Connection (TLS).'
+
   const handleTest = async () => {
     if (testing || saving) return
+    if (unsupportedStrict) return setError(strictError)
     setError('')
     setTesting(true)
     setTestResult(null)
@@ -401,6 +406,7 @@ export default function ConnectionManagerEditor({
 
   const handleSubmit = async () => {
     if (saving || testing) return
+    if (unsupportedStrict) return setError(strictError)
     const trimmedName = name.trim()
     if (!trimmedName) {
       setError('Enter a name for the connection manager.')
@@ -642,16 +648,17 @@ export default function ConnectionManagerEditor({
               <select
                 className="ui-field"
                 id="ssis-cm-encrypt"
-                value={encrypt === undefined ? '' : encrypt ? 'true' : 'false'}
+                value={encrypt === undefined ? '' : String(encrypt)}
                 disabled={saving}
                 onChange={event => {
                   const v = event.target.value
-                  setEncrypt(v === '' ? undefined : v === 'true')
+                  setEncrypt(v === '' ? undefined : v === 'strict' ? 'strict' : v === 'true')
                 }}
               >
                 <option value="">(Provider default — omit)</option>
                 <option value="true">True (Encrypt)</option>
-                <option value="false">False (Unencrypted)</option>
+                <option value="false">False (Optional)</option>
+                {initialFields.encrypt === 'strict' && <option value="strict">Strict</option>}
               </select>
             </div>
             <div className="ssis-form-field">

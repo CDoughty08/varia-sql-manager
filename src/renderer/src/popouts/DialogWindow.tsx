@@ -431,6 +431,9 @@ export default function DialogWindow({
     if (!container || typeof document === 'undefined') return
     if (expectedDoc ? container.ownerDocument !== expectedDoc : container.ownerDocument === document) return
     adoptedFromChildRef.current = true
+    // Let focus handlers finish in the child document before adoption changes the field's owner.
+    const active = container.ownerDocument.activeElement
+    if (active && container.contains(active) && 'blur' in active && typeof active.blur === 'function') active.blur()
     try { document.adoptNode(container) } catch { container.remove() }
   }, [container])
 

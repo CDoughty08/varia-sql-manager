@@ -116,6 +116,19 @@ describe('Options OS-window close guard (fe-kit-menus-settings-1)', () => {
     expect(settings.dialog.getSnapshot().open).toBe(false)
   })
 
+  it('blurs the focused field in its original document before rescuing the Options form', async () => {
+    const { fake } = await mountInWindow('environment.general')
+    const child = fake.child.document
+    const field = child.querySelector<HTMLInputElement>('input[type="search"]')!
+    await act(async () => { field.focus() })
+    expect(child.activeElement).toBe(field)
+    const blur = vi.spyOn(field, 'blur')
+    const adopt = vi.spyOn(document, 'adoptNode')
+
+    await act(async () => { fake.emit('pagehide') })
+    expect(blur).toHaveBeenCalledBefore(adopt)
+  })
+
   it('falls back to the main window with focused Discard confirmation when OS window closes with unsaved setting edits', async () => {
     const { settings, fake, mainFocus, attached } = await mountInWindow('environment.general')
     const childDoc = fake.child.document

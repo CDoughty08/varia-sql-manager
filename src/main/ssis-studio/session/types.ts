@@ -39,6 +39,7 @@ export interface SsisHostLifecycleClient {
     readonly bands?: readonly { readonly band: SsisHostTargetBand; readonly installed: boolean }[]
   }>
   reset(): Promise<void>
+  restart?(): Promise<void>
   onState(listener: (state: SsisHostState) => void): () => void
 }
 
