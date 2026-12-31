@@ -4,6 +4,7 @@ import { z } from 'zod'
 import { defaultSettings, settingDefs, settingKeyPattern, settingsLimits, settingTitle, type SettingKey, type SettingsValues, type SettingValue } from './catalog'
 import type { SettingDef } from './types'
 import { bypassWithinLimits, normalizeProxyServer } from '../network'
+import { inspectCustomEnvironmentRules } from '../safety/guardrails'
 
 /** Text settings hold one line: no control characters. */
 const controlCharacters = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/
@@ -11,7 +12,8 @@ export const valueSchema = (def: SettingDef) => def.type === 'boolean' ? z.boole
   : def.type === 'integer' ? z.number().int().min(def.min).max(def.max)
     : def.type === 'text' ? z.string().max(def.maxLength).refine(value => !controlCharacters.test(value) && (!def.pattern || new RegExp('^(?:' + def.pattern + ')$', 'u').test(value))
       && (def.format !== 'proxyServer' || value.trim() === '' || normalizeProxyServer(value) !== undefined)
-      && (def.format !== 'proxyBypass' || bypassWithinLimits(value)))
+      && (def.format !== 'proxyBypass' || bypassWithinLimits(value))
+      && (def.format !== 'environmentRules' || (value.length <= def.maxLength && !inspectCustomEnvironmentRules(value).problem)))
       : z.enum(def.values.map(item => item.value) as [string, ...string[]])
 
 /** Every setting, and nothing else. */
@@ -51,7 +53,7 @@ export interface StoredSettings { readonly version: 1; readonly values: Readonly
 export interface ParsedSettings {
   readonly overrides: Partial<Record<SettingKey, unknown>>
   readonly unknown: Readonly<Record<string, UnknownSettingValue>>
-  /** Known keys whose stored value this version does not support: dropped, so they take their defaults. */
+  /** Unsupported saved values. Custom environment rules retain unaffected tags. Other settings take their defaults. */
   readonly invalidKeys: readonly SettingKey[]
 }
 
@@ -93,7 +95,15 @@ export function parseStoredSettings(value: unknown): ParsedSettings | undefined 
     const clamp = clampedSettings[key]
     if (clamp && def.type === 'integer' && typeof raw === 'number' && Number.isInteger(raw) && raw >= clamp.previousMin && raw < def.min) raw = def.min
     const parsed = valueSchema(def).safeParse(raw)
-    if (!parsed.success) invalidKeys.push(key)
+    if (!parsed.success) {
+      invalidKeys.push(key)
+      // Older versions saved malformed rules. Keep the other tags' protections when repairing the file.
+      if (def.type === 'text' && def.format === 'environmentRules' && typeof raw === 'string'
+        && raw.length <= def.maxLength && !controlCharacters.test(raw)) {
+        const retained = [...inspectCustomEnvironmentRules(raw).entries.values()].join(';')
+        if (retained) overrides[key] = retained
+      }
+    }
     // A saved 2 px tab indicator was an explicit override before the default changed. Keep it on unrelated saves.
     else if (parsed.data !== defaultSettings[key] || key === 'textEditor.editorTab.indicatorThicknessPx') overrides[key] = parsed.data
   }

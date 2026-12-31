@@ -21,6 +21,10 @@ export const unreadableSettings = 'Settings could not be read, so changes are no
 export function salvageWarning(keys: readonly SettingKey[]): string {
   const labels = keys.map(settingTitle), shown = labels.slice(0, settingsLimits.warningLabels).join(', ')
   const more = labels.length > settingsLimits.warningLabels ? ` and ${labels.length - settingsLimits.warningLabels} more` : ''
+  if (keys.includes('queryExecution.safety.customEnvironmentRules')) {
+    const other = keys.length > 1 ? ' and other unsupported values' : ''
+    return `Varia removed invalid environment rules${other} (${shown}${more}). The original file was kept.`
+  }
   return `Some settings had values this version does not support (${shown}${more}) and were reset to their defaults; the original file was kept.`
 }
 /** An earlier version's Tools › Options › Scripting, as overrides of the Scripting page's settings. */
@@ -69,8 +73,8 @@ export class SettingsStore {
   private established = false
   /** What the store moved settings.json away from (quarantine, salvage) and could not write back. */
   private unsaved?: Content
-  /** Settings that settings.json held but this session could not take from it: every one when the file was invalid and
-   *  reset, or those a salvage dropped. A value the user then sets is theirs again. */
+  /** Settings that were reset or repaired, including every setting when the file itself was invalid.
+   *  A value the user then sets is theirs again. */
   private reset = new Set<SettingKey>()
   constructor(private readonly path: string, private readonly legacyPath: string) {}
 
@@ -81,8 +85,8 @@ export class SettingsStore {
   }
   current(): SettingsValues { return this.values }
   /**
-   * Whether `key` holds its default only because settings.json held a value for it that could not be read (the file was
-   * invalid, or the value unsupported). Main deletes nothing under such a value: AutoRecover's retention may have been
+   * Whether `key` lost some or all of its saved value because the file was invalid or the value unsupported.
+   * Main deletes nothing under such a value because AutoRecover's retention may have been
    * longer. A settings.json that does not set `key` is the user's choice of its default.
    */
   wasReset(key: SettingKey): boolean { return this.reset.has(key) }

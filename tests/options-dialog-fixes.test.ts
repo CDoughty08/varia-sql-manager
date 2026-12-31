@@ -417,6 +417,24 @@ describe('OptionsDialog & PropertyGrid fixes (H25, M18, M24, P13b)', () => {
   const treeItem = (id: string) => host.querySelector<HTMLElement>(`[role="treeitem"][data-page="${id}"]`)!
   const footerButton = (name: string) => [...host.querySelectorAll<HTMLButtonElement>('button')].find(item => item.textContent?.trim() === name)
 
+  it('keeps Options open on a malformed environment rule until the field is corrected', async () => {
+    const { settings, updateSettings } = await mountOptions('queryExecution.safety')
+    const key = 'queryExecution.safety.customEnvironmentRules'
+    const input = host.querySelector<HTMLInputElement>(`input[data-setting="${key}"]`)!
+    await act(async () => setInputValue(input, 'Production=productionLike; Staging'))
+    await act(async () => footerButton('OK')!.click())
+    expect(settings.dialog.getSnapshot().open).toBe(true)
+    expect(updateSettings).not.toHaveBeenCalled()
+    expect(input.getAttribute('aria-invalid')).toBe('true')
+    expect(document.getElementById(input.getAttribute('aria-errormessage')!)?.textContent).toContain('Staging')
+    const fixed = 'Production=productionLike; Staging=destructiveOnly'
+    await act(async () => setInputValue(input, fixed))
+    expect(input.hasAttribute('aria-invalid')).toBe(false)
+    await act(async () => footerButton('OK')!.click())
+    expect(updateSettings).toHaveBeenCalledExactlyOnceWith({ [key]: fixed })
+    expect(settings.dialog.getSnapshot().open).toBe(false)
+  })
+
   it('opens a newly selected page, and each search, at its top, before a refused Apply scrolls to its field', async () => {
     await mountOptions('environment.autoRecover')
     const page = host.querySelector<HTMLElement>('.options-page')!
