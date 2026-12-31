@@ -77,8 +77,10 @@ internal static partial class TsqlQueryHintTypes
         {
             case BinaryExpressionType.Add:
             case BinaryExpressionType.Subtract:
-                whole++;
-                break;
+                // Preserve the operands' integral places first. A carry only widens precision if there is room.
+                scale = Math.Min(scale, 38 - whole);
+                var name = left.Base == "numeric" || right.Base == "numeric" ? "numeric" : "decimal";
+                return Number(name, Math.Min(38, whole + scale + 1), scale);
             case BinaryExpressionType.Modulo:
                 whole = Math.Min(p1 - s1, p2 - s2);
                 break;
@@ -102,7 +104,9 @@ internal static partial class TsqlQueryHintTypes
     {
         "MIN" or "MAX" when input.Base is not ("bit" or "binary" or "varbinary") => input,
         "ABS" or "SUM" or "AVG" when Integral(input) => input.Base == "bigint" ? input : new("int"),
-        "ABS" or "SUM" or "AVG" when Decimal(input) =>
+        // Use the result metadata SQL Server exposes for ABS, which keeps the input precision and scale.
+        "ABS" when Decimal(input) => input,
+        "SUM" or "AVG" when Decimal(input) =>
             Number("decimal", 38, name == "AVG" ? Math.Max(6, (int)input.Scale!.Value) : input.Scale!.Value),
         "ABS" or "SUM" or "AVG" when input.Base is "smallmoney" or "money" => new("money"),
         "ABS" or "SUM" or "AVG" when input.Base == "real" => new("float"),
