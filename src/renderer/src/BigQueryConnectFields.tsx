@@ -229,6 +229,8 @@ export function bigQueryAdvancedValidationError(draft: BigQueryAdvancedDraft): s
   return ''
 }
 
+// An exact MiB value can use ten whole digits, the decimal point and twenty fractional digits.
+const maxAmountLength = 31
 const bytesNote = 'Every query on this connection is sent with this cap, and BigQuery fails a query that would bill more, at no charge. Empty means no limit.'
 const thresholdNote = 'Overrides the threshold in Tools › Options › Query Execution › BigQuery › Cost for this connection. Empty uses the Options threshold.'
 const impersonateNote = 'Needs the Service Account Token Creator role on that account.'
@@ -257,6 +259,8 @@ export function BigQueryAdvanced({ options, savedCostPrompt, savedCostThreshold,
   onChange(patch: Partial<Pick<BigQueryConnectionOptions, 'maximumBytesBilled' | 'costPrompt' | 'costThreshold' | 'impersonateServiceAccount'>>): void
 }) {
   const bytesResult = joinBytes(draft.amount, draft.unit)
+  const cap = bytesResult.ok ? bytesResult.bytes : undefined
+  const capTitle = cap === undefined ? undefined : cap === 1 ? '1 byte' : `${cap.toLocaleString('en-US')} bytes`
   const impersonateTrimmed = draft.impersonate.trim()
   const impersonateError = impersonateTrimmed && !serviceAccountSchema.safeParse(impersonateTrimmed).success ? impersonateFormatError : ''
   const thresholdResult = parseCostThreshold(draft.threshold ?? '')
@@ -290,12 +294,12 @@ export function BigQueryAdvanced({ options, savedCostPrompt, savedCostThreshold,
     // likewise 0 clears a saved threshold.
     onChange({ maximumBytesBilled: undefined, costPrompt: savedCostPrompt === false ? true : undefined, costThreshold: advancedCostThreshold(undefined), impersonateServiceAccount: undefined })
   }
-  return <div className="connect-advanced-panel">
+  return <div className="connect-advanced-panel bq-advanced">
     <div className="connect-advanced-toolbar">
       <button className="ui-button" data-control-variant="secondary" data-control-size="dense" type="button" disabled={locked || !modified} onClick={resetAll}>Reset</button>
     </div>
     <fieldset className="property-section"><legend>Cost</legend><div className="property-grid">
-      <div className="property-row"><label htmlFor="bq-max-bytes">Maximum Bytes Billed</label><div className="property-input-action"><input className="ui-field" id="bq-max-bytes" inputMode="decimal" maxLength={24} disabled={locked} placeholder="No limit" value={draft.amount} aria-invalid={!bytesResult.ok || undefined} aria-describedby={describedBy('bytes', 'bq-max-bytes-note')} onChange={event => updateBytes(event.target.value, draft.unit)} /><select className="ui-field bq-unit" aria-label="Maximum Bytes Billed Unit" disabled={locked} value={draft.unit} onChange={event => updateBytes(draft.amount, event.target.value as ByteUnit)}>{byteUnits.map(([name]) => <option key={name} value={name}>{name}</option>)}</select></div></div>
+      <div className="property-row"><label htmlFor="bq-max-bytes">Maximum Bytes Billed</label><div className="property-input-action"><input className="ui-field" id="bq-max-bytes" inputMode="decimal" maxLength={maxAmountLength} title={capTitle} disabled={locked} placeholder="No limit" value={draft.amount} aria-invalid={!bytesResult.ok || undefined} aria-describedby={describedBy('bytes', 'bq-max-bytes-note')} onChange={event => updateBytes(event.target.value, draft.unit)} /><select className="ui-field bq-unit" aria-label="Maximum Bytes Billed Unit" disabled={locked} value={draft.unit} onChange={event => updateBytes(draft.amount, event.target.value as ByteUnit)}>{byteUnits.map(([name]) => <option key={name} value={name}>{name}</option>)}</select></div></div>
       <AdvancedNote id="bq-max-bytes-note" note={bytesNote} errors={bytesErrors} error={bytesError} errorId={firstError === 'bytes' ? errorId : undefined} />
       <div className="property-row"><span /><label className="checkbox-label"><input type="checkbox" checked={asking} disabled={locked} aria-describedby="bq-cost-prompt-note" onChange={event => onChange({ costPrompt: advancedCostPrompt(options, savedCostPrompt, event.target.checked) })} /><span>Ask before running a query over the cost threshold</span></label></div>
       <div className="property-row connect-note-row"><span /><p className="field-note" id="bq-cost-prompt-note">Choosing "Don't ask again" in the prompt clears this.</p></div>

@@ -62,12 +62,25 @@ describe('Connect dialog: BigQuery fields', () => {
     const many = Array.from({ length: maxListedProjects + 5 }, (_, index) => ({ id: `varia-${String(index).padStart(6, '0')}` }))
     expect(mergeProjects([], many)).toHaveLength(maxListedProjects)
   })
+  it.each([
+    [1, '0.00000095367431640625'],
+    [1000, '0.00095367431640625'],
+    [262144, '0.25'],
+    [2 ** 20 - 1, '0.99999904632568359375'],
+    [2 ** 20 + 1, '1.00000095367431640625'],
+    [12845056, '12.25'],
+    [Number.MAX_SAFE_INTEGER, '8589934591.99999904632568359375']
+  ] as const)('displays %i bytes exactly and accepts the displayed MiB again', (bytes, amount) => {
+    const shown = splitBytes(bytes)
+    expect(shown).toEqual({ amount, unit: 'MiB' })
+    expect(joinBytes(shown.amount, shown.unit)).toEqual({ ok: true, bytes })
+  })
+
   it('shows Maximum bytes billed in the largest whole binary unit and reads it back', () => {
     expect(splitBytes(undefined)).toEqual({ amount: '', unit: 'GiB' })
     expect(splitBytes(500 * 2 ** 30)).toEqual({ amount: '500', unit: 'GiB' })
     expect(splitBytes(2 * 2 ** 40)).toEqual({ amount: '2', unit: 'TiB' })
     expect(splitBytes(3 * 2 ** 20)).toEqual({ amount: '3', unit: 'MiB' })
-    expect(splitBytes(1000)).toEqual({ amount: '1', unit: 'MiB' })
     expect(joinBytes('', 'GiB')).toEqual({ ok: true })
     expect(joinBytes('1.5', 'GiB')).toEqual({ ok: true, bytes: 1.5 * 2 ** 30 })
     expect(joinBytes('ten', 'GiB').ok).toBe(false)

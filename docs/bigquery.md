@@ -50,6 +50,10 @@ tab, no Encrypt, TLS or SqlClient options and no Register server.
 | Default Dataset | Typed or picked from the project's datasets (`connections.databases`, below), loaded when the box is focused or with its button; a dataset in another location is noted. |
 | Advanced tab | Inline properties with a modified-count badge: Maximum Bytes Billed (MiB, GiB or TiB, binary), Impersonate Service Account, Ask before running a query over the cost threshold (cleared by "Don't ask again"), and **Prompt Above**, the connection's own threshold in whole GiB (empty, its placeholder naming Options' value, follows Options'; Cost, below). A value that cannot be used says why under its field, in the error color. |
 
+**Maximum Bytes Billed** accepts fractional amounts and stores the limit in whole bytes. When you reopen the connection,
+Advanced shows the largest whole unit that fits exactly, or fractional MiB. For example, a limit of 12,845,056 bytes
+appears as 12.25 MiB. Hover over the amount to see the byte count. Saving without edits keeps that limit.
+
 **Test Connection** loads the datasets with the dialog's options (it proves sign-in and the project without creating a
 job); **Connect** opens the connection through main's connection owner like SQL Server's (receipts, reuse, the target's
 principal pin), with Labels & custom properties (name, colour, environment) and Auto reconnect as for SQL Server. Password fields
