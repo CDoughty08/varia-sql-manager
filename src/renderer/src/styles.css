@@ -3927,6 +3927,10 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 /* The scroll bar's 8 px are always kept, out of the side padding, so the fields end where the header does with or without it. */
 .connect-form-scroll { flex: 1; min-height: 0; overflow-y: auto; scrollbar-gutter: stable; padding: var(--varia-space-3) calc(var(--varia-space-4) - 8px) var(--varia-space-3) var(--varia-space-4); }
 .connect-dialog .property-row { grid-template-columns: 164px minmax(0, 1fr); }
+/* Keep validation beside Server Name when there is room, and let the message wrap below a narrow field. */
+.connect-server-input { flex-wrap: wrap; }
+.connect-server-input > input.ui-field { flex-basis: 20ch; }
+.connect-server-input > .field-note { overflow-wrap: anywhere; }
 /* The space for a field's note, there before it has one, so a note that comes or goes moves nothing below. */
 .connect-dialog .connect-note-row { align-items: start; min-height: calc(var(--varia-size-xs) * 1.6 + var(--varia-space-1)); margin-top: calc(-1 * var(--varia-space-1)); }
 /* Every note that can show there, stacked unseen: the space is the tallest one's, in a narrow form too. */

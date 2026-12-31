@@ -168,6 +168,10 @@ type used last); History holds earlier connections. Reconnect, and Execute on a 
 with that server's settings filled in; Execute on a tab with no connection, and Activity Monitor, open a new connection of
 the tab's engine (SQL Server for Activity Monitor). Connect already open keeps its form for them.
 
+For SQL Server, enter **Server Name** before loading databases, testing, saving, connecting, adding a favorite or
+registering a server. If the name is blank or contains only spaces, Connect returns you to **Server Name** and explains
+what to enter. Moving through **Database Name** with Tab leaves focus there.
+
 With SQL Server Authentication, the space above the buttons is reserved for sign-in guidance. Entering or clearing
 **Login** keeps the fields in place. Scroll the form if larger text or extra messages need more room.
 

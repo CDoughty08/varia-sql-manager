@@ -469,6 +469,11 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
   const selected = entry && entry.id !== selectedId ? undefined : library.profiles.find(profile => profile.id === selectedId)
   const locked = busy || saving || !!testing || changingPassword || !!reviewOpen
   const auth = authenticationCatalog[options.authentication]
+  const [missingServerAttempts, setMissingServerAttempts] = useState(0)
+  // Focus after switching back from Advanced or Connection String, including on repeated attempts.
+  useLayoutEffect(() => {
+    if (missingServerAttempts) dialog.current?.querySelector<HTMLInputElement>('#connect-server')?.focus()
+  }, [missingServerAttempts])
   const authReady = !requiresUser(options.authentication) || !!options.username?.trim()
   // The request Stop cancels: the running connect's, and the running Load databases' (cancelled when the form changes).
   const connectRequest = useRef<string | undefined>(undefined)
@@ -864,6 +869,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
 
   function changeServer(server: string, patch: Partial<ConnectionOptions> = {}) {
     setSelectedId(undefined)
+    if (server.trim()) setMissingServerAttempts(0)
     update({ server, ...patch })
     // Edits so far described another server: neither Cancel nor Connect may carry them to this one's entry. The labels know
     // for themselves which connection they are for.
@@ -875,7 +881,9 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
     edited.current = true
   }
   /** The form now matches what was opened, chosen, saved or reset: closing it loses nothing. */
-  function settle(from: ConnectionOptions, reconnect: ConnectionDetails['autoReconnect']) { pristine.current = shape(from, reconnect); touched.current = false }
+  function settle(from: ConnectionOptions, reconnect: ConnectionDetails['autoReconnect']) {
+    pristine.current = shape(from, reconnect); touched.current = false; setMissingServerAttempts(0)
+  }
   function startAfresh() { edited.current = false; editBase.current = undefined; baseline.current = undefined }
   /** The saved entry the edits concern: the chosen row, else the starting entry while its settings stand, else (when
    *  editing began on none) the one the form names. Cancel asks about it and Save writes to it. */
@@ -929,8 +937,17 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
     } catch (reason) { if (alive.current && request === browseRequest.current) setBrowseNote(message(reason)) }
     finally { if (alive.current && request === browseRequest.current) setBrowseBusy(false) }
   }
-  async function loadDatabases() {
-    if (dbBusy || !authReady || !options.server.trim() || sqlAdvancedError) return
+  function requireServer(from: ConnectionOptions, trigger: 'action' | 'focus' = 'action'): boolean {
+    if (from.server.trim()) return true
+    // Tabbing through Database Name should neither flag the server nor pull focus back to it.
+    if (trigger === 'action') {
+      setProperties('properties')
+      setMissingServerAttempts(count => count + 1)
+    }
+    return false
+  }
+  async function loadDatabases(trigger: 'action' | 'focus') {
+    if (dbBusy || !authReady || sqlAdvancedError || !requireServer(options, trigger)) return
     const key = databasesKey(options), request = ++dbRequest.current, requestId = crypto.randomUUID()
     databasesRequest.current = requestId
     let finished!: () => void
@@ -969,9 +986,10 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
       finished()
     }
   }
-  /** The form's options with the environment as stored (a preset by its own name), or undefined after saying why a
+  /** The form's options with the environment as stored (a preset by its own name), or undefined after saying why a server,
    *  Custom label or Advanced field cannot be used. */
   function labelledOptions(from: ConnectionOptions = options): ConnectionOptions | undefined {
+    if (!requireServer(from)) return undefined
     if (sqlAdvancedErrorEntry) {
       setError(''); setProperties('advanced')
       setTimeout(() => dialog.current?.querySelector<HTMLInputElement>('#advanced-' + sqlAdvancedErrorEntry[0])?.focus(), 0)
@@ -2386,7 +2404,14 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
               {properties === 'properties' && <>
                 <div className="property-grid">
                   {isBigQuery ? <BigQueryConnectFields options={bigQuery} keyFileName={bigQueryKeyName} locked={locked} lists={bigQueryLists} onChange={bigQueryUpdate} onAuthentication={bigQueryAuthentication} onBrowseKeyFile={() => void pickKeyFile()} /> : <>
-                    <div className="property-row"><label htmlFor="connect-server">Server Name</label><input className="ui-field" id="connect-server" list="known-servers" required maxLength={256} disabled={locked} value={options.server} placeholder="localhost,1433 or server\instance" onChange={event => changeServer(event.target.value)} /><datalist id="known-servers">{[...new Set(library.profiles.map(profile => profile.options.server))].map(server => <option key={server} value={server} />)}</datalist></div>
+                    <div className="property-row">
+                      <label htmlFor="connect-server">Server Name</label>
+                      <div className="property-input-action connect-server-input">
+                        <input className="ui-field" id="connect-server" list="known-servers" aria-required="true" aria-invalid={missingServerAttempts > 0 || undefined} aria-describedby={missingServerAttempts ? 'connect-server-error' : undefined} maxLength={256} disabled={locked} value={options.server} placeholder="localhost,1433 or server\instance" onChange={event => changeServer(event.target.value)} />
+                        {missingServerAttempts > 0 && <p className="field-note" data-tone="error" id="connect-server-error" role="alert">Enter a server name.</p>}
+                      </div>
+                      <datalist id="known-servers">{[...new Set(library.profiles.map(profile => profile.options.server))].map(server => <option key={server} value={server} />)}</datalist>
+                    </div>
                     <div className="property-row"><label htmlFor="connect-auth">Authentication</label><select className="ui-field" id="connect-auth" value={options.authentication} disabled={locked} onChange={event => update({ authentication: event.target.value as AuthenticationMode, password: '' })}>{authenticationModes.map(mode => <option key={mode} value={mode}>{authenticationCatalog[mode].label}</option>)}</select></div>
                     <div className="property-row"><label htmlFor="connect-user">{auth.userLabel}</label><input className="ui-field" id="connect-user" required={requiresUser(options.authentication)} disabled={locked || showsIdentity(options.authentication)} autoComplete="off" maxLength={128} placeholder={userPlaceholders[options.authentication]} value={showsIdentity(options.authentication) ? identityOf(options.authentication) : options.username ?? ''} onChange={event => update({ username: event.target.value })} /></div>
                     {/* Only the types with a password show Password and Remember password; the others have nothing to type there. */}
@@ -2463,7 +2488,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
                       </section>}
                     </>}
                     {authNote && <div className="property-row"><span /><p className="field-note" id="connect-auth-note">{authNote}</p></div>}
-                    <div className="property-row"><label htmlFor="connect-database">Database Name</label><div className="property-input-action"><input className="ui-field" id="connect-database" list="available-databases" maxLength={128} disabled={locked} placeholder="<default>" value={options.database} onFocus={() => { if (!databasesNeedBrowser && dbLoadedKey.current !== databasesKey(currentOptions.current)) void loadDatabases() }} onChange={event => update({ database: event.target.value })} /><button ref={databasesButton} className="ui-button icon-button" data-control-variant="secondary" type="button" aria-label={databasesSigningIn ? 'Stop Loading Databases' : 'Load Databases'} title={databasesSigningIn ? 'Stop Loading Databases' : activeAdvancedError || (databasesNeedBrowser ? 'Load databases from this server (signs in with your web browser)' : 'Load databases from this server')} {...advancedBlocked} disabled={locked || !databasesSigningIn && (dbBusy || !authReady || !!sqlAdvancedError)} onClick={event => { if (!databasesSigningIn) void loadDatabases(); else if (event.detail < 2) stopDatabases() /* not the second press of the double-click that started it */ }}><Icon name={databasesSigningIn ? 'debug-stop' : dbBusy ? 'loading' : 'refresh'} spin={dbBusy && !databasesSigningIn} /></button></div><datalist id="available-databases"><option value="" label="<default>" />{databases.map(database => <option key={database.name} value={database.name} />)}</datalist></div>
+                    <div className="property-row"><label htmlFor="connect-database">Database Name</label><div className="property-input-action"><input className="ui-field" id="connect-database" list="available-databases" maxLength={128} disabled={locked} placeholder="<default>" value={options.database} onFocus={() => { if (!databasesNeedBrowser && dbLoadedKey.current !== databasesKey(currentOptions.current)) void loadDatabases('focus') }} onChange={event => update({ database: event.target.value })} /><button ref={databasesButton} className="ui-button icon-button" data-control-variant="secondary" type="button" aria-label={databasesSigningIn ? 'Stop Loading Databases' : 'Load Databases'} title={databasesSigningIn ? 'Stop Loading Databases' : activeAdvancedError || (databasesNeedBrowser ? 'Load databases from this server (signs in with your web browser)' : 'Load databases from this server')} {...advancedBlocked} disabled={locked || !databasesSigningIn && (dbBusy || !authReady || !!sqlAdvancedError)} onClick={event => { if (!databasesSigningIn) void loadDatabases('action'); else if (event.detail < 2) stopDatabases() /* not the second press of the double-click that started it */ }}><Icon name={databasesSigningIn ? 'debug-stop' : dbBusy ? 'loading' : 'refresh'} spin={dbBusy && !databasesSigningIn} /></button></div><datalist id="available-databases"><option value="" label="<default>" />{databases.map(database => <option key={database.name} value={database.name} />)}</datalist></div>
                     {/* The list loads as the field takes focus: its line is always there, and only a failure's words need more. */}
                     <div className="property-row connect-note-row"><span /><NoteSpace notes={[databasesNeedBrowser ? databasesSignIn : databasesLoading, noDatabases]}><div><LoadStatus note={dbBusy ? { text: databasesSigningIn ? databasesSignIn : databasesLoading } : dbNote} />{!dbBusy && dbDetails && <FailureDetails details={dbDetails} />}</div></NoteSpace></div>
                     <fieldset className="property-section connect-security-group">
