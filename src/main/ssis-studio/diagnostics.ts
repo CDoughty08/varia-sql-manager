@@ -14,6 +14,7 @@ import {
 import type { SsisHostValidateClient } from '../ssis-host/validate-client'
 import type { SsisWorkspaceTrustStore } from '../ssis-workspace-trust'
 import type { SsisExecutionRouter } from './execution-router'
+import type { SsisDeployCoordinator } from './deploy-handlers'
 import { materializeProjectStream } from './project-stream'
 import type { SsisStudioSessionService } from './session'
 import { asFailure } from './failure'
@@ -27,6 +28,7 @@ export class SsisDiagnosticsUntrustedError extends Error {
 }
 
 export interface SsisDiagnosticsServiceDeps {
+  readonly compileScripts?: SsisDeployCoordinator['compileForExecution']
   readonly session: Pick<SsisStudioSessionService, 'resolvePackageTarget' | 'resolveConnectionProject' | 'invokeBackend'>
     & Partial<Pick<SsisStudioSessionService, 'getUnlockedProjectPassword'>>
   readonly trust: Pick<SsisWorkspaceTrustStore, 'isTrusted'>
@@ -125,15 +127,19 @@ export class SsisDiagnosticsService {
       }
     }
 
-    const targetBand = targetBandFor(target.targetServerVersion)
     const isLocalWindows = !activeProvider || activeProvider.kind === 'localWindows'
     const packagePassword = target.projectId ? this.deps.session.getUnlockedProjectPassword?.(target.projectId) : undefined
+    using batch = await this.deps.compileScripts?.(target, activeProvider?.kind ?? 'localWindows', input.requestId)
+    const compiledScripts = batch?.scripts ?? []
+    const targetBand = targetBandFor(batch?.targetServerVersion ?? target.targetServerVersion)
 
     // 5. Project-deployment package: build pure in-memory .ispac stream & stage into Varia.SsisHost.
     if (target.projectId) {
       const proj = this.deps.session.resolveConnectionProject(target.projectId)
       if (!proj.isStandalone) {
         const streamMeta = await this.deps.session.invokeBackend('ssisStudio.diagnostics.buildValidationProjectStream', {
+          compiledScripts,
+          ...(activeProvider?.kind === 'localCrossPlatform' ? { forLocalDotNet: true } : {}),
           rootPath: target.canonicalRoot,
           projectPath: proj.canonicalPath,
           packagePath: target.canonicalPath,
@@ -152,6 +158,7 @@ export class SsisDiagnosticsService {
           const packageName = basename(streamMeta.packageEntryName, '.dtsx') || streamMeta.packageEntryName
           return await client.validateProject({
             trusted: true,
+            ...(activeProvider ? { targetId: activeProvider.targetId } : {}),
             packageId: target.packageId,
             packageName,
             packageEntryName: streamMeta.packageEntryName,
@@ -168,6 +175,8 @@ export class SsisDiagnosticsService {
 
     // 6. Standalone .dtsx package: read logical XML in memory & validate.
     const readRes = await this.deps.session.invokeBackend('ssisStudio.readPackageXml', {
+      compiledScripts,
+      ...(activeProvider?.kind === 'localCrossPlatform' ? { forLocalDotNet: true } : {}),
       ...(target.solutionSessionId ? { solutionSessionId: target.solutionSessionId } : {}),
       ...(target.projectKey ? { projectKey: target.projectKey } : {}),
       rootPath: target.canonicalRoot,
@@ -177,6 +186,7 @@ export class SsisDiagnosticsService {
 
     return client.validateStandalone({
       trusted: true,
+      ...(activeProvider ? { targetId: activeProvider.targetId } : {}),
       packageId: target.packageId,
       packageName: readRes.packageName,
       targetBand,

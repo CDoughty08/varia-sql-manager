@@ -422,7 +422,10 @@ internal sealed class BuildValidationProjectStreamHandler(
             Password: null,
             SourcePassword: cachedPassword,
             CleanGitStripDesignTime: true,
-            AllowUserKeyForLocalHost: args.AllowUserKeyForLocalHost);
+            AllowUserKeyForLocalHost: args.AllowUserKeyForLocalHost,
+            CompiledScripts: SsisDeployService.LoadCompiledScriptInputs(canonicalRoot, args.CompiledScripts),
+            ScriptTarget: args.CompiledScripts is null ? null
+                : args.ForLocalDotNet ? ScriptExecutionTarget.LocalDotNet : ScriptExecutionTarget.Windows);
 
         byte[]? ispacBytes = null;
         var transferredToStore = false;

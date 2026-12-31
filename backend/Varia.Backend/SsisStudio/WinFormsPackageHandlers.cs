@@ -72,6 +72,19 @@ internal sealed class ReadPackageXmlHandler(SsisStudioWorkspaceState state) : IS
         if (!resolvedPkg.EndsWith(".dtsx", StringComparison.OrdinalIgnoreCase))
             throw new RequestException("INVALID_PARAMS", "Package path must end with .dtsx.");
 
+        string PrepareForExecution(DtsxPackage package, string original)
+        {
+            // Editors also read package XML. Only the live Run/Validate callers supply a script list.
+            if (args.CompiledScripts is null) return original;
+            var compiled = SsisDeployService.LoadCompiledScriptInputs(canonicalRoot, args.CompiledScripts);
+            IspacBuilder.PrepareScriptsForExecution(canonicalRoot, resolvedPkg, package, compiled,
+                args.ForLocalDotNet ? ScriptExecutionTarget.LocalDotNet : ScriptExecutionTarget.Windows);
+            var snapshot = compiled is null ? original : DtsxSerializer.Write(package, DtsxSaveMode.MixedTeam, stripSensitive: false);
+            if (snapshot.Length > MaxXmlChars)
+                throw new RequestException("RESPONSE_TOO_LARGE", "Package XML with compiled scripts exceeds the in-memory transfer limit.");
+            return snapshot;
+        }
+
         var fileSha256 = SsisFileRevisions.HashFile(resolvedPkg);
         var doc = SsisXml.LoadFile(canonicalRoot, resolvedPkg);
         var xml = SsisXml.WriteCanonical(doc);
@@ -117,7 +130,7 @@ internal sealed class ReadPackageXmlHandler(SsisStudioWorkspaceState state) : IS
                 PackageName: parsedUserKey.ObjectName,
                 ProtectionLevel: effectiveUserKeyProt.ToString(),
                 CleanGitMode: !hasDesignTimeUserKey,
-                PackageXml: xml,
+                PackageXml: PrepareForExecution(parsedUserKey, xml),
                 FileSha256: fileSha256));
         }
 
@@ -154,7 +167,7 @@ internal sealed class ReadPackageXmlHandler(SsisStudioWorkspaceState state) : IS
             PackageName: parsed.ObjectName,
             ProtectionLevel: parsed.ProtectionLevel.ToString(),
             CleanGitMode: !hasDesignTime,
-            PackageXml: xml,
+            PackageXml: PrepareForExecution(parsed, xml),
             FileSha256: fileSha256);
         return Task.FromResult<object>(result);
     }

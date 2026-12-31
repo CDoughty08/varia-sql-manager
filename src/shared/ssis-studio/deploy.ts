@@ -391,6 +391,8 @@ export interface SsisStudioCompiledScriptRef {
   readonly packageName: string
   readonly targetId: string
   readonly assemblyPath: string
+  readonly assemblySha256?: string
+  readonly tierBWorkerSha256?: string
   readonly assemblyName?: string
   readonly tier?: 'TierA' | 'TierB'
   readonly tierBWorkerPath?: string

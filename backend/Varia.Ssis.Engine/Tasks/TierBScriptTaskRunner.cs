@@ -376,20 +376,26 @@ public sealed class TierBScriptTaskRunner : ISsisTaskRunner
         // 3. Embedded <BinaryItem> inside <ScriptProject> (auto-detects Tier A net472 ScriptTask vs Tier B .NET via zero-execution PEReader).
         if (scriptProject is not null && scriptProject.BinaryItems.Count > 0)
         {
-            SsisScriptBinaryItem? dllBinary = null;
-            string? dllSafeFileName = null;
-            foreach (var item in scriptProject.BinaryItems)
+            // SSIS names the embedded assembly after the VSTA project. In a Tier B package
+            // that key is the Windows proxy, so the .NET worker takes precedence.
+            SsisScriptBinaryItem? Named(string suffix) => scriptProject.BinaryItems.FirstOrDefault(item =>
+                item.Bytes.Length > 0 && SanitizeBinaryItemFileName(item.Name).Equals(scriptProject.ProjectName + suffix, StringComparison.OrdinalIgnoreCase));
+            var dllBinary = Named(".Worker.dll");
+            if (dllBinary is null && Named(".Worker.exe") is not null)
+                throw new SsisEngineException(SsisEngineErrorCodes.ScriptLoadError,
+                    $"Script Task '{context.Executable.ObjectName}' needs a framework-dependent worker for Local .NET. Run the self-contained worker on Windows.");
+            dllBinary ??= Named(".dll") ?? Named("");
+            // Older packages can have a separately named entry point.
+            dllBinary ??= scriptProject.BinaryItems.FirstOrDefault(item =>
             {
-                var safeName = SanitizeBinaryItemFileName(item.Name);
-                if (safeName.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)
-                    && !safeName.Equals("Varia.Ssis.ScriptSdk.dll", StringComparison.OrdinalIgnoreCase)
-                    && !ManagedDtsFacadeHost.RequiredShimFileNames.Contains(safeName, StringComparer.OrdinalIgnoreCase))
-                {
-                    dllBinary = item;
-                    dllSafeFileName = safeName;
-                    break;
-                }
-            }
+                var name = SanitizeBinaryItemFileName(item.Name);
+                return name.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)
+                    && !name.Equals("Varia.Ssis.ScriptSdk.dll", StringComparison.OrdinalIgnoreCase)
+                    && !ManagedDtsFacadeHost.RequiredShimFileNames.Contains(name, StringComparer.OrdinalIgnoreCase);
+            });
+            var dllSafeFileName = dllBinary is null ? null
+                : dllBinary.Name.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)
+                    ? SanitizeBinaryItemFileName(dllBinary.Name) : $"VariaScriptEntry-{Guid.NewGuid():N}.dll";
 
             if (dllBinary is not null && dllSafeFileName is not null)
             {
@@ -400,7 +406,7 @@ public sealed class TierBScriptTaskRunner : ISsisTaskRunner
 
                     foreach (var item in scriptProject.BinaryItems)
                     {
-                        var safeName = SanitizeBinaryItemFileName(item.Name);
+                        var safeName = ReferenceEquals(item, dllBinary) ? dllSafeFileName : SanitizeBinaryItemFileName(item.Name);
                         // Never stage a duplicate copy of Varia.Ssis.ScriptSdk.dll or Microsoft DtsFacade shims next to the worker DLL.
                         if (safeName.Equals("Varia.Ssis.ScriptSdk.dll", StringComparison.OrdinalIgnoreCase)
                             || ManagedDtsFacadeHost.RequiredShimFileNames.Contains(safeName, StringComparer.OrdinalIgnoreCase))
@@ -408,7 +414,9 @@ public sealed class TierBScriptTaskRunner : ISsisTaskRunner
                             continue;
                         }
                         var stagedPath = ResolveContainedStageFile(tempDir, safeName);
-                        File.WriteAllBytes(stagedPath, item.Bytes);
+                        // Flattened binary paths must not replace another staged assembly.
+                        using var output = new FileStream(stagedPath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                        output.Write(item.Bytes);
                     }
 
                     var scan = IlPortabilityScanner.ScanBytes(dllBinary.Bytes, dllSafeFileName);

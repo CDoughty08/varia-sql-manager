@@ -69,6 +69,7 @@ export const actionPromptRequestSchema = z.discriminatedUnion('prompt', [
   z.object({ prompt: z.literal('renameDatabase'), facts: renameDatabaseFactsSchema }).strict(),
   z.object({ prompt: z.literal('disableLogin'), facts: disableLoginFactsSchema }).strict(),
   z.object({ prompt: z.literal('disableChangeTracking'), facts: disableChangeTrackingFactsSchema }).strict(),
+  z.object({ prompt: z.literal('ssisSaveScripts'), facts: ssisStopRunsFactsSchema.extend({ action: z.enum(['run', 'validate']) }) }).strict(),
   z.object({ prompt: z.literal('ssisCloseRunningTab'), facts: z.object({ name: z.string().min(1).max(promptLimits.tabName) }).strict() }).strict(),
   z.object({ prompt: z.literal('ssisStopRuns'), facts: ssisStopRunsFactsSchema }).strict()
 ])
@@ -150,6 +151,17 @@ export const actionPrompts = {
     defaultAnswer: () => 'cancel',
     cancelAnswer: 'cancel'
   } satisfies ActionPromptSpec<'disableChangeTracking', 'apply' | 'cancel'>,
+  ssisSaveScripts: {
+    title: 'Unsaved SSIS Scripts',
+    message: facts => `Save ${plural(facts.count, 'script file', 'script files')} before ${facts.action === 'run' ? 'running' : 'validating'} the package?`,
+    detail: facts => [
+      `${facts.names.map(show).join(', ')}${facts.count > facts.names.length ? `, and ${facts.count - facts.names.length} more` : ''}`,
+      'The build uses saved files. Changes to shared scripts and libraries also apply to other packages that use them.'
+    ],
+    buttons: facts => [{ answer: 'save' as const, label: facts.action === 'run' ? 'Save and Run' : 'Save and Validate' }, { answer: 'cancel', label: 'Cancel' }],
+    defaultAnswer: () => 'cancel',
+    cancelAnswer: 'cancel'
+  } satisfies ActionPromptSpec<'ssisSaveScripts', 'save' | 'cancel'>,
   ssisCloseRunningTab: {
     title: 'Close Running Package',
     message: facts => `Close the tab for ${show(facts.name)} while the package is running?`,

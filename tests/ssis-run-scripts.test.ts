@@ -1,0 +1,308 @@
+import { createHash } from 'node:crypto'
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { basename, join } from 'node:path'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { SsisDeployCoordinator } from '../src/main/ssis-studio/deploy-handlers'
+import { SsisDiagnosticsService } from '../src/main/ssis-studio/diagnostics'
+import { SsisExecutionService } from '../src/main/ssis-studio/execution'
+import type { SsisStudioSessionService } from '../src/main/ssis-studio/session'
+import { SsisBackendRequestTracker } from '../src/main/ssis-studio/session/request-tracker'
+import type { SsisTargetServerVersion } from '../src/shared/ssis-studio/contracts'
+import type { SsisStudioCompiledScriptRef } from '../src/shared/ssis-studio/deploy'
+import type { SsisScriptBuildResult } from '../src/shared/ssis-studio/scripts'
+
+const roots: string[] = []
+afterEach(() => {
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
+})
+
+function setup(standalone: boolean, tier: 'tierA' | 'tierB' = 'tierA', targetServerVersion?: SsisTargetServerVersion) {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'varia-run-')))
+  roots.push(root)
+  const dir = join(root, 'ETL')
+  const sourcePath = 'scripts/Task'
+  const source = join(root, sourcePath, 'ScriptMain.cs')
+  const vstaProjectName = 'ST_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+  mkdirSync(dir)
+  mkdirSync(join(root, sourcePath), { recursive: true })
+  writeFileSync(source, 'first')
+  const packageName = 'Daily.dtsx'
+  const packagePath = join(dir, packageName)
+  writeFileSync(packagePath, '<Executable />')
+  const projectPath = join(dir, 'ETL.dtproj')
+  if (!standalone) writeFileSync(projectPath, '<Project />')
+  const target = {
+    canonicalRoot: root, canonicalPath: packagePath, packageId: 'daily', solutionSessionId: 'session',
+    relativePath: standalone ? 'ETL/Daily.dtsx' : packageName,
+    ...(!standalone ? { projectId: 'etl', projectKey: 'etl-key' } : {})
+  }
+  const projectKey = target.projectKey ?? 'standalone:daily'
+  const resolveConnectionProject = (projectId: string) => {
+    expect(projectId).toBe(standalone ? target.packageId : target.projectId)
+    return {
+      ...target, canonicalPath: standalone ? packagePath : projectPath, isStandalone: standalone,
+      projectId, projectKey,
+      packages: [{ id: target.packageId, name: packageName, relativePath: target.relativePath }]
+    }
+  }
+  const scripts = [{ targetId: 'task', displayName: 'Audit', externalized: true, sourcePath, vstaProjectName, tier, targetServerVersion }]
+  const onStage = vi.fn()
+  const workerAssemblyName = vstaProjectName + '.Worker'
+  const references = { available: tier === 'tierA' }
+  const build = vi.fn(async (request: { stagingDir: string; buildId: string; buildShim?: boolean }): Promise<SsisScriptBuildResult> => {
+    const { stagingDir, buildId, buildShim } = request
+    const text = readFileSync(source, 'utf8')
+    const result = { buildId, durationMs: 1, stdout: '', stderr: '', outputTruncated: false, diagnostics: [] }
+    if (text === 'broken') return { ...result, ok: false, error: 'CS1002' }
+    const assembly = scripts.find(s => s.targetId === basename(stagingDir))!.vstaProjectName
+    writeFileSync(join(stagingDir, (tier === 'tierB' ? workerAssemblyName : assembly) + '.dll'), text)
+    if (buildShim) writeFileSync(join(stagingDir, vstaProjectName + '.dll'), 'proxy')
+    return { ...result, ok: true }
+  })
+  const materialize = vi.fn((refs: readonly SsisStudioCompiledScriptRef[]) => {
+    expect(refs).toMatchObject(scripts.map(s => ({ packageName, targetId: s.targetId, assemblyName: s.vstaProjectName })))
+    return Buffer.concat(refs.map(ref => readFileSync(ref.assemblyPath)))
+  })
+  const invokeBackend = vi.fn(async (method: string, params: Record<string, unknown>, _requestId?: string) => {
+    if (method === 'ssisStudio.scripts.inspect' || method.startsWith('ssisStudio.scripts.stage')) {
+      expect(params).toMatchObject({ packagePath, projectKey, solutionSessionId: target.solutionSessionId })
+    }
+    switch (method) {
+      case 'ssisStudio.scripts.inspect':
+        return { scripts, fileSha256: createHash('sha256').update(readFileSync(packagePath)).digest('hex') }
+      case 'ssisStudio.scripts.stageTierA':
+      case 'ssisStudio.scripts.stageTierB': {
+        const stagingDir = join(String(params.stagingRoot), String(params.targetId))
+        mkdirSync(stagingDir)
+        onStage()
+        return {
+          stagingDir, outputDir: stagingDir, workerOutputDir: stagingDir, shimOutputDir: stagingDir,
+          vstaProjectName: params.vstaProjectNameOverride,
+          missingReferences: references.available ? [] : ['ScriptTask']
+        }
+      }
+      case 'ssisStudio.scripts.finalizeTierA': return { assemblyName: params.vstaProjectName }
+      case 'ssisStudio.scripts.finalizeTierB': return { workerAssemblyName, shimCompiled: Boolean(params.shimOutputDir) }
+      case 'ssisStudio.readPackageXml':
+        return { packageName, packageXml: materialize(params.compiledScripts as SsisStudioCompiledScriptRef[]).toString() }
+      case 'ssisStudio.diagnostics.buildValidationProjectStream': {
+        const bytes = materialize(params.compiledScripts as SsisStudioCompiledScriptRef[])
+        return {
+          packageEntryName: packageName, chunked: false, totalBytes: bytes.length,
+          sha256: createHash('sha256').update(bytes).digest('hex'), ispacBase64: bytes.toString('base64')
+        }
+      }
+      default: throw new Error('Unexpected call ' + method)
+    }
+  })
+  const requests = new SsisBackendRequestTracker({ request: vi.fn() })
+  const cancelBuild = vi.fn(async (_buildId: string) => true)
+  const resolvePackageTarget = vi.fn(() => target)
+  const session = {
+    resolvePackageTarget, resolveConnectionProject, invokeBackend,
+    isRequestCancelled: requests.isRequestCancelled.bind(requests),
+    registerCancelHook: requests.registerCancelHook.bind(requests)
+  } as unknown as SsisStudioSessionService
+  const trust = { isTrusted: vi.fn().mockResolvedValue(true) }
+  const coordinator = new SsisDeployCoordinator({
+    session, trust, bundledSdkDir: dir, buildRunner: { runTierABuild: build, runTierBBuild: build, cancel: cancelBuild }
+  })
+  const compileScripts = vi.fn(coordinator.compileForExecution.bind(coordinator))
+  const provider = vi.fn().mockReturnValue({ kind: 'localWindows', targetId: 'local' })
+  const router = { resolveExecutableProvider: provider, resolveProvider: provider }
+  // Capture what the host receives before the main process zeroes the project bytes.
+  const received: string[] = []
+  const send = vi.fn().mockImplementation(async ({ ispacBytes, packageXml }: { ispacBytes?: Buffer; packageXml?: string }) => {
+    received.push(ispacBytes?.toString() ?? packageXml ?? '')
+    return { supported: true }
+  })
+  const execution = new SsisExecutionService({
+    session, trust, compileScripts, router,
+    client: { supported: true, start: send, getActiveRuns: () => [], stop: vi.fn(), resume: vi.fn(), reset: vi.fn() }
+  })
+  const diagnostics = new SsisDiagnosticsService({
+    session, trust, compileScripts, router,
+    validateClient: { supported: true, validateProject: send, validateStandalone: send }
+  })
+  const run = () => execution.start({ packageId: target.packageId, scope: 'package' })
+  const validate = () => diagnostics.validatePackage({ packageId: target.packageId, requestId: 'validation' })
+  return {
+    run, validate, provider, build, source, root, materialize, received, invokeBackend, compileScripts, target, trust,
+    requests, cancelBuild, references, scripts, onStage, resolvePackageTarget, send
+  }
+}
+
+describe('SSIS Run and Validate script builds', () => {
+  it.each(['project', 'standalone'])('passes current compiled scripts to the %s snapshot and reuses unchanged builds', async kind => {
+    const f = setup(kind === 'standalone')
+    await f.run()
+    await f.validate()
+    expect(f.compileScripts).toHaveBeenCalledWith(f.target, 'localWindows')
+    expect(f.compileScripts).toHaveBeenCalledWith(f.target, 'localWindows', 'validation')
+    expect(f.build).toHaveBeenCalledTimes(1)
+    expect(f.received).toEqual(['first', 'first'])
+    writeFileSync(f.source, 'edited')
+    await f.validate()
+    await f.run()
+    expect(f.build).toHaveBeenCalledTimes(2)
+    expect(f.received).toEqual(['first', 'first', 'edited', 'edited'])
+    const snapshot = kind === 'project' ? 'ssisStudio.diagnostics.buildValidationProjectStream' : 'ssisStudio.readPackageXml'
+    expect(f.invokeBackend.mock.calls.filter(([method]) => method === snapshot)).toHaveLength(4)
+    expect(readdirSync(join(f.root, '.varia', 'build-staging'))).toEqual([])
+
+    writeFileSync(f.source, 'broken')
+    await expect(f.run()).rejects.toThrow(/CS1002/)
+    await expect(f.validate()).rejects.toThrow(/CS1002/)
+    expect(f.materialize).toHaveBeenCalledTimes(4)
+    expect(f.received).toHaveLength(4)
+    expect(readdirSync(join(f.root, '.varia', 'build-staging'))).toEqual([])
+  })
+
+  it('uses the inspected target version for both the standalone build and the Run and Validate hosts', async () => {
+    const f = setup(true, 'tierA', 'SQLServer2025')
+    await f.run()
+    await f.validate()
+    const stages = f.invokeBackend.mock.calls.filter(([method]) => method === 'ssisStudio.scripts.stageTierA')
+    expect(stages.map(([, params]) => params)).toMatchObject([{
+      targetServerVersion: 'SQLServer2025', targetServerVersionOverride: 'SQLServer2025'
+    }])
+    expect(f.send.mock.calls.map(([input]) => input.targetBand)).toEqual(['17.0', '17.0'])
+  })
+
+  it('does not run a stale binary substituted in the cache', async () => {
+    const f = setup(false)
+    await f.run()
+    const cache = join(f.root, '.varia', 'script-cache')
+    const folder = join(cache, readdirSync(cache)[0])
+    writeFileSync(join(folder, readdirSync(folder)[0]), 'old binary')
+    await f.run()
+    expect(f.received).toEqual(['first', 'first'])
+    expect(f.build).toHaveBeenCalledTimes(2)
+  })
+
+  it('uses the standalone package version even for a shared script listed before the local script', async () => {
+    const f = setup(true, 'tierA', 'SQLServer2025')
+    f.scripts.unshift({ ...f.scripts[0], targetId: 'shared', targetServerVersion: undefined, vstaProjectName: 'ST_' + 'b'.repeat(32) })
+    await f.run()
+    const stages = f.invokeBackend.mock.calls.filter(([method]) => method === 'ssisStudio.scripts.stageTierA')
+    expect(stages.map(([, params]) => params.targetServerVersion)).toEqual(['SQLServer2025', 'SQLServer2025'])
+    f.scripts[0].targetServerVersion = 'SQLServer2019'
+    await expect(f.validate()).rejects.toThrow(/different versions/)
+    expect(f.send).toHaveBeenCalledTimes(1)
+  })
+
+  it('refuses stale manifest options if a later script changed during an earlier build', async () => {
+    const f = setup(false)
+    f.scripts.push({ ...f.scripts[0], targetId: 'second', vstaProjectName: 'ST_' + 'c'.repeat(32) })
+    f.onStage.mockImplementationOnce(() => { f.scripts[1].targetServerVersion = 'SQLServer2025' })
+    await expect(f.run()).rejects.toThrow(/changed/i)
+    expect(f.materialize).not.toHaveBeenCalled()
+  })
+
+  it('rebuilds an unchanged source when only its package metadata changes', async () => {
+    const f = setup(false)
+    await f.run()
+    writeFileSync(f.target.canonicalPath, '<Executable Description="updated" />')
+    await f.validate()
+    await f.run()
+    const paths = f.materialize.mock.calls.map(([refs]) => refs[0].assemblyPath)
+    expect(paths[1]).not.toBe(paths[0])
+    expect(paths[2]).toBe(paths[1])
+    expect(f.build).toHaveBeenCalledTimes(2)
+    expect(f.received).toEqual(['first', 'first', 'first'])
+  })
+
+  it('rejects a source edit during staging and never serves that DLL for the original source', async () => {
+    const f = setup(false)
+    f.onStage.mockImplementationOnce(() => writeFileSync(f.source, 'changed during staging'))
+    await expect(f.run()).rejects.toThrow(/changed/i)
+    expect(f.materialize).not.toHaveBeenCalled()
+    expect(f.received).toEqual([])
+    expect(readdirSync(join(f.root, '.varia', 'build-staging'))).toEqual([])
+    writeFileSync(f.source, 'first')
+    await f.validate()
+    expect(f.onStage).toHaveBeenCalledTimes(2)
+    expect(f.received).toEqual(['first'])
+  })
+
+  it('keeps every DLL readable until the project snapshot is built, then prunes to the cache limit', async () => {
+    const f = setup(false)
+    for (let i = 1; i < 68; i++) {
+      f.scripts.push({ ...f.scripts[0], targetId: 'task' + i, vstaProjectName: 'ST_' + String(i).padStart(32, '0') })
+    }
+    await f.run()
+    expect(f.build).toHaveBeenCalledTimes(68)
+    expect(f.received).toEqual(['first'.repeat(68)])
+    await vi.waitFor(() => expect(readdirSync(join(f.root, '.varia', 'script-cache'))).toHaveLength(64))
+  })
+
+  it('refuses a validation snapshot when the workspace is replaced while staging', async () => {
+    const f = setup(true)
+    f.onStage.mockImplementationOnce(() => f.resolvePackageTarget.mockReturnValue({ ...f.target, solutionSessionId: 'reopened' }))
+    await expect(f.validate()).rejects.toMatchObject({ code: 'BUILD_CANCELLED' })
+    expect(f.materialize).not.toHaveBeenCalled()
+    expect(f.received).toEqual([])
+  })
+
+  it('retries a cached Tier B worker on Windows and blocks Run and Validate until its proxy builds', async () => {
+    const f = setup(false, 'tierB')
+    f.provider.mockReturnValue({ kind: 'localCrossPlatform', targetId: 'dotnet' })
+    await f.run()
+    expect(f.received).toEqual(['first'])
+    f.provider.mockReturnValue({ kind: 'localWindows', targetId: 'win' })
+    await expect(f.run()).rejects.toThrow(/proxy/i)
+    await expect(f.validate()).rejects.toThrow(/proxy/i)
+    const stages = f.invokeBackend.mock.calls.filter(([method]) => method === 'ssisStudio.scripts.stageTierB')
+    expect(stages.map(([, params]) => params.allowUserKeyForLocalHost)).toEqual([undefined, true, true])
+    expect(f.build).toHaveBeenCalledTimes(3)
+    expect(f.materialize).toHaveBeenCalledTimes(1)
+    expect(f.received).toEqual(['first'])
+
+    f.references.available = true
+    await f.run()
+    await f.validate()
+    expect(f.build).toHaveBeenCalledTimes(4)
+    expect(f.build).toHaveBeenLastCalledWith(expect.objectContaining({ buildShim: true }))
+    expect(f.received).toEqual(['first', 'proxy', 'proxy'])
+  })
+
+  it('checks trust and validation cancellation before inspecting sources or starting a build', async () => {
+    const f = setup(true)
+    f.trust.isTrusted.mockResolvedValue(false)
+    await expect(f.run()).rejects.toThrow(/trust/i)
+    await expect(f.validate()).rejects.toThrow(/trust/i)
+    expect(f.compileScripts).not.toHaveBeenCalled()
+    f.trust.isTrusted.mockResolvedValue(true)
+    f.requests.cancel(['validation'])
+    await expect(f.validate()).rejects.toMatchObject({ code: 'BUILD_CANCELLED' })
+    expect(f.invokeBackend).not.toHaveBeenCalled()
+    expect(f.build).not.toHaveBeenCalled()
+    expect(f.received).toEqual([])
+  })
+
+  it('stops before creating a snapshot if workspace trust was revoked during compilation', async () => {
+    const f = setup(false)
+    f.trust.isTrusted.mockImplementation(async () => f.build.mock.calls.length === 0)
+    await expect(f.run()).rejects.toMatchObject({ code: 'BUILD_CANCELLED' })
+    expect(f.build).toHaveBeenCalledTimes(1)
+    expect(f.materialize).not.toHaveBeenCalled()
+    expect(f.received).toEqual([])
+  })
+
+  it('cancels the running compiler for the validation request and removes its staging files', async () => {
+    const f = setup(false)
+    f.build.mockImplementationOnce(async ({ buildId }) => {
+      f.requests.cancel(['validation'])
+      expect(f.cancelBuild).toHaveBeenCalledWith(buildId)
+      return {
+        buildId, ok: false, code: 'BUILD_CANCELLED', error: 'Canceled', durationMs: 1,
+        stdout: '', stderr: '', outputTruncated: false, diagnostics: []
+      }
+    })
+    await expect(f.validate()).rejects.toMatchObject({ code: 'BUILD_CANCELLED' })
+    expect(f.materialize).not.toHaveBeenCalled()
+    expect(f.received).toEqual([])
+    expect(readdirSync(join(f.root, '.varia', 'build-staging'))).toEqual([])
+  })
+})

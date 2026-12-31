@@ -509,6 +509,127 @@ SELECT OrderId, 'SELECT * FROM fake' AS Note FROM dbo.Orders</property>
         }
     }
 
+    private static async Task CheckRunScriptsAsync(Action<bool, string> check, JsonSerializerOptions json,
+        SsisStudioDispatcher dispatcher, string root, string projectPath, string packagePath)
+    {
+        const string name = "ST_8c77ef920384441fa19a61815f446af9";
+        const string id = "{6352C22E-8458-41A6-8AD6-FB6165FC78E8}";
+        const string source = """
+            <DTS:Executable xmlns:DTS="www.microsoft.com/SqlServer/Dts" DTS:ObjectName="Main" DTS:ProtectionLevel="0">
+              <DTS:Executables>
+                <DTS:Executable DTS:ExecutableType="Microsoft.ScriptTask" DTS:ObjectName="Check outcome" DTS:DTSID="{6352C22E-8458-41A6-8AD6-FB6165FC78E8}">
+                  <DTS:ObjectData><ScriptProject Name="ST_8c77ef920384441fa19a61815f446af9" Language="CSharp" /></DTS:ObjectData>
+                </DTS:Executable>
+              </DTS:Executables>
+            </DTS:Executable>
+            """;
+        File.WriteAllText(packagePath, source);
+        var assembly = Path.Combine(root, name + ".dll");
+        byte[] payload = [0x4d, 0x5a, 0x12, 0x34];
+        File.WriteAllBytes(assembly, payload);
+        var compiled = new SsisStudioCompiledScriptRefDto("Main.dtsx", id, assembly, "TierA", name,
+            AssemblySha256: Convert.ToHexStringLower(SHA256.HashData(payload)));
+
+        async Task<string> Snapshot(bool project, SsisStudioCompiledScriptRefDto[] inputs, bool forLocalDotNet = false)
+        {
+            if (!project)
+            {
+                var args = JsonSerializer.SerializeToElement(new { rootPath = root, packagePath, forLocalDotNet, compiledScripts = inputs }, json);
+                return ((SsisStudioReadPackageXmlResult)await dispatcher.DispatchAsync(
+                    "ssisStudio.readPackageXml", args, json, CancellationToken.None)).PackageXml;
+            }
+            var build = JsonSerializer.SerializeToElement(new { rootPath = root, packagePath, projectPath, forLocalDotNet, compiledScripts = inputs }, json);
+            var result = (SsisStudioBuildValidationProjectStreamResult)await dispatcher.DispatchAsync(
+                "ssisStudio.diagnostics.buildValidationProjectStream", build, json, CancellationToken.None);
+            using var zip = new ZipArchive(new MemoryStream(Convert.FromBase64String(result.IspacBase64!)), ZipArchiveMode.Read);
+            using var reader = new StreamReader(zip.GetEntry("Main.dtsx")!.Open());
+            return reader.ReadToEnd();
+        }
+
+        foreach (var project in new[] { true, false })
+        {
+            var kind = project ? "project" : "standalone";
+            var refused = false;
+            try { await Snapshot(project, []); }
+            catch (RequestException e) when (e.Message.Contains("Check outcome", StringComparison.Ordinal)) { refused = true; }
+            check(refused, $"Run and Validate refuse a {kind} Script Task without a binary and identify the task");
+            var snapshot = DtsxSerializer.Parse(await Snapshot(project, [compiled]));
+            var script = ScriptTaskProjectCodec.Read(snapshot.Executables.Single());
+            check(script.BinaryItems.SingleOrDefault()?.Bytes.SequenceEqual(payload) == true,
+                $"Run and Validate inject the compiled assembly into the {kind} snapshot");
+            check(script.ProjectItems.Any(item => !string.IsNullOrWhiteSpace(item.Content)),
+                $"The {kind} snapshot includes a project item so ManagedDTS actually invokes the Script Task");
+            check(File.ReadAllText(packagePath) == source, $"Preparing a {kind} script does not change the Clean Git package");
+        }
+
+        File.WriteAllBytes(assembly, [1, 2, 3]);
+        try
+        {
+            await Snapshot(true, [compiled]);
+            check(false, "A replaced DLL cannot enter the project snapshot");
+        }
+        catch (RequestException e)
+        {
+            check(e.Message.Contains("changed", StringComparison.Ordinal), "The snapshot checks the bytes read, including concurrent replacements");
+        }
+        File.WriteAllBytes(assembly, payload);
+
+        // Hybrid Split starts with a Windows snapshot, then dispatches portable tasks locally.
+        var overridden = XDocument.Parse(source);
+        overridden.Descendants().Single(e => e.Name.LocalName == "ScriptProject").SetAttributeValue("TierBAssemblyPath", "old.dll");
+        File.WriteAllText(packagePath, overridden.ToString());
+        try
+        {
+            await Snapshot(true, [compiled]);
+            check(false, "An explicit DLL override must not replace the compiled script in a hybrid run");
+        }
+        catch (RequestException e)
+        {
+            check(e.Message.Contains("TierBAssemblyPath", StringComparison.Ordinal), "Hybrid Split identifies conflicting script assembly overrides");
+        }
+        File.WriteAllText(packagePath, source);
+
+        // A broken external manifest must not turn an old Mixed Team assembly into the current build.
+        var mixed = await Snapshot(false, [compiled]);
+        File.WriteAllText(packagePath, mixed);
+        check((await Snapshot(false, [])).Contains("BinaryItem", StringComparison.Ordinal),
+            "An embedded Script Task with no external source can still run");
+        var unrelated = XDocument.Parse(mixed);
+        unrelated.Descendants().Single(e => e.Name.LocalName == "BinaryItem").SetAttributeValue("Name", "Helper.dll");
+        unrelated.Descendants().Single(e => e.Name.LocalName == "ProjectItem").Remove();
+        File.WriteAllText(packagePath, unrelated.ToString());
+        check((await Snapshot(true, [], forLocalDotNet: true)).Contains("Helper.dll", StringComparison.Ordinal),
+            "Local .NET can load a legacy script from a separately named embedded DLL without VSTA sources");
+        try
+        {
+            await Snapshot(false, []);
+            check(false, "An unrelated assembly is not a valid Script Task");
+        }
+        catch (RequestException e)
+        {
+            check(e.Message.Contains("Check outcome", StringComparison.Ordinal), "A helper DLL alone does not satisfy the Script Task preflight");
+        }
+        File.WriteAllText(packagePath, mixed);
+        var layout = new VariaLayoutSidecar { PackageName = "Main" };
+        layout.Scripts[id] = new VariaScriptBinding("scriptTask", id, name, "scripts/Main/Check outcome");
+        VariaLayoutSerializer.SaveFile(root, packagePath, layout);
+        try
+        {
+            await Snapshot(true, []);
+            check(false, "A missing external manifest must not run the stale embedded assembly");
+        }
+        catch (RequestException e)
+        {
+            check(e.Message.Contains("Check outcome", StringComparison.Ordinal), "A missing script manifest identifies the task instead of running its old assembly");
+        }
+        File.Delete(VariaLayoutSerializer.GetSidecarContainedPath(root, packagePath));
+        File.WriteAllText(packagePath, source);
+        var read = JsonSerializer.SerializeToElement(new { rootPath = root, packagePath }, json);
+        var original = (SsisStudioReadPackageXmlResult)await dispatcher.DispatchAsync(
+            "ssisStudio.readPackageXml", read, json, CancellationToken.None);
+        check(!original.PackageXml.Contains("BinaryItem", StringComparison.Ordinal), "Script-free editor reads still allow an unfinished Script Task");
+    }
+
     private static async Task CheckBackendDiagnosticsHandlersAsync(Action<bool, string> check, JsonSerializerOptions json)
     {
         var tempRoot = Path.Combine(Path.GetTempPath(), "varia-diag-rpc-" + Guid.NewGuid().ToString("N"));
@@ -590,6 +711,8 @@ SELECT OrderId, 'SELECT * FROM fake' AS Note FROM dbo.Orders</property>
                 check(manifestXml.Contains("ServerStorage", StringComparison.Ordinal), "Validation .ispac uses ProtectionLevelOverride=ServerStorage");
                 check(zip.GetEntry("Main.dtsx") is not null, "Validation .ispac contains Main.dtsx");
             }
+
+            await CheckRunScriptsAsync(check, json, dispatcher, tempRoot, dtprojPath, pkgPath);
 
             // 2. Test bounded chunked-read sibling by padding a package past the minimum 64 KiB inline threshold.
             var paddedPkg = Path.Combine(projDir, "Main.dtsx");

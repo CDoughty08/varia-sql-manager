@@ -1849,7 +1849,8 @@ internal sealed record SsisStudioScriptsInspectArgs(
     string RootPath,
     string PackagePath,
     string? SolutionSessionId = null,
-    string? ProjectKey = null);
+    string? ProjectKey = null,
+    bool AllowUserKeyForLocalHost = false);
 internal sealed record SsisStudioPackageScriptDto(
     string Kind,
     string TargetId,
@@ -1870,8 +1871,9 @@ internal sealed record SsisStudioPackageScriptDto(
     Dictionary<string, string>? OutputColumnBindings = null,
     string? BindingHash = null,
     string? RuntimeDeployment = null,
-    string? ProxyDeliveryMode = null);
-internal sealed record SsisStudioScriptsInspectResult(string PackageName, List<SsisStudioPackageScriptDto> Scripts);
+    string? ProxyDeliveryMode = null,
+    string? TargetServerVersion = null);
+internal sealed record SsisStudioScriptsInspectResult(string PackageName, List<SsisStudioPackageScriptDto> Scripts, string? FileSha256 = null);
 
 internal sealed record SsisStudioScriptsExtractArgs(
     string RootPath,
@@ -1904,7 +1906,8 @@ internal sealed record SsisStudioScriptsStageTierAArgs(
     string? VstaProjectNameOverride = null,
     string? TargetServerVersionOverride = null,
     string? SolutionSessionId = null,
-    string? ProjectKey = null);
+    string? ProjectKey = null,
+    bool AllowUserKeyForLocalHost = false);
 internal sealed record SsisStudioSharedLibraryStagedDto(
     string SourceRelativePath,
     string AssemblyName,
@@ -1986,7 +1989,8 @@ internal sealed record SsisStudioScriptsStageTierBArgs(
     string? VstaProjectNameOverride = null,
     string? TargetServerVersionOverride = null,
     string? SolutionSessionId = null,
-    string? ProjectKey = null);
+    string? ProjectKey = null,
+    bool AllowUserKeyForLocalHost = false);
 internal sealed record SsisStudioScriptsStageTierBResult(
     string StagingDir,
     string WorkerProjectFilePath,
@@ -2720,7 +2724,9 @@ internal sealed record SsisStudioReadPackageXmlArgs(
     string? SolutionSessionId = null,
     string? ProjectKey = null,
     bool AllowUserKeyForLocalHost = false,
-    bool AllowUserKeyForRemoteApp = false);
+    bool AllowUserKeyForRemoteApp = false,
+    List<SsisStudioCompiledScriptRefDto>? CompiledScripts = null,
+    bool ForLocalDotNet = false);
 internal sealed record SsisStudioReadPackageXmlResult(
     string PackageName,
     string ProtectionLevel,
@@ -3073,7 +3079,9 @@ internal sealed record SsisStudioCompiledScriptRefDto(
     string? AssemblyName = null,
     string? TierBWorkerPath = null,
     string? TierBWorkerFileName = null,
-    string? TierBDeliveryMode = null);
+    string? TierBDeliveryMode = null,
+    string? AssemblySha256 = null,
+    string? TierBWorkerSha256 = null);
 internal sealed record SsisStudioBuildIspacArgs(
     string RootPath,
     string ProjectPath,
@@ -3244,7 +3252,9 @@ internal sealed record SsisStudioBuildValidationProjectStreamArgs(
     string? SolutionSessionId = null,
     string? ProjectKey = null,
     int? InlineMaxBytes = null,
-    bool AllowUserKeyForLocalHost = false);
+    bool AllowUserKeyForLocalHost = false,
+    List<SsisStudioCompiledScriptRefDto>? CompiledScripts = null,
+    bool ForLocalDotNet = false);
 internal sealed record SsisStudioBuildValidationProjectStreamResult(
     string ProjectName,
     string PackageEntryName,

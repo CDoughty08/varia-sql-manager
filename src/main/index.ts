@@ -1661,7 +1661,9 @@ app.whenReady().then(async () => {
       if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('varia:ssis-studio-exec-event', event)
     }
   })
+  const compileScripts: SsisDeployCoordinator['compileForExecution'] = (...args) => deployCoordinator.compileForExecution(...args)
   ssisExecution = new SsisExecutionService({
+    compileScripts,
     session: ssisStudioSession,
     trust: ssisTrust,
     client: ssisHostExecution,
@@ -1678,6 +1680,7 @@ app.whenReady().then(async () => {
   const ssisBundledSdkDir = app.isPackaged ? join(process.resourcesPath, 'ssis-sdk') : join(root, 'artifacts', 'ssis-sdk')
   const ssisHostValidate = new SsisHostValidateClient({ host: routedSsisHost })
   const ssisDiagnostics = new SsisDiagnosticsService({
+    compileScripts,
     session: ssisStudioSession,
     trust: ssisTrust,
     validateClient: ssisHostValidate,

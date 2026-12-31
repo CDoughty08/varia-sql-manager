@@ -349,8 +349,8 @@ export class SsisExecutionRouter {
 }
 
 /**
- * Creates a run-scoped execution transport pinned strictly to a single concrete `ISsisExecutionProvider`
- * instance so mid-run target switches never reroute `stageSnapshot`, `runExecution`, `resume`, `stop`,
+ * Creates a transport pinned to a single concrete `ISsisExecutionProvider`
+ * instance so target switches never reroute `stageSnapshot`, `validatePackage`, `runExecution`, `resume`, `stop`,
  * `controlDataViewer`, `cancel`, `abortStage`, or fallback `restart` to a different provider.
  */
 export function createPinnedExecutionTransport(provider: ISsisExecutionProvider) {
@@ -374,6 +374,9 @@ export function createPinnedExecutionTransport(provider: ISsisExecutionProvider)
     },
     async abortStage(stageId: string, options?: SsisHostRequestOptions): Promise<void> {
       if (provider.abortStage) await provider.abortStage(stageId, options)
+    },
+    validatePackage(params: SsisHostMethods['ssisHost.exec.validate']['params'], options?: SsisHostRequestOptions) {
+      return provider.validatePackage(params, options)
     },
     runExecution(params: SsisHostMethods['ssisHost.exec.run']['params'], options?: SsisHostRequestOptions) {
       return provider.runExecution(params, options)

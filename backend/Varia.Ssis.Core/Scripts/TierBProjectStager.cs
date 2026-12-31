@@ -303,6 +303,7 @@ public static class TierBProjectStager
             ["src/" + glueFile.RelativePath, "src/" + bootstrapperFile.RelativePath],
             shimDllPath,
             refs.Resolved,
+            Path.GetRelativePath(shimDir, Path.Combine(workerOutputDir, workerEntryFileName)),
             shimOutputDir);
         WriteUtf8(shimProjectPath, shimCsproj);
 
@@ -442,7 +443,7 @@ public static class TierBProjectStager
                     public void Main()
                     {
                         var proxyDir = ResolveProxyDirectory();
-                        var delivery = ProxyDeliveryResolver.ResolveFromProxyPath(proxyDir, WorkerAssemblyFileName);
+                        var delivery = ProxyDeliveryResolver.ResolveFromProxyPath(proxyDir, WorkerAssemblyFileName, VariaWorkerDigest.Sha256);
                         var waitForDebugger = string.Equals(
                             Environment.GetEnvironmentVariable("VARIA_SSIS_WAIT_FOR_DEBUGGER"),
                             "1",
@@ -708,7 +709,7 @@ public static class TierBProjectStager
 
                     public ShimComponentAckResponse StartWithBytes(string proxyDirectory, byte[] preExecutePayload)
                     {
-                        var delivery = ProxyDeliveryResolver.ResolveFromProxyPath(proxyDirectory, WorkerAssemblyFileName);
+                        var delivery = ProxyDeliveryResolver.ResolveFromProxyPath(proxyDirectory, WorkerAssemblyFileName, VariaWorkerDigest.Sha256);
                         var waitForDebugger = string.Equals(
                             Environment.GetEnvironmentVariable("VARIA_SSIS_WAIT_FOR_DEBUGGER"),
                             "1",
@@ -1851,6 +1852,16 @@ public static class TierBProjectStager
             $"Shared library '{libPath}' targets [{string.Join(", ", declared)}] which is incompatible with Tier B ({workerTfm}).");
     }
 
+    // The shim pins the worker bytes, including any shared libraries bundled in a single-file
+    // publish. Keep random staging paths and the surrounding Git checkout out of those bytes.
+    private static XElement[] WorkerBuildProperties() =>
+    [
+        new XElement("Deterministic", "true"),
+        new XElement("EnableSourceControlManagerQueries", "false"),
+        new XElement("EnableSourceLink", "false"),
+        new XElement("PathMap", "$(MSBuildProjectDirectory.Replace(',', ',,').Replace('=', '=='))=/_/$(AssemblyName)")
+    ];
+
     private static string GenerateWorkerCsproj(
         string assemblyName,
         string workerTfm,
@@ -1869,7 +1880,7 @@ public static class TierBProjectStager
             new XElement("LangVersion", "latest"),
             new XElement("ImplicitUsings", "enable"),
             new XElement("Nullable", "enable"),
-            new XElement("Deterministic", "true"),
+            WorkerBuildProperties(),
             new XElement("EnableDefaultCompileItems", "false"),
             new XElement("EnableDefaultEmbeddedResourceItems", "false"),
             new XElement("ImportDirectoryBuildProps", "false"),
@@ -1929,6 +1940,7 @@ public static class TierBProjectStager
         IReadOnlyList<string> compileRelativePaths,
         string shimDllPath,
         IReadOnlyList<SsisReferenceAssemblyInfo> ssisRefs,
+        string workerEntryRelativePath,
         string outputDir)
     {
         var propGroup = new XElement(
@@ -1980,6 +1992,28 @@ public static class TierBProjectStager
         }
         root.Add(refGroup);
 
+        // The worker is built (or published as a single EXE) before the shim. Pin that exact
+        // output so a same-named, stale Worker in ProxyPath cannot run after a rebuild.
+        const string digestFile = "src/VariaWorkerDigest.g.cs";
+        root.Add(new XElement(
+            "Target",
+            new XAttribute("Name", "VariaCaptureWorkerHash"),
+            new XAttribute("BeforeTargets", "CoreCompile"),
+            new XElement("GetFileHash",
+                new XAttribute("Files", workerEntryRelativePath),
+                new XAttribute("Algorithm", "SHA256"),
+                new XElement("Output", new XAttribute("TaskParameter", "Hash"), new XAttribute("PropertyName", "_VariaWorkerSha256"))),
+            new XElement("Error",
+                new XAttribute("Condition", "'$(_VariaWorkerSha256)' == ''"),
+                new XAttribute("Text", "Cannot build the Tier B proxy without the worker SHA-256.")),
+            new XElement("WriteLinesToFile",
+                new XAttribute("File", digestFile),
+                new XAttribute("Overwrite", "true"),
+                new XAttribute("WriteOnlyWhenDifferent", "true"),
+                // Escape the semicolon for the MSBuild Lines item list.
+                new XAttribute("Lines", $"namespace {WrapperGenerator.SanitizeNamespace(assemblyName)} {{ internal static class VariaWorkerDigest {{ internal const string Sha256 = \"$(_VariaWorkerSha256)\"%3B }} }}")),
+            new XElement("ItemGroup", new XElement("Compile", new XAttribute("Include", digestFile)))));
+
         // Embed Varia.Ssis.ScriptProxyShim.dll directly into the compiled net472 shim assembly so SSIS
         // (DTExec, Varia.SsisHost, SSISDB) resolves it in-memory via VariaAssemblyResolveBootstrapper without GAC installs.
         var embedTarget = new XElement(
@@ -2011,7 +2045,7 @@ public static class TierBProjectStager
             new XElement("AssemblyName", assemblyName),
             new XElement("LangVersion", "latest"),
             new XElement("Nullable", "enable"),
-            new XElement("Deterministic", "true"),
+            WorkerBuildProperties(),
             new XElement("EnableDefaultCompileItems", "false"),
             new XElement("EnableDefaultEmbeddedResourceItems", "false"),
             new XElement("ImportDirectoryBuildProps", "false"),

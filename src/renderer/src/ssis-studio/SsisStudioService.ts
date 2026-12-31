@@ -53,6 +53,7 @@ import { SsisExecutionController, type ExecutionScopeFilter } from './services/e
 import { indexPackageExecutablesMeta, SsisExecutionEventReducer } from './services/execution-reducer'
 import { getExpressionScope } from './services/expression-scope'
 import { PackageLinkLock } from './services/package-link-lock'
+import { confirmScriptSaves } from './services/script-saves'
 import { SsisRemoteAndPluginsController } from './services/remote-and-plugins'
 import { SsisSearchAndLibrariesController } from './services/search-and-libraries'
 import {
@@ -106,6 +107,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
 
   readonly context: ExternalStore<SsisStudioContextState>
   readonly dirtyCloseGuard: SsisDirtyCloseGuard
+  readonly confirmScriptSaves: (packageId: string, action: 'run' | 'validate', current: () => boolean) => Promise<boolean>
   readonly packageLinks = new PackageLinkLock(notice => this.showNotice(notice), (packageId, link) => this.connPkgCtrl.savingPackage(packageId, link))
 
   constructor(
@@ -178,6 +180,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       emitSolutionClosed: event => { for (const listener of [...this.solutionClosedListeners]) listener(event) }
     }
 
+    this.confirmScriptSaves = (packageId, action, current) => confirmScriptSaves(host, packageId, action, current)
     this.execReducer = new SsisExecutionEventReducer({
       isWorkspaceEverOpened: () => this.workspaceEverOpened,
       trackLocalLongRun: (runId, pkgName) => this.executionCtrl.trackLocalLongRun(runId, pkgName),

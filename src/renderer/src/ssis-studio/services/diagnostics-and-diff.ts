@@ -25,6 +25,7 @@ import type {
   SsisListExtensionsInput
 } from '../../../../shared/ssis-studio/extensions'
 import type { SsisProjectEnvPreview } from '../env-matrix-merge'
+import { requireSavedScripts } from './script-saves'
 import { unwrap, type SsisPackageDiagnosticsState, type SsisServiceHost } from './types'
 
 /**
@@ -117,6 +118,7 @@ export class SsisDiagnosticsAndDiffController {
     }
     this.patchPackageDiagnostics(packageId, { validating: true, validationSummary: undefined })
     try {
+      requireSavedScripts(this.host.getSnapshot(), packageId)
       const result = unwrap(await ssis.validatePackage({ packageId }))
       if (!this.host.isDisposed() && this.validateGenByPackage.get(packageId) === gen) {
         if (!result.supported) {

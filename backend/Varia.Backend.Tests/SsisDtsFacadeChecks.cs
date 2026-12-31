@@ -344,6 +344,27 @@ internal static class SsisDtsFacadeChecks
             result.Events.Any(e => e.Message.Contains("TierA computed 42", StringComparison.Ordinal)),
             "Tier A Script Task Dts.Events.FireInformation surfaced in execution telemetry");
 
+        // Use the same extensionless BinaryItem key as the in-memory project built for Run Package.
+        ExternalizedScriptStore.InjectCompiledScript(pkg, scriptExec.DtsId, [], File.ReadAllBytes(tierAScriptDll), scriptProject.ProjectName);
+        pkg.Variables.Single(v => v.ObjectName == "SeedNum").Value = "-21";
+        var embedded = ScriptTaskProjectCodec.Read(scriptExec);
+        embedded.BinaryItems.Insert(0, new SsisScriptBinaryItem("Helper.dll", [1]));
+        embedded.BinaryItems.Add(new SsisScriptBinaryItem("bin/VariaScriptEntry.dll", [1]));
+        ScriptTaskProjectCodec.Write(scriptExec, embedded);
+        var staged = DtsxSerializer.Parse(DtsxSerializer.Write(pkg));
+        var failed = await executor.ExecutePackageAsync(staged, new SsisExecutionOptions { WorkspaceTrusted = true });
+        check(!failed.Succeeded && failed.Events.Any(e => e.Message.Contains("TierA computed -42", StringComparison.Ordinal))
+            && failed.Events.Any(e => e.Message.Contains("Dts.TaskResult = Failure", StringComparison.Ordinal)),
+            $"A staged Script Task runs, reports FireInformation and fails the package on Dts.TaskResult = Failure: {failed.Message}");
+
+        var proxy = ScriptTaskProjectCodec.Read(staged.Executables.Single());
+        proxy.BinaryItems.Add(new SsisScriptBinaryItem(proxy.ProjectName + ".Worker.exe", [1]));
+        ScriptTaskProjectCodec.Write(staged.Executables.Single(), proxy);
+        var unsupported = await executor.ExecutePackageAsync(staged, new SsisExecutionOptions { WorkspaceTrusted = true });
+        check(!unsupported.Succeeded && unsupported.Message.Contains("framework-dependent worker", StringComparison.Ordinal)
+            && !unsupported.Events.Any(e => e.Message.Contains("TierA computed", StringComparison.Ordinal)),
+            "Local .NET refuses a self-contained Windows worker without running the proxy under its VSTA key");
+
         // Untrusted workspace must fail closed on Tier A Script Task execution.
         var untrustedResult = await executor.ExecutePackageAsync(pkg, new SsisExecutionOptions
         {
@@ -1347,7 +1368,7 @@ internal static class SsisDtsFacadeChecks
                         Dts.Variables["User::TierAResult"].Value = doubled;
                         var fireAgain = true;
                         Dts.Events.FireInformation(0, "ScriptMain", "TierA computed " + doubled, null, 0, ref fireAgain);
-                        Dts.TaskResult = (int)ScriptResults.Success;
+                        Dts.TaskResult = (int)(seed < 0 ? ScriptResults.Failure : ScriptResults.Success);
                     }
                 }
             }

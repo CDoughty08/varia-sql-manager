@@ -509,6 +509,9 @@ static class SsisScriptProxyProtocolChecks
 
             var shimGlue = File.ReadAllText(Path.Combine(Path.GetDirectoryName(staged.ShimProjectFilePath)!, "src", "ComponentProxy.g.cs"));
             var shimCsproj = File.ReadAllText(staged.ShimProjectFilePath);
+            check(shimGlue.Contains("ResolveFromProxyPath(proxyDirectory, WorkerAssemblyFileName, VariaWorkerDigest.Sha256)")
+                && shimCsproj.Contains("SC_TransformNet11.Worker.dll"),
+                "Tier B Script Component verifies the deployed DLL against its compiled worker SHA-256 before launch");
             var shimBootstrapper = Path.Combine(Path.GetDirectoryName(staged.ShimProjectFilePath)!, "src", "VariaAssemblyResolveBootstrapper.g.cs");
             check(shimGlue.Contains("ProxyProcessHost.StartAndConnect")
                 && shimGlue.Contains("ShimMessageKind.ComponentPreExecute")
@@ -540,6 +543,8 @@ static class SsisScriptProxyProtocolChecks
             var stagedSharedProj = File.ReadAllText(staged.SharedLibraries[0].StagedProjectPath);
             check(!stagedSharedProj.Contains("EvilBeforeBuild") && !stagedSharedProj.Contains("evil.targets"),
                 "Staged shared library .csproj contains zero user MSBuild targets/imports");
+            check(stagedSharedProj.Contains("<PathMap>") && stagedSharedProj.Contains("<EnableSourceControlManagerQueries>false"),
+                "Tier B shared libraries bundled with a worker also exclude staging paths and Git metadata");
 
             // Self-Contained (win-x64) Tier B staging: emits win-x64 + SelfContained + PublishSingleFile + IncludeNativeLibrariesForSelfExtract
             // while preserving MSBuild hardening, and generates .exe direct-launch shim glue.
@@ -610,6 +615,15 @@ static class SsisScriptProxyProtocolChecks
                 "Self-Contained Tier B worker .csproj emits win-x64 single-file publish props with distinct OutputPath != PublishDir while preserving all MSBuild hardening flags");
 
             var scTaskGlue = File.ReadAllText(Path.Combine(Path.GetDirectoryName(scStaged.ShimProjectFilePath)!, "src", "ScriptMain.g.cs"));
+            var scShimXml = System.Xml.Linq.XDocument.Load(scStaged.ShimProjectFilePath);
+            var hashTarget = scShimXml.Descendants("GetFileHash").SingleOrDefault()?.Parent;
+            var scWorkerFile = (string?)hashTarget?.Element("GetFileHash")?.Attribute("Files");
+            check(scTaskGlue.Contains("ResolveFromProxyPath(proxyDir, WorkerAssemblyFileName, VariaWorkerDigest.Sha256)")
+                && (string?)hashTarget?.Attribute("BeforeTargets") == "CoreCompile"
+                && (string?)hashTarget?.Descendants("Compile").SingleOrDefault()?.Attribute("Include") == "src/VariaWorkerDigest.g.cs"
+                && scWorkerFile == Path.GetRelativePath(Path.GetDirectoryName(scStaged.ShimProjectFilePath)!,
+                    Path.Combine(scStaged.WorkerOutputDir, "ST_SelfContainedTask.Worker.exe")),
+                "Tier B Script Task verifies the deployed EXE against the final single-file publish output");
             check(scTaskGlue.Contains("WorkerAssemblyFileName = \"ST_SelfContainedTask.Worker.exe\"")
                 && scTaskGlue.Contains("SelfContainedWorker = true")
                 && scTaskGlue.Contains("IsSelfContained = SelfContainedWorker")
@@ -1088,59 +1102,62 @@ static class SsisScriptProxyProtocolChecks
 
                 public sealed class OfflineDemoTask : VariaScriptTask
                 {
+                    private static string SourceFile([System.Runtime.CompilerServices.CallerFilePath] string path = "") => path;
+
                     public override ScriptTaskResult Execute(SsisTaskContext context)
                     {
-                        context.Events.FireInformation(0, "OfflineDemoTask", "Compiled completely offline");
+                        context.Events.FireInformation(0, "OfflineDemoTask", SourceFile());
                         return ScriptTaskResult.Success;
                     }
                 }
                 """);
 
-            var staged = TierBProjectStager.Stage(new TierBStagingRequest(
-                SolutionRoot: solRoot,
-                StagingRoot: stageRoot,
-                SourcePath: "scripts/PkgOffline/OfflineWorkerTask",
-                TargetServerVersion: SsisTargetServerVersion.SqlServer2022,
-                BundledSdkDir: sdkDir));
+            TierBStagingResult BuildWorker()
+            {
+                var worker = TierBProjectStager.Stage(new TierBStagingRequest(
+                    SolutionRoot: solRoot,
+                    StagingRoot: stageRoot,
+                    SourcePath: "scripts/PkgOffline/OfflineWorkerTask",
+                    TargetServerVersion: SsisTargetServerVersion.SqlServer2022,
+                    BundledSdkDir: sdkDir));
 
-            var (restoreCode, restoreOut) = RunDotnet(
-                staged.StagingDir,
-                nugetPackagesDir,
-                "restore",
-                staged.WorkerProjectFilePath,
-                "--configfile",
-                staged.NuGetConfigPath,
-                "--nologo",
-                "-nodeReuse:false",
-                "/p:ImportDirectoryBuildProps=false",
-                "/p:ImportDirectoryBuildTargets=false",
-                "/p:ImportDirectoryPackagesProps=false");
-            check(restoreCode == 0, $"Offline Tier B dotnet restore succeeded from bundled Varia.Ssis.ScriptSdk.nupkg (exit={restoreCode}): {restoreOut}");
+                var (restoreCode, restoreOut) = RunDotnet(
+                    worker.StagingDir, nugetPackagesDir, "restore", worker.WorkerProjectFilePath,
+                    "--configfile", worker.NuGetConfigPath, "--nologo", "-nodeReuse:false",
+                    "/p:ImportDirectoryBuildProps=false", "/p:ImportDirectoryBuildTargets=false", "/p:ImportDirectoryPackagesProps=false");
+                check(restoreCode == 0, $"Offline Tier B dotnet restore succeeded from bundled Varia.Ssis.ScriptSdk.nupkg (exit={restoreCode}): {restoreOut}");
 
-            var (buildCode, buildOut) = RunDotnet(
-                staged.StagingDir,
-                nugetPackagesDir,
-                "build",
-                staged.WorkerProjectFilePath,
-                "-c",
-                "Release",
-                "--no-restore",
-                "--nologo",
-                "-nodeReuse:false",
-                "/p:RunAnalyzers=false",
-                "/p:RunAnalyzersDuringBuild=false",
-                "/p:UseSharedCompilation=false",
-                "/p:ImportDirectoryBuildProps=false",
-                "/p:ImportDirectoryBuildTargets=false",
-                "/p:ImportDirectoryPackagesProps=false");
-            check(buildCode == 0, $"Offline Tier B dotnet build succeeded cleanly (exit={buildCode}): {buildOut}");
+                var (buildCode, buildOut) = RunDotnet(
+                    worker.StagingDir, nugetPackagesDir, "build", worker.WorkerProjectFilePath,
+                    "-c", "Release", "--no-restore", "--nologo", "-nodeReuse:false",
+                    "/p:RunAnalyzers=false", "/p:RunAnalyzersDuringBuild=false", "/p:UseSharedCompilation=false",
+                    "/p:ImportDirectoryBuildProps=false", "/p:ImportDirectoryBuildTargets=false", "/p:ImportDirectoryPackagesProps=false");
+                check(buildCode == 0, $"Offline Tier B dotnet build succeeded cleanly (exit={buildCode}): {buildOut}");
+                return worker;
+            }
 
+            var staged = BuildWorker();
             var inspection = TierBProjectStager.InspectBuildOutput(staged.WorkerOutputDir, staged.VstaProjectName);
             check(!string.IsNullOrWhiteSpace(inspection.WorkerSha256Hex)
                 && inspection.WorkerSha256Hex.Length == 64
                 && inspection.WorkerAssemblyBytes.Length > 0
                 && inspection.CompanionFileCount >= 1,
                 $"TierBProjectStager.InspectBuildOutput verified compiled Tier B worker assembly ({inspection.WorkerSha256Hex[..12]}, {inspection.CompanionFileCount} companions)");
+
+            var rebuilt = BuildWorker();
+            var second = TierBProjectStager.InspectBuildOutput(rebuilt.WorkerOutputDir, rebuilt.VstaProjectName);
+            check(rebuilt.StagingDir != staged.StagingDir && second.WorkerAssemblyBytes.AsSpan().SequenceEqual(inspection.WorkerAssemblyBytes),
+                "Independent Tier B builds of unchanged source produce byte-identical workers in different staging folders");
+
+            // Exercise the shim's actual pre-compile target without requiring Windows SSIS references.
+            var (hashCode, hashOut) = RunDotnet(
+                staged.StagingDir, nugetPackagesDir, "msbuild", staged.ShimProjectFilePath,
+                "-t:VariaCaptureWorkerHash", "-nologo", "-nodeReuse:false",
+                "/p:ImportDirectoryBuildProps=false", "/p:ImportDirectoryBuildTargets=false", "/p:ImportDirectoryPackagesProps=false");
+            var digestFile = Path.Combine(Path.GetDirectoryName(staged.ShimProjectFilePath)!, "src", "VariaWorkerDigest.g.cs");
+            check(hashCode == 0 && File.Exists(digestFile)
+                && File.ReadAllText(digestFile).Contains($"const string Sha256 = \"{inspection.WorkerSha256Hex}\";", StringComparison.OrdinalIgnoreCase),
+                $"The shim build pins the exact SHA-256 of the freshly compiled worker (exit={hashCode}): {hashOut}");
         }
         finally
         {

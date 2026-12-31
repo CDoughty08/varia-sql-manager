@@ -60,7 +60,8 @@ public static class IspacBuilder
             request.CompiledScripts,
             request.CleanGitStripDesignTime,
             crypto ?? SsisPasswordCryptoProvider.LargePackageInstance,
-            request.AllowUserKeyForLocalHost);
+            request.AllowUserKeyForLocalHost,
+            request.ScriptTarget);
 
         WriteDeterministicOpcArchive(
             outputStream,
@@ -248,7 +249,8 @@ public static class IspacBuilder
         IReadOnlyList<IspacCompiledScriptInput>? compiledScripts,
         bool cleanGitStripDesignTime,
         ISsisPasswordCrypto passwordCrypto,
-        bool allowUserKeyForLocalHost = false)
+        bool allowUserKeyForLocalHost = false,
+        ScriptExecutionTarget? scriptTarget = null)
     {
         var canonicalRoot = SsisPathGuard.CanonicalizeRoot(solutionRoot);
         var resolvedProjectPath = SsisPathGuard.ResolveContainedPath(canonicalRoot, projectPath);
@@ -430,16 +432,18 @@ public static class IspacBuilder
             }
 
             // Inject compiled Tier A & Tier B binaries strictly into this in-memory staged DtsxPackage copy.
-            var injectedForPackage = false;
-            if (scriptsByPackage.TryGetValue(pkgFileName, out var packageScripts))
+            var packageScripts = scriptsByPackage.GetValueOrDefault(pkgFileName);
+            var injectedForPackage = packageScripts is { Count: > 0 };
+            if (scriptTarget is { } executionTarget)
+            {
+                PrepareScriptsForExecution(canonicalRoot, pkgFull, pkg, packageScripts, executionTarget, inspectedScripts);
+            }
+            else if (packageScripts is not null)
             {
                 foreach (var scriptInput in packageScripts)
-                {
                     InjectCompiledScriptIntoStagedPackage(canonicalRoot, pkgFull, pkg, scriptInput);
-                    injectedCount++;
-                    injectedForPackage = true;
-                }
             }
+            injectedCount += packageScripts?.Count ?? 0;
 
             var saveMode = cleanGitStripDesignTime ? DtsxSaveMode.CleanGit : DtsxSaveMode.MixedTeam;
             string finalPkgXml;
@@ -846,6 +850,68 @@ public static class IspacBuilder
         }
 
         return SsisXml.WriteCanonical(SsisXml.CreateCanonicalDocument(root));
+    }
+
+    // Run and Validate must inspect the actual snapshot. An old embedded DLL is not a fallback
+    // for a failed external build, and an empty ScriptProject can silently succeed in ManagedDTS.
+    public static void PrepareScriptsForExecution(
+        string canonicalRoot,
+        string packagePath,
+        DtsxPackage package,
+        IReadOnlyList<IspacCompiledScriptInput>? inputs,
+        ScriptExecutionTarget target,
+        IReadOnlyList<SsisPackageScriptEntry>? inspected = null)
+    {
+        var scripts = inspected ?? ExternalizedScriptStore.InspectPackageScripts(canonicalRoot, packagePath, package);
+        var packageName = Path.GetFileName(packagePath);
+        foreach (var script in scripts)
+        {
+            var compiled = inputs?.FirstOrDefault(item =>
+                item.PackageName.Equals(packageName, StringComparison.OrdinalIgnoreCase)
+                && item.TargetId.Equals(script.TargetId, StringComparison.OrdinalIgnoreCase));
+            if (compiled is not null && compiled.CompiledAssemblyBytes.Length > 0)
+            {
+                // ManagedDTS skips even a compiled Script Task without a nonempty ProjectItem.
+                // Supply a placeholder instead of sending external source files to an execution host.
+                IReadOnlyList<SsisScriptSourceItem> items = script.Kind == SsisScriptKind.ScriptTask
+                    ? [new("ScriptMain.cs", "// Compiled for this run.")]
+                    : [];
+                InjectCompiledScriptIntoStagedPackage(canonicalRoot, packagePath, package, compiled with { Sources = items });
+            }
+            else if (compiled is not null || script.Externalized || script.IsLinked || !script.HasBinary
+                || !string.IsNullOrWhiteSpace(script.Binding?.SourcePath))
+            {
+                throw new SsisCoreException(SsisErrorCodes.ScriptFormatError,
+                    $"Script '{script.DisplayName}' in '{packageName}' has no current compiled assembly. Open the script, save it and build it before running or validating.");
+            }
+
+            var (task, component, _) = ExternalizedScriptStore.LocateScriptTarget(package, script.TargetId);
+            if (compiled is not null &&
+                (task?.RawObjectData?.DescendantsAndSelf().Attributes().Any(a => a.Name.LocalName.Equals("TierBAssemblyPath", StringComparison.OrdinalIgnoreCase)) == true
+                 || task?.PropertyExpressions.Any(p => p.Name.Equals("TierBAssemblyPath", StringComparison.OrdinalIgnoreCase)) == true
+                 || component?.Properties.Any(p => p.Name.Equals("TierBAssemblyPath", StringComparison.OrdinalIgnoreCase)) == true))
+                throw new SsisCoreException(SsisErrorCodes.ScriptFormatError,
+                    $"Script '{script.DisplayName}' in '{packageName}' overrides the compiled assembly. Remove TierBAssemblyPath before running or validating.");
+
+            // The .NET runner also supports legacy packages containing just a separately named DLL.
+            var local = target == ScriptExecutionTarget.LocalDotNet;
+            if (task is not null && ScriptTaskProjectCodec.TryRead(task, out var project)
+                && (local || project.ProjectItems.Any(item => !string.IsNullOrWhiteSpace(item.Content)))
+                && project.BinaryItems.Any(item => IsEntryAssembly(item, project.ProjectName, local))) continue;
+            if (component is not null && ScriptComponentCodec.TryRead(component, out var flow)
+                && flow.BinaryItems.Any(item => IsEntryAssembly(item, flow.VstaProjectName, local))) continue;
+
+            throw new SsisCoreException(SsisErrorCodes.ScriptFormatError,
+                $"Script '{script.DisplayName}' in '{packageName}' has an incomplete script project. Open the script and rebuild it before running or validating.");
+        }
+    }
+
+    private static bool IsEntryAssembly(SsisScriptBinaryItem item, string project, bool local)
+    {
+        var file = Path.GetFileName(item.Name.Replace('\\', '/'));
+        return item.Bytes.Length > 0 && (file.Equals(project, StringComparison.OrdinalIgnoreCase)
+            || file.Equals(project + ".dll", StringComparison.OrdinalIgnoreCase)
+            || (local && file.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)));
     }
 
     private static void InjectCompiledScriptIntoStagedPackage(
