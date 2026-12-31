@@ -630,6 +630,16 @@ internal sealed class DatabaseIndex
     /// <summary>The store generation this copy is (loaded from, or saved as), or -1.</summary>
     public long Generation => Interlocked.Read(ref generation);
 
+    /// <summary>The newer SQL Server generation a cold search found. A check must verify that copy, since
+    /// keeping this one even with an unchanged fingerprint would leave its cold blocks unreachable.</summary>
+    private long supersededBy;
+    internal long SupersededBy
+    {
+        get => Volatile.Read(ref supersededBy);
+        set => Volatile.Write(ref supersededBy, value);
+    }
+    internal bool Superseded => SupersededBy > Generation && Generation > 0;
+
     private long lastBytes;
     /// <summary>The bytes this unit last stored or attempted on disk, so admission can predict a whole read's disk room; 0 when
     /// unknown. Kept directly on the unit so <see cref="IndexStore.Load"/> does not materialize <see cref="Stub"/> before callers
@@ -666,6 +676,7 @@ internal sealed class DatabaseIndex
     /// written to the new file, when saving is on). Prevents eviction before the re-announce lands or when saving is off.</summary>
     internal void ResetDiskCopy()
     {
+        SupersededBy = 0;
         Interlocked.Exchange(ref generation, -1);
         Interlocked.Exchange(ref goneCause, 0);
         Volatile.Write(ref diskCopy, (int)IndexDiskCopy.None);

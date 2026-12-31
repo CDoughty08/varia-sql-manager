@@ -414,8 +414,8 @@ internal static partial class ActionSql
 
     /// <summary>One statement per kind and band, run in the object's database: the object's row (its subtype's columns as
     /// ScriptPreflight.Subtype reads them, its owner, permissions and a name collision), then at most @take tables whose
-    /// foreign keys reference it, then at most @take schema-bound modules over it. Execute passes @take 0.</summary>
-    public static string Object(string kind, int band)
+    /// foreign keys reference it, then at most @take schema-bound modules over it. Only Delete previews need dependents.</summary>
+    public static string Object(string kind, int band, bool includeDependents = true)
     {
         var render = new SqlRender(band);
         var subtype = kind switch
@@ -432,16 +432,20 @@ internal static partial class ActionSql
             "view" => "JOIN sys.all_views AS v ON v.object_id = o.object_id ",
             _ => ""
         };
-        return "DECLARE @id int = (SELECT o.object_id FROM sys.all_objects AS o JOIN sys.schemas AS s ON s.schema_id = o.schema_id WHERE s.name = @schema AND o.name = @name AND o.type IN ("
+        var facts = "DECLARE @id int = (SELECT o.object_id FROM sys.all_objects AS o JOIN sys.schemas AS s ON s.schema_id = o.schema_id WHERE s.name = @schema AND o.name = @name AND o.type IN ("
             + Types(kind) + "));\n"
             + "SELECT o.object_id AS object_id, o.type AS object_type, o.is_ms_shipped AS is_ms_shipped, " + subtype + "op.name AS owner_name, " + Checks + " "
-            + "FROM sys.all_objects AS o JOIN sys.schemas AS s ON s.schema_id = o.schema_id " + join + Owner + "WHERE o.object_id = @id;\n"
+            + "FROM sys.all_objects AS o JOIN sys.schemas AS s ON s.schema_id = o.schema_id " + join + Owner + "WHERE o.object_id = @id;\n";
+        // TOP (0) still checks SELECT permission on the dependency catalog.
+        if (!includeDependents) return facts;
+        return facts
             + "SELECT TOP (@take) ps.name AS schema_name, po.name AS object_name, fk.name AS dependent_name FROM sys.foreign_keys AS fk "
             + "JOIN sys.objects AS po ON po.object_id = fk.parent_object_id JOIN sys.schemas AS ps ON ps.schema_id = po.schema_id "
             + "WHERE fk.referenced_object_id = @id AND fk.parent_object_id <> @id ORDER BY ps.name, po.name, fk.name;\n"
-            + "SELECT TOP (@take) rs.name AS schema_name, ro.name AS object_name, ro.type AS object_type FROM (SELECT DISTINCT d.referencing_id FROM sys.sql_expression_dependencies AS d "
+            + "BEGIN TRY\nSELECT TOP (@take) rs.name AS schema_name, ro.name AS object_name, ro.type AS object_type FROM (SELECT DISTINCT d.referencing_id FROM sys.sql_expression_dependencies AS d "
             + "JOIN sys.sql_modules AS m ON m.object_id = d.referencing_id WHERE d.referenced_id = @id AND d.referencing_id <> @id AND m.is_schema_bound = 1) AS r "
-            + "JOIN sys.objects AS ro ON ro.object_id = r.referencing_id JOIN sys.schemas AS rs ON rs.schema_id = ro.schema_id ORDER BY rs.name, ro.name;";
+            + "JOIN sys.objects AS ro ON ro.object_id = r.referencing_id JOIN sys.schemas AS rs ON rs.schema_id = ro.schema_id ORDER BY rs.name, ro.name;\n"
+            + "END TRY\nBEGIN CATCH\nIF ERROR_NUMBER() NOT IN (229, 262, 297, 300) THROW;\nSELECT CONVERT(bit, 1) AS [refused];\nEND CATCH;";
     }
 
     /// <summary>A session uses a database when it is in it or has a transaction there: SET SINGLE_USER WITH ROLLBACK IMMEDIATE ends
@@ -885,7 +889,11 @@ internal static partial class ActionSql
             yield return (template + " (bound by id)", LintExecutable(Executable(new PlannedStatement(template, "master", ["x"], Bound: new(1, Rename: true))), template, bound: true, idOnly: true));
         for (var band = ExplorerCatalog.MinBand; band <= ExplorerCatalog.MaxBand; band++)
         {
-            foreach (var kind in new[] { "table", "view", "procedure", "function" }) yield return (kind + " band " + band, LintCatalog(Object(kind, band), band, database: true));
+            foreach (var kind in new[] { "table", "view", "procedure", "function" })
+            {
+                yield return (kind + " band " + band, LintCatalog(Object(kind, band), band, database: true));
+                yield return (kind + " facts band " + band, LintCatalog(Object(kind, band, includeDependents: false), band, database: true));
+            }
             yield return ("database band " + band, LintCatalog(Database, band, database: false));
         }
         yield return ("database state", LintCatalog(DatabaseState, ExplorerCatalog.MaxBand, database: false));
