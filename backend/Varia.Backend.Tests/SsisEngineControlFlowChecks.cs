@@ -516,6 +516,8 @@ internal static class SsisEngineControlFlowChecks
                 MakeExpressionTask("ExprFalse", "@[User::BranchB] = 1"),
                 MakeExpressionTask("AndJoin", "@[User::Trace] = @[User::Trace] + \"AND,\""),
                 MakeExpressionTask("OrJoin", "@[User::Trace] = @[User::Trace] + \"OR,\""),
+                MakeExpressionTask("DefaultJoin", "@[User::Trace] = @[User::Trace] + \"DEFAULT,\""),
+                MakeExpressionTask("BlockedJoin", "@[User::Trace] = @[User::Trace] + \"BLOCKED,\""),
                 new DtsxExecutable
                 {
                     ObjectName = "DisabledTask",
@@ -540,6 +542,10 @@ internal static class SsisEngineControlFlowChecks
                 // OR join: ExprTrue succeeded, ExprFalse skipped -> OR join MUST run!
                 new DtsxPrecedenceConstraint { From = "ExprTrue", To = "OrJoin", Value = 0, LogicalAnd = false },
                 new DtsxPrecedenceConstraint { From = "ExprFalse", To = "OrJoin", Value = 0, LogicalAnd = false },
+                new DtsxPrecedenceConstraint { From = "ExprTrue", To = "DefaultJoin" },
+                new DtsxPrecedenceConstraint { From = "ExprFalse", To = "DefaultJoin" },
+                new DtsxPrecedenceConstraint { From = "ExprTrue", To = "BlockedJoin", LogicalAnd = true },
+                new DtsxPrecedenceConstraint { From = "ExprFalse", To = "BlockedJoin", LogicalAnd = true },
             },
         };
 
@@ -559,6 +565,8 @@ internal static class SsisEngineControlFlowChecks
             "DAG executes Success, Failure, Completion, ExpressionAndConstraint, Logical AND, Logical OR, and skips Disabled tasks");
         check(Equals(dagRes.FinalVariables["User::BranchA"], 1) && Equals(dagRes.FinalVariables["User::BranchB"], 0),
             "Precedence constraint expression gates BranchA=1 and skips BranchB=0");
+        check(trace.Contains("DEFAULT,", StringComparison.Ordinal) && !trace.Contains("BLOCKED,", StringComparison.Ordinal),
+            "With only one upstream branch satisfied, omitted LogicalAnd runs the join and explicit True skips it");
 
         // 2. Sequence Container with scoped variable shadowing + ForLoop Container
         var loopPkg = new DtsxPackage

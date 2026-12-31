@@ -1551,7 +1551,8 @@ public sealed class SsisEngineExecutor
         for (var i = 0; i < incomingConstraints.Count; i++)
         {
             var c = incomingConstraints[i];
-            var isAnd = c.LogicalAnd ?? true;
+            // SSIS omits LogicalAnd for OR constraints. Only an explicit True joins the AND group.
+            var isAnd = c.LogicalAnd == true;
             if (isAnd) hasAndGroup = true;
             else hasOrGroup = true;
 

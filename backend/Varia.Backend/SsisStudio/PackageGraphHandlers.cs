@@ -473,7 +473,7 @@ internal static class PackageGraphMapper
             Value: ConstraintValueToString(pc.Value),
             EvalOp: ConstraintEvalOpToString(pc.EvalOp),
             Expression: pc.Expression,
-            LogicalAnd: pc.LogicalAnd ?? true,
+            LogicalAnd: pc.LogicalAnd == true,
             Disabled: pc.Disabled);
     }
 
@@ -967,7 +967,9 @@ internal static class PackageGraphMapper
             target.Value = ConstraintValueToInt(dto.Value);
             target.EvalOp = ConstraintEvalOpToInt(dto.EvalOp);
             target.Expression = string.IsNullOrWhiteSpace(dto.Expression) ? null : dto.Expression;
-            target.LogicalAnd = dto.LogicalAnd ? null : false; // True/omitted is canonical AND; False is explicit OR
+            // SSIS writes True for AND and omits LogicalAnd for OR. Keep an existing explicit False on unrelated edits.
+            if (target.LogicalAnd.GetValueOrDefault() != dto.LogicalAnd)
+                target.LogicalAnd = dto.LogicalAnd ? true : null;
             target.Disabled = dto.Disabled;
 
             result.Add(target);

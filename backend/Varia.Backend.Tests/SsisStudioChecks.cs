@@ -44,6 +44,7 @@ internal static class SsisStudioChecks
         await CheckRealGoldenEncryptedProjectsAsync(check, json);
         await CheckPathGuardDefenseInDepthAsync(check, json);
         await CheckConnectionsAndTestServiceAsync(check, json);
+        await CheckConstraintJoinsAsync(check, json);
         await CheckPackageGraphAndCleanGitSeparationAsync(check, json);
         await CheckOutsideChangesAsync(check, json);
         await CheckWinFormsPackageXmlHandlersAsync(check, json);
@@ -321,22 +322,19 @@ internal static class SsisStudioChecks
         }
     }
 
+    private static string FixtureRoot()
+    {
+        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
+        {
+            var candidate = Path.Combine(dir.FullName, "tests", "fixtures", "ssis");
+            if (Directory.Exists(candidate)) return candidate;
+        }
+        throw new DirectoryNotFoundException("Could not locate tests/fixtures/ssis.");
+    }
+
     private static async Task CheckRealGoldenEncryptedProjectsAsync(Action<bool, string> check, JsonSerializerOptions json)
     {
-        var dir = AppContext.BaseDirectory;
-        string? fixtureRoot = null;
-        while (dir is not null)
-        {
-            var candidate = Path.Combine(dir, "tests", "fixtures", "ssis", "encrypted");
-            if (Directory.Exists(candidate)) { fixtureRoot = candidate; break; }
-            dir = Directory.GetParent(dir)?.FullName;
-        }
-        if (fixtureRoot is null)
-        {
-            check(false, "could not locate tests/fixtures/ssis/encrypted");
-            return;
-        }
-
+        var fixtureRoot = Path.Combine(FixtureRoot(), "encrypted");
         using var dispatcher = new SsisStudioDispatcher();
         var temp3des = Path.Combine(Path.GetTempPath(), "varia-ssis-3des-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(temp3des);
@@ -994,6 +992,43 @@ internal static class SsisStudioChecks
         finally { try { Directory.Delete(tempDir, true); } catch { } }
     }
 
+    private static async Task CheckConstraintJoinsAsync(Action<bool, string> check, JsonSerializerOptions json)
+    {
+        // Saved by SSIS 17 Application.SaveToXml. Both waits for Left and Right, Either needs only one.
+        var root = Directory.CreateTempSubdirectory("varia-ssis-joins-");
+        try
+        {
+            var path = Path.Combine(root.FullName, "Precedence.dtsx");
+            File.Copy(Path.Combine(FixtureRoot(), "Precedence.dtsx"), path);
+            using var dispatcher = new SsisStudioDispatcher();
+            async Task<T> Send<T>(string method, object args) =>
+                (T)await dispatcher.DispatchAsync(method, JsonSerializer.SerializeToElement(args, json), json, CancellationToken.None);
+            Task<SsisStudioLoadPackageGraphResult> Load() =>
+                Send<SsisStudioLoadPackageGraphResult>("ssisStudio.loadPackageGraph", new SsisStudioLoadPackageGraphArgs(root.FullName, path));
+            Task<SsisStudioSavePackageGraphResult> Save(SsisStudioLoadPackageGraphResult graph) =>
+                Send<SsisStudioSavePackageGraphResult>("ssisStudio.savePackageGraph", new SsisStudioSavePackageGraphArgs(
+                    root.FullName, path, graph.Executables, graph.PrecedenceConstraints, graph.EventHandlers, BaseSha256: graph.FileSha256));
+
+            var graph = await Load();
+            var expected = DtsxSerializer.Parse(File.ReadAllText(path));
+            const string description = "Changed description";
+            expected.Executables.Single(e => e.ObjectName == "Left").Description = description;
+            graph = graph with { Executables = graph.Executables.Select(e => e.ObjectName == "Left" ? e with { Description = description } : e).ToList() };
+            await Save(graph);
+            check(File.ReadAllText(path) == DtsxSerializer.Write(expected, DtsxSaveMode.MixedTeam),
+                "saving a description alone preserves the SSIS 17 package's AND and OR constraints in canonical XML");
+            check(graph.PrecedenceConstraints.Count == 4 && graph.PrecedenceConstraints.All(c => c.LogicalAnd == (c.ToRefId == @"Package\Both")),
+                "the canvas reads explicit True as AND and missing LogicalAnd as OR");
+
+            graph = await Load();
+            await Save(graph with { PrecedenceConstraints = graph.PrecedenceConstraints.Select(c => c with { LogicalAnd = !c.LogicalAnd }).ToList() });
+            var constraints = DtsxSerializer.Parse(File.ReadAllText(path)).PrecedenceConstraints;
+            check(constraints.Count == 4 && constraints.All(c => c.To == @"Package\Either" ? c.LogicalAnd == true : c.LogicalAnd is null),
+                "changing the joins writes explicit True for AND and omits LogicalAnd for OR");
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
     private static async Task CheckPackageGraphAndCleanGitSeparationAsync(Action<bool, string> check, JsonSerializerOptions json)
     {
         var tempDir = Path.Combine(Path.GetTempPath(), "varia-ssis-graph-" + Guid.NewGuid().ToString("N"));
@@ -1120,6 +1155,8 @@ internal static class SsisStudioChecks
                 "savePackageGraph persists new executable and returns count");
 
             var savedXml = File.ReadAllText(pkgPath);
+            check(DtsxSerializer.Parse(savedXml).PrecedenceConstraints is [{ LogicalAnd: false }],
+                "a Clean Git save keeps an existing explicit False on an unchanged OR constraint");
             check(savedXml.Contains("usp_TruncateStaging", StringComparison.Ordinal),
                 "savePackageGraph losslessly preserves existing <DTS:ObjectData> SQLTask payload");
             check(savedXml.Contains("Send Summary Email", StringComparison.Ordinal),
