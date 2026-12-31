@@ -841,6 +841,36 @@ describe('Connect dialog: BigQuery', () => {
     expect(view.button('Connect').disabled).toBe(false)
   })
 
+  it.each([
+    { amount: '12.25', bytes: 12_845_056 },
+    { amount: '0.25', bytes: 262_144 },
+    { amount: '0.00000095367431640625', bytes: 1 },
+    { amount: '8589934591.99999904632568359375', bytes: Number.MAX_SAFE_INTEGER }
+  ])('shows the exact $amount MiB cap on reselect and resaves the same bytes without edits', async ({ amount, bytes }) => {
+    const view = await mount({ initial: { provider: 'bigquery', project: 'varia-alpha', authentication: 'gcloud' } })
+    await view.click('Advanced')
+    await view.set('.bq-unit', 'MiB')
+    await view.set('#bq-max-bytes', amount)
+    await view.click('Save')
+    const saved = view.api.saveConnectionProfile
+    expect(saved.mock.calls[0]?.[0].options).toMatchObject({ project: 'varia-alpha', maximumBytesBilled: bytes })
+
+    // Clear the in-progress draft so the amount comes from the saved byte count.
+    await view.click('Reset Form')
+    await act(async () => view.$<HTMLButtonElement>('.connection-choice')!.click())
+    await view.click('Advanced (1 set)')
+    const field = view.$<HTMLInputElement>('#bq-max-bytes')!
+    expect.soft(field.value).toBe(amount)
+    expect(field.title).toBe(bytes === 1 ? '1 byte' : `${bytes.toLocaleString('en-US')} bytes`)
+    expect.soft(field.maxLength).toBeGreaterThanOrEqual(amount.length)
+    expect(view.$<HTMLSelectElement>('.bq-unit')!.value).toBe('MiB')
+    await view.click('Save')
+    expect(saved).toHaveBeenCalledTimes(2)
+    expect(saved.mock.calls[1]?.[0]).toMatchObject({
+      id: view.library()[0]!.id, options: { project: 'varia-alpha', maximumBytesBilled: bytes }
+    })
+  })
+
   it('does not rewrite Maximum bytes billed amount or unit while typing', async () => {
     const view = await mount({ initial: { provider: 'bigquery', project: 'varia-alpha', authentication: 'gcloud' } })
     await view.click('Advanced')

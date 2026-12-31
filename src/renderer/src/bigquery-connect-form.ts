@@ -154,11 +154,12 @@ export function mergeProjects(current: readonly BigQueryProject[], page: readonl
 /** Maximum bytes billed's units: binary, as BigQuery bills (a TiB). */
 export const byteUnits = [['MiB', 2 ** 20], ['GiB', 2 ** 30], ['TiB', 2 ** 40]] as const
 export type ByteUnit = typeof byteUnits[number][0]
-/** A byte count as the largest unit it is a whole number of (500 GiB, not 0.49 TiB); MiB at least. */
+/** The largest whole binary unit, falling back to exact fractional MiB. */
 export function splitBytes(bytes: number | undefined): { amount: string; unit: ByteUnit } {
   if (!bytes) return { amount: '', unit: 'GiB' }
   for (const [unit, size] of [...byteUnits].reverse()) if (bytes % size === 0) return { amount: String(bytes / size), unit }
-  return { amount: String(Math.max(1, Math.round(bytes / 2 ** 20))), unit: 'MiB' }
+  // One byte is 2^-20 MiB. Twenty decimal places are exact and avoid exponent notation for a single byte.
+  return { amount: (bytes / 2 ** 20).toFixed(20).replace(/0+$/, ''), unit: 'MiB' }
 }
 /** The amount typed in a unit as bytes, undefined for an empty field, or an error for anything else. */
 export function joinBytes(amount: string, unit: ByteUnit): { ok: true; bytes?: number } | { ok: false; error: string } {
