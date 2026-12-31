@@ -749,6 +749,10 @@ and BigQuery's background re-read is scheduled by the backend.
   million characters marks where it started and ended and the server's own objects. Object actions and Table Designer mark their object's database; an
   action on a database marks it and the server's own objects. A mark is free: nothing is read until the index is next
   used. A script that only reads or writes rows marks nothing.
+- **Two connections with one SQL Server login.** When a Search Objects tab finds a newer copy of a database
+  on disk, it reports the change and requests a check of that database even if it was checked recently.
+  The check verifies the new copy against SQL Server before using it. The tab then repeats your search.
+  In **All servers**, only the affected connection searches again.
 - **Check on use.** A search that uses a unit last checked more than 15 minutes ago (SQL Server) or an hour ago
   (BigQuery) marks it due. On SQL Server whole-server searches, due-by-age databases are prioritized — databases with
   search hits first, then databases open in active query tabs, then those checked longest ago — and capped at 20

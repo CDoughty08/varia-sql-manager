@@ -79,6 +79,7 @@ export interface ScriptLangMethods {
       readonly files: readonly ScriptLangFileInput[]
       readonly sharedLibraries?: readonly ScriptLangSharedLibraryInput[]
       readonly allowlistedReferencePaths?: readonly string[]
+      readonly optionalReferences?: boolean
     }
     result: {
       readonly sessionId: string

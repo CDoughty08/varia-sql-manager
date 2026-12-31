@@ -91,9 +91,13 @@ internal static class ActionChecks
 
     private static void Lint(Action<bool, string> check)
     {
+        var facts = ActionSql.Object("table", ExplorerCatalog.MaxBand, includeDependents: false);
+        check(!facts.Contains("sys.sql_expression_dependencies", StringComparison.Ordinal)
+            && !facts.Contains("sys.foreign_keys", StringComparison.Ordinal) && facts.Contains("HAS_PERMS_BY_NAME", StringComparison.Ordinal),
+            "Renaming or executing a DROP reads object facts without optional dependency queries");
         var results = ActionSql.Lint().ToList();
         var problems = results.SelectMany(result => result.Problems.Select(problem => result.Name + ": " + problem)).ToList();
-        check(problems.Count == 0 && results.Count == Enum.GetValues<ActionTemplate>().Length * 2 + Enum.GetValues<ActionTemplate>().Count(ActionSql.DatabaseBound) + 4 + 2 + 6 * 5 + 22 + 6 * 2 + 2 + DatabaseAlter.Corpus(Catalog).Count() * 2 + 2 + 6 + AttachSql.LintAll().Count() + 3 + 2 + (LoginSql.Corpus().Count() + LoginSql.OptionsCorpus().Count() + LoginSql.PasswordCorpus().Count()) * 2 + 4 + 2
+        check(problems.Count == 0 && results.Count == Enum.GetValues<ActionTemplate>().Length * 2 + Enum.GetValues<ActionTemplate>().Count(ActionSql.DatabaseBound) + 4 + 2 + 6 * 9 + 22 + 6 * 2 + 2 + DatabaseAlter.Corpus(Catalog).Count() * 2 + 2 + 6 + AttachSql.LintAll().Count() + 3 + 2 + (LoginSql.Corpus().Count() + LoginSql.OptionsCorpus().Count() + LoginSql.PasswordCorpus().Count()) * 2 + 4 + 2
                 + Catalog.Logins.Securables.Types.Count * PermissionSql.Forms.Count * 2 + 4 + TableAlter.Lint(Catalog).Count() + Varia.Backend.Agent.AgentSql.LintWrites().Count() + CredentialSql.Lint().Count(), "every executable and catalog statement passes the lint at every band, SQL Server Agent's msdb writes, New Database's, Attach's and New Login's and Login Properties' builders and facts, Check Names, User Mapping's reads, the Securables page's and Table Properties' statements included (" + results.Count + "): " + string.Join("; ", problems.Take(5)));
         // Every DATABASE/SCHEMA HAS_PERMS_BY_NAME call quotes the name behind a 256-byte DATALENGTH guard so dotted/bracketed names are never misread.
         var permChecks = new[]
