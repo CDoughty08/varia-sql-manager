@@ -22,6 +22,7 @@ import {
 } from './workspace-collection'
 
 export interface WorkspaceApplyCleanupHooks {
+  readonly invalidateSearch: () => Partial<SsisStudioSnapshot>
   readonly tombstonedViewers: Set<string>
   readonly rememberRunPackageTombstone: (runId: string, packageId: string) => void
   readonly lintGenByPackage: Map<string, number>
@@ -237,8 +238,10 @@ export function reconcileWorkspaceApply(
     ...(activeBlueprints !== current.blueprints ? { blueprints: activeBlueprints } : {}),
     ...(testResultsChanged ? { testResults: nextTestResults } : {}),
     ...(nextConnectionEditor !== current.connectionEditor ? { connectionEditor: nextConnectionEditor } : {}),
-    ...(nextSearchSolutionId !== current.searchSolutionId ? { searchSolutionId: nextSearchSolutionId } : {}),
-    ...(nextSearchProjectId !== current.searchProjectId ? { searchProjectId: nextSearchProjectId } : {}),
+    ...(workspaceCleared || addedSolutionIds.length > 0 || closedSolutions.length > 0
+      || nextSearchSolutionId !== current.searchSolutionId || nextSearchProjectId !== current.searchProjectId
+      ? { ...hooks.invalidateSearch(), searchSolutionId: nextSearchSolutionId, searchProjectId: nextSearchProjectId }
+      : {}),
     ...(nextDeployModalProjectId !== current.deployModalProjectId ? { deployModalProjectId: nextDeployModalProjectId } : {}),
     ...(nextDeployModalOpen !== current.deployModalOpen ? { deployModalOpen: nextDeployModalOpen } : {}),
     ...(nextNewProjectSolutionId !== current.newProjectSolutionId ? { newProjectSolutionId: nextNewProjectSolutionId } : {}),
@@ -257,12 +260,6 @@ export function reconcileWorkspaceApply(
       blueprintUpdateModalOpen: false,
       blueprintUpdateFilter: null,
       searchDockOpen: false,
-      searchLoading: false,
-      searchError: '',
-      searchResult: null,
-      searchUnloadedProjects: [],
-      searchExecutedQuery: '',
-      searchExecutedMode: 'search',
       pendingNavigationTarget: null,
       semanticDiffOpen: false,
       semanticDiffTarget: null

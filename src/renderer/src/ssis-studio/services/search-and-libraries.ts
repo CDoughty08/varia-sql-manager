@@ -49,7 +49,7 @@ import type {
 import type { ApiResult } from '../../../../shared/contracts'
 import { isPackageDesignerDirtyDoc } from './changed-files'
 import { unwrap, type SsisServiceHost, type SsisStudioSnapshot } from './types'
-import { activeWorkspacesFromSnapshot, allProjectsOf, blueprintsForSolution, librariesAvailable, sharedScriptsForSolution, solutionKeyOf, unloadedProjectsInScope } from './workspace-collection'
+import { activeWorkspacesFromSnapshot, allProjectsOf, blueprintsForSolution, librariesAvailable, projectByIdInWorkspaces, sharedScriptsForSolution, solutionKeyOf, unloadedProjectsInScope } from './workspace-collection'
 
 /** The lists that were read, by solution; a failed one is left out, so what is shown stays. */
 type LibraryLists<T> = Readonly<Record<string, readonly T[]>>
@@ -62,16 +62,36 @@ const libraryHoldMs = 2000
  */
 export class SsisSearchAndLibrariesController {
   private searchSeq = 0
+  private pendingSkippedRefresh: symbol | undefined
   private activeSearchRequestId: string | null = null
   private navigationSeq = 0
 
   constructor(private readonly host: SsisServiceHost) {}
 
-  cancelActiveSearch(): void {
+  private cancelActiveSearch(): void {
     if (this.activeSearchRequestId) {
       void this.host.cancelRequest(this.activeSearchRequestId)
       this.activeSearchRequestId = null
     }
+  }
+
+  /** Publish the reset together with its new scope so a closed solution never has navigable matches. */
+  invalidateSearch(): Partial<SsisStudioSnapshot> {
+    this.pendingSkippedRefresh = undefined
+    this.cancelActiveSearch()
+    return {
+      searchLoading: false, searchError: '', searchResult: null, searchUnloadedProjects: [],
+      searchExecutedQuery: '', searchExecutedMode: 'search'
+    }
+  }
+
+  private searchScopePatch(solutionId?: string | null, projectId?: string | null): Partial<SsisStudioSnapshot> {
+    const cur = this.host.getSnapshot()
+    const searchSolutionId = solutionId === undefined ? cur.searchSolutionId : solutionId
+    const changedSolution = searchSolutionId !== cur.searchSolutionId
+    const searchProjectId = projectId !== undefined ? projectId : changedSolution ? null : cur.searchProjectId
+    if (!changedSolution && searchProjectId === cur.searchProjectId) return {}
+    return { ...this.invalidateSearch(), searchSolutionId, searchProjectId }
   }
 
   openDeployModal(projectId?: string, solutionId?: string): void {
@@ -179,8 +199,7 @@ export class SsisSearchAndLibrariesController {
       searchQuery: nextQuery,
       ...(initial?.symbolKind !== undefined ? { searchSymbolKind: initial.symbolKind } : {}),
       ...(initial?.categories !== undefined ? { searchCategories: initial.categories } : {}),
-      ...(initial?.solutionId !== undefined ? { searchSolutionId: initial.solutionId } : {}),
-      ...(initial?.projectId !== undefined ? { searchProjectId: initial.projectId } : {}),
+      ...this.searchScopePatch(initial?.solutionId, initial?.projectId),
       searchFocusToken: cur.searchFocusToken + 1,
       searchError: ''
     })
@@ -190,12 +209,13 @@ export class SsisSearchAndLibrariesController {
   }
 
   closeSearchDock(): void {
-    this.cancelActiveSearch()
+    const reset = this.pendingSkippedRefresh ? this.invalidateSearch() : undefined
+    if (!reset) this.cancelActiveSearch()
     const cur = this.host.getSnapshot()
     const activePanelId = cur.activePanelId === 'ssis-search-dock'
       ? (cur.activePackageId ? `ssis-pkg-${cur.activePackageId}` : null)
       : cur.activePanelId
-    this.host.patch({ searchDockOpen: false, searchLoading: false, activePanelId })
+    this.host.patch({ ...reset, searchDockOpen: false, searchLoading: false, activePanelId })
   }
 
   setSearchOptions(patch: {
@@ -213,8 +233,7 @@ export class SsisSearchAndLibrariesController {
       ...(patch.mode !== undefined ? { searchMode: patch.mode } : {}),
       ...(patch.query !== undefined ? { searchQuery: patch.query } : {}),
       ...(patch.categories !== undefined ? { searchCategories: patch.categories } : {}),
-      ...(patch.solutionId !== undefined ? { searchSolutionId: patch.solutionId } : {}),
-      ...(patch.projectId !== undefined ? { searchProjectId: patch.projectId } : {}),
+      ...this.searchScopePatch(patch.solutionId, patch.projectId),
       ...(patch.caseSensitive !== undefined ? { searchCaseSensitive: patch.caseSensitive } : {}),
       ...(patch.wholeWord !== undefined ? { searchWholeWord: patch.wholeWord } : {}),
       ...(patch.useRegex !== undefined ? { searchUseRegex: patch.useRegex } : {}),
@@ -223,7 +242,7 @@ export class SsisSearchAndLibrariesController {
   }
 
   clearSearchResults(): void {
-    this.host.patch({ searchResult: null, searchUnloadedProjects: [], searchExecutedQuery: '', searchError: '' })
+    this.host.patch(this.invalidateSearch())
   }
 
   async searchSolution(input: SsisSolutionSearchInput): Promise<SsisSolutionSearchResult> {
@@ -248,7 +267,7 @@ export class SsisSearchAndLibrariesController {
       this.host.patch({ searchQuery: options.query })
     }
     if (!queryText) {
-      this.host.patch({ searchResult: null, searchUnloadedProjects: [], searchExecutedQuery: '', searchExecutedMode: cur.searchMode, searchError: '', searchLoading: false })
+      this.clearSearchResults()
       return
     }
 
@@ -282,7 +301,7 @@ export class SsisSearchAndLibrariesController {
           ...(options?.forceRefresh ? { forceRefresh: true } : {}),
           requestId
         })
-      if (this.host.isDisposed() || seq !== this.searchSeq) return
+      if (this.host.isDisposed() || this.activeSearchRequestId !== requestId) return
       this.host.patch({
         searchResult: result,
         searchUnloadedProjects: unloaded,
@@ -292,7 +311,7 @@ export class SsisSearchAndLibrariesController {
         searchError: ''
       })
     } catch (error) {
-      if (this.host.isDisposed() || seq !== this.searchSeq) return
+      if (this.host.isDisposed() || this.activeSearchRequestId !== requestId) return
       this.host.patch({ searchLoading: false, searchError: error instanceof Error ? error.message : 'SSIS solution search failed.' })
     } finally {
       if (this.activeSearchRequestId === requestId) this.activeSearchRequestId = null
@@ -301,18 +320,25 @@ export class SsisSearchAndLibrariesController {
 
   /** Loads the projects the shown search left out because they were unloaded, and searches again. One that fails does not stop the others. */
   async loadSkippedProjects(readProject: (projectId: string) => Promise<void>): Promise<void> {
-    const skipped = new Set(this.host.getSnapshot().searchUnloadedProjects.map(p => p.id))
+    // A newer query in this scope still benefits from loading, but a scope change must not restart the search.
+    const refresh = Symbol()
+    this.pendingSkippedRefresh = refresh
+    const skipped = this.host.getSnapshot().searchUnloadedProjects
     this.host.patch({ searchLoading: true })
     await this.host.runBusy(async () => {
       const failures: string[] = []
-      for (const project of unloadedProjectsInScope(activeWorkspacesFromSnapshot(this.host.getSnapshot()))) {
-        if (!skipped.has(project.id)) continue
+      for (const project of skipped) {
+        if (this.host.isDisposed()) return
+        const workspaces = activeWorkspacesFromSnapshot(this.host.getSnapshot())
+        if (projectByIdInWorkspaces(workspaces, project.id)?.state !== 'unloaded') continue
         try { await readProject(project.id) }
         catch (error) { failures.push(`${project.name} could not be loaded: ${error instanceof Error ? error.message : 'The SSIS Studio operation failed.'}`) }
       }
       if (failures.length > 0) throw new Error(failures.join(' '))
     })
+    if (refresh !== this.pendingSkippedRefresh) return
     await this.runSolutionSearch()
+    if (refresh === this.pendingSkippedRefresh) this.pendingSkippedRefresh = undefined
   }
 
   async runFindAllReferences(symbolName: string, symbolKind: SsisSymbolKind = 'auto'): Promise<void> {
