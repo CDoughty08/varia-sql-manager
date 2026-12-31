@@ -24,6 +24,7 @@
 - Find in Solution clears old matches when you open or close an SSIS solution. It keeps the search text so you can press Enter to search again.
 - In SSIS Studio, console output from an Execute Process Task no longer interrupts a Windows run. Failed launches clear the old result. If the Windows host stops repeatedly, use **Restart Windows Host** on the Run Bar.
 - The Variables pane saves user variables in SSIS packages with event handlers. Turn on **System:: vars** to see and change each handler's **Propagate** value as True or False.
+- Wide SQL Server execution plans open at the root with operator names visible. If you zoom out until names disappear, choosing an operator from the outline, search or ranking zooms in on it.
 - New Query uses the dataset selected in Object Explorer, including when you select a table, if it belongs to the BigQuery billing project.
 - Environment Matrix excludes unavailable targets from generated scripts and Apply. Open **Unavailable** to remove an entry. When a target returns, select it again to start with current values.
 - SSIS Studio saves Foreach File, ADO and Nodelist settings in the format SSIS expects. To repair a loop saved by an earlier version, open it, choose **Apply Changes** and save the package.

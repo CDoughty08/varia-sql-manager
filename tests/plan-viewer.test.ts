@@ -19,12 +19,12 @@ import { stylesheetRules } from './fixtures/css-rules'
 
 const mocks = vi.hoisted(() => ({ canvas: vi.fn(), setLayout: vi.fn(), setFilter: vi.fn(), update: vi.fn(), dispose: vi.fn(), worker: vi.fn(), workerTerminate: vi.fn(), restore: vi.fn(), preferences: vi.fn(), openingTargetChanged: vi.fn(), openAgain: vi.fn(),
   viewerVisibility: undefined as ((visible: boolean) => void) | undefined, canvasVisibility: undefined as ((visible: boolean) => void) | undefined,
-  covered: undefined as (() => void) | undefined, dismissHover: vi.fn(),
+  covered: undefined as (() => void) | undefined, dismissHover: vi.fn(), select: vi.fn(),
   observe: undefined as ((visible: boolean, canvasVisible?: boolean) => void) | undefined }))
 vi.mock('../src/renderer/src/plans/PlanCanvas', () => ({ PlanCanvas: class {
   constructor(options: unknown) { mocks.canvas(options) }
   dismissHover = mocks.dismissHover
-  select() {} preferences = mocks.preferences; setFilter = mocks.setFilter; setLayout = mocks.setLayout; update = mocks.update; colors() {} dispose = mocks.dispose; restoreCamera = mocks.restore; openingTargetChanged = mocks.openingTargetChanged; openAgain = mocks.openAgain
+  select = mocks.select; preferences = mocks.preferences; setFilter = mocks.setFilter; setLayout = mocks.setLayout; update = mocks.update; colors() {} dispose = mocks.dispose; restoreCamera = mocks.restore; openingTargetChanged = mocks.openingTargetChanged; openAgain = mocks.openAgain
 } }))
 vi.mock('../src/renderer/src/core/windows', () => ({
   coveredLayer: () => false,
@@ -593,8 +593,12 @@ it('exposes estimated cost ranking, outline cost percentages, statement batch sh
     expect(costRows[1]).toContain('Nested Loops')
     expect(costRows[1]).toContain('Est. cost: 20%')
 
-    // Selecting Index Scan shows operator cost % and statement batch cost share in Properties.
+    // A choice from the ranked outline is revealed even if the graph is temporarily off screen.
+    await act(async () => mocks.observe?.(true, false))
+    mocks.select.mockClear()
     await act(async () => localHost.querySelector<HTMLElement>('[role="treeitem"]')!.click())
+    await act(async () => mocks.observe?.(true))
+    expect(mocks.select).toHaveBeenCalledWith('s1:1', true)
     const inspectorText = localHost.querySelector('[aria-label="Plan properties"]')?.textContent ?? ''
     expect(inspectorText).toContain('Statement batch cost share · optimizer estimate25%')
     expect(inspectorText).toContain('Estimated operator cost · optimizer estimate80% (0.8)')

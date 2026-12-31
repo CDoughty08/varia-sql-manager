@@ -15,7 +15,7 @@ import {
 } from '../core/pixi-canvas'
 import type { LabelPool } from './labels'
 import { uiFontFamily } from '../fonts'
-import { SpatialIndex, card, fit, fittedIndex, intersects, namedOperatorScale, openingFit, resizeCamera, sameFit, viewport, zoomAt, type PlanCamera, type PlanLayout, type PlacedNode, type PlacedEdge, type Rect } from './geometry'
+import { SpatialIndex, card, fit, fitStatement, fittedIndex, intersects, namedOperatorScale, openingFit, resizeCamera, revealOperator, sameFit, viewport, zoomAt, type PlanCamera, type PlanLayout, type PlacedNode, type PlacedEdge, type Rect } from './geometry'
 import { allOperatorCosts, batchStatementCostShares, formatCostPercent, type OperatorCostInfo } from './diagnostics'
 import { operatorIcon, rowFlow, rowFlowMetrics } from './presentation'
 
@@ -112,6 +112,7 @@ export class PlanCanvas {
   private cameraRequested: boolean
   private sizeChanged = false
   private selected = ''
+  private revealAfterMeasure = false
   private readonly pointers = new Map<number, { x: number; y: number; type: string }>()
   private dragMoved = false
   private announced = false
@@ -196,7 +197,15 @@ export class PlanCanvas {
         this.camera = camera
         this.options.cameraChanged({ ...camera }, true)
       },
-      onResize: (width, height) => { if (this.sizeChanged && width > 1 && height > 1 && this.camera.fitted !== undefined) { this.refit(); this.host.requestRehydrate() } },
+      onResize: (width, height) => {
+        if (width <= 1 || height <= 1) return
+        if (this.sizeChanged && this.camera.fitted !== undefined) { this.refit(); this.host.requestRehydrate() }
+        // A choice from the outline can reach us before Pixi has measured the graph.
+        if (this.revealAfterMeasure) {
+          this.cameraRequested = true
+          this.select(this.selected, true)
+        }
+      },
       onInitialized: () => { if (!this.cameraRequested) { this.fitOpening(); this.host.requestRehydrate() } },
       onSuspend: () => { this.dismissHover(); this.clearInteractiveZoom() },
       onDraw: () => this.draw(),
@@ -212,6 +221,11 @@ export class PlanCanvas {
     const { width, height, margin } = minimapSize
     return { x: this.width - width - margin, y: this.height - height - margin, width, height }
   }
+  private overviewState(area: Rect): MinimapState {
+    const plan = this.options.layout.bounds
+    const whole = plan.x >= area.x && plan.y >= area.y && plan.x + plan.width <= area.x + area.width && plan.y + plan.height <= area.y + area.height
+    return !this.hasMinimapRoom ? 'small' : whole && !this.options.minimapInUse?.() ? 'whole' : 'shown'
+  }
   resize(): void { this.host.resize() }
   private invalidate(): void { this.host.invalidate() }
   setLiveTelemetry(active: boolean): void {
@@ -222,10 +236,11 @@ export class PlanCanvas {
   setCamera(camera: PlanCamera, notify = true): void {
     if (this.moveCamera(camera, notify)) {
       this.cameraRequested = true
+      this.revealAfterMeasure = false
       this.host.requestRehydrate()
     }
   }
-  /** Fit, zoom and reveal derive the camera from the measured viewport, so before initialization they do not count as requests. */
+  /** The first measurement recomputes the fit. An explicit camera or a queued operator reveal takes precedence. */
   private moveCamera(camera: PlanCamera, notify = true, resized?: true): boolean {
     if (![camera.x, camera.y, camera.scale].every(Number.isFinite) || camera.scale <= 0) return false
     if (this.camera.x === camera.x && this.camera.y === camera.y && this.camera.scale === camera.scale && sameFit(this.camera.fitted, camera.fitted)) return true
@@ -290,7 +305,8 @@ export class PlanCanvas {
   }
   private fitTo(statement?: number, resized?: true): void {
     const entry = statement === undefined ? undefined : this.options.statements[statement], bounds = statement === undefined ? undefined : this.options.layout.statements[statement]
-    this.moveCamera({ ...fit(bounds ?? this.options.layout.bounds, this.width, this.height), fitted: entry && bounds ? { id: entry.id, text: entry.text } : 'batch' }, true, resized)
+    const camera = bounds ? fitStatement(bounds, this.width, this.height) : fit(this.options.layout.bounds, this.width, this.height)
+    this.moveCamera({ ...camera, fitted: entry && bounds ? { id: entry.id, text: entry.text } : 'batch' }, true, resized)
   }
   private fitOpening(resized?: true): void {
     const map = this.options.minimap && this.hasMinimapRoom ? this.minimapPlace : undefined
@@ -321,9 +337,12 @@ export class PlanCanvas {
       this.overlayDirty = true
     }
     const node = this.placed.get(id)
-    const area = viewport(this.camera, this.width, this.height)
-    if (reveal && node && (node.x < area.x || node.y < area.y || node.x + node.width > area.x + area.width || node.y + node.height > area.y + area.height))
-      this.moveCamera({ scale: this.camera.scale, x: this.width / 2 - (node.x + node.width / 2) * this.camera.scale, y: this.height / 2 - (node.y + node.height / 2) * this.camera.scale })
+    this.revealAfterMeasure = reveal && !!node && (this.width <= 1 || this.height <= 1)
+    if (reveal && node && !this.revealAfterMeasure) {
+      const map = this.options.minimap && this.hasMinimapRoom && (this.camera.scale < namedOperatorScale ||
+        this.overviewState(viewport(this.camera, this.width, this.height)) === 'shown') ? this.minimapPlace : undefined
+      this.moveCamera(revealOperator(this.camera, node, this.width, this.height, map))
+    }
     this.invalidate()
   }
   colors(colors: CanvasColors): void {
@@ -872,9 +891,7 @@ export class PlanCanvas {
     }
     // Text.destroy returns its managed texture to Pixi's global idle pool. Release that surplus only when no live contexts remain.
     if (this.pool.end()) clearPixiTexturePoolIfIdle()
-    const plan = this.options.layout.bounds
-    const whole = plan.x >= area.x && plan.y >= area.y && plan.x + plan.width <= area.x + area.width && plan.y + plan.height <= area.y + area.height
-    const minimapState = !this.hasMinimapRoom ? 'small' : whole && !this.options.minimapInUse?.() ? 'whole' : 'shown'
+    const minimapState = this.overviewState(area)
     const showOverview = !!this.options.minimap && minimapState === 'shown'
     this.overview.visible = this.overviewCamera.visible = showOverview
     if (showOverview) {

@@ -51,7 +51,7 @@ export function layoutPlans(statements: readonly LayoutStatement[]): PlanLayout 
     const bounds = union(nodes.slice(start))
     const width = Math.max(card.width, bounds.x + bounds.width - card.padding * 2) + card.padding * 2
     const height = bounds.height + card.heading + card.padding
-    sections.push({ index: s, x: card.padding, y, width, height })
+    sections.push({ index: s, x: card.padding, y, width, height, root: roots.length ? nodes[start + roots[0]] : undefined })
     y += height + card.gap
     if (width > 10_000_000 || y > 10_000_000) throw new Error('The combined plan layout is too large.')
   }

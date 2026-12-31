@@ -410,6 +410,7 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
   const reveal = useRef<{ id: string; ancestors: boolean } | undefined>(undefined)
   const clearSelection = () => {
     reveal.current = undefined
+    revealPending.current = false
     if (!latest.current.selected) return
     latest.current.selected = ''
     setSelected('')
@@ -658,6 +659,7 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
   const choose = (id: string) => {
     if (!allNodes.has(id)) return
     setShowSql(false)
+    if (!canvas.current) revealPending.current = true
     const revealed = revealAncestors(id, parents, collapsed)
     if (revealed.size !== collapsed.size) { revealPending.current = true; setCollapsed(revealed) }
     const changed = latest.current.selected !== id

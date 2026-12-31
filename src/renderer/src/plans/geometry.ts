@@ -14,7 +14,8 @@ export function fittedIndex(fitted: FittedStatement, statements: readonly Fitted
 }
 export const sameFit = (a: PlanCamera['fitted'], b: PlanCamera['fitted']): boolean => a === b || typeof a === 'object' && typeof b === 'object' && a.id === b.id && a.text === b.text
 export interface PlacedNode extends Rect { id: string; statement: number; index: number }
-export interface PlacedStatement extends Rect { index: number }
+export interface StatementArea extends Rect { root?: Rect }
+export interface PlacedStatement extends StatementArea { index: number }
 export interface PlacedEdge extends Rect { points: { x: number; y: number }[]; childId?: string; statement?: number; index?: number }
 export interface PlanLayout { nodes: PlacedNode[]; edges: PlacedEdge[]; statements: PlacedStatement[]; bounds: Rect }
 export const card = { width: 192, height: 66, gap: 18, padding: 12, heading: 30, layerGap: 112, nodeGap: 16 } as const
@@ -34,9 +35,29 @@ export function fit(rect: Rect, width: number, height: number, margin = 24): Cam
 }
 /** The zoom from which an operator shows its name and icon: under it a plan is empty boxes. */
 export const namedOperatorScale = 0.35
+// Leave some room above the point where labels disappear, including for the object caption.
+const readableScale = 0.6
 const contains = (outer: Rect, inner: Rect) => inner.x >= outer.x && inner.y >= outer.y && inner.x + inner.width <= outer.x + outer.width && inner.y + inner.height <= outer.y + outer.height
+/** Show the statement at once when possible. Otherwise start at its first root, leaving room for inputs to its right. */
+export function fitStatement(statement: StatementArea, width: number, height: number): Camera {
+  const camera = fit(statement, width, height), root = statement.root
+  if (!root || camera.scale >= readableScale) return camera
+  const left = Math.min(24, (width - root.width * readableScale) / 2)
+  return { scale: readableScale, x: left - root.x * readableScale, y: height / 2 - (root.y + root.height / 2) * readableScale }
+}
+/** Reveal a selected operator, retaining a manual zoom when the operator already has a name. */
+export function revealOperator(camera: Camera, node: Rect, width: number, height: number, map?: Rect): Camera {
+  const covered = (x: number, y: number, scale: number) => map && intersects(map, { x, y, width: node.width * scale, height: node.height * scale })
+  const readable = camera.scale >= namedOperatorScale
+  if (readable && contains(viewport(camera, width, height), node) &&
+    !covered(camera.x + node.x * camera.scale, camera.y + node.y * camera.scale, camera.scale)) return camera
+  const scale = readable ? camera.scale : readableScale
+  const x = (width - node.width * scale) / 2, y = (height - node.height * scale) / 2
+  const left = map && covered(x, y, scale) ? Math.min(x, Math.max(0, map.x - node.width * scale - card.padding)) : x
+  return { scale, x: left - node.x * scale, y: y - node.y * scale }
+}
 /** Where a plan opens for the chosen statement: on it, or on the next one with operators, as after SET or DECLARE. Undefined: there is none. */
-export function statementToOpen(layout: Pick<PlanLayout, 'nodes' | 'statements'>, chosen: number): Rect | undefined {
+export function statementToOpen(layout: Pick<PlanLayout, 'nodes' | 'statements'>, chosen: number): StatementArea | undefined {
   const drawn = new Set(layout.nodes.map(node => node.statement)), count = layout.statements.length
   for (let step = 0; step < count; step++) if (drawn.has((chosen + step) % count)) return layout.statements[(chosen + step) % count]
   return undefined
@@ -47,16 +68,17 @@ export function statementToOpen(layout: Pick<PlanLayout, 'nodes' | 'statements'>
  * statement of the other plan. The minimap (`map`, its place in the canvas) then shows the rest, and the target is beside it
  * where it would be under it and there is room to read it.
  */
-export function openingFit(bounds: Rect, target: Rect | undefined, width: number, height: number, map?: Rect): Camera {
+export function openingFit(bounds: Rect, target: StatementArea | undefined, width: number, height: number, map?: Rect): Camera {
   const batch = fit(bounds, width, height)
   if (!target) return batch
   const shown = contains(viewport(batch, width, height), target)
-  if (shown && batch.scale >= namedOperatorScale) return batch
-  const alone = fit(target, width, height)
+  const minimum = target.root ? readableScale : namedOperatorScale
+  if (shown && batch.scale >= minimum) return batch
+  const alone = fitStatement(target, width, height)
   if (shown && alone.scale <= batch.scale) return batch
   if (!map || !intersects(map, { x: alone.x + target.x * alone.scale, y: alone.y + target.y * alone.scale, width: target.width * alone.scale, height: target.height * alone.scale })) return alone
   const beside = fit(target, map.x, height)
-  return beside.scale >= namedOperatorScale ? beside : alone
+  return beside.scale >= minimum ? beside : alone
 }
 /** Keep the same world point at the center after a pane resize, including after a manual pan or zoom. */
 export function resizeCamera(camera: Camera, previous: Pick<Rect, 'width' | 'height'>, width: number, height: number): Camera {
