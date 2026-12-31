@@ -222,9 +222,11 @@ internal static class IndexFileUnit
             {
                 if (sql.Collation[item] != -1 && forms.Form(sql.Collation[item]) != ITextForms.String) throw Corrupt();
                 var flags = (SqlColumnFlags)sql.ColumnFlags[item];
-                // Parameters and function returns share the typed arrays but have no SQL column facts.
-                if (shapes[entries[at].Shape].Kind != "column" &&
-                    (flags != SqlColumnFlags.None || sql.Collation[item] != -1 || sql.Generated[item] != 0)) throw Corrupt();
+                // Only a synonym can use the column collation slot for a different text (its target).
+                var kind = shapes[entries[at].Shape].Kind;
+                if (kind == "synonym" && (sql.Collation[item] < 0 || parts.TypeId[parts.TypedType[item]] != 231)) throw Corrupt();
+                if (kind != "column" && (flags != SqlColumnFlags.None || sql.Generated[item] != 0 ||
+                    (kind != "synonym" && sql.Collation[item] != -1))) throw Corrupt();
                 const SqlColumnFlags mask = SqlColumnFlags.HiddenKnown | SqlColumnFlags.ColumnSetKnown | SqlColumnFlags.SparseKnown
                     | SqlColumnFlags.Sparse | SqlColumnFlags.GeneratedKnown | SqlColumnFlags.NullableKnown;
                 if ((flags & ~mask) != 0 || (flags & (SqlColumnFlags.Sparse | SqlColumnFlags.SparseKnown)) == SqlColumnFlags.Sparse

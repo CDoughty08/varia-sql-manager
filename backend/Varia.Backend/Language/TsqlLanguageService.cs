@@ -343,6 +343,13 @@ internal sealed class TsqlLanguageService : ILanguageServiceProvider
                     }
                 }
                 result = TsqlCompletionService.Complete(state.CompletionContext!, lookup, operation.Token);
+                if (lookup?.DiscoveredCold is { } targets)
+                    foreach (var (key, tiers) in targets)
+                    {
+                        if (state.TouchedTiers.TryGetValue(key, out var requested) && (requested & tiers) == tiers) continue;
+                        evictedInGap ??= new Dictionary<string, IndexLedgerTier>(StringComparer.Ordinal);
+                        evictedInGap[key] = tiers;
+                    }
                 if (incomplete && !result.IsIncomplete)
                     result = result with { IsIncomplete = true };
             }

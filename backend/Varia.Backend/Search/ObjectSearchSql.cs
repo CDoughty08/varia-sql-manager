@@ -180,6 +180,7 @@ internal static class ObjectSearchSql
         + " WHEN " + r.Col(14, "t.is_node", "CONVERT(bit, 0)") + " = 1 THEN 3 WHEN " + r.Col(14, "t.is_edge", "CONVERT(bit, 0)") + " = 1 THEN 4"
         + " WHEN " + r.Col(16, "t.is_dropped_ledger_table", "CONVERT(bit, 0)") + " = 1 OR " + r.Col(16, "v.is_dropped_ledger_view", "CONVERT(bit, 0)") + " = 1 THEN 5 ELSE 0 END),"
         + " " + r.Col(13, "cur.object_id", "CONVERT(int, NULL)") + ", " + ObjectHash
+        + (children ? ", (SELECT sy.base_object_name FROM sys.synonyms AS sy WHERE sy.object_id = o.object_id)" : "")
         + " FROM sys.objects AS o JOIN sys.schemas AS s ON s.schema_id = o.schema_id"
         + " LEFT JOIN sys.tables AS t ON t.object_id = o.object_id LEFT JOIN sys.views AS v ON v.object_id = o.object_id"
         + (r.Band >= 13 ? " LEFT JOIN sys.tables AS cur ON cur.history_table_id = o.object_id" : "")

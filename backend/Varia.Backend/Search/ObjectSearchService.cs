@@ -2289,6 +2289,7 @@ internal sealed class DatabaseReader(string database, ObjectIndexLimits limits, 
     private readonly ObjectTable.Builder objects = new();
     /// <summary>Rows waiting for the object that lists them: children for their parent, history tables for their table.</summary>
     private readonly List<(int At, int Owner, bool History)> pending = [];
+    private readonly List<(int At, int Path)> synonymTargets = [];
     private char[] buffer = new char[Math.Min(limits.DefinitionChars, 64 * 1024)];
     /// <summary>Whether the read asked for definitions, and its database's case rule once read: kept on whatever it hands over.</summary>
     private bool definitionsRead = true;
@@ -2647,7 +2648,8 @@ internal sealed class DatabaseReader(string database, ObjectIndexLimits limits, 
                 objects.SetDefinition(at, copy, table.DefinitionCut(from));
             }
         }
-        if (table.Typed(from) is not null) merge!.Typed.Add((at, from));
+        if (table.SynonymTarget(from) is { } path) synonymTargets.Add((at, objects.Id(Intern(path))));
+        else if (table.Typed(from) is not null) merge!.Typed.Add((at, from));
         if (table.KeyColumns(from).Length > 0 || table.Details?.KeyFlags(from) is > 0) merge!.Keys.Add((at, from));
         return at;
     }
@@ -2717,6 +2719,9 @@ internal sealed class DatabaseReader(string database, ObjectIndexLimits limits, 
                 else if (Map(type, schema, name, modified, system, variant) is { } item)
                 {
                     byId[id] = entry = Add(item);
+                    if (type == "SN" && children && reader.FieldCount > 10 && !reader.IsDBNull(10)
+                        && reader.GetString(10) is { Length: > 0 and <= 1035 } path)
+                        synonymTargets.Add((entry, objects.Id(Intern(path))));
                     if (variant is 6 or 7) pending.Add((byId[id], current, true));
                 }
                 listed?.Add(new(id, parent, modified.Ticks, checksum, entry));
@@ -2968,7 +2973,13 @@ internal sealed class DatabaseReader(string database, ObjectIndexLimits limits, 
         var baseCols = ColumnFields(reader);
         // A pre-visibility row has no column proofs or accompanying status fields. Preserve that layout when
         // reading legacy batches, including their memory charge. A selective read must retain any carried facts.
-        objects.Details.IncludeSqlMetadata = baseCols >= 14 || merge?.Table.Details?.HasSqlMetadata == true;
+        objects.Details.IncludeSqlMetadata = baseCols >= 14 || merge?.Table.Details?.HasSqlMetadata == true || synonymTargets.Count > 0;
+        if (types.TryGetValue(231, out var nvarchar))
+            foreach (var (at, path) in synonymTargets)
+            {
+                Charge(objects.Details.TypedBytes);
+                objects.Details.SetSynonymTarget(at, nvarchar, path);
+            }
         CarryTyped(types);
         var hasLength = definition && reader.FieldCount > baseCols + 1;
         var expression = hasLength ? baseCols + 1 : baseCols;

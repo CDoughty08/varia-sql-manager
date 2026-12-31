@@ -664,6 +664,12 @@ change the highlight style. Escape, **Clear Column Trace** or an edit clears a p
 - Because each list is requested again as you type, a list opened with **Ctrl+Space** shows *No suggestions* once
   nothing matches, instead of keeping the last matches.
 - A table created after the query's metadata was loaded is not suggested until **Refresh Local Cache** (below).
+- **Existing object names.** After `DROP`, `ALTER` or `CREATE OR ALTER`, suggestions for procedures, views,
+  functions and triggers match the requested kind. For example, `DROP PROCEDURE sales.` lists procedures in
+  `sales`. After `GRANT`, `DENY` or `REVOKE … ON`, the list includes grantable objects in the named schema.
+- **Procedure calls and types.** Type `@` at the start of an `EXEC` argument to list the procedure's remaining
+  parameters before variables and globals. A schema in a type position, such as `DECLARE @i sales.`, offers
+  indexed user-defined types, including alias types and table types.
 - **Columns, scope & script-local objects.** Columns rank ahead of general suggestions of equal match quality. In-process
   `ScriptDom` (`TsqlScopeReader`) resolves `FROM` / `JOIN` / `CROSS APPLY` / `OUTER APPLY` / `PIVOT` / `UNPIVOT` /
   `OPENJSON` / `UPDATE` / `DELETE` / `MERGE` / `INSERT` sources and aliases, CTEs (`WITH`), derived tables, `OUTPUT`
@@ -673,6 +679,8 @@ change the highlight style. Escape, **Clear Column Trace** or an edit clears a p
   collation case rules including case-sensitive and Turkish/Azeri dotted-I collations, plus `sys` and
   `INFORMATION_SCHEMA` resource objects). Aliased and multi-source unqualified columns carry their source qualifier
   (`t.[high]`, `b.[high]`; `hi` matches both), and `t.` returns only that source's columns.
+  For a synonym, columns come from its target when the index can identify one accessible table, view or
+  table-valued function on this server. Varia does not follow linked servers or chains of synonyms.
 - **FK-aware `JOIN … ON` & cross-DB fuzzy `FROM` jump.** Inside `JOIN … ON |`, `IndexLookup` foreign keys (outgoing,
   incoming, and multi-column composite FKs) suggest the join predicate (`o.[CustomerId] = c.[Id]`) ranked **#1** ahead of
   individual columns. Typing 2+ characters at an unqualified `FROM` / `JOIN` site performs a bounded cross-schema and

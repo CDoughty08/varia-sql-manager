@@ -437,6 +437,7 @@ internal static class IndexEditorLookupChecks
             // Gap eviction after pre-pass: evict right after pre-pass finishes, before Serial runs.
             var gapDb = BuildSqlUnit(search, "GapDb", 200);
             idx.Put(gapDb);
+            idx.Put(BuildSqlUnitWithSynonym(search, "SourceDb", 201, "[GapDb].[dbo].[Orders]"));
             await search.Store.Idle();
 
             var queuedInGap = new ConcurrentQueue<Dictionary<string, IndexLedgerTier>>();
@@ -455,6 +456,11 @@ internal static class IndexEditorLookupChecks
             var gapComp = await gapService.CompleteAsync(new LanguageRequest(Guid.NewGuid().ToString("D"), 1, "SELECT o. FROM GapDb.dbo.Orders o", gapCtx, new(0, 9)), CancellationToken.None);
             check(gapComp.IsIncomplete && queuedInGap.TryDequeue(out var gapQueuedComp) && gapQueuedComp.TryGetValue("GapDb", out var qt) && qt.HasFlag(IndexLedgerTier.Children),
                 "T-3c: gap-evicted completion answers IsIncomplete and queues non-blocking load outside Serial/leases");
+
+            var viaSynonym = await gapService.CompleteAsync(new LanguageRequest(Guid.NewGuid().ToString("D"), 1,
+                "SELECT s. FROM dbo.MySyn s", new("sqlserver", connId, "SourceDb"), new(0, 9)), CancellationToken.None);
+            check(viaSynonym.IsIncomplete && queuedInGap.TryDequeue(out var target) && target.TryGetValue("GapDb", out var cold)
+                && cold.HasFlag(IndexLedgerTier.Children), "a synonym queues cold target columns even when only its own database appeared in the SQL");
 
             var gapHover = await gapService.HoverAsync(new LanguageRequest(Guid.NewGuid().ToString("D"), 1, "SELECT o.OrderId FROM GapDb.dbo.Orders o", gapCtx, new(0, 11)), CancellationToken.None);
             check(gapHover is not null && gapHover.Contents.Contains("loading this database", StringComparison.OrdinalIgnoreCase) && queuedInGap.TryDequeue(out _),
@@ -763,13 +769,18 @@ internal static class IndexEditorLookupChecks
         public void Dispose() { }
     }
 
-    private static DatabaseIndex BuildSqlUnitWithSynonym(ObjectSearchService search, string database, int number)
+    private static DatabaseIndex BuildSqlUnitWithSynonym(ObjectSearchService search, string database, int number, string? target = null)
     {
         var b = new ObjectTable.Builder();
         b.Text("dbo");
         b.Text("MySyn");
         b.Text("BaseTable");
-        b.Add("synonym", "Synonyms", null, "dbo", "MySyn", null, false);
+        var synonym = b.Add("synonym", "Synonyms", null, "dbo", "MySyn", null, false);
+        if (target is not null)
+        {
+            b.Details.IncludeSqlMetadata = true;
+            b.Details.SetSynonymTarget(synonym, b.Details.AddType(b.Text("nvarchar"), -1, 231, 231, false, false), b.Text(target));
+        }
         var tbl = b.Add("table", "Tables", null, "dbo", "BaseTable", null, false);
         var details = b.Details;
         var intTypeId = b.Text("int");

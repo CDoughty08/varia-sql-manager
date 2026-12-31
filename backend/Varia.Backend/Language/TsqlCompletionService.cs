@@ -97,12 +97,14 @@ internal static class TsqlCompletionService
                 break;
 
             case TsqlSiteKind.LocalVariable:
+                if (ctx.ExecArguments is { } args) Add(args.Procedure.Database ?? ctx.ActiveDatabase, namesAndChildren);
                 foreach (var tv in ctx.TableVariables.Values)
                     if (tv.TableTypeRef is not null) Add(tv.TableTypeRef.Database ?? ctx.ActiveDatabase, IndexLedgerTier.Names);
                 break;
 
             case TsqlSiteKind.Object:
                 Add(ctx.ActiveDatabase, IndexLedgerTier.Names);
+                if (SchemaOnly(ctx.ObjectHint)) break;
                 foreach (var tv in ctx.TableVariables.Values)
                     if (tv.TableTypeRef is not null) Add(tv.TableTypeRef.Database ?? ctx.ActiveDatabase, IndexLedgerTier.Names);
                 break;
@@ -113,7 +115,7 @@ internal static class TsqlCompletionService
                     if (ctx.QualifierParts.Count == 1)
                     {
                         Add(ctx.ActiveDatabase, IndexLedgerTier.Names);
-                        Add(ctx.QualifierParts[0], IndexLedgerTier.Names);
+                        if (!SchemaOnly(ctx.ObjectHint)) Add(ctx.QualifierParts[0], IndexLedgerTier.Names);
                     }
                     else if (ctx.QualifierParts.Count >= 2)
                     {
@@ -209,6 +211,8 @@ internal static class TsqlCompletionService
                 break;
 
             case TsqlSiteKind.LocalVariable:
+                if (ctx.ExecArguments is { } args && lookup is not null)
+                    EmitProcedureParameters(args, ctx.ActiveDatabase, lookup, Add, ref incomplete);
                 EmitLocalVariables(ctx, lookup, Add);
                 EmitSystemGlobals(Add, basePriority: 70);
                 break;
@@ -479,6 +483,26 @@ internal static class TsqlCompletionService
         }
     }
 
+    private static readonly IReadOnlySet<string> ProcedureKinds = new HashSet<string>(StringComparer.Ordinal) { "procedure" };
+
+    private static void EmitProcedureParameters(TsqlExecArguments args, string? activeDb, IndexLookup lookup, AddItem add, ref bool incomplete)
+    {
+        var name = args.Procedure;
+        var database = name.Database ?? activeDb;
+        if (string.IsNullOrEmpty(database)) return;
+        var found = lookup.Objects(database, name.Schema, name.Name, ProcedureKinds);
+        var db = found.Database;
+        if (db.State == LookupState.Building || db.NamesCold || db.ChildrenCold || db.Gaps.HasFlag(LookupGaps.ChildrenLeftOut)) incomplete = true;
+        if (db.State is LookupState.Skipped or LookupState.Absent || found.Value.Count != 1) return;
+        var named = new HashSet<string>(args.Named, CollationComparer(db));
+        foreach (var p in lookup.Parameters(found.Value[0]).Skip(args.Positional))
+        {
+            if (!p.Name.StartsWith('@') || named.Contains(p.Name)) continue;
+            var detail = p.Type is { } type ? $"Parameter · {type.TypeText}" : "Parameter";
+            add(p.Name, 6, detail, null, p.Name, p.Name, $"01:{p.Ordinal:D4}", priority: 1);
+        }
+    }
+
     private static void EmitMemberCompletions(TsqlCompletionContext ctx, IndexLookup? lookup, AddItem add, ref bool incomplete, CancellationToken token)
     {
         var qualifier = ctx.QualifierParts;
@@ -518,6 +542,7 @@ internal static class TsqlCompletionService
                 EmitSchemaObjects(ctx, lookup, ctx.ActiveDatabase, seg, add, ref incomplete, token);
             }
             // Database name -> schemas in that database
+            if (SchemaOnly(ctx.ObjectHint)) return;
             var candidateDb = lookup.Database(seg);
             if (candidateDb.State != LookupState.Absent)
             {
@@ -580,7 +605,7 @@ internal static class TsqlCompletionService
                 kept.Remove((dropped.Kind, dropped.Name));
             }
             else best.Enqueue(obj, rank);
-        }, token);
+        }, token, includeTriggers: ctx.ObjectHint == TsqlObjectHint.Trigger);
         incomplete |= more;
         var winners = new LookupObject[best.Count];
         for (var i = winners.Length - 1; i >= 0; i--) winners[i] = best.Dequeue();
@@ -590,6 +615,17 @@ internal static class TsqlCompletionService
     }
 
     private static void EmitObjectCompletions(TsqlCompletionContext ctx, IndexLookup? lookup, AddItem add, ref bool incomplete, CancellationToken cancellationToken)
+    {
+        if (!SchemaOnly(ctx.ObjectHint)) EmitLocalObjects(ctx, lookup, add);
+        if (lookup is null) return;
+        EmitIndexedObjects(ctx, lookup, add, ref incomplete, cancellationToken);
+    }
+
+    private static bool SchemaOnly(TsqlObjectHint hint) =>
+        hint is TsqlObjectHint.ProcedureDdl or TsqlObjectHint.View or TsqlObjectHint.Function
+            or TsqlObjectHint.Trigger or TsqlObjectHint.Grantable or TsqlObjectHint.DataType;
+
+    private static void EmitLocalObjects(TsqlCompletionContext ctx, IndexLookup? lookup, AddItem add)
     {
         // 1. CTEs
         foreach (var cte in ctx.Ctes)
@@ -605,8 +641,10 @@ internal static class TsqlCompletionService
             if (!IsConfirmedTableVariable(tv, lookup, ctx.ActiveDatabase)) continue;
             add(tv.Name, 6, "Table variable", null, tv.Name, tv.Name, $"14:{tv.Name}", priority: 14);
         }
+    }
 
-        if (lookup is null) return;
+    private static void EmitIndexedObjects(TsqlCompletionContext ctx, IndexLookup lookup, AddItem add, ref bool incomplete, CancellationToken cancellationToken)
+    {
         if (lookup.IndexState == "building") incomplete = true;
 
         var activeDb = ctx.ActiveDatabase;
@@ -637,9 +675,9 @@ internal static class TsqlCompletionService
                 for (var at = 0; at < table.NamesCount; at++)
                 {
                     if ((at & 1023) == 0) cancellationToken.ThrowIfCancellationRequested();
-                    if (table.Parent(at) >= 0) continue;
+                    if (table.Parent(at) >= 0 && ctx.ObjectHint != TsqlObjectHint.Trigger) continue;
                     if (!MatchesObjectKind(table.Kind(at), table.Subtype(at), ctx.ObjectHint)) continue;
-                    var rawSchema = table.Schema(at);
+                    var rawSchema = ctx.ObjectHint == TsqlObjectHint.Trigger ? table.ParentSchema(at) : table.Schema(at);
                     var schema = rawSchema ?? "dbo";
                     if (schema.Equals("sys", StringComparison.OrdinalIgnoreCase)
                         || schema.Equals("INFORMATION_SCHEMA", StringComparison.OrdinalIgnoreCase)) continue;
@@ -677,6 +715,7 @@ internal static class TsqlCompletionService
         }
 
         // 5. Indexed databases (for `[OtherDB].dbo.Table` navigation)
+        if (SchemaOnly(ctx.ObjectHint)) return;
         var allDatabases = lookup.Databases();
         var hasOtherDatabases = false;
         foreach (var dbName in allDatabases)
@@ -986,6 +1025,11 @@ internal static class TsqlCompletionService
         {
             var obj = ResolveCatalogObjectForSource(source, lookup, activeDb, out var building);
             if (building) incomplete = true;
+            if (obj is { Kind: "synonym" } synonym)
+            {
+                obj = ResolveSynonym(synonym, lookup);
+                if (obj is null) incomplete = true;
+            }
             if (obj is { } found)
             {
                 catalogObj = found;
@@ -1064,6 +1108,22 @@ internal static class TsqlCompletionService
         }
 
         return (result, incomplete, catalogObj);
+    }
+
+    private static LookupObject? ResolveSynonym(LookupObject synonym, IndexLookup lookup)
+    {
+        if (lookup.Database(synonym.Database).State is not (LookupState.Ready or LookupState.Partial)
+            || lookup.SynonymTarget(synonym) is not { } path || TsqlScopeReader.SynonymName(path) is not { } target) return null;
+        // Never fall back to a different database or pick a schema by preference. SQL Server
+        // does not support chaining synonyms, so following a single hop also rules out cycles.
+        var answer = lookup.Objects(target.Database ?? synonym.Database, target.Schema, target.Name, QueryableKinds);
+        if (answer.Database.State is not (LookupState.Ready or LookupState.Partial)
+            || !answer.Database.NamesCold && answer.Value.Count != 1) return null;
+        lookup.NeedColumns(answer.Database);
+        if (answer.Database.NamesCold || answer.Database.ChildrenCold) return null;
+        var found = answer.Value[0];
+        return found.Kind is "table" or "view" || found is { Kind: "function", Subtype: "inline" or "tableValued" or "clrTableValued" }
+            ? found : null;
     }
 
     internal static LookupObject? ResolveCatalogObjectForSource(
@@ -1150,7 +1210,12 @@ internal static class TsqlCompletionService
 
     private static bool MatchesObjectKind(string kind, string? subtype, TsqlObjectHint hint) => hint switch
     {
-        TsqlObjectHint.Procedure => kind == "procedure",
+        TsqlObjectHint.Procedure or TsqlObjectHint.ProcedureDdl => kind == "procedure",
+        TsqlObjectHint.View => kind == "view",
+        TsqlObjectHint.Function => kind == "function",
+        TsqlObjectHint.Trigger => kind == "trigger",
+        TsqlObjectHint.Grantable => kind is "table" or "view" or "procedure" or "function" or "synonym" or "sequence" or "rule" or "default",
+        TsqlObjectHint.DataType => kind is "type" or "tableType",
         TsqlObjectHint.TableValuedFunction => kind == "function" && subtype is "inline" or "tableValued" or "clrTableValued",
         TsqlObjectHint.TableOrView => kind is "table" or "view" or "synonym" || (kind == "function" && subtype is "inline" or "tableValued" or "clrTableValued"),
         _ => kind is "table" or "view" or "procedure" or "function" or "synonym" or "sequence" or "tableType"
@@ -1164,7 +1229,8 @@ internal static class TsqlCompletionService
         AddItem add,
         int priority,
         string sortPrefix) =>
-        EmitCatalogObjectParts(obj.Database, obj.Schema, obj.Name, obj.Kind, qualifySchema, qualifyDatabase, detailSuffix, add, priority, sortPrefix);
+        EmitCatalogObjectParts(obj.Database, obj.Kind == "trigger" ? obj.Table.ParentSchema(obj.At) : obj.Schema,
+            obj.Name, obj.Kind, qualifySchema, qualifyDatabase, detailSuffix, add, priority, sortPrefix);
 
     private static void EmitCatalogObjectParts(
         string database,
@@ -1191,7 +1257,8 @@ internal static class TsqlCompletionService
             "function" => 3,
             "sequence" => 12,
             "synonym" => 18,
-            "tableType" => 22,
+            "tableType" or "type" => 22,
+            "trigger" => 23,
             _ => 7
         };
         var kindLabel = kind switch
@@ -1203,6 +1270,8 @@ internal static class TsqlCompletionService
             "synonym" => "Synonym",
             "sequence" => "Sequence",
             "tableType" => "Table type",
+            "type" => "User-defined type",
+            "trigger" => "Trigger",
             _ => kind
         };
         var detail = detailSuffix is not null ? $"{kindLabel} · {detailSuffix}" : kindLabel;

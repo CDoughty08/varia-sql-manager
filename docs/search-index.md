@@ -19,7 +19,8 @@ is **hot**; one only on disk is **cold**.
 | Listing | SQL Server's catalog listing (`Extra`, `SqlListing`, up to 32 MiB per database) | Cold once written. Only a selective re-read uses it, after a fingerprint mismatch |
 
 - **SQL Server column and key metadata** lives in Children range 2. The optional `SqlMetadataFlag` in the
-  unit flags extends both saved layouts after the key-column arrays. Each typed entry adds a collation text id,
+  unit flags extends both saved layouts after the key-column arrays. Each typed entry adds a text id
+  (column collation or synonym target from `sys.synonyms.base_object_name`),
   column status and generation code. Each key or index adds a status byte. The loader checks and charges these arrays
   before exposing the [editor metadata](object-search.md#editor-metadata). A cache without this extension yields
   unknown values. A change to the SQL batch version forces a whole database read and changes the shared resource key.
