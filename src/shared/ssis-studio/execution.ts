@@ -98,6 +98,11 @@ export const ssisDataViewerLimits = {
   maxSuggestedNameChars: 128
 } as const
 
+/** Bound the generated file suggestion, preserving whole characters at both the IPC and Save dialog limits. */
+export function limitViewerExportName(name: string, maxChars: number = ssisDataViewerLimits.maxSuggestedNameChars): string {
+  return name.slice(0, maxChars).replace(/[\uD800-\uDBFF]$/, '')
+}
+
 /**
  * Derives a deterministic, collision-resistant `viewerId` (`<= 64` chars, `[A-Za-z0-9_-]`)
  * for a `(taskId, canonicalPathId)` pair so long GUID / `Package\<Task>.Paths[...]` prefixes

@@ -8,6 +8,7 @@ import { exportText, MAX_TRANSPOSED_ROWS, type PageAt, type TextColumn, type Tex
 import type { SsisHostTargetBand } from '../../shared/ssis-host/methods'
 import type { SsisTargetServerVersion } from '../../shared/ssis-studio/contracts.ts'
 import {
+  limitViewerExportName,
   ssisDataViewerControlSchema,
   ssisDataViewerExportSchema,
   ssisDataViewerLimits,
@@ -31,6 +32,7 @@ import {
   type SsisStartExecutionResult,
   type SsisStopExecutionResult
 } from '../../shared/ssis-studio/execution.ts'
+import { sanitizeFileName } from '../file-names'
 import type { SsisHostExecutionClient } from '../ssis-host/execution-client'
 import type { SsisWorkspaceTrustStore } from '../ssis-workspace-trust'
 import type { SsisExecutionRouter } from './execution-router'
@@ -109,7 +111,8 @@ function toTextColumns(columns: readonly SsisDataViewerColumn[]): TextColumn[] {
 
 function sanitizeExportFileName(raw: string): string {
   const cleaned = raw.replace(/[<>:"/\\|?*\x00-\x1f]+/g, '_').trim()
-  return cleaned.slice(0, 96) || 'DataViewer'
+  // Keep the dialog's shorter stem and apply the platform byte limit and reserved-name rules.
+  return sanitizeFileName(limitViewerExportName(cleaned, 96).replace(/[. ]+$/, '') || 'DataViewer')
 }
 
 function formatFromExtension(filePath: string, fallback: SsisDataViewerExportFormat): SsisDataViewerExportFormat {
