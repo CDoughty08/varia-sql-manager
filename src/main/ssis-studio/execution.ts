@@ -36,6 +36,7 @@ import { sanitizeFileName } from '../file-names'
 import type { SsisHostExecutionClient } from '../ssis-host/execution-client'
 import type { SsisWorkspaceTrustStore } from '../ssis-workspace-trust'
 import type { SsisExecutionRouter } from './execution-router'
+import type { SsisDeployCoordinator } from './deploy-handlers'
 import { materializeProjectStream } from './project-stream'
 import type { SsisStudioSessionService } from './session'
 import { asFailure } from './failure'
@@ -54,6 +55,7 @@ export interface SsisViewerExportTarget {
 }
 
 export interface SsisExecutionServiceDeps {
+  readonly compileScripts?: SsisDeployCoordinator['compileForExecution']
   readonly session: Pick<SsisStudioSessionService, 'resolvePackageTarget' | 'invokeBackend'>
     & Partial<Pick<SsisStudioSessionService, 'resolveConnectionProject' | 'getUnlockedProjectPassword' | 'isSolutionClosing'>>
   readonly trust: Pick<SsisWorkspaceTrustStore, 'isTrusted'>
@@ -442,10 +444,13 @@ export class SsisExecutionService {
     // Scrub previous run's viewer buffers for this package before starting a new run.
     this.viewerBuffers.scrub({ packageId: target.packageId })
 
-    const targetBand = targetBandFor(target.targetServerVersion)
     const hasViewers = !!input.dataViewers && input.dataViewers.length > 0
     const isLocalWindows = !activeProvider || activeProvider.kind === 'localWindows'
     const packagePassword = target.projectId ? this.deps.session.getUnlockedProjectPassword?.(target.projectId) : undefined
+    using batch = await this.deps.compileScripts?.(target, activeProvider?.kind ?? 'localWindows')
+    const compiledScripts = batch?.scripts ?? []
+    const targetBand = targetBandFor(batch?.targetServerVersion ?? target.targetServerVersion)
+    assertCurrent()
 
     // 4. Route ALL non-standalone Project-Deployment packages through PR 7G's in-memory
     //    `buildValidationProjectStream` (64 MiB cap) so `$Project::*`
@@ -454,6 +459,9 @@ export class SsisExecutionService {
       const proj = this.deps.session.resolveConnectionProject(target.projectId)
       if (!proj.isStandalone) {
         const streamMeta = await this.deps.session.invokeBackend('ssisStudio.diagnostics.buildValidationProjectStream', {
+          compiledScripts,
+          useConnectionPasswords: true,
+          ...(activeProvider?.kind === 'localCrossPlatform' ? { forLocalDotNet: true } : {}),
           rootPath: target.canonicalRoot,
           projectPath: proj.canonicalPath,
           packagePath: target.canonicalPath,
@@ -499,9 +507,13 @@ export class SsisExecutionService {
     }
 
     // 5. Read logical package XML strictly in memory via Varia.Ssis.Core.
+    const projectKey = target.projectKey ?? this.deps.session.resolveConnectionProject?.(target.packageId).projectKey
     const readRes = await this.deps.session.invokeBackend('ssisStudio.readPackageXml', {
+      compiledScripts,
+      useConnectionPasswords: true,
+      ...(activeProvider?.kind === 'localCrossPlatform' ? { forLocalDotNet: true } : {}),
       ...(target.solutionSessionId ? { solutionSessionId: target.solutionSessionId } : {}),
-      ...(target.projectKey ? { projectKey: target.projectKey } : {}),
+      ...(projectKey ? { projectKey } : {}),
       rootPath: target.canonicalRoot,
       packagePath: target.canonicalPath,
       ...(isLocalWindows ? { allowUserKeyForLocalHost: true } : {})

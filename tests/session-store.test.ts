@@ -36,6 +36,19 @@ const tabs: SessionInput = {
 }
 
 describe('the hot exit session store', () => {
+  it('keeps each text tab’s own AutoRecover id through a normal start and a crash restart', async () => {
+    const ids = [randomUUID(), randomUUID()]
+    const documents = ids.map(recoveryId => ({ ...tabs.documents[0], recoveryId }))
+    const request = sessionWriteSchema.parse({ documents, activeIndex: 1 })
+    await new SessionStore(folder).write({ documents: request.documents, activeIndex: request.activeIndex }, 1)
+    for (let start = 0; start < 2; start++) {
+      expect((await new SessionStore(folder).take(true))?.documents).toEqual(documents)
+    }
+    for (const id of ['../outside', ids[0], 'AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA']) {
+      expect(sessionWriteSchema.safeParse({ ...request, documents: [documents[0], { ...documents[1], recoveryId: id }] }).success).toBe(false)
+    }
+  })
+
   it('round-trips optional bounded query positions, rejecting non-query and private editor state at both boundaries', async () => {
     const position = { line: 2, column: 4, firstLine: 1 }
     const query = { ...tabs.documents[1], position }
@@ -56,6 +69,15 @@ describe('the hot exit session store', () => {
       expect(sessionWriteSchema.safeParse({ ...request, documents: [invalid] }).success).toBe(false)
       expect(storedSessionSchema.safeParse({ ...restored, documents: [invalid] }).success).toBe(false)
     }
+  })
+
+  it('carries a known reservation through Reload Window before the first AutoRecover timer', () => {
+    const id = crypto.randomUUID(), other = crypto.randomUUID()
+    const session = { activeIndex: 0, documents: [
+      { recoveryId: other, name: 'kept.sql', kind: 'sql' as const, eol: 'lf' as const, dirty: false, text: 'SELECT 1' }
+    ] }
+    expect(encodeReloadSession(session, [id], value => value === id).record.documents[0].recoveryId).toBe(id)
+    expect(encodeReloadSession(session, [other], value => value === id).record.documents[0].recoveryId).toBeUndefined()
   })
 
   it('remaps reload recovery copies when main cannot reopen a preceding unpinned file', () => {

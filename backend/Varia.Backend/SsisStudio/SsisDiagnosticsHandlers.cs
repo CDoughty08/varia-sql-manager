@@ -410,8 +410,8 @@ internal sealed class BuildValidationProjectStreamHandler(
             && projectModel?.ProtectionLevel is SsisProtectionLevel.EncryptSensitiveWithUserKey or SsisProtectionLevel.EncryptAllWithUserKey;
 
         // Build strictly in memory (zero writes to bin/ or source files).
-        // ServerStorage strips nothing from non-DPAPI unlocked projects while ensuring ManagedDTS
-        // Project.OpenProject(MemoryStream, AccessMode.Read) can load full $Project::* parameters and .conmgrs.
+        // ServerStorage strips sensitive values. Only live Run/Validate request SQL passwords
+        // in the in-memory snapshot. Editor streams remain scrubbed.
         // When AllowUserKeyForLocalHost is explicitly set for local Windows ManagedDTS, preserve UserKey DPAPI
         // protection level and payloads intact so ManagedDTS decrypts natively under the current Windows account.
         var buildRequest = new IspacBuildRequest(
@@ -422,7 +422,10 @@ internal sealed class BuildValidationProjectStreamHandler(
             Password: null,
             SourcePassword: cachedPassword,
             CleanGitStripDesignTime: true,
-            AllowUserKeyForLocalHost: args.AllowUserKeyForLocalHost);
+            AllowUserKeyForLocalHost: args.AllowUserKeyForLocalHost,
+            CompiledScripts: SsisDeployService.LoadCompiledScriptInputs(canonicalRoot, args.CompiledScripts),
+            ScriptTarget: args.CompiledScripts is null ? null
+                : args.ForLocalDotNet ? ScriptExecutionTarget.LocalDotNet : ScriptExecutionTarget.Windows);
 
         byte[]? ispacBytes = null;
         var transferredToStore = false;
@@ -430,7 +433,12 @@ internal sealed class BuildValidationProjectStreamHandler(
         try
         {
             ms = new MemoryStream();
-            var warnings = IspacBuilder.BuildToStream(buildRequest, ms, state.PasswordCrypto);
+            var warnings = !args.UseConnectionPasswords
+                ? IspacBuilder.BuildToStream(buildRequest, ms, state.PasswordCrypto)
+                : IspacBuilder.BuildExecutionStream(buildRequest, ms,
+                    (connection, relativePath, packageRelativePath) => SsisConnectionSecretHelper.ExecutionConnectionString(
+                        state, args.SolutionSessionId, args.ProjectKey, connection, relativePath, packageRelativePath),
+                    state.PasswordCrypto);
 
             if (ms.Length == 0 || ms.Length > ValidationProjectStreamStore.MaxStreamBytes)
             {

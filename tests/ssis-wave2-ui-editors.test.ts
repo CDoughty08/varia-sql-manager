@@ -2710,6 +2710,13 @@ describe('Script Task & Script Component Wave 2 UX Editors, Graphs & Modals', ()
         scope: 'project',
         kind: 'oledb',
         isSqlServerTarget: true
+      } as SsisConnectionManagerView, {
+        id: 'conn-2',
+        dtsId: '{CONN-2}',
+        name: 'Local',
+        scope: 'package',
+        kind: 'oledb',
+        isSqlServerTarget: true
       } as SsisConnectionManagerView],
       hasConnectedPaths: true,
       onClose: vi.fn()
@@ -2741,6 +2748,9 @@ describe('Script Task & Script Component Wave 2 UX Editors, Graphs & Modals', ()
     act(() => { connTab.click() })
     const addConnBtn = [...lockedMount.host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('Add Connection'))!
     act(() => { addConnBtn.click() })
+    act(() => { addConnBtn.click() })
+    const pickers = lockedMount.host.querySelectorAll<HTMLSelectElement>('select[aria-label^="Connection Manager for "]')
+    act(() => { setFieldValue(pickers[1]!, 'Package.ConnectionManagers[Local]') })
 
     // Apply produces valid updated DTO
     const applyBtn = [...lockedMount.host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.trim() === 'Apply')!
@@ -2754,7 +2764,9 @@ describe('Script Task & Script Component Wave 2 UX Editors, Graphs & Modals', ()
     expect(parsedBack.inputColumns).toHaveLength(1)
     expect(parsedBack.inputColumns[0]?.usageType).toBe('readWrite')
     expect(parsedBack.outputs[0]?.columns).toHaveLength(1)
-    expect(parsedBack.connections).toHaveLength(1)
+    expect(parsedBack.connections.map(connection => connection.connectionManagerId)).toEqual([
+      '{CONN-1}:external', 'Package.ConnectionManagers[Local]'
+    ])
 
     // Unlocked component can switch to Source, hiding Input Columns tab
     const unlockedMount = mount(createElement(SsisEditorModal, {

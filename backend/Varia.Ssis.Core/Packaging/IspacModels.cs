@@ -111,6 +111,8 @@ public sealed record IspacCompiledScriptInput(
     string? TierBWorkerFileName = null,
     string? TierBDeliveryMode = null);
 
+public enum ScriptExecutionTarget { Windows, LocalDotNet }
+
 public sealed record IspacBuildRequest(
     string SolutionRoot,
     string ProjectPath,
@@ -122,7 +124,8 @@ public sealed record IspacBuildRequest(
     string? OutputDirectory = null,
     IReadOnlyList<IspacCompiledScriptInput>? CompiledScripts = null,
     bool CleanGitStripDesignTime = true,
-    bool AllowUserKeyForLocalHost = false);
+    bool AllowUserKeyForLocalHost = false,
+    ScriptExecutionTarget? ScriptTarget = null);
 
 public sealed record IspacTierBDiagnostic(
     string PackageName,

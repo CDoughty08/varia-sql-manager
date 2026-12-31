@@ -112,6 +112,8 @@ to column commands in Tools > Options > Environment > Shortcuts.
 - **Sort Text By** orders text by value (the column's collation, NULL first ascending), character count or byte count.
   Byte count also applies to binary columns. Changing this choice re-sorts affected in-memory grids in the current
   query tab. It leaves windowed BigQuery results alone. Sorting those grids directly runs a billed query after an estimate.
+- SQL Server `_BIN2` columns sort by code point when sorted by value. For example, `#`, `A`, `B`, `_`, `a`, `b` are in
+  ascending order. Filtering for `ab` excludes rows with a soft hyphen or a zero-width space between the letters.
 - **White Space** marks spaces and tabs or all white space, including line breaks, without changing copied or saved
   values. The results toolbar changes the marks only in that query tab. Other grids, including live grids, share
   the setting in Options.
@@ -413,9 +415,10 @@ with " (exact text)" after them when Exact text is on.
   sides stays symmetric. Only choices are remembered; closing the tab forgets them.
 - Columns pair by name (case-insensitive), both text or both binary, repeats in order; no manual mapping. Left-out columns
   are listed (with both types when the kind differs) and named on the strip.
-- Text compares by its collation, so values differing only in case or trailing spaces are underlined rather than marked
-  changed; **Exact text** compares every character. When long values were compared by the part Varia keeps, the strip
-  says so.
+- Compare uses the first result's collation for text. Under a case-insensitive collation, it underlines the difference
+  between `A` and `a` and counts them as equal. Under a SQL Server `_BIN2` collation, it marks them as changed.
+  **Exact text** compares every character, including trailing spaces. When long values were compared by the part
+  Varia keeps, the strip says so.
 - A column whose kind changed compares by the old result's kind. Numbers compare by value (2.0 is 2.00); text that is
   not a number, such as empty text, never equals one; trailing spaces are underlined, as in text.
 - Stored results are compared, ignoring the inputs' sorts and filters; the popover warns, and the comparison's notices say

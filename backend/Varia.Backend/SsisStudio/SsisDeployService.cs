@@ -1,5 +1,6 @@
 using System.Data;
 using System.Diagnostics;
+using System.Security.Cryptography;
 using System.Globalization;
 using System.Text.Json;
 using Microsoft.Data.SqlClient;
@@ -920,6 +921,14 @@ internal sealed class SsisDeployService
                     throw new RequestException("INVALID_PARAMS", "Compiled Tier B worker assembly exceeds 128 MiB limit.");
                 workerBytes = File.ReadAllBytes(resolvedWorker);
             }
+
+            // Verify the bytes we actually use, even if another build replaced a cached artifact
+            // while Main was compiling a later script in the project.
+            if ((item.AssemblySha256 is { } hash && (hash.Length != 64
+                    || !hash.Equals(Convert.ToHexStringLower(SHA256.HashData(asmBytes)), StringComparison.OrdinalIgnoreCase)))
+                || (item.TierBWorkerSha256 is { } workerHash && (workerHash.Length != 64 || workerBytes is null
+                    || !workerHash.Equals(Convert.ToHexStringLower(SHA256.HashData(workerBytes)), StringComparison.OrdinalIgnoreCase))))
+                throw new RequestException("INVALID_PARAMS", "A compiled script changed while preparing the package. Build the scripts again.");
 
             list.Add(new IspacCompiledScriptInput(
                 PackageName: item.PackageName,

@@ -2,7 +2,7 @@ import { z } from 'zod'
 import { boundedRecord } from '../zod-bounds.ts'
 import { ssisProtectionLevels, ssisStudioLimits, type SsisProtectionLevel } from './contracts.ts'
 import { ssisFileSha256Schema } from './package-files.ts'
-import { MAX_SSIS_NAME_CHARS, validateSsisDesignValue, validateSsisName } from './variable-validation.ts'
+import { isSystemVariable, MAX_SSIS_NAME_CHARS, validateSsisDesignValue, validateSsisName } from './variable-validation.ts'
 
 export { ssisProjectParamTypes, ssisVariableTypes, type SsisDataTypeOption } from './data-types.ts'
 
@@ -344,7 +344,7 @@ export const ssisVariableSaveItemSchema = z.object({
   }).strict().optional(),
   scopeId: z.string().min(1).max(ssisStudioLimits.maxPathChars),
   // The pane shows a namespace but cannot change it: the backend refuses a new one that breaks a reference and keeps the file's own.
-  namespace: ssisIdentifier.refine(ns => ns.toLowerCase() !== 'system', 'System:: variables are read-only.'),
+  namespace: ssisIdentifier,
   name: ssisReferableName,
   dataType: z.number().int().refine(code => validVariableTypeCodes.has(code), 'Unsupported SSIS variable VARENUM dataType code.'),
   value: z.string().max(ssisExpressionLimits.maxDesignValueChars).optional(),
@@ -357,6 +357,12 @@ export const ssisVariableSaveItemSchema = z.object({
 }).strict().refine(
   item => !(item.sensitive && item.value !== undefined && item.value.length > 0),
   'Sensitive variable values must be updated via setSecret, never savePackageVariables.'
+).refine(
+  item => !(item.previous && isSystemVariable(item.previous)) && (!isSystemVariable(item) || (
+    item.name === 'Propagate' && !item.previous && item.dataType === 11 && (item.value === 'True' || item.value === 'False')
+    && !item.sensitive && !item.clearSecret && !item.readOnly && !item.evaluateAsExpression && !item.expression
+  )),
+  'Only the Boolean value of an event handler’s System::Propagate can be changed.'
 ).superRefine((item, ctx) => {
   if (item.sensitive || (item.evaluateAsExpression && item.expression.trim().length > 0)) return
   const valueError = validateSsisDesignValue(item.value, 'variable', item.dataType)

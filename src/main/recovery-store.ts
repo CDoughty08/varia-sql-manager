@@ -10,7 +10,7 @@ import type { SettingsStore } from './settings-store'
 import { fileKinds, maxDocumentCharacters } from './sql-files'
 import { providerIds } from '../shared/providers'
 import { jobKeySchema } from '../shared/bigquery/jobs'
-import { isKeptCustomKind, keptCustomKinds, keptCustomMaxChars, type KeptCustomKind } from '../shared/files/session'
+import { isKeptCustomKind, keptCustomKinds, keptCustomMaxChars, type KeptCustomKind, type RestoredDocument } from '../shared/files/session'
 
 const fits = (value: { kind: DocumentKind | KeptCustomKind; text: string }) => value.text.length <= (isKeptCustomKind(value.kind) ? keptCustomMaxChars(value.kind) : fileKinds[value.kind].maxChars)
 /** A kept custom document's copy (Agent document or Table Designer) is its state: never a file, a provider or a job key. */
@@ -74,6 +74,18 @@ export const recoveryRecordSchema = z.union([
 const recordSchema = recoveryRecordSchema
 export type RecoveryRecord = z.infer<typeof v3RecordSchema>
 
+function matchesSession(record: RecoveryRecord, document: RestoredDocument): boolean {
+  if (record.kind !== document.kind || record.name !== document.name || record.path !== document.file?.path
+    || record.text !== document.text || record.eol !== document.eol || record.jobKey !== document.jobKey
+    || (record.provider ?? 'sqlserver') !== (document.provider ?? 'sqlserver') || record.multiMode !== document.multiMode) return false
+  const targets = record.multiTargets ?? []
+  return targets.length === (document.multiTargets?.length ?? 0) && targets.every((target, index) => {
+    const other = document.multiTargets?.[index]
+    return other?.provider === target.provider && other.database === target.database
+      && other.enabled === target.enabled && other.lastServer === target.lastServer
+  })
+}
+
 // In any case: this version names records only in lower case, but one in upper case (written by hand, or by a build
 // before that rule) still counts against the caps and is purged; `list` quarantines it rather than offer it.
 const recordName = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.json$/i
@@ -114,6 +126,10 @@ export class RecoveryStore {
   private owned = new Map<string, number>()
   /** Records `list` offered, by the generation it offered them to: it may take or discard them. */
   private offered = new Map<string, number>()
+  /** File registrations a disk session reopened before the user decided about a later copy. */
+  private sessionFiles = new Map<string, { generation: number; fileId: string }>()
+  /** Valid through an explicit Reload Window, including tabs that have never reached the first timer tick. */
+  private reservations = new Map<string, number>()
   /** What `list` read of each record, while its size and time are unchanged: a record is parsed once. */
   private listed = new Map<string, Listed>()
   private prepared = false
@@ -251,28 +267,65 @@ export class RecoveryStore {
     })
   }
 
+  reserved(id: string, generation: number): boolean { return this.reservations.get(id) === generation }
+
+  /** Only an identical copy can be claimed silently. A changed one remains available for Recover or Discard. */
+  bindSession(documents: readonly RestoredDocument[], generation: number): Promise<RestoredDocument[]> {
+    return this.serial(async () => {
+      this.sessionFiles.clear()
+      this.reservations.clear()
+      const restored = await mapBounded(documents, 8, async (document): Promise<RestoredDocument> => {
+        const id = document.recoveryId
+        if (!id) return document
+        this.reservations.set(id, generation)
+        if (this.owned.get(id) === generation) return document // Verified Reload Window handoff.
+        let record
+        try { record = await this.read(id) }
+        catch { return { ...document, recoveryState: 'pending' } }
+        if (!record) return { ...document, recoveryState: 'new' }
+        if (matchesSession(record, document)) {
+          this.owned.set(id, generation)
+          this.offered.delete(id)
+          return { ...document, recoveryState: 'current' }
+        }
+        if (document.file && document.file.path === record.path && record.kind === document.kind) {
+          this.sessionFiles.set(id, { generation, fileId: document.file.id })
+        }
+        return { ...document, recoveryState: 'pending' }
+      })
+      return restored.map(document => document!)
+    })
+  }
+
   /** A record offered to `generation`, with its text, moved to that generation. One the generation already took (or wrote)
    *  is not offered to it again: two tabs would share one record, and closing either would delete the other's copy. */
-  take(id: string, generation: number): Promise<RecoveryRecord> {
+  take(id: string, generation: number): Promise<RecoveryRecord & { readonly restoredFileId?: string }> {
     return this.serial(async () => {
       if (this.offered.get(id) !== generation) throw new Error('This document is no longer offered for recovery.')
       const record = await this.read(id)
       if (!record) throw new Error('The AutoRecover copy of this document could not be read.')
       this.owned.set(id, generation)
       this.offered.delete(id)
-      if (!this.options.pathsRefused) return record
+      const restored = this.sessionFiles.get(id)
+      this.sessionFiles.delete(id)
+      if (!this.options.pathsRefused) return restored?.generation === generation ? { ...record, restoredFileId: restored.fileId } : record
       const { path: _path, fileSha256: _baseline, ...withoutFile } = record
       return withoutFile
     })
   }
 
   /** A reopened pin takes its matching copy from the source page or an interrupted restore of the same checkpoint. */
-  resumeReloaded(id: string, sourceGeneration: number, generation: number, document: Pick<RecoveryRecord, 'text' | 'kind' | 'eol'>): Promise<boolean> {
+  resumeReloaded(id: string, sourceGeneration: number, generation: number,
+    document: Pick<RestoredDocument, 'text' | 'kind' | 'eol' | 'recoveryId' | 'file'>): Promise<boolean> {
     return this.serial(async () => {
       const owner = this.owned.get(id)
       if (owner === undefined || owner < sourceGeneration || owner > generation) return false
       const record = await this.read(id)
-      if (!record || record.text !== document.text || record.kind !== document.kind || record.eol !== document.eol) return false
+      if (!record || record.kind !== document.kind) return false
+      // The reload checkpoint can be newer than the timer. Only a reservation main carried from the
+      // source page *and* a copy that page owns can resume without a text match.
+      const reserved = document.recoveryId === id && record.path === document.file?.path
+      if (!reserved && (record.text !== document.text || record.eol !== document.eol)) return false
       this.owned.set(id, generation)
       this.offered.delete(id)
       return true
@@ -327,6 +380,7 @@ export class RecoveryStore {
     await rm(this.path(id), { force: true })
     this.owned.delete(id)
     this.offered.delete(id)
+    this.sessionFiles.delete(id)
     this.listed.delete(id)
   }
   /** A record, or undefined when it is gone or invalid (then quarantined). Read failures are thrown. */

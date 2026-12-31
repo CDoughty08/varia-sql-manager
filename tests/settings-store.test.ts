@@ -102,6 +102,24 @@ describe('settings file', () => {
     expect(salvageWarning(['textEditor.sql.tabSize', 'textEditor.sql.indentSize', 'textEditor.sql.tabs', 'queryExecution.executionTimeout', 'textEditor.sql.wordWrap']))
       .toBe('Some settings had values this version does not support (Tab Size, Indent Size, Tab Characters and 2 more) and were reset to their defaults; the original file was kept.')
   })
+  it('rejects invalid custom rules on save and repairs older files without dropping other tags', async () => {
+    const key = 'queryExecution.safety.customEnvironmentRules'
+    const settings = store()
+    const old = 'QA=allWrites; Production=destructiveDdl,typo; Staging=ProductionLike; Prod=off'
+    await writeFile(path(), file({ [key]: old }))
+    const loaded = await settings.load({ showsWarning: true })
+    expect(loaded.warning).toContain('invalid environment rules')
+    expect(loaded.values[key]).toBe('QA=allWrites;Staging=ProductionLike')
+    expect((await onDisk()).values[key]).toBe(loaded.values[key])
+    const [kept] = await quarantined('settings.json')
+    expect(await readFile(join(directory, kept), 'utf8')).toBe(file({ [key]: old }))
+    expect(() => settings.update({ [key]: old })).toThrow()
+    expect(() => settings.update({ patch: { [key]: 'Production=off,typo' }, expected: { [key]: loaded.values[key] } })).toThrow()
+    const valid = 'Production=destructiveDDL,DMLunscoped; Staging=destructiveOnly'
+    await settings.update({ [key]: valid })
+    expect((await store().load()).values[key]).toBe(valid)
+  })
+
   it('gives callers that ask at the same time one read and one quarantine', async () => {
     await writeFile(path(), '{')
     const settings = store()

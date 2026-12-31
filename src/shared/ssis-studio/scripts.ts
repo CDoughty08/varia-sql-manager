@@ -75,6 +75,7 @@ export interface SsisPackageScriptView {
   readonly bindingHash?: string
   readonly runtimeDeployment?: SsisRuntimeDeploymentMode
   readonly proxyDeliveryMode?: SsisProxyDeliveryMode
+  readonly targetServerVersion?: SsisTargetServerVersion | null
 }
 
 export interface SsisScriptContractSlot {
@@ -302,8 +303,14 @@ export interface SsisScriptBuildResult {
 
 export interface SsisStudioScriptMainMethods {
   'ssisStudio.scripts.inspect': {
-    params: { readonly rootPath: string; readonly packagePath: string }
-    result: { readonly packageName: string; readonly scripts: readonly SsisPackageScriptView[] }
+    params: {
+      readonly rootPath: string
+      readonly packagePath: string
+      readonly solutionSessionId?: string
+      readonly projectKey?: string
+      readonly allowUserKeyForLocalHost?: boolean
+    }
+    result: { readonly packageName: string; readonly scripts: readonly SsisPackageScriptView[]; readonly fileSha256?: string | null }
   }
   'ssisStudio.scripts.extract': {
     params: {
@@ -330,6 +337,9 @@ export interface SsisStudioScriptMainMethods {
       readonly sourcePath: string
       readonly targetServerVersion?: SsisTargetServerVersion
       readonly packagePath?: string
+      readonly solutionSessionId?: string
+      readonly projectKey?: string
+      readonly allowUserKeyForLocalHost?: boolean
       readonly targetId?: string
       readonly configuredRefDir?: string
       readonly localRefCacheRoot?: string
@@ -381,6 +391,9 @@ export interface SsisStudioScriptMainMethods {
       readonly bundledSdkDir: string
       readonly targetServerVersion?: SsisTargetServerVersion
       readonly packagePath?: string
+      readonly solutionSessionId?: string
+      readonly projectKey?: string
+      readonly allowUserKeyForLocalHost?: boolean
       readonly targetId?: string
       readonly configuredRefDir?: string
       readonly localRefCacheRoot?: string

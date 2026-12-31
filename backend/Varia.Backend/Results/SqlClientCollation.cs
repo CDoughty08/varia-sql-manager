@@ -6,11 +6,11 @@ using Microsoft.Data.SqlClient;
 namespace Varia.Backend.Results;
 
 /// <summary>A result column's collation, as SqlClient read it from the result's metadata. No public SqlClient API exposes it:
-/// GetSchemaTable and GetColumnSchema have no collation, and the SqlString that GetSqlString returns carries the locale and
-/// comparison flags but not the UTF-8 flag, and would read a whole value (sequential access then forbids reading it again).
+/// GetSchemaTable and GetColumnSchema have no collation, and GetSqlString omits the UTF-8 flag and would read a whole
+/// value (sequential access then forbids reading it again).
 /// So, as <see cref="SequentialXml"/> does, this reads the column's own metadata through internals the offline checks pin
 /// (SqlDataReader.MetaData, its indexer, the column metadata's collation, encoding and code page, SqlCollation's LCID,
-/// SqlCompareOptions, IsUTF8 and _sortId; 7.1.2 moved the column metadata to TdsColumnMetadata, where encoding and code page
+/// SqlCompareOptions, IsUTF8, _info and _sortId; 7.1.2 moved the column metadata to TdsColumnMetadata, where encoding and code page
 /// are properties): the encoding there is the one SqlClient decodes the column's char and varchar
 /// values with, so counting bytes with it gives SQL Server's DATALENGTH. Without the internals, or when the metadata does
 /// not match the reader's column, the column has no collation and its varchar bytes count one per character
@@ -33,12 +33,14 @@ internal static class SqlClientCollation
     private static readonly PropertyInfo? Lcid = Collation?.GetProperty("LCID", Internal | BindingFlags.Public);
     private static readonly PropertyInfo? Options = Collation?.GetProperty("SqlCompareOptions", Internal | BindingFlags.Public);
     private static readonly PropertyInfo? Utf8 = Collation?.GetProperty("IsUTF8", Internal | BindingFlags.Public);
+    private static readonly FieldInfo? Info = Collation?.GetField("_info", Internal);
     private static readonly FieldInfo? SortId = Collation?.GetField("_sortId", Internal);
 
     /// <summary>Whether this SqlClient has the internals <see cref="Of"/> reads, with the types it expects.</summary>
     public static bool Available { get; } = Meta is not null && NameMember.Type == typeof(string)
         && EncodingMember.Type == typeof(Encoding) && CodePageMember.Type == typeof(int)
-        && Lcid?.PropertyType == typeof(int) && Options?.PropertyType == typeof(SqlCompareOptions) && Utf8?.PropertyType == typeof(bool) && SortId?.FieldType == typeof(byte);
+        && Lcid?.PropertyType == typeof(int) && Options?.PropertyType == typeof(SqlCompareOptions) && Utf8?.PropertyType == typeof(bool)
+        && Info?.FieldType == typeof(uint) && SortId?.FieldType == typeof(byte);
 
     /// <summary>The first of <paramref name="names"/> that <paramref name="type"/> has as an instance field or readable
     /// property, with its type and a getter.</summary>
@@ -54,7 +56,7 @@ internal static class SqlClientCollation
     }
 
     /// <summary>Column <paramref name="ordinal"/>'s collation, or null when it has none (not a character type) or it cannot be
-    /// read. Never throws: a failure here only costs exact varchar byte counts.</summary>
+    /// read. Never throws: a failure here loses collation rules and exact varchar byte counts.</summary>
     public static Column? Of(SqlDataReader reader, int ordinal)
     {
         if (!Available) return null;
@@ -69,8 +71,11 @@ internal static class SqlClientCollation
             if (collation is null) return null;
             var utf8 = (bool)Utf8!.GetValue(collation)!;
             var encoding = utf8 ? null : EncodingMember.Get!(meta) as Encoding;
+            var options = (SqlCompareOptions)Options!.GetValue(collation)!;
+            // SqlClient exposes legacy _BIN through SqlCompareOptions but omits the TDS fBinary2 bit.
+            if (((uint)Info!.GetValue(collation)! & 0x0200_0000u) != 0) options |= SqlCompareOptions.BinarySort2;
             var info = new ResultCollation((int)Lcid!.GetValue(collation)!, (byte)SortId!.GetValue(collation)!, utf8 ? 0 : (int)CodePageMember.Get!(meta)!,
-                utf8, (int)(SqlCompareOptions)Options!.GetValue(collation)!);
+                utf8, (int)options);
             return new Column(info, encoding);
         }
         catch (Exception error) when (error is TargetInvocationException or InvalidCastException or ArgumentException or NullReferenceException or MemberAccessException)

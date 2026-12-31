@@ -1,6 +1,7 @@
 // Shared contracts & strict Zod schemas for PR 7G: Offline SSIS Best-Practices Linter (SSIS001-SSIS012)
 // and Explicit On-Demand "Validate Package" via Windows Varia.SsisHost.
 import { z } from 'zod'
+import type { SsisStudioCompiledScriptRef } from './deploy.ts'
 
 export const ssisDiagnosticSeverities = ['error', 'warning', 'info'] as const
 export type SsisDiagnosticSeverity = typeof ssisDiagnosticSeverities[number]
@@ -242,6 +243,9 @@ export interface SsisStudioDiagnosticsMainMethods {
   }
   'ssisStudio.diagnostics.buildValidationProjectStream': {
     params: {
+      readonly compiledScripts?: readonly SsisStudioCompiledScriptRef[]
+      readonly forLocalDotNet?: boolean
+      readonly useConnectionPasswords?: boolean
       readonly rootPath: string
       readonly projectPath: string
       readonly packagePath: string

@@ -6,6 +6,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
+import { actionPromptBox, actionPromptRequestSchema } from '../src/shared/actions/prompts'
+import type { SsisStudioApi, VariaApi } from '../src/shared/contracts'
 import type { SsisEnvMatrixLoadView } from '../src/shared/ssis-studio/env-matrix'
 import type { SsisPackageGraphDto, SsisSavePackageGraphResult, SsisSavePackageLayoutResult } from '../src/shared/ssis-studio/graph'
 import type { SsisScriptEditorSession } from '../src/shared/ssis-studio/script-lang'
@@ -726,6 +728,128 @@ describe('PR 3 — Durable SSIS Session Stores', () => {
   })
 
   describe('ScriptSessionStore + ScriptEditorTab + Main SsisScriptEditorHost', () => {
+    function scriptPreparation(kind: SsisScriptEditorSession['kind'] = 'scriptTask') {
+      const confirmAction = vi.fn<VariaApi['confirmAction']>().mockResolvedValue({ ok: true, value: 'save' })
+      const startExecution = vi.fn(), validatePackage = vi.fn()
+      const studio = new SsisStudioService({
+        platform: 'win32', confirmClose: vi.fn(), confirmAction,
+        ssisStudio: {
+          startExecution, validatePackage,
+          onWorkspaceChanged: () => () => {}, onRecentChanged: () => () => {}
+        } as unknown as SsisStudioApi
+      })
+      studio.openPackage({ id: 'pkg-1', name: 'Main.dtsx', projectId: 'proj-1' })
+      const api = createScriptApiMock()
+      const store = new ScriptSessionStore({
+        monaco: createFakeMonaco().monaco as unknown as typeof import('monaco-editor/editor/editor.api.js'),
+        api,
+        registerDirtyDocument: (doc, onSave) => studio.registerDirtyDocument(doc, onSave),
+        markDocumentClean: id => studio.markDocumentClean(id)
+      })
+      cleanups.push(() => { store.dispose(); studio.dispose() })
+      const rec = store.ensureSession(makeScriptSession({ kind }))
+      const model = rec.models.get(scriptFileKey('proj-1', 'ScriptMain.cs'))!
+      const original = model.getValue()
+      model.setValue('edited script')
+      return { studio, store, confirmAction, startExecution, validatePackage, save: vi.mocked(api.saveScriptFile!), model, original }
+    }
+
+    it.each([
+      ['scriptTask', 'run', 'Save and Run'],
+      ['scriptComponent', 'validate', 'Save and Validate']
+    ] as const)('asks before saving a %s for %s and respects Cancel', async (kind, action, label) => {
+      const { studio, confirmAction, save } = scriptPreparation(kind)
+      confirmAction.mockResolvedValueOnce({ ok: true, value: 'cancel' })
+      expect(await studio.confirmScriptSaves('pkg-1', action, () => true)).toBe(false)
+      const request = actionPromptRequestSchema.parse(confirmAction.mock.calls[0]![0])
+      expect(request).toEqual({ prompt: 'ssisSaveScripts', facts: { action, count: 1, names: ['Scripts/ScriptA/ScriptMain.cs'] } })
+      expect(actionPromptBox(request)).toMatchObject({ buttons: [label, 'Cancel'], defaultId: 1, cancelId: 1 })
+      expect(save).not.toHaveBeenCalled()
+      expect(studio.getSnapshot().dirtyDocuments).toHaveLength(1)
+      expect(await studio.confirmScriptSaves('pkg-1', action, () => true)).toBe(true)
+      expect(save).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ content: 'edited script' }))
+      expect(studio.getSnapshot().dirtyDocuments).toHaveLength(0)
+    })
+
+    it('blocks a failed script save, and both dispatches if another edit lands after confirmation', async () => {
+      const { studio, save, model, startExecution, validatePackage } = scriptPreparation()
+      save.mockResolvedValueOnce({ ok: false, error: 'Access denied' })
+      await expect(studio.confirmScriptSaves('pkg-1', 'run', () => true)).rejects.toThrow('Could not save')
+      expect(studio.getSnapshot().dirtyDocuments).toHaveLength(1)
+      expect(await studio.confirmScriptSaves('pkg-1', 'run', () => true)).toBe(true)
+      model.setValue('newer edit')
+      await expect(studio.startLocalExecution({ packageId: 'pkg-1', scope: 'subset', selectedExecutableIds: ['selected'] }, 'Main.dtsx')).rejects.toThrow('Script files changed')
+      await expect(studio.validatePackage('pkg-1')).rejects.toThrow('Script files changed')
+      expect(startExecution).not.toHaveBeenCalled()
+      expect(validatePackage).not.toHaveBeenCalled()
+    })
+
+    it('does not authorize a newer edit or lose an undo made while the script save is pending', async () => {
+      const { studio, confirmAction, save, model, original } = scriptPreparation()
+      confirmAction.mockImplementationOnce(async () => {
+        model.setValue('newer edit')
+        return { ok: true, value: 'save' }
+      })
+      await expect(studio.confirmScriptSaves('pkg-1', 'run', () => true)).rejects.toThrow('Script files changed')
+      expect(save).not.toHaveBeenCalled()
+      save.mockImplementationOnce(async () => {
+        model.setValue(original)
+        return { ok: true, value: { saved: true, version: 2 } }
+      })
+      await expect(studio.confirmScriptSaves('pkg-1', 'run', () => true)).rejects.toThrow('Script files changed')
+      expect(studio.getSnapshot().dirtyDocuments).toHaveLength(1)
+    })
+
+    it('includes linked sources used by this project, excluding private files, other links and other solutions', async () => {
+      const { studio, store, confirmAction, save } = scriptPreparation()
+      const read = studio.getSnapshot
+      const workspace = {
+        kind: 'solution', solutionId: 's1', projects: [
+          { id: 'proj-1', packages: [{ id: 'pkg-1' }] },
+          { id: 'proj-2', packages: [{ id: 'pkg-2' }] }
+        ]
+      } as unknown as SsisWorkspaceSnapshot
+      const sharedScripts = [
+        { sourcePath: 'Shared/Used', usages: [{ projectId: 'proj-1' }, { projectId: 'proj-2' }] },
+        { sourcePath: 'Shared/Other', usages: [{ projectId: 'proj-2' }] }
+      ] as unknown as ReturnType<typeof read>['sharedScripts']
+      vi.spyOn(studio, 'getSnapshot').mockImplementation(() => ({
+        ...read(), workspaces: [workspace], sharedScriptsBySolution: { s1: sharedScripts }
+      }))
+      function edit(projectId: string, sourcePath: string, isLinked: boolean) {
+        const session = makeScriptSession({ projectId, sourcePath, isLinked, sessionId: projectId + sourcePath })
+        store.ensureSession(session).models.get(scriptFileKey(projectId, 'ScriptMain.cs'))!.setValue(sourcePath)
+      }
+      edit('proj-2', 'Shared/Used', true)
+      edit('proj-2', 'Shared/Other', true)
+      edit('proj-2', 'Scripts/Private', false)
+      edit('outside', 'Shared/Used', true)
+      expect(await studio.confirmScriptSaves('pkg-1', 'run', () => true)).toBe(true)
+      expect(confirmAction).toHaveBeenCalledExactlyOnceWith({
+        prompt: 'ssisSaveScripts',
+        facts: { action: 'run', count: 2, names: ['Scripts/ScriptA/ScriptMain.cs', 'Shared/Used/ScriptMain.cs'] }
+      })
+      expect(save.mock.calls.map(([input]) => input.content)).toEqual(['edited script', 'Shared/Used'])
+      expect(studio.getSnapshot().dirtyDocuments).toHaveLength(3)
+    })
+
+    it('does not write after cancellation or overwrite a second dirty copy of a shared file', async () => {
+      const { studio, confirmAction, save } = scriptPreparation()
+      let active = true
+      confirmAction.mockImplementationOnce(async () => {
+        active = false
+        return { ok: true, value: 'save' }
+      })
+      expect(await studio.confirmScriptSaves('pkg-1', 'run', () => active)).toBe(false)
+      studio.registerDirtyDocument({
+        id: 'ssis-script:second:lib', name: 'ScriptMain.cs', revision: 1, projectId: 'proj-1',
+        scriptFile: { path: 'scripts/ScriptA/ScriptMain.cs', shared: true }
+      }, async () => true)
+      await expect(studio.confirmScriptSaves('pkg-1', 'validate', () => true)).rejects.toThrow('Two editors')
+      expect(save).not.toHaveBeenCalled()
+      expect(studio.getSnapshot().dirtyDocuments).toHaveLength(2)
+    })
+
     it('preserves multiple concurrent script ITextModels, undo stacks, viewStates, and diagnostics across unmount -> remount and setScriptTier', async () => {
       const fake = createFakeMonaco()
       const studio = createStudio()

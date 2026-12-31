@@ -3145,7 +3145,10 @@ and reports that block skipped.
   it (the page the main frame had committed when the message arrived, so a page being replaced by a reload still writes as
   itself); a page may write only new or owned records and is
   offered the others, which taking moves to it once: a record is handed over only while it is offered, so it never backs
-  two tabs. Writes stop while AutoRecover is off and once a close is approved; an approved close deletes the page's
+  two tabs. A disk session can resume its own copy without a prompt when main verifies the tab's text, name, file,
+  kind, line ending, provider, job key and multi-server targets. A different copy stays with the earlier generation until
+  the user recovers or discards it. Reload Window retains reservations main verified for the departing page.
+  Writes stop while AutoRecover is off and once a close is approved; an approved close deletes the page's
   records first. Invalid records are quarantined and never offered; records, quarantined records and interrupted writes
   older than the retention are deleted at startup, only once settings were read, and not when settings.json held a
   retention that was reset because the file or that value was invalid. An Agent document's or Table Designer draft's record
@@ -3159,7 +3162,8 @@ and reports that block skipped.
   reconnect intent and credential reference; never results, live connections, session ids, passwords, tokens or connection
   strings, never logged), kept as `previous.json` until the next run closes; an invalid file is quarantined. A close with hot exit off keeps only
   pinned tabs, or deletes both files when there are no pins. Startup and Reload Window hold their checkpoint until a
-  renderer has reopened the tabs and acknowledges it with `varia:session-restored`.
+  renderer has reopened the tabs and acknowledges it with `varia:session-restored`. A text tab can keep a unique
+  lower-case UUID (`recoveryId`) across starts. Main reports its `recoveryState` as `new`, `current` or `pending`.
 - **Secrets.** Passwords exist only inside REQUEST bodies on the private pipe: never in arguments, environment,
   `BackendState`, the fake backend's call log, traces or stderr. Lost connections keep their options without the
   password. A remembered password is Electron `safeStorage` ciphertext in `mssql-saved-passwords.json`, bound to its server,

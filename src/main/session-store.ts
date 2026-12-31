@@ -84,9 +84,20 @@ const ssisDocumentWriteSchema = z.object({
   return false
 }, 'Invalid SSIS session document reference.')
 
+const recoveryId = z.uuid().regex(/^[0-9a-f-]{36}$/).optional()
+function distinctRecoveryIds(session: { documents: readonly { recoveryId?: string; kind: string }[] }): boolean {
+  const seen = new Set<string>()
+  for (const doc of session.documents) {
+    if (!doc.recoveryId) continue
+    if (isKeptCustomKind(doc.kind) || seen.has(doc.recoveryId)) return false
+    seen.add(doc.recoveryId)
+  }
+  return true
+}
+
 /** varia:session-write: the tabs in strip order. Only a clean tab with a file may leave its text out (it reopens from the file). */
 export const sessionWriteSchema = z.object({
-  documents: z.array(z.object({ ...providerFields, ...multiFields, ...positionFields, fileId: z.uuid().optional() }).strict()
+  documents: z.array(z.object({ ...providerFields, ...multiFields, ...positionFields, recoveryId, fileId: z.uuid().optional() }).strict()
     .refine(positionsFit)
     .refine(associated, 'A query target requires its database and attachment preference.')
     .refine(databaseFits, 'A database name has at most 128 characters.')
@@ -105,6 +116,7 @@ export const sessionWriteSchema = z.object({
   keepAllSsisWorkspaces: z.boolean().optional()
 }).strict().refine(session => !session.groups || layoutViews(session.groups).every(view => view < session.documents.length), 'An editor group names a query that is not kept.')
   .refine(targetsPresent, 'A query names a connection target that is not kept.')
+  .refine(distinctRecoveryIds)
   .refine(session => session.ssisActiveIndex === undefined || session.ssisActiveIndex <= (session.ssisDocuments?.length ?? 0) - 1, 'The active SSIS document index is out of range.')
   .refine(session => !session.ssisGroups || layoutViews(session.ssisGroups).every(view => view < (session.ssisDocuments?.length ?? 0)), 'An SSIS editor group names a document that is not kept.')
 
@@ -182,13 +194,14 @@ const recordSchema = z.object({
   ssisActiveIndex: z.int().min(-1).max(sessionLimits.ssisDocuments - 1).optional(),
   ssisGroups: editorGroupsLayoutSchema.optional(),
   documents: z.array(z.object({
-    ...providerFields, ...multiFields, ...fileFields, ...positionFields
+    ...providerFields, ...multiFields, ...fileFields, ...positionFields, recoveryId
   }).strict().refine(positionsFit).refine(fits).refine(associated).refine(databaseFits).refine(customShaped).refine(multiShaped)
     .refine(document => document.text !== undefined || (!!document.path && !document.dirty))
     .refine(document => document.fileSha256 === undefined || (!!document.path && document.text !== undefined))).max(sessionLimits.documents),
 }).strict()
   .refine(session => !session.groups || layoutViews(session.groups).every(view => view < session.documents.length))
   .refine(targetsPresent)
+  .refine(distinctRecoveryIds)
   .refine(session => session.ssisActiveWorkspaceIndex === undefined || session.ssisActiveWorkspaceIndex <= (session.ssisWorkspaces?.length ?? 0) - 1, 'The active SSIS workspace index is out of range.')
   .refine(session => (session.ssisDocuments ?? []).every(doc => doc.workspaceIndex < (session.ssisWorkspaces?.length ?? 0)), 'An SSIS document references a workspace that is not kept.')
   .refine(session => session.ssisActiveIndex === undefined || session.ssisActiveIndex <= (session.ssisDocuments?.length ?? 0) - 1, 'The active SSIS document index is out of range.')
@@ -335,6 +348,7 @@ export function encodeSession(session: SessionInput, options: SessionStoreOption
     version: 5, savedAt: (options.now?.() ?? new Date()).toISOString(), activeIndex: reopens.findIndex(({ index }) => index === session.activeIndex),
     documents: reopens.map(({ document }) => ({
       name: document.name, ...document.baseName ? { baseName: document.baseName } : {}, kind: document.kind, eol: document.eol, dirty: document.dirty,
+      ...document.recoveryId ? { recoveryId: document.recoveryId } : {},
       ...document.pinned ? { pinned: true } : {},
       ...document.path && document.path.length <= sessionLimits.pathChars ? {
         path: document.path, ...document.text !== undefined && document.fileSha256 ? { fileSha256: document.fileSha256 } : {}
@@ -371,8 +385,14 @@ export function encodeSession(session: SessionInput, options: SessionStoreOption
 }
 
 /** A skipped file must not shift another query onto its AutoRecover copy. */
-export function encodeReloadSession(session: SessionInput, recoveryIds: readonly (string | null)[]) {
-  const { record, sourceIndices } = encodeSession(session)
+export function encodeReloadSession(session: SessionInput, recoveryIds: readonly (string | null)[], reserved?: (id: string) => boolean) {
+  // Ignore renderer-supplied disk ids. Only main's reservations can survive a reload without a copy.
+  // A matching path and kind let an owned reservation carry a newer edit than the timer's last copy.
+  const documents = session.documents.map(({ recoveryId: _id, ...doc }, index) => {
+    const id = recoveryIds[index]
+    return id && reserved?.(id) && !isKeptCustomKind(doc.kind) ? { ...doc, recoveryId: id } : doc
+  })
+  const { record, sourceIndices } = encodeSession({ ...session, documents })
   return { record, recoveryIds: sourceIndices.map(index => recoveryIds[index] ?? null) }
 }
 

@@ -73,8 +73,8 @@ export interface TextSettingDef extends SettingBase {
   readonly patternHint?: string
   /** Shown in the empty field. */
   readonly placeholder?: string
-  /** A further check beyond `pattern`: a proxy address main can use (normalizeProxyServer in src/shared/network.ts). */
-  readonly format?: 'proxyServer' | 'proxyBypass'
+  /** A further check beyond `pattern` for settings with a structured text format. */
+  readonly format?: 'proxyServer' | 'proxyBypass' | 'environmentRules'
 }
 export type SettingDef = BooleanSettingDef | IntegerSettingDef | EnumSettingDef | TextSettingDef
 

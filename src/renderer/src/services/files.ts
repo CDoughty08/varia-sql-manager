@@ -20,6 +20,8 @@ export interface SsisDirtyDocument {
   readonly revision: number
   readonly projectId?: string
   readonly packageId?: string
+  /** Relative to the solution. The same shared file can be open through more than one script. */
+  readonly scriptFile?: { readonly path: string; readonly shared: boolean }
   /** The connection manager the edits are for, by its listed id. One inside a package belongs to that package's file. */
   readonly connection?: { readonly id: string; readonly packageId?: string }
 }

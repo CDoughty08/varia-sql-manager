@@ -1990,7 +1990,8 @@ export default function DataFlowView({
       initialTierByCompRef.current.delete(comp.id)
       initialTierByCompRef.current.delete(canonicalComp.id)
       if (!mountedRef.current) return
-      await ssisStudio.openScript({
+      await ssisDocuments.openScript({
+        ...(solutionId ? { solutionId } : {}),
         ...(packageGraph.projectId ? { projectId: packageGraph.projectId } : {}),
         packageId: packageGraph.packageId,
         sourcePath: ext.sourcePath,
@@ -1998,13 +1999,13 @@ export default function DataFlowView({
         packageName: packageGraph.packageName,
         targetId,
         kind: 'scriptComponent'
-      }, { forceReopen: true })
+      })
     } catch (error) {
       const msg = error instanceof Error ? error.message : 'Could not open Script Editor for this Script Component.'
       if (mountedRef.current) setSaveError(msg)
       if (options?.throwOnError) throw (error instanceof Error ? error : new Error(msg))
     }
-  }), [withoutLink, selectedComponents, saveTaskSession, ssisStudio, packageGraph.projectId, packageGraph.packageId, packageGraph.packageName, readAuthoritativeSidecar])
+  }), [withoutLink, selectedComponents, saveTaskSession, ssisStudio, ssisDocuments, solutionId, packageGraph.projectId, packageGraph.packageId, packageGraph.packageName, readAuthoritativeSidecar])
 
   // Opening the script may write the package, so an editor open on the component before that would undo it.
   const editScriptOf = useCallback((targetCompId?: string) => {

@@ -2110,6 +2110,11 @@ public static partial class ExternalizedScriptStore
                     return nested;
                 }
             }
+            foreach (var handler in exec.EventHandlers)
+            {
+                var nested = FindInExecutables(handler.Executables, targetId, [.. scopedVars, .. handler.Variables]);
+                if (nested.ScriptTask is not null || nested.ScriptComponent is not null) return nested;
+            }
         }
 
         return (null, null, null, inheritedVars);
@@ -2196,6 +2201,10 @@ public static partial class ExternalizedScriptStore
             if (exec.Executables.Count > 0)
             {
                 CollectFromExecutables(canonicalRoot, packageName, exec.Executables, sidecar, entries);
+            }
+            foreach (var handler in exec.EventHandlers)
+            {
+                CollectFromExecutables(canonicalRoot, packageName, handler.Executables, sidecar, entries);
             }
         }
     }
