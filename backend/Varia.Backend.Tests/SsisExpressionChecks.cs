@@ -16,6 +16,7 @@ internal static class SsisExpressionChecks
     {
         CheckPrecedenceAndShortCircuit(check);
         CheckNullPropagation(check);
+        CheckNativeResults(check);
         CheckTypeCastsAndTruncation(check);
         CheckBuiltInFunctions(check);
         CheckDiagnosticsAndSpans(check);
@@ -25,6 +26,28 @@ internal static class SsisExpressionChecks
         await CheckNewRowUnderAFormerNameAsync(check, json);
         await CheckEventHandlerVariablesAsync(check, json);
         await SsisUnreadableFileChecks.RunAsync(check, json);
+    }
+
+    // Captured from SSIS 17.0.1000.7, ExpressionEvaluatorClass.Evaluate at LCID 1033.
+    // DT_WSTR makes the native numeric scale visible, including trailing zeros. A null expected value is an error.
+    private static void CheckNativeResults(Action<bool, string> check)
+    {
+        var path = Path.Combine(AppContext.BaseDirectory, "Fixtures", "SsisExpressions.json");
+        var failures = new List<string>();
+        foreach (var row in JsonSerializer.Deserialize<string?[][]>(File.ReadAllText(path))!)
+        {
+            var result = SsisExpressionEngine.Evaluate(row[0]!);
+            var actual = result.Valid ? result.Value?.FormatDisplay() : null;
+            if (result.Valid != (row[1] is not null) || actual != row[1]) failures.Add(
+                $"SSIS 17 {row[0]} expected {row[1] ?? "error"}, got {actual ?? "error"}");
+        }
+        check(failures.Count == 0, "SSIS 17 numeric, cast and comparison goldens " + string.Join(Environment.NewLine, failures));
+
+        // Native Swedish (1053) puts ä after z. The same comparison at 1033 is in the fixture.
+        var swedish = new SsisExpressionEvaluationContext();
+        SsisSystemVariables.PopulateContext(swedish, new DtsxPackage { ObjectName = "Swedish", LocaleId = 1053 });
+        var comparison = SsisExpressionEngine.Evaluate("\"ä\" < \"z\"", swedish);
+        check(comparison.Valid && comparison.Value?.RawValue is false, "String comparisons use the package locale");
     }
 
     private static async Task CheckEventHandlerVariablesAsync(Action<bool, string> check, JsonSerializerOptions json)
@@ -177,20 +200,18 @@ internal static class SsisExpressionChecks
 
     private static void CheckTypeCastsAndTruncation(Action<bool, string> check)
     {
-        // DT_WSTR truncation emits CAST_TRUNCATION warning with exact cast span
+        // An explicit cast cannot silently shorten the value.
         var c1 = SsisExpressionEngine.Evaluate("(DT_WSTR, 5) \"HelloWorld\"");
-        check(c1.Valid && c1.Value?.FormatDisplay() == "Hello", "(DT_WSTR, 5) truncates string to 5 chars");
-        check(c1.Diagnostics.Any(d => d.Code == SsisExpressionDiagnosticCodes.CastTruncation && d.Severity == SsisExpressionDiagnosticSeverity.Warning),
-            "(DT_WSTR, 5) emits EXPR_CAST_TRUNCATION warning");
+        check(!c1.Valid && c1.Diagnostics.Any(d => d.Code == SsisExpressionDiagnosticCodes.CastTruncation
+            && d.Severity == SsisExpressionDiagnosticSeverity.Error), "DT_WSTR rejects an overlength string");
 
-        // DT_STR truncation
         var c2 = SsisExpressionEngine.Evaluate("(DT_STR, 4, 1252) \"ABCDEF\"");
-        check(c2.Valid && c2.Value?.FormatDisplay() == "ABCD" && c2.ResultType == SsisDataType.Str(4, 1252), "(DT_STR, 4, 1252) truncates to 4 chars");
-        check(c2.Diagnostics.Any(d => d.Code == SsisExpressionDiagnosticCodes.CastTruncation), "(DT_STR, 4, 1252) emits truncation warning");
+        check(!c2.Valid && c2.Diagnostics.Any(d => d.Code == SsisExpressionDiagnosticCodes.CastTruncation),
+            "DT_STR rejects an overlength byte representation");
 
-        // DT_NUMERIC rounding warning & precision overflow error
+        // DT_NUMERIC truncation warning and precision overflow error
         var c3 = SsisExpressionEngine.Evaluate("(DT_NUMERIC, 10, 2) 12.3456");
-        check(c3.Valid && c3.Value?.FormatDisplay() == "12.35", "(DT_NUMERIC, 10, 2) rounds to scale 2");
+        check(c3.Valid && c3.Value?.FormatDisplay() == "12.34", "(DT_NUMERIC, 10, 2) truncates to scale 2");
         check(c3.Diagnostics.Any(d => d.Code == SsisExpressionDiagnosticCodes.CastTruncation), "(DT_NUMERIC, 10, 2) emits scale truncation warning");
 
         var c4 = SsisExpressionEngine.Evaluate("(DT_NUMERIC, 4, 2) 100.00");
@@ -203,9 +224,9 @@ internal static class SsisExpressionChecks
             "(DT_UI1) 300 rejects overflow with EXPR_CAST_OVERFLOW");
 
         var c6 = SsisExpressionEngine.Evaluate("(DT_I4) 12.75");
-        check(c6.Valid && c6.Value?.FormatDisplay() == "12"
+        check(c6.Valid && c6.Value?.FormatDisplay() == "13"
             && c6.Diagnostics.Any(d => d.Code == SsisExpressionDiagnosticCodes.CastTruncation),
-            "(DT_I4) 12.75 truncates fractional part and emits warning");
+            "(DT_I4) 12.75 rounds to nearest and emits warning");
 
         var c7 = SsisExpressionEngine.Evaluate("(DT_BOOL) 1");
         check(c7.Valid && c7.Value?.RawValue is true, "(DT_BOOL) 1 evaluates to True");
@@ -964,6 +985,10 @@ internal static class SsisExpressionChecks
                     JsonSerializer.SerializeToElement(new SsisStudioEvaluateExpressionArgs(
                         sessionId, expression, tempDir, pkgPath, created.ProjectPath, created.ProjectGuid, dfScope.Id, overrides, RemovedVariables: removed), json),
                     json, CancellationToken.None);
+            var product = await EvaluateWithout("(DT_WSTR,30)(1.5*1.5)", []);
+            var tooShort = await EvaluateWithout("(DT_WSTR,3)\"abcdef\"", []);
+            check(product.Valid && product.ResultValue == "2.25" && !tooShort.Valid,
+                "Expression Editor previews the native product and reports an undersized string cast");
             var gone = await EvaluateWithout("@[User::Shadowed]", ["user::shadowed"]);
             check(!gone.Valid && gone.Diagnostics.Any(d => d.Code == SsisExpressionDiagnosticCodes.UnresolvedReference && d.Message.Contains("@[User::Shadowed]", StringComparison.Ordinal))
                 && (await EvaluateWithout("@[User::OnlyA]", ["User::Shadowed"])).ResultValue == "fromA"

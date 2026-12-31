@@ -14,7 +14,6 @@ internal struct FastVal
     public SsisDataTypeKind Kind;
     public bool IsNull;
     public bool IsError;
-    public bool IsTruncated;
     public long IntVal;      // Bool (0/1), I1..I8, UI1..UI8, DateTime.ToBinary()
     public double DoubleVal; // R4, R8
     public SqlDecimal DecVal;// Cy, Decimal, Numeric
@@ -31,8 +30,8 @@ internal struct FastVal
     public static FastVal FromDouble(double v) => new() { Kind = SsisDataTypeKind.R8, DoubleVal = v };
     public static FastVal FromDecimal(SqlDecimal v, SsisDataTypeKind kind = SsisDataTypeKind.Numeric) => new() { Kind = kind, DecVal = v };
     public static FastVal FromDateTime(DateTime v, SsisDataTypeKind kind = SsisDataTypeKind.DbTimestamp2) => new() { Kind = kind, IntVal = v.ToBinary() };
-    public static FastVal FromString(string s, SsisDataTypeKind kind = SsisDataTypeKind.Wstr, int maxLen = 4000, int codePage = 1252, bool truncated = false) =>
-        new() { Kind = kind, StrVal = s, MaxLen = maxLen, CodePage = codePage, IsTruncated = truncated };
+    public static FastVal FromString(string s, SsisDataTypeKind kind = SsisDataTypeKind.Wstr, int maxLen = 4000, int codePage = 1252) =>
+        new() { Kind = kind, StrVal = s, MaxLen = maxLen, CodePage = codePage };
 
     public bool IsInteger => Kind is SsisDataTypeKind.I1 or SsisDataTypeKind.I2 or SsisDataTypeKind.I4 or SsisDataTypeKind.I8
         or SsisDataTypeKind.UI1 or SsisDataTypeKind.UI2 or SsisDataTypeKind.UI4 or SsisDataTypeKind.UI8;
@@ -327,6 +326,9 @@ internal sealed class CompiledBatchExpression
 
     private static Func<PipelineBatch, int, FastVal>? TryCompileUnary(SsisUnaryNode un, PipelineSchema schema)
     {
+        // FastVal widens narrow and unsigned columns. Negation needs their original range and sign.
+        if (un.Operator == "-" && schema.Columns.Any(c => c.DataType.IsUnsignedIntegral
+            || c.DataType.Kind is SsisDataTypeKind.I1 or SsisDataTypeKind.I2)) return null;
         var operand = TryCompileNode(un.Operand, schema);
         if (operand is null) return null;
 
@@ -350,22 +352,19 @@ internal sealed class CompiledBatchExpression
                 {
                     if (v.Kind == SsisDataTypeKind.I8)
                         return v.IntVal == long.MinValue ? FastVal.Error() : FastVal.FromInt64(-v.IntVal);
-                    return v.IntVal == int.MinValue ? FastVal.FromInt64(2147483648L) : FastVal.FromInt32(-(int)v.IntVal);
+                    return v.IntVal == int.MinValue ? FastVal.Error() : FastVal.FromInt32(-(int)v.IntVal);
                 }
                 if (v.Kind == SsisDataTypeKind.R4) return FastVal.FromSingle(-(float)v.DoubleVal);
                 if (v.IsFloat) return FastVal.FromDouble(-v.DoubleVal);
                 return FastVal.FromDecimal(-v.DecVal, v.Kind);
             },
-            "+" => (b, r) =>
-            {
-                var v = operand(b, r);
-                if (v.IsError) return v;
-                return v.IsNumeric ? v : FastVal.Error();
-            },
             _ => null,
         };
     }
 
+    // Both operators retry FastVal.Error with the original expression and its full row context.
+    // In particular, decimal display depends on the declared type and scale, and integer rounding
+    // depends on both the source type and the destination's width.
     private static Func<PipelineBatch, int, FastVal>? TryCompileCast(SsisCastNode cast, PipelineSchema schema)
     {
         var operand = TryCompileNode(cast.Operand, schema);
@@ -399,13 +398,6 @@ internal sealed class CompiledBatchExpression
                     try
                     {
                         if (v.IsInteger) return FastVal.FromInt32(checked((int)v.IntVal));
-                        if (v.IsFloat)
-                        {
-                            if (!double.IsFinite(v.DoubleVal)) return FastVal.Error();
-                            var d = v.Kind == SsisDataTypeKind.R4 ? Convert.ToDecimal((float)v.DoubleVal) : Convert.ToDecimal(v.DoubleVal);
-                            return FastVal.FromInt32(checked((int)Math.Truncate(d)));
-                        }
-                        if (v.IsDecimal) return FastVal.FromInt32(checked((int)(decimal)v.DecVal));
                         if (v.IsString && int.TryParse(v.StrVal, NumberStyles.Integer, CultureInfo.InvariantCulture, out var pi)) return FastVal.FromInt32(pi);
                         return FastVal.Error();
                     }
@@ -421,25 +413,18 @@ internal sealed class CompiledBatchExpression
                     try
                     {
                         if (v.IsInteger) return FastVal.FromInt64(v.IntVal);
-                        if (v.IsFloat)
-                        {
-                            if (!double.IsFinite(v.DoubleVal)) return FastVal.Error();
-                            var d = v.Kind == SsisDataTypeKind.R4 ? Convert.ToDecimal((float)v.DoubleVal) : Convert.ToDecimal(v.DoubleVal);
-                            return FastVal.FromInt64(checked((long)Math.Truncate(d)));
-                        }
-                        if (v.IsDecimal) return FastVal.FromInt64(checked((long)(decimal)v.DecVal));
                         if (v.IsString && long.TryParse(v.StrVal, NumberStyles.Integer, CultureInfo.InvariantCulture, out var pl)) return FastVal.FromInt64(pl);
                         return FastVal.Error();
                     }
                     catch { return FastVal.Error(); }
                 };
 
-            // Defer DT_CY casts to SsisExpressionEvaluator so float/double AwayFromZero rounding and
-            // unpadded FormatDisplay() string formatting match 100% verbatim.
+            // Keep explicit casts separate from destination conversions: SSIS drops excess digits
+            // before applying precision. DT_CY has its own rounding and stays with the evaluator.
             case SsisDataTypeKind.Decimal or SsisDataTypeKind.Numeric:
             {
                 var prec = (byte)Math.Clamp(target.Kind == SsisDataTypeKind.Decimal ? 29 : (target.Precision ?? 18), 1, 38);
-                var scale = (byte)Math.Clamp(target.Scale ?? 0, 0, prec);
+                var scale = (byte)Math.Clamp(target.Scale ?? (target.Kind == SsisDataTypeKind.Decimal ? 4 : 2), 0, prec);
                 return (b, r) =>
                 {
                     var v = operand(b, r);
@@ -459,6 +444,7 @@ internal sealed class CompiledBatchExpression
                                 sd = SqlDecimal.Parse(s.ToString());
                         }
                         else return FastVal.Error();
+                        if (sd.Scale > scale) sd = SqlDecimal.Truncate(sd, scale);
                         if (sd.Precision != prec || sd.Scale != scale) sd = SqlDecimal.ConvertToPrecScale(sd, prec, scale);
                         return FastVal.FromDecimal(sd, target.Kind);
                     }
@@ -478,17 +464,15 @@ internal sealed class CompiledBatchExpression
                         : v.IsInteger ? v.IntVal.ToString(CultureInfo.InvariantCulture)
                         : v.Kind == SsisDataTypeKind.R4 ? ((float)v.DoubleVal).ToString(CultureInfo.InvariantCulture)
                         : v.IsFloat ? v.DoubleVal.ToString(CultureInfo.InvariantCulture)
-                        : v.IsDecimal ? v.DecVal.ToString()
                         : null;
-                    if (s is null) return FastVal.Error();
-                    if (maxLen > 0 && s.Length > maxLen) return FastVal.FromString(s[..maxLen], SsisDataTypeKind.Wstr, maxLen, truncated: true);
+                    if (s is null || s.Length > maxLen) return FastVal.Error();
                     return FastVal.FromString(s, SsisDataTypeKind.Wstr, maxLen);
                 };
             }
 
             case SsisDataTypeKind.Str:
             {
-                var maxBytes = target.Length ?? 8000;
+                var maxBytes = target.Length ?? 255;
                 var cp = target.CodePage ?? 1252;
                 if (!SsisCodePages.TryGetEncoding(cp, out var enc)) return null;
                 return (b, r) =>
@@ -500,11 +484,10 @@ internal sealed class CompiledBatchExpression
                         : v.IsInteger ? v.IntVal.ToString(CultureInfo.InvariantCulture)
                         : v.Kind == SsisDataTypeKind.R4 ? ((float)v.DoubleVal).ToString(CultureInfo.InvariantCulture)
                         : v.IsFloat ? v.DoubleVal.ToString(CultureInfo.InvariantCulture)
-                        : v.IsDecimal ? v.DecVal.ToString()
                         : null;
                     if (s is null) return FastVal.Error();
                     var (res, _, _, trunc) = SsisCodePages.TruncateToCodePageBytes(s, enc, maxBytes);
-                    return FastVal.FromString(res, SsisDataTypeKind.Str, maxBytes, cp, trunc);
+                    return trunc ? FastVal.Error() : FastVal.FromString(res, SsisDataTypeKind.Str, maxBytes, cp);
                 };
             }
 
@@ -576,7 +559,8 @@ internal sealed class CompiledBatchExpression
 
                     int cmp;
                     if (l.IsInteger && rv.IsInteger) cmp = l.IntVal.CompareTo(rv.IntVal);
-                    else if (bothString) cmp = string.CompareOrdinal(l.StrVal ?? string.Empty, rv.StrVal ?? string.Empty);
+                    // Only the row scope has the package's System::LocaleID.
+                    else if (bothString) return FastVal.Error();
                     else if (bothNumeric && (l.IsFloat || rv.IsFloat)) cmp = l.AsDouble().CompareTo(rv.AsDouble());
                     else if (bothNumeric && (l.IsDecimal || rv.IsDecimal)) cmp = l.AsSqlDecimal().CompareTo(rv.AsSqlDecimal());
                     else if (bothBool) cmp = l.IntVal.CompareTo(rv.IntVal);
@@ -614,6 +598,7 @@ internal sealed class CompiledBatchExpression
                     }
 
                     if (!l.IsNumeric || !rv.IsNumeric) return FastVal.Error();
+                    if (op == "%" && (!l.IsInteger || !rv.IsInteger)) return FastVal.Error();
 
                     if (l.IsNull || rv.IsNull)
                     {
@@ -635,26 +620,14 @@ internal sealed class CompiledBatchExpression
                                 "+" => a + d,
                                 "-" => a - d,
                                 "*" => a * d,
-                                "/" => d == 0.0 ? double.NaN : a / d,
-                                _ => d == 0.0 ? double.NaN : a % d,
+                                _ => d == 0.0 ? double.NaN : a / d,
                             };
                             return double.IsFinite(res) ? FastVal.FromDouble(res) : FastVal.Error();
                         }
 
-                        if (l.IsDecimal || rv.IsDecimal)
-                        {
-                            // Delegate decimal '/' and '%' to slow path so exact 28-digit System.Decimal division matches SsisExpressionEvaluator.
-                            if (op is "/" or "%") return FastVal.Error();
-                            var a = l.AsSqlDecimal();
-                            var d = rv.AsSqlDecimal();
-                            var res = op switch
-                            {
-                                "+" => a + d,
-                                "-" => a - d,
-                                _ => a * d,
-                            };
-                            return FastVal.FromDecimal(res);
-                        }
+                        // Declared widths (even of the integer operand) determine SSIS result scale.
+                        // FastVal stores the value alone, so use the evaluator's typed operands here.
+                        if (l.IsDecimal || rv.IsDecimal) return FastVal.Error();
 
                         var isI8 = l.Kind == SsisDataTypeKind.I8 || rv.Kind == SsisDataTypeKind.I8;
                         if (op is "/" or "%" && rv.IntVal == 0) return FastVal.Error();

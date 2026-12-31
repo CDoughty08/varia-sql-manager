@@ -3,6 +3,7 @@ import type { SettingsValues } from '../../../shared/settings/catalog'
 import { onUnexpectedError } from '../core/errors'
 import { SnapshotStore } from '../core/store'
 import type { Disposable, ExternalStore } from '../core/types'
+import type { EditorGroupService } from './editor-groups'
 import type { PageVisibility } from '../live/LiveService'
 
 export interface WorkspaceSnapshot {
@@ -145,6 +146,15 @@ export class WorkspaceService extends SnapshotStore<WorkspaceSnapshot> implement
     this.sqlHiddenListeners.clear()
     this.clearListeners()
   }
+}
+
+/** A SQL popout can be active while SSIS hides the main query area. Leave other popouts independent. */
+export function revealQueryWorkspace(
+  workspace: Pick<WorkspaceService, 'active' | 'switchTo'> | undefined,
+  groups: Pick<EditorGroupService, 'isPoppedOut'> | undefined,
+  id: string
+): void {
+  if (workspace?.active === 'ssis' && !groups?.isPoppedOut(id)) workspace.switchTo('sql')
 }
 
 /** Wraps a SQL-only document opener so invoking it from SSIS Studio switches to SQL Workbench first. */

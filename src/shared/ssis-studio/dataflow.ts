@@ -470,6 +470,7 @@ export interface SsisDataFlowToolboxItem {
   readonly defaultName: string
   readonly description: string
   readonly componentClassId: string
+  readonly userComponentTypeName?: string
   readonly icon: SvgIconId
   readonly accent: 'blue' | 'accent' | 'warning' | 'purple' | 'teal' | 'success' | 'muted'
 }
@@ -503,9 +504,10 @@ export const ssisDataFlowToolbox: readonly SsisDataFlowToolboxItem[] = [
     role: 'Source',
     category: 'Sources',
     label: 'ADO.NET Source',
-    defaultName: 'ADO.NET Source',
+    defaultName: 'ADO NET Source',
     description: 'Read rows via managed ADO.NET provider',
-    componentClassId: 'Microsoft.ADONETSource',
+    componentClassId: 'Microsoft.ManagedComponentHost',
+    userComponentTypeName: 'Microsoft.DataReaderSourceAdapter',
     icon: 'database',
     accent: 'blue'
   },
@@ -648,9 +650,10 @@ export const ssisDataFlowToolbox: readonly SsisDataFlowToolboxItem[] = [
     role: 'Destination',
     category: 'Destinations',
     label: 'ADO.NET Destination',
-    defaultName: 'ADO.NET Destination',
+    defaultName: 'ADO NET Destination',
     description: 'Load rows via managed ADO.NET provider',
-    componentClassId: 'Microsoft.ADONETDestination',
+    componentClassId: 'Microsoft.ManagedComponentHost',
+    userComponentTypeName: 'Microsoft.ADONETDestination',
     icon: 'database',
     accent: 'success'
   }

@@ -605,7 +605,7 @@ describe('designer layout rules', () => {
     const source = readFileSync('src/renderer/src/ssis-studio/RunBar.tsx', 'utf8')
     const step = (label: string) => Number(new RegExp(`overflowLabel\\((\\d)\\)[^>]*>(?:<ReservedLabel text=)?(?:"|(?=\{))?${label}`).exec(source)?.[1])
     expect(['Import SSISDB', 'Problems', 'Output', 'Target:'].map(step)).toEqual([1, 1, 1, 1])
-    expect(['Pause at Start', 'Heat Map', 'Timeline'].map(step)).toEqual([2, 2, 2])
+    expect(['Restart Windows Host', 'Pause at Start', 'Heat Map', 'Timeline'].map(step)).toEqual([2, 2, 2, 2])
     expect(['Run Selected', 'Stop', '\\{targetDisplayLabel', '\\{portabilityBadge.label'].map(step)).toEqual([3, 3, 3, 4])
     // Also where the badge has no count to stand in for its label (100% Native): its dot stays, and its width stays stable while checking.
     expect(source).toContain('<span {...overflowLabel(4)} className="ssis-port-badge-label"><ReservedLabel text={portabilityBadge.label} options={[\'Portability\', \'Checking…\', \'100% Native\']} /></span>')
@@ -613,10 +613,11 @@ describe('designer layout rules', () => {
     expect(css).toMatch(/\.ssis-port-badge-glyph\s*\{[^}]*width:\s*16px;[^}]*height:\s*16px;/s)
     // No button folds while it, or one that stays, still has its label, and none looks like another without it.
     const labeled = source.slice(source.indexOf('aria-label="Local SSIS execution controls"'), source.indexOf('<ToolbarOverflow />')).split('<button').slice(1).filter(part => part.includes('{...overflowItem}'))
-    expect(labeled).toHaveLength(8)
+    expect(labeled).toHaveLength(9)
     for (const button of labeled) expect(button).toMatch(/<span \{\.\.\.overflowLabel\(/)
     const icons = labeled.map(button => /<Icon name=(?:"([\w-]+)"|\{validating \? 'loading' : '([\w-]+)')/.exec(button)?.slice(1).find(Boolean))
-    expect(new Set([...icons, 'play', 'debug-stop']).size).toBe(10)
+    expect(icons).toContain('debug-restart')
+    expect(new Set([...icons, 'play', 'debug-stop']).size).toBe(11)
     // A button without its label still says what it does.
     for (const button of source.split('<button').slice(1).map(part => part.slice(0, part.indexOf('</button>'))).filter(part => part.includes('overflowLabel('))) expect(button).toContain('aria-label=')
     expect(css).toMatch(/\.ssis-port-target-label\[data-overflowed\] \+ \.ssis-port-target-label-compact,\s*\.ssis-port-badge-label\[data-overflowed\] \+ \.ssis-port-badge-compact-count \{ display: inline; \}/)

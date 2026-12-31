@@ -23,8 +23,16 @@ public static class Program
     private static int passed;
     private static int failed;
 
-    public static int Main()
+    public static int Main(string[] args)
     {
+        if (args.Length == 1 && args[0] is "--stdio-probe" or "--stdio-no-error") return StandardHandleChecks.RunProbe(args[0] == "--stdio-no-error");
+        if (args.Length == 1 && args[0] == "--stdio-child") return StandardHandleChecks.RunChild();
+        if (args.Length == 1 && args[0] == "--stdio-only")
+        {
+            StandardHandleChecks.Run(Check);
+            CheckLiveSidecarProcess();
+            return 0;
+        }
         RunSuite("Protocol v2 framing & MessagePack", CheckProtocolAndMsgPack);
         RunSuite("Non-STA Protocol I/O isolated from [STAThread] WinForms pump", CheckNonStaIsolationAndHeartbeat);
         RunSuite("Runtime Assembly.Load + Reflection.Emit.TypeBuilder mock ManagedDTS", CheckRuntimeAssemblyAndTypeBuilder);
@@ -46,6 +54,7 @@ public static class Program
         RunSuite("ExtensionInspectHandler (Tier 1 CLR/XML reflection, Ace.CodeEditor Monaco detection, secret redaction, applyAndValidate, UserKey fail-closed)", () => ExtensionInspectChecks.Run(Check));
         RunSuite("ProtocolHost edge cases (uint deadline, HELLO/PING headers, Fatal zeroing)", CheckProtocolHostEdgeCases);
         RunSuite("End-to-end Varia.SsisHost.exe stdio protocol", CheckLiveSidecarProcess);
+        RunSuite("Private SSIS host protocol handles", () => StandardHandleChecks.Run(Check));
         RunSuite("Tier B net472 ScriptProxyShim PipeSecurity ACL, Job Object, timeout/exit race & DACL cache", () => SsisScriptProxyWindowsChecks.Run(Check, (act, desc) => CheckThrows<Exception>(act, desc)));
         RunSuite("Cross-project SSIS script reuse matrix host checks (offline contract + opt-in VARIA_TEST_SSIS_MATRIX=1)", () => SsisScriptMatrixHostChecks.Run(Check));
         RunSuite("SSIS Host audit security, lifecycle & perf regression checks (P0-06, P0-07, P1-23, P1-38, P1-55, P2-25)", () => SsisHostAuditSecurityChecks.Run(Check));

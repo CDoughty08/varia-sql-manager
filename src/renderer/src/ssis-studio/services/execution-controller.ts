@@ -186,13 +186,33 @@ export class SsisExecutionController {
     if (stopCalls.length > 0) await Promise.allSettled(stopCalls)
   }
 
+  async restartFailedHost(): Promise<void> {
+    const ssis = this.host.api.ssisStudio
+    if (!ssis?.restartFailedHost) throw new Error('The Windows SSIS host cannot be restarted in this session.')
+    const state = unwrap(await ssis.restartFailedHost())
+    if (!state.supported || state.status === 'failed') throw new Error('Could not restart the Windows SSIS host.')
+  }
+
   startLocalExecution(input: SsisStartExecutionInput, packageName: string, requestedAtMs = Date.now()): Promise<SsisStartExecutionResult> {
     return this.packageRuns.start(input.packageId, state => this.launch(input, packageName, requestedAtMs, state))
   }
 
   private async launch(input: SsisStartExecutionInput, packageName: string, requestedAtMs: number, state: PendingLaunch): Promise<SsisStartExecutionResult> {
     const ssis = this.host.api.ssisStudio
+    const previous = this.host.getSnapshot().executionsByPackage[input.packageId]
+    const clearPrevious = () => {
+      if (!previous || isExecutionActive(previous) || this.host.isDisposed() || state.cancelled) return
+      const snapshot = this.host.getSnapshot()
+      // A run may have started or even finished while the reply was in flight.
+      if (snapshot.executionsByPackage[input.packageId]?.runId !== previous.runId) return
+      const executionsByPackage = { ...snapshot.executionsByPackage }
+      const perfByPackage = { ...snapshot.perfByPackage }
+      delete executionsByPackage[input.packageId]
+      if (perfByPackage[input.packageId]?.source !== 'ssisdb') delete perfByPackage[input.packageId]
+      this.host.patch({ executionsByPackage, perfByPackage })
+    }
     if (!ssis?.startExecution) {
+      clearPrevious()
       return {
         supported: false,
         reason: 'host-unavailable',
@@ -268,8 +288,13 @@ export class SsisExecutionController {
           this.detachActiveDataViewers(input.packageId)
           this.scrubDataViewers(input.packageId)
         }
+      } else {
+        clearPrevious()
       }
       return result
+    } catch (error) {
+      clearPrevious()
+      throw error
     } finally {
       this.reducer.clearPendingStart(input.packageId, pendingToken)
     }

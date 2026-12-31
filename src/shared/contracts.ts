@@ -2048,6 +2048,7 @@ export interface SsisStudioApi {
   pinRecent(id: string, pinned: boolean): Promise<ApiResult<readonly SsisRecentView[]>>
   removeRecent(id: string): Promise<ApiResult<readonly SsisRecentView[]>>
   updateSolutionMeta?(input: SsisUpdateSolutionMetaInput): Promise<ApiResult<SsisUpdateSolutionMetaResult>>
+  restartFailedHost?(): Promise<ApiResult<SsisHostStatusView>>
   probeHost(): Promise<ApiResult<SsisHostStatusView>>
   setSecret(input: SsisSetSecretInput): Promise<ApiResult<{ stored: boolean }>>
   getProjectParams(projectId: string): Promise<ApiResult<SsisProjectParamsSnapshot>>

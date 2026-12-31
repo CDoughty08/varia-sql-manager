@@ -51,6 +51,9 @@ Monaco editor, and groups split side by side or stack inside the editor area.
   In another group's bar, or on its output divider, a press makes that query active and moves the keyboard to it.
 - **Zoom.** Ctrl+wheel over the editor (Cmd+wheel also works on macOS) enlarges or shrinks the text in every editor tab
   for this session. The **View** menu's zoom commands resize the whole workbench.
+- The shortcuts for **Split Editor Down**, **Focus Next Editor Group** and **Focus Previous Editor Group** also
+  work from Object Explorer and the SSIS package canvas. Press the two keys in sequence within five seconds.
+  For example, press Ctrl+K and then Ctrl+\ to split down. Ctrl+\ on its own splits right.
 - **Query output.** Results, Messages, Execution plan and Client Statistics belong to the query. Two groups
   can show different output views at once. Dragging a tab to another group or window takes its output with it.
   Activity Monitor, designers, saved plans, opened values and other documents use their entire group.
@@ -119,6 +122,9 @@ into a new OS query window. Dragging a text tab over another Varia window lights
 (docs/popout-windows.md). In-window Dockview floating is disabled: Shift+click acts as a plain click, and a Shift-drag is
 an ordinary drag. Escape, or leaving the window for another app, cancels a drag at once, with the button still down
 (`DockingGuides.abandon` also ends Dockview's own drag). The dragged tab is see-through while the compass shows. While a workspace panel is dragged, the editor area ignores the pointer so the workspace's guides answer.
+
+From a separate query window, choosing a query in the main window with Go to Query, Next Query, Previous Query
+or Quick Open switches the main window to SQL Workbench. Moving between separate query windows leaves SSIS Studio visible.
 
 Commands (`src/shared/commands/catalog.ts`; Ctrl+1–9 pick query tabs as a browser's do, Go to Query 1 to 8 and Go to
 Last Query, or results while focus is in the results pane):
