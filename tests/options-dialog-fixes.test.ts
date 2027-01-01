@@ -1300,6 +1300,41 @@ describe('OptionsDialog & PropertyGrid fixes (H25, M18, M24, P13b)', () => {
     expect(wrap).toEqual(expect.arrayContaining([expect.objectContaining({ property: 'position', value: 'relative' }), expect.objectContaining({ property: 'overflow-y', value: 'auto' })]))
   })
 
+  it.each(['environment.fontsAndColors', 'textEditor.monacoAdvanced'])('renders operator text and the draft ligature setting in %s (UI-650)', async page => {
+    const theme = resolveBuiltin('dark')
+    const operator = { foreground: '#abcdef', fontStyle: 'italic bold' }
+    await mountOptions(page, { activeTheme: { ...theme, syntax: { ...theme.syntax, operator } } })
+    const surface = () => host.querySelector<HTMLElement>('.options-sql-preview-code, .monaco-preview-surface')!
+    const check = (setting: 'on' | 'off') => {
+      expect(surface().style.fontFeatureSettings).toBe('"liga" ' + setting + ', "calt" ' + setting)
+      const operators = Array.from(surface().querySelectorAll('.sql-op'), element => element.textContent)
+      expect(operators).toContain('AND')
+      expect(operators).toContain('>=')
+      if (page === 'textEditor.monacoAdvanced') expect(operators).toContain('<>')
+      expect(surface().querySelector('.sql-op.sql-kw')).toBeNull()
+      const style = host.querySelector<HTMLElement>('.options-sql-preview')!.style
+      expect(style.getPropertyValue('--sql-op')).toBe(operator.foreground)
+      expect(style.getPropertyValue('--sql-op-weight')).toBe('700')
+      expect(style.getPropertyValue('--sql-op-style')).toBe('italic')
+    }
+    check('off')
+    if (page === 'environment.fontsAndColors') {
+      await act(async () => { treeItem('textEditor').click() })
+      await act(async () => { treeItem('textEditor.monacoAdvanced').click() })
+    }
+    await act(async () => { host.querySelector<HTMLElement>('[data-setting="textEditor.monaco.fontLigatures"]')!.click() })
+    if (page === 'environment.fontsAndColors') await act(async () => { treeItem(page).click() })
+    check('on')
+  })
+
+  it('resets custom operator typography with the other forced-color preview tokens (UI-650)', () => {
+    const forced = stylesheetRules().filter(rule => rule.at.includes('@media (forced-colors: active)'))
+    const reset = forced.find(rule => rule.selector.includes('.sql-kw') && rule.selector.includes('.sql-op'))
+    expect(reset?.declarations).toEqual(expect.arrayContaining([
+      { property: 'font-style', value: 'normal' }, { property: 'font-weight', value: '400' }
+    ]))
+  })
+
   it('uses editorFontFamily, platform lineHeight, and theme syntax fontStyle in the live SQL previews (UI-293)', async () => {
     const baseTheme = resolveBuiltin('dark')
     const customTheme: ResolvedTheme = {
