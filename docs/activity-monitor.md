@@ -67,8 +67,8 @@ them is shown: no SQL runs for a pane nobody can read.
 | --- | --- |
 | Sessions | A live grid of sessions with a choice of view, Show chips, header funnels and a filter box (below). |
 | Blocking | A live grid of the blocking chains, lead blockers first (below). |
-| Resource Waits | A live grid of the wait categories, or, with **By type** chosen beside **By category**, of the wait types, the most wait time first, with Hide Benign Waits (below). |
-| Data File I/O | A live grid of the database files, the busiest first, toned by read and write latency, with a choice of view (below). |
+| Resource Waits | A live grid of the wait categories, or, with **By type** chosen beside **By category**, of the wait types, the highest wait time per second first once rates are available, with Hide Benign Waits (below). |
+| Data File I/O | A live grid of the database files, the highest combined read and write MB per second first once rates are available, toned by read and write latency, with a choice of view (below). |
 | Recent Expensive Queries | A live grid of the statements that ran since the previous sample, grouped by query hash, with a choice of ranking (below). |
 | Active Expensive Queries | A live grid of the running requests, the most CPU first (below). |
 | TempDB & Memory | Live TempDB file space allocation, top TempDB sessions, top 30 memory clerks, and a manual one-shot buffer pool snapshot (below). |

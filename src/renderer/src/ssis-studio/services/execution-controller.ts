@@ -17,6 +17,7 @@ import {
   type SsisPerfSnapshot
 } from '../../../../shared/ssis-studio/perf'
 import type {
+  SsisExecutionSelectTargetInput,
   SsisExecutionTargetsSnapshot,
   SsisPortabilityReport,
   SsisTierBMigrationApplyInput,
@@ -44,6 +45,7 @@ export interface ExecutionScopeFilter {
  * Execution Targets, and Portability analysis across all open solutions.
  */
 export class SsisExecutionController {
+  private targetRequest = 0
   private longRunsService: Pick<LongRunService, 'begin'> | undefined
   readonly packageRuns: SsisPackageRunGuard
   private readonly activeLocalLongRuns = new Map<string, Disposable>()
@@ -484,9 +486,10 @@ export class SsisExecutionController {
   async refreshExecutionTargets(forceRefresh = false): Promise<SsisExecutionTargetsSnapshot | null> {
     const fn = this.host.api.ssisStudio?.listExecutionTargets
     if (!fn || this.host.isDisposed()) return null
+    const request = this.targetRequest
     try {
       const res = await fn({ forceRefresh })
-      if (this.host.isDisposed() || !res.ok) return null
+      if (this.host.isDisposed() || !res.ok || request !== this.targetRequest) return null
       this.applyExecutionTargets(res.value)
       return res.value
     } catch {
@@ -494,11 +497,13 @@ export class SsisExecutionController {
     }
   }
 
-  async selectExecutionTarget(targetId: string): Promise<SsisExecutionTargetsSnapshot | null> {
+  async selectExecutionTarget(input: SsisExecutionSelectTargetInput): Promise<SsisExecutionTargetsSnapshot | null> {
     const fn = this.host.api.ssisStudio?.selectExecutionTarget
     if (!fn || this.host.isDisposed()) return null
-    const snapshot = unwrap(await fn({ targetId }))
-    if (this.host.isDisposed()) return snapshot
+    const request = ++this.targetRequest
+    const result = await fn(input)
+    if (this.host.isDisposed() || request !== this.targetRequest) return null
+    const snapshot = unwrap(result)
     this.applyExecutionTargets(snapshot)
     return snapshot
   }

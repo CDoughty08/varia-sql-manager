@@ -73,7 +73,73 @@ function mountHost(): { readonly host: HTMLDivElement; readonly root: Root } {
   return { host, root }
 }
 
+function manualFrames() {
+  let id = 0
+  const pending = new Map<number, FrameRequestCallback>()
+  const request = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(frame => {
+    pending.set(++id, frame)
+    return id
+  })
+  const cancel = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(handle => { pending.delete(handle) })
+  cleanups.push(() => { request.mockRestore(); cancel.mockRestore() })
+  return () => act(async () => {
+    // As in a browser, animation callbacks that request another frame wait for the next draw.
+    // Draining a live queue here can otherwise keep a renderer running forever inside act().
+    const now = performance.now()
+    for (const handle of [...pending.keys()]) {
+      const frame = pending.get(handle)
+      pending.delete(handle)
+      frame?.(now)
+    }
+  })
+}
+
 describe('PR 4 — SSIS WorkbenchEditorArea, unified tab commands, shortcuts & menus', () => {
+  it('hands the keyboard from Start Page to Overview and then to the package canvas', async () => {
+    const fx = workbenchFixture({ platform: 'win32' })
+    cleanups.push(fx.dispose)
+    fx.workspace.switchTo('ssis')
+    const front = vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+    cleanups.push(() => front.mockRestore())
+    const studio = fx.ssisStudio.getSnapshot()
+    const pkg = { id: 'pkg-1', name: 'Load.dtsx', relativePath: 'Load.dtsx', entryPoint: true, protectionLevel: 'DontSaveSensitive' as const, executableCount: 0, hasLayoutSidecar: false }
+    const workspace = { ...studio.workspace, solutionId: 'sol-1', kind: 'standalone' as const, standalonePackage: pkg }
+    const actions = stubShellActions({
+      openSolution: () => {
+        vi.spyOn(fx.ssisStudio, 'getSnapshot').mockReturnValue({ ...studio, workspace, workspaces: [workspace] })
+        fx.ssisDocuments.openOverview('sol-1', 'Overview')
+      },
+      openPackage: input => { fx.ssisDocuments.openPackage(input) }
+    })
+    vi.spyOn(fx.ssisStudio, 'loadPackageGraph').mockResolvedValue({
+      ...pkg, packageId: pkg.id, packageName: pkg.name, refId: 'Package', dtsId: '{pkg-1}',
+      packageProperties: { objectName: pkg.name, dtsId: '{pkg-1}', protectionLevel: pkg.protectionLevel, delayValidation: false, disableEventHandlers: false, propertyExpressions: [] },
+      executables: [], precedenceConstraints: [], eventHandlers: [],
+      layout: { schemaVersion: 1, packageName: pkg.name, seededFromDesignTime: false, controlFlow: { nodes: {}, annotations: [] }, dataFlows: {}, eventHandlers: {} }
+    } as never)
+    const wb = { ...fx, theme: { getSnapshot: () => fx.theme.state, subscribe: () => () => {}, accent: (color?: string) => color } } as unknown as Workbench
+    const { host, root } = mountHost()
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench: wb,
+        children: createElement(SsisShellActionsContext.Provider, { value: actions }, createElement(WorkbenchEditorArea, { adapter: createSsisTabAdapter(wb) }))
+      }))
+    })
+    const click = (text: string) => act(async () => {
+      const button = [...host.querySelectorAll('button')].find(item => item.textContent?.trim().startsWith(text))!
+      button.focus()
+      button.click()
+    })
+    const draw = manualFrames()
+    await click('Open Solution / Project')
+    await draw()
+    const overview = host.querySelector('[aria-label="SSIS Solution Overview"]')!
+    expect(overview.contains(document.activeElement)).toBe(true)
+    await click('Open Control Flow Designer')
+    await draw()
+    expect(document.activeElement?.matches('.ssis-canvas-surface')).toBe(true)
+  })
+
   it('closes all SSIS tabs down to 0 without leaving any stuck tab and renders StartPage watermark', async () => {
     const fx = workbenchFixture({ platform: 'win32' })
     cleanups.push(fx.dispose)
@@ -120,12 +186,13 @@ describe('PR 4 — SSIS WorkbenchEditorArea, unified tab commands, shortcuts & m
     expect(host.querySelector('[role="tablist"][aria-label="SSIS documents"]')).not.toBeNull()
 
     // Close the LAST tab -> 0 tabs left, StartPage watermark renders cleanly with zero stuck tabs, and its first action has the keyboard.
-    const frames: FrameRequestCallback[] = []
-    const requestFrame = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(frame => frames.push(frame))
-    cleanups.push(() => requestFrame.mockRestore())
-    const draw = () => act(async () => { for (let frame = frames.shift(); frame; frame = frames.shift()) frame(performance.now()) })
+    const draw = manualFrames()
+    let frames = 0
+    const animate = () => { if (++frames < 2) window.requestAnimationFrame(animate) }
+    window.requestAnimationFrame(animate)
     await act(async () => { remainingClose!.click() })
     await draw()
+    expect(frames).toBe(1)
     expect(fx.ssisDocuments.getSnapshot().documents).toHaveLength(0)
     expect(host.querySelectorAll('[data-tab-id]').length).toBe(0)
     expect(host.querySelector('[aria-label="SSIS Studio Start Page"]')).not.toBeNull()
@@ -138,6 +205,7 @@ describe('PR 4 — SSIS WorkbenchEditorArea, unified tab commands, shortcuts & m
     host.querySelector<HTMLElement>('.dv-tab')!.focus()
     await act(async () => { host.querySelector<HTMLButtonElement>('.tab-close')!.click() })
     await draw()
+    expect(frames).toBe(2)
     expect(document.activeElement?.textContent).toBe('Solution Overview')
   })
 

@@ -8,7 +8,9 @@ Varia SQL Manager renders SQL Server deadlock graphs on its shared PixiJS WebGL 
 - **Live recent deadlocks (`system_health`):** Click the **View Recent Deadlocks** icon button on Activity Monitor's **Memory Grants Pending** tile, choose **View › View Recent Deadlocks…**, right-click a SQL Server node in Object Explorer and select **View Recent Deadlocks…**, or run **Tools: View Recent Deadlocks…** from the Command Palette. The commands are unavailable until a SQL Server is connected. The **Recent Deadlocks** tab names the server and focuses the event list once it loads, so the arrow keys step through them. Its tab, its commands and opened deadlock graphs share one icon.
 
 In Recent Deadlocks, the breadcrumb identifies the server. Each event lists its UTC time and source. Point to the
-time to see the full timestamp, which **Copy Summary** also includes.
+time to see the full timestamp, which **Copy Summary** also includes. Varia can read reports even when SQL Server
+leaves `&` or `<` unescaped in an object name. If the graph still cannot be read, select the event and choose
+**Open XML** to inspect the report.
 
 Reconnect and Reconnect All move a Recent Deadlocks tab to the new connection to the same server, and it reads again.
 

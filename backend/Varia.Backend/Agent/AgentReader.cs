@@ -105,8 +105,15 @@ internal sealed class AgentReader(AgentCatalog? catalog = null)
         return new(statement.Id, code, number, message);
     }
 
+    // xp_readerrorlog returns no columns for an empty archive or an unmatched filter. Enumeration
+    // is different: xp_enumerrorlogs 2 can return no columns when Agent logs are unavailable.
+    internal static AgentResult NoResultSet(AgentStatement statement) =>
+        statement == AgentSql.ServerErrorLog || statement == AgentSql.ErrorLog
+            ? new AgentResult(statement.Columns, [], false)
+            : throw new AgentShapeException("NOT_SUPPORTED", MissingMessage);
+
     /// <summary>Runs one statement and reads its first result set's declared columns, at most <paramref name="cap"/> + 1 rows;
-    /// no result set (NOT_SUPPORTED) or a missing column (BACKEND_ERROR) fails that statement alone, so one server's other shape
+    /// an unexpected absent result set (NOT_SUPPORTED) or a missing column (BACKEND_ERROR) fails that statement alone, so one server's other shape
     /// does not stop the rest.</summary>
     private static async Task<AgentResult> RunAsync(SqlConnection connection, string? prologue, AgentStatement statement, IReadOnlyDictionary<string, object?> arguments, int cap, CancellationToken token)
     {
@@ -116,9 +123,7 @@ internal sealed class AgentReader(AgentCatalog? catalog = null)
         foreach (var parameter in statement.Parameters)
             command.Parameters.Add(new SqlParameter(parameter.Name, parameter.Type) { Value = arguments[parameter.Name] ?? DBNull.Value, Size = parameter.Size });
         await using var reader = await command.ExecuteReaderAsync(statement.TextChars is null ? CommandBehavior.Default : CommandBehavior.SequentialAccess, token).ConfigureAwait(false);
-        // No result set at all is a server that does not offer the read (SQL Server 2022 on Linux answers xp_enumerrorlogs 2
-        // with none), not another shape.
-        if (reader.FieldCount == 0) throw new AgentShapeException("NOT_SUPPORTED", MissingMessage);
+        if (reader.FieldCount == 0) return NoResultSet(statement);
         var ordinals = new int[statement.Columns.Count];
         for (var at = 0; at < ordinals.Length; at++)
         {

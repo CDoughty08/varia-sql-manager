@@ -688,6 +688,7 @@ try {
   await expect(ssisPane(page, 'properties')).toBeVisible()
   expect((await ssisPane(page, 'properties').boundingBox()).x).toBeGreaterThan((await ssisPane(page, 'editor').boundingBox()).x)
   await expect(overview.getByRole('heading', { level: 1 })).toHaveText('ContosoEtl')
+  await expect.poll(() => overview.evaluate(element => element.contains(element.ownerDocument.activeElement))).toBe(true)
   // Restricted Mode by default + non-blocking locked encrypted project beside loaded Clean-Git project.
   // UI-559 (#1787 Option A): Trust Folder lives in Overview's Workspace trust tile and status bar, with no in-flow TrustBanner above Solution Explorer.
   const trustTile = overview.getByRole('region', { name: 'Solution summary' })
@@ -1153,6 +1154,12 @@ try {
   await salesCard.getByRole('button', { name: 'Open LoadSales.dtsx', exact: true }).click()
   const cfCanvasHost = page.getByRole('application', { name: 'SSIS Control Flow Canvas' })
   await expect(cfCanvasHost).toBeVisible()
+  await expect(cfCanvasHost).toBeFocused()
+  const selectionBar = page.getByRole('region', { name: 'Selected item properties' })
+  await page.keyboard.press('Alt+ArrowDown')
+  await expect(selectionBar).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(selectionBar).toBeHidden()
   await expect.poll(async () => {
     const box = await cfCanvasHost.locator('canvas').first().boundingBox()
     return !!box && box.width > 100 && box.height > 100
@@ -1430,7 +1437,6 @@ try {
   const cfBoxBeforeSelect = await cfCanvasHost.boundingBox()
   expect(cfBoxBeforeSelect).not.toBeNull()
   await toolbox.locator('[data-ssis-toolbox-kind="ExecuteSql"]').dblclick()
-  const selectionBar = page.getByRole('region', { name: 'Selected item properties' })
   await expect(selectionBar).toBeVisible()
   // Floating Selection HUD must cause 0px vertical displacement of the Control Flow canvas.
   const cfBoxAfterSelect = await cfCanvasHost.boundingBox()

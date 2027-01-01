@@ -74,6 +74,8 @@ internal static class ActivityResourceChecks
 
         // Five seconds on the sample clock: LCK_M_X waited 5,000 ms (500 of it signal) over 10 waits; a type new since counts from zero.
         var second = rows.Build(WaitResults([Wait("LCK_M_X", 20, 6_000, 500, 900), Wait("SOS_SCHEDULER_YIELD", 100, 2_000, 2_000), Wait("PAGEIOLATCH_SH", 5, 2_500)]), 15_000, Series, 20, 50);
+        check(second.Categories!.Select(row => Cell(rows.CategoriesWriter, row, "waitRate")).Take(2).SequenceEqual(["900.0", "500.0"]),
+            "Resource Waits opens with the busiest categories first by interval wait time");
         var locks = Row(types, second.Types, "waitType", "LCK_M_X");
         var io = Row(types, second.Types, "waitType", "PAGEIOLATCH_SH");
         check(locks is not null && Cell(types, locks, "waitRate") == "900.0" && Cell(types, locks, "signalRate") == "100.0" && Cell(types, locks, "waitsRate") == "2.0"
@@ -180,6 +182,7 @@ internal static class ActivityResourceChecks
         var data = Row(files, second.Files, "fileId", "1")!;
         var log = Row(files, second.Files, "type", "Log")!;
         var quiet = Row(files, second.Files, "databaseId", "7")!;
+        check(second.Files!.SequenceEqual([log, data, quiet]), "Data File I/O opens by total MB/sec descending, including reads and writes");
         check(Cell(files, data, "readsRate") == "10.0" && Cell(files, data, "readMbRate") == "0.625" && Cell(files, data, "readLatencyMs") == "30.0" && Cell(files, data, "writeLatencyMs") is null
             && Cell(files, data, "responseTimeMs") == "30.0" && Cell(files, data, "database") == "db5" && Cell(files, data, "type") == "Rows" && Cell(files, log, "writeLatencyMs") == "60.0"
             && Cell(files, log, "writesRate") == "100.0" && Cell(files, log, "totalMbRate") == "0.781",
@@ -208,6 +211,10 @@ internal static class ActivityResourceChecks
         check(Row(files, inverted.Files, "type", "Log")!.Cells[tone].Text == "error" && inverted.FileFacts[Row(files, inverted.Files, "type", "Log")!].OverThreshold
             && Row(files, inverted.Files, "fileId", "1")!.Cells[tone].Text is null && !inverted.FileFacts[Row(files, inverted.Files, "fileId", "1")!].OverThreshold,
             "with an error threshold below the warning one, a file under the warning threshold is neither toned nor over threshold, and one past it is an error");
+
+        var tied = rows.Build(FileResults(File(8, 1, 1, 1), File(7, 2, 50, 80, named: false), File(5, 1, 410, 10_300)), 28_000, Series, 20, 50);
+        check(tied.Files!.Select(row => Cell(files, row, "databaseId")).SequenceEqual(["7", "5", "8"]),
+            "files with equal throughput keep sample order, followed by new files without a rate");
 
         var reused = rows.Build(FileResults(File(5, 1, 3, 9)), 30_000, Series, 20, 50);
         check(Cell(files, reused.Files!.Single(), "readsRate") is null && reused.Files!.Single().Cells[tone].Text is null,

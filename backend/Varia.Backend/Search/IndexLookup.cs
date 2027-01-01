@@ -317,6 +317,16 @@ internal sealed class LookupLeaseTracker
 
     public bool Active => depth > 0;
 
+    // A synonym's target database may only become known after the initial load and lease pass.
+    public Dictionary<string, IndexLedgerTier>? DiscoveredCold { get; private set; }
+
+    public void NeedColumns(LookupDatabase db)
+    {
+        if (Active && db.Held is { Tiered: true, ChildrenLeftOut: false } read && (db.NamesCold || db.ChildrenCold))
+            (DiscoveredCold ??= new(StringComparer.Ordinal))[read.Key] = db.NamesCold
+                ? IndexLedgerTier.Names | IndexLedgerTier.Children : IndexLedgerTier.Children;
+    }
+
     public Scope Enter()
     {
         depth++;
@@ -389,6 +399,7 @@ internal sealed class LookupLeaseTracker
         var extras = prior;
         active = null;
         prior = null;
+        DiscoveredCold = null;
         if (map is not null)
             foreach (var entry in map.Values) entry.Lease.Dispose();
         if (extras is not null)
@@ -469,6 +480,9 @@ internal sealed class IndexLookup
 
     /// <summary>Holds leases on every unit read within this scope and disposes them when the scope ends.</summary>
     internal LookupLeaseTracker.Scope LeaseScope() => leases.Enter();
+
+    internal IReadOnlyDictionary<string, IndexLedgerTier>? DiscoveredCold => leases.DiscoveredCold;
+    internal void NeedColumns(LookupDatabase db) => leases.NeedColumns(db);
 
     /// <summary>Leases <paramref name="tiers"/> of <paramref name="database"/> inside the active <see cref="LeaseScope"/>
     /// (an in-memory step that never waits), touching recency for the tiers that are hot. Returns the lease, or null when the
@@ -592,7 +606,7 @@ internal sealed class IndexLookup
     }
 
     /// <summary>Visits the same objects in storage order for callers that rank their own bounded subset.</summary>
-    internal void VisitSchemaObjects(string database, string schema, Action<LookupObject> visit, CancellationToken token)
+    internal void VisitSchemaObjects(string database, string schema, Action<LookupObject> visit, CancellationToken token, bool includeTriggers = false)
     {
         var known = Database(database);
         var dotted = known.CaseSensitive != true && known.DottedI;
@@ -603,7 +617,10 @@ internal sealed class IndexLookup
             for (var at = 0; at < table.NamesCount; at++)
             {
                 if ((at & 1023) == 0) token.ThrowIfCancellationRequested();
-                if (table.Parent(at) < 0 && table.Schema(at) is { } s && same(s, schema))
+                // DML triggers are kept under their parent, but DDL addresses them by schema and name.
+                var ownerSchema = table.Parent(at) < 0 ? table.Schema(at)
+                    : includeTriggers && table.Kind(at) == "trigger" ? table.ParentSchema(at) : null;
+                if (ownerSchema is not null && same(ownerSchema, schema))
                     visit(new(known.Database, table, at, source));
             }
         }
@@ -822,6 +839,13 @@ internal sealed class IndexLookup
 
     /// <summary>A procedure's or function's parameters, by parameter_id (a scalar function's return is the function's own type).</summary>
     public IReadOnlyList<LookupColumn> Parameters(LookupObject owner) => Typed(owner, "parameter");
+
+    public string? SynonymTarget(LookupObject owner)
+    {
+        var (table, _, owned) = OpenChildren(owner, skipWhenChildrenCold: true, out var valid);
+        using var lease = owned;
+        return valid ? table.SynonymTarget(owner.At) : null;
+    }
 
     /// <summary>Each column's name by column_id.</summary>
     private static Dictionary<short, string> ColumnNames(LookupObject owner, ObjectTable table, TableLookup? lookup)

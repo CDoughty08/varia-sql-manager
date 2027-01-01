@@ -19,6 +19,64 @@ function start({ front = true, panel = true } = {}) {
 }
 
 describe('the keyboard at the start', () => {
+  it.each(['move', 'restore'])('recovers the main document when a query window returns focus after %s', transition => {
+    const { first, state, editor, focusMain, draw, frames } = start()
+    const field = document.body.appendChild(document.createElement('input'))
+    if (transition === 'restore') field.focus()
+    draw()
+    first.begin()
+    frames()
+    expect(document.activeElement).toBe(transition === 'restore' ? field : editor)
+    // The focused control left with a query window, after startup has already placed the keyboard.
+    field.remove()
+    editor.blur()
+    state.front = false
+    focusMain.mockClear()
+    window.dispatchEvent(new Event('focus'))
+    frames()
+    expect(focusMain).not.toHaveBeenCalled()
+    state.front = true
+    window.dispatchEvent(new Event('focus'))
+    frames()
+    expect(document.activeElement).toBe(editor)
+    // Re-entering with an existing focus or choosing a field as the window comes forward leaves it alone.
+    document.body.append(field)
+    field.focus()
+    window.dispatchEvent(new Event('focus'))
+    frames()
+    expect(document.activeElement).toBe(field)
+    field.blur()
+    window.dispatchEvent(new Event('focus'))
+    field.focus()
+    frames()
+    expect(document.activeElement).toBe(field)
+    expect(focusMain).toHaveBeenCalledTimes(1)
+  })
+
+  it('leaves a modal, a new press, a closed editor and a disposed workbench alone on activation', () => {
+    const { first, state, editor, focusMain, draw, frames } = start()
+    draw()
+    first.begin()
+    frames()
+    editor.blur()
+    focusMain.mockClear()
+    const dialog = document.body.appendChild(document.createElement('div'))
+    dialog.setAttribute('aria-modal', 'true')
+    window.dispatchEvent(new Event('focus'))
+    frames()
+    dialog.remove()
+    window.dispatchEvent(new Event('focus'))
+    window.dispatchEvent(new Event('pointerdown'))
+    frames()
+    state.panel = false
+    window.dispatchEvent(new Event('focus'))
+    frames()
+    first.dispose()
+    state.panel = true
+    window.dispatchEvent(new Event('focus'))
+    frames()
+    expect(focusMain).not.toHaveBeenCalled()
+  })
   it('goes to the shown query once that is drawn, and is then left alone', () => {
     const { first, editor, focusMain, draw, frames } = start()
     frames()

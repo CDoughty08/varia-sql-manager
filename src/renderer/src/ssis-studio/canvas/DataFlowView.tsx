@@ -2711,6 +2711,7 @@ export default function DataFlowView({
 
   // P1-05 + H-09: Register Data Flow controller ONCE per [active, controllerKey] via stable ref so background slice updates never hijack activeController!
   const controllerActionsRef = useRef({
+    runActive,
     handleUndo,
     handleRedo,
     saveAllDataFlowAndPackage,
@@ -2734,6 +2735,7 @@ export default function DataFlowView({
     handleOpenProperties
   })
   controllerActionsRef.current = {
+    runActive,
     handleUndo,
     handleRedo,
     saveAllDataFlowAndPackage,
@@ -2773,6 +2775,7 @@ export default function DataFlowView({
       nudgeSelection: (dx, dy, repeat) => controllerActionsRef.current.handleNudge(dx, dy, repeat),
       selectBeside: step => controllerActionsRef.current.handleSelectBeside(step),
       runPackage: () => controllerActionsRef.current.onRunPackage?.(),
+      isRunning: () => controllerActionsRef.current.runActive,
       stopExecution: () => controllerActionsRef.current.onStopExecution?.(),
       autoLayout: () => controllerActionsRef.current.handleAutoLayout(),
       renameSelected: nodeId => controllerActionsRef.current.startRename(nodeId),

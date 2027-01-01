@@ -171,7 +171,7 @@ export class SsisStudioSessionService {
 
   validateRestoredDocument(
     wsHandle: Pick<RegisteredSsisHandle, 'canonicalRoot' | 'kind'>,
-    doc: Pick<SessionRecordSsisDocument, 'kind' | 'projectRelativePath' | 'relativePath'>
+    doc: Pick<SessionRecordSsisDocument, 'kind' | 'projectRelativePath' | 'relativePath' | 'scriptTarget'>
   ): Promise<boolean> {
     return validateRestoredSsisDocument(wsHandle, doc)
   }

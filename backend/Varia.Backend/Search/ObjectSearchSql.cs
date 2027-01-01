@@ -153,7 +153,8 @@ internal static class ObjectSearchSql
     /// <item>the objects of <see cref="ObjectTypes"/>, each with its parent's id (a child's table or view), whether it is a system
     /// one (Microsoft-shipped, or a database diagrams support object, as Object Explorer's System folders decide), and for a table
     /// or view the folder variant it is listed in (FileTables, External Tables, Graph Tables, Dropped Ledger, or under its
-    /// temporal or ledger table, whose id comes last);</item>
+    /// temporal or ledger table, whose id precedes the object hash). With <paramref name="children"/>, a synonym's
+    /// base_object_name follows the hash;</item>
     /// <item>the user-defined types, with a table type's own object id, which its columns, keys and indexes name;</item>
     /// <item>the other named database objects (principals, schemas, assemblies, keys, certificates, storage and external
     /// resources, XML schema collections) by a two-letter code;</item>
@@ -180,6 +181,7 @@ internal static class ObjectSearchSql
         + " WHEN " + r.Col(14, "t.is_node", "CONVERT(bit, 0)") + " = 1 THEN 3 WHEN " + r.Col(14, "t.is_edge", "CONVERT(bit, 0)") + " = 1 THEN 4"
         + " WHEN " + r.Col(16, "t.is_dropped_ledger_table", "CONVERT(bit, 0)") + " = 1 OR " + r.Col(16, "v.is_dropped_ledger_view", "CONVERT(bit, 0)") + " = 1 THEN 5 ELSE 0 END),"
         + " " + r.Col(13, "cur.object_id", "CONVERT(int, NULL)") + ", " + ObjectHash
+        + (children ? ", (SELECT sy.base_object_name FROM sys.synonyms AS sy WHERE sy.object_id = o.object_id)" : "")
         + " FROM sys.objects AS o JOIN sys.schemas AS s ON s.schema_id = o.schema_id"
         + " LEFT JOIN sys.tables AS t ON t.object_id = o.object_id LEFT JOIN sys.views AS v ON v.object_id = o.object_id"
         + (r.Band >= 13 ? " LEFT JOIN sys.tables AS cur ON cur.history_table_id = o.object_id" : "")
@@ -329,7 +331,7 @@ internal static class ObjectSearchSql
 
     /// <summary>
     /// Each indexed sys.objects row's own 8-byte hash, the same in the fingerprint (summed as two 32-bit halves), the listing
-    /// and the last column of <see cref="Batch"/>'s first result set: over its id, parent, date, name, schema, type, owner (its own,
+    /// and the first result set of <see cref="Batch"/>. It covers its id, parent, date, name, schema, type, owner (its own,
     /// or its schema's: ALTER AUTHORIZATION), whether the database tools support property hides it, and its statistics'
     /// summed hashes (CREATE STATISTICS leaves the table's date as it was), so a rename, a schema transfer, a type change, a new
     /// owner, a property or a statistic created, renamed or dropped changes it even where the date stays. Over

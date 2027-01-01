@@ -617,11 +617,7 @@ internal sealed class DtsEventsBridge : IDynamicMethodBridge
             || (refId is not null && failedNodes.ContainsKey(refId))
             || (name is not null && failedNodes.ContainsKey(name));
 
-        var status = isCancelled()
-            ? "cancelled"
-            : failed
-                ? "failed"
-                : "succeeded";
+        var status = isCancelled() ? "cancelled" : FinalStatus(exec) ?? (failed ? "failed" : "succeeded");
 
         batcher.EnqueueLog(
             status == "failed" && !IsReported(id, refId, name) ? "error" : "info",
@@ -668,6 +664,27 @@ internal sealed class DtsEventsBridge : IDynamicMethodBridge
             durationMs: durationMs,
             rowsProcessed: spanRows,
             rowsPerSec: spanRowsPerSec);
+    }
+
+    // OnPostExecute sees the final result after ForceExecutionResult. A forced failure need not
+    // raise OnTaskFailed, and a successful override can follow an error from the task's work.
+    private static string? FinalStatus(object? executable)
+    {
+        try
+        {
+            var text = executable?.GetType().GetProperty("ExecutionResult")?.GetValue(executable)?.ToString();
+            if (string.Equals(text, "Canceled", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(text, "Cancelled", StringComparison.OrdinalIgnoreCase)
+                || text == "3")
+                return "cancelled";
+            return text switch
+            {
+                "Success" or "0" => "succeeded",
+                "Failure" or "1" => "failed",
+                _ => null // Completion carries no success/failure verdict. Use the observed events.
+            };
+        }
+        catch (System.Reflection.TargetInvocationException) { return null; }
     }
 
     private void HandleTaskFailed(object?[] args)
@@ -810,14 +827,15 @@ internal sealed class DtsEventsBridge : IDynamicMethodBridge
     {
         PreserveFireAgain(args);
         // Standard: OnProgress(TaskHost taskHost, string progressDescription, int percentComplete, int progressCountLow, int progressCountHigh, string subComponent, ref bool fireAgain)
-        var sourceName = ExtractSourceName(args.Length > 0 ? args[0] : null);
+        var sourceName = ExtractSourceName(args.Length > 0 ? args[0] : null, out var kind);
         var description = args.Length > 1 ? (args[1]?.ToString() ?? string.Empty) : string.Empty;
         var percent = args.Length > 2 ? TryToInt64(args[2]) : null;
         var low = args.Length > 3 ? TryToInt64(args[3]) ?? 0 : 0;
         var high = args.Length > 4 ? TryToInt64(args[4]) ?? 0 : 0;
         var sub = args.Length > 5 ? args[5]?.ToString() : null;
 
-        var count = (high << 32) | (low & 0xFFFFFFFFL);
+        // Progress counters are task-specific. Execute Process reports a high word of one even with no rows.
+        var count = kind == "DataFlow" ? (high << 32) | (low & 0xFFFFFFFFL) : 0;
         var effectiveSource = !string.IsNullOrWhiteSpace(sub) ? $"{sourceName} ({sub})" : sourceName;
         var msg = percent.HasValue && percent.Value >= 0
             ? (string.IsNullOrWhiteSpace(description) ? $"{percent.Value}% complete" : $"{description} ({percent.Value}%)")
@@ -1172,11 +1190,16 @@ internal sealed class DtsEventsBridge : IDynamicMethodBridge
         return (id, refId, name);
     }
 
-    private static string ExtractSourceName(object? source)
+    private static string ExtractSourceName(object? source) => ExtractSourceName(source, out _);
+
+    private static string ExtractSourceName(object? source, out string kind)
     {
+        kind = "Task";
         if (source is null) return "SSIS";
         if (source is string s) return string.IsNullOrWhiteSpace(s) ? "SSIS" : s;
-        var (_, _, name) = ExtractExecutableIdentity(source);
+        var metadata = ExtractExecutableMetadata(source);
+        kind = metadata.Kind;
+        var name = metadata.Name;
         return string.IsNullOrWhiteSpace(name) ? (source.ToString() ?? "SSIS") : name!;
     }
 
