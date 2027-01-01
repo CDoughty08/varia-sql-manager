@@ -5,6 +5,8 @@ import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { OpenTransactionChip, formatElapsedMmSs } from '../src/renderer/src/OpenTransactionPopover'
 import { CommandService } from '../src/renderer/src/core/commands'
+import { computeContextKeys } from '../src/renderer/src/core/contextkeys'
+import { queryContribution } from '../src/renderer/src/contributions/query'
 import { windows } from '../src/renderer/src/core/windows'
 import { EventBus } from '../src/renderer/src/core/events'
 import { contextRecord } from '../src/shared/commands/context-keys'
@@ -143,11 +145,10 @@ describe('QueryService transaction lifecycle, lazy inspect, and idle warning', (
     service.notify = notifySpy
     cleanups.push(() => { service.dispose(); documents.dispose(); events.dispose() })
 
-    const tab = documents.create('SQLQuery1.sql', 'BEGIN TRAN;', 'master')
-    documents.update(tab.id, { connectionId })
+    const tab = documents.create('SQLQuery1.sql', 'BEGIN TRANSACTION;', 'master', connectionId, false, undefined, undefined, providerId)
 
     return {
-      tab, connectionId, service, documents, executeSpy, stateSpy, actionSpy, notifySpy,
+      tab, connectionId, connection, service, documents, executeSpy, stateSpy, actionSpy, notifySpy,
       advanceClock: (ms: number) => { clock += ms },
       setSettings: (patch: Partial<typeof currentSettings>) => {
         currentSettings = { ...currentSettings, ...patch }
@@ -187,6 +188,54 @@ describe('QueryService transaction lifecycle, lazy inspect, and idle warning', (
     await h.service.execute(h.tab.id)
     expect(h.executeSpy.mock.calls[0][0].probeTransactionFallback).toBe(true)
     expect(h.service.getSnapshot()[h.tab.id]?.transaction).toBeUndefined()
+  })
+
+  it.each(['sqlserver', 'bigquery'] as const)('gates unknown zero-count %s transactions in context and real palette commands', async providerId => {
+    const { tab, connection, documents, service: queries, executeSpy, actionSpy, stateSpy } = setupQueryService({ providerId })
+    const context = () => computeContextKeys({
+      platform: 'win32', backendStatus: 'ready', wordWrap: false, quickInputVisible: false,
+      documents: documents.getSnapshot(), queries: queries.getSnapshot(), connections: [connection]
+    })
+    const commands = new CommandService({ state: context })
+    const connections = { isLive: (id: string) => id === connection.id, get: (id: string) => id === connection.id ? connection : undefined }
+    const contribution = queryContribution({ commands, queries, documents, connections } as never, {} as never)
+    cleanups.push(() => { contribution.dispose(); commands.dispose() })
+    const bigQuery = providerId === 'bigquery'
+    const session = (transaction: 'open' | 'unknown') => bigQuery ? { tempTables: [], tempTableCount: 0, transaction } : undefined
+    executeSpy.mockResolvedValueOnce({ ok: true, value: makeQueryResult({
+      tranCount: 1, tranState: 'open', xactState: 'committable', bigQuerySession: session('open')
+    }) })
+    await queries.execute(tab.id)
+    expect(commands.isEnabled('query.commitTransaction')).toBe(true)
+    executeSpy.mockResolvedValueOnce({ ok: true, value: makeQueryResult({
+      status: 'failed', tranCount: 0, tranState: 'unknown', xactState: 'unknown', bigQuerySession: session('unknown')
+    }) })
+    await queries.execute(tab.id)
+    stateSpy.mockResolvedValueOnce({ ok: true, value: { transactionCount: 0, checked: false, xactState: 'unknown' } })
+    await queries.inspectTransaction(tab.id)
+    expect(context().activeTabHasOpenTransaction).toBe(bigQuery)
+    expect(commands.isEnabled('query.commitTransaction')).toBe(bigQuery)
+    expect(commands.isEnabled('query.rollbackTransaction')).toBe(bigQuery)
+    if (!bigQuery) return
+    const changedConnection = { ...connection, id: crypto.randomUUID() }
+    expect(computeContextKeys({
+      platform: 'win32', backendStatus: 'ready', wordWrap: false, quickInputVisible: false,
+      documents: { ...documents.getSnapshot(), documents: [{ ...tab, connectionId: changedConnection.id }] },
+      queries: queries.getSnapshot(), connections: [changedConnection]
+    }).activeTabHasOpenTransaction).toBe(false)
+    actionSpy.mockResolvedValueOnce({ ok: false, code: 'SQL_ERROR', error: 'Commit refused.' })
+    await commands.execute('query.commitTransaction', undefined, 'palette')
+    expect(actionSpy).toHaveBeenCalledWith({ connectionId: connection.id, sessionId: tab.id, tabId: tab.id, action: 'commit' })
+    expect(queries.getSnapshot()[tab.id]?.transaction).toMatchObject({ tranState: 'unknown', actionError: 'Commit refused.' })
+    documents.update(tab.id, { readOnlyLock: true })
+    expect(commands.isEnabled('query.commitTransaction')).toBe(false)
+    expect(commands.isEnabled('query.rollbackTransaction')).toBe(true)
+    actionSpy.mockResolvedValueOnce({ ok: true, value: { tranCount: 0, tranState: 'none', xactState: 'none' } })
+    await commands.execute('query.rollbackTransaction', undefined, 'palette')
+    expect(actionSpy).toHaveBeenLastCalledWith({ connectionId: connection.id, sessionId: tab.id, tabId: tab.id, action: 'rollback' })
+    expect(queries.getSnapshot()[tab.id]?.bigQuerySession?.info.transaction).toBe('none')
+    expect(context().activeTabHasOpenTransaction).toBe(false)
+    expect(commands.isEnabled('query.rollbackTransaction')).toBe(false)
   })
 
   it('updates and clears transaction state on executeTransactionAction and Error 3930', async () => {
@@ -288,7 +337,29 @@ describe('QueryService transaction lifecycle, lazy inspect, and idle warning', (
 })
 
 describe('OpenTransactionChip & OpenTransactionPopover UI', () => {
-  it('renders nothing when tranState is none, missing, or unknown with tranCount 0, and formats elapsed MM:SS', () => {
+  it('keeps both BigQuery transaction chips actionable when a statement leaves the session transaction unknown', async () => {
+    for (const variant of ['toolbar', 'status'] as const) {
+      const onAction = vi.fn(async () => undefined)
+      const { host, dispose } = mountChip(createElement(OpenTransactionChip, {
+        transaction: { connectionId: 'conn-1', tranCount: 0, tranState: 'unknown', xactState: 'unknown', tranOpenedAt: Date.now() - 65_000 },
+        provider: 'bigquery', running: false, placement: variant === 'status' ? 'above' : 'below', variant,
+        onInspect: vi.fn(), onAction, onCopyRollback: vi.fn()
+      }))
+      const trigger = host.querySelector<HTMLButtonElement>('button.query-txn-chip')!
+      expect(trigger?.textContent).toBe('TXN (?)')
+      await act(async () => { trigger.click() })
+      const popover = document.body.querySelector('.query-txn-popover')!
+      expect(popover.textContent).toContain('Transaction State Unknown')
+      expect(popover.textContent).not.toMatch(/Commit All|@@TRANCOUNT|XACT_STATE|Open for/)
+      const buttons = [...popover.querySelectorAll('button')].filter(button => ['Commit', 'Roll Back'].includes(button.textContent ?? ''))
+      expect(buttons.map(button => button.disabled)).toEqual([false, false])
+      await act(async () => { buttons[variant === 'toolbar' ? 0 : 1].click() })
+      expect(onAction).toHaveBeenCalledWith(variant === 'toolbar' ? 'commit' : 'rollback')
+      dispose()
+    }
+  })
+
+  it('renders nothing for a missing transaction or unknown SQL Server state with tranCount 0, and formats elapsed MM:SS', () => {
     expect(formatElapsedMmSs(10_000, 75_000)).toBe('01:05')
     expect(formatElapsedMmSs(0, 3_661_000)).toBe('1:01:01')
     const { host: emptyHost } = mountChip(createElement(OpenTransactionChip, {
@@ -299,21 +370,10 @@ describe('OpenTransactionChip & OpenTransactionPopover UI', () => {
 
     const { host: unknownHost } = mountChip(createElement(OpenTransactionChip, {
       transaction: { connectionId: 'conn-1', tranCount: 0, tranState: 'unknown', xactState: 'unknown' },
-      running: false, placement: 'below',
+      provider: 'sqlserver', running: false, placement: 'below',
       onInspect: vi.fn(), onAction: vi.fn(async () => undefined), onCopyRollback: vi.fn()
     }))
     expect(unknownHost.innerHTML).toBe('')
-
-    const unknownCommands = new CommandService({
-      state: () => contextRecord('win32', {
-        activeDocumentIsQuery: true, activeDocumentProvider: 'sqlserver', activeDocumentConnected: true,
-        queryRunning: false, documentBusy: false, activeDocumentIsMultiServer: false, activeTabHasOpenTransaction: false
-      })
-    })
-    unknownCommands.register('query.commitTransaction', { run: () => {} })
-    unknownCommands.register('query.rollbackTransaction', { run: () => {} })
-    expect(unknownCommands.isEnabled('query.commitTransaction')).toBe(false)
-    expect(unknownCommands.isEnabled('query.rollbackTransaction')).toBe(false)
   })
 
   it('opens popover on click, triggers lazy inspect, disables Commit when uncommittable, shows rollback spinner, and returns focus on Escape', async () => {

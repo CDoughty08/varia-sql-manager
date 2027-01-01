@@ -668,7 +668,8 @@ internal sealed record ObjectSearchPatch(SearchHitKey Key, DefinitionMatch Defin
 internal sealed record ObjectSearchColdState(string SearchId, int UnitsDone, int UnitsTotal, bool Done);
 /// <summary>explorer.search.more: fetches the next bounded batch of cold hits and patches for a live search.</summary>
 internal sealed record ObjectSearchMoreArgs(string ConnectionId, string SearchId);
-internal sealed record ObjectSearchMoreResult(List<ObjectSearchHit> Hits, List<ObjectSearchPatch> Patches, int TotalAdded, bool Partial, bool Done, long ElapsedMs, int UnitsDone, int UnitsTotal);
+internal sealed record ObjectSearchMoreResult(List<ObjectSearchHit> Hits, List<ObjectSearchPatch> Patches, int TotalAdded, bool Partial, bool Done, long ElapsedMs, int UnitsDone, int UnitsTotal,
+    int? ChangedDatabases = null, long? StaleMark = null);
 /// <summary>explorer.search.close: cancels any slice in flight and releases a live cold search (control lane).</summary>
 internal sealed record ObjectSearchCloseArgs(string ConnectionId, string SearchId);
 internal sealed record ObjectSearchCloseResult(bool Closed);

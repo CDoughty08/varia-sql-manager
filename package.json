@@ -38,7 +38,7 @@
   },
   "overrides": {
     "dompurify": "$dompurify",
-    "tar": "8.1.2"
+    "tar": "8.2.3"
   },
   "devDependencies": {
     "@electron/fuses": "2.1.3",
