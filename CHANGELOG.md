@@ -76,6 +76,8 @@
 - **SSIS Studio** keeps your solutions, pinned tabs and split editor groups if you close or reload Varia while they are reopening.
 - Closing Varia with Options or About open no longer interrupts shutdown with a JavaScript error box.
 - Closing the Options window while typing in a field no longer logs a focus error.
+- Activity Monitor puts the highest wait time per second first in **Resource Waits** and the highest total MB per second first in **Data File I/O**.
+- The execution plan viewer no longer shows a shortening notice just because two columns have different names.
 - **Plan comparison toggles that did not look pressed:** Differences and Pairing list now look pressed while they are on, and Compare selected plans is the filled button.
 - **Plan comparison** prompts you to choose two plans, skips zero counts and labels saved files by name and revision. The bars beside changed operators stay the same width in both lists, even when selected.
 - **Refresh dropping an AUTO_CLOSE database from Search Objects:** If the database was just being opened by another session, Refresh could leave it out of the index without saying so. It is now indexed.
