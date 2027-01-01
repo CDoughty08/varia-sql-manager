@@ -87,6 +87,8 @@ export interface CompletionWord extends TextSpan {
 
 /** A grammar's reading of one position: what to complete, the scope, and the word. */
 export interface CompletionRead {
+  /** Script declarations and projected names visible at this expression. */
+  readonly localNames?: readonly { readonly name: string; readonly kind: 'variable' | 'function' | 'column' }[]
   readonly site: CompletionSite
   readonly scope: QueryScope
   readonly word: CompletionWord

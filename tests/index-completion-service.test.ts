@@ -215,7 +215,7 @@ function createFixture(options: {
   cleanups.push(() => service.dispose())
 
   async function completeAt(docId: string, sourceWithCaret: string, cancelToken?: Monaco.CancellationToken, context: Monaco.languages.CompletionContext = { triggerKind: 0 }) {
-    const caret = sourceWithCaret.indexOf('|')
+    const caret = sourceWithCaret.search(/\|(?!>)/)
     const text = sourceWithCaret.slice(0, caret) + sourceWithCaret.slice(caret + 1)
     const m = model(docId)
     m.edit(text)
@@ -255,6 +255,18 @@ function createFixture(options: {
 }
 
 describe('IndexCompletionService', () => {
+  it('offers script names and pipe outputs in GoogleSQL and only pipe operators at the separator', async () => {
+    const f = createFixture()
+    const tab = f.documents.create('script.sql', '', 'sales', bqConnId)
+    const labels = async (sql: string) => (await f.completeAt(tab.id, sql)).suggestions.map(item => labelText(item.label))
+    expect(await labels('DECLARE total INT64 DEFAULT 0; SELECT tot|')).toContain('total')
+    expect(await labels('FROM orders |> EXTEND id * 2 AS dbl |> SELECT db|')).toContain('dbl')
+    expect(await labels('CREATE TEMP FUNCTION `daily cost`(x INT64) AS (x); SELECT `dai|`')).toContain('daily cost')
+    const operators = await labels('FROM orders |> |')
+    expect(operators).toContain('EXTEND')
+    for (const name of ['orders', 'id', 'COUNT']) expect(operators).not.toContain(name)
+  })
+
   it('emits structured CompletionItemLabel without label.detail (F5)', async () => {
     const f = createFixture()
     const tab = f.documents.create('q1.sql', '', 'sales', bqConnId)
