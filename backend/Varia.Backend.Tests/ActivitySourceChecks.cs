@@ -48,6 +48,14 @@ internal static class ActivitySourceChecks
 
     private static void Statements(Action<bool, string> check)
     {
+        foreach (var sample in new[] { Statement("activity.overview", "waits"), Statement("activity.resources", "waitStats"), Statement("activity.resources", "waiters") })
+            check(!sample.Text.Contains("session_id", StringComparison.Ordinal),
+                sample.Id + " includes waiting tasks without an assigned session");
+        foreach (var waits in new[] { Statement("activity.overview", "waits"), Statement("activity.resources", "waitStats") })
+            check(waits.Text.Contains("sys.dm_os_waiting_tasks", StringComparison.Ordinal)
+                && waits.Text.Contains("GROUP BY wait_type", StringComparison.Ordinal)
+                && waits.Text.Contains("a.active_wait_ms > 0", StringComparison.Ordinal),
+                waits.Id + " aggregates ongoing waits by type and includes a first wait before a completion");
         var limited = ActivitySql.Statements("activity.sessions", new(17, "box", ServerState: false));
         var full = Statement("activity.sessions", "sessions");
         check(limited is [{ Id: "sessions" } only] && only.Columns.SequenceEqual(full.Columns) && only.Feeds.SequenceEqual(["sessions", "focus.cpuRate", "focus.logicalReadsRate"])
@@ -76,7 +84,7 @@ internal static class ActivitySourceChecks
                 new Dictionary<string, object?> { ["counter_name"] = "Lock Waits/sec", ["cntr_value"] = 3L }, new Dictionary<string, object?> { ["counter_name"] = "Lock Waits/sec", ["cntr_value"] = 4L }, new Dictionary<string, object?> { ["counter_name"] = "Something else", ["cntr_value"] = 9L }),
             ["io"] = Result(Statement("activity.overview", "io"), new Dictionary<string, object?> { ["database_id"] = 1, ["bytes_read"] = 1_000L, ["bytes_written"] = 500L, ["reads"] = 10L, ["writes"] = 5L, ["read_stall_ms"] = 40L, ["write_stall_ms"] = 15L }),
             ["waits"] = Result(Statement("activity.overview", "waits"),
-                new Dictionary<string, object?> { ["wait_type"] = "LCK_M_X", ["wait_time_ms"] = 100L, ["signal_wait_time_ms"] = 10L }, new Dictionary<string, object?> { ["wait_type"] = "LAZYWRITER_SLEEP", ["wait_time_ms"] = 9_000L, ["signal_wait_time_ms"] = 0L },
+                new Dictionary<string, object?> { ["wait_type"] = "LCK_M_X", ["active_wait_ms"] = 15_000L, ["wait_time_ms"] = 100L, ["signal_wait_time_ms"] = 10L }, new Dictionary<string, object?> { ["wait_type"] = "LAZYWRITER_SLEEP", ["active_wait_ms"] = 50_000L, ["wait_time_ms"] = 9_000L, ["signal_wait_time_ms"] = 0L },
                 new Dictionary<string, object?> { ["wait_type"] = "NEW_WAIT_2030", ["wait_time_ms"] = 50L, ["signal_wait_time_ms"] = 5L }, new Dictionary<string, object?> { ["wait_type"] = "SOS_WORK_DISPATCHER", ["wait_time_ms"] = 7_000L, ["signal_wait_time_ms"] = 0L }),
             ["blocked"] = Result(Statement("activity.overview", "blocked"), new Dictionary<string, object?> { ["blocked_sessions"] = 0, ["longest_wait_ms"] = null }),
             ["requests"] = Result(Statement("activity.overview", "requests"), new Dictionary<string, object?> { ["user_sessions"] = 12, ["active_requests"] = 3 })
@@ -87,7 +95,7 @@ internal static class ActivitySourceChecks
             && At(raw, "readLatency") == 40 && At(raw, "readLatency", true) == 10 && At(raw, "writeLatency", true) == 5 && At(raw, "blockedSessions") == 0 && At(raw, "longestBlock") == 0
             && At(raw, "userSessions") == 12 && At(raw, "activeRequests") == 3,
             "the overview's raw values come from its statements: CPU with its scheduler count, runnable tasks per scheduler, counters by name (summed), I/O with its read and write counts, no blocking as 0 ms");
-        check(At(raw, "waitingTasks") == 90 + 45, "Waiting Tasks sums wait less signal wait of every type that counts as waiting: Unknown types count, Idle and Varia's benign waits never do");
+        check(At(raw, "waitingTasks") == 15_000 + 90 + 45, "Waiting Tasks includes active waits and completed wait less signal wait of every type that counts as waiting: Unknown types count, Idle and Varia's benign waits never do");
         results.Remove("counters");
         results.Remove("clock");
         var partial = ActivityOverview.Raw(series, results, Catalog, new());

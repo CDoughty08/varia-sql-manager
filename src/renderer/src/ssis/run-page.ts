@@ -266,6 +266,9 @@ export function timeline(model: Pick<SsisExecutionModel, 'overview' | 'tasks'>):
     const placed = origin !== undefined && start !== undefined
     const effectiveEnd = running ? (serverNow ?? start) : (end ?? (start !== undefined ? start + (task.durationMs ?? 0) : undefined))
     const liveMs = running && start !== undefined && serverNow !== undefined ? Math.max(0, serverNow - start) : task.durationMs
+    // PreExecute and PostExecute can be the only timings. Their span can include gaps between iterations,
+    // so compare against the usual sum only when the catalog supplied execution statistics.
+    const seconds = liveMs === undefined ? secondsBetween(task.started, task.ended) : Math.floor(liveMs / 1000)
     const delta = !running && task.durationMs !== undefined && task.usualMs !== undefined ? Math.round((task.durationMs - task.usualMs) / 1000) : undefined
     return {
       path: task.path, name: task.name, depth, runs: task.runs, failed: task.failed, running,
@@ -273,7 +276,7 @@ export function timeline(model: Pick<SsisExecutionModel, 'overview' | 'tasks'>):
       ...task.percentComplete !== undefined ? { percentComplete: task.percentComplete } : {},
       ...placed ? { left: at(start), width: Math.max(0, at(effectiveEnd ?? start) - at(start)) } : {},
       ...placed && task.usualMs !== undefined ? { usualEnd: at(start + task.usualMs) } : {},
-      duration: liveMs === undefined ? '' : durationText(Math.floor(liveMs / 1000)),
+      duration: durationText(seconds),
       delta: task.failed ? 'failed' : running ? (task.percentComplete !== undefined ? `${task.percentComplete} %` : 'running') : delta === undefined || delta === 0 ? '' : `${delta > 0 ? '+' : '−'}${Math.abs(delta)} s`,
       slower: delta !== undefined && delta > 0
     }

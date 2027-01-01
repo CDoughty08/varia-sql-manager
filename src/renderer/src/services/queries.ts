@@ -152,6 +152,12 @@ export function liveQueryTransaction(query: QueryState | undefined, connection: 
   if (!connection || connection.lost || txn?.connectionId !== connection.id) return undefined
   return txn
 }
+/** BigQuery can lose certainty about a session transaction on a failed statement. SQL Server's
+ *  unknown zero count can simply mean no observer was available for an ordinary query. */
+export function hasActiveTransaction(txn: TransactionIndicatorState | undefined, provider?: ProviderId): txn is TransactionIndicatorState {
+  return !!txn && (txn.tranCount > 0 || txn.tranState === 'open' || txn.tranState === 'uncommittable'
+    || provider === 'bigquery' && txn.tranState === 'unknown')
+}
 /** A BigQuery tab's session info, only while the tab is on the live connection it was reported on. */
 export function liveBigQuerySession(query: QueryState | undefined, connection: { readonly id: string; readonly lost?: true } | undefined): BigQuerySessionInfo | undefined {
   const session = query?.bigQuerySession

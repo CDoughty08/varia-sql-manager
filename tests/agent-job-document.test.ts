@@ -14,6 +14,7 @@ import type { ApiResult } from '../src/shared/contracts'
 import { jobDocumentText, jobLive } from '../src/renderer/src/agent/JobDocumentService'
 import { documentToast, connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
 import type { FakeLiveHandle } from './fixtures/live-handle'
+import type { ExplorerMenuNode } from '../src/renderer/src/menus/targets'
 
 const settled = async () => { for (let turn = 0; turn < 10; turn++) await new Promise(resolve => setImmediate(resolve)) }
 const cleanups: (() => void)[] = []
@@ -131,6 +132,131 @@ function opened(first = model()) {
   const executes = () => fixture.api.executeObjectAction.mock.calls.map(([sent]) => sent as ActionRequest)
   return { ...fixture, executes, answers, setModel: (next: AgentJobDocumentModel) => { current = next }, findByName: () => { byName = true } }
 }
+
+describe('Job Properties after an Object Explorer change', () => {
+  const node = (patch: Partial<ExplorerMenuNode> = {}): ExplorerMenuNode => ({
+    id: 9999, connectionId: 'c1', ref: { type: 'object', object: { kind: 'agentJob', name: record().name } },
+    kind: 'agentJob', label: record().name, engine: 'box', jobId: record().jobId, lost: false, ...patch
+  })
+  it('reads the enabled flag both ways, then follows F2 in the tab, General and Start', async () => {
+    const { jobDocuments, actions, documents, setModel, executes, findByName } = opened()
+    findByName()
+    const id = jobDocuments.openJob('c1', record().name)
+    await settled()
+    for (const enabled of [false, true, false]) {
+      setModel(model({ job: record({ enabled }) }))
+      await actions.changeJobState(node(enabled ? { status: 'disabled' } : {}), enabled ? 'enable' : 'disable')
+      await settled()
+      expect(jobDocuments.get(id)?.draft?.enabled).toBe(enabled)
+    }
+    const name = 'New nightly load'
+    setModel(model({ job: record({ name, enabled: false }) }))
+    await actions.commitRename(node({ status: 'disabled' }), name)
+    await settled()
+    expect(jobDocuments.get(id)).toMatchObject({ phase: 'ready', target: { name }, draft: { name, enabled: false }, changes: 0 })
+    expect(documents.get(id)).toMatchObject({ name: agentJobTabName(name), dirty: false })
+    expect(jobDocuments.jobName(id)).toBe(name)
+    expect(jobDocuments.openJob('c1', name)).toBe(id)
+    await jobDocuments.start(id)
+    expect(executes().at(-1)).toMatchObject({ action: 'startJob', target: { name }, agentIdentity: { jobId: record().jobId } })
+  })
+  it('keeps a dirty draft and opens the comparison against the latest version without saving it', async () => {
+    const { jobDocuments, actions, documents, setModel, executes } = opened()
+    const id = jobDocuments.openJob('c1', record().name)
+    await settled()
+    jobDocuments.updateDraft(id, { description: 'My draft' })
+    setModel(model({ job: record({ enabled: false, version: 8 }) }))
+    await actions.changeJobState(node(), 'disable')
+    await settled()
+    expect(jobDocuments.get(id)?.stale?.current.job?.enabled).toBe(false)
+    const name = 'Moved'
+    setModel(model({ job: record({ name, enabled: false, version: 9 }) }))
+    await actions.commitRename(node({ status: 'disabled' }), name)
+    await settled()
+    expect(jobDocuments.get(id)).toMatchObject({ target: { name }, error: { code: 'STALE' }, draft: { description: 'My draft' } })
+    expect(jobDocuments.get(id)?.stale?.current.job?.name).toBe(name)
+    expect(documents.get(id)?.dirty).toBe(true)
+    expect(jobDocuments.canSave(id)).toBe(false)
+    jobDocuments.reloadKeep(id)
+    expect(jobDocuments.get(id)).toMatchObject({ draft: { name, enabled: false, description: 'My draft' }, model: { job: { version: 9 } } })
+    expect(executes().map(request => request.action)).toEqual(['disable', 'rename'])
+  })
+  it('leaves a different job, a different connection and a refused action alone', async () => {
+    const { jobDocuments, actions, api, answers, connect } = opened()
+    connect(connectionInfo('c2'))
+    jobDocuments.openJob('c1', record().name)
+    jobDocuments.openJob('c2', record().name)
+    await settled()
+    api.describeObject.mockClear()
+    await actions.changeJobState(node({ jobId: '22222222-2222-2222-2222-222222222222' }), 'disable')
+    answers.push({ ok: true, value: { steps: [], messages: [], elapsedMs: 1, error: { code: 'NOT_FOUND', message: 'gone', retryable: false } } })
+    await actions.commitRename(node(), 'Not applied')
+    await actions.changeJobState(node(), 'stopJob')
+    await settled()
+    expect(api.describeObject).not.toHaveBeenCalled()
+    await actions.changeJobState(node(), 'disable')
+    await settled()
+    expect(api.describeObject.mock.calls.map(([params]) => params.connectionId)).toEqual(['c1'])
+  })
+  it('directs a failed Start to Reload in the tab', async () => {
+    const { jobDocuments, answers } = opened()
+    const id = jobDocuments.openJob('c1', record().name)
+    await settled()
+    answers.push({ ok: true, value: { steps: [], messages: [], elapsedMs: 1, error: { code: 'NOT_FOUND', message: 'Refresh Object Explorer and try again.', retryable: false } } })
+    await jobDocuments.start(id)
+    expect(jobDocuments.get(id)?.error?.message).toBe('This job was renamed, deleted or replaced. Reload to continue.')
+  })
+  it('follows F2 even if a read after Disable was still on its way', async () => {
+    const { actions, api, jobDocuments, setModel } = opened()
+    const id = jobDocuments.openJob('c1', record().name)
+    await settled()
+    let answer!: (result: ApiResult<ActionDescribeResult>) => void
+    api.describeObject.mockImplementationOnce(() => new Promise(resolve => { answer = resolve }))
+    await actions.changeJobState(node(), 'disable')
+    const job = record({ name: 'Moved', enabled: false, version: 9 })
+    setModel(model({ job }))
+    await actions.commitRename(node({ status: 'disabled' }), job.name)
+    expect(answer).toBeDefined()
+    answer({ ok: true, value: { agentJobDocument: model({ job: record({ enabled: false, version: 8 }) }), elapsedMs: 1 } })
+    await settled()
+    expect(jobDocuments.get(id)).toMatchObject({ phase: 'ready', model: { job }, draft: { name: job.name, enabled: false } })
+  })
+  it('does not attach a clean tab to a replacement under the same name during automatic refresh', async () => {
+    const { actions, jobDocuments, setModel } = opened()
+    const id = jobDocuments.openJob('c1', record().name)
+    await settled()
+    setModel(model({ job: record({ jobId: '22222222-2222-2222-2222-222222222222' }) }))
+    await actions.changeJobState(node(), 'disable')
+    await settled()
+    expect(jobDocuments.get(id)).toMatchObject({ model: { job: { jobId: record().jobId } }, error: { code: 'NOT_FOUND' } })
+  })
+  it('rejects a replacement under the old name when F2 overtakes the first read', async () => {
+    const { actions, api, jobDocuments, setModel } = opened()
+    let answer!: (result: ApiResult<ActionDescribeResult>) => void
+    api.describeObject.mockImplementationOnce(() => new Promise(resolve => { answer = resolve }))
+    const id = jobDocuments.openJob('c1', record().name)
+    const job = record({ name: 'Moved', version: 8 })
+    setModel(model({ job }))
+    await actions.commitRename(node(), job.name)
+    const replaced = record({ jobId: '22222222-2222-2222-2222-222222222222' })
+    answer({ ok: true, value: { agentJobDocument: model({ job: replaced }), elapsedMs: 1 } })
+    await settled()
+    expect(jobDocuments.get(id)).toMatchObject({ target: { name: job.name }, model: { job }, draft: { name: job.name } })
+  })
+  it.each([false, true])('keeps the confirmed name after a failed reread (edits: %s)', async dirty => {
+    const { actions, api, jobDocuments, executes } = opened()
+    const id = jobDocuments.openJob('c1', record().name)
+    await settled()
+    if (dirty) jobDocuments.updateDraft(id, { description: 'Mine' })
+    api.describeObject.mockResolvedValue({ ok: true, value: { elapsedMs: 1, error: { code: 'NOT_FOUND', message: 'Refresh Object Explorer.', retryable: false } } })
+    await actions.commitRename(node(), 'Moved')
+    await settled()
+    expect(jobDocuments.get(id)?.error?.message).toBe('This job was renamed, deleted or replaced. Reload to continue.')
+    expect(jobDocuments.jobName(id)).toBe('Moved')
+    await jobDocuments.start(id)
+    expect(executes().at(-1)).toMatchObject({ action: 'startJob', target: { name: 'Moved' }, agentIdentity: { jobId: record().jobId } })
+  })
+})
 
 describe('the job document', () => {
   it('opens at a section a link asks for, a collapsed one opened, and again in the tab already open (AG-16)', async () => {
