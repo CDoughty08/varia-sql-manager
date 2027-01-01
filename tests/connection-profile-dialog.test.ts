@@ -639,6 +639,125 @@ describe('Save and Test Connection', () => {
   }
   const remember = (view: Awaited<ReturnType<typeof mount>>) => [...view.host.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')].find(box => box.parentElement?.textContent === 'Remember password')!
 
+  describe('restored SQL login without a saved password', () => {
+    const principal = { provider: 'sqlserver' as const, authentication: 'sql' as const, id: 'sid:fixture' }
+    const restored = () => ({
+      id: id(50), inExplorer: true, resumeWanted: true, options: connectionTargetOptions(sqlProfile().options),
+      details: { autoReconnect: 'inherit' as const }, expectedPrincipal: principal
+    })
+
+    it('reconnects the single matching root and its attached tabs after a successful password retry', async () => {
+      const saved = sqlProfile(), target = restored()
+      let query = '', detached = ''
+      const view = await mount(undefined, { profiles: [saved], beforeRender: workbench => {
+        workbench.connectionTargets.restore({ version: 1, targets: [target] })
+        const tab = { kind: 'sql' as const, eol: 'lf' as const, dirty: true, text: 'SELECT 1', server: target.options.server, database: 'Sales', targetId: target.id }
+        query = workbench.documents.reopen({ ...tab, name: 'query.sql', attachWanted: true }).id
+        detached = workbench.documents.reopen({ ...tab, name: 'detached.sql', attachWanted: false }).id
+      } })
+      view.onConnected.mockImplementation(async (receipt, chosen, preference, attempt, requestId) => {
+        const opened = await acceptConnectionReceipt({ ...view, api: view.api, info: receipt, options: chosen, details: detailsOf(chosen, preference), attempt, requestId })
+        if (!opened) return
+        const live = finishConnectionDetails(view.connections, opened, 'current')
+        if (live?.targetId) view.targets.attachTarget(live.targetId, live.id, true)
+      })
+      await view.choose('Sql profile')
+      view.api.connect.mockResolvedValueOnce({ ok: false, error: 'Login failed.', code: 'SQL_ERROR', connectionFailure: 'credentials-required' })
+      await type(view, '#connect-password', 'invalid')
+      await act(async () => view.button('Update Credentials and Reconnect').click())
+      expect(view.documents.get(query)?.connectionId).toBeUndefined()
+      expect(view.connectionTargets.getSnapshot()).toHaveLength(1)
+      await type(view, '#connect-password', 'typed')
+      await act(async () => view.button('Update Credentials and Reconnect').click())
+      expect(view.api.connect).toHaveBeenCalledTimes(2)
+      for (const [, context] of view.api.connect.mock.calls) {
+        expect(context).toMatchObject({ targetId: target.id, expectedPrincipal: principal, credentialIntent: 'update-credentials', remember: false })
+      }
+      expect(view.connectionTargets.getSnapshot()).toHaveLength(1)
+      expect(view.connectionTargets.get(target.id)?.lifecycle.state).toBe('connected')
+      expect(view.documents.get(query)).toMatchObject({ targetId: target.id, connectionId: id(100), database: 'Sales' })
+      expect(view.documents.get(detached)?.connectionId).toBeUndefined()
+    })
+
+    it('matches equivalent defaults without a History entry but refuses a different authenticated account', async () => {
+      const target = restored(), initial = { ...sqlProfile().options, provider: 'sqlserver' as const, encrypt: undefined }
+      const view = await mount(undefined, { initial, profiles: [], beforeRender: workbench => {
+        workbench.connectionTargets.restore({ version: 1, targets: [target] })
+      } })
+      view.api.connect.mockResolvedValueOnce({ ok: true, value: {
+        id: id(100), targetId: target.id, server: initial.server, database: initial.database, generation: 1, serverVersion: '17',
+        authentication: { principal: { ...principal, id: 'sid:changed' } }
+      } })
+      view.onConnected.mockImplementation(async (receipt, chosen, preference, attempt, requestId) => {
+        await acceptConnectionReceipt({ ...view, api: view.api, info: receipt, options: chosen, details: detailsOf(chosen, preference), attempt, requestId })
+      })
+      await type(view, '#connect-password', 'typed')
+      await act(async () => view.button('Update Credentials and Reconnect').click())
+      expect(view.api.connect.mock.calls[0][1]).toMatchObject({ targetId: target.id, expectedPrincipal: principal })
+      expect(view.connectionTargets.get(target.id)).toMatchObject({ lifecycle: { state: 'disconnected', reason: 'identity-changed' }, expectedPrincipal: principal })
+      expect(view.api.acceptConnectionRequest).not.toHaveBeenCalled()
+    })
+
+    it('also sends the prior account for an explicitly submitted blank password', async () => {
+      const target = restored(), view = await mount(undefined, { initial: sqlProfile().options, profiles: [], beforeRender: workbench => {
+        workbench.connectionTargets.restore({ version: 1, targets: [target] })
+      } })
+      await act(async () => view.button('Connect').click())
+      expect(view.api.connect.mock.calls[0][1]).toMatchObject({ targetId: target.id, expectedPrincipal: principal, credentialIntent: 'preserve' })
+    })
+
+    it.each([
+      ['multiple roots', [restored(), { ...restored(), id: id(51) }]],
+      ['another profile', [{ ...restored(), profileId: id(51) }]],
+      ['a remembered credential', [{ ...restored(), credential: { profileId: id(51), revision: id(52) } }]],
+      ['an unverified account', [{ ...restored(), expectedPrincipal: undefined }]],
+      ['an explicit disconnect', [{ ...restored(), resumeWanted: false }]],
+      ['a hidden root', [{ ...restored(), inExplorer: false }]],
+      ['another login', [{ ...restored(), options: { ...restored().options, username: 'writer' } }]],
+      ['another database', [{ ...restored(), options: { ...restored().options, database: 'Sales' } }]],
+      ['different TLS settings', [{ ...restored(), options: { ...restored().options, trustServerCertificate: true } }]]
+    ] as const)('leaves the previous target alone for %s', async (_, targets) => {
+      const saved = sqlProfile(), view = await mount(undefined, { profiles: [saved], beforeRender: workbench => {
+        workbench.documents.reopen({ name: 'query.sql', kind: 'sql', eol: 'lf', dirty: true, text: 'SELECT 1', targetId: id(50), attachWanted: true })
+        workbench.connectionTargets.restore({ version: 1, targets })
+      } })
+      await view.choose('Sql profile')
+      await type(view, '#connect-password', 'typed')
+      await act(async () => view.button('Connect').click())
+      const context = view.api.connect.mock.calls[0][1]
+      expect(targets.map(target => target.id)).not.toContain(context?.targetId)
+      expect(context).not.toHaveProperty('expectedPrincipal')
+      expect(view.connectionTargets.get(id(50))?.lifecycle.state).toBe('disconnected')
+    })
+
+    it('does not infer a reconnect from a typed Entra password', async () => {
+      const initial = { ...sqlProfile().options, authentication: 'entraPassword' as const }
+      const target = { ...restored(), options: connectionTargetOptions(initial), expectedPrincipal: { ...principal, authentication: initial.authentication } }
+      const view = await mount(undefined, { initial, profiles: [], beforeRender: workbench => {
+        workbench.connectionTargets.restore({ version: 1, targets: [target] })
+      } })
+      await type(view, '#connect-password', 'typed')
+      await act(async () => view.button('Connect').click())
+      expect(view.api.connect.mock.calls[0][1]?.targetId).not.toBe(target.id)
+      expect(view.api.connect.mock.calls[0][1]).not.toHaveProperty('expectedPrincipal')
+    })
+
+    it.each([undefined, id(8), id(7)])('requires the selected alias when two profiles match, with prior profile %s', async profileId => {
+      const saved = sqlProfile(), alias = { ...saved, id: id(8), options: { ...saved.options, displayName: 'Alias' } }
+      const target = { ...restored(), profileId }
+      const view = await mount(undefined, { profiles: [saved, alias], beforeRender: workbench => {
+        workbench.connectionTargets.restore({ version: 1, targets: [target] })
+      } })
+      await view.choose('Sql profile')
+      await type(view, '#connect-password', 'typed')
+      const reuse = profileId === saved.id
+      await act(async () => view.button(reuse ? 'Update Credentials and Reconnect' : 'Connect').click())
+      const context = view.api.connect.mock.calls[0][1]
+      expect(context?.selectedProfileId).toBe(saved.id)
+      expect(context?.targetId === target.id).toBe(reuse)
+    })
+  })
+
   describe.each(['', '   '])('missing SQL Server name %j', server => {
     it.each(['Load Databases', 'Test Connection', 'Save', 'Connect', 'Add Favorite', 'Register Server'])('focuses Server Name before %s and proceeds once corrected', async action => {
       const initial = { ...connectionDefaults('win32'), server, authentication: 'sql' as const, username: 'reader' }
