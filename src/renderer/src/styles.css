@@ -3808,6 +3808,7 @@ button.rg-compare-chip[aria-pressed="true"] { border-color: var(--varia-focusBor
 /* flow-root keeps the first list's top margin inside the drop target rather than a dead gap above it. */
 .connect-ungrouped-drop { display: flow-root; border-radius: var(--varia-radius-sm); }
 .connection-empty { font-size: var(--varia-size-xs); padding: 2px 16px; color: var(--varia-dialog-descriptionForeground); }
+.connection-empty bdi { overflow-wrap: anywhere; }
 .connection-list-row { display: flex; align-items: center; border-radius: var(--varia-radius-sm); }
 .connection-list-row:not(.selected):hover { background: var(--varia-list-hoverBackground); transition: background-color var(--varia-motion-fast) var(--varia-motion-ease); }
 .connection-list-row.selected { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); }
