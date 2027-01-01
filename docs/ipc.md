@@ -1035,6 +1035,9 @@ server changes, or it is lost.
   The **Run** hint also sets `guarded: true`. The sidecar rejects the request if the reviewed session or
   database context has changed. BigQuery requires `estimateEpoch` from the approved dry run to match the
   current context. SQL Server rejects `estimateEpoch`.
+  A SQL Server `SQL_ERROR` on an open, verified session can return `runProof` with `kind: "session"` when
+  the entire submission parses as read-only SELECTs. Its offsets span the full SQL. The renderer keeps
+  the epoch for the next run without attaching results, timing, counts or history links to the failed run.
   A successful single statement can return `runProof` with the same `queryId` and `session`, a `contextEpoch`,
   `kind` (`select` or `dml`) and half-open UTF-16 offsets `start` and `end` into the submitted SQL. An exact
   single SELECT result can also supply `resultId` and, when requested, an ordered `schema` of up to 256
