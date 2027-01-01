@@ -42,6 +42,11 @@ All plan modifications route strictly through `ActionService` (`actions.script` 
 
 Before executing, `ActionService` verifies that the database is writable (`sys.databases.is_read_only`, `is_in_standby`, `source_database_id`), not on a secondary replica (`readonly_reason & 8`), and in Query Store `READ_WRITE` mode; SQL Server enforces database `ALTER` permission directly (`229`/`297` → `PERMISSION_DENIED`). Live-checked **Production** connections and **Remove Plan** ask first, in a popover at the pressed button that names the plan; **Script Instead** opens the T-SQL without running it.
 
+The plan timeline plots each interval at its start. A single interval spans its actual bounds, stopping at
+the server's sample time while the interval is still open. The axis includes dates for multi-day windows and
+when the timeline crosses midnight. Point to a sample or use the arrow keys on the chart to see the full
+scheduled interval in local time. UTC offsets distinguish repeated clock times when daylight saving time ends.
+
 Drag the dividers under the ranked list and the plan timeline to resize them (arrow keys work too, and a double-click resets);
 the plan takes the rest, and the page scrolls when that is too little for it. Sizes are remembered on this computer.
 While the page reads the queries, at first and on **Refresh**, the list's header says **Loading…**; on Overview it is beside the buttons
