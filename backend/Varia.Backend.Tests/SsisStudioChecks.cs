@@ -39,6 +39,12 @@ internal static class SsisStudioChecks
     public static async Task RunAsync(Action<bool, string> check, JsonSerializerOptions json)
     {
         CheckLanesAndSensitivity(check);
+        check(PackageGraphMapper.ClassifyExecutableKind("Microsoft.ExecuteProcess", "Microsoft.ExecuteProcess") == "ExecuteProcess"
+            && PackageGraphMapper.ClassifyExecutableKind("", "Microsoft.ExecuteProcess") == "ExecuteProcess"
+            && PackageGraphMapper.ClassifyExecutableKind("STOCK:ExecuteProcessTask", null) == "ExecuteProcess"
+            && PackageGraphMapper.ClassifyExecutableKind("Microsoft.SqlServer.Dts.Tasks.ExecuteProcess.ExecuteProcess, Microsoft.SqlServer.ExecProcTask, Version=17.0.0.0", null) == "ExecuteProcess"
+            && PackageGraphMapper.ClassifyExecutableKind("Microsoft.ExecuteProcessCustom", null) == "Other",
+            "SSIS 17 saved names and legacy Execute Process forms map to Execute Process without matching unrelated tasks");
         await CheckCreateOpenLoadUnloadCloseAsync(check, json);
         await CheckUnlockAndSecretsScrubbingAsync(check, json);
         await CheckRealGoldenEncryptedProjectsAsync(check, json);

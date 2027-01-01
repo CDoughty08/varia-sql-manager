@@ -89,6 +89,7 @@
 - **Buffer Pool page cut off:** Its text is now one short line that fits the pane.
 - **Resource names cut off in the deadlock Lock Matrix:** Long names now wrap.
 - **Uneven bars in the Log File Viewer:** The bar above the logs and the one above the entries now have the same height.
+- SSIS Studio now shows the **Execute Process Task** name and icon for tasks saved by SSIS 17 and opens their task properties.
 - **Controls of different heights:** The Pivot panel, the column filter, the plan outline and the Script button of dialogs now have controls of the standard height.
 - The active query tab now has a 2 px underline by default, with space above it for the environment tag and session ID. Varia keeps your saved thickness.
 - **Empty check boxes and radio buttons** now match the fill and border of nearby text fields. In Dark, a gray box could look disabled.
