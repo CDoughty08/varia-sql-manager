@@ -55,6 +55,7 @@ export default function SsisStudioGuide({ documentId }: GuideProps) {
     </>,
     reuse: <>
       <p>When a script tab reopens, Varia checks whether the original Script Task or Script Component still uses that source. If so, the tab shows its current name and provides its package actions.</p>
+      <p>Type a period after a name in a script to see members, or point at the name to see its type or signature.</p>
       <p>In a Tier A Script Task, type <code>Dts.</code> to see available members. If the target SSIS runtime is missing, the editor, <strong>Build Script</strong> and Local Windows runs can use the newest one installed on this computer. Check <strong>Build Output</strong> for the version used or the one to install. Reopen the script after installing references. Use matching references for deployment.</p>
       <ul className="help-ssis-action-list">
         <li><strong>Linked Shared Scripts:</strong> Drag a shared script from the Toolbox’s <strong>Solution Library</strong> to insert linked by default, use <GestureRef id="ssisLibrary.insertCopy" /> to insert an independent copy, or run <CommandRef id="ssisCanvas.detachScriptToLocalCopy" context="ssisStudio" /> to fork a local copy later.</li>
