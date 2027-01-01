@@ -1141,12 +1141,12 @@ Where the rows of a BigQuery result live: in memory, as with SQL Server, or wind
 | `objectExplorer.scripting.scriptFileGroups` | Script file groups | Boolean | True | All | At once | Includes the ON &lt;filegroup> clause of tables and indexes. |
 | `objectExplorer.scripting.scriptForeignKeys` | Script foreign keys | Boolean | True | All | At once | Includes foreign keys. |
 | `objectExplorer.scripting.scriptFullTextIndexes` | Script full-text indexes | Boolean | False | All | At once | Includes full-text indexes. |
-| `objectExplorer.scripting.scriptIndexes` | Script indexes | Boolean | True | All | At once | Includes clustered, nonclustered, XML, spatial and columnstore indexes. |
+| `objectExplorer.scripting.scriptIndexes` | Script indexes | Boolean | True | All | At once | Includes clustered, nonclustered, XML, spatial and columnstore indexes. The two key settings control primary and unique constraints separately. |
 | `objectExplorer.scripting.scriptPartitionSchemes` | Script partition schemes | Boolean | False | All | At once | Includes the partition scheme clause of partitioned tables and indexes. |
-| `objectExplorer.scripting.scriptPrimaryKeys` | Script primary keys | Boolean | True | All | At once | Includes primary keys. |
+| `objectExplorer.scripting.scriptPrimaryKeys` | Script primary keys | Boolean | True | All | At once | Includes primary keys even when Script indexes is off. |
 | `objectExplorer.scripting.scriptStatistics` | Script statistics | Boolean | False | All | At once | Includes statistics, without their histograms. |
 | `objectExplorer.scripting.scriptTriggers` | Script triggers | Boolean | False | All | At once | Includes the DML triggers of tables and views. |
-| `objectExplorer.scripting.scriptUniqueKeys` | Script unique keys | Boolean | True | All | At once | Includes unique keys. |
+| `objectExplorer.scripting.scriptUniqueKeys` | Script unique keys | Boolean | True | All | At once | Includes unique constraints even when Script indexes is off. Script indexes controls standalone unique indexes. |
 | `objectExplorer.scripting.scriptViewColumns` | Script view columns | Boolean | False | All | At once | Lists a view's column names in its CREATE VIEW header. |
 | `objectExplorer.scripting.includeDriSystemNames` | Include DRI system names | Boolean | False | All | At once | Includes the names of constraints whose names SQL Server generated. |
 | `objectExplorer.scripting.matchSourceSettings` | Match script settings to source | Boolean | True | All | At once | Scripts for the version, edition and engine type of the object's server. Turn it off to choose them below. |

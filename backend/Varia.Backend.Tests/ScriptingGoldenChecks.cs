@@ -89,6 +89,16 @@ internal static partial class ScriptingLiveChecks
         Func<string, ConnectOptions> live, JsonSerializerOptions json)
     {
         var db = scratch.Name;
+        // SMO's all-indexes switch also scripts the constraints backing key indexes.
+        foreach (var (primary, unique) in new[] { (false, false), (true, false), (false, true) })
+        {
+            var options = client.Options with { ScriptIndexes = true, ScriptPrimaryKeys = primary, ScriptUniqueKeys = unique };
+            var result = await client.Script(new ObjectRefDto("table", db, "dbo", "KitchenSink"), "create", options);
+            check(Ok(result) && result.Text!.Contains("[IX_KitchenSink_Customer]", StringComparison.Ordinal)
+                && result.Text.Contains("[PK_KitchenSink]", StringComparison.Ordinal) == primary
+                && result.Text.Contains("[UQ_KitchenSink_Code]", StringComparison.Ordinal) == unique,
+                $"Script As keeps ordinary indexes with primary ({primary}) and unique ({unique}) keys selected independently");
+        }
         var golden = GoldenText.Load();
         var file = JsonSerializer.Deserialize<CaseFile>(File.ReadAllText(Path.Combine(golden.Folder, "cases.json")), json)!;
         var major = scratch.Major;
