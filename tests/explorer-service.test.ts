@@ -8,6 +8,7 @@ import { SnapshotStore } from '../src/renderer/src/core/store'
 import type { Timers } from '../src/renderer/src/core/timers'
 import type { WorkbenchEvent } from '../src/renderer/src/core/types'
 import { ConnectionService, type LiveConnection } from '../src/renderer/src/services/connections'
+import { rowTooltip } from '../src/renderer/src/explorer/ExplorerRow'
 import { ExplorerService, expansionKey, serverBrief, serverSublabel, type ExplorerServiceLimits, type ExplorerServiceOptions, type SeekOutcome } from '../src/renderer/src/explorer/ExplorerService'
 import { rowStatus } from '../src/renderer/src/explorer/ExplorerStatusService'
 import { ExplorerPinsService } from '../src/renderer/src/services/explorer-pins'
@@ -1694,6 +1695,26 @@ describe('ExplorerService: connections', () => {
     expect(explorer.node(root)!.children).toBe(children)
     expect(explorer.menuNode(security.id)).toBeUndefined()
     expect(explorer.node(root)).toMatchObject({ expanded: true, lost: false, connectionId: fresh.id })
+  })
+  it('distinguishes BigQuery limits on matching roots and always includes the connection limit in the tooltip', () => {
+    class Connections extends SnapshotStore<readonly LiveConnection[]> { set(value: readonly LiveConnection[]) { this.publish(value) } }
+    const connections = new Connections([])
+    const explorer = new ExplorerService({ api: fakeBackend().api, connections, events: new EventBus(), schedule: callback => callback() })
+    disposals.push(() => explorer.dispose())
+    const bq = (id: string, maximumBytesBilled?: number): LiveConnection => ({
+      ...info(id), server: 'analytics', providerId: 'bigquery', login: 'ada@example.com',
+      options: { provider: 'bigquery', project: 'analytics', authentication: 'gcloud', maximumBytesBilled }
+    })
+    const capped = bq('a', 1.5 * 2 ** 20)
+    connections.set([capped, bq('b')])
+    const [first, second] = explorer.rootIds
+    expect(explorer.node(first)?.label).toContain('1.5 MiB')
+    expect(explorer.node(second)?.label).toContain('Options')
+    expect(explorer.node(second)?.detail).toContain('Maximum Bytes Billed')
+    connections.set([capped])
+    expect(explorer.node(first)?.label).toBe('analytics')
+    expect(explorer.node(first)?.detail).toContain('Maximum Bytes Billed: 1.5 MiB')
+    expect(rowTooltip(explorer.node(first)!)).toContain('Maximum Bytes Billed: 1.5 MiB')
   })
   it('shows a BigQuery connection as a root of its own with BigQuery commands, its projects loaded on expand', async () => {
     class Connections extends SnapshotStore<readonly LiveConnection[]> { set(value: readonly LiveConnection[]) { this.publish(value) } }

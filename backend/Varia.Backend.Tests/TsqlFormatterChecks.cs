@@ -4498,6 +4498,14 @@ internal static class TsqlFormatterChecks
 
     private static void Pr1001ReviewRegressionChecks(SqlFormatService service, Action<bool, string> check)
     {
+        const string columns = "select a,b from t where a=1";
+        var fragment = service.Format(new FormatSqlArgs(Sql: columns, Dialect: Providers.SqlServer,
+            Range: new FormatSqlRange(1, 8, 1, 11),
+            EnabledClasses: JsonSerializer.SerializeToElement(new { layout = true, casing = true }, WireJson)));
+        check(!fragment.Aborted && fragment.FormattedSql == columns
+            && fragment.Report.Conflicts.Any(c => c.Rule == "partialStatementRange"),
+            "UI-662 selecting only a,b leaves the statement unchanged with a partial selection explanation");
+
         // Should Fix #8: Layout-OFF partial range ending before table alias must NOT qualify bare column as table name
         const string partialSql = "SELECT 1;\nSELECT Total FROM dbo.Orders o WHERE Id > 1;";
         var partialRes = service.Format(new FormatSqlArgs(

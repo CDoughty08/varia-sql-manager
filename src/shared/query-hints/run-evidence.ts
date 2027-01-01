@@ -48,7 +48,7 @@ const resultPart = z.object({
 }).strict()
 export const queryRunProofSchema = z.object({
   queryId: z.uuid(), session: z.enum(['initial', 'fresh', 'reuse']), contextEpoch: z.uuid(),
-  kind: z.enum(['select', 'dml', 'batch']), start: z.number().int().nonnegative(), end: z.number().int().positive(),
+  kind: z.enum(['select', 'dml', 'batch', 'session']), start: z.number().int().nonnegative(), end: z.number().int().positive(),
   resultId: resultId.optional(), schema: columns.optional(),
   batches: batchNumber.optional(), parts: z.array(resultPart).min(1).max(maxParts).optional(),
   jobVerified: z.literal(true).optional(), totalVerified: z.literal(true).optional(), columnsTruncated: z.literal(true).optional()
@@ -70,6 +70,7 @@ export function validatedRunProof(value: unknown, request: Pick<QueryOptions, 'r
     field.ordinal !== i + 1 || !!field.type && !observedType(field.type, request.provider)
   if (data.queryId !== request.queryId || data.session !== request.runHints.session || data.end <= data.start || data.end > request.length
     || (request.runHints.session === 'reuse' && data.contextEpoch !== request.runHints.contextEpoch)
+    || (data.kind === 'session' && (request.provider !== 'sqlserver' || data.start !== 0 || data.end !== request.length))
     || (data.resultId !== undefined && data.kind !== 'select')
     || ((data.totalVerified || data.columnsTruncated) && (request.provider !== 'bigquery' || data.resultId === undefined))
     || (data.columnsTruncated && data.schema)

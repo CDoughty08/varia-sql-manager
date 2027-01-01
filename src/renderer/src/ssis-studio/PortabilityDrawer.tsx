@@ -319,7 +319,7 @@ export default function PortabilityDrawer({
   const verdict = report?.targetVerdict
   const activeMigrationFile = migrationPreview?.files[migrationFileIdx] ?? migrationPreview?.files[0]
   const applyDisabledReason = !workspaceTrusted
-    ? 'Workspace Trust is required before applying Tier B script migrations. Click "Trust Folder" in Solution Explorer.'
+    ? 'This preview is read-only. To enable migration, choose Cancel, open Restricted Mode on the status bar and select Trust Folder.'
     : migrationPreview && !migrationPreview.canMigrate
       ? 'Resolve the Windows-only API blockers before applying Tier B migration.'
       : undefined
@@ -728,7 +728,7 @@ export default function PortabilityDrawer({
           wrap
           status={<span className="ssis-port-mig-hint" data-testid="ssis-tierb-migration-hint">
             {!workspaceTrusted
-              ? 'Restricted Mode: diff preview is read-only. Trust the workspace folder to apply Tier B migrations.'
+              ? applyDisabledReason
               : <>Updates C# files and <code>varia.script.json</code> only when you confirm.</>}
           </span>}
           trailing={<>

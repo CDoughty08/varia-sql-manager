@@ -176,12 +176,12 @@ invalid one is renamed to `scripting-options.json.invalid-<uuid>.json`, and the 
 | 22 | Script file groups | `scriptFileGroups` | True (docs page: False) | Includes the ON &lt;filegroup> clause of tables and indexes. | `NoFileGroup = !value` |
 | 23 | Script foreign keys | `scriptForeignKeys` | True (docs page: False) | Includes foreign keys. | `DriForeignKeys` |
 | 24 | Script full-text indexes | `scriptFullTextIndexes` | False | Includes full-text indexes. | `FullTextIndexes` |
-| 25 | Script indexes | `scriptIndexes` | True | Includes clustered, nonclustered, XML, spatial and columnstore indexes. | `Indexes` (clustered, nonclustered, XML, spatial and columnstore) |
+| 25 | Script indexes | `scriptIndexes` | True | Includes clustered, nonclustered, XML, spatial and columnstore indexes. The two key settings control primary and unique constraints separately. | Individual index types, plus `Indexes` when both key settings are on |
 | 26 | Script partition schemes | `scriptPartitionSchemes` | False | Includes the partition scheme clause of partitioned tables and indexes. | `NoTablePartitioningSchemes = NoIndexPartitioningSchemes = !value` |
-| 27 | Script primary keys | `scriptPrimaryKeys` | True | Includes primary keys. | `DriPrimaryKey` |
+| 27 | Script primary keys | `scriptPrimaryKeys` | True | Includes primary keys even when Script indexes is off. | `DriPrimaryKey` |
 | 28 | Script statistics | `scriptStatistics` | False | Includes statistics, without their histograms. | `Statistics`; `OptimizerData = false` |
 | 29 | Script triggers | `scriptTriggers` | False | Includes the DML triggers of tables and views. | `Triggers` |
-| 30 | Script unique keys | `scriptUniqueKeys` | True (docs page: False) | Includes unique keys. | `DriUniqueKeys` |
+| 30 | Script unique keys | `scriptUniqueKeys` | True (docs page: False) | Includes unique constraints even when Script indexes is off. Script indexes controls standalone unique indexes. | `DriUniqueKeys` |
 | 31 | Script view columns | `scriptViewColumns` | False | Lists a view's column names in its CREATE VIEW header. | `NoViewColumns = !value` |
 | 32 | Include DRI system names | `includeDriSystemNames` | False | Includes the names of constraints whose names SQL Server generated. | `DriIncludeSystemNames` |
 

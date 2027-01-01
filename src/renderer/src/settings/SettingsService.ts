@@ -31,6 +31,7 @@ const errorText = (error: unknown) => error instanceof Error && error.message ? 
  */
 export class SettingsService extends SnapshotStore<SettingsSnapshot> implements Disposable {
   private readonly dialogStore = new DialogStore({ open: false })
+  private dialogCloseGuard?: () => boolean | Promise<boolean>
   private loading?: Promise<boolean>
   /** Main's last values, without session overrides. */
   private stored: SettingsValues
@@ -168,6 +169,14 @@ export class SettingsService extends SnapshotStore<SettingsSnapshot> implements 
   }
 
   get dialog(): ExternalStore<OptionsDialogState> { return this.dialogStore }
+  /** Installed only while Options has a draft or a save in flight. */
+  guardDialogClose(ask: () => boolean | Promise<boolean>): () => void {
+    this.dialogCloseGuard = ask
+    return () => { if (this.dialogCloseGuard === ask) this.dialogCloseGuard = undefined }
+  }
+  get pendingOptions(): boolean { return this.dialogStore.getSnapshot().open && !!this.dialogCloseGuard }
+  confirmOptionsClose(): boolean | Promise<boolean> { return this.dialogCloseGuard?.() ?? true }
+
   /** Opens Options on `page`, else the page last shown in this session, else Environment › General; with a known `setting`,
    *  on that setting's page with its control focused. */
   openDialog(page?: string, setting?: string): void {

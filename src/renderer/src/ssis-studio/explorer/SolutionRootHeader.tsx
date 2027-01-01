@@ -142,8 +142,7 @@ export default function SolutionRootHeader({
           <Icon name="close" />
         </button>}
       </span>
-      {/* With one solution open, the notices above the tree already say this and carry the buttons. */}
-      {multiRoot && !workspace.trusted && onTrustSolution && <button
+      {!workspace.trusted && onTrustSolution && <button
         type="button"
         className="ui-button icon-button ssis-sol-root-act ssis-sol-untrusted-act"
         title="Restricted Mode — Trust Folder…"

@@ -37,11 +37,12 @@ export const textEditorSettings = [
   },
   {
     key: 'textEditor.sql.tabSize', page: 'textEditor.transactSql.tabs', group: 'Tab', label: 'Tab Size', type: 'integer', min: 1, max: 60, default: 4,
-    keywords: ['indent', 'indentation'], description: 'The number of columns a tab character takes.'
+    keywords: ['indent', 'indentation'], description: 'The number of columns between tab stops. With Keep tabs, Tab inserts a tab character and moves to the next stop.'
   },
   {
     key: 'textEditor.sql.indentSize', page: 'textEditor.transactSql.tabs', group: 'Tab', label: 'Indent Size', type: 'integer', min: 1, max: 60, default: 4,
-    keywords: ['indent', 'indentation'], description: 'The number of columns Tab and automatic indentation indent by.'
+    enabledBy: { key: 'textEditor.sql.tabs', values: ['spaces'] },
+    keywords: ['indent', 'indentation'], description: 'The number of columns per indent with Insert spaces. Keep tabs uses Tab Size instead and remembers this value for Insert spaces.'
   },
   {
     key: 'textEditor.sql.tabs', page: 'textEditor.transactSql.tabs', group: 'Tab', label: 'Tab Characters', type: 'enum', presentation: 'radio', default: 'tabs',

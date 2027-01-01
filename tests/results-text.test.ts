@@ -33,6 +33,16 @@ const utf8 = (text: string) => new TextEncoder().encode(text)
 const shown = (data: Uint8Array) => JSON.stringify(new TextDecoder('utf-8', { ignoreBOM: true }).decode(data))
 
 describe('fake backend Copy and Save text', () => {
+  it('identifies a column with an incomplete or unsupported BigQuery INSERT value', async () => {
+    for (const [dataType, value] of [
+      ['ARRAY<INT64>', { text: '[1]', truncated: true }], ['JSON', { text: '{}', truncated: true }], ['STRUCT<x INT64…', '{}'],
+      ['ARRAY<INT64>', '["0); SELECT 1"]'], ['ARRAY<STRING>; SELECT 1', '[]'], ['STRUCT<a INT64>', '{"b":1}'], ['RANGE<UNKNOWN>', '[1, 2)']
+    ] as const) {
+      const item: Case = { name: 'unsupported', columns: [{ name: 'ProblemColumn', dataType, wire: 'text' }], rows: [[value]], copy: [], save: [] }
+      await expect(copyText({ columns: item.columns, pageAt: pages(item), available: 1, parts: [{ rows: [[0, 0]], columns: [[0, 0]] }],
+        format: 'sqlInsert', dialect: 'bigquery', headers: true, crlf: false })).rejects.toThrow('ProblemColumn')
+    }
+  })
   for (const item of fixture.cases) {
     for (const copy of item.copy) {
       it(`copies ${item.name.split(':')[0]}: ${copy.name}`, async () => {
