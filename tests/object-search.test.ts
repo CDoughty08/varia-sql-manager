@@ -332,6 +332,34 @@ const bigQueryConnection = (id: string) => ({ ...connection(id), providerId: 'bi
 const bigQueryHit: ObjectSearchHit = { object: { kind: 'bqModel', project: 'varia-alpha', dataset: 'sales', name: 'orders_forecast' }, folder: 'bqModels', label: 'sales.orders_forecast', range: [6, 6] }
 
 describe('ObjectSearchService', () => {
+  it('distinguishes SQL logins in both the server picker and All servers results', async () => {
+    const { service, connections, pendingSearch } = harness({ indexOnConnect: false })
+    const live = ['operator', 'reader'].map(login => ({ ...connection(login), server: 'sql-01', login }))
+    connections.set(live)
+    const id = service.open('operator', 'orders', true)!
+    for (const answer of pendingSearch.splice(0)) answer({ ok: true, value: { hits: [hit], total: 1, partial: false, elapsedMs: 1, index: status() } })
+    await settle()
+    const tab = service.getSnapshot().documents[id]
+    const labels = ['sql-01 (operator)', 'sql-01 (reader)']
+    expect(serverPickerOptions(tab, live).slice(1).map(option => option.label)).toEqual(labels)
+    expect(tab.servers?.map(server => server.label)).toEqual(labels)
+    connections.set([live[0], { ...live[1], displayName: 'Read only' }])
+    expect(service.getSnapshot().documents[id].servers?.map(server => server.label)).toEqual(['sql-01', 'Read only'])
+    expect(pendingSearch).toHaveLength(0)
+    service.dispose()
+  })
+  it('updates the existing All servers heading when a second login joins without repeating the first search', async () => {
+    const { service, connections, pendingSearch } = harness({ indexOnConnect: false })
+    const live = ['operator', 'reader'].map(login => ({ ...connection(login), server: 'sql-01', login }))
+    connections.set([live[0]])
+    const id = service.open('operator', 'orders', true)!
+    pendingSearch.shift()!({ ok: true, value: { hits: [hit], total: 1, partial: false, elapsedMs: 1, index: status() } })
+    await settle()
+    connections.set(live)
+    expect(pendingSearch).toHaveLength(1)
+    expect(service.getSnapshot().documents[id].servers?.map(server => server.label)).toEqual(['sql-01 (operator)', 'sql-01 (reader)'])
+    service.dispose()
+  })
   it('rebuilds, on an invalidated index, only the connections that had an index or were building one', async () => {
     const { service, calls, pendingIndex, connections } = harness({ indexOnConnect: false })
     connections.set([connection('a'), connection('b'), connection('c'), connection('d')])
