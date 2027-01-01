@@ -3022,7 +3022,10 @@ export default function PackageDesignerTab({
 
   // Register active canvas controller for Varia's KeybindingService & MenuService commands.
   // P1-05 + H-09: Keep registration stable via ref (never re-registering on background slice updates!) and guard with subTab !== 'dataFlow'.
+  const ready = !loading && !loadError && !!model && !!graphMeta
   const controllerActionsRef = useRef({
+    ready,
+    runActive,
     handleUndo,
     handleRedo,
     saveOpenEditorsAndPackage,
@@ -3057,6 +3060,8 @@ export default function PackageDesignerTab({
     openPropertiesForTarget: undefined as ((nodeId?: string, constraintId?: string) => void) | undefined
   })
   controllerActionsRef.current = {
+    ready,
+    runActive,
     handleUndo,
     handleRedo,
     saveOpenEditorsAndPackage,
@@ -3117,6 +3122,8 @@ export default function PackageDesignerTab({
       },
       selectBeside: step => controllerActionsRef.current.handleSelectBeside(step),
       runPackage: () => { void controllerActionsRef.current.handleStartExecution('package') },
+      isReady: () => controllerActionsRef.current.ready,
+      isRunning: () => startingExecutionRef.current || controllerActionsRef.current.runActive,
       stopExecution: () => { void controllerActionsRef.current.handleStopExecution() },
       autoLayout: () => controllerActionsRef.current.handleAutoLayout(),
       renameSelected: nodeId => controllerActionsRef.current.startRename(nodeId),

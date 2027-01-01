@@ -903,7 +903,7 @@ export function workbenchFixture(options: { placeFocus?: (place: () => void) => 
   }
   const contributions = [
     workspaceContribution({ commands, workspace }),
-    ssisStudioContribution({ commands, ssisStudio }),
+    ssisStudioContribution({ commands, ssisStudio, ssisDocuments }),
     queryContribution(workbench, api),
     filesContribution(workbench, api),
     editorContribution(workbench),
