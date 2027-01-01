@@ -74,6 +74,7 @@
 - **Typing after a query tab click** goes to that query, even when it was already selected. Backspace and Delete edit the text. To rename with the mouse, double-click the tab or use its menu. F2 still renames a tab reached with the keyboard.
 - After you use another query tab’s right-click menu or cancel its prompt, typing returns to the visible query. Backspace edits the text instead of closing the other tab.
 - **Renamed query tabs** show the full custom name in the tooltip above the file path or the original tab name.
+- Switching between SQL and SSIS during a tab drag closes the docking guides. Releasing the mouse leaves the original group intact.
 - **Clear all snapshots removed pinned plans without asking:** In Plan History it now asks first when a plan is pinned. The keyboard focus stays in the toolbar afterwards.
 - **Reopened queries** return to the caret and scroll position you left in each tab, including both panes of a split Cross-Engine query.
 - **Sensitive values shown in the Environment Matrix:** SSIS Studio showed the plain value of an environment variable when the parameter was sensitive only on the server, and the filter could find one that the matrix had masked. The value is now masked, there and in the preview in `Project.params`, when the variable, the local parameter or the deployed parameter is sensitive.
