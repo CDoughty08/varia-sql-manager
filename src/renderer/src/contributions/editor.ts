@@ -95,6 +95,13 @@ export function editorContribution({ commands, documents, workspace, editorOptio
     const { groups } = activeContext(args)
     return groups.canMoveInGroup(tab(args), delta)
   }
+  const secondTab = (args?: CommandArgs) => isSsis(args) ? 'Open a second tab first.' : undefined
+  const moveHint = (args?: CommandArgs) => {
+    const { ssis, groups } = activeContext(args)
+    if (!ssis) return undefined
+    return (groups.groupOf(tab(args))?.documents.length ?? 0) < 2
+      ? secondTab(args) : 'Tabs stay within their group and cannot cross the boundary between pinned and unpinned tabs.'
+  }
   // Split needs another tab in the document's own group, which the precondition (two documents anywhere) cannot see.
   const unsplittable = (args: CommandArgs | undefined) => {
     const { ssis, groups } = activeContext(args)
@@ -160,22 +167,27 @@ export function editorContribution({ commands, documents, workspace, editorOptio
     commands.register('editor.toggleOvertype', { when: () => inputMode.getSnapshot().available, run: () => inputMode.toggle() }),
     commands.register('document.next', {
       title: args => isSsis(args) ? 'Next Tab' : undefined,
+      unavailable: secondTab,
       run: args => step(args, 1)
     }),
     commands.register('document.previous', {
       title: args => isSsis(args) ? 'Previous Tab' : undefined,
+      unavailable: secondTab,
       run: args => step(args, -1)
     }),
     ...([1, 2, 3, 4, 5, 6, 7, 8] as const).map(place => commands.register(`document.goToQuery${place}`, {
+      title: args => isSsis(args) ? `Go to Tab ${place}` : undefined,
       when: args => activeContext(args).docs.getSnapshot().documents.length >= place,
       // With a document open but not that many (the catalogue's hint says to open one).
       unavailable: args => {
         const { ssis, docs } = activeContext(args)
-        return docs.getSnapshot().documents.length ? `Open ${place} ${ssis ? 'tabs' : 'queries'} first.` : undefined
+        return docs.getSnapshot().documents.length ? `Open ${place} ${ssis ? 'tabs' : 'queries'} first.` : ssis ? 'Open a tab first.' : undefined
       },
       run: args => jump(args, place - 1)
     })),
     commands.register('document.goToLastQuery', {
+      title: args => isSsis(args) ? 'Go to Last Tab' : undefined,
+      unavailable: args => isSsis(args) ? 'Open a tab first.' : undefined,
       run: args => jump(args, activeContext(args).docs.getSnapshot().documents.length - 1)
     }),
     commands.register('document.pin', {
@@ -191,8 +203,14 @@ export function editorContribution({ commands, documents, workspace, editorOptio
         if (doc) docs.setPinned(id, !doc.pinned)
       }
     }),
-    commands.register('document.moveLeft', { when: args => canMove(args, -1), run: args => move(args, -1) }),
-    commands.register('document.moveRight', { when: args => canMove(args, 1), run: args => move(args, 1) }),
+    commands.register('document.moveLeft', {
+      title: args => isSsis(args) ? 'Move Tab Left' : undefined,
+      unavailable: moveHint, when: args => canMove(args, -1), run: args => move(args, -1)
+    }),
+    commands.register('document.moveRight', {
+      title: args => isSsis(args) ? 'Move Tab Right' : undefined,
+      unavailable: moveHint, when: args => canMove(args, 1), run: args => move(args, 1)
+    }),
     commands.register('editor.splitRight', {
       when: args => activeContext(args).groups.canSplit(tab(args)),
       unavailable: args => unsplittable(args),

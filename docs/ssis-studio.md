@@ -66,6 +66,8 @@ Solution Explorer supports multi-project `.sln` and `.slnx` files with per-proje
 
 ### Unified Workbench Tabs, Outer Dock Layout & OS Popout Windows
 
+The Command Palette follows the active SSIS tab. On Project.params or any other tab without a package designer, canvas commands explain that you need to open a package. Switch to a package to run it, or stop it while it runs. A different package visible in another group does not receive those commands. Navigation and move commands use tab names and hints in SSIS Studio and query names and hints in SQL Workbench.
+
 SSIS Studio runs on the same two-layer dock and editor-group engine as SQL Workbench while keeping its layout (`ssis-layouts.json`) and documents strictly isolated:
 
 - **Outer tool panes & layout management:** `Solution Explorer`, `Variables`, `Find in Solution`, `Properties`, and `Column Lineage` live in SSIS Studio's outer dock shell with SSMS-style docking guides, `⋯` pane menus, **Save / Load / Reset Window Layout**, and OS popout windows — completely separated from the center document area so dragging a `.dtsx` or `.cs` tab can never trap it in Solution Explorer. With a new or reset layout, Properties waits on the Start Page until you open a solution, project or package, even if you restart first. It opens on the right at 332 px when the window is at least 860 px wide. If you close Properties or choose a saved layout, SSIS Studio keeps that choice.

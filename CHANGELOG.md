@@ -62,6 +62,8 @@
 - SSIS Studio now saves **Encrypt Connection (TLS)** and **Trust Server Certificate** with the names SQL Server’s OLE DB driver reads. Reopen and save older OLE DB connection managers to apply their settings.
 - SSIS Studio names the connections that would lose saved passwords and asks before saving. When you enable project password encryption, you can include connection passwords entered this session.
 - Data Viewer exports keep the selected rows in display order when the shared sample buffer fills. A warning reports how many rows the export left out.
+- In SSIS Studio, the Command Palette explains when a package must be open. Execute and Stop follow the active package and whether it is running.
+- In SSIS Studio, search the Command Palette for **tab** to find commands for switching and moving tabs. Their hints now refer to tabs too.
 - **Copy as INSERT INTO** now writes BigQuery JSON, arrays, structs, intervals, geography and ranges with their types. If a nested value cannot be copied safely, Varia names the column.
 - SSIS Studio now asks before closing a solution while a package is starting. Stopping it prevents a delayed launch from running after close or leaving a package stuck at **Starting**.
 - The SSIS script editor uses the same SSIS references as **Build Script** for Tier A tasks and components. With the matching references installed, valid starter scripts and generated wrappers open without false errors and `Dts.` offers completions.

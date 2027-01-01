@@ -74,6 +74,8 @@ export const contextKeys = {
   activeWorkspace: { type: 'enum', scope: 'state', values: [...workspaceIds], description: "The active workspace in the main window: 'sql' for SQL Workbench or 'ssis' for SSIS Studio." },
   ssisStudioEnabled: { type: 'boolean', scope: 'state', description: 'SSIS Studio is enabled in Tools › Options (ssisStudio.enabled).' },
   ssisSolutionOpen: { type: 'boolean', scope: 'state', description: 'An SSIS solution, project, or standalone package is open in SSIS Studio.' },
+  ssisPackageShown: { type: 'boolean', scope: 'state', description: 'The SSIS Studio command targets a package designer with a canvas.' },
+  ssisActivePackageRunning: { type: 'boolean', scope: 'state', description: 'The targeted package designer has a run in progress, including launch and pause.' },
   ssisWorkspaceTrusted: { type: 'boolean', scope: 'state', description: 'The open SSIS Studio workspace root is trusted (not in Restricted Mode).' },
   backendStatus: { type: 'enum', scope: 'state', values: ['starting', 'ready', 'unresponsive', 'restarting', 'failed', 'stopped', ''], description: "The SQL backend's state; '' before the workbench has heard from main." },
   backendReady: { type: 'boolean', scope: 'state', description: "`backendStatus == 'ready'`." },

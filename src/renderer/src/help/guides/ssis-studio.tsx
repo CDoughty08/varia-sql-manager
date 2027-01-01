@@ -20,6 +20,7 @@ export default function SsisStudioGuide({ documentId }: GuideProps) {
       <SsisWorkflowRoadmap />
       <p>Use the title bar’s Workspace Switcher or <CommandRef id="workspace.toggle" context="ssisStudio" /> to move between SQL Workbench and SSIS Studio at any time. Switching is lossless: live SQL Server and BigQuery connections, open query tabs, in-memory results, popped-out windows and SSISDB Operations stay active while hidden PixiJS canvases pause automatically.</p>
       <p>Show or hide the Workspace Switcher with <SettingRef id="ssisStudio.enabled" />.</p>
+      <p>The Command Palette uses the active tab. Switch to a package tab to save, arrange or run it, or stop it while it runs. On Project.params, package commands explain how to enable them. Search for “tab” to switch tabs or move one left or right.</p>
     </>,
     projects: <>
       <ul className="help-ssis-action-list">
