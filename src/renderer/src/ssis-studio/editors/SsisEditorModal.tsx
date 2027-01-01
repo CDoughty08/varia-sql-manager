@@ -7,6 +7,7 @@ import { pageTitle } from '../../../../shared/page-title'
 import type { SsisConnectionManagerView } from '../../../../shared/ssis-studio/connections'
 import { openExpressionEditor, type SsisExpressionEditorControl } from '../../../../shared/ssis-studio/expression-hook'
 import type { SsisDataFlowColumnDto, SsisDataFlowComponentDto } from '../../../../shared/ssis-studio/dataflow'
+import type { OleDbDestinationTarget } from '../../../../shared/ssis-studio/editor-codecs'
 import type { SsisExecutableDto, SsisPrecedenceConstraintDto } from '../../../../shared/ssis-studio/graph'
 import type {
   SsisScriptComponentRole,
@@ -69,6 +70,7 @@ interface ShownConstraint {
 }
 interface ShownComponent {
   readonly component: SsisDataFlowComponentDto
+  readonly destinationTarget?: OleDbDestinationTarget
   readonly upstreamColumns: readonly SsisDataFlowColumnDto[]
 }
 type ShownItem = ShownExecutable | ShownConstraint | ShownComponent
@@ -895,6 +897,7 @@ export default function SsisEditorModal({
       /> : (route.editor === 'oleDbSource' || route.editor === 'oleDbDestination') ? <OleDbEditor
         key={formKey}
         component={target.component}
+        destinationTarget={target.destinationTarget}
         nameProblem={target.nameProblem}
         upstreamColumns={target.upstreamColumns}
         connections={connections}

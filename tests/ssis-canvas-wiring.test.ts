@@ -1951,6 +1951,21 @@ describe('what the designers pass on', () => {
     expect(refreshMetadata).toHaveBeenCalledWith(expect.objectContaining({ taskId: flowId, componentId: 'Package\\Seq\\Again\\Source' }))
   })
 
+  it('asks to save a new Data Flow before refreshing metadata for its source', async () => {
+    const refreshMetadata = vi.fn()
+    const { host, press, engine } = await mountDesigner('Data Flow', nightly, 0, {
+      studio: { loadDataFlow: async () => { throw new Error('Data Flow task was not found') }, refreshMetadata },
+      view: { packageDirty: true }
+    })
+    await act(async () => { host.querySelector('[data-ssis-df-toolbox-kind="OleDbSource"]')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })) })
+    expect(engine.items).toHaveLength(1)
+    act(() => engine.options.dataFlow!.onSelectComponents(new Set([engine.items[0]!.id])))
+    await press('Refresh Metadata')
+    await press('Run Metadata Refresh')
+    expect(refreshMetadata).not.toHaveBeenCalled()
+    expect(host.textContent).toContain('Save the package')
+  })
+
   it('saves the place of a script component that comes back taller once detached, and moves nothing else', async () => {
     const linked = { ...component('s', 'ScriptComponent'), refId: `${flowRef}\\s` }
     const column = (name: string) => ({
@@ -2022,6 +2037,71 @@ describe('what the designers pass on', () => {
       for (const request of requests) request.mockClear()
       return { ...view, guard, show, sent: () => requests.flatMap(request => request.mock.calls), unsaved: guard.ids() }
     }
+
+    it('leaves the next task free to refresh while the old response is outstanding', async () => {
+      let finish!: () => void
+      const pending = new Promise<void>(resolve => { finish = resolve })
+      const refreshMetadata = vi.fn(async () => {
+        await pending
+        return { ok: false, message: 'Discard this old response' }
+      })
+      const other = { ...flow, taskId: 'other', taskRefId: 'Package\\Other', taskName: 'Other' }
+      const { host, press, changeView } = await mountDesigner('Data Flow', nightly, 2, {
+        view: { dataFlowTasks: [loadTask, task('other', 'Other', 'DataFlow')] },
+        studio: { refreshMetadata, loadDataFlow: async ({ taskId }: { taskId: string }) => taskId === 'other' ? other : flow }
+      })
+      await press('Refresh Metadata')
+      await press('Run Metadata Refresh')
+      expect(refreshMetadata).toHaveBeenCalledTimes(1)
+      await act(async () => { changeView({ activeTaskId: 'other' }) })
+      await press('Refresh Metadata')
+      await act(async () => { finish() })
+      const drawer = host.querySelector('.ssis-df-refresh-drawer')!
+      expect(drawer.textContent).toContain('Run Metadata Refresh')
+      expect(host.textContent).not.toContain('Discard this old response')
+    })
+
+    it.each(['refresh', 'planning'])('discards a late result after deleting the target during %s', async phase => {
+      let finish!: () => void
+      const pending = new Promise<void>(resolve => { finish = resolve })
+      const refreshMetadata = vi.fn(async () => {
+        if (phase === 'refresh') await pending
+        return { ok: true, status: 'succeeded', engine: 'none', componentId: 'a', message: 'Stale result', warnings: [], dataFlow: flow }
+      })
+      const planSchemaPropagation = vi.fn(async () => {
+        await pending
+        throw new Error('Plan unavailable')
+      })
+      const { host, engine, press } = await mountDesigner('Data Flow', nightly, 2, { studio: { refreshMetadata, planSchemaPropagation } })
+      await press('Refresh Metadata')
+      await press('Run Metadata Refresh')
+      expect(refreshMetadata).toHaveBeenCalledTimes(1)
+      const plans = phase === 'planning' ? 1 : 0
+      expect(planSchemaPropagation).toHaveBeenCalledTimes(plans)
+      await act(async () => {
+        getSsisCanvasController(host.querySelector('[data-ssis-controller-id]')!.getAttribute('data-ssis-controller-id')!)!.deleteSelection!('a')
+      })
+      expect(engine.items.map(item => item.id)).toEqual(['b'])
+      await act(async () => { finish() })
+      expect(planSchemaPropagation).toHaveBeenCalledTimes(plans)
+      expect(engine.items.map(item => item.id)).toEqual(['b'])
+      expect(host.textContent).not.toContain('Stale result')
+    })
+
+    it('drops the refresh selection when switching tasks and when deleting the component', async () => {
+      const { host, show, press, sent } = await start()
+      const target = () => host.querySelector<HTMLSelectElement>('[aria-label="Metadata Refresh Target Component"]')
+      expect(target()?.value).toBe('a')
+      await show('other', 3)
+      expect(target()).toBeNull()
+      await press('Refresh Metadata')
+      expect(target()?.value).toBe('x')
+      await act(async () => {
+        getSsisCanvasController(host.querySelector('[data-ssis-controller-id]')!.getAttribute('data-ssis-controller-id')!)!.deleteSelection!('x')
+      })
+      expect(target()).toBeNull()
+      expect(sent()).toEqual([])
+    })
 
     it.each(['Run Metadata Refresh', 'Apply Selected (1)'])('are refused while a script is being linked: %s', async button => {
       const { guard, press, show, sent, unsaved } = await start()
@@ -3279,6 +3359,57 @@ describe('an open editor with changes', () => {
     }
     return { source, script, path, id }
   }
+  it('keeps Auto-Map tied to the original destination through Apply, reopen, Save and Undo', async () => {
+    const guard = asking(), { source, script, path } = readingFlow()
+    const input = script.inputDetails![0]!
+    const externalMetadataColumns = ['Manual', 'Id'].map(name => ({ id: name, refId: name, name, dataType: 'i4' }))
+    const destination: SsisDataFlowComponentDto = {
+      ...script, kind: 'OleDbDestination', componentClassId: 'Microsoft.OLEDBDestination', role: 'Destination',
+      openRowset: 'FirstTable', inputDetails: [{
+        ...input, externalMetadataColumns,
+        inputColumns: [{ ...input.inputColumns[0]!, externalMetadataColumnId: 'Manual' }]
+      }]
+    }
+    const original = { ...flow, components: [source, destination], paths: [path] }
+    const saveDataFlow = vi.fn(async ({ components }: { readonly components: readonly SsisDataFlowComponentDto[] }) => ({
+      dataFlow: { ...original, components: components.map(item => ({ ...original.components.find(c => c.id === item.id), ...item })) }
+    }))
+    const { host } = await mountDesigner('Data Flow', nightly, 2, {
+      bind: guard.bind, studio: { ...guard.studio, loadDataFlow: async () => original, saveDataFlow }
+    })
+    const button = (label: string) => [...editors()[0]!.querySelectorAll('button')].find(el => el.textContent?.includes(label))!
+    const click = (label: string) => act(async () => { button(label).click() })
+    const changeTable = (name: string) => act(async () => {
+      const field = editors()[0]!.querySelector<HTMLInputElement>('input[placeholder="[dw].[FactSales]"]')!
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, name)
+      field.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    const checkMappings = async (disabled: boolean) => {
+      await edit(host, 's')
+      await click('Column Mappings')
+      expect(button('Auto-Map by Name').disabled).toBe(disabled)
+      expect(editors()[0]!.querySelector<HTMLInputElement>('input[aria-label="Destination External Column"]')!.value).toBe('Manual')
+      await click('Cancel')
+    }
+    await edit(host, 's')
+    await changeTable('SecondTable')
+    await click('Apply Changes')
+    await checkMappings(true)
+    await act(async () => { host.querySelector<HTMLButtonElement>('button[title^="Save Data Flow pipeline"]')!.click() })
+    const saved = saveDataFlow.mock.lastCall![0].components.find(c => c.id === 's')!
+    expect(saved.inputDetails![0]!.externalMetadataColumns).toEqual(externalMetadataColumns)
+    expect(saved.inputDetails![0]!.inputColumns).toMatchObject([{ externalMetadataColumnId: 'Manual' }])
+    await checkMappings(true)
+    await act(async () => { canvas(host).undo() })
+    await checkMappings(false)
+    await act(async () => { canvas(host).redo() })
+    await checkMappings(true)
+    await edit(host, 's')
+    await changeTable('FirstTable')
+    await click('Column Mappings')
+    expect(button('Auto-Map by Name').disabled).toBe(false)
+  })
+
   const includeTotal = async () => {
     await act(async () => { [...editors()[0]!.querySelectorAll<HTMLElement>('[role="tab"]')].find(tab => tab.textContent!.includes('Input Columns'))!.click() })
     await act(async () => { editors()[0]!.querySelector<HTMLInputElement>('input[aria-label="Include upstream column Total"]')!.click() })

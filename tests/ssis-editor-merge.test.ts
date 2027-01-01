@@ -221,6 +221,23 @@ describe('a component across saves', () => {
     return comp && [comp.id, comp.name]
   }
 
+  it('remembers the target that first supplied destination columns, without passing it to a replacement', () => {
+    const destination = (table: string): SsisDataFlowComponentDto => ({
+      ...component('dest'), kind: 'OleDbDestination', role: 'Destination', openRowset: table,
+      inputDetails: [{ id: 'in', name: 'Input', inputColumns: [], externalMetadataColumns: table ? [{ name: 'Id' }] : [] }]
+    })
+    const history = new DataFlowHistory(model(destination('')))
+    history.pushLogical(model(destination('First')))
+    history.pushLogical(model(destination('Second')))
+    expect(history.identityOf('dest').destinationTarget?.openRowset).toBe('First')
+    history.pushLogical(model())
+    history.pushLogical(model(destination('Replacement')))
+    expect(history.identityOf('dest').destinationTarget?.openRowset).toBe('Replacement')
+    history.undo()
+    history.undo()
+    expect(history.identityOf('dest').destinationTarget?.openRowset).toBe('First')
+  })
+
   it('is followed through a new name, a save, its undo and a new name of the task', () => {
     const history = new DataFlowHistory(model(component('T\\A', 'A'))), opened = history.identityOf('T\\A')
     history.pushLogical(model(component('T\\A', 'B')))

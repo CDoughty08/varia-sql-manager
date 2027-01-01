@@ -74,6 +74,7 @@
 - SQL Server scripts reopened from **Query History** start in the original database. If SQL Server reports a different final database, the details show it too.
 - **Query History** checks the original connection and account before reopening SQL. Connections with the same display name can no longer redirect a query to a different server.
 - SQL Server error checking no longer flags names changed earlier in a migration by `sp_rename`, `ALTER SCHEMA … TRANSFER` or dynamic SQL.
+- Connecting to a server or refreshing Object Explorer no longer tries to sign in to a missing or inaccessible SSISDB for background status updates.
 - After a restart, entering an unsaved SQL login password in **Connect** reconnects the matching server in Object Explorer and its query tabs without adding a second server.
 - **Environment Matrix** removes a queued Create if another session created the variable. If your own Create succeeds and Bind fails, you can retry just the Bind even when you applied immediately after typing. Edits made while another server responds stay queued for review.
 - **Add Variable** and **Edit Value** require a fresh sensitive value after you leave the tab. To save a blank String, select **Use an empty string**.
@@ -81,11 +82,14 @@
 - **Clone Environment** opens for sensitive variables named `constructor` or `toString`. If the environment editor stops, you can retry in that tab without reloading the workbench.
 - When **New Query** takes its target from Object Explorer, an unavailable selection opens a disconnected tab even if another server is connected.
 - **Dual-Dialect Split** keeps the query in File view when a switch would lose leading comments or change the file layout. The unsaved marker and Undo history stay intact.
+- **SQL Formatting** keeps both changes when you edit two rules in quick succession. Per-keyword overrides accept mixed case such as `in=Upper`, and the feedback strip names any entries it skipped.
 - **Run Selection** keeps the original selection when you switch tabs during Connect. Editing the query or changing its target while connecting cancels the run.
 
 - Buttons, menu commands and field labels use consistent capitalization across the workbench, including Connect, SQL Server Agent and SSIS Studio. Checkboxes and notices use sentence case.
 - **Connect** keeps the list steady as it fills, shows more of each server name and makes room for SQL Server Authentication. A progress icon marks an ongoing sign-in or test. Password actions stay in place, invalid values have an error icon and failure details sit below the message.
 - **Connection colors** mark a custom selection with a check in Connect and in SSIS Studio’s Solution Color & Alias dialog.
+- In the OLE DB Destination editor, **Auto-Map by Name** skips inputs without a matching saved destination column, reports the count and stays disabled when you change the target in the open data flow.
+- **Refresh Metadata** asks you to save a new Data Flow or component before it reads the package. The form closes if you switch tasks or delete the selected component.
 - Repeat **Local Windows** runs in SSIS Studio start faster. Varia reuses the Windows host and its installed component list even when the project targets an SSIS version that isn’t installed.
 - SSIS Studio remembers the execution target for each solution. If that runtime is unavailable when you reopen the solution, the target returns to **Auto**.
 - Reopened SSIS script tabs show their current task or component name and restore the settings, promotion and wrapper actions when the same script is still attached.

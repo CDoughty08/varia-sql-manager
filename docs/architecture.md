@@ -821,7 +821,8 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
   test schemas (unpackaged smoke runs) and a backend with test hooks. Probe SQL is constant text per probe and band in
   `Live/LiveSql.cs`, or for Activity Monitor `Activity/ActivitySql.cs` run statement by statement through
   `ActivityReader` (a statement the login may not run fails alone). Each offline lint refuses metadata built-ins,
-  temporary tables, writes, DDL, transactions, waits, dynamic SQL and TOP without ORDER BY. `LiveSql.Lint` also allows,
+  temporary tables, writes, DDL, transactions, waits, dynamic SQL and TOP without ORDER BY. The only metadata exception in
+  `LiveSql.Lint` permits `HAS_DBACCESS` in the exact SSISDB probe `UncommittedPrologue + CatalogAccess`. It also allows,
   after the prologue, only the statement kinds SELECT, WITH, DECLARE and IF/ELSE/BEGIN … END, and no number holding a
   letter but a hex literal (T-SQL reads `1DELETE` as 1 and DELETE, where a regex word boundary sees one word). It
   refuses a code or name character outside printable ASCII (SQL Server reads U+200B as whitespace, which .NET's `\s`

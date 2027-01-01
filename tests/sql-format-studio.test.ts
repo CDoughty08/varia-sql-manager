@@ -1120,6 +1120,142 @@ describe('SqlFormattingPreview & SqlFormattingStudio UI invariants (H1, M1, M5, 
     }
   })
 
+  it.each(['varia-calm', 'mine'])('queues a keyword edit and an immediate split on the same %s profile (UI-656)', async global => {
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const root = createRoot(host)
+    const previous = window.varia
+    let customProfiles: SqlFormatProfile[] = [{ id: 'mine', name: 'Mine', baseVersion: 1, extends: 'varia-calm', overrides: {} }]
+    const state = () => ({ ok: true as const, value: { builtInProfiles: BUILT_IN_FORMAT_PROFILES, customProfiles, defaults: { ...defaultScopedDefaults, global } } })
+    const saved: SqlFormatProfile[] = []
+    let rejectNext = false
+    let finish!: () => void
+    const pending = new Promise<void>(resolve => { finish = resolve })
+    ;(window as unknown as { varia: unknown }).varia = {
+      formatSql: async () => ({ ok: true, value: makeFormatResult('SELECT 1;') }),
+      formattingProfiles: {
+        listState: async () => state(),
+        saveProfile: async (profile: SqlFormatProfile) => {
+          saved.push(profile)
+          if (saved.length === 1) await pending
+          if (rejectNext) {
+            rejectNext = false
+            throw new Error('Could not write the profile.')
+          }
+          customProfiles = [...customProfiles.filter(item => item.id !== profile.id), profile]
+          return state()
+        }
+      }
+    }
+    try {
+      await act(async () => { root.render(createElement(SqlFormattingStudio, { draft: defaultSettings })) })
+      await act(async () => { [...host.querySelectorAll('button')].find(b => b.textContent?.startsWith('Show All'))!.click() })
+      const keywords = host.querySelector<HTMLInputElement>('[data-rule="kwCaseOverrides"] input')!
+      const enter = async (raw: string) => act(async () => {
+        keywords.focus()
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(keywords, raw)
+        keywords.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+      await enter('in=Upper, frm:lower')
+      await act(async () => {
+        keywords.blur()
+        host.querySelector<HTMLButtonElement>('[data-rule="indentSize"] .sql-fmt-split-btn')!.click()
+      })
+      expect(saved).toHaveLength(1)
+      await act(async () => { finish() })
+      expect(saved).toHaveLength(2)
+      expect(saved[1].id).toBe(saved[0].id)
+      expect(saved[1].overrides).toMatchObject({ kwCaseOverrides: { in: 'upper' }, indentSize: { tsql: expect.any(Number), bq: expect.any(Number) } })
+
+      const feedback = () => host.querySelector('.sql-fmt-feedback-text')!.textContent
+      expect(feedback()).toContain('frm:lower')
+      await enter('IN=Upper, As=CaPItalize, frm:lower, order=bad, a=upper=b')
+      await act(async () => { keywords.blur() })
+      expect(saved.at(-1)?.overrides.kwCaseOverrides).toEqual({ in: 'upper', as: 'capitalize' })
+      expect(feedback()).toContain('frm:lower')
+      expect(feedback()).toContain('order=bad')
+      expect(feedback()).toContain('a=upper=b')
+      await enter('frm:lower')
+      await act(async () => { keywords.blur() })
+      expect(feedback()).toContain('frm:lower')
+      expect(saved).toHaveLength(3)
+      expect(keywords.value).toContain('in=upper')
+
+      // Two controls on the same rule can update before either change has rendered.
+      const commaPositions = host.querySelectorAll<HTMLSelectElement>('[data-rule="commaPosContexts"] select')
+      await act(async () => {
+        commaPositions[0].value = 'leading'
+        commaPositions[0].dispatchEvent(new Event('change', { bubbles: true }))
+        commaPositions[1].value = 'trailing'
+        commaPositions[1].dispatchEvent(new Event('change', { bubbles: true }))
+      })
+      expect(saved.at(-1)?.overrides.commaPosContexts).toMatchObject({ select: 'leading', inList: 'trailing' })
+      const sides = host.querySelectorAll<HTMLInputElement>('[data-rule="indentSize"] input')
+      await act(async () => {
+        sides.forEach((input, i) => {
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, String(5 + i))
+          input.dispatchEvent(new Event('input', { bubbles: true }))
+        })
+      })
+      expect(saved.at(-1)?.overrides.indentSize).toEqual({ tsql: 5, bq: 6 })
+
+      rejectNext = true
+      await enter('from=lower')
+      await act(async () => { keywords.blur() })
+      expect(feedback()).toContain('Could not write')
+      expect(keywords.value).toContain('in=upper')
+      await enter('')
+      await act(async () => { keywords.blur() })
+      expect(feedback()).toContain('Saved profile')
+      expect(saved.at(-1)?.overrides.kwCaseOverrides).toBeUndefined()
+      expect(saved.at(-1)?.overrides.indentSize).toEqual({ tsql: 5, bq: 6 })
+    } finally {
+      finish()
+      act(() => root.unmount())
+      host.remove()
+      ;(window as unknown as { varia: unknown }).varia = previous
+    }
+  })
+
+  it('refreshes the active profile after leaving Options and loads the newest edit on return (UI-656)', async () => {
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const root = createRoot(host)
+    const previous = window.varia
+    let custom: SqlFormatProfile = { id: 'mine', name: 'Mine', baseVersion: 1, extends: 'varia-calm', overrides: {} }
+    const state = () => ({ ok: true as const, value: { builtInProfiles: BUILT_IN_FORMAT_PROFILES, customProfiles: [custom], defaults: { ...defaultScopedDefaults, global: 'mine' } } })
+    const refresh = vi.fn()
+    const workbench = { documents: {}, connections: { get: () => undefined }, sqlFormatting: { refresh } } as unknown as Workbench
+    const show = () => act(async () => { root.render(createElement(WorkbenchProvider, { workbench, children: createElement(SqlFormattingStudio, { draft: defaultSettings }) })) })
+    let finish!: () => void
+    const pending = new Promise<void>(resolve => { finish = resolve })
+    ;(window as unknown as { varia: unknown }).varia = {
+      formatSql: async () => ({ ok: true, value: makeFormatResult('SELECT 1;') }),
+      formattingProfiles: {
+        listState: async () => state(),
+        saveProfile: async (profile: SqlFormatProfile) => {
+          await pending
+          custom = profile
+          return state()
+        }
+      }
+    }
+    try {
+      await show()
+      await act(async () => { host.querySelector<HTMLButtonElement>('[data-rule="indentSize"] .sql-fmt-split-btn')!.click() })
+      await act(async () => { root.render(null) })
+      await show()
+      await act(async () => { finish() })
+      expect(refresh).toHaveBeenCalledOnce()
+      expect(host.querySelectorAll('[data-rule="indentSize"] input')).toHaveLength(2)
+    } finally {
+      finish()
+      act(() => root.unmount())
+      host.remove()
+      ;(window as unknown as { varia: unknown }).varia = previous
+    }
+  })
+
   it('SqlFormattingStudio enforces per-dialect split disablement, auto-clone split cache migration, and safe profile import (M1, M5)', async () => {
     const host = document.createElement('div')
     document.body.appendChild(host)
