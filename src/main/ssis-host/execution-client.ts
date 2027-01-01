@@ -26,7 +26,7 @@ import {
   type SsisStopExecutionResult
 } from '../../shared/ssis-studio/execution.ts'
 import type { SsisExecutionTargetKind } from '../../shared/ssis-studio/portability.ts'
-import type { SsisHostRequestOptions } from './supervisor'
+import type { SsisHostProbeOptions, SsisHostRequestOptions } from './supervisor'
 
 /**
  * Minimal Varia.SsisHost transport contract needed by SsisHostExecutionClient.
@@ -34,7 +34,7 @@ import type { SsisHostRequestOptions } from './supervisor'
  */
 export interface SsisHostExecutionTransport {
   readonly supported: boolean
-  probe(targetBand?: SsisHostTargetBand): Promise<SsisHostProbeResult>
+  probe(targetBand?: SsisHostTargetBand, options?: SsisHostProbeOptions): Promise<SsisHostProbeResult>
   stageSnapshot(
     bytes: Uint8Array,
     options: { kind: 'package' | 'project'; targetBand?: SsisHostTargetBand; chunkBytes?: number }
@@ -366,7 +366,7 @@ export class SsisHostExecutionClient {
       // Probe installed ManagedDTS bands cleanly before launching execution.
       let probeResult: SsisHostProbeResult
       try {
-        probeResult = await host.probe(params.targetBand)
+        probeResult = await host.probe(params.targetBand, { allowInstalledFallback: true })
       } catch (error) {
         if (this.resetEpoch !== epoch) {
           return {

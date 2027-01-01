@@ -1432,9 +1432,9 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   if (!shortcuts) void userShortcuts.load()
   const menuState = new MenuStatePublisher({ commands, context, mainWorkspace: () => windows.workspaceOf(windows.main), commandArgs: (id, ws) => windowGroupArgs(id, ws, true), send: state => api.setMenuState(state) })
   const actions = new ObjectActionService({
-    api, explorer, documents, queries, connections, selectTopCount: () => settings.get('objectExplorer.selectTopRows'),
+    api, explorer, documents, queries, connections, jobDocuments, selectTopCount: () => settings.get('objectExplorer.selectTopRows'),
     report: { error: message => commands.reportError(message), warning: message => commands.reportWarning(message), clear: message => commands.clearError(message), notice: message => notifications.notify({ severity: 'info', message, key: objectActionNoticeKey }) },
-    databases: databaseRenameHooks({ documents, queries, connections, targets, properties }),
+    databases: databaseRenameHooks({ documents, queries, connections, targets, properties, followers: [designers, tableProperties, objectSearch] }),
     notify: notice => { notifications.notify(notice) }
   })
   const cleanup = events.subscribe(event => { if (event.type === 'documents.closed') queries.forget(event.tabId) })

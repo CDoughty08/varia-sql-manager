@@ -49,6 +49,11 @@ export interface SsisHostRequestOptions {
   onSent?: (id: number, generation: number) => void
 }
 
+export interface SsisHostProbeOptions {
+  /** Run and Validate accept another installed runtime when the project version is missing. */
+  readonly allowInstalledFallback?: boolean
+}
+
 const bandProbeSchema = z.object({
   band: z.enum(ssisHostTargetBands),
   sqlVersion: z.enum(['2019', '2022', '2025']),
@@ -463,9 +468,20 @@ export class SsisHostSupervisor {
   }
 
   /** Probes toolchain readiness, caching per live host generation. On non-Windows returns `{ supported: false, reason: 'windows-only' }` without spawning. */
-  async probe(targetBand?: SsisHostTargetBand): Promise<SsisHostProbeResult> {
+  async probe(targetBand?: SsisHostTargetBand, options?: SsisHostProbeOptions): Promise<SsisHostProbeResult> {
     if (!this.supported) return { supported: false, reason: 'windows-only' }
     const activeConn = this.connection
+    if (options?.allowInstalledFallback && !this.crossPlatform && activeConn && !activeConn.lost
+      && targetBand !== undefined && this.activeBand !== targetBand) {
+      // A probe reports all installed bands. Ask the live host before retiring it for a project
+      // that may run on this very generation. A real switch still goes through the busy guard.
+      const current = await this.probe()
+      if (activeConn !== this.connection || activeConn.lost) throw new SsisHostError('HOST_LOST', ssisHostSentences.staleGeneration)
+      if (!current.supported) return current
+      const installed = current.bands.filter(b => b.installed)
+      if (!installed.some(b => b.band === targetBand)) targetBand = installed.at(-1)?.band
+      if (targetBand === undefined || targetBand === this.activeBand) return current
+    }
     if (
       activeConn
       && !activeConn.lost

@@ -92,8 +92,8 @@ internal sealed partial class TsqlQueryHints
             else if (Text(b) && Integral(a)) Conversion(scope, rhs, b, a, context);
             else
             {
-                if (Decimal(a) && IntegerConstant(rhs) ||
-                    Decimal(b) && IntegerConstant(lhs)) return;
+                if (Decimal(a) && IntegerConstant(rhs) is not null ||
+                    Decimal(b) && IntegerConstant(lhs) is not null) return;
                 Conversion(scope, lhs, a, NumericOperand(a, b), context);
                 Conversion(scope, rhs, b, NumericOperand(b, a), context);
             }

@@ -144,6 +144,25 @@ internal sealed partial class ObjectSearchService
         state.Tried[key] = UtcNow().Ticks;
     }
 
+    /// <summary>A newer saved generation makes a database due even inside its normal freshness window. Repeated
+    /// scans of the same generation reuse the mark, including after a failed or stopped check.</summary>
+    private long? MarkChangedDatabase(string connectionId, DatabaseIndex unit, long pinned, long newer)
+    {
+        if (!states.TryGetValue(connectionId, out var state)) return null;
+        lock (state.Gate)
+        {
+            if (state.Closed || state.BigQuery || state.Excluded.ContainsKey(unit.Database)
+                || !ReferenceEquals(state.Index.Get(unit.Database), unit) || unit.Generation != pinned) return null;
+            if (newer > unit.SupersededBy)
+            {
+                unit.SupersededBy = newer;
+                state.Due[unit.Database] = ++state.StaleMarks;
+                state.Tried[unit.Database] = UtcNow().Ticks;
+            }
+            return Math.Max(state.Due.GetValueOrDefault(unit.Database), state.SqlStale.GetValueOrDefault(unit.Database));
+        }
+    }
+
     internal bool SqlHintsStale(string connectionId, DatabaseIndex read)
     {
         if (!states.TryGetValue(connectionId, out var state)) return true;
@@ -589,7 +608,8 @@ internal sealed partial class ObjectSearchService
                     var dueOnly = new List<string>();
                     foreach (var db in databases)
                     {
-                        if (explicitResolved.Contains(db) || ddlTargets.Contains(db) || newDatabases.Contains(db)) mandatory.Add(db);
+                        if (explicitResolved.Contains(db) || ddlTargets.Contains(db) || newDatabases.Contains(db)
+                            || state.Index.Get(db) is { Superseded: true }) mandatory.Add(db);
                         else dueOnly.Add(db);
                     }
                     dueOnly.Sort((a, b) => CompareSqlDuePriority(a, b, hitOrder, priorityOrder, state.Checked, state.Tried));
@@ -760,7 +780,7 @@ internal sealed partial class ObjectSearchService
         long recoverKeepFree = 0;
         try
         {
-            if (held is not null && SqlSync.From(held.Sync.Span) is { } saved && saved.Definitions == definitions && saved.Children == !held.ChildrenLeftOut)
+            if (held is { Superseded: false } && SqlSync.From(held.Sync.Span) is { } saved && saved.Definitions == definitions && saved.Children == !held.ChildrenLeftOut)
             {
                 string outcome = "whole";
                 for (var phase = 0; phase < 3; phase++)

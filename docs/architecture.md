@@ -1422,9 +1422,10 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
   `KeybindingService` (`src/renderer/src/core/keybindings.ts`) is the only key listener and routes keys to an open menu
   first; main handles no keys (`tests/keyboard-lint.test.ts`). Electron roles are commands (`role`): native menus show
   the role, custom menus and the palette run it through `varia:run-role`. Varia's two-part chords are `bridge`
-  keybindings, registered with Monaco by `registerEditorBridge`, which Monaco dispatches. Over an open menu Monaco never sees the
-  prefix, so `KeybindingService` runs that chord itself: a tab's command on the menu's tab, any other in the editor's text
-  only; a second key that makes no chord is an ordinary one. Monaco has two other rules:
+  keybindings, registered with Monaco by `registerEditorBridge`. Outside editor text, `KeybindingService` handles the
+  default Split Editor Down and Focus Next or Previous Editor Group chords in both workspaces. User-defined chords stay
+  in the query editor. When a menu receives the prefix, the service runs the chord for the menu's tab if applicable.
+  An unmatched or late second key keeps its ordinary binding. Monaco has two other rules.
   Enter starting a new line instead of accepting a suggestion while a SQL editor's `variaSuggestKeepsWord` key is set
   (`registerSuggestEnter`, `src/renderer/src/languages/suggest-enter.ts`; the key follows the suggest widget's focused
   item, read through Monaco internals that `tests/monaco-keybindings.test.ts` pins), and Escape closing Peek's card (`registerPeekCardEscape`), while a query editor's `variaPeekCard` key is set (never in Peek's

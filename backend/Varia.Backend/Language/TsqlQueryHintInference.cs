@@ -211,10 +211,18 @@ internal sealed partial class TsqlQueryHints
             return () =>
             {
                 var choices = reads.Select(read => read()).ToArray();
-                var common = Merge(choices);
+                var common = Merge(choices, arms);
                 if (common.Type is null) return default;
-                for (var i = 0; i < arms.Length; i++)
-                    Conversion(scope, arms[i], choices[i].Type, common.Type, "expression");
+                for (var i = 0; conversions && i < arms.Length; i++)
+                {
+                    var operand = arms[i];
+                    // A decimal has the same capacity for either sign. The receiver can verify the
+                    // magnitude on the literal token even with parentheses or whitespace around it.
+                    if (Decimal(common.Type) && choices[i].Type?.Base == "int" && IntegerConstant(operand) is { } literal &&
+                        QueryHintConversion.Fits(request.Text, Span(operand), "int", common.Type) is null)
+                        operand = literal;
+                    Conversion(scope, operand, choices[i].Type, common.Type, "expression");
+                }
                 var nullable = !coalesce && otherwise is null ? true :
                     choices.All(v => v.Nullable == false) ? false : (bool?)null;
                 return common with { Nullable = nullable };
@@ -225,9 +233,12 @@ internal sealed partial class TsqlQueryHints
     private Value Binary(BinaryExpression expression, Value left, Value right, int scope)
     {
         if (left.Type is not { } a || right.Type is not { } b) return default;
-        // Autoparameterization can change the decimal precision of an integer constant.
-        if (Decimal(a) && IntegerConstant(expression.SecondExpression) || Decimal(b) && IntegerConstant(expression.FirstExpression))
-            return default;
+        // Autoparameterization can widen an integer literal to decimal(10,0). Only infer the result
+        // when both choices agree, without asserting which conversion SQL Server performs.
+        if (Decimal(a) && IntegerConstant(expression.SecondExpression) is { } rightConstant)
+            return LiteralResult(a, b, a, LiteralDecimal(rightConstant), expression.BinaryExpressionType);
+        if (Decimal(b) && IntegerConstant(expression.FirstExpression) is { } leftConstant)
+            return LiteralResult(a, b, LiteralDecimal(leftConstant), b, expression.BinaryExpressionType);
         if (expression.BinaryExpressionType == BinaryExpressionType.Add && (Text(a) && Integral(b) || Text(b) && Integral(a)))
         {
             var numeric = Text(a) ? b : a;
@@ -243,12 +254,22 @@ internal sealed partial class TsqlQueryHints
         return new(type);
     }
 
-    private static bool IntegerConstant(ScalarExpression expression) => expression switch
+    private static Value LiteralResult(QueryHintType a, QueryHintType b, QueryHintType exactA, QueryHintType exactB, BinaryExpressionType op)
     {
-        IntegerLiteral => true,
+        if (op is not (BinaryExpressionType.Add or BinaryExpressionType.Subtract)) return default;
+        var result = Arithmetic(a, b, op);
+        return result == Arithmetic(exactA, exactB, op) ? new(result) : default;
+    }
+
+    private static QueryHintType LiteralDecimal(IntegerLiteral literal) =>
+        new("decimal", Precision: (byte)Math.Max(1, literal.Value.AsSpan().TrimStart('0').Length), Scale: 0);
+
+    private static IntegerLiteral? IntegerConstant(ScalarExpression expression) => expression switch
+    {
+        IntegerLiteral literal => literal,
         ParenthesisExpression parens => IntegerConstant(parens.Expression),
         UnaryExpression unary => IntegerConstant(unary.Expression),
-        _ => false
+        _ => null
     };
 
     private static Value InlineColumn(Func<Value>[] reads)
@@ -260,13 +281,18 @@ internal sealed partial class TsqlQueryHints
             cells.All(v => v.Nullable == false) ? false : null };
     }
 
-    private static Value Merge(Value[] choices)
+    private static Value Merge(Value[] choices, ScalarExpression[]? arms = null)
     {
+        // Only CASE and COALESCE size bare integer constants by their digits when a decimal arm is present.
+        var decimalChoice = arms is null ? null : choices.Select(v => v.Type).FirstOrDefault(t => t is not null && Decimal(t));
         Value? result = null;
-        foreach (var value in choices)
+        for (var i = 0; i < choices.Length; i++)
         {
+            var value = choices[i];
             if (value.BareNull) continue;
             if (value.Type is not { } type) return default;
+            if (decimalChoice is not null && type.Base == "int" && IntegerConstant(arms![i]) is { } literal)
+                type = LiteralDecimal(literal);
             if (result is not { } prior)
             {
                 result = new(type, Label: value.Label);
@@ -277,6 +303,9 @@ internal sealed partial class TsqlQueryHints
             result = Text(next) ? Collated(next, prior, value) : new(next);
             if (result.Value.Type is null) return default;
         }
+        // CASE and COALESCE retain the spelling of their first decimal or numeric arm.
+        if (decimalChoice is not null && result is { Type: { } combined } chosen && Decimal(combined))
+            return chosen with { Type = combined with { Base = decimalChoice.Base } };
         return result ?? default;
     }
 
