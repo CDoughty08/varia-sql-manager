@@ -63,6 +63,7 @@ export default function SsisStudioGuide({ documentId }: GuideProps) {
       <p>When you close a running package tab, choose <strong>Stop and Close</strong>, <strong>Keep Running and Close</strong> or <strong>Cancel</strong>. If you keep it running, output and the timeline continue to update. Look for the running or paused icon beside the package in Solution Explorer. To end the run without reopening its tab, right-click the package and choose <CommandRef id="ssisStudio.stopPackage" context="ssisStudio" />.</p>
       <p>If the Windows host stops repeatedly, choose <strong>Restart Windows Host</strong> on the Run Bar or in its <strong>More actions</strong> menu. Check the last run’s output before you run the package again. Restarting the host leaves the package stopped.</p>
       <SsisCrossPlatformExecutionVisual />
+      <p>In <strong>Build &amp; Execution Output</strong>, check Data Flow row counts separately from task progress. On <strong>Local Windows</strong>, a task with <code>ForceExecutionResult</code> set to Failure shows <strong>Failed</strong> even if its package succeeds.</p>
       <SsisRunAndGanttVisual />
     </>,
     analyze: <>

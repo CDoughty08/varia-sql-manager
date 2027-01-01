@@ -33,9 +33,17 @@ internal static class ExecutionPerfSpanChecks
         public Package() => CreationName = string.Empty;
     }
 
+    private enum FinalResult { Success, Failure, Completion, Canceled, Cancelled }
+    private sealed class CompletedExecutable : FakeExecutable
+    {
+        public FinalResult ExecutionResult { get; set; }
+    }
+
     public static void Run(Action<bool, string> check)
     {
         CheckSub50MsCoalescedTerminalTimestamps(check);
+        CheckProgressRowCounts(check);
+        CheckFinalExecutionResult(check);
         CheckLoopIterationAggregation(check);
         CheckPassNeverEndsAfterTheNextStarts(check);
         CheckChildPackageBelongsToItsCaller(check);
@@ -45,6 +53,56 @@ internal static class ExecutionPerfSpanChecks
         CheckParentRefIdResolutionUnclosedFlushAndRetryStatus(check);
         CheckFailureIsOneError(check);
         CheckExecutionHandlerBuildOutcomeSpans(check);
+    }
+
+    private static void CheckProgressRowCounts(Action<bool, string> check)
+    {
+        var emitted = new List<Dictionary<string, object?>>();
+        using var batcher = new ExecutionEventBatcher("progress",
+            (payload, _) => { if (payload is Dictionary<string, object?> dict) emitted.Add(dict); }, flushIntervalMs: 0);
+        var bridge = new DtsEventsBridge(batcher, () => false);
+        // Execute Process on SSIS 17 reports low = 0, high = 1 even for a process that only exits.
+        var process = new FakeExecutable { Name = "Process", CreationName = "Microsoft.SqlServer.Dts.Tasks.ExecuteProcess.ExecuteProcess" };
+        var flow = new FakeExecutable { Name = "Flow", CreationName = "SSIS.Pipeline.9" };
+        bridge.Invoke("OnProgress", new object?[] { process, "Running", 0, 0, 1, "", true });
+        bridge.Invoke("OnProgress", new object?[] { flow, "Copying", 25, 7, 1, "Source", true });
+        batcher.FlushFinal();
+        var logs = emitted.Where(e => (string?)e["type"] == "execution.log")
+            .SelectMany(e => ((System.Collections.IEnumerable)e["entries"]!).Cast<Dictionary<string, object?>>()).ToList();
+        check(logs.Count == 2 && (string?)logs[0]["message"] == "Running (0%)" && !logs[0].ContainsKey("rows"),
+            "Execute Process keeps progress text without a synthetic 4,294,967,296-row count");
+        check(logs.Count == 2 && logs[1].TryGetValue("rows", out var rows) && (long?)rows == 4_294_967_303L,
+            "Data Flow progress retains both halves of a positive row count");
+    }
+
+    private static void CheckFinalExecutionResult(Action<bool, string> check)
+    {
+        void Run(string kind, FinalResult result, bool error, bool cancelled, string expected)
+        {
+            var emitted = new List<Dictionary<string, object?>>();
+            using var batcher = new ExecutionEventBatcher("final-result",
+                (payload, _) => { if (payload is Dictionary<string, object?> dict) emitted.Add(dict); }, flushIntervalMs: 0);
+            var bridge = new DtsEventsBridge(batcher, () => cancelled);
+            var task = new CompletedExecutable { ID = "{12345678-0000-0000-0000-000000000000}", Name = "Forced", CreationName = kind, ExecutionResult = result };
+            bridge.Invoke("OnPreExecute", new object?[] { task, true });
+            if (error) bridge.Invoke("OnError", new object?[] { task, 1, "", "Work failed", "", 0, "" });
+            bridge.Invoke("OnPostExecute", new object?[] { task, true });
+            batcher.FlushFinal();
+            var node = emitted.Single(e => (string?)e["type"] == "execution.nodeStatus");
+            var update = ((List<object?>)node["updates"]!).Cast<Dictionary<string, object?>>().Single();
+            var perf = bridge.GetPerformanceOutcome();
+            check((string?)update["status"] == expected && perf.Spans.Single().Status == expected && perf.NodeStats.Single().Status == expected,
+                $"{kind} final {result} yields {expected} for live status, span and stats (error={error}, cancelled={cancelled})");
+        }
+
+        // SSIS can finish a forced failure without raising OnError or OnTaskFailed.
+        Run("STOCK:SEQUENCE", FinalResult.Failure, false, false, "failed");
+        Run("Microsoft.ExecuteSQLTask", FinalResult.Failure, false, false, "failed");
+        Run("Microsoft.ExecuteSQLTask", FinalResult.Success, true, false, "succeeded");
+        Run("Microsoft.ExecuteSQLTask", FinalResult.Completion, true, false, "failed");
+        Run("Microsoft.ExecuteSQLTask", FinalResult.Canceled, false, false, "cancelled");
+        Run("Microsoft.ExecuteSQLTask", FinalResult.Cancelled, false, false, "cancelled");
+        Run("Microsoft.ExecuteSQLTask", FinalResult.Failure, false, true, "cancelled");
     }
 
     private static void CheckSub50MsCoalescedTerminalTimestamps(Action<bool, string> check)
