@@ -2514,16 +2514,14 @@ button.ui-button.query-bar-action[aria-pressed="true"], button.ui-button.query-b
 .rt-tab > .rt-close:hover:not(:disabled) { background: var(--varia-toolbar-hoverBackground); color: inherit; }
 .rt-tab > [role="tab"]:focus-visible, .rt-view > [role="tab"]:focus-visible, .rt-stmt-tab:focus-visible, .rt-stmt-select:focus-visible, .rt-close:focus-visible, .rt-save:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: -2px; }
 .rt-panel { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; }
-/* A short pane folds the rows of tabs (tabsFold): side by side in one row, without the facts; or none, the grid alone. */
+/* A short pane folds the rows of tabs (tabsFold): side by side in one row, or none, the grid alone. */
 .rt-root[data-fold="one"] { display: grid; grid-template-columns: minmax(0, 1fr) fit-content(55%); grid-template-rows: auto minmax(0, 1fr); }
 .rt-root[data-fold="one"] > .rt-results { grid-column: 1; grid-row: 1; }
 .rt-root[data-fold="one"] > .rt-views { grid-column: 2; grid-row: 1; min-width: 0; overflow: hidden; border-bottom-color: var(--varia-panel-border); background: var(--varia-panelTitle-background); }
 .rt-root[data-fold="one"] > .rt-panel { grid-column: 1 / -1; grid-row: 2; }
-.rt-root[data-fold="one"] .rt-facts { display: none; }
-/* Reserve two chip widths even before filtering. The grid track can shrink, but adding a chip must not
-   push a scrolled result strip sideways when both rows share a line. */
-.rt-root[data-fold="one"] > .rt-views > .result-about { contain: inline-size; contain-intrinsic-inline-size: 24ch; }
-.rt-root[data-fold="one"] .rs-filters { --rs-rows-room: 0px; width: auto; }
+/* Reserve room for the selected result's counts even before rows arrive. The grid track can shrink, but
+   streaming rows or adding a filter must not push a scrolled result strip sideways. */
+.rt-root[data-fold="one"] > .rt-views > .result-about { contain: inline-size; contain-intrinsic-inline-size: 32ch; }
 .rt-root[data-fold="none"] > .rt-results, .rt-root[data-fold="none"] > .rt-views { display: none; }
 @media (forced-colors: active) {
   .rt-tab[data-selected], .rt-view[data-selected] { forced-color-adjust: none; background: Highlight; color: HighlightText; box-shadow: none; }
