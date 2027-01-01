@@ -5,6 +5,7 @@ using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using Varia.Ssis.Core.Crypto;
 using Varia.Ssis.Core.Expressions;
+using static Varia.Ssis.Core.SsisInspectionXml;
 
 namespace Varia.Ssis.Core.Search;
 
@@ -852,10 +853,8 @@ public static class SsisSolutionSearchEngine
                     truncated = true;
                     break;
                 }
-                var highlightNeedle = !string.IsNullOrEmpty(entry.DeclarationName)
-                    && entry.SearchableText.Contains(entry.DeclarationName, StringComparison.OrdinalIgnoreCase)
-                    ? entry.DeclarationName
-                    : target.Name;
+                var highlightNeedle = entry.DeclarationKind is SsisSymbolKinds.Variable or SsisSymbolKinds.Parameter
+                    ? entry.SymbolName : entry.DeclarationName ?? target.Name;
                 var (idx, len) = FindHighlightSpan(entry.SearchableText, highlightNeedle);
                 var match = CreateMatch(entry, idx, len, SsisReferenceKinds.Declaration);
                 var dedupKey = MatchDedupKey(match);
@@ -878,12 +877,11 @@ public static class SsisSolutionSearchEngine
                     break;
                 }
 
-                var offset = symRef.Offset >= 0 && symRef.Offset < entry.SearchableText.Length
-                    ? symRef.Offset
-                    : FindHighlightSpan(entry.SearchableText, symRef.RawText).Index;
-                var length = symRef.Length > 0 && offset + symRef.Length <= entry.SearchableText.Length
-                    ? symRef.Length
-                    : Math.Min(symRef.RawText.Length, Math.Max(0, entry.SearchableText.Length - offset));
+                // An indexed reference can also be attached to a task or component label.
+                // Its original text span is only meaningful if this entry still contains the name there.
+                var (offset, length) = FindHighlightSpan(entry.SearchableText, symRef.RawText,
+                    entry.Category == SsisSearchCategories.Components ? -1 : symRef.Offset,
+                    wholeName: symRef.Kind is SsisSymbolKinds.Variable or SsisSymbolKinds.Parameter);
 
                 var match = CreateMatch(entry, offset, length, symRef.ReferenceKind);
                 var dedupKey = MatchDedupKey(match);
@@ -1159,13 +1157,14 @@ public static class SsisSolutionSearchEngine
     private static string MatchDedupKey(SsisSearchMatch m) =>
         $"{m.ProjectKey}\0{m.PackageRelativePath}\0{m.Surface}\0{m.NodeId}\0{m.ScriptRelativePath}\0{m.Line}\0{m.Column}\0{m.ReferenceKind}\0{m.LocationLabel}";
 
-    private static (int Index, int Length) FindHighlightSpan(string text, string needle)
+    private static (int Index, int Length) FindHighlightSpan(string text, string needle, int offset = -1, bool wholeName = false)
     {
-        if (string.IsNullOrEmpty(text) || string.IsNullOrEmpty(needle))
-            return (0, Math.Min(text.Length, 1));
-        var idx = text.IndexOf(needle, StringComparison.OrdinalIgnoreCase);
-        if (idx >= 0) return (idx, needle.Length);
-        return (0, Math.Min(text.Length, needle.Length));
+        if (string.IsNullOrEmpty(text) || string.IsNullOrEmpty(needle)) return (0, 0);
+        if (offset >= 0 && offset <= text.Length - needle.Length
+            && text.AsSpan(offset, needle.Length).Equals(needle.AsSpan(), StringComparison.OrdinalIgnoreCase))
+            return (offset, needle.Length);
+        var idx = wholeName ? FindWholeIdentifier(text, needle) : text.IndexOf(needle, StringComparison.OrdinalIgnoreCase);
+        return idx >= 0 ? (idx, needle.Length) : (0, 0);
     }
 
     private static int FindWholeIdentifier(string text, string identifier)
@@ -2075,24 +2074,18 @@ public static class SsisSolutionSearchEngine
                             Length: 0));
                     }
 
-                    // Parameter & Result bindings
-                    foreach (var binding in el.Elements())
+                    // Bindings are separate from both the SQL source and the executable's display name.
+                    foreach (var (varName, label) in ExecuteSqlBindings(el))
                     {
-                        if (IsSensitiveElement(binding)) continue;
-                        var bName = binding.Name.LocalName;
-                        if (bName.Equals("ParameterBinding", StringComparison.OrdinalIgnoreCase)
-                            || bName.Equals("ResultBinding", StringComparison.OrdinalIgnoreCase))
-                        {
-                            var varName = GetAttrByLocalName(binding, "DtsVariableName");
-                            if (!string.IsNullOrWhiteSpace(varName))
-                            {
-                                var (vNs, vName) = SplitVariableName(varName);
-                                var vKind = vNs.StartsWith('$') ? SsisSymbolKinds.Parameter : SsisSymbolKinds.Variable;
-                                var sym = new SsisSemanticSymbolRef(vKind, vNs, vName, varName, SsisReferenceKinds.VariableBinding, -1, 0);
-                                sqlRefs.Add(sym);
-                                execRefs.Add(sym);
-                            }
-                        }
+                        token.ThrowIfCancellationRequested();
+                        var (vNs, vName) = SplitVariableName(varName);
+                        var vKind = vNs.StartsWith('$') ? SsisSymbolKinds.Parameter : SsisSymbolKinds.Variable;
+                        AddEntry(new SsisIndexedEntry(
+                            SsisSearchCategories.Variables, projectKey, projectName, packageRel, pkgName, surface,
+                            execId, ParentTaskId: null, ScriptRelativePath: null, SymbolName: varName,
+                            LocationLabel: $"{scopeLabel} › {label}", SearchableText: varName,
+                            DeclarationKind: null, DeclarationNamespace: null, DeclarationName: null, DeclarationId: null,
+                            SymbolRefs: [new(vKind, vNs, vName, varName, SsisReferenceKinds.VariableBinding, 0, varName.Length)]));
                     }
 
                     if (!string.IsNullOrWhiteSpace(sqlSource))
@@ -2133,8 +2126,6 @@ public static class SsisSolutionSearchEngine
                 {
                     var ro = GetAttrByLocalName(el, "ReadOnlyVariables");
                     var rw = GetAttrByLocalName(el, "ReadWriteVariables");
-                    CollectCommaSeparatedVariableRefs(ro, execRefs);
-                    CollectCommaSeparatedVariableRefs(rw, execRefs);
 
                     if (!string.IsNullOrWhiteSpace(ro) || !string.IsNullOrWhiteSpace(rw))
                     {
@@ -2143,8 +2134,9 @@ public static class SsisSolutionSearchEngine
                         if (!string.IsNullOrWhiteSpace(rw)) summaryParts.Add($"ReadWriteVariables={rw}");
                         var summary = string.Join("; ", summaryParts);
                         var scriptVarRefs = new List<SsisSemanticSymbolRef>();
-                        CollectCommaSeparatedVariableRefsWithOffsets(summary, ro, scriptVarRefs);
-                        CollectCommaSeparatedVariableRefsWithOffsets(summary, rw, scriptVarRefs);
+                        CollectCommaSeparatedVariableRefs(ro, "ReadOnlyVariables=".Length, scriptVarRefs);
+                        CollectCommaSeparatedVariableRefs(rw, summary.Length - (rw?.Length ?? 0), scriptVarRefs);
+                        execRefs.AddRange(scriptVarRefs);
 
                         AddEntry(new SsisIndexedEntry(
                             Category: SsisSearchCategories.Scripts,
@@ -2331,7 +2323,7 @@ public static class SsisSolutionSearchEngine
                     else if (ScriptVariablePropertyNames.Contains(prop.Name))
                     {
                         var varRefs = new List<SsisSemanticSymbolRef>();
-                        CollectCommaSeparatedVariableRefsWithOffsets(val, val, varRefs);
+                        CollectCommaSeparatedVariableRefs(val, prop.Name.Length + 1, varRefs);
                         compRefs.AddRange(varRefs);
                         if (varRefs.Count > 0)
                         {
@@ -2484,14 +2476,17 @@ public static class SsisSolutionSearchEngine
                 {
                     if (r.IsColumn) continue;
                     var kind = r.Namespace.StartsWith('$') ? SsisSymbolKinds.Parameter : SsisSymbolKinds.Variable;
+                    var bracketed = r.Token.StartsWith("@[", StringComparison.Ordinal) && r.Token.EndsWith(']');
+                    var prefix = bracketed ? 2 : r.Token.StartsWith('@') ? 1 : 0;
+                    var name = bracketed ? r.Token[2..^1] : r.Token[prefix..];
                     refs.Add(new SsisSemanticSymbolRef(
                         kind,
                         r.Namespace,
                         r.Name,
-                        r.Token,
+                        name,
                         SsisReferenceKinds.Expression,
-                        r.Start,
-                        r.Length));
+                        r.Start + prefix,
+                        name.Length));
                 }
             }
             catch
@@ -2688,7 +2683,7 @@ public static class SsisSolutionSearchEngine
                     var raw = m.Groups[1].Value;
                     var (ns, name) = SplitVariableName(raw);
                     var kind = ns.StartsWith('$') ? SsisSymbolKinds.Parameter : SsisSymbolKinds.Variable;
-                    refs.Add(new SsisSemanticSymbolRef(kind, ns, name, raw, SsisReferenceKinds.Script, m.Index, m.Length));
+                    refs.Add(new SsisSemanticSymbolRef(kind, ns, name, raw, SsisReferenceKinds.Script, m.Groups[1].Index, raw.Length));
                 }
 
                 foreach (Match m in ScriptDtsConnRegex.Matches(code))
@@ -2700,8 +2695,8 @@ public static class SsisSolutionSearchEngine
                         ExtractConnectionRefName(raw),
                         raw,
                         SsisReferenceKinds.Script,
-                        m.Index,
-                        m.Length));
+                        m.Groups[1].Index,
+                        raw.Length));
                 }
 
                 foreach (Match m in ScriptVariablesMemberRegex.Matches(code))
@@ -2711,10 +2706,10 @@ public static class SsisSolutionSearchEngine
                         SsisSymbolKinds.Variable,
                         string.Empty,
                         name,
-                        m.Value,
+                        name,
                         SsisReferenceKinds.Script,
-                        m.Index,
-                        m.Length));
+                        m.Groups[1].Index,
+                        name.Length));
                 }
             }
             catch (RegexMatchTimeoutException)
@@ -2751,29 +2746,15 @@ public static class SsisSolutionSearchEngine
             }
         }
 
-        private static void CollectCommaSeparatedVariableRefs(string? csv, List<SsisSemanticSymbolRef> target)
+        private static void CollectCommaSeparatedVariableRefs(string? csv, int offset, List<SsisSemanticSymbolRef> target)
         {
             if (string.IsNullOrWhiteSpace(csv)) return;
-            foreach (var item in csv.Split(',', StringSplitOptions.RemoveEmptyEntries))
+            foreach (var item in csv.Split(','))
             {
                 var trimmed = item.Trim();
+                var idx = offset + item.Length - item.TrimStart().Length;
+                offset += item.Length + 1;
                 if (trimmed.Length == 0) continue;
-                var (ns, name) = SplitVariableName(trimmed);
-                var kind = ns.StartsWith('$') ? SsisSymbolKinds.Parameter : SsisSymbolKinds.Variable;
-                target.Add(new SsisSemanticSymbolRef(kind, ns, name, trimmed, SsisReferenceKinds.VariableBinding, -1, 0));
-            }
-        }
-
-        private static void CollectCommaSeparatedVariableRefsWithOffsets(string haystack, string? csv, List<SsisSemanticSymbolRef> target)
-        {
-            if (string.IsNullOrWhiteSpace(csv)) return;
-            var searchFrom = 0;
-            foreach (var item in csv.Split(',', StringSplitOptions.RemoveEmptyEntries))
-            {
-                var trimmed = item.Trim();
-                if (trimmed.Length == 0) continue;
-                var idx = haystack.IndexOf(trimmed, searchFrom, StringComparison.Ordinal);
-                if (idx >= 0) searchFrom = idx + trimmed.Length;
                 var (ns, name) = SplitVariableName(trimmed);
                 var kind = ns.StartsWith('$') ? SsisSymbolKinds.Parameter : SsisSymbolKinds.Variable;
                 target.Add(new SsisSemanticSymbolRef(kind, ns, name, trimmed, SsisReferenceKinds.VariableBinding, idx, trimmed.Length));
@@ -2811,9 +2792,6 @@ public static class SsisSolutionSearchEngine
             }
             return trimmed;
         }
-
-        private static string? GetAttrByLocalName(XElement element, string localName) =>
-            element.Attributes().FirstOrDefault(a => a.Name.LocalName.Equals(localName, StringComparison.OrdinalIgnoreCase))?.Value;
 
         private static string SanitizeIfConnectionStringLike(string value)
         {
@@ -2855,50 +2833,6 @@ public static class SsisSolutionSearchEngine
 
         private static bool ContainsSensitiveOrEncryptedSubtree(XElement element) =>
             element.DescendantsAndSelf().Any(IsSensitiveElement);
-
-        private static IEnumerable<XElement> EnumerateNonSensitiveElements(XElement root)
-        {
-            var stack = new Stack<XElement>();
-            stack.Push(root);
-            while (stack.Count > 0)
-            {
-                var current = stack.Pop();
-                if (IsSensitiveElement(current)) continue;
-                yield return current;
-                foreach (var child in current.Elements().Reverse())
-                {
-                    stack.Push(child);
-                }
-            }
-        }
-
-        private static bool IsSensitiveElement(XElement element)
-        {
-            if (element.Name.LocalName.Equals("EncryptedData", StringComparison.OrdinalIgnoreCase)
-                || element.Name.LocalName.Equals("Password", StringComparison.OrdinalIgnoreCase))
-            {
-                return true;
-            }
-
-            var hasSalt = false;
-            var hasIv = false;
-            foreach (var attr in element.Attributes())
-            {
-                if (attr.Name.LocalName.Equals("Sensitive", StringComparison.OrdinalIgnoreCase)
-                    && (attr.Value.Trim() is "1" or "-1" || attr.Value.Trim().Equals("true", StringComparison.OrdinalIgnoreCase)))
-                {
-                    return true;
-                }
-                if (attr.Name.LocalName.Equals("state", StringComparison.OrdinalIgnoreCase)
-                    && attr.Value.Equals("encrypted", StringComparison.OrdinalIgnoreCase))
-                {
-                    return true;
-                }
-                if (attr.Name.LocalName.Equals("Salt", StringComparison.Ordinal)) hasSalt = true;
-                else if (attr.Name.LocalName.Equals("IV", StringComparison.Ordinal)) hasIv = true;
-            }
-            return hasSalt && hasIv;
-        }
 
         private static bool HasEncryptedXml(XDocument doc) =>
             doc.Root is not null && doc.Root.DescendantsAndSelf().Any(HasEncryptionMarker);

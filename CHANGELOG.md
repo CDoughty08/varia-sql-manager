@@ -20,6 +20,8 @@
 - Connect points to **Server Name** before loading databases, testing, saving or connecting when a SQL Server name is missing.
 - Renaming a database in Object Explorer keeps Table Designer and Table Properties edits attached to the new name and updates the database filter in Search Objects.
 - SSIS Studio now uses the SQL Server password you entered for a connection or saved in an encrypted project when you run or validate a package.
+- In SSIS Studio, **Find All References** highlights the variable name and leaves unrelated task text unmarked.
+- **Find in Solution** finds variables in Execute SQL Task parameter and result bindings. **Problems** identifies bindings that refer to a missing variable.
 - Connect now identifies an invalid BigQuery project ID in the footer and button hints before asking for a missing credential.
 - **Edit Script…** and **F7** on a Script Task or Script Component now open its C# editor tab. If the script is already open, they bring its tab forward.
 - Entering or clearing a SQL Server login keeps the Connect form in place. The standard sign-in fields fit at the default window size, and larger text can still scroll.
