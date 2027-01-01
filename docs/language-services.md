@@ -712,7 +712,11 @@ Object Explorer row ([Peek](object-explorer.md#peek)):
 - **Ctrl+click** (**⌘-click**), **Open Definition in Peek Tab** on the editor's context menu, or **Ctrl+Enter** in the card
   opens the object in a Peek tab.
 
-Both modifiers are changeable among the Shortcuts page's mouse gestures. F12 and Alt+F12 work in query tabs and Peek's
+Change either modifier under **Shortcuts › Mouse** in Options. Choose a different click for **Open Definition in Peek Tab**
+and **Text Editor › General › Add a Cursor With**. If both actions use the same click, the editor adds a cursor.
+Options marks the conflict on both pages and asks you to resolve it before saving the change.
+
+F12 and Alt+F12 work in query tabs and Peek's
 read-only definition editor; hovering in Peek's own editor peeks nothing, since the new card would replace the one it is
 in. Keywords are never looked up on hover, and a hover that finds nothing says nothing. Go To Definition runs in
 Varia's backend using ScriptDom and catalog views.

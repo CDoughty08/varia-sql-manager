@@ -1122,6 +1122,45 @@ describe('OptionsDialog & PropertyGrid fixes (H25, M18, M24, P13b)', () => {
 
   const gestureSelect = (id: string) => host.querySelector<HTMLSelectElement>(`tr[data-gesture="${id}"] select`)!
   const choose = (select: HTMLSelectElement, value: string) => act(async () => { select.value = value; select.dispatchEvent(new Event('change', { bubbles: true })) })
+  const cursor = () => host.querySelector<HTMLSelectElement>('select[data-setting="textEditor.multiCursorModifier"]')!
+  const cursorError = () => cursor().closest('.options-form-row')?.querySelector<HTMLElement>('.options-field-error')?.title
+  const mouseError = (id: string) => host.querySelector('tr[data-gesture="' + id + '"] .mouse-problem[data-severity="error"]')?.textContent
+  const mouseView = () => act(async () => { [...host.querySelectorAll<HTMLElement>('[role="radio"]')].find(el => el.textContent === 'Mouse')!.click() })
+
+  it('blocks a cursor-only change that takes Open Definition’s default click (UI-655)', async () => {
+    const { updateSettings } = await mountOptions('textEditor.general')
+    await choose(cursor(), 'ctrlCmd')
+    const message = cursorError()
+    expect(message).toContain('Ctrl+Click')
+    expect(message).toContain('Open Definition in Peek Tab')
+    expect(cursor().getAttribute('aria-invalid')).toBe('true')
+    await act(async () => { footerButton('Apply')!.click() })
+    expect(updateSettings).not.toHaveBeenCalled()
+    await act(async () => { treeItem('environment').click() })
+    await act(async () => { treeItem('environment.shortcuts').click() })
+    await mouseView()
+    expect(mouseError('editor.goToDefinition')).toContain(message)
+    expect(mouseError('textEditor.multiCursorModifier')).toContain(message)
+  })
+
+  it('flags an Open Definition edit on both pages until the cursor moves to a different click (UI-655)', async () => {
+    const { shortcuts, updateSettings } = await mountOptions('environment.shortcuts')
+    const save = vi.spyOn(shortcuts, 'save')
+    await mouseView()
+    await choose(gestureSelect('editor.goToDefinition'), 'alt')
+    expect(mouseError('editor.goToDefinition')).toContain('Alt+Click')
+    await act(async () => { footerButton('Apply')!.click() })
+    expect(save).not.toHaveBeenCalled()
+    const message = mouseError('textEditor.multiCursorModifier')
+    await act(async () => { host.querySelector<HTMLButtonElement>('tr[data-gesture="textEditor.multiCursorModifier"] .mouse-link')!.click() })
+    expect(cursorError()).toContain('Alt+Click')
+    expect(message).toContain(cursorError())
+    await choose(cursor(), 'ctrlCmd')
+    expect(cursorError()).toBeUndefined()
+    await act(async () => { footerButton('Apply')!.click() })
+    expect(updateSettings).toHaveBeenCalledTimes(1)
+    expect(save).toHaveBeenCalledTimes(1)
+  })
   const checkedView = () => host.querySelector('.shortcuts-page [role="radio"][aria-checked="true"]')?.textContent
   /** Two mouse gestures on one modifier, which Apply refuses. */
   async function clashGestures() {

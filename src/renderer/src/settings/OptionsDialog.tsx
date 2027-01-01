@@ -46,7 +46,8 @@ import { useShortcuts, useShortcutsSnapshot } from '../core/ShortcutsContext'
 import type { ShortcutFile } from '../../../shared/commands/shortcut-schema'
 import type { CaptureSource } from './shortcuts/CaptureField'
 import ShortcutsPage from './shortcuts/ShortcutsPage'
-import { firstGestureClash, followStored, sameShortcuts, saveRevision, shortcutsToSave, stagedChanges, startShortcutEdit, type ShortcutEdit } from './shortcuts/shortcut-draft'
+import { cursorGestureClash, firstGestureClash, followStored, sameShortcuts, saveRevision, shortcutsToSave, stagedChanges, startShortcutEdit, type ShortcutEdit } from './shortcuts/shortcut-draft'
+import { multiCursorPage, multiCursorRowId } from './shortcuts/gesture-rows'
 
 const shortcutsPage = 'environment.shortcuts'
 /** Its rules are saved profiles, which the footer's reset does not touch. */
@@ -179,7 +180,7 @@ const FormRow = memo(function FormRow({ row, effective, error, focused, searchQu
   } else if (isSegmented) {
     control = <Segmented id={id} labelledBy={id + '-label'} segments={def.values} value={row.value} disabled={row.disabled} changed={row.changed} onFocus={onFocus} dataSetting={key} onChange={onChange} />
   } else {
-    control = <><select {...common} className="ui-field options-control" value={row.value} onChange={event => onChange(event.target.value)}>
+    control = <><select {...common} className="ui-field options-control" value={row.value} aria-invalid={error ? true : undefined} aria-errormessage={error ? id + '-error' : undefined} onChange={event => onChange(event.target.value)}>
       {def.values.map(choice => <option key={choice.value} value={choice.value}>{choice.label}</option>)}</select>
       {hint && <span className="options-hint">{hint}</span>}</>
   }
@@ -460,7 +461,12 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
   const [focusSeq, setFocusSeq] = useState(0)
   const [marks, setErrors] = useState<ReadonlyMap<string, string>>(() => new Map())
   // A mark lasts as long as its value is wrong: a reset, a preset or a saved value from elsewhere may have replaced it.
-  const errors = useMemo<ReadonlyMap<string, string>>(() => new Map([...marks].filter(([key]) => valueProblem(settingDef(key as SettingKey), draft[key as SettingKey]) !== undefined)), [marks, draft])
+  const errors = useMemo<ReadonlyMap<string, string>>(() => {
+    const result = new Map([...marks].filter(([key]) => valueProblem(settingDef(key as SettingKey), draft[key as SettingKey]) !== undefined))
+    const clash = cursorGestureClash(shortcutDraft, platform, multiCursorModifier)
+    if (clash) result.set(multiCursorRowId, clash.message)
+    return result
+  }, [marks, draft, shortcutDraft, platform, multiCursorModifier])
   /** What failed, and the mouse gesture it is about: that goes with the message. */
   const [{ text: error, gesture: clashingGesture }, setFailure] = useState<{ readonly text: string; readonly gesture?: string }>({ text: '' })
   const setError = useCallback((text: string, gesture?: string) => setFailure({ text, gesture }), [])
@@ -797,7 +803,17 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
       if (!keepOpen) finishClose()
       return
     }
-    const clash = shortcutFile && firstGestureClash(shortcutFile, platform)
+    const cursorChanged = Object.hasOwn(patch, multiCursorRowId)
+    const cursorClash = (cursorChanged || shortcutFile) && cursorGestureClash(shortcutDraft, platform, result.values[multiCursorRowId])
+    if (cursorClash && (page === multiCursorPage || !shortcutFile)) {
+      setSection('all')
+      showPage(multiCursorPage)
+      focusSetting.current = multiCursorRowId
+      setFocusSeq(seq => seq + 1)
+      focusRow(multiCursorRowId)
+      return
+    }
+    const clash = (shortcutFile && firstGestureClash(shortcutFile, platform)) || cursorClash
     if (clash) {
       if (page !== shortcutsPage || showingUnified) showPage(shortcutsPage)
       setError(`Shortcuts were not saved: ${clash.message} Choose another modifier in the Mouse view.`, clash.id)

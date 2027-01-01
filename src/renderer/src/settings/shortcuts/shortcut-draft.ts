@@ -8,7 +8,8 @@ import type { ScopeId, ScopeKind } from '../../../../shared/commands/scopes'
 import { bindingApplies, removesRule, shortcutFileSchema, shortcutFileText, shortcutLimits, type ShortcutBinding, type ShortcutFile } from '../../../../shared/commands/shortcut-schema'
 import { sameChords, scopeOfRule, shortcutLock, type ShortcutLock } from '../../../../shared/commands/shortcut-rules'
 import { gestureOverrides } from '../../../../shared/commands/gesture-choices'
-import { gestureErrors, validateGestures } from '../../../../shared/commands/gesture-validate'
+import { gestureErrors, validateGestures, type GestureProblem } from '../../../../shared/commands/gesture-validate'
+import { gestureDefault, gestureDescriptor, gestureLabel, physicalModifiers } from '../../../../shared/commands/gestures'
 
 /** Where a row's shortcut comes from: the catalogue, the user, a default the user removed, or a locked owner. */
 export type BindingSource = 'default' | 'user' | 'removed' | ShortcutLock['source']
@@ -425,6 +426,17 @@ export function followStored(edit: ShortcutEdit, stored: { readonly file: Shortc
 export const shortcutsToSave = (edit: ShortcutEdit): ShortcutFile | undefined => sameShortcuts(edit.draft, edit.base.file) ? undefined : edit.draft
 /** The revision a save starts from: the edit's own, or, once the user chose to replace a newer file, that file's. */
 export const saveRevision = (edit: ShortcutEdit): number => edit.replace ?? edit.base.revision
+/** Monaco takes clicks with the cursor modifier before bindDefinitionPointer can open Peek. */
+export function cursorGestureClash(file: ShortcutFile, platform: Platform, modifier: 'alt' | 'ctrlCmd'): GestureProblem | undefined {
+  const id = 'editor.goToDefinition'
+  const overrides = gestureOverrides(file.gestures, platform)
+  const click = overrides.has(id) ? overrides.get(id) : gestureDefault(id, platform)
+  const [cursor] = physicalModifiers([modifier === 'alt' ? 'alt' : 'mod'], platform)
+  if (!click || !physicalModifiers(click, platform).includes(cursor)) return
+  const label = gestureLabel('click', click, platform)
+  return { id, severity: 'error', code: 'clash', message: `${label} adds a cursor, so it cannot also run ${gestureDescriptor(id).title}.` }
+}
+
 /** The first gesture clash in the draft on `platform`, with its gesture id and message. */
 export const firstGestureClash = (file: ShortcutFile, platform: Platform, validate = validateGestures) =>
   gestureErrors(validate(platform, gestureOverrides(file.gestures, platform)))[0]
