@@ -595,6 +595,26 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
   const totalPending = pendingSettings + (themePatch ? 1 : 0) + stagedShortcuts
   useEffect(() => { if (totalPending === 0) setConfirmClose(false) }, [totalPending])
 
+  // Main-window close shares the ordinary discard question. Editing again, losing the
+  // dialog or dismissing that question cancels shutdown, even after a shell fault.
+  const windowClose = useRef<((discard: boolean) => void) | null>(null)
+  const answerWindowClose = useCallback((discard: boolean) => {
+    windowClose.current?.(discard)
+    windowClose.current = null
+  }, [])
+  const guardClose = totalPending > 0 || saving
+  useLayoutEffect(() => {
+    if (!guardClose) return
+    const remove = settings.guardDialogClose(() => {
+      formElement?.ownerDocument.defaultView?.focus()
+      if (saving) return false
+      setConfirmClose(true)
+      return new Promise<boolean>(resolve => { windowClose.current = resolve })
+    })
+    return () => { remove(); answerWindowClose(false) }
+  }, [settings, guardClose, saving, formElement, answerWindowClose])
+  useLayoutEffect(() => { if (!confirmClose) answerWindowClose(false) }, [confirmClose, answerWindowClose])
+
   useEffect(() => { settings.showedPage(page) }, [settings, page])
   // Every page, and every search, starts at its top. A layout effect, so a field focused below still scrolls into view.
   const content = useRef<HTMLDivElement>(null)
@@ -639,6 +659,7 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
   const finishClose = () => {
     if (saving) return
     clearPreview()
+    answerWindowClose(true)
     setConfirmClose(false)
     settings.closeDialog()
     restoreFocus()
