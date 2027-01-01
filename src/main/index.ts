@@ -1740,7 +1740,12 @@ app.whenReady().then(async () => {
     hostMetadata: ssisHostMetadata,
     providerOfConnection: id => backend.providerOf(id),
     fileChangePrompts: ssisFileChangePrompts,
-    confirmTrust: askTrustFolder
+    confirmTrust: askTrustFolder,
+    confirmPasswordRemoval: async names => (await pageDialog((window, signal) => dialog.showMessageBox(window, {
+      type: 'warning', title: 'Remove Connection Passwords', message: 'Saving will remove passwords from these connections.',
+      detail: names + '\n\nThe selected protection level leaves passwords out of the saved files.',
+      buttons: ['Remove Passwords and Save', 'Cancel'], defaultId: 1, cancelId: 1, noLink: true, signal
+    }), { response: 1, checkboxChecked: false }, true)).response === 0
   })
   ssisDeployCoordinator = deployCoordinator
   registerSsisScriptLangIpc({ ipcMain, trusted, host: ssisScriptEditorHost })

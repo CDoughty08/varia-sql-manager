@@ -82,9 +82,9 @@ public sealed class ConditionalSplitOperator : IPipelineOperator
                     if (branch.FastCondition is not null)
                     {
                         var fv = branch.FastCondition.Evaluate(inBatch, r);
-                        if (!fv.IsError)
+                        // A NULL predicate is an evaluation error. Use the same disposition path as the interpreter.
+                        if (!fv.IsError && !fv.IsNull)
                         {
-                            if (fv.IsNull) continue;
                             if (fv.Kind == SsisDataTypeKind.Bool)
                             {
                                 if (fv.IntVal != 0)
@@ -122,7 +122,7 @@ public sealed class ConditionalSplitOperator : IPipelineOperator
                     }
 
                     var val = eval.Value.Value;
-                    if (!val.IsNull && !val.DataType.IsBoolean)
+                    if (val.IsNull || !val.DataType.IsBoolean)
                     {
                         var decision = ErrorDispositionEngine.Evaluate(
                             branch.ErrorDisp,
@@ -130,7 +130,9 @@ public sealed class ConditionalSplitOperator : IPipelineOperator
                             ErrorDispositionEngine.ExpressionEvalErrorCode,
                             errorColumnLineageId: 0,
                             context.Component.Name,
-                            $"Conditional Split branch '{branch.Output.Name}' predicate evaluated to non-boolean type '{val.DataType}'.",
+                            val.IsNull
+                                ? $"Conditional Split branch '{branch.Output.Name}' evaluated to NULL. Handle NULL explicitly with ISNULL."
+                                : $"Conditional Split branch '{branch.Output.Name}' predicate evaluated to non-boolean type '{val.DataType}'.",
                             hasErrorOutput: errorOut is not null);
                         if (decision.Action == ErrorRowAction.RedirectToError)
                         {
@@ -140,7 +142,7 @@ public sealed class ConditionalSplitOperator : IPipelineOperator
                         }
                         continue;
                     }
-                    if (!val.IsNull && val.DataType.IsBoolean && val.RawValue is true)
+                    if (val.RawValue is true)
                     {
                         matched = branch;
                         break;

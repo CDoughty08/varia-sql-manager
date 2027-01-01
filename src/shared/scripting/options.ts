@@ -135,8 +135,8 @@ export const scriptingOptionDefs = [
     description: 'Includes full-text indexes.'
   },
   {
-    key: 'scriptIndexes', group: 'tableView', label: 'Script indexes', type: 'boolean', default: true, smo: '`Indexes` (clustered, nonclustered, XML, spatial and columnstore)',
-    description: 'Includes clustered, nonclustered, XML, spatial and columnstore indexes.'
+    key: 'scriptIndexes', group: 'tableView', label: 'Script indexes', type: 'boolean', default: true, smo: 'Individual index types, plus `Indexes` when both key settings are on',
+    description: 'Includes clustered, nonclustered, XML, spatial and columnstore indexes. The two key settings control primary and unique constraints separately.'
   },
   {
     key: 'scriptPartitionSchemes', group: 'tableView', label: 'Script partition schemes', type: 'boolean', default: false, smo: '`NoTablePartitioningSchemes = NoIndexPartitioningSchemes = !value`',
@@ -144,7 +144,7 @@ export const scriptingOptionDefs = [
   },
   {
     key: 'scriptPrimaryKeys', group: 'tableView', label: 'Script primary keys', type: 'boolean', default: true, smo: '`DriPrimaryKey`',
-    description: 'Includes primary keys.'
+    description: 'Includes primary keys even when Script indexes is off.'
   },
   {
     key: 'scriptStatistics', group: 'tableView', label: 'Script statistics', type: 'boolean', default: false, smo: '`Statistics`; `OptimizerData = false`',
@@ -156,7 +156,7 @@ export const scriptingOptionDefs = [
   },
   {
     key: 'scriptUniqueKeys', group: 'tableView', label: 'Script unique keys', type: 'boolean', default: true, docsDefault: false, smo: '`DriUniqueKeys`',
-    description: 'Includes unique keys.'
+    description: 'Includes unique constraints even when Script indexes is off. Script indexes controls standalone unique indexes.'
   },
   {
     key: 'scriptViewColumns', group: 'tableView', label: 'Script view columns', type: 'boolean', default: false, smo: '`NoViewColumns = !value`',

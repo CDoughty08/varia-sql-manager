@@ -20,7 +20,7 @@ import type { ConnectionService } from '../src/renderer/src/services/connections
 import { databaseModel } from './fixtures/database-properties'
 import { deferred } from './fixtures/documents'
 import { expectStopped } from './fixtures/stopped'
-import { connectionInfo, connectionOptions, explorerAnswer, manualTimers, readyBackend, workbenchFixture } from './fixtures/workbench'
+import { connectionInfo, connectionOptions, explorerAnswer, manualTimers, queryOutput, readyBackend, workbenchFixture } from './fixtures/workbench'
 
 const cleanups: (() => void)[] = []
 afterEach(() => { cleanups.splice(0).forEach(cleanup => cleanup()) })
@@ -154,6 +154,19 @@ describe('Database Properties as a document', () => {
     expect(state()).toMatchObject({ phase: 'ready', changed: false, notice: propertiesMessages.applied, steps: [{ status: 'done' }] })
     expect(documents.get(id)).toMatchObject({ dirty: false })
     expect(documents.getSnapshot().documents.some(document => document.id === id)).toBe(true)
+  })
+  it('rechecks idle sessions after a confirmed exclusive change', async () => {
+    const { properties, id, edit, api, documents, queries, connectionId } = opened()
+    await settled()
+    const tab = documents.create('Active.sql', 'SELECT 1', 'AppData', connectionId)
+    api.execute.mockResolvedValueOnce({ ok: true, value: { ...queryOutput, database: 'AppData', spid: 60 } })
+    await queries.execute(tab.id)
+    expect(queries.getSnapshot()[tab.id]?.session?.spid).toBe(60)
+    edit('restrictAccess', 'SINGLE_USER')
+    api.confirmOpenConnections.mockResolvedValueOnce({ ok: true, value: true })
+    expect(await properties.apply(id)).toBe(true)
+    await vi.waitFor(() => expect(queries.getSnapshot()[tab.id]?.session).toBeUndefined())
+    expect(documents.get(tab.id)?.sessionNotice).toBe('lost')
   })
   it('asks Open Connections before an exclusive change: No and a failed prompt send nothing, Yes closes the connections', async () => {
     const { properties, id, state, edit, executes, api } = opened()

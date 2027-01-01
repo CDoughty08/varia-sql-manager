@@ -8,7 +8,7 @@ import { shortcutLock } from '../src/shared/commands/shortcut-rules'
 import { EventBus } from '../src/renderer/src/core/events'
 import { DocumentService, settingsDocumentOptions } from '../src/renderer/src/services/documents'
 import { PeekEditor } from '../src/renderer/src/explorer/peek-editor'
-import { EditorOptionsService, type MonacoEditorOptions } from '../src/renderer/src/services/editor-options'
+import { EditorOptionsService } from '../src/renderer/src/services/editor-options'
 import { createQueryEditor } from '../src/renderer/src/editor/create-editor'
 import { draftFrom } from '../src/renderer/src/settings/options-form'
 import MonacoAdvancedPreview from '../src/renderer/src/settings/MonacoAdvancedPreview'
@@ -20,6 +20,7 @@ import { SettingsService, type SettingsSnapshot } from '../src/renderer/src/sett
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import type { SettingsPatch } from '../src/shared/settings/schema'
 import { loadMonaco } from './fixtures/monaco-runtime'
+import { TestEditor } from './fixtures/documents'
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
 
@@ -72,8 +73,8 @@ describe('Monaco Advanced editor options', () => {
   it('pushes every Monaco Advanced customization live to bound editors and clamps lineHeight below Monaco\'s 8px floor', () => {
     const { service, patch } = fakeSettings()
     const options = new EditorOptionsService(service)
-    const applied: MonacoEditorOptions[] = []
-    const binding = options.bindEditor({ updateOptions: next => { applied.push(next) } })
+    const editor = new TestEditor(), applied = editor.options
+    const binding = options.bindEditor(editor.asEditor())
     expect(applied).toHaveLength(1)
 
     // Monaco interprets 1–7 as an em multiplier rather than pixels; EditorOptionsService clamps positive values < 8 to 8.
@@ -274,6 +275,40 @@ describe('Monaco Advanced editor options', () => {
     revealed({ isRevealed: false })
     expect(seen).toHaveLength(count)
   })
+
+  it('changes Enter indentation immediately in an open query without losing its view or undo history (UI-654)', async () => {
+    const { monaco } = await loadMonaco()
+    const { service, patch } = fakeSettings()
+    const options = new EditorOptionsService(service)
+    const container = document.body.appendChild(document.createElement('div'))
+    const model = monaco.editor.createModel('SELECT 1\n'.repeat(80), 'sql')
+    const instance = monaco.editor.create(container, { model: null, overviewRulerLanes: 0, ...options.monacoOptions() })
+    const binding = options.bindEditor(instance)
+    cleanups.push(() => { binding.dispose(); instance.dispose(); model.dispose(); container.remove(); options.dispose() })
+    instance.setModel(model)
+    instance.layout({ width: 600, height: 400 })
+    instance.setPosition({ lineNumber: 81, column: 1 })
+    instance.revealLine(81, monaco.editor.ScrollType.Immediate)
+    const type = (text: string) => instance.trigger('keyboard', 'type', { text })
+    instance.executeEdits('keyboard', [{ range: instance.getSelection()!, text: '    SELECT 2' }])
+    instance.pushUndoStop()
+    const selection = instance.getSelection(), scroll = instance.getScrollTop()
+    expect(scroll).toBeGreaterThan(0)
+    patch({ 'textEditor.monaco.autoIndent': 'none' })
+    expect(instance.getModel()).toBe(model)
+    expect(instance.getSelection()).toEqual(selection)
+    expect(instance.getScrollTop()).toBe(scroll)
+    type('\n')
+    expect(instance.getPosition()).toMatchObject({ lineNumber: 82, column: 1 })
+    instance.trigger('keyboard', 'undo', null)
+    expect(model.getLineCount()).toBe(81)
+    patch({ 'textEditor.monaco.autoIndent': 'keep' })
+    type('\n')
+    expect(instance.getPosition()).toMatchObject({ lineNumber: 82, column: 5 })
+    instance.trigger('keyboard', 'undo', null)
+    instance.trigger('keyboard', 'undo', null)
+    expect(model.getLineContent(81)).toBe('')
+  }, 120_000)
 
   it('keeps a match clear of the Find box when Find turns back while Smooth scrolling still runs', async () => {
     const { monaco } = await loadMonaco()

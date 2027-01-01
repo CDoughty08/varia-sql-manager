@@ -231,6 +231,10 @@ Refresh, and a toast counts the query windows that were using it ("3 query windo
 
 ### Take Offline and Bring Online
 
+After an Object Explorer action asks SQL Server to close connections, Varia checks the idle query
+sessions for that database. If a session ended, its query clears the session number and transaction indicator.
+Messages reports the closure and explains that SQL Server rolled back any open transaction.
+
 Tasks › Take Offline opens Take Database Offline - <name>: a grid of Database Name, Drop All Active Connections
 (cleared), Status and Message, as SSMS 18 and later lay it out (recalled). The Message counts the sessions in the
 database and those with an open transaction; a disclosure lists them (session id, login, program, host and open

@@ -126,6 +126,15 @@ describe('Integration Services Operations filters', () => {
     expect(toggleTile(pressed, failed)).toEqual(base)
     expect(toggleTile({ ...base, windowHours: 168 }, running)).toEqual({ ...base, windowHours: 168, statuses: [2] })
   })
+  it('selects the entire tile when status chips match but Kind or the time window still restricts the list', () => {
+    const [running, , failed] = operationTiles
+    const filtered = { ...base, statuses: [2], kinds: ['validation'] as const, folder: 'Finance', caller: 'etl' }
+    expect(tilePressed(filtered, running)).toBe(false)
+    expect(operationsArgs(toggleTile(filtered, running))).toEqual({ ...base, statuses: [2], folder: 'Finance', caller: 'etl' })
+    const short = { ...base, statuses: [6, 4], windowHours: 1 }
+    expect(tilePressed(short, failed)).toBe(false)
+    expect(toggleTile(short, failed)).toEqual({ ...base, statuses: [4, 6] })
+  })
   it('order the status chips as the tiles are, open statuses first, naming every status once', () => {
     expect(operationStatusOrder.slice(0, 2)).toEqual(operationTiles.slice(0, 2).flatMap(tile => tile.statuses))
     expect([...operationStatusOrder].sort((a, b) => a - b)).toEqual(operationStatuses.map(status => status.code))
@@ -352,6 +361,16 @@ describe('Integration Services Operations documents', () => {
     expect(handle().args).toEqual([{ kinds: ['execution'], windowHours: 48, limit: 500 }])
     expect(service.get(id)?.preset).toBe('executions')
     expect(() => service.open('nope', 'operations')).toThrow('Connect to the server first.')
+  })
+  it('requests all operation kinds when drilling into Running and Succeeded from All Executions', () => {
+    const { operations: service, handle } = operations({ 'integrationServices.operationsWindowHours': 48, 'integrationServices.operationsLimit': 500 })
+    for (const tile of [operationTiles[0], operationTiles[3]]) {
+      const id = service.open('c1', 'executions')
+      expect(service.get(id)?.filters.kinds).toEqual(['execution'])
+      service.update(id, filters => toggleTile(filters, tile))
+      expect(handle().args.at(-1)).toEqual({ windowHours: tile.lastHours ?? 48, limit: 500, statuses: tile.statuses })
+      expect(tilePressed(service.get(id)!.filters, tile)).toBe(true)
+    }
   })
   it('keeps the tiles\' counts from each sample, follows the interval setting, and clears filters but the window', async () => {
     const { operations: service, handle, settings } = operations()

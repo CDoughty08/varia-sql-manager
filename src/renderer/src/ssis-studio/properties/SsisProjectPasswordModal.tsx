@@ -18,7 +18,7 @@ export interface SsisProjectPasswordModalProps {
   readonly busy: boolean
   readonly error: string
   readonly portalContainer?: HTMLElement | null
-  readonly onSubmit: (result: { readonly password: string; readonly rememberInVault: boolean }) => void
+  readonly onSubmit: (result: { readonly password: string; readonly rememberInVault: boolean; readonly includeSessionPasswords: boolean }) => void
   readonly onCancel: () => void
 }
 
@@ -38,6 +38,7 @@ export default function SsisProjectPasswordModal({
   const [password, setPassword] = useState('')
   const [confirm, setConfirm] = useState('')
   const [rememberInVault, setRememberInVault] = useState(false)
+  const [includeSessionPasswords, setIncludeSessionPasswords] = useState(false)
   const [localError, setLocalError] = useState('')
   const inputRef = useRef<HTMLInputElement>(null)
   const fieldId = useId()
@@ -56,6 +57,7 @@ export default function SsisProjectPasswordModal({
       setPassword('')
       setConfirm('')
       setRememberInVault(false)
+      setIncludeSessionPasswords(false)
       setLocalError('')
       const target = returnFocusRef.current
       returnFocusRef.current = null
@@ -104,7 +106,7 @@ export default function SsisProjectPasswordModal({
     const remember = vaultAvailable && rememberInVault
     setPassword('')
     setConfirm('')
-    onSubmit({ password: submitted, rememberInVault: remember })
+    onSubmit({ password: submitted, rememberInVault: remember, includeSessionPasswords })
   }
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -181,6 +183,15 @@ export default function SsisProjectPasswordModal({
             }}
           />
         </div>
+        <label className="ssis-checkbox-row">
+          <input
+            type="checkbox"
+            checked={includeSessionPasswords}
+            disabled={busy}
+            onChange={event => setIncludeSessionPasswords(event.target.checked)}
+          />
+          <span>Encrypt and save connection passwords entered this session</span>
+        </label>
         <label className="ssis-checkbox-row">
           <input
             type="checkbox"

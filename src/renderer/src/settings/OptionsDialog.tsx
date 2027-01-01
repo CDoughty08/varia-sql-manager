@@ -22,7 +22,7 @@ import {
   onOptionsPage,
   ancestorIds, commitOptions, firstPage, labelParts, loadOptionsRailWidth,
   optionsRailLimits, pageForm, pendingSettingsCount, previewLineHeight, resetPage, resetSetting, rowNotes, saveOptionsRailWidth, setDraftValue, shortProblem,
-  sqlSyntaxCssVars, ruleDescription, settingRow, followTheme, themePatchFrom, themePreferenceChanged, treeRows, unsavedSettings, validateDraft, valueProblem, type OptionsDraft, type RowDescription, type RowGroup, type SettingRow
+  previewFontFeatures, sqlSyntaxCssVars, ruleDescription, settingRow, followTheme, themePatchFrom, themePreferenceChanged, treeRows, unsavedSettings, validateDraft, valueProblem, type OptionsDraft, type RowDescription, type RowGroup, type SettingRow
 } from './options-form'
 import { applicableOptions, editHints, editOptions, followOptions, optionsWrite, resolveOptionsConflict, startOptionsEdit } from './options-edit'
 import { effectiveModeSummary, HintActions, hintGroupHeading, HintPicker, HintPresets, OptionsConflict } from './QueryHintOptions'
@@ -303,11 +303,13 @@ function ThemeSection({ preference, themes, activeType, highlight, onChange, onC
   </section>
 }
 
-function SqlFontPreview({ fontSize, lineHeight, platform, theme }: { readonly fontSize: number; readonly lineHeight: number; readonly platform: string; readonly theme?: ThemeState['active'] }) {
+function SqlFontPreview({ draft, platform, theme }: { readonly draft: OptionsDraft; readonly platform: string; readonly theme?: ThemeState['active'] }) {
+  const fontSize = Number(draft['environment.fonts.editorFontSize'])
+  const lineHeight = Number(draft['textEditor.monaco.lineHeight']) || 0
   const numeric = Number.isFinite(fontSize) ? Math.min(72, Math.max(8, Math.round(fontSize))) : 13
   const effectiveLineHeight = previewLineHeight(numeric, lineHeight, platform)
   const syntaxVars = sqlSyntaxCssVars(theme) as CSSProperties | undefined
-  const codeStyle = { fontFamily: editorFontFamily, fontSize: `${numeric}px`, lineHeight: `${effectiveLineHeight}px` } as CSSProperties
+  const codeStyle: CSSProperties = { fontFamily: editorFontFamily, fontFeatureSettings: previewFontFeatures(draft), fontSize: `${numeric}px`, lineHeight: `${effectiveLineHeight}px` }
   return <div className="options-sql-preview" style={syntaxVars} aria-label="Editor font size preview">
     <div className="options-sql-preview-head">
       <span>Live Query Editor Preview · {numeric} px</span>
@@ -317,7 +319,7 @@ function SqlFontPreview({ fontSize, lineHeight, platform, theme }: { readonly fo
       <span className="sql-ln">1</span><span className="sql-cm">-- Customer order totals for current quarter</span>{'\n'}
       <span className="sql-ln">2</span><span className="sql-kw">SELECT TOP</span> (<span className="sql-num">25</span>) o<span className="sql-delimiter">.</span>CustomerId<span className="sql-delimiter">,</span> <span className="sql-fn">SUM</span>(o<span className="sql-delimiter">.</span>TotalAmount) <span className="sql-kw">AS</span> Revenue{'\n'}
       <span className="sql-ln">3</span><span className="sql-kw">FROM</span> dbo<span className="sql-delimiter">.</span>Orders <span className="sql-kw">AS</span> o{'\n'}
-      <span className="sql-ln">4</span><span className="sql-kw">WHERE</span> o<span className="sql-delimiter">.</span>Status <span className="sql-op">=</span> <span className="sql-str">'Completed'</span> <span className="sql-kw sql-op">AND</span> o<span className="sql-delimiter">.</span>CreatedAt <span className="sql-op">&gt;=</span> <span className="sql-str">'2026-10-01'</span>{'\n'}
+      <span className="sql-ln">4</span><span className="sql-kw">WHERE</span> o<span className="sql-delimiter">.</span>Status <span className="sql-op">=</span> <span className="sql-str">'Completed'</span> <span className="sql-op">AND</span> o<span className="sql-delimiter">.</span>CreatedAt <span className="sql-op">&gt;=</span> <span className="sql-str">'2026-10-01'</span>{'\n'}
       <span className="sql-ln">5</span><span className="sql-kw">GROUP BY</span> o<span className="sql-delimiter">.</span>CustomerId <span className="sql-kw">ORDER BY</span> Revenue <span className="sql-kw">DESC</span><span className="sql-delimiter">;</span>
     </code></pre>
   </div>
@@ -599,6 +601,26 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
   const totalPending = pendingSettings + (themePatch ? 1 : 0) + stagedShortcuts
   useEffect(() => { if (totalPending === 0) setConfirmClose(false) }, [totalPending])
 
+  // Main-window close shares the ordinary discard question. Editing again, losing the
+  // dialog or dismissing that question cancels shutdown, even after a shell fault.
+  const windowClose = useRef<((discard: boolean) => void) | null>(null)
+  const answerWindowClose = useCallback((discard: boolean) => {
+    windowClose.current?.(discard)
+    windowClose.current = null
+  }, [])
+  const guardClose = totalPending > 0 || saving
+  useLayoutEffect(() => {
+    if (!guardClose) return
+    const remove = settings.guardDialogClose(() => {
+      formElement?.ownerDocument.defaultView?.focus()
+      if (saving) return false
+      setConfirmClose(true)
+      return new Promise<boolean>(resolve => { windowClose.current = resolve })
+    })
+    return () => { remove(); answerWindowClose(false) }
+  }, [settings, guardClose, saving, formElement, answerWindowClose])
+  useLayoutEffect(() => { if (!confirmClose) answerWindowClose(false) }, [confirmClose, answerWindowClose])
+
   useEffect(() => { settings.showedPage(page) }, [settings, page])
   // Every page, and every search, starts at its top. A layout effect, so a field focused below still scrolls into view.
   const content = useRef<HTMLDivElement>(null)
@@ -643,6 +665,7 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
   const finishClose = () => {
     if (saving) return
     clearPreview()
+    answerWindowClose(true)
     setConfirmClose(false)
     settings.closeDialog()
     restoreFocus()
@@ -1105,7 +1128,7 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
                 {form.page.id === 'textEditor.queryHints.general' && <HintPresets hints={hints} onEdit={changeHints} />}
                 {form.page.id === 'environment.network' && <ProxySignInSection server={String(draft['environment.network.proxyServer'])} usesServer={usesProxyServer(draft)} />}
                 {form.page.id === 'environment.queryHistory' && <QueryHistoryOptionsSection />}
-                {form.page.id === 'environment.fontsAndColors' && <SqlFontPreview fontSize={Number(draft['environment.fonts.editorFontSize'])} lineHeight={Number(draft['textEditor.monaco.lineHeight']) || 0} platform={platform} theme={themeState?.active} />}
+                {form.page.id === 'environment.fontsAndColors' && <SqlFontPreview draft={draft} platform={platform} theme={themeState?.active} />}
                 {form.page.id === remoteHostPage && <SsisRemoteHostSection platform={platform} />}
               </div>}
         </>}
