@@ -85,6 +85,8 @@
 - Buttons, menu commands and field labels use consistent capitalization across the workbench, including Connect, SQL Server Agent and SSIS Studio. Checkboxes and notices use sentence case.
 - **Connect** keeps the list steady as it fills, shows more of each server name and makes room for SQL Server Authentication. A progress icon marks an ongoing sign-in or test. Password actions stay in place, invalid values have an error icon and failure details sit below the message.
 - **Connection colors** mark a custom selection with a check in Connect and in SSIS Studio’s Solution Color & Alias dialog.
+- In the OLE DB Destination editor, **Auto-Map by Name** skips inputs without a matching saved destination column, reports the count and stays disabled when you change the target in the open data flow.
+- **Refresh Metadata** asks you to save a new Data Flow or component before it reads the package. The form closes if you switch tasks or delete the selected component.
 - Repeat **Local Windows** runs in SSIS Studio start faster. Varia reuses the Windows host and its installed component list even when the project targets an SSIS version that isn’t installed.
 - SSIS Studio remembers the execution target for each solution. If that runtime is unavailable when you reopen the solution, the target returns to **Auto**.
 - Reopened SSIS script tabs show their current task or component name and restore the settings, promotion and wrapper actions when the same script is still attached.

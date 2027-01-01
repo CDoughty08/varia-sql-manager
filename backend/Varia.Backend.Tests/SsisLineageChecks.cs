@@ -21,6 +21,7 @@ internal static class SsisLineageChecks
         CheckCycleDetectionAndBrokenDiagnostics(check);
         CheckSharedColumnFlow(check);
         CheckPipelineEditorPreservesUnknownXml(check);
+        CheckDestinationColumnIdentity(check);
         CheckNativeDataFlowMetadata(check);
         CheckAdoNetToolboxMetadata(check);
         await CheckLoadSaveAndCleanGitIsolationAsync(check, json);
@@ -407,6 +408,51 @@ internal static class SsisLineageChecks
             "Unknown component XML attribute preserved verbatim across round-trip");
         check(serialized.Contains("OLE DB Source Customers", StringComparison.Ordinal), "Renamed component persisted in XML");
         check(serialized.Contains("Microsoft.RowCount", StringComparison.Ordinal), "Added component persisted in XML");
+    }
+
+    private static void CheckDestinationColumnIdentity(Action<bool, string> check)
+    {
+        var package = DtsxSerializer.Parse(BuildRichPipelinePackageXml());
+        var components = package.Executables.Single().DataFlow!.Components;
+        var source = components.Single(c => c.Id == "1");
+        var output = source.Outputs.First();
+        output.OutputColumns[0].Name = "ID"; // lineage 10
+        output.OutputColumns[2].Name = "id"; // lineage 12
+        var destination = components.Single(c => c.Id == "5");
+        var input = destination.Inputs.Single();
+        var upper = input.RefId + ".Columns[ID_1]";
+        var lower = input.RefId + ".Columns[id]";
+        var upperTarget = input.RefId + ".ExternalColumns[ID]";
+        var lowerTarget = input.RefId + ".ExternalColumns[id]";
+        input.InputColumns.Clear();
+        input.InputColumns.Add(new() { RefId = lower, Name = "id", LineageId = "12", ExternalMetadataColumnId = lowerTarget,
+            UnknownAttributes = { ["vendor"] = "original" } });
+        input.ExternalMetadataColumns.Clear();
+        input.ExternalMetadataColumns.Add(new() { RefId = lowerTarget, Name = "id", UnknownAttributes = { ["vendor"] = "lower" } });
+        input.ExternalMetadataColumns.Add(new() { RefId = upperTarget, Name = "ID", UnknownAttributes = { ["vendor"] = "upper" } });
+
+        // Add ID before the existing id mapping and reverse the order of the two imported external columns.
+        DataFlowComponentEdit[] edits =
+        [
+            new(source.Id, source.RefId, source.Name, source.ComponentClassId, null),
+            new(destination.Id, destination.RefId, destination.Name, destination.ComponentClassId, null,
+                InputDetails: [new(input.Id, input.Name, input.RefId,
+                    InputColumns: [new("ID", RefId: upper, LineageId: "10", ExternalMetadataColumnId: upperTarget),
+                        new("id", RefId: lower, LineageId: "12", ExternalMetadataColumnId: lowerTarget)],
+                    ExternalMetadataColumns: [new("ID", RefId: upperTarget), new("id", RefId: lowerTarget)])])
+        ];
+        for (var pass = 1; pass <= 2; pass++)
+        {
+            DataFlowPipelineEditor.MergePipelineEdits(package.Executables.Single(), edits, [new("P1", "P1", "Direct", output.RefId, input.RefId)]);
+            package = DtsxSerializer.Parse(DtsxSerializer.Write(package, DtsxSaveMode.CleanGit));
+            var saved = package.Executables.Single().DataFlow!.Components.Single(c => c.Id == destination.Id).Inputs.Single();
+            check(saved.InputColumns.Select(c => (c.RefId, c.LineageId, c.ExternalMetadataColumnId, c.UnknownAttributes.GetValueOrDefault("vendor")))
+                .SequenceEqual([(upper, "10", upperTarget, null), (lower, "12", lowerTarget, "original")]),
+                $"Save {pass} keeps the existing id column and its opaque metadata when ID is mapped first");
+            check(saved.ExternalMetadataColumns.Select(c => (c.RefId, c.UnknownAttributes.GetValueOrDefault("vendor")))
+                .SequenceEqual([(upperTarget, "upper"), (lowerTarget, "lower")]),
+                $"Save {pass} retains both case-sensitive external column identities and their opaque metadata");
+        }
     }
 
     private static void CheckAdoNetToolboxMetadata(Action<bool, string> check)
