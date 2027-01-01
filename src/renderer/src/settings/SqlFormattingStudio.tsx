@@ -89,6 +89,9 @@ function uniqueProfileName(base: string, taken: readonly SqlFormatProfile[], suf
   }
 }
 
+// Options unmounts the page on navigation. A returning Studio must load after that API's last pending save.
+const profileWriteTails = new WeakMap<object, Promise<void>>()
+
 const commaContextKeys = ['select', 'inList', 'ddl', 'fnArgs', 'values', 'set', 'procParams', 'struct', 'options', 'except'] as const
 const commaContextLabels: Record<typeof commaContextKeys[number], string> = {
   select: 'SELECT', inList: 'IN List', ddl: 'DDL', fnArgs: 'Function Arguments', values: 'VALUES', set: 'SET',
@@ -116,8 +119,8 @@ interface StudioRuleRowProps {
   readonly bqEnabled: boolean
   readonly modified: boolean
   /** `notice` says when the saved value is not the one typed. */
-  readonly onRuleChange: (key: SqlFormatRuleKey, next: unknown, notice?: string) => void
-  readonly onNotice: (message: string) => void
+  readonly onRuleChange: (key: SqlFormatRuleKey, next: unknown, notice?: string, field?: string) => void
+  readonly onNotice: (message: string, keyword?: boolean) => void
   readonly onToggleSplit: (key: SqlFormatRuleKey) => void
   readonly onResetRule: (key: SqlFormatRuleKey, button: HTMLElement) => void
   readonly onHoverEnter: (key: SqlFormatRuleKey) => void
@@ -257,7 +260,7 @@ const StudioRuleRow = memo(function StudioRuleRow({
                 type="checkbox"
                 disabled={disabled}
                 checked={targets[targetKey]}
-                onChange={event => onChange({ ...targets, [targetKey]: event.target.checked })}
+                onChange={event => onRuleChange(meta.key, event.target.checked, undefined, targetKey)}
               />
               <span>{identifierTargets[targetKey]}</span>
             </label>
@@ -277,7 +280,7 @@ const StudioRuleRow = memo(function StudioRuleRow({
                 data-control-size="dense"
                 disabled={disabled}
                 value={contexts[ctxKey] ?? 'inherit'}
-                onChange={event => onChange({ ...contexts, [ctxKey]: event.target.value })}
+                onChange={event => onRuleChange(meta.key, event.target.value, undefined, ctxKey)}
               >
                 {commaOverrideChoices.map(c => <option key={c.value} value={c.value}>{c.label}</option>)}
               </select>
@@ -293,23 +296,28 @@ const StudioRuleRow = memo(function StudioRuleRow({
       const commitKw = (raw: string) => {
         if (kwDraft === null) return
         const parsed: Record<string, 'preserve' | 'upper' | 'lower' | 'capitalize'> = {}
+        const skipped: string[] = []
         let count = 0
         for (const part of raw.split(',')) {
-          if (count >= 64) break
-          const [rawK, rawV] = part.split('=').map(s => s.trim())
-          if (!rawK || rawK.length > 32 || !/^[A-Za-z_]+$/.test(rawK)) continue
-          const lowerK = rawK.toLowerCase()
-          if (!isSafeRecordKey(lowerK)) continue
-          if (rawV === 'preserve' || rawV === 'upper' || rawV === 'lower' || rawV === 'capitalize') {
-            if (!(lowerK in parsed)) count++
-            parsed[lowerK] = rawV
+          if (!part.trim()) continue
+          const [key, casing, extra] = part.split('=').map(s => s.trim().toLowerCase())
+          if (extra !== undefined || !/^[a-z_]{1,32}$/.test(key) || !isSafeRecordKey(key)
+            || (count === 64 && !Object.hasOwn(parsed, key))
+            || (casing !== 'preserve' && casing !== 'upper' && casing !== 'lower' && casing !== 'capitalize')) {
+            skipped.push(part.trim())
+            continue
           }
+          if (!Object.hasOwn(parsed, key)) count++
+          parsed[key] = casing
         }
         setKwDraft(null)
+        const notice = skipped.length ? `Skipped ${skipped.join(', ')}. Use up to 64 keyword=casing pairs, such as in=upper.` : undefined
         const prevKeys = Object.keys(record)
         const nextKeys = Object.keys(parsed)
         const unchanged = prevKeys.length === nextKeys.length && nextKeys.every(k => record[k] === parsed[k])
-        if (!unchanged) onChange(parsed)
+        // Clearing the field removes the list. An unreadable edit must not clear it by accident.
+        onNotice(notice ?? '', true)
+        if (!unchanged && (!notice || count > 0)) onChange(parsed)
       }
       return (
         <input
@@ -376,7 +384,7 @@ const StudioRuleRow = memo(function StudioRuleRow({
               {renderScalarControl(
                 (rawValue as { tsql: unknown; bq: unknown }).tsql,
                 !enabled || !tsqlEnabled,
-                (next, notice) => onRuleChange(meta.key, { tsql: next, bq: (rawValue as { tsql: unknown; bq: unknown }).bq }, notice),
+                (next, notice) => onRuleChange(meta.key, next, notice, 'tsql'),
                 `${ui.label} (T-SQL)`,
                 'tsql'
               )}
@@ -386,7 +394,7 @@ const StudioRuleRow = memo(function StudioRuleRow({
               {renderScalarControl(
                 (rawValue as { tsql: unknown; bq: unknown }).bq,
                 !enabled || !bqEnabled,
-                (next, notice) => onRuleChange(meta.key, { tsql: (rawValue as { tsql: unknown; bq: unknown }).tsql, bq: next }, notice),
+                (next, notice) => onRuleChange(meta.key, next, notice, 'bq'),
                 `${ui.label} (BigQuery)`,
                 'bq'
               )}
@@ -602,7 +610,7 @@ export default function SqlFormattingStudio({ draft, theme, onDescribeRule }: Sq
   }, [])
   const [hoveredRule, setHoveredRule] = useState<SqlFormatRuleKey | null>(null)
   const [focusedRule, setFocusedRule] = useState<SqlFormatRuleKey | null>(null)
-  const [status, setStatus] = useState<{ readonly message: string; readonly failed?: true }>({ message: '' })
+  const [status, setStatus] = useState<{ readonly message: string; readonly failed?: true; readonly keyword?: boolean }>({ message: '' })
   const [detectEvidence, setDetectEvidence] = useState<string>('')
   const trustHeadingRef = useRef<HTMLDivElement>(null)
   const [trustPopoverOpen, setTrustPopoverOpen] = useState(false)
@@ -617,13 +625,13 @@ export default function SqlFormattingStudio({ draft, theme, onDescribeRule }: Sq
   const hasInitializedSelectionRef = useRef(false)
   const mountedRef = useRef(true)
 
-  const setStatusMessage = useCallback((message: string) => setStatus({ message }), [])
+  const setStatusMessage = useCallback((message: string, keyword?: boolean) => setStatus({ message, keyword }), [])
   const reportError = useCallback((message: string) => {
     setStatus({ message, failed: true })
     workbench?.notifications?.notify({ severity: 'error', message })
   }, [workbench])
   // A failure is about what was last tried, so it goes once something else is: another profile chosen, a new Import, Export or Detect.
-  const clearFailure = useCallback(() => setStatus(current => current.failed ? { message: '' } : current), [])
+  const clearFailure = useCallback(() => setStatus(current => current.failed || current.keyword ? { message: '' } : current), [])
 
   useEffect(() => {
     setConfirmingDelete(false)
@@ -633,6 +641,9 @@ export default function SqlFormattingStudio({ draft, theme, onDescribeRule }: Sq
     const api = window.varia?.formattingProfiles
     if (!api) return
     try {
+      const pending = profileWriteTails.get(api)
+      if (pending) await pending
+      if (!mountedRef.current) return
       const [stateRes, trustRes, folderRes] = await Promise.all([
         api.listState(),
         api.listTrustedFolders ? api.listTrustedFolders() : Promise.resolve({ ok: true as const, value: [] as readonly SqlTrustedFolderEntry[] }),
@@ -675,10 +686,13 @@ export default function SqlFormattingStudio({ draft, theme, onDescribeRule }: Sq
     return () => { mountedRef.current = false }
   }, [loadAll])
 
-  const allProfiles = useMemo(
-    () => allProfilesWithBuiltIns(profilesState.customProfiles),
-    [profilesState.customProfiles]
-  )
+  // Keep later edits visible while earlier saves return older snapshots of the profile list.
+  const [pendingProfiles, setPendingProfiles] = useState<ReadonlyMap<string, SqlFormatProfile>>(new Map())
+  const allProfiles = useMemo(() => {
+    const custom = new Map(profilesState.customProfiles.map(profile => [profile.id, profile]))
+    for (const [id, profile] of pendingProfiles) custom.set(id, profile)
+    return allProfilesWithBuiltIns([...custom.values()])
+  }, [profilesState.customProfiles, pendingProfiles])
 
   const selectedProfile = useMemo(
     () => allProfiles.find(p => p.id === selectedProfileId) ?? allProfiles[0],
@@ -686,6 +700,9 @@ export default function SqlFormattingStudio({ draft, theme, onDescribeRule }: Sq
   )
 
   const isBuiltIn = isBuiltInProfileId(selectedProfile.id)
+  // Blur and the next click can run before React draws the first change, including its automatic clone.
+  const editing = useRef(selectedProfile)
+  editing.current = selectedProfile
 
   const resolvedProfile = useMemo(() => {
     try {
@@ -739,7 +756,7 @@ export default function SqlFormattingStudio({ draft, theme, onDescribeRule }: Sq
     return Number.isFinite(raw) && raw >= 40 && raw <= 240 ? Math.trunc(raw) : undefined
   }, [draft])
 
-  const persistProfile = useCallback(async (profile: SqlFormatProfile, message?: string) => {
+  const persistProfile = useCallback(async (profile: SqlFormatProfile, message?: string, keepKeywordNotice = !message) => {
     let clean: SqlFormatProfile
     try {
       clean = stripNoOpOverrides(profile, allProfiles)
@@ -747,6 +764,12 @@ export default function SqlFormattingStudio({ draft, theme, onDescribeRule }: Sq
       reportError(error instanceof Error ? error.message : 'Failed to validate formatting profile.')
       return false
     }
+    const previous = editing.current.id
+    editing.current = clean
+    setSelectedProfileId(clean.id)
+    // A queued save must not hide the entries skipped on blur before the user sees them.
+    const reportSaved = () => setStatus(current => keepKeywordNotice && current.keyword && current.message
+      ? current : { message: message ?? `Saved profile "${clean.name}".` })
     const api = window.varia?.formattingProfiles
     if (!api) {
       setProfilesState(prev => ({
@@ -755,26 +778,44 @@ export default function SqlFormattingStudio({ draft, theme, onDescribeRule }: Sq
           ? prev.customProfiles.map(p => p.id === clean.id ? clean : p)
           : [...prev.customProfiles, clean]
       }))
-      setSelectedProfileId(clean.id)
-      if (message) setStatusMessage(message)
+      if (message) reportSaved()
       return true
     }
-    const res = await api.saveProfile(clean)
-    if (!mountedRef.current) return false
-    if (res.ok) {
-      setProfilesState(res.value)
-      setSelectedProfileId(clean.id)
-      setStatusMessage(message ?? `Saved profile "${clean.name}".`)
-      void workbench?.sqlFormatting?.refresh()
-      return true
-    }
-    reportError(res.error)
-    return false
+    setPendingProfiles(current => new Map(current).set(clean.id, clean))
+    const save = (profileWriteTails.get(api) ?? Promise.resolve()).then(async () => {
+      try {
+        const res = await api.saveProfile(clean)
+        if (!res.ok) throw new Error(res.error)
+        void workbench?.sqlFormatting?.refresh()
+        if (mountedRef.current) {
+          setProfilesState(res.value)
+          if (editing.current.id === clean.id) reportSaved()
+        }
+        return true
+      } catch (error) {
+        const failure = error instanceof Error ? error.message : 'Could not save the formatting profile.'
+        if (mountedRef.current) {
+          reportError(failure)
+          if (editing.current === clean) setSelectedProfileId(previous)
+        } else workbench?.notifications?.notify({ severity: 'error', message: failure })
+        return false
+      } finally {
+        if (mountedRef.current) setPendingProfiles(current => {
+          if (current.get(clean.id) !== clean) return current
+          const next = new Map(current)
+          next.delete(clean.id)
+          return next
+        })
+      }
+    })
+    profileWriteTails.set(api, save.then(() => {}))
+    return save
   }, [allProfiles, workbench, reportError])
 
   /** Clones a built-in profile automatically when edited, or edits the selected custom profile directly. */
   const mutateProfile = useCallback((mutator: (current: SqlFormatProfile) => SqlFormatProfile, notice?: string) => {
-    if (isBuiltIn) {
+    const selectedProfile = editing.current
+    if (isBuiltInProfileId(selectedProfile.id)) {
       const existingIds = new Set(allProfiles.map(p => p.id))
       const cloneId = slugifyProfileId(`${selectedProfile.name} Custom`, existingIds)
       // Migrate per-profile T|BQ split cache entries to the cloned profile ID so collapsing/re-expanding keeps BQ values (M5.2).
@@ -793,49 +834,53 @@ export default function SqlFormattingStudio({ draft, theme, onDescribeRule }: Sq
         overrides: {}
       }
       const next = mutator(cloned)
-      void persistProfile(next, `${notice ? notice + ' ' : ''}Created custom profile "${next.name}" extending ${selectedProfile.name}.`).then(saved => {
+      void persistProfile(next, `${notice ? notice + ' ' : ''}Created custom profile "${next.name}" extending ${selectedProfile.name}.`, !notice).then(saved => {
         if (saved && mountedRef.current) setAutoClonedProfile({ id: next.id, name: next.name })
       })
       return
     }
     const next = mutator(selectedProfile)
     void persistProfile(next, notice)
-  }, [isBuiltIn, allProfiles, selectedProfile, persistProfile])
+  }, [allProfiles, persistProfile])
+
+  const latestRules = useCallback(() => editing.current === selectedProfile
+    ? resolvedProfile : resolveProfile(editing.current.id, [...allProfiles, editing.current]), [selectedProfile, resolvedProfile, allProfiles])
 
   const handleToggleClass = (cls: StyleClass) => {
-    const currentVal = resolvedProfile.enabledClasses[cls]
+    const currentVal = latestRules().enabledClasses[cls]
     mutateProfile(profile => ({
       ...profile,
       enabledClasses: { ...profile.enabledClasses, [cls]: !currentVal }
     }))
   }
 
-  const handleRuleChange = useCallback((ruleKey: SqlFormatRuleKey, nextValue: unknown, notice?: string) => {
-    mutateProfile(profile => ({
-      ...profile,
-      overrides: { ...profile.overrides, [ruleKey]: nextValue }
-    }), notice)
-  }, [mutateProfile])
+  const handleRuleChange = useCallback((ruleKey: SqlFormatRuleKey, next: unknown, notice?: string, field?: string) => {
+    mutateProfile(profile => {
+      const value = field ? { ...latestRules().options[ruleKey] as Record<string, unknown>, [field]: next } : next
+      return { ...profile, overrides: { ...profile.overrides, [ruleKey]: value } }
+    }, notice)
+  }, [mutateProfile, latestRules])
 
   const handleToggleSplit = useCallback((ruleKey: SqlFormatRuleKey) => {
-    const currentValue = resolvedProfile.options[ruleKey] as DialectValue<unknown>
-    const nextValue = toggleRuleDialectSplit(selectedProfile.id, ruleKey, currentValue, splitCacheRef.current)
+    const profile = editing.current
+    const currentValue = latestRules().options[ruleKey] as DialectValue<unknown>
+    const nextValue = toggleRuleDialectSplit(profile.id, ruleKey, currentValue, splitCacheRef.current)
     handleRuleChange(ruleKey, nextValue)
-  }, [resolvedProfile.options, selectedProfile.id, handleRuleChange])
+  }, [latestRules, handleRuleChange])
 
   const handleResetRule = useCallback((ruleKey: SqlFormatRuleKey, button: HTMLElement) => {
     if (isBuiltIn) return
     // The button goes once the rule has its base value again, and among the modified rules its row goes too.
     focusBesideReset(button, '[data-rule]', '.sql-fmt-rules-pane', { leaves: modifiedOnly, otherwise: modifiedChipRef.current })
-    const next = resetRuleAgainstBase(selectedProfile, ruleKey, allProfiles)
+    const next = resetRuleAgainstBase(editing.current, ruleKey, allProfiles)
     void persistProfile(next, `Reset ${FORMAT_RULE_UI_BY_KEY[ruleKey].label} to base.`)
-  }, [isBuiltIn, selectedProfile, allProfiles, persistProfile, modifiedOnly])
+  }, [isBuiltIn, allProfiles, persistProfile, modifiedOnly])
 
   // Keep stable callback references for memoized rule rows so unrelated Studio state updates never re-render rows (SF7).
   const ruleActionsRef = useRef({ handleRuleChange, handleToggleSplit, handleResetRule })
   ruleActionsRef.current = { handleRuleChange, handleToggleSplit, handleResetRule }
-  const stableOnRuleChange = useCallback((key: SqlFormatRuleKey, next: unknown, notice?: string) => {
-    ruleActionsRef.current.handleRuleChange(key, next, notice)
+  const stableOnRuleChange = useCallback((key: SqlFormatRuleKey, next: unknown, notice?: string, field?: string) => {
+    ruleActionsRef.current.handleRuleChange(key, next, notice, field)
   }, [])
   const stableOnToggleSplit = useCallback((key: SqlFormatRuleKey) => {
     ruleActionsRef.current.handleToggleSplit(key)
@@ -892,7 +937,7 @@ export default function SqlFormattingStudio({ draft, theme, onDescribeRule }: Sq
     if (!renameText.trim() || isBuiltIn) return
     const name = uniqueProfileName(renameText, allProfiles.filter(profile => profile.id !== selectedProfile.id))
     dismiss()
-    await persistProfile({ ...selectedProfile, name }, `Renamed profile to "${name}".`)
+    await persistProfile({ ...editing.current, name }, `Renamed profile to "${name}".`)
   }
 
   const handleDeleteProfile = async () => {
@@ -904,6 +949,7 @@ export default function SqlFormattingStudio({ draft, theme, onDescribeRule }: Sq
     profileSelectRef.current?.focus()
     const deletedName = selectedProfile.name
     const deletedId = selectedProfile.id
+    await profileWriteTails.get(api)
     const res = await api.deleteProfile({ profileId: deletedId })
     if (!mountedRef.current) return
     if (res.ok) {
@@ -920,7 +966,7 @@ export default function SqlFormattingStudio({ draft, theme, onDescribeRule }: Sq
   const handleExtendsChange = (baseId: string) => {
     if (isBuiltIn) return
     const nextExtends = baseId === '' ? undefined : baseId
-    void persistProfile({ ...selectedProfile, extends: nextExtends }, `Updated base profile to ${baseId || 'Calm Pro defaults'}.`)
+    void persistProfile({ ...editing.current, extends: nextExtends }, `Updated base profile to ${baseId || 'Calm Pro defaults'}.`)
   }
 
   const handleImportProfile = async () => {
@@ -984,6 +1030,7 @@ export default function SqlFormattingStudio({ draft, theme, onDescribeRule }: Sq
       : scope === 'dialect'
         ? { scope: 'dialect' as const, dialect: dialect!, profileId }
         : { scope: 'connection' as const, connectionKey: activeConnectionKey!, profileId }
+    await profileWriteTails.get(api)
     const res = await api.setScopedDefault(req)
     if (!mountedRef.current) return
     if (res.ok) {

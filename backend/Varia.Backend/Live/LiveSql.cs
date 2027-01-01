@@ -102,7 +102,12 @@ internal static partial class LiveSql
     /// <summary>An SSISDB source whose connection could not open the catalog's database: its state and user access, read on
     /// a connection in the login's own database, and whether the login sees every database's row (VIEW ANY DATABASE). No row
     /// says there is no catalog only when it does: without the permission a login sees no row of a database it cannot open.</summary>
-    public const string CatalogState = "SELECT d.state, d.user_access, x.sees_all FROM (SELECT CONVERT(int, ISNULL(HAS_PERMS_BY_NAME(NULL, NULL, N'VIEW ANY DATABASE'), 0)) AS sees_all) AS x\n"
+    public const string CatalogState = "SELECT d.state, d.user_access, x.sees_all" + CatalogFrom;
+    // Resolve only the configured catalog on the login database. Do not wake a single-user
+    // database or take its sole slot just to decorate Object Explorer.
+    public const string CatalogAccess = "SELECT d.state, d.user_access, x.sees_all,"
+        + " CASE WHEN d.state = 0 AND d.user_access <> 1 THEN HAS_DBACCESS(d.name) ELSE 0 END AS can_open" + CatalogFrom;
+    private const string CatalogFrom = " FROM (SELECT CONVERT(int, ISNULL(HAS_PERMS_BY_NAME(NULL, NULL, N'VIEW ANY DATABASE'), 0)) AS sees_all) AS x\n"
         + "LEFT JOIN sys.databases AS d ON d.name = @catalog;";
 
     public const string OperationsProbe = "ssis.operations.list";
@@ -471,6 +476,7 @@ internal static partial class LiveSql
     public static List<string> Lint(string text)
     {
         var problems = new List<string>();
+        var catalogAccess = text == UncommittedPrologue + CatalogAccess;
         if (!text.StartsWith(UncommittedPrologue, StringComparison.Ordinal) && !text.StartsWith(CommittedPrologue, StringComparison.Ordinal)) problems.Add("does not start with a live prologue");
         // The prologue's own comment, which marks the statement as Varia's, is the one comment allowed, and only there.
         else text = text[OwnSql.Marker.Length..];
@@ -503,7 +509,11 @@ internal static partial class LiveSql
         if (names.Contains('#')) problems.Add("uses a temporary table");
         if (names.Contains("sp_executesql", StringComparison.OrdinalIgnoreCase)) problems.Add("runs dynamic SQL");
         foreach (Match match in ServerFiles().Matches(names)) problems.Add("reads server files through " + match.Value);
-        foreach (Match match in Wrappers().Matches(names)) problems.Add("calls " + match.Value + ", which does what the lint refuses");
+        foreach (Match match in Wrappers().Matches(names))
+        {
+            if (catalogAccess && match.Value == "HAS_DBACCESS") continue;
+            problems.Add("calls " + match.Value + ", which does what the lint refuses");
+        }
         foreach (Match match in Forbidden().Matches(code)) problems.Add("uses " + match.Value.ToUpperInvariant());
         // The statement after the prologue (whose SET options are the prologue's own): no number glued to a word, and no
         // statement kind but a read's.

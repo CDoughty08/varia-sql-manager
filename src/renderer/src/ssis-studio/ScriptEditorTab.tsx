@@ -2333,6 +2333,7 @@ export default function ScriptEditorTab({
                 {buildOutcome.runtimeDeployment && <span>Runtime: {buildOutcome.runtimeDeployment === 'selfContained' ? 'Self-Contained (win-x64)' : 'Framework-Dependent'}</span>}
               </div>
 
+              {buildOutcome.referenceNote && <p role="status">{buildOutcome.referenceNote}</p>}
               {buildOutcome.warnings.length > 0 && <div className="ssis-script-native-warnings" role="alert">
                 <div className="ssis-script-native-warnings-head">
                   <Icon name="warning" />

@@ -504,6 +504,28 @@ static class SsisScriptCodecChecks
                     AllowSyntheticStubs: true,
                     SearchLocalWindowsSql: false));
 
+            var requested = SsisTargetServerVersion.SqlServer2022;
+            SsisReferenceDiscoveryResult Pick(bool allowFallback, params string[] installed) =>
+                SsisReferenceAssemblyLocator.FindInstalled(requested, allowFallback, (_, band) =>
+                    installed.Contains(band) ? synthFound with { TargetBand = band }
+                        : new SsisReferenceDiscoveryResult(band, "windowsGac", [], ["Microsoft.SqlServer.ScriptTask"], false));
+            check(Pick(true, "17.0", "16.0") is { Complete: true, TargetBand: "16.0" }
+                && Pick(true, "15.0", "17.0") is { Complete: true, TargetBand: "17.0" }
+                && Pick(true, "15.0") is { Complete: true, TargetBand: "15.0" },
+                "Local Script Task reference discovery prefers the target and otherwise the newest installed Windows version");
+            var partial = synthFound with
+            {
+                Complete = false,
+                Resolved = synthFound.Resolved.Where(r => r.AssemblyName is "Microsoft.SqlServer.ManagedDTS" or "Microsoft.SqlServer.ScriptTask").ToList(),
+                Missing = ["Microsoft.SqlServer.PipelineHost"]
+            };
+            check(SsisReferenceAssemblyLocator.FindInstalled(requested, true, (version, band) =>
+                    version == requested ? partial : synthFound with { TargetBand = band }) == partial,
+                "Use the same ManagedDTS version as Run when a Script Task has its references but other components do not");
+            check(Pick(false, "17.0") is { Complete: false, TargetBand: "16.0" }
+                && Pick(true) is { Complete: false, TargetBand: "16.0" },
+                "Deployment and missing installations keep the requested SSIS reference version");
+
             check(synthFound.Complete
                 && synthFound.TargetBand == "16.0"
                 && synthFound.SourceKind == "configured"
@@ -552,6 +574,13 @@ static class SsisScriptCodecChecks
                         && winDiscovery.SourceKind == "windowsGac"
                         && winDiscovery.Resolved.All(r => r.PublicKeyToken == SsisReferenceAssemblyLocator.MicrosoftSsisPublicKeyToken),
                         "Windows local SQL/GAC discovery resolves all 5 SSIS 17.0 reference assemblies with PublicKeyToken=89845dcd8080cc91");
+
+                    var exact = SsisReferenceAssemblyLocator.Discover(requested);
+                    var local = SsisReferenceAssemblyLocator.Discover(requested, new SsisReferenceDiscoveryOptions(AllowInstalledFallback: true));
+                    var installed = exact.Resolved.Any(r => r.AssemblyName == "Microsoft.SqlServer.ManagedDTS");
+                    check(local.TargetBand == (installed ? "16.0" : "17.0")
+                        && local.Resolved.All(r => r.Version.StartsWith(local.TargetBand + ".", StringComparison.Ordinal)),
+                        "A local SQL Server 2022 script uses the installed SSIS 17.0 assemblies when SSIS 16.0 is unavailable");
 
                     var cacheRoot = Path.Combine(tempRoot, "local-cache");
                     var extracted = SsisReferenceAssemblyLocator.ExtractMetadataRefStubs(SsisTargetServerVersion.SqlServer2025, cacheRoot);

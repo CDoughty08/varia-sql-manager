@@ -380,7 +380,9 @@ export class IndexCompletionService extends SnapshotStore<Snapshot> implements D
             : read.site.kind === 'expression' && read.site.selectItemEnd ? selectAliasSite : undefined
         const kinds = { keyword: monaco.languages.CompletionItemKind.Keyword, function: monaco.languages.CompletionItemKind.Function }
         const after = rankKeywordsFirst(suggestions, kinds, read.word.typed, { followers: site?.followers, names: googleSqlNames, before: text.slice(Math.max(0, read.word.start - 4000), read.word.start), blocks: read.blocks })
-        appendDocumentWords(monaco, suggestions, { model, position, text, documents, wordBasedSuggestions: options.wordBasedSuggestions })
+        if (read.site.kind !== 'keywords') {
+          appendDocumentWords(monaco, suggestions, { model, position, text, documents, wordBasedSuggestions: options.wordBasedSuggestions })
+        }
         markListed(suggestions, googleSqlNames, {
           site,
           namesOnly: read.site.kind === 'object' || read.site.kind === 'member', typesOnly: read.site.kind === 'castType', quoted: read.word.quoted, keywordKind: kinds.keyword,
@@ -389,7 +391,7 @@ export class IndexCompletionService extends SnapshotStore<Snapshot> implements D
         watchSuggestFocus(monaco, model)
         return {
           incomplete: suggestions.length > 0 || list.incomplete || anyLoading || !!jumpAnswer?.truncated || jumpAnswer?.state === 'loading' || building,
-          suggestions
+          suggestions: read.site.kind === 'keywords' ? suggestions.filter(item => item.kind === kinds.keyword) : suggestions
         }
       },
       resolveCompletionItem: async (item, token) => this.resolveSuggestion(item, token)

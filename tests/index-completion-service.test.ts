@@ -217,7 +217,7 @@ function createFixture(options: {
   cleanups.push(() => service.dispose())
 
   async function completeAt(docId: string, sourceWithCaret: string, cancelToken?: Monaco.CancellationToken, context: Monaco.languages.CompletionContext = { triggerKind: 0 }) {
-    const caret = sourceWithCaret.indexOf('|')
+    const caret = sourceWithCaret.search(/\|(?!>)/)
     const text = sourceWithCaret.slice(0, caret) + sourceWithCaret.slice(caret + 1)
     const m = model(docId)
     m.edit(text)
@@ -259,7 +259,8 @@ function createFixture(options: {
 describe('IndexCompletionService', () => {
   it('mixes plain words into GoogleSQL completions and limits Open queries to the same language', async () => {
     let mode: 'off' | 'currentDocument' | 'matchingDocuments' = 'off'
-    const f = createFixture({ wordBasedSuggestions: () => mode })
+    const wordBasedSuggestions = vi.fn(() => mode)
+    const f = createFixture({ wordBasedSuggestions })
     f.documents.create('sql.sql', 'SELECT zebraSQL', 'master')
     f.documents.create('other.sql', 'SELECT zebraGoogle', 'sales', bqConnId)
     const tab = f.documents.create('query.sql', '', 'sales', bqConnId)
@@ -276,6 +277,23 @@ describe('IndexCompletionService', () => {
     expect(open.suggestions.find(s => s.insertText === 'zebracrossing')?.range).toMatchObject({
       insert: { startLineNumber: 2, endLineNumber: 2, startColumn: 8, endColumn: 11 }
     })
+    wordBasedSuggestions.mockClear()
+    const operators = (await f.completeAt(tab.id, 'FROM dataset.extendedOrders |> ext|')).suggestions.map(item => labelText(item.label))
+    expect(operators).toContain('EXTEND')
+    expect(operators).not.toContain('extendedOrders')
+    expect(wordBasedSuggestions).not.toHaveBeenCalled()
+  })
+
+  it('offers script names and pipe outputs in GoogleSQL and only pipe operators at the separator', async () => {
+    const f = createFixture()
+    const tab = f.documents.create('script.sql', '', 'sales', bqConnId)
+    const labels = async (sql: string) => (await f.completeAt(tab.id, sql)).suggestions.map(item => labelText(item.label))
+    expect(await labels('DECLARE total INT64 DEFAULT 0; SELECT tot|')).toContain('total')
+    expect(await labels('FROM orders |> EXTEND id * 2 AS dbl |> SELECT db|')).toContain('dbl')
+    expect(await labels('CREATE TEMP FUNCTION `daily cost`(x INT64) AS (x); SELECT `dai|`')).toContain('daily cost')
+    const operators = await labels('FROM orders |> |')
+    expect(operators).toContain('EXTEND')
+    for (const name of ['orders', 'id', 'COUNT']) expect(operators).not.toContain(name)
   })
 
   it('emits structured CompletionItemLabel without label.detail (F5)', async () => {

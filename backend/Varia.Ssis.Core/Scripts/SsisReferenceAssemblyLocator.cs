@@ -35,7 +35,8 @@ public sealed record SsisReferenceDiscoveryOptions(
     string? ConfiguredRefDir = null,
     string? LocalCacheRoot = null,
     bool AllowSyntheticStubs = false,
-    bool SearchLocalWindowsSql = true);
+    bool SearchLocalWindowsSql = true,
+    bool AllowInstalledFallback = false);
 
 /// <summary>
 /// Discovers SSIS reference assemblies (<c>15.0</c>/<c>16.0</c>/<c>17.0</c>) from a user-configured ref-stub
@@ -98,7 +99,7 @@ public static class SsisReferenceAssemblyLocator
         // 3. Windows local SQL Server GAC / DTS directories.
         if (opts.SearchLocalWindowsSql && OperatingSystem.IsWindows())
         {
-            var windowsResult = ProbeWindowsGacAndSql(targetVersion, band);
+            var windowsResult = FindInstalled(targetVersion, opts.AllowInstalledFallback, ProbeWindowsGacAndSql);
             if (windowsResult.Resolved.Count > 0)
             {
                 return windowsResult;
@@ -111,6 +112,25 @@ public static class SsisReferenceAssemblyLocator
             [],
             [.. CoreReferenceAssemblies],
             Complete: false);
+    }
+
+    // WindowsManagedDtsLocator treats ManagedDTS as installed even if other references are missing.
+    // Keep the host's version in that case. A Script Task may need only a subset of the assemblies.
+    internal static SsisReferenceDiscoveryResult FindInstalled(
+        SsisTargetServerVersion target, bool allowFallback,
+        Func<SsisTargetServerVersion, string, SsisReferenceDiscoveryResult> probe)
+    {
+        static bool Installed(SsisReferenceDiscoveryResult result) =>
+            result.Resolved.Any(r => r.AssemblyName.Equals("Microsoft.SqlServer.ManagedDTS", StringComparison.OrdinalIgnoreCase));
+        var requested = probe(target, target.ToAssemblyBand());
+        if (!allowFallback || Installed(requested)) return requested;
+        foreach (var version in Enum.GetValues<SsisTargetServerVersion>().Reverse())
+        {
+            if (version == target) continue;
+            var installed = probe(version, version.ToAssemblyBand());
+            if (Installed(installed)) return installed;
+        }
+        return requested;
     }
 
     /// <summary>
@@ -131,7 +151,8 @@ public static class SsisReferenceAssemblyLocator
         var bandDir = SsisPathGuard.ResolveContainedPath(canonicalCache, band);
         Directory.CreateDirectory(bandDir);
 
-        var discovery = Discover(targetVersion, sourceOptions ?? new SsisReferenceDiscoveryOptions(LocalCacheRoot: null));
+        // Never populate the requested version's cache with a different version's assemblies.
+        var discovery = Discover(targetVersion, sourceOptions is null ? null : sourceOptions with { AllowInstalledFallback = false });
         if (discovery.Resolved.Count == 0)
         {
             return discovery;
