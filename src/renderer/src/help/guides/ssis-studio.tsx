@@ -71,6 +71,7 @@ export default function SsisStudioGuide({ documentId }: GuideProps) {
       <p>If the Windows host stops repeatedly, choose <strong>Restart Windows Host</strong> on the Run Bar or in its <strong>More actions</strong> menu. Check the last run’s output before you run the package again. Restarting the host leaves the package stopped.</p>
       <p>A Conditional Split condition that returns NULL follows its error setting. To continue to the next condition instead, use a check such as <code>!ISNULL(Amount) &amp;&amp; Amount &gt; 0</code>. When using OLE DB Destination Fast Load, choose a decimal target for exact values. SQL Server float and real columns store approximate values.</p>
       <SsisCrossPlatformExecutionVisual />
+      <p>In <strong>Build &amp; Execution Output</strong>, check Data Flow row counts separately from task progress. On <strong>Local Windows</strong>, a task with <code>ForceExecutionResult</code> set to Failure shows <strong>Failed</strong> even if its package succeeds.</p>
       <SsisRunAndGanttVisual />
     </>,
     analyze: <>
