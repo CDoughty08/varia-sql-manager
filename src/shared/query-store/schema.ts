@@ -125,6 +125,8 @@ export interface QueryStoreIntervalPointDto {
 }
 
 export interface QueryStoreDetailDto {
+  /** Server time used to read the detail window. An active interval can end later. */
+  readonly asOf?: string
   readonly queryId: number
   readonly objectId: number
   readonly objectName?: string

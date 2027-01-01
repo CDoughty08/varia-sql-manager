@@ -95,7 +95,7 @@ Every newly opened solution, project, or standalone package starts in **Restrict
 | Local (`.NET` / Windows), Remote Windows & Hybrid Execution, Data Viewers, Validate & Windows SSIS editor | Blocked | Allowed |
 | Install/Pin `.varia-ssis-pkg.zip` Plugins, Load Plugin DLLs & Probe `externalTools` | Blocked (static view only) | Allowed |
 
-Trust is stored per **exact canonical folder path** and is never inherited by parent folders or newly referenced external sibling projects. Solution Explorer's notice and the status bar say when a folder is in Restricted Mode, and both offer **Trust folder**; in a narrow window the status bar shortens the solution's name (its tooltip has it whole), not the trust state; Solution Overview shows it in its **Workspace Trust** tile. With several solutions open, each untrusted one also has a warning button on its row. Click **Trust folder** (or **Revoke Folder Trust** from Solution Explorer's context menu) to change trust at any time. Trusting always asks first, naming the folder, with **Cancel** as the default answer. Once a folder is trusted, connection tests that were refused in Restricted Mode show as untested again.
+Trust is stored per **exact canonical folder path** and is never inherited by parent folders or newly referenced external sibling projects. For the active solution, select **Restricted Mode** on the status bar and choose **Trust Folder**. In a narrow window the solution name shortens and the trust state stays visible. Each untrusted solution also has a warning button on its row in Solution Explorer, even when only one solution is open. Solution Overview shows the state in its **Workspace Trust** tile. Use **Revoke Folder Trust** on the solution’s context menu to return to Restricted Mode. Trusting always asks first, naming the folder, with **Cancel** as the default answer. Once a folder is trusted, connection tests that were refused in Restricted Mode show as untested again.
 
 ---
 
@@ -167,6 +167,8 @@ The docked **Properties** pane inspects and edits properties across projects, pa
   brings its tab forward. When you open a closed package with edits in Properties, even from a search result,
   choose **Save** or **Don't Save** to open the tab. **Cancel** leaves it closed.
 - **Project `ProtectionLevel` cascade:** Upgrading a project's `ProtectionLevel` to a password-encrypted mode (`EncryptSensitiveWithPassword` or `EncryptAllWithPassword`) prompts for a write-only password (with optional OS Vault storage) and cascades the protection change consistently across member packages, connection managers, and `Project.params`.
+- Select **Encrypt and save connection passwords entered this session** to write those passwords into the project's encrypted `.conmgr` and `.dtsx` files. Leave it unchecked to keep them in memory only. The vault option remembers the project password separately.
+- With `DontSaveSensitive` or `ServerStorage`, saving a connection rewrites its file and can remove passwords from other connections in the same package. Varia lists the affected connections before saving or switching to either protection level. **Cancel** leaves the files unchanged.
 
 ### Packages changed outside Varia
 

@@ -1186,6 +1186,23 @@ try {
     dialog.showErrorBox = (title, message) => appendFileSync(file, title + ' ' + message)
   }, errors)
   const main = await application.browserWindow(page)
+  await showPage('Query Execution', 'SQL Server')
+  const timeout = field('Execution Time-Out')
+  const original = await timeout.inputValue()
+  const draft = original === '45' ? '60' : '45'
+  await timeout.fill(draft)
+  await main.evaluate(window => { window.focus(); setImmediate(() => window.close()) })
+  const keepDraft = dialog().getByRole('button', { name: 'Keep Editing', exact: true })
+  await expect(keepDraft).toBeFocused()
+  await keepDraft.click()
+  await expect(timeout).toHaveValue(draft)
+  await expect(dialog().getByRole('button', { name: 'Apply', exact: true })).toBeEnabled()
+  expect(page.isClosed()).toBe(false)
+  console.log('Options checks: Keep Editing cancels main-window shutdown with Execution Time-Out intact.')
+
+  // A clean, still-open native child exercises shutdown teardown with its field focused.
+  await timeout.fill(original)
+  await expect(dialog().getByRole('button', { name: 'Apply', exact: true })).toBeDisabled()
   const exited = application.waitForEvent('close', { timeout: 30000 })
   await main.evaluate(window => { setImmediate(() => window.close()) })
   if (mac) {

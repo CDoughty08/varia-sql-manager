@@ -57,7 +57,10 @@ internal static class SmoOptionsMapper
             NoFileGroup = !dto.ScriptFileGroups,
             DriForeignKeys = dto.ScriptForeignKeys,
             FullTextIndexes = dto.ScriptFullTextIndexes,
-            Indexes = dto.ScriptIndexes, ClusteredIndexes = dto.ScriptIndexes, NonClusteredIndexes = dto.ScriptIndexes, XmlIndexes = dto.ScriptIndexes,
+            // SMO's umbrella switch scripts both key constraints regardless of DriPrimaryKey and
+            // DriUniqueKeys. The individual index switches leave those choices to the DRI flags.
+            Indexes = dto.ScriptIndexes && dto.ScriptPrimaryKeys && dto.ScriptUniqueKeys,
+            ClusteredIndexes = dto.ScriptIndexes, NonClusteredIndexes = dto.ScriptIndexes, XmlIndexes = dto.ScriptIndexes,
             SpatialIndexes = dto.ScriptIndexes, ColumnStoreIndexes = dto.ScriptIndexes,
             NoTablePartitioningSchemes = !dto.ScriptPartitionSchemes, NoIndexPartitioningSchemes = !dto.ScriptPartitionSchemes,
             DriPrimaryKey = dto.ScriptPrimaryKeys,

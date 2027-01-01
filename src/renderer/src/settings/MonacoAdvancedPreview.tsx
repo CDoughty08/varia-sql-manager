@@ -2,7 +2,7 @@ import type { CSSProperties, ReactNode } from 'react'
 import type { ThemeState } from '../../../shared/theme/types'
 import { typeScale } from '../../../shared/theme/metrics'
 import { editorFontFamily } from '../fonts'
-import { previewLineHeight, sqlSyntaxCssVars, type OptionsDraft } from './options-form'
+import { previewFontFeatures, previewLineHeight, sqlSyntaxCssVars, type OptionsDraft } from './options-form'
 
 interface Props {
   readonly draft: OptionsDraft
@@ -30,7 +30,6 @@ export default function MonacoAdvancedPreview({ draft, theme, platform }: Props)
   const cursorWidth = Number(draft['textEditor.monaco.cursorWidth']) || 0
   const lineHeight = Number(draft['textEditor.monaco.lineHeight']) || 0
   const letterSpacing = Number(draft['textEditor.monaco.letterSpacing']) || 0
-  const ligatures = draft['textEditor.monaco.fontLigatures'] === true
   const viewWhitespace = draft['textEditor.sql.viewWhiteSpace'] === true
   const renderWhitespace = viewWhitespace ? 'all' : String(draft['textEditor.monaco.renderWhitespace'] ?? 'none')
   const rawRulerColumn = Number(draft['textEditor.monaco.rulerColumn'])
@@ -58,6 +57,7 @@ export default function MonacoAdvancedPreview({ draft, theme, platform }: Props)
   // The preview's text has the small size of styles.css, not the editor's: its lines keep the editor's ratio to it.
   const surfaceStyle: CSSProperties = {
     fontFamily: editorFontFamily,
+    fontFeatureSettings: previewFontFeatures(draft),
     lineHeight: `${previewLineHeight(typeScale.sm.size, lineHeight, platform)}px`,
     ...letterSpacing !== 0 ? { letterSpacing: `${Math.min(10, Math.max(-2, letterSpacing))}px` } : {}
   }
@@ -111,7 +111,7 @@ export default function MonacoAdvancedPreview({ draft, theme, platform }: Props)
     {
       n: 11,
       current: true,
-      content: <>{indent(true)}<span className="sql-kw">FROM</span>{sp('mid')}dbo<span className="sql-delimiter">.</span>Orders{sp('mid')}<span className="sql-kw">AS</span>{sp('mid')}{whl('o')}<span className={`monaco-preview-caret is-${cursorStyle} is-blink-${cursorBlinking}`} style={caretStyle} aria-hidden="true" />{sp('mid')}<span className="sql-kw">WHERE</span>{sp('mid')}{whl('o')}<span className="sql-delimiter">.</span>Status{sp('mid')}<span className="sql-op">{ligatures ? '≠' : '<>'}</span>{sp('mid')}<span className="sql-str">{'\'Void\''}</span>{sp('mid')}<span className="sql-kw sql-op">AND</span>{sp('mid')}{whl('o')}<span className="sql-delimiter">.</span>TotalAmount{sp('mid')}<span className="sql-op">{ligatures ? '≥' : '>='}</span>{sp('mid')}<span className="sql-num">100</span>{sp('trail')}{sp('trail')}</>
+      content: <>{indent(true)}<span className="sql-kw">FROM</span>{sp('mid')}dbo<span className="sql-delimiter">.</span>Orders{sp('mid')}<span className="sql-kw">AS</span>{sp('mid')}{whl('o')}<span className={`monaco-preview-caret is-${cursorStyle} is-blink-${cursorBlinking}`} style={caretStyle} aria-hidden="true" />{sp('mid')}<span className="sql-kw">WHERE</span>{sp('mid')}{whl('o')}<span className="sql-delimiter">.</span>Status{sp('mid')}<span className="sql-op">{'<>'}</span>{sp('mid')}<span className="sql-str">{'\'Void\''}</span>{sp('mid')}<span className="sql-op">AND</span>{sp('mid')}{whl('o')}<span className="sql-delimiter">.</span>TotalAmount{sp('mid')}<span className="sql-op">{'>='}</span>{sp('mid')}<span className="sql-num">100</span>{sp('trail')}{sp('trail')}</>
     },
     {
       n: 12,

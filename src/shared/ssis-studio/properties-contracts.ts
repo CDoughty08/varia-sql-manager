@@ -69,6 +69,8 @@ export interface SsisSaveProjectPropertiesInput {
   readonly password?: string
   /** When true alongside `password`, persists the password in the OS-backed SSIS Vault after save succeeds. */
   readonly rememberInVault?: boolean
+  /** Explicitly include passwords from this project's write-only connection slots in the encrypted files. */
+  readonly includeSessionPasswords?: boolean
   readonly properties?: Readonly<Record<string, string>>
   readonly requestId?: string
 }
@@ -140,6 +142,8 @@ export interface SsisStudioPropertiesMainMethods {
       readonly protectionLevel?: SsisProtectionLevel
       readonly cascadeProtectionLevel?: boolean
       readonly password?: string
+      readonly includeSessionPasswords?: boolean
+      readonly confirmedPasswordRemoval?: string
       readonly properties?: Readonly<Record<string, string>>
     }
     result: SsisSaveProjectPropertiesResult
@@ -510,9 +514,15 @@ export const ssisSaveProjectPropertiesSchema = z.object({
   cascadeProtectionLevel: z.boolean().optional(),
   password: z.string().max(ssisStudioLimits.maxPasswordChars).refine(s => !s.includes('\0'), 'Password contains NUL.').optional(),
   rememberInVault: z.boolean().optional(),
+  includeSessionPasswords: z.boolean().optional(),
   properties: projectPropertyRecordSchema.optional(),
   requestId: opaqueId.optional()
 }).strict()
+  .refine(
+    input => !input.includeSessionPasswords || (input.cascadeProtectionLevel === true && Boolean(input.password)
+      && (input.protectionLevel === 'EncryptSensitiveWithPassword' || input.protectionLevel === 'EncryptAllWithPassword')),
+    'Saving session passwords requires switching to password encryption.'
+  )
   .refine(
     input => !(input.rememberInVault === true && (!input.password || input.password.length === 0)),
     'rememberInVault requires a non-empty password.'
