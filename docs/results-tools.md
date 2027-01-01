@@ -65,8 +65,13 @@ to column commands in Tools > Options > Environment > Shortcuts.
 - **Copy** (`Ctrl+C` / `⌘C`) copies a single selected cell **raw** by default (retaining line breaks, tabs and leading/trailing spaces verbatim, replacing only NUL bytes with a space so the clipboard never truncates). Multi-cell selections follow **Line Breaks and Tabs When Copying Multiple Cells** (`queryResults.grid.copyMultiline` under Options › Query Results › SQL Server › Results to Grid: Replace with spaces, Quote for spreadsheets, or Retain verbatim (Raw)). **Copy with Headers** (`Ctrl+Shift+C` / `⇧⌘C`), and **Copy** when **Include column headers when copying results** is on, always flattens cells to tab-separated text so header-aligned pastes stay on one line per row. Overlapping non-aligned Ctrl-selected blocks are refused with a clear message (matching Excel) so cells are never silently duplicated; blocks sharing exact rows or exact columns still merge cleanly.
 - **Copy Raw** (under **Copy Special**) copies the current selection (one cell or many) without flattening line breaks or tabs inside cells.
 - **Copy Special** also offers **Copy as Quoted TSV (Excel)** (RFC-style double-quoted tab-separated fields so spreadsheets keep multiline cells inside one cell), **Copy as CSV** (RFC 4180), **Copy as JSON** (JSON array of row objects, one object per line), **Copy as SQL IN** / **Copy as SQL IN (Distinct)** (single-column selections formatted as dialect-aware `IN (...)` predicates, omitting `NULL`s cleanly), **Copy as INSERT INTO** (dialect-aware multi-row `INSERT INTO ... VALUES` statements using `#Name` or a clean fallback table name, chunked at 1,000 rows per statement for SQL Server), and **Copy as Markdown Table** (pipe/HTML-escaped GFM tables with numeric columns right-aligned).
-  In BigQuery, **Copy as INSERT INTO** uses typed JSON, interval, geography and range expressions and builds
-  typed arrays and structs from the grid's JSON values. Struct fields need simple names made of letters,
+  In SQL Server, SQL IN and INSERT INTO separate the date and time in `datetime` and `smalldatetime` with a
+  `T` so the session language cannot swap the day and month. INSERT INTO warns when a selection includes
+  `sql_variant`. Its non-NULL values become Unicode text. Cast them to the intended types before inserting.
+  In BigQuery, both commands include the NUMERIC or BIGNUMERIC type for whole numbers outside the INT64 range.
+  **Copy as INSERT INTO** uses typed JSON, interval, geography and range expressions and builds typed arrays
+  and structs from the grid's JSON values. It omits nested length, precision and scale from those constructors.
+  Struct fields need simple names made of letters,
   digits and underscores. For these types, if the value or type is cut short, or the type cannot be reconstructed (for example,
   a struct containing JSON where a JSON null and a SQL NULL look alike), Varia stops and names the column.
   Select other columns or convert that value to a scalar in the query before copying it.

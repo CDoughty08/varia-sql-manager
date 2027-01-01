@@ -37,6 +37,8 @@ internal static class TextChecks
         foreach (var (type, value, cut) in new[]
         {
             ("ARRAY<INT64>", "[1]", true), ("JSON", "{}", true), ("STRUCT<x INT64…", "{}", false),
+            ("ARRAY<STRING(2,1)>", "[]", false), ("ARRAY<NUMERIC(10,)>", "[]", false),
+            ("ARRAY<INT64(2)>", "[]", false), ("ARRAY<BYTES(x)>", "[]", false),
             ("ARRAY<INT64>", "[\"0); SELECT 1\"]", false), ("ARRAY<STRING>; SELECT 1", "[]", false),
             ("STRUCT<a INT64>", "{\"b\":1}", false), ("RANGE<UNKNOWN>", "[1, 2)", false)
         })

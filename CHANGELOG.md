@@ -71,6 +71,10 @@
 - In SSIS Studio, the Command Palette explains when a package must be open. Execute and Stop follow the active package and whether it is running.
 - In SSIS Studio, search the Command Palette for **tab** to find commands for switching and moving tabs. Their hints now refer to tabs too.
 - **Copy as INSERT INTO** now writes BigQuery JSON, arrays, structs, intervals, geography and ranges with their types. If a nested value cannot be copied safely, Varia names the column.
+- **Copy as INSERT INTO** and **Copy as SQL IN** keep the day and month in the right order for SQL Server `datetime` and `smalldatetime`, even on a day-first connection.
+- BigQuery **Copy as INSERT INTO** and **Copy as SQL IN** now include the type of whole NUMERIC and BIGNUMERIC values outside the INT64 range.
+- BigQuery **Copy as INSERT INTO** now accepts arrays and structs with length, precision or scale on their fields.
+- **Copy as INSERT INTO** warns when SQL Server `sql_variant` values lose their original types.
 - SSIS Studio now asks before closing a solution while a package is starting. Stopping it prevents a delayed launch from running after close or leaving a package stuck at **Starting**.
 - The SSIS script editor uses the same SSIS references as **Build Script** for Tier A tasks and components. With the matching references installed, valid starter scripts and generated wrappers open without false errors and `Dts.` offers completions.
 - **Build Script** can use another installed SSIS version for a local Tier A build. **Build Output** identifies that version or names the missing installation. The project and deployment targets stay unchanged.
