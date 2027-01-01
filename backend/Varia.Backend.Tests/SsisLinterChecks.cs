@@ -33,6 +33,7 @@ internal static class SsisLinterChecks
         CheckRule010TierANativeDependencies(check);
         CheckRule011LookupBestPractices(check);
         CheckRule012DisabledExecutables(check);
+        CheckRule013ExecuteSqlBindings(check);
         CheckLinterConfigOverridesAndCaps(check);
         CheckZeroSecretLeakage(check);
         await CheckBackendDiagnosticsHandlersAsync(check, json);
@@ -409,6 +410,37 @@ SELECT OrderId, 'SELECT * FROM fake' AS Note FROM dbo.Orders</property>
         var res = SsisPackageLinter.Lint(pkg);
         var hits = res.Diagnostics.Where(d => d.Code == "SSIS011").ToList();
         check(hits.Count == 2, $"SSIS011 flags both FullCache SELECT * and unconnected No Match Output (got {hits.Count})");
+    }
+
+    private static void CheckRule013ExecuteSqlBindings(Action<bool, string> check)
+    {
+        var sql = XNamespace.Get("www.microsoft.com/sqlserver/dts/tasks/sqltask");
+        XElement Binding(string name, string kind = "ParameterBinding") =>
+            new(sql + kind, new XAttribute(sql + "DtsVariableName", name));
+        var task = new DtsxExecutable
+        {
+            CreationName = "Microsoft.ExecuteSQLTask", ObjectName = "Count Customers", DtsId = "count",
+            Variables = [new() { ObjectName = "Local" }],
+            RawObjectData = new XElement(SsisNamespaces.Dts + "ObjectData", new XElement(sql + "SqlTaskData",
+                Binding("User::Package"), Binding("User::Handler"), Binding("Audit::Container"), Binding("User::Local"),
+                Binding("System::ErrorCode"), Binding("$Project::Name"), Binding("$Package::Id"),
+                Binding("User::Missing"), Binding("User::Sibling", "ResultBinding"), Binding("User::package"),
+                new XElement(sql + "ResultBinding", new XAttribute("Sensitive", "-1"), new XAttribute("DtsVariableName", "User::Secret"))))
+        };
+        var package = new DtsxPackage
+        {
+            ObjectName = "Example", Variables = [new() { ObjectName = "Package" }],
+            Executables = [new() { ObjectName = "Sequence", CreationName = "STOCK:SEQUENCE",
+                Variables = [new() { Namespace = "Audit", ObjectName = "Container" }],
+                Executables = [new() { ObjectName = "Other", CreationName = "STOCK:SEQUENCE", Variables = [new() { ObjectName = "Sibling" }] }],
+                EventHandlers = [new() { EventName = "OnError", Variables = [new() { ObjectName = "Handler" }], Executables = [task] }] }]
+        };
+        var problems = SsisPackageLinter.Lint(package).Diagnostics.Where(d => d.Code == "SSIS013").ToList();
+        check(problems.Count == 3 && problems.All(d => d.NodeId == "count" && d.Surface == "eventHandlers")
+            && problems.Any(d => d.Message.Contains("User::Missing", StringComparison.Ordinal))
+            && problems.Any(d => d.Message.Contains("User::package", StringComparison.Ordinal))
+            && problems.Any(d => d.Message.Contains("User::Sibling", StringComparison.Ordinal)),
+            "UI-677 Problems names missing parameter and result variables only in the task's visible scopes");
     }
 
     private static void CheckRule012DisabledExecutables(Action<bool, string> check)
