@@ -1,5 +1,5 @@
-import { card, union, type PlanLayout, type PlacedEdge, type PlacedNode, type PlacedStatement } from './geometry'
-import { tidyCenters } from './tidy'
+import { card, union, type PlanLayout, type PlacedEdge, type PlacedNode, type PlacedStatement } from './geometry.ts'
+import { tidyCenters } from './tidy.ts'
 
 export interface LayoutStatement { readonly id: string; readonly nodes: readonly { readonly id: string; readonly parentId: string | null; readonly index?: number }[] }
 
