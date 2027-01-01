@@ -232,6 +232,27 @@
       "save": []
     },
     {
+      "name": "BigQuery typed INSERT values and nested fields",
+      "columns": [
+        {"name": "d", "dataType": "DATE", "wire": "text", "sortKind": "date"},
+        {"name": "j", "dataType": "JSON", "wire": "text", "sortKind": "json"},
+        {"name": "arr", "dataType": "ARRAY<INT64>", "wire": "text", "sortKind": "json"},
+        {"name": "st", "dataType": "STRUCT<a INT64>", "wire": "text", "sortKind": "json"},
+        {"name": "span", "dataType": "INTERVAL", "wire": "text", "sortKind": "text"},
+        {"name": "g", "dataType": "GEOGRAPHY", "wire": "text", "sortKind": "text"},
+        {"name": "period", "dataType": "RANGE<DATE>", "wire": "text", "sortKind": "text"},
+        {"name": "items", "dataType": "ARRAY<STRUCT<label STRING, ok BOOL>>", "wire": "text", "sortKind": "json"}
+      ],
+      "rows": [
+        ["2026-01-01","{\"a\":1}","[\"1\",\"2\"]","{\"a\":\"1\"}","0-0 2 0:0:0","POINT(1 2)","[2026-01-01, UNBOUNDED)","[{\"label\":\"O'Neil\",\"ok\":true}]"],
+        [null,"null","[]","{\"a\":null}",null,null,null,"[]"]
+      ],
+      "copy": [
+        {"name": "sqlInsert BigQuery typed values", "format": "sqlInsert", "dialect": "bigquery", "headers": true, "eol": "lf", "parts": [{"rows": [[0, 1]], "columns": [[0, 7]]}], "expected": "INSERT INTO `dataset.table_name` (`d`, `j`, `arr`, `st`, `span`, `g`, `period`, `items`)\nVALUES\n('2026-01-01', JSON '{\"a\":1}', ARRAY<INT64>[1, 2], STRUCT<`a` INT64>(1), CAST('0-0 2 0:0:0' AS INTERVAL), ST_GEOGFROMTEXT('POINT(1 2)'), RANGE<DATE> '[2026-01-01, UNBOUNDED)', ARRAY<STRUCT<`label` STRING, `ok` BOOL>>[STRUCT<`label` STRING, `ok` BOOL>('O\\'Neil', TRUE)]),\n(NULL, JSON 'null', ARRAY<INT64>[], STRUCT<`a` INT64>(NULL), NULL, NULL, NULL, ARRAY<STRUCT<`label` STRING, `ok` BOOL>>[]);", "rows": 2, "truncatedCells": 0}
+      ],
+      "save": []
+    },
+    {
       "name": "Copy Special BigQuery: sqlIn, sqlInsert, JSON/STRUCT/ARRAY, FROM_HEX, BOOL, non-finite FLOAT64",
       "columns": [
         {"name": "id", "dataType": "INT64", "wire": "text", "sortKind": "integer"},
@@ -246,7 +267,7 @@
       ],
       "rows": [
         ["10", "a\\b", "true", {"hex": "CAFEBABE"}, "NaN", "{\"k\":\"v's\\n1\"}", "[\"a\",\"b\"]", "2025-02-01", "12345678901234567890123456789012345678.12345678901234567890123456789012345678"],
-        ["20", "c'd\ne\rf\tg\u0000h", "false", null, "Infinity", null, "[1,2]", "2025-02-02", "-99999999999999999999999999999999999999.99999999999999999999999999999999999999"],
+        ["20", "c'd\ne\rf\tg\u0000h", "false", null, "Infinity", null, "[\"1\",\"2\"]", "2025-02-02", "-99999999999999999999999999999999999999.99999999999999999999999999999999999999"],
         [null, "a\\b", null, {"hex": ""}, "-Infinity", "{}", "[]", null, null]
       ],
       "copy": [
@@ -256,7 +277,7 @@
         {"name": "sqlIn BigQuery FLOAT64 non-finite", "format": "sqlIn", "dialect": "bigquery", "headers": false, "eol": "lf", "parts": [{"rows": [[0, 2]], "columns": [[4, 4]]}], "expected": "IN (CAST('NaN' AS FLOAT64), CAST('Infinity' AS FLOAT64), CAST('-Infinity' AS FLOAT64))", "rows": 3, "truncatedCells": 0},
         {"name": "sqlIn BigQuery JSON", "format": "sqlIn", "dialect": "bigquery", "headers": false, "eol": "lf", "parts": [{"rows": [[0, 2]], "columns": [[5, 5]]}], "expected": "IN ('{\"k\":\"v\\'s\\\\n1\"}', '{}')", "rows": 3, "truncatedCells": 0, "nullsOmitted": 1},
         {"name": "sqlIn BigQuery 77-digit BIGNUMERIC", "format": "sqlIn", "dialect": "bigquery", "headers": false, "eol": "lf", "parts": [{"rows": [[0, 2]], "columns": [[8, 8]]}], "expected": "IN (12345678901234567890123456789012345678.12345678901234567890123456789012345678, -99999999999999999999999999999999999999.99999999999999999999999999999999999999)", "rows": 3, "truncatedCells": 0, "nullsOmitted": 1},
-        {"name": "sqlInsert BigQuery default fallback", "format": "sqlInsert", "dialect": "bigquery", "headers": true, "eol": "lf", "parts": [{"rows": [[0, 1]], "columns": [[0, 8]]}], "expected": "INSERT INTO `dataset.table_name` (`id`, `label`, `flag`, `payload`, `score`, `meta`, `tags`, `dt`, `amt`)\nVALUES\n(10, 'a\\\\b', TRUE, FROM_HEX('CAFEBABE'), CAST('NaN' AS FLOAT64), '{\"k\":\"v\\'s\\\\n1\"}', '[\"a\",\"b\"]', '2025-02-01', 12345678901234567890123456789012345678.12345678901234567890123456789012345678),\n(20, 'c\\'d\\ne\\rf\\tg\\x00h', FALSE, NULL, CAST('Infinity' AS FLOAT64), NULL, '[1,2]', '2025-02-02', -99999999999999999999999999999999999999.99999999999999999999999999999999999999);", "rows": 2, "truncatedCells": 0},
+        {"name": "sqlInsert BigQuery default fallback", "format": "sqlInsert", "dialect": "bigquery", "headers": true, "eol": "lf", "parts": [{"rows": [[0, 1]], "columns": [[0, 8]]}], "expected": "INSERT INTO `dataset.table_name` (`id`, `label`, `flag`, `payload`, `score`, `meta`, `tags`, `dt`, `amt`)\nVALUES\n(10, 'a\\\\b', TRUE, FROM_HEX('CAFEBABE'), CAST('NaN' AS FLOAT64), JSON '{\"k\":\"v\\'s\\\\n1\"}', ARRAY<STRING>['a', 'b'], '2025-02-01', 12345678901234567890123456789012345678.12345678901234567890123456789012345678),\n(20, 'c\\'d\\ne\\rf\\tg\\x00h', FALSE, NULL, CAST('Infinity' AS FLOAT64), NULL, ARRAY<STRING>['1', '2'], '2025-02-02', -99999999999999999999999999999999999999.99999999999999999999999999999999999999);", "rows": 2, "truncatedCells": 0},
         {"name": "sqlInsert BigQuery backtick escaping", "format": "sqlInsert", "dialect": "bigquery", "tableName": "proj.ds.bad`tbl", "headers": true, "eol": "lf", "parts": [{"rows": [[0, 0]], "columns": [[0, 1]]}], "expected": "INSERT INTO `proj.ds.bad\\`tbl` (`id`, `label`)\nVALUES\n(10, 'a\\\\b');", "rows": 1, "truncatedCells": 0}
       ],
       "save": []
