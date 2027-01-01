@@ -78,6 +78,7 @@
 - The SSISDB task timeline shows elapsed time in **This run** when the catalog recorded start and end events without task statistics.
 - SQL Server scripts reopened from **Query History** start in the original database. If SQL Server reports a different final database, the details show it too.
 - **Query History** checks the original connection and account before reopening SQL. Connections with the same display name can no longer redirect a query to a different server.
+- SQL Server error checking no longer flags names changed earlier in a migration by `sp_rename`, `ALTER SCHEMA … TRANSFER` or dynamic SQL.
 - Connecting to a server or refreshing Object Explorer no longer tries to sign in to a missing or inaccessible SSISDB for background status updates.
 - After a restart, entering an unsaved SQL login password in **Connect** reconnects the matching server in Object Explorer and its query tabs without adding a second server.
 - **Environment Matrix** removes a queued Create if another session created the variable. If your own Create succeeds and Bind fails, you can retry just the Bind even when you applied immediately after typing. Edits made while another server responds stay queued for review.

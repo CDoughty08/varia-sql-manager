@@ -862,6 +862,10 @@ Editor › Transact-SQL › IntelliSense › Enable error checking**.
   names), for `sys`/`INFORMATION_SCHEMA` when `SystemObjectsLeftOut`, for dynamic SQL (`EXEC`/`sp_executesql`), for
   pseudo-columns (`$IDENTITY`, `$ACTION`, `$node_id`, etc.), datepart arguments, `ORDER BY` select aliases, and tables
   created or altered earlier in the same script.
+- After `sp_rename` or `ALTER SCHEMA … TRANSFER`, Varia skips checks against the old and new object names for
+  the rest of the script, including later `GO` batches. A column rename affects its table. Dynamic `EXEC(…)`
+  and `sp_executesql` pause catalog checks for the target database unless the command text is a constant
+  `SELECT` without `INTO`. Syntax checks and checks against other databases continue.
 
 ### Refresh Local Cache
 

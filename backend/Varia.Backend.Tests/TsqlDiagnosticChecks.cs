@@ -150,6 +150,90 @@ internal static class TsqlDiagnosticChecks
             check(scriptCreatedAndAltered.Items.Count == 0,
                 "script-created schemas/tables and ALTER TABLE additions in the same script produce zero false positives");
 
+            var migrationCase = 0;
+            foreach (var (migration, query) in new[]
+            {
+                ("IF COL_LENGTH('dbo.Orders','Flag') IS NULL EXEC('ALTER TABLE dbo.Orders ADD Flag bit NULL');", "UPDATE dbo.Orders SET Flag = 1;"),
+                ("EXEC sp_rename 'dbo.Orders.Total', 'Amount', 'COLUMN';", "SELECT Amount FROM dbo.Orders;"),
+                ("EXEC sys.sp_rename @newname=N'Archived', @objname=N'[dbo].[Orders]', @objtype='OBJECT';", "SELECT Total FROM dbo.Archived;"),
+                ("ALTER SCHEMA sales TRANSFER dbo.Orders;", "SELECT Total FROM sales.Orders;"),
+                ("EXEC sys.sp_executesql @stmt = N'ALTER TABLE dbo.Orders ADD Flag bit';", "SELECT Flag FROM dbo.Orders;"),
+                ("EXEC (@sql);", "SELECT * FROM newSchema.NewTable;"),
+                ("EXEC sp_executesql @sql;", "SELECT t.Amount FROM dbo.Orders AS t;"),
+                ("EXEC(N'SELECT 1; ALTER TABLE dbo.Orders ADD Flag bit');", "SELECT Flag FROM dbo.Orders;"),
+                ("EXEC('SELECT 1 AS N INTO dbo.NewTable');", "SELECT N FROM dbo.NewTable;")
+            })
+            {
+                var after = Analyze(migration + "\nGO\n" + query, lookup);
+                check(after.Items.Count == 0 && !after.IsIncomplete, $"Migration does not use stale names across GO, case {++migrationCase}");
+            }
+            var renamed = Analyze("""
+                SELECT BeforeRename FROM dbo.Orders;
+                EXEC sp_rename 'dbo.Orders', 'Archived';
+                GO
+                SELECT UnknownOld FROM dbo.Orders;
+                SELECT UnknownNew FROM Archived;
+                SELECT StillWrong FROM dbo.Customers;
+                """, lookup);
+            check(renamed.Items.Count == 2 && Mentions(renamed, "BeforeRename") && Mentions(renamed, "StillWrong"),
+                "A rename affects only future references to either name, including an unqualified reference");
+            var moved = Analyze("""
+                ALTER SCHEMA sales TRANSFER OBJECT::dbo.Orders;
+                GO
+                SELECT UnknownOld FROM dbo.Orders;
+                SELECT UnknownNew FROM sales.Orders;
+                SELECT * FROM hr.Orders;
+                SELECT WrongCustomer FROM dbo.Customers;
+                """, lookup);
+            check(moved.Items.Count == 2 && HasCode(moved, "SQL208") && Mentions(moved, "WrongCustomer"),
+                "A transfer leaves other objects and schemas checked");
+            var quoted = Analyze("""
+                CREATE TABLE dbo.[Sales.Order] ([Order.No] int);
+                EXEC sp_rename N'[dbo].[Sales.Order].[Order.No]', N'Number', N'COLUMN';
+                GO
+                SELECT Number FROM dbo.[Sales.Order];
+                SELECT WrongTable FROM dbo.Orders;
+                """, lookup);
+            check(quoted.Items.Count == 1 && Mentions(quoted, "WrongTable"),
+                "A column rename respects quoted names and supersedes earlier CREATE TABLE metadata");
+            var caseSensitive = Analyze("EXEC sp_rename 'dbo.Item', 'Moved', 'OBJECT';\nSELECT * FROM dbo.Moved;\nSELECT * FROM dbo.moved;", lookup, "CasedDb");
+            check(caseSensitive.Items.Count == 1 && HasCode(caseSensitive, "SQL208"),
+                "Rename suppression follows the target database collation");
+            var dbScoped = Analyze("""
+                EXEC AnalyticsDB.sys.sp_executesql @stmt = @ddl;
+                SELECT StillWrong FROM dbo.Orders;
+                GO
+                USE AnalyticsDB;
+                SELECT FreshColumn FROM dbo.DailyRevenue;
+                SELECT * FROM dbo.FreshTable;
+                SELECT WrongInSales FROM Sales.dbo.Customers;
+                """, lookup);
+            check(dbScoped.Items.Count == 2 && Mentions(dbScoped, "StillWrong") && Mentions(dbScoped, "WrongInSales"),
+                "Dynamic SQL affects only its target database through GO and USE");
+            var knownReads = Analyze("""
+                EXEC('SELECT 1' + ' AS Value');
+                EXEC sys.sp_executesql N'/* read */ SELECT @id', N'@id int', @id = 1;
+                EXEC dbo.SomeProcedure @name = 'dbo.Orders';
+                EXEC sales.sp_executesql @custom;
+                EXEC sales.sp_rename @source, @destination;
+                GO
+                SELECT WrongAfterRead FROM dbo.Orders;
+                """, lookup);
+            check(knownReads.Items.Count == 1 && Mentions(knownReads, "WrongAfterRead"),
+                "Constant dynamic SELECT and ordinary calls leave catalog checks enabled");
+            var isolated = Analyze("""
+                CREATE PROCEDURE dbo.ApplyChanges AS
+                    EXEC (@ddl);
+                    SELECT DynamicColumn FROM dbo.Orders;
+                GO
+                SELECT OutsideProcedure FROM dbo.Orders;
+                """, lookup);
+            check(isolated.Items.Count == 1 && Mentions(isolated, "OutsideProcedure"),
+                "Defining a procedure does not execute its dynamic SQL in the caller");
+            var syntaxAfterExec = Analyze("EXEC(@sql);\nGO\nSELECT FROM dbo.Orders;", lookup);
+            check(syntaxAfterExec.Items.Count > 0 && !HasCode(syntaxAfterExec, "SQL207") && !HasCode(syntaxAfterExec, "SQL208"),
+                "Syntax checking continues after dynamic SQL");
+
             // 4. Collation fidelity (case-sensitive + Turkish/Azeri dotted-I)
             var csOk = Analyze("SELECT i.id, i.Id FROM dbo.Item AS i;", lookup, db: "CasedDb");
             var csBadTable = Analyze("SELECT * FROM dbo.item;", lookup, db: "CasedDb");
@@ -182,8 +266,6 @@ internal static class TsqlDiagnosticChecks
                 "SystemObjectsLeftOut suppresses catalog diagnostics on sys.* and INFORMATION_SCHEMA.*");
 
             var suppressionSql = """
-                EXEC (@dynamicSql);
-                EXECUTE sp_executesql N'SELECT * FROM dbo.NotReal';
                 SELECT $IDENTITY, $ROWGUID, $PARTITION.MyPf(OrderId), $node_id, $edge_id, $from_id, $to_id FROM dbo.Orders;
                 MERGE INTO dbo.Orders AS tgt USING dbo.Customers AS src ON tgt.CustomerId = src.CustomerId
                 WHEN MATCHED THEN UPDATE SET Total = 0
@@ -207,6 +289,8 @@ internal static class TsqlDiagnosticChecks
                 SELECT OrderId FROM dbo.Orders FOR JSON PATH;
                 SELECT NEXT VALUE FOR dbo.MySeq;
                 SELECT GETDATE() AT TIME ZONE 'UTC';
+                EXECUTE sp_executesql N'SELECT * FROM dbo.NotReal';
+                EXEC (@dynamicSql);
                 """;
             var suppressed = Analyze(suppressionSql, lookup);
             check(suppressed.Items.Count == 0,

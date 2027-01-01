@@ -651,8 +651,30 @@ internal static class TsqlDiagnosticService
             HashCode.Combine(inner.GetHashCode(obj.Schema), inner.GetHashCode(obj.Name));
     }
 
+    // A changed schema-qualified object may also be reached through the login's unknown default schema.
+    private sealed class CatalogChanges(IEqualityComparer<string> comparer, CatalogChanges? inherited = null)
+    {
+        private readonly HashSet<(string Schema, string Name)> qualified = new(new ObjectPairComparer(comparer));
+        private readonly HashSet<string> unqualified = new(comparer);
+        public bool UnknownDatabase { get; set; }
+        public CatalogChanges InModule() => new(comparer, this);
+
+        public void Mark(string? schema, string name)
+        {
+            if (qualified.Count >= MaxScriptObjects) { UnknownDatabase = true; return; }
+            qualified.Add((schema ?? "", name));
+            unqualified.Add(name);
+        }
+
+        public bool Affects(string? schema, string name) =>
+            UnknownDatabase || (schema is null ? unqualified.Contains(name)
+                : qualified.Contains((schema, name)) || qualified.Contains(("", name)))
+            || inherited?.Affects(schema, name) == true;
+    }
+
     private sealed class DbScriptObjects(IEqualityComparer<string> comparer)
     {
+        public CatalogChanges Changes { get; } = new(comparer);
         public HashSet<(string Schema, string Name)> CreatedObjects { get; } = new(new ObjectPairComparer(comparer));
         public Dictionary<(string Schema, string Name), ScriptLocalTable> CreatedTables { get; } = new(new ObjectPairComparer(comparer));
         public HashSet<(string Schema, string Name)> AlteredTables { get; } = new(new ObjectPairComparer(comparer));
@@ -744,6 +766,7 @@ internal static class TsqlDiagnosticService
         private int conditionalDepth;
         private int suppressColumnDepth;
         private BoundSource? triggerTableSource;
+        private Dictionary<DbScriptObjects, CatalogChanges>? moduleChanges;
 
         public BindingVisitor(
             IndexLookup? lookup,
@@ -971,7 +994,7 @@ internal static class TsqlDiagnosticService
                 RegisterParameters(parameters);
                 if (returnTable?.DeclareTableVariableBody is { } tvBody)
                     RegisterTableVariableBody(tvBody);
-                body?.Accept(this);
+                VisitModuleStatements(body);
             }
             finally
             {
@@ -994,7 +1017,7 @@ internal static class TsqlDiagnosticService
             var savedVars = new Dictionary<string, ScriptLocalTable>(tableVars, tableVars.Comparer);
             if (target?.Name is { } targetObj)
                 triggerTableSource = ResolveNamedTableReference(targetObj, alias: null, emitDiagnostics: false, fromSources: null);
-            try { body?.Accept(this); }
+            try { VisitModuleStatements(body); }
             finally
             {
                 triggerTableSource = previous;
@@ -1002,6 +1025,23 @@ internal static class TsqlDiagnosticService
                 foreach (var (k, v) in savedTemps) state.TempTables[k] = v;
                 tableVars = savedVars;
             }
+        }
+
+        private void VisitModuleStatements(StatementList? statements)
+        {
+            // Defining a routine or trigger does not execute its migrations in the outer script.
+            var previous = moduleChanges;
+            moduleChanges = [];
+            try { statements?.Accept(this); }
+            finally { moduleChanges = previous; }
+        }
+
+        private CatalogChanges ChangesFor(DbScriptObjects database)
+        {
+            if (moduleChanges is null) return database.Changes;
+            if (!moduleChanges.TryGetValue(database, out var changes))
+                moduleChanges.Add(database, changes = database.Changes.InModule());
+            return changes;
         }
 
         public override void ExplicitVisit(CreateSynonymStatement node) => RecordCreatedObject(node.Name);
@@ -1064,6 +1104,7 @@ internal static class TsqlDiagnosticService
                 if (!string.IsNullOrEmpty(dbName))
                 {
                     var targetSchema = NormalizePart(udt.Name?.SchemaIdentifier);
+                    if (ChangesFor(state.ForDatabase(dbName)).Affects(targetSchema, typeName)) return;
                     var targetDb = lookup.Database(dbName);
                     if (!CanCheckObjects(targetDb, targetSchema)) return;
                     var found = TsqlCompletionService.ResolveCatalogObject(lookup, dbName, targetSchema, typeName, TsqlCompletionService.TableTypeKinds, out _);
@@ -1112,8 +1153,86 @@ internal static class TsqlDiagnosticService
             finally { conditionalDepth--; }
         }
 
-        // Dynamic SQL: never emit false-positive catalog errors inside EXEC / sp_executesql.
-        public override void ExplicitVisit(ExecuteStatement node) { }
+        public override void ExplicitVisit(AlterSchemaStatement node)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (NormalizePart(node.ObjectName?.BaseIdentifier) is not { } name) return;
+            var changes = ChangesFor(state.ForDatabase(state.ActiveDatabase));
+            changes.Mark(NormalizePart(node.ObjectName?.SchemaIdentifier), name);
+            changes.Mark(NormalizePart(node.Name), name);
+        }
+
+        public override void ExplicitVisit(ExecuteSpecification node)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (lookup is null || node.LinkedServer is not null) return;
+            if (node.ExecutableEntity is ExecutableStringList batch)
+            {
+                var changes = ChangesFor(state.ForDatabase(state.ActiveDatabase));
+                if (changes.UnknownDatabase) return;
+                changes.UnknownDatabase = !batch.Strings.All(part => part is StringLiteral)
+                    || !IsConstantSelect(string.Concat(batch.Strings.Cast<StringLiteral>().Select(part => part.Value)));
+                return;
+            }
+            if (node.ExecutableEntity is not ExecutableProcedureReference procedure
+                || procedure.ProcedureReference?.ProcedureReference?.Name is not { ServerIdentifier: null } name
+                || NormalizePart(name.BaseIdentifier) is not { } procedureName) return;
+            if (NormalizePart(name.SchemaIdentifier) is { } schema && !schema.Equals("sys", StringComparison.OrdinalIgnoreCase)
+                && !schema.Equals("dbo", StringComparison.OrdinalIgnoreCase)) return;
+            var rename = procedureName.Equals("sp_rename", StringComparison.OrdinalIgnoreCase);
+            if (!rename && !procedureName.Equals("sp_executesql", StringComparison.OrdinalIgnoreCase)) return;
+            var target = ChangesFor(state.ForDatabase(NormalizePart(name.DatabaseIdentifier) ?? state.ActiveDatabase));
+            if (target.UnknownDatabase) return;
+            if (rename) MarkRename(procedure, target);
+            else if (Argument(procedure, 0, "@stmt") is not StringLiteral sql || !IsConstantSelect(sql.Value))
+                target.UnknownDatabase = true;
+        }
+
+        private bool IsConstantSelect(string sql) => TsqlScopeReader.RunOnBackgroundParseThread(() =>
+        {
+            // Only inspect literal text. A SELECT prefix can still hide another statement or a SELECT INTO.
+            var parser = new TSql180Parser(initialQuotedIdentifiers: true);
+            var tokens = parser.GetTokenStream(new StringReader(sql), out var lexErrors);
+            return lexErrors.Count == 0 && BoundedDiagnosticSyntax(tokens)
+                && parser.Parse(tokens, out var errors) is TSqlScript { Batches: [{ Statements: [SelectStatement { Into: null }] }] }
+                && errors.Count == 0;
+        }, cancellationToken);
+
+        private static ScalarExpression? Argument(ExecutableProcedureReference procedure, int position, string name) =>
+            procedure.Parameters.Count > position && procedure.Parameters[position].Variable is null
+                ? procedure.Parameters[position].ParameterValue
+                : procedure.Parameters.FirstOrDefault(p => string.Equals(p.Variable?.Name, name, StringComparison.OrdinalIgnoreCase))?.ParameterValue;
+
+        private void MarkRename(ExecutableProcedureReference procedure, CatalogChanges changes)
+        {
+            var kind = (Argument(procedure, 2, "@objtype") as Literal)?.Value;
+            if (kind is not null && !kind.Equals("COLUMN", StringComparison.OrdinalIgnoreCase)
+                && !kind.Equals("OBJECT", StringComparison.OrdinalIgnoreCase)) return;
+            var old = Argument(procedure, 0, "@objname") as StringLiteral;
+            // Parse the multipart identifier as SQL so a dot inside brackets never separates two parts.
+            var name = old is { Value.Length: > 0 and <= 776 }
+                ? TsqlScopeReader.RunOnBackgroundParseThread(() =>
+                {
+                    var parsed = new TSql180Parser(true).ParseSchemaObjectName(new StringReader(old.Value), out var errors);
+                    return errors.Count == 0 ? parsed : null;
+                }, cancellationToken)
+                : null;
+            if (name?.BaseIdentifier is null) { changes.UnknownDatabase = true; return; }
+            var schema = NormalizePart(name.SchemaIdentifier);
+            // For a column the final part is the old column, and the preceding parts identify its table.
+            if (kind is null || kind.Equals("COLUMN", StringComparison.OrdinalIgnoreCase))
+            {
+                if (schema is not null) changes.Mark(NormalizePart(name.DatabaseIdentifier), schema);
+                if (kind is not null) return;
+            }
+            if (Argument(procedure, 1, "@newname") is not StringLiteral { Value.Length: > 0 } replacement)
+            {
+                changes.UnknownDatabase = true;
+                return;
+            }
+            changes.Mark(schema, name.BaseIdentifier.Value);
+            changes.Mark(schema, Identifier.DecodeIdentifier(replacement.Value, out _));
+        }
 
         public override void ExplicitVisit(SelectStatement node)
         {
@@ -2039,6 +2158,8 @@ internal static class TsqlDiagnosticService
 
             // 3. Script-created tables / objects earlier in the same script (using target DB's collation).
             var dbState = state.ForDatabase(targetDb);
+            if (ChangesFor(dbState).Affects(schema, baseName))
+                return new BoundSource(exposure, alias is not null, objName, targetDb, schema, baseName, false, new HashSet<string>(comp), comp, aliasFrag);
             var createdPair = ScriptState.ObjectPair(schema, baseName);
             if (dbState.CreatedTables.TryGetValue(createdPair, out var createdTable))
             {
