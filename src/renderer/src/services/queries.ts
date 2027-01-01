@@ -947,7 +947,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
   }
   private scheduleTxnWarning(tabId: string, txn: TransactionIndicatorState | undefined): void {
     this.clearTxnWarningTimer(tabId)
-    if (this.disposed || !txn || (txn.tranState !== 'open' && txn.tranState !== 'uncommittable')) {
+    if (this.disposed || !txn || !hasActiveTransaction(txn, this.getConnection(txn.connectionId)?.providerId)) {
       if (!txn) this.txnWarnedOpenedAt.delete(tabId)
       return
     }
@@ -964,9 +964,12 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
       const current = snapshot?.transaction
       const doc = this.documents.get(tabId)
       if (!doc || snapshot?.running || !current || doc.connectionId !== current.connectionId || !this.connected(tabId)) return
-      if (current.tranState !== 'open' && current.tranState !== 'uncommittable') return
+      if (current.actionInFlight || !hasActiveTransaction(current, this.getConnection(current.connectionId)?.providerId)) return
       this.txnWarnedOpenedAt.set(tabId, openedAt)
-      this.notify?.(`${doc.name} has held an open transaction idle for ${minutes} ${minutes === 1 ? 'minute' : 'minutes'}. Commit or roll back in the TXN indicator.`)
+      const age = `${minutes} ${minutes === 1 ? 'minute' : 'minutes'}`
+      this.notify?.(current.tranState === 'unknown'
+        ? `${doc.name} may hold an open transaction. Check the TXN indicator.`
+        : `${doc.name} has held an open transaction idle for ${age}. Commit or roll back in the TXN indicator.`)
     }, delayMs)
     this.txnWarningTimers.set(tabId, timer)
   }
@@ -1049,7 +1052,11 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
       const msg = errorText(failure)
       if (!this.disposed && this.documents.get(tabId)?.connectionId === connectionId) {
         const after = this.getSnapshot()[tabId]
-        if (after?.transaction) this.update(tabId, { ...after, transaction: { ...after.transaction, actionInFlight: undefined, actionError: msg } })
+        if (after?.transaction) {
+          const updated = { ...after.transaction, actionInFlight: undefined, actionError: msg }
+          this.update(tabId, { ...after, transaction: updated })
+          this.scheduleTxnWarning(tabId, updated)
+        }
       }
       return msg
     }
@@ -2089,7 +2096,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     if (this.documents.get(tabId)?.connectionId === connection.id && this.connected(tabId)) {
       if (summary?.tranState !== undefined) {
         if (summary.tranState !== 'none') {
-          const openedAt = summary.tranOpenedAt ?? prevTabTxn?.tranOpenedAt
+          const openedAt = summary.tranOpenedAt ?? prevTabTxn?.tranOpenedAt ?? (bigQuery ? this.now() : undefined)
           liveTxn = {
             connectionId: connection.id,
             tranCount: summary.tranCount ?? (summary.tranState === 'open' ? 1 : 0),
@@ -2104,7 +2111,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
         if (bigQuerySession.info.transaction === 'open') {
           liveTxn = { connectionId: connection.id, tranCount: 1, tranState: 'open', xactState: 'committable', tranOpenedAt: prevTabTxn?.tranOpenedAt ?? this.now() }
         } else if (bigQuerySession.info.transaction === 'unknown') {
-          liveTxn = { connectionId: connection.id, tranCount: 0, tranState: 'unknown', xactState: 'unknown', ...prevTabTxn?.tranOpenedAt !== undefined ? { tranOpenedAt: prevTabTxn.tranOpenedAt } : {} }
+          liveTxn = { connectionId: connection.id, tranCount: 0, tranState: 'unknown', xactState: 'unknown', tranOpenedAt: prevTabTxn?.tranOpenedAt ?? this.now() }
         }
       } else if (fresh || attach?.adopt === false || preview || summary?.status === 'superseded') {
         liveTxn = prevTabTxn
