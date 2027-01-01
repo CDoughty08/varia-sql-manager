@@ -3,6 +3,7 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CommandService } from '../src/renderer/src/core/commands'
+import { windowCloseContribution } from '../src/renderer/src/contributions/shell'
 import { modalOpen } from '../src/renderer/src/core/modal'
 import { createFakeShortcutsService } from '../src/renderer/src/core/ShortcutsService.fake'
 import { ShortcutsProvider } from '../src/renderer/src/core/ShortcutsContext'
@@ -22,6 +23,7 @@ import type { ResolvedTheme, ThemePreference, ThemeSummary } from '../src/shared
 import { resolveBuiltin } from '../src/shared/theme/resolve'
 import { stylesheetRules } from './fixtures/css-rules'
 import { deferred } from './fixtures/documents'
+import { workbenchFixture } from './fixtures/workbench'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -416,6 +418,69 @@ describe('OptionsDialog & PropertyGrid fixes (H25, M18, M24, P13b)', () => {
 
   const treeItem = (id: string) => host.querySelector<HTMLElement>(`[role="treeitem"][data-page="${id}"]`)!
   const footerButton = (name: string) => [...host.querySelectorAll<HTMLButtonElement>('button')].find(item => item.textContent?.trim() === name)
+
+  it('asks before closing the main window with an Options draft and resumes shutdown only after Discard Changes', async () => {
+    const { settings, updateSettings } = await mountOptions('queryExecution.sqlServer.general')
+    const input = host.querySelector<HTMLInputElement>('input[data-setting="queryExecution.executionTimeout"]')!
+    await act(async () => { setInputValue(input, '15') })
+    const value = workbenchFixture()
+    const commands = new CommandService({ state: () => value.context.getState(), modalOpen: () => true })
+    const closeRegistration = windowCloseContribution({ ...value, settings, commands }, () => null)
+    const close = () => commands.execute('window.close', undefined, 'menu')
+    try {
+      let first!: Promise<boolean>, repeated!: Promise<boolean>
+      await act(async () => { first = close(); repeated = close() })
+      expect(value.api.closeWindow).not.toHaveBeenCalled()
+      expect(footerButton('Keep Editing')).toBeDefined()
+      await act(async () => { footerButton('Keep Editing')!.click() })
+      await Promise.all([first, repeated])
+      expect(value.api.closeWindowCancelled).toHaveBeenCalledTimes(1)
+      expect(settings.dialog.getSnapshot().open).toBe(true)
+      expect(input.value).toBe('15')
+      expect(value.api.closeWindow).not.toHaveBeenCalled()
+
+      // A normal Options close may already have put the same question on screen.
+      await act(async () => { footerButton('Cancel')!.click() })
+      let second!: Promise<boolean>
+      await act(async () => { second = close() })
+      expect(value.api.closeWindow).not.toHaveBeenCalled()
+      await act(async () => { footerButton('Discard Changes')!.click() })
+      await second
+      expect(settings.dialog.getSnapshot().open).toBe(false)
+      expect(updateSettings).not.toHaveBeenCalled()
+      expect(value.api.closeWindow).toHaveBeenCalledTimes(1)
+    } finally {
+      closeRegistration.dispose()
+      commands.dispose()
+      value.dispose()
+    }
+  })
+
+  it('cancels a pending main-window close on further edits, a save in progress or a dialog unmount', async () => {
+    const saved = deferred<void>()
+    const { settings } = await mountOptions('queryExecution.sqlServer.general', {
+      updateSettings: async () => { await saved.promise; return { ok: false, error: 'Disk full.' } }
+    })
+    expect(settings.pendingOptions).toBe(false)
+    const input = host.querySelector<HTMLInputElement>('input[data-setting="queryExecution.executionTimeout"]')!
+    await act(async () => { setInputValue(input, '15') })
+    let decision!: boolean | Promise<boolean>
+    await act(async () => { decision = settings.confirmOptionsClose() })
+    expect(footerButton('Keep Editing')).toBeDefined()
+    await act(async () => { setInputValue(input, '25') })
+    expect(await decision).toBe(false)
+    expect(footerButton('Keep Editing')).toBeUndefined()
+    expect(input.value).toBe('25')
+    await act(async () => { footerButton('Apply')!.click() })
+    expect(await settings.confirmOptionsClose()).toBe(false)
+    await act(async () => { saved.resolve() })
+    expect(host.textContent).toContain('Disk full.')
+    await act(async () => { decision = settings.confirmOptionsClose() })
+    expect(footerButton('Keep Editing')).toBeDefined()
+    await act(async () => { root.render(null) })
+    expect(await decision).toBe(false)
+    expect(settings.pendingOptions).toBe(false)
+  })
 
   it('keeps Options open on a malformed environment rule until the field is corrected', async () => {
     const { settings, updateSettings } = await mountOptions('queryExecution.safety')
