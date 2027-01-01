@@ -2837,7 +2837,8 @@ internal sealed record SsisStudioDataFlowOutputDetailDto(
     int? ExclusionGroup = null,
     List<SsisStudioDataFlowPropertyDto>? Properties = null,
     List<SsisStudioDataFlowColumnDetailDto>? OutputColumns = null,
-    List<SsisStudioDataFlowColumnDetailDto>? ExternalMetadataColumns = null);
+    List<SsisStudioDataFlowColumnDetailDto>? ExternalMetadataColumns = null,
+    string? ErrorRowDisposition = null);
 internal sealed record SsisStudioDataFlowComponentDto(
     string Id,
     string RefId,
