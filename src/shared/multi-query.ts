@@ -3642,6 +3642,90 @@ function validateBigQueryDeclareStatement(stmt: readonly BqSigToken[], starts: r
   return undefined
 }
 
+function isBqPipeName(t: BqSigToken | undefined): boolean {
+  return t?.token.kind === 'word' || t?.token.kind === 'quotedIdentifier'
+}
+
+function isBqPipeEnd(tokens: readonly BqSigToken[], i: number): boolean {
+  const t = tokens[i]
+  return !t || t.text === ')' || t.text === ']' || (t.text === '|' && tokens[i + 1]?.text === '>')
+}
+
+function isBqPipeOperand(t: BqSigToken | undefined): boolean {
+  return !!t && t.text !== ')' && t.text !== ']' && t.text !== '|' && t.text !== ','
+}
+
+// Keep this operator list in sync with GoogleSqlScanner.BlockedReadOnlyPipe.
+// The dry run still verifies the syntax and final statement type.
+function isBqReadPipe(tokens: readonly BqSigToken[], index: number): boolean {
+  let op = tokens[index]?.upper
+  let i = index + 1
+  // A mode prefix can introduce either a join or a set operation.
+  if (op === 'LEFT' || op === 'RIGHT' || op === 'FULL' || op === 'INNER' || op === 'CROSS' || op === 'OUTER') {
+    const mode = op
+    if ((mode === 'LEFT' || mode === 'RIGHT' || mode === 'FULL') && tokens[i]?.upper === 'OUTER') i++
+    op = tokens[i++]?.upper
+    if (op === 'JOIN') return mode !== 'OUTER' && isBqPipeOperand(tokens[i])
+    if (mode === 'RIGHT' || mode === 'CROSS' || (op !== 'UNION' && op !== 'INTERSECT' && op !== 'EXCEPT')) return false
+  }
+  switch (op) {
+    case 'DISTINCT': return isBqPipeEnd(tokens, i)
+    case 'ORDER':
+      if (tokens[i++]?.upper !== 'BY') return false
+      break
+    case 'UNION': case 'INTERSECT': case 'EXCEPT':
+      if (tokens[i]?.upper === 'ALL' || tokens[i]?.upper === 'DISTINCT') i++
+      break
+    // A pipe can change columns in the query result, never a table or script variable.
+    case 'DROP': case 'RENAME':
+      do {
+        if (!isBqPipeName(tokens[i++])) return false
+        if (op === 'RENAME') {
+          if (tokens[i]?.upper === 'AS') i++
+          if (!isBqPipeName(tokens[i++])) return false
+        }
+        if (tokens[i]?.text !== ',') return isBqPipeEnd(tokens, i)
+        i++
+      } while (i < tokens.length)
+      return false
+    case 'SET':
+      if (!isBqPipeName(tokens[i++]) || tokens[i++]?.text !== '=') return false
+      break
+    case 'AS': return isBqPipeName(tokens[i])
+    case 'SELECT': case 'EXTEND': case 'WHERE': case 'AGGREGATE': case 'JOIN':
+    case 'LIMIT': case 'TABLESAMPLE': case 'WITH': case 'PIVOT': case 'UNPIVOT': case 'MATCH_RECOGNIZE':
+      break
+    default: return false
+  }
+  return isBqPipeOperand(tokens[i])
+}
+
+// Inspect pipes at every depth, including CTEs and DECLARE defaults. Only a pipe
+// on the FROM query itself (possibly outside wrapping parentheses) qualifies it.
+function checkBqPipes(tokens: readonly BqSigToken[], from?: number): BqSigToken | undefined {
+  let depth = 0
+  let fromDepth = -1
+  let hasPipe = false
+  for (let i = 0; i < tokens.length; i++) {
+    const t = tokens[i]!
+    if (i === from) {
+      const source = tokens[i + 1]
+      if (!isBqPipeName(source) && !(source?.text === '(' && isBqPipeOperand(tokens[i + 2]))) return t
+      fromDepth = depth
+    }
+    if (t.text === '(' || t.text === '[') depth++
+    else if (t.text === ')' || t.text === ']') {
+      depth--
+      fromDepth = Math.min(fromDepth, depth)
+    } else if (t.text === '|' && tokens[i + 1]?.text === '>') {
+      if (t.token.end !== tokens[i + 1]!.token.start) return t
+      if (!isBqReadPipe(tokens, i + 2)) return tokens[i + 2] ?? t
+      if (depth === fromDepth) hasPipe = true
+    }
+  }
+  return from !== undefined && !hasPipe ? tokens[from] : undefined
+}
+
 function checkBigQueryReadOnly(sql: string): ReadOnlyViolation[] {
   const starts = lineStarts(sql)
   const rawTokens = scanGoogleSql(sql)
@@ -3649,6 +3733,11 @@ function checkBigQueryReadOnly(sql: string): ReadOnlyViolation[] {
   const pushViolation = (startOffset: number, endOffset: number, keyword: string, message: string) => {
     const span = spanAt(starts, startOffset, endOffset)
     violations.push({ ...span, keyword, message })
+  }
+
+  const blockPipe = (t: BqSigToken) => {
+    const kw = t.upper.slice(0, 64) || '|>'
+    pushViolation(t.token.start, t.token.end, kw, `Only read-only pipe operators are allowed in Cross-Engine BigQuery mode (found ${kw}).`)
   }
 
   // Step 1: Strict fail-closed lexing, printable ASCII punctuation check, single delimiter stack, and no nested `;`.
@@ -3730,9 +3819,15 @@ function checkBigQueryReadOnly(sql: string): ReadOnlyViolation[] {
   // Step 3: Validate zero or more leading DECLARE statements.
   let sIdx = 0
   while (sIdx < statements.length && statements[sIdx]![0]!.token.kind === 'word' && statements[sIdx]![0]!.upper === 'DECLARE') {
-    const declareViolation = validateBigQueryDeclareStatement(statements[sIdx]!, starts)
+    const declaration = statements[sIdx]!
+    const declareViolation = validateBigQueryDeclareStatement(declaration, starts)
     if (declareViolation) {
       violations.push(declareViolation)
+      return violations
+    }
+    const blocked = checkBqPipes(declaration)
+    if (blocked) {
+      blockPipe(blocked)
       return violations
     }
     sIdx++
@@ -3740,32 +3835,30 @@ function checkBigQueryReadOnly(sql: string): ReadOnlyViolation[] {
 
   if (sIdx === statements.length) {
     const firstDecl = statements[0]![0]!
-    pushViolation(firstDecl.token.start, firstDecl.token.end, 'DECLARE', 'Cross-Engine BigQuery requires a SELECT or WITH statement after DECLARE.')
+    pushViolation(firstDecl.token.start, firstDecl.token.end, 'DECLARE', 'Cross-Engine BigQuery requires a SELECT or read-only FROM pipe query after DECLARE.')
     return violations
   }
 
-  // Step 4: Validate the single SELECT / WITH ... SELECT statement.
+  // Step 4: Resolve the single query after any WITH clause, then check all pipe stages.
   const queryStmt = statements[sIdx]!
   let firstIdx = 0
-  while (firstIdx < queryStmt.length && queryStmt[firstIdx]!.token.kind === 'punctuation' && queryStmt[firstIdx]!.text === '(') firstIdx++
-  const first = queryStmt[firstIdx]
-  if (!first) {
-    const openTok = queryStmt[0]!
-    pushViolation(openTok.token.start, openTok.token.end, openTok.text, `Only a single SELECT or WITH statement (with optional leading DECLARE statements) is allowed in Cross-Engine BigQuery mode (found ${openTok.text}).`)
-  } else if (first.token.kind !== 'word' || (first.upper !== 'SELECT' && first.upper !== 'WITH')) {
-    const kw = first.token.kind === 'word' ? first.upper : first.text
-    pushViolation(first.token.start, first.token.end, kw, `Only a single SELECT or WITH statement (with optional leading DECLARE statements) is allowed in Cross-Engine BigQuery mode (found ${kw}).`)
-  } else if (first.upper === 'WITH') {
-    const resolved = resolveBigQueryWithMain(queryStmt, firstIdx)
-    if (resolved.verb !== 'SELECT') {
-      const targetTok = resolved.token ?? first
-      pushViolation(targetTok.token.start, targetTok.token.end, resolved.verb, `Only a single SELECT or WITH ... SELECT statement (with optional leading DECLARE statements) is allowed in Cross-Engine BigQuery mode (found ${resolved.verb}).`)
-    }
+  while (queryStmt[firstIdx]?.text === '(') firstIdx++
+  const first = queryStmt[firstIdx] ?? queryStmt[0]!
+  const main = first.upper === 'WITH' ? resolveBigQueryWithMain(queryStmt, firstIdx).index ?? firstIdx : firstIdx
+  const verb = queryStmt[main] ?? first
+  const from = verb.upper === 'FROM' ? main : undefined
+  const blocked = verb.upper === 'SELECT' || from !== undefined ? checkBqPipes(queryStmt, from) : verb
+  if (blocked === verb) {
+    const kind = verb.token.kind
+    const kw = kind === 'string' ? 'string literal' : kind === 'quotedIdentifier' ? 'quoted identifier' : (verb.upper || verb.text).slice(0, 64)
+    pushViolation(verb.token.start, verb.token.end, kw, `Only a single SELECT or read-only FROM pipe query (optionally preceded by DECLARE and WITH) is allowed in Cross-Engine BigQuery mode (found ${kw}).`)
+  } else if (blocked) {
+    blockPipe(blocked)
   }
 
   for (let extraIdx = sIdx + 1; extraIdx < statements.length; extraIdx++) {
     const extra = statements[extraIdx]![0]!
-    pushViolation(extra.token.start, extra.token.end, 'MULTI_STATEMENT', 'Cross-Engine BigQuery supports optional leading DECLARE statements followed by a single SELECT or WITH statement.')
+    pushViolation(extra.token.start, extra.token.end, 'MULTI_STATEMENT', 'Cross-Engine BigQuery supports optional leading DECLARE statements followed by a single SELECT or read-only FROM pipe query.')
   }
 
   return violations
