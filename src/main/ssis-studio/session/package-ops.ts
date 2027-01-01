@@ -292,7 +292,7 @@ export class SsisPackageOps {
     return { ...props, projectId: rec.handle.id }
   }
 
-  async saveProjectProperties(input: SsisSaveProjectPropertiesInput): Promise<SsisSaveProjectPropertiesResult> {
+  async saveProjectProperties(input: SsisSaveProjectPropertiesInput, confirmedPasswordRemoval?: string): Promise<SsisSaveProjectPropertiesResult> {
     const { solution, record: rec } = this.host.requireProjectWithSolution(input.projectId)
     const saved = await this.host.requestBackend('ssisStudio.saveProjectProperties', {
       solutionSessionId: solution.solutionSessionId,
@@ -305,6 +305,8 @@ export class SsisPackageOps {
       ...(input.activeConfiguration !== undefined ? { activeConfiguration: input.activeConfiguration } : {}),
       ...(input.protectionLevel !== undefined ? { protectionLevel: input.protectionLevel } : {}),
       ...(input.cascadeProtectionLevel !== undefined ? { cascadeProtectionLevel: input.cascadeProtectionLevel } : {}),
+      ...(input.includeSessionPasswords ? { includeSessionPasswords: true } : {}),
+      ...(confirmedPasswordRemoval ? { confirmedPasswordRemoval } : {}),
       ...(input.password !== undefined ? { password: input.password } : {}),
       ...(input.properties !== undefined ? { properties: input.properties } : {})
     }, input.requestId)

@@ -275,6 +275,7 @@ export interface SsisStudioConnectionMainMethods {
       readonly secretSlotOwnerId?: string
       readonly propertyExpressions: readonly SsisPropertyExpressionView[]
       readonly baseSha256?: string
+      readonly confirmedPasswordRemoval?: string
     }
     result: BackendSsisSaveConnectionResult
   }
@@ -289,6 +290,7 @@ export interface SsisStudioConnectionMainMethods {
       readonly packageRelativePath?: string
       readonly dtsId?: string
       readonly relativePath?: string
+      readonly confirmedPasswordRemoval?: string
     }
     result: BackendSsisDeleteConnectionResult
   }
@@ -304,6 +306,7 @@ export interface SsisStudioConnectionMainMethods {
       readonly targetPackageRelativePath?: string
       readonly dtsId?: string
       readonly relativePath?: string
+      readonly confirmedPasswordRemoval?: string
     }
     result: BackendSsisSaveConnectionResult
   }
