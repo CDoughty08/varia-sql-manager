@@ -279,6 +279,10 @@ In-memory BOOL columns order false before true when they sort, filter between va
 
 ### Scripts
 
+A Read-Only tab checks every pipe operator before sending the script, including pipes in later statements and
+subqueries. You can pass rows to a table function with `|> CALL`. Standalone procedure calls, writes and
+unrecognized pipe operators are blocked.
+
 A multi-statement script runs as one parent job whose statements are child jobs. Between polls (every 2 s) the backend
 lists the parent's new children (`jobs.list` with `parentJobId`, newest first, so paging stops at the first child it has
 read) and reads each finished one in statement order. The listing uses `projection=full`: the minimal projection leaves

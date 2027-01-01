@@ -174,6 +174,9 @@ internal static class MultiQueryBigQueryChecks
         foreach (var sql in new[]
         {
             "FROM sales.orders |> SELECT id |> LIMIT 5",
+            "FROM sales.orders |> SELECT id |> CALL sales.p()",
+            "SELECT 1 |> CALL p()", "SELECT (FROM t |> CALL p())",
+            "WITH c AS (FROM t |> cAlL `my-project.ds.f`(1) AS a |> CALL ds.g('x')) SELECT * FROM c",
             "((from `sales.orders` |> /* comment */ select id)) ; -- |> DELETE",
             "(FROM orders) |> WHERE id > 1 |> ORDER BY id",
             "WITH t AS (SELECT 1 AS id) FROM t |> EXTEND id + 1 AS next_id |> DROP id |> RENAME next_id AS id",
@@ -202,6 +205,8 @@ internal static class MultiQueryBigQueryChecks
         var script = GoogleSqlScanner.InspectReadOnlySelect(
             "DECLARE n INT64 DEFAULT (FROM t |> AGGREGATE COUNT(*) AS total); DECLARE m INT64 DEFAULT 2; FROM t |> WHERE id < n + m;");
         check(script.Allowed && script.HasDeclarePrefix, $"Read-only pipes preserve DECLARE script handling: {script}");
+        check(GoogleSqlScanner.IsReadOnlySelect("DECLARE n INT64 DEFAULT (FROM t |> CALL p()); SELECT n"),
+            "A DECLARE default can use a pipe table function");
 
         foreach (var sql in new[]
         {
@@ -222,8 +227,9 @@ internal static class MultiQueryBigQueryChecks
             "FROM t |> OUTER JOIN u USING(id)", "FROM t |> OUTER DELETE FROM t",
             "FROM t |> SOMETHING id", "FROM t |> `SELECT` *", "FROM t |> INSERT INTO t", "FROM t |> EXPORT DATA",
             "FROM t |> DROP TABLE ds.orders", "FROM t |> SET @@dataset_id = 'x'",
-            "SELECT 1 |> CALL p()", "SELECT (FROM t |> CALL p())", "WITH x AS (SELECT 1 |> DELETE) SELECT * FROM x",
-            "DECLARE n INT64 DEFAULT (FROM t |> CALL p()); SELECT n",
+            "SELECT 1 |> CALL", "SELECT 1 |> CALL f", "SELECT 1 |> CALL .f()", "SELECT 1 |> CALL ds.()",
+            "SELECT 1 |> CALL p(); CALL ds.p()", "SELECT (FROM t |> CALL f() |> INSERT INTO t)",
+            "WITH x AS (SELECT 1 |> DELETE) SELECT * FROM x", "DECLARE n INT64 DEFAULT (FROM t |> CALL p() |> WRITE); SELECT n",
             "DECLARE n INT64 DEFAULT (SELECT 1 |> WRITE t); FROM t |> SELECT n"
         })
             check(!GoogleSqlScanner.IsReadOnlySelect(sql), $"Read-only pipes refuse {sql}");
@@ -1201,10 +1207,10 @@ internal static class MultiQueryBigQueryChecks
             $"CrossEngineRunner passes valid T-SQL + BigQuery SELECT dry-run: {res5}");
 
         var beforePipes = bq.DryRuns.Count;
-        var unsafePipe = await cross.ValidatePreflightAsync("SELECT 1", 1, "SELECT 1\n|> CALL p()", 10, [bqTarget], CancellationToken.None);
+        var unsafePipe = await cross.ValidatePreflightAsync("SELECT 1", 1, "SELECT 1\n|> INSERT INTO t", 10, [bqTarget], CancellationToken.None);
         check(!unsafePipe.Passed && unsafePipe.ErrorCode == "READ_ONLY_VIOLATION" && unsafePipe.Line == 11 && bq.DryRuns.Count == beforePipes,
-            "CrossEngineRunner rejects a CALL pipe on the correct editor line before making a request");
-        const string pipeSql = "FROM sales.orders |> SELECT id |> LIMIT 5";
+            "CrossEngineRunner rejects a write pipe on the correct editor line before making a request");
+        const string pipeSql = "FROM sales.orders |> SELECT id |> CALL sales.p() |> LIMIT 5";
         var safePipe = await cross.ValidatePreflightAsync("SELECT 1", 1, pipeSql, 10, [bqTarget], CancellationToken.None);
         check(safePipe.Passed && bq.DryRuns.Count == beforePipes + 1, "CrossEngineRunner still dry-runs a read-only FROM pipeline");
         dryRunStatementType = "INSERT";

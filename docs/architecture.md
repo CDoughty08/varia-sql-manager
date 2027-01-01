@@ -521,7 +521,8 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
   `checkBigQueryReadOnly` and `GoogleSqlScanner.InspectReadOnlySelect` in sync. They allow one `SELECT` or
   read-only `FROM` pipe query, optionally preceded by `DECLARE` statements and `WITH`. A leading `FROM` requires
   a `|>` stage on the main query. Check operators at every depth, including in declaration defaults. Allow
-  `SET` and `DROP` only as pipe column transformations. Reject `CALL`, writes and unknown pipe operators.
+  `SET` and `DROP` only as pipe column transformations and `|> CALL` only for table functions. Reject standalone
+  `CALL`, writes and unknown pipe operators. Apply the same operator check to each statement on a Read-Only tab.
   The BigQuery dry run still requires `statementType == "SELECT"` or `"SCRIPT"` with a verified `DECLARE`
   prefix. Audit top-level and child jobs for `READ_ONLY_VIOLATION`. Exclude `EXPRESSION` children only
   when counting and processing results.
