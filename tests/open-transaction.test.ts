@@ -264,6 +264,65 @@ describe('QueryService transaction lifecycle, lazy inspect, and idle warning', (
     expect(h.service.getSnapshot()[h.tab.id]?.bigQuerySession?.info.transaction).toBe('none')
   })
 
+  it.each(['bigquery', 'sqlserver'] as const)('warns once about an uncertain BigQuery transaction, excluding an unavailable SQL Server observer (%s)', async providerId => {
+    vi.useFakeTimers()
+    const h = setupQueryService({ providerId, warningMinutes: 1 })
+    const unknown = () => makeQueryResult({ tranCount: 0, tranState: 'unknown', xactState: 'unknown' })
+    h.executeSpy.mockResolvedValue({ ok: true, value: unknown() })
+    await h.service.execute(h.tab.id)
+    h.advanceClock(30_000)
+    await vi.advanceTimersByTimeAsync(30_000)
+    await h.service.execute(h.tab.id)
+    expect(h.notifySpy).not.toHaveBeenCalled()
+    h.advanceClock(30_000)
+    await vi.advanceTimersByTimeAsync(30_000)
+    h.service.reconcileTransactionWarnings()
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(h.notifySpy).toHaveBeenCalledTimes(providerId === 'bigquery' ? 1 : 0)
+    if (providerId === 'bigquery') expect(h.notifySpy).toHaveBeenCalledWith(expect.stringContaining('may hold an open transaction'))
+  })
+
+  it('re-arms the warning if a rollback request fails while the idle warning is due', async () => {
+    vi.useFakeTimers()
+    const h = setupQueryService({ providerId: 'bigquery', warningMinutes: 1 })
+    h.executeSpy.mockResolvedValueOnce({ ok: true, value: makeQueryResult({ tranCount: 0, tranState: 'unknown', xactState: 'unknown' }) })
+    await h.service.execute(h.tab.id)
+    let reject!: (error: Error) => void
+    h.actionSpy.mockImplementationOnce(() => new Promise((_, fail) => { reject = fail }))
+    const rollback = h.service.executeTransactionAction(h.tab.id, 'rollback')
+    h.advanceClock(60_000)
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(h.notifySpy).not.toHaveBeenCalled()
+    reject(new Error('Connection interrupted'))
+    expect(await rollback).toContain('Connection interrupted')
+    await vi.advanceTimersByTimeAsync(1)
+    expect(h.notifySpy).toHaveBeenCalledWith(expect.stringContaining('may hold an open transaction'))
+  })
+
+  it('starts a new BigQuery warning interval after an uncertain transaction, even if it already warned', async () => {
+    vi.useFakeTimers()
+    const start = 1_700_000_000_000
+    const h = setupQueryService({ providerId: 'bigquery', warningMinutes: 1, initialNow: start })
+    for (const tranState of ['open', 'unknown'] as const) {
+      h.executeSpy.mockResolvedValueOnce({ ok: true, value: makeQueryResult({
+        tranCount: tranState === 'open' ? 1 : 0, tranState, tranOpenedAt: start, xactState: 'unknown'
+      }) })
+      await h.service.execute(h.tab.id)
+    }
+    h.advanceClock(60_000)
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(h.notifySpy).toHaveBeenCalledWith(expect.stringContaining('may hold an open transaction'))
+    h.executeSpy.mockResolvedValueOnce({ ok: true, value: makeQueryResult({
+      tranCount: 1, tranState: 'open', tranOpenedAt: start + 60_000, xactState: 'committable'
+    }) })
+    await h.service.execute(h.tab.id)
+    expect(h.service.getSnapshot()[h.tab.id]?.transaction?.tranOpenedAt).toBe(start + 60_000)
+    await vi.advanceTimersByTimeAsync(59_999)
+    expect(h.notifySpy).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(h.notifySpy).toHaveBeenLastCalledWith(expect.stringContaining('has held an open transaction'))
+  })
+
   it('fires an idle warning toast after openTransactionWarningMinutes and cancels if rolled back', async () => {
     vi.useFakeTimers()
     const h = setupQueryService({ warningMinutes: 1, initialNow: 1_700_000_000_000 })
