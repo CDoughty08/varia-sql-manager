@@ -395,6 +395,7 @@ describe('run-only editor lifetime', () => {
     const openPlan = vi.fn((_id, _query, _snapshot, allowed: () => boolean) => allowed())
     const openHistory = vi.fn(async (_id, _query, allowed: () => boolean) => allowed())
     const runs = {
+      unverifiedSession: () => false,
       subscribe(listener: (id: string) => void) { listeners.add(listener); return () => listeners.delete(listener) },
       evidence: (id: string, owner: typeof model) => id === tab && owner === model ? current : undefined,
       current: (id: string, query: string) => id === tab && current?.queryId === query,

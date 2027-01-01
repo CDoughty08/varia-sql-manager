@@ -491,6 +491,47 @@ describe('QueryStoreService, ChartView ring builder, and Plan Comparison', () =>
     service.dispose()
   })
 
+  it('shows real interval bounds, never plotting the scheduled end of a running interval', () => {
+    const plan = { planId: 7, queryId: 42, isForcedPlan: false, forceFailureCount: 0, isTrivialPlan: false, isParallelPlan: false, compatibilityLevel: 160, countCompiles: 2, executions: 500, metricValue: 40, avgDurationMs: 40, avgCpuMs: 12, avgLogicalReads: 300 }
+    const at = (day: number, hour: number, minute = 0) => new Date(2026, 11, day, hour, minute)
+    const point = (day: number, hour: number, duration: number) => ({ intervalId: day, planId: 7,
+      startTime: at(day, hour).toISOString(), endTime: at(day, hour + duration).toISOString(),
+      executions: 500, metricValue: 40, avgDurationMs: 40, avgCpuMs: 12, avgLogicalReads: 300 })
+    const now = at(31, 0, 55)
+    const daily = point(30, 18, 24)
+    const active = buildQueryStoreChartData([plan], [daily], 'duration', now.toISOString())
+    expect(active.ring?.time(0)).toBe(+at(30, 18))
+    expect(active.endTime).toBe(+now)
+    expect(active.ring?.lastTime).toBe(+now)
+    expect(active.spanMs).toBe(+now - +at(30, 18))
+    expect(active.formatSample?.(+now)).toBe('Dec 30 18:00–Dec 31 18:00')
+    const hour = buildQueryStoreChartData([plan], [point(30, 9, 1)], 'duration', now.toISOString())
+    expect(hour.ring?.time(0)).toBe(+at(30, 9))
+    expect(hour.ring?.lastTime).toBe(+at(30, 10))
+    expect(hour.spanMs).toBe(3_600_000)
+    expect(hour.formatSample?.(+at(30, 9))).toBe('Dec 30 09:00–10:00')
+    const history = buildQueryStoreChartData([plan], [daily, point(29, 18, 24)], 'duration', now.toISOString())
+    expect(history.ring?.time(0)).toBe(+at(29, 18))
+    expect(history.ring?.lastTime).toBe(+at(30, 18))
+    expect(history.formatAxis?.(+at(29, 18))).toBe('Dec 29 18:00')
+    expect(history.formatAxis?.(+at(30, 18))).toBe('Dec 30 18:00')
+    const week = buildQueryStoreChartData([plan], [point(30, 9, 1)], 'duration', now.toISOString(), true)
+    expect(week.formatAxis?.(+at(30, 10))).toBe('Dec 30 10:00')
+    const future = buildQueryStoreChartData([plan], [point(31, 1, 1)], 'duration', now.toISOString())
+    expect(future.ring).toBeUndefined()
+    const boundary = buildQueryStoreChartData([plan], [point(31, 0, 1)], 'duration', at(31, 0).toISOString())
+    expect(boundary.ring?.length).toBe(1)
+    expect(boundary.endTime).toBe(+at(31, 0))
+    // Make the offset change deterministic even on CI machines that run in UTC.
+    const cutover = +at(30, 10)
+    const offset = vi.spyOn(Date.prototype, 'getTimezoneOffset').mockImplementation(function (this: Date) { return +this < cutover ? 300 : 360 })
+    try {
+      const repeated = buildQueryStoreChartData([plan], [point(30, 9, 1)], 'duration', now.toISOString())
+      expect(repeated.formatSample?.(+at(30, 9))).toBe('Dec 30 09:00 UTC-5–10:00 UTC-6')
+      expect(repeated.formatAxis?.(cutover)).toBe('Dec 30 10:00 UTC-6')
+    } finally { offset.mockRestore() }
+  })
+
   it('builds ChartView MetricRing series marking forced plans clearly', () => {
     const data = buildQueryStoreChartData(
       [
@@ -501,7 +542,7 @@ describe('QueryStoreService, ChartView ring builder, and Plan Comparison', () =>
         { intervalId: 1, startTime: '2026-12-13T16:00:00Z', endTime: '2026-12-13T17:00:00Z', planId: 107, executions: 500, metricValue: 40, avgDurationMs: 40, avgCpuMs: 12, avgLogicalReads: 300 },
         { intervalId: 2, startTime: '2026-12-13T17:00:00Z', endTime: '2026-12-13T18:00:00Z', planId: 112, executions: 200, metricValue: 240, avgDurationMs: 240, avgCpuMs: 90, avgLogicalReads: 4000 }
       ],
-      'duration'
+      'duration', '2026-12-13T17:58:00Z'
     )
     expect(data.ring).toBeDefined()
     expect(data.ring!.length).toBe(2)

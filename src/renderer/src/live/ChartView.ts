@@ -30,7 +30,13 @@ export interface ChartSeries {
 /** The value axis: `unit` labels values; `min` defaults to 0, `max` to a round number above the window's largest value. */
 export interface ChartScale { readonly unit: LiveUnit; readonly min?: number; readonly max?: number | 'auto' }
 /** The time axis: the last `spanMs` up to the newest sample (`live`), or up to a fixed time (a scrubbed window). */
-export interface ChartWindow { readonly spanMs: number; readonly end: 'live' | number }
+export interface ChartWindow {
+  readonly spanMs: number
+  readonly end: 'live' | number
+  /** A fixed timeline can label its endpoints by date and its samples by interval. */
+  readonly formatAxis?: (time: number) => string
+  readonly formatSample?: (time: number) => string
+}
 /** No text (sparklines), the scale's top value (cards), or value and time labels (expanded charts). */
 export type ChartLabels = 'none' | 'max' | 'axes'
 /** A bar of the 'bars' variant is never wider, so two runs do not read as two blocks; each stays in the middle of its slot. */
@@ -743,10 +749,14 @@ export class ChartView implements Disposable {
     this.drawValueLabels(context, layout, y)
     context.textBaseline = 'top'
     const below = layout.bottom + 3
+    const axis = this.window.formatAxis ?? formatClock
+    const axisLabel = (text: string, x: number) => this.window.formatAxis
+      ? context.fillText(text, x, below, Math.max(1, (layout.right - layout.left - 4) / 2))
+      : context.fillText(text, x, below)
     context.textAlign = 'left'
-    context.fillText(layout.elapsed ? formatElapsed(0) : layout.relative ? `${formatSpanShort(layout.span)} ago` : formatClock(layout.start), layout.left, below)
+    axisLabel(layout.elapsed ? formatElapsed(0) : layout.relative ? `${formatSpanShort(layout.span)} ago` : axis(layout.start), layout.left)
     context.textAlign = 'right'
-    context.fillText(layout.elapsed ? formatElapsed(layout.span) : layout.relative ? 'now' : formatClock(layout.start + layout.span), layout.right, below)
+    axisLabel(layout.elapsed ? formatElapsed(layout.span) : layout.relative ? 'now' : axis(layout.start + layout.span), layout.right)
   }
 
   /** A bar's outline, or a broken column where its two sides would touch and read as a filled bar. */
@@ -1197,7 +1207,7 @@ export class ChartView implements Disposable {
 
   private when(ring: RingReader, layout: Span, index: number): string {
     if (layout.elapsed) return formatElapsed(ring.time(index) - layout.start)
-    return layout.relative ? formatAgo(layout.start + layout.span - ring.time(index)) : formatClock(ring.time(index))
+    return layout.relative ? formatAgo(layout.start + layout.span - ring.time(index)) : (this.window.formatSample ?? this.window.formatAxis ?? formatClock)(ring.time(index))
   }
 
   private nearest(ring: RingReader, layout: Span, time: number): number {
@@ -1238,7 +1248,7 @@ export class ChartView implements Disposable {
       }
       return { label: series.label, latest, min, max }
     })
-    this.setLabel(chartLabel(this.title, this.scale.unit, layout.elapsed ? { elapsedMs: layout.span } : layout.relative ? { spanMs: layout.span } : { from: layout.start, to: layout.start + layout.span }, summaries))
+    this.setLabel(chartLabel(this.title, this.scale.unit, layout.elapsed ? { elapsedMs: layout.span } : layout.relative ? { spanMs: layout.span } : { from: layout.start, to: layout.start + layout.span }, summaries, this.window.formatAxis))
   }
 
   private showLabel(label: string): void {

@@ -227,7 +227,7 @@ describe('SolutionExplorerPane chrome parity & decomposition', () => {
     expect(footer?.textContent).toBe('1 of 1 project loaded')
   })
 
-  it('says Restricted Mode and offers Unlock once above a single solution, and on each root when several are open', () => {
+  it('offers Trust on each restricted solution row, including a single root, without adding a banner', () => {
     const project = sampleWorkspace.projects[0]!
     const restricted = (id: string, name: string): SsisWorkspaceSnapshot => ({
       ...sampleWorkspace, solutionId: id, name, trusted: false, projects: [{ ...project, id: `${id}-p`, name: `${name}Secure`, state: 'locked' }]
@@ -237,8 +237,9 @@ describe('SolutionExplorerPane chrome parity & decomposition', () => {
     document.body.append(host)
     const root = createRoot(host)
     cleanups.push(() => { act(() => { root.unmount() }); host.remove() })
+    const onTrustWorkspace = vi.fn()
     const render = (workspaces: readonly SsisWorkspaceSnapshot[]) => act(() => {
-      root.render(createElement(WorkbenchProvider, { workbench: makeMockWorkbench(), children: createElement(SolutionExplorerPane, makeProps({ workspace: first, workspaces, activeSolutionId: 'sln-1' })) }))
+      root.render(createElement(WorkbenchProvider, { workbench: makeMockWorkbench(), children: createElement(SolutionExplorerPane, makeProps({ workspace: workspaces[0], workspaces, activeSolutionId: 'sln-1', onTrustWorkspace })) }))
     })
     const count = (text: string) => host.textContent!.split(text).length - 1
     const rootButtons = () => [...host.querySelectorAll('[data-ssis-node-kind="solution"] button')].map(b => b.getAttribute('aria-label') ?? b.getAttribute('title')).filter(label => /^Trust|locked/.test(label ?? ''))
@@ -249,12 +250,17 @@ describe('SolutionExplorerPane chrome parity & decomposition', () => {
     expect([deploy?.disabled, deploy?.title]).toEqual([true, 'Load a project first.'])
     const pill = host.querySelector('button[aria-label^="Unlock RetailSecure"]')!
     expect([pill.classList.contains('ssis-inline-pill'), pill.classList.contains('is-accent')]).toEqual([true, false])
-    // UI-559 (#1787 Option A): Single-root Solution Explorer omits the in-flow TrustBanner (trust lives in status bar & Overview tile).
     expect(host.querySelector('.ssis-trust-banner')).toBeNull()
     expect(count('Restricted Mode')).toBe(0)
-    expect(rootButtons()).toEqual([])
+    expect(rootButtons()).toEqual(['Trust Retail'])
+    const trust = host.querySelector<HTMLButtonElement>('button[aria-label="Trust Retail"]')!
+    expect(trust.title).toContain('Restricted Mode')
+    act(() => { trust.click() })
+    expect(onTrustWorkspace).toHaveBeenCalledExactlyOnceWith({ solutionId: 'sln-1' })
     expect(host.querySelector('.explorer-footer')?.textContent).toBe('0 of 1 project loaded')
 
+    render([{ ...first, trusted: true }])
+    expect(rootButtons()).toEqual([])
     render([first, second])
     expect(rootButtons()).toEqual(['Trust Retail', '1 locked project — click to unlock', 'Trust Finance', '1 locked project — click to unlock'])
   })

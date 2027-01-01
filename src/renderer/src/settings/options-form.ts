@@ -25,11 +25,17 @@ export function sqlSyntaxCssVars(theme?: ResolvedTheme): Record<string, string> 
   if (!theme) return undefined
   return {
     ...syntaxTokenVars('kw', theme.syntax.keyword),
+    ...syntaxTokenVars('op', theme.syntax.operator),
     ...syntaxTokenVars('fn', theme.syntax.predefined),
     ...syntaxTokenVars('str', theme.syntax.string),
     ...syntaxTokenVars('num', theme.syntax.number),
     ...syntaxTokenVars('cm', theme.syntax.comment)
   }
+}
+
+/** Monaco toggles both OpenType features. Leave the SQL intact so fonts without ligatures render it normally. */
+export function previewFontFeatures(draft: OptionsDraft): string {
+  return draft['textEditor.monaco.fontLigatures'] === true ? '"liga" on, "calt" on' : '"liga" off, "calt" off'
 }
 
 /** A SQL preview's line height in px, as the query editor's: `lineHeight` in Monaco's bounds, or with 0 its automatic ratio. */

@@ -202,7 +202,7 @@ export function bindMainChannel(
  * dock workspace; when unmounted, editorGroups' hooks still run and dock flush no-ops cleanly.
  */
 export function windowCloseContribution(
-  { commands, files, longRuns, startupReconnect, editorGroups, ssisEditorGroups, ssisStudio, api }: Pick<Workbench, 'commands' | 'files' | 'longRuns' | 'startupReconnect'> & Partial<Pick<Workbench, 'editorGroups' | 'ssisEditorGroups' | 'ssisStudio'>> & { readonly api?: Pick<VariaApi, 'beginClose' | 'closeWindowCancelled'> },
+  { commands, files, longRuns, startupReconnect, editorGroups, ssisEditorGroups, ssisStudio, settings, api }: Pick<Workbench, 'commands' | 'files' | 'longRuns' | 'startupReconnect'> & Partial<Pick<Workbench, 'editorGroups' | 'ssisEditorGroups' | 'ssisStudio' | 'settings'>> & { readonly api?: Pick<VariaApi, 'beginClose' | 'closeWindowCancelled'> },
   layoutHost: () => LayoutCloseHost | null | undefined,
   beginClose?: () => Promise<void>
 ): Disposable {
@@ -217,13 +217,16 @@ export function windowCloseContribution(
         if (beginClose) await beginClose()
         else if (api?.beginClose) await api.beginClose()
         else if (typeof window !== 'undefined' && window.varia?.beginClose) await window.varia.beginClose()
+        if (settings?.pendingOptions && !await settings.confirmOptionsClose()) return
+        // Options can be edited again while the close awaits another document.
+        const refusal = () => longRuns.closeRefusal() ?? (settings?.pendingOptions ? 'Options changed while closing. Review your changes before quitting.' : undefined)
         enteredFiles = true
         // Register close immediately. Accepted handoffs may need document idle, so drain them before taking that lock.
         await files.closeWindow(async () => {
           editorGroups?.prepareClose()
           ssisEditorGroups?.prepareClose()
           await layoutHost()?.flushLayout().catch(() => {})
-        }, () => longRuns.closeRefusal(), ssisStudio?.dirtyCloseGuard, startupReconnect.whenActiveSettled())
+        }, refusal, ssisStudio?.dirtyCloseGuard, startupReconnect.whenActiveSettled())
       } finally {
         pending = undefined
         // An approved exit keeps admission paused until workbench disposal, including after main acknowledges close.

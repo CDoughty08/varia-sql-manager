@@ -1,3 +1,4 @@
+import type { editor } from 'monaco-editor'
 import type { SettingsValues } from '../../../shared/settings/catalog'
 import { SnapshotStore } from '../core/store'
 import type { Disposable } from '../core/types'
@@ -111,7 +112,8 @@ export interface MonacoEditorOptions {
   readonly wordBasedSuggestions: 'off' | 'currentDocument' | 'matchingDocuments'
   readonly find: { readonly autoFindInSelection: 'never' | 'multiline' | 'always'; readonly seedSearchStringFromSelection: 'selection'; readonly loop: boolean; readonly addExtraSpaceOnTop: false }
 }
-interface OptionsTarget { updateOptions(options: MonacoEditorOptions): void }
+type OptionsTarget = Pick<editor.IStandaloneCodeEditor,
+  'updateOptions' | 'getModel' | 'setModel' | 'saveViewState' | 'restoreViewState' | 'hasTextFocus' | 'focus'>
 
 const fromSettings = (values: SettingsValues): EditorOptions => ({
   wordWrap: values['textEditor.sql.wordWrap'],
@@ -252,9 +254,23 @@ export class EditorOptionsService extends SnapshotStore<EditorOptions> implement
   }
   /** Applies the options to an editor now and after every change. */
   bindEditor(editor: OptionsTarget, transform?: (options: MonacoEditorOptions) => MonacoEditorOptions): Disposable {
+    let autoIndent: MonacoEditorOptions['autoIndent'] | undefined
     const apply = () => {
       const next = this.monacoOptions()
-      editor.updateOptions(transform ? transform(next) : next)
+      const options = transform ? transform(next) : next
+      const refreshCaret = autoIndent !== undefined && autoIndent !== options.autoIndent
+      autoIndent = options.autoIndent
+      editor.updateOptions(options)
+      // Monaco 0.58 caches autoIndent in CursorConfiguration but omits it from shouldRecreate.
+      // Reattach only on a change. The same model keeps its undo stack and the view keeps all carets.
+      if (!refreshCaret) return
+      const model = editor.getModel()
+      if (!model) return
+      const view = editor.saveViewState(), focused = editor.hasTextFocus()
+      editor.setModel(null)
+      editor.setModel(model)
+      if (view) editor.restoreViewState(view)
+      if (focused) editor.focus()
     }
     apply()
     const unsubscribe = this.subscribe(apply)

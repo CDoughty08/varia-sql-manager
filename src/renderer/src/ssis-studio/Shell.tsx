@@ -262,11 +262,7 @@ export default function SsisStudioShell({
       outerShellRef.current?.reveal(pane, options)
     },
     manageLayouts: mode => outerShellRef.current?.manage(mode),
-    resetLayout: () => {
-      hasSavedLayoutRef.current = false
-      propertiesDeferredRef.current = workspaceRef.current.kind === 'none'
-      outerShellRef.current?.reset()
-    },
+    resetLayout: () => outerShellRef.current?.reset(),
     closePane: pane => outerShellRef.current?.close(pane),
     paneLocation: pane => outerShellRef.current?.location(pane) ?? 'closed',
     dockPaneAt: (pane, side) => outerShellRef.current?.dockAt(pane, side),
@@ -403,30 +399,25 @@ export default function SsisStudioShell({
     columnLineage: <SsisColumnLineagePane onRequestClose={closeColumnLineagePane} />
   }), [recentViews, tabAdapter, variablesLocation, closeVariablesPane, closeSearchPane, closePropertiesPane, closeColumnLineagePane])
 
-  const propertiesLocation = useServiceSelector(ssisPanes, () => ssisPanes.location('properties'))
   const hasOpenWorkspace = workspace.kind !== 'none'
   const [layoutLoaded, setLayoutLoaded] = useState(false)
   const [shellLayoutTick, setShellLayoutTick] = useState(0)
-  const hasSavedLayoutRef = useRef(false)
-  const propertiesDeferredRef = useRef(workspace.kind === 'none')
-  const prevPropertiesLocationRef = useRef(propertiesLocation)
+  const propertiesDeferredRef = useRef(true)
   useEffect(() => {
-    const prev = prevPropertiesLocationRef.current
-    prevPropertiesLocationRef.current = propertiesLocation
-    if (prev !== propertiesLocation) propertiesDeferredRef.current = false
-  }, [propertiesLocation])
-  useEffect(() => {
-    if (!layoutLoaded || !active || !hasOpenWorkspace || !propertiesDeferredRef.current || hasSavedLayoutRef.current) return
+    if (!layoutLoaded || !active || !hasOpenWorkspace || !propertiesDeferredRef.current) return
     const handle = outerShellRef.current, api = handle?.getApi()
     if (!handle || !api || api.width <= 0) return
     propertiesDeferredRef.current = false
     if (handle.location('properties') === 'closed' && api.width >= ssisRightDockMinViewport) handle.reveal('properties')
-  }, [layoutLoaded, active, hasOpenWorkspace, propertiesLocation, shellLayoutTick])
+  }, [layoutLoaded, active, hasOpenWorkspace, shellLayoutTick])
 
   const defaultLayout = useCallback((width: number, height: number) => defaultSsisLayout(width, height, { includeProperties: workspaceRef.current.kind !== 'none' }), [])
   const loadSsisLayouts = useCallback(async () => {
     const loaded = window.varia?.loadSsisLayouts ? await window.varia.loadSsisLayouts() : { ok: true as const, value: { state: emptySsisLayoutState() } }
-    if (loaded.ok && loaded.value.state.current !== undefined) { hasSavedLayoutRef.current = true; propertiesDeferredRef.current = false }
+    if (loaded.ok) {
+      const { current, deferProperties } = loaded.value.state
+      propertiesDeferredRef.current = current === null || deferProperties === true
+    }
     setLayoutLoaded(true)
     return loaded
   }, [])
@@ -462,6 +453,10 @@ export default function SsisStudioShell({
       hidesHeader={ssisHidesHeader}
       dockReference={ssisDockReference}
       loadLayouts={loadSsisLayouts}
+      onLayoutApplied={action => { propertiesDeferredRef.current = action === 'reset' && workspaceRef.current.kind === 'none' }}
+      prepareLayoutState={({ version, current, saved }) => ({
+        version, current, saved, ...(propertiesDeferredRef.current ? { deferProperties: true } : {})
+      })}
       saveLayouts={saveSsisLayouts}
       importLayout={importSsisLayout}
       exportLayout={exportSsisLayout}
@@ -473,6 +468,8 @@ export default function SsisStudioShell({
         ssisPanes.setOuterTabs(each(hasOuterTab))
         ssisPanes.set(each(showing), each(location))
         lineagePane.layoutChanged()
+        // Opening Properties on the Start Page consumes the default too. Respect a subsequent manual close.
+        if (location('properties') !== 'closed') propertiesDeferredRef.current = false
         if (propertiesDeferredRef.current) setShellLayoutTick(t => t + 1)
       }}
     />

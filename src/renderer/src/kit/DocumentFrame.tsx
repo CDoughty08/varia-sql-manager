@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type FocusEvent, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react'
+import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type FocusEvent, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react'
 import { commandDescriptor } from '../../../shared/commands/catalog'
 import type { Platform } from '../../../shared/commands/keybindings'
 import { menuTitle } from '../../../shared/commands/menus'
@@ -9,7 +9,9 @@ import { nextFrame } from '../core/frame'
 import type { CommandArgs, CommandId } from '../core/types'
 import { useCommandsEnabled, useCommandsToggled, useKeybindingsRevision } from '../core/useCommand'
 import { observeResize } from '../core/windows'
-import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
+import { useServiceSelector, useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
+import { connectionLabels } from '../connection-labels'
+import { isLiveConnection } from '../services/connection-availability'
 import Icon from '../Icon'
 import { frameLimits, pendingReveal, restoredSection, revealBy, scrolledTo, sectionKey, sectionLabel, selectSection, setScriptOpen, spySection, toggleSection, resizeScript, verbTooltip, type FrameState, type SectionInfo } from './document-frame'
 import { useHeldFocus } from './held-focus'
@@ -19,6 +21,20 @@ import { PillTooltips } from './StatusPill'
 
 /** One step of the path to the document's object: the server (connection), a folder, a database. Its tooltip is `title`, or the label, which may be cut. */
 export interface Crumb { readonly label: string; readonly title?: string }
+
+const ServerCrumb = createContext<{ server: string; displayName?: string; crumb: Crumb } | undefined>(undefined)
+
+/** Resolve a page's server by its own document ID, including in split groups and popouts. */
+export function DocumentConnection({ documentId, children }: { documentId: string; children: ReactNode }) {
+  const { documents, connections } = useWorkbench()
+  const connectionId = useServiceSelector(documents, state => state.documents.find(item => item.id === documentId)?.connectionId)
+  const list = useServiceSnapshot(connections)
+  const current = connectionId && list.find(item => item.id === connectionId)
+  const name = current && isLiveConnection(current) && connectionLabels(list.filter(isLiveConnection)).get(current.id)
+  const value = current && name && name.shortLabel !== (current.displayName || current.server)
+    ? { server: current.server, displayName: current.displayName, crumb: { label: name.shortLabel, title: name.label } } : undefined
+  return <ServerCrumb.Provider value={value}>{children}</ServerCrumb.Provider>
+}
 /** A fact in the line under the header ("Folder Warehouse", "Started 22:41:07 +01:00"). Its tooltip is `title`, or the fact itself, whose value may be cut. */
 export interface Fact {
   readonly label: string; readonly value: string; readonly title?: string
@@ -96,6 +112,11 @@ export function placeAfterPath(path: HTMLElement): void {
 
 /** The header row: where the object is (connection and path), its name, its state, then its controls and verbs. */
 export function DocumentHeader({ id, title, crumbs = [], subtitle, state, tools, verbs = [] }: HeaderProps) {
+  const server = useContext(ServerCrumb)
+  if (server && crumbs.length && (crumbs[0].label === server.server || crumbs[0].label === server.displayName)) {
+    const title = [...new Set([server.crumb.title, crumbs[0].title])].filter(Boolean).join('\n')
+    crumbs = [{ label: server.crumb.label, title }, ...crumbs.slice(1)]
+  }
   // Only the first primary verb is filled, so a document never offers two equal calls to action.
   const primary = verbs.findIndex(verb => verb.emphasis === 'primary')
   const connection = crumbs[0] && nameEnds(crumbs[0].label)

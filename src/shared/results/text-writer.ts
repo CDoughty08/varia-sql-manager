@@ -378,6 +378,110 @@ function trimAsciiSpaces(text: Uint8Array): Uint8Array {
   return start === 0 && end === text.length ? text : text.subarray(start, end)
 }
 
+// Result descriptors are display text. Rebuild constructors from known types and simple field
+// names only, so neither a cut descriptor nor an arbitrary field name can become SQL.
+interface InsertType { readonly sql: string; readonly element?: InsertType; readonly fields?: readonly { name: string; type: InsertType }[] }
+const unsupportedType: InsertType = { sql: '' }
+function bigQueryInsertType(column: TextColumn): InsertType | undefined {
+  const type = column.dataType.trim()
+  if (!/^(JSON|INTERVAL|GEOGRAPHY|RANGE|ARRAY|STRUCT|RECORD)\b/i.test(type)) return undefined
+  if (type.length > 256) return unsupportedType
+  const words = type.match(/[A-Za-z0-9_]+|\S/g) ?? []
+  let at = 0
+  const next = () => words[at++] ?? ''
+  function read(depth: number): InsertType | undefined {
+    if (depth > 32) return
+    const sql = next().toUpperCase()
+    if (sql === 'ARRAY') {
+      if (next() !== '<') return
+      const element = read(depth + 1)
+      if (!element || element.element || next() !== '>') return
+      return { sql: 'ARRAY<' + element.sql + '>', element }
+    }
+    if (sql === 'STRUCT') {
+      if (next() !== '<') return
+      const fields: { name: string; type: InsertType }[] = []
+      for (;;) {
+        const name = next()
+        if (!/^[A-Za-z_]/.test(name) || fields.some(field => field.name.toLowerCase() === name.toLowerCase())) return
+        const member = read(depth + 1)
+        if (!member) return
+        fields.push({ name, type: member })
+        const separator = next()
+        if (separator === '>') break
+        if (separator !== ',') return
+      }
+      return { sql: 'STRUCT<' + fields.map(field => '`' + field.name + '` ' + field.type.sql).join(', ') + '>', fields }
+    }
+    if (sql === 'RANGE') {
+      if (next() !== '<') return
+      const bound = next().toUpperCase()
+      if (!['DATE', 'DATETIME', 'TIMESTAMP'].includes(bound) || next() !== '>') return
+      return { sql: 'RANGE<' + bound + '>' }
+    }
+    if ((sql === 'JSON' && depth === 0) || /^(STRING|BYTES|BOOL|INT64|FLOAT64|NUMERIC|BIGNUMERIC|DATE|TIME|DATETIME|TIMESTAMP|GEOGRAPHY|INTERVAL)$/.test(sql)) return { sql }
+    return
+  }
+  const parsed = read(0)
+  return at === words.length && parsed ? parsed : unsupportedType
+}
+
+function writeBigQueryInsert(out: ChunkedBytes, type: InsertType, data: Uint8Array, name: string, truncated: boolean, clipboard: boolean | undefined): void {
+  const refuse = (): never => { throw new RangeError("Cannot copy column '" + name + "' as a BigQuery INSERT. Select a complete value or convert this column to a scalar type.") }
+  if (truncated || !type.sql) refuse()
+  function scalar(sql: string, value: Uint8Array): void {
+    const prefix = sql === 'STRING' ? '' : sql === 'JSON' || sql.startsWith('RANGE<') ? sql + ' '
+      : sql === 'GEOGRAPHY' ? 'ST_GEOGFROMTEXT(' : sql === 'BYTES' ? 'FROM_BASE64(' : 'CAST('
+    out.write(bytes(prefix))
+    writeBigQueryString(out, value, clipboard)
+    if (prefix === 'CAST(') out.write(bytes(' AS ' + sql + ')'))
+    else if (prefix.endsWith('(')) out.write(literal(')'))
+  }
+  if (!type.element && !type.fields) return scalar(type.sql, data)
+
+  function member(item: InsertType, value: unknown): void {
+    if (value === null) { out.write(literal('NULL')); return }
+    if (item.element) {
+      if (!Array.isArray(value)) return refuse()
+      out.write(bytes(item.sql + '['))
+      for (let i = 0; i < value.length; i++) {
+        if (i) out.write(literal(', '))
+        member(item.element, value[i])
+      }
+      out.write(literal(']'))
+    } else if (item.fields) {
+      if (typeof value !== 'object' || Array.isArray(value) || Object.keys(value).length !== item.fields.length) return refuse()
+      out.write(bytes(item.sql + '('))
+      for (let i = 0; i < item.fields.length; i++) {
+        const field = item.fields[i]
+        if (!Object.hasOwn(value, field.name)) return refuse()
+        if (i) out.write(literal(', '))
+        member(field.type, (value as Record<string, unknown>)[field.name])
+      }
+      out.write(literal(')'))
+    } else if (item.sql === 'BOOL') {
+      if (typeof value !== 'boolean') return refuse()
+      out.write(literal(value ? 'TRUE' : 'FALSE'))
+    } else {
+      if (typeof value !== 'string') return refuse()
+      if (item.sql === 'INT64') {
+        if (!/^[+-]?\d{1,19}$/.test(value)) return refuse()
+        const integer = BigInt(value)
+        if (BigInt.asIntN(64, integer) !== integer) return refuse()
+        out.write(bytes(integer.toString()))
+      } else scalar(item.sql, bytes(value))
+    }
+  }
+  // Preserve the exact spelling of JSON numeric tokens. Server-provided INT64 and NUMERIC
+  // members already arrive as strings in both REST and Arrow results.
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(fieldDecoder.decode(data), (_key, value: unknown, context?: { source?: string }) =>
+      typeof value === 'number' ? context?.source ?? refuse() : value)
+  } catch { return refuse() }
+  member(type, parsed)
+}
+
 function writeSqlValue(out: ChunkedBytes, value: Uint8Array, cellKind: CellKind, temporal: boolean, dialect: SqlDialect, clipboard: boolean | undefined): void {
   if (cellKind === 'binary') {
     if (dialect === 'bigquery') {
@@ -537,6 +641,7 @@ export class TextWriter {
   private readonly separator: Uint8Array
   private readonly dialect: SqlDialect
   private readonly maxInsertRows: number
+  private readonly insertTypes?: readonly (InsertType | undefined)[]
   private readonly seenInValues: Set<string> | undefined
   private sqlInCount = 0
   private insertPrefix: Uint8Array | undefined
@@ -549,6 +654,7 @@ export class TextWriter {
     this.columns = columns
     this.out = out
     this.kinds = columns.map(kind)
+    if (options.format === 'sqlInsert' && options.dialect === 'bigquery') this.insertTypes = columns.map(bigQueryInsertType)
     this.temporals = columns.map(isTemporal)
     this.keys = options.format === 'json' ? jsonKeys(columns) : undefined
     this.eol = bytes(options.crlf ? '\r\n' : '\n')
@@ -809,6 +915,8 @@ export class TextWriter {
     if (bit(chunk.truncated, row)) this.truncatedCells++
     const value = chunk.data.subarray(chunk.offsets[row], chunk.offsets[row + 1])
     if (this.options.format === 'sqlInsert') {
+      const type = this.insertTypes?.[column]
+      if (type) return writeBigQueryInsert(this.out, type, value, this.columns[column].name || 'Column' + (column + 1), bit(chunk.truncated, row), this.options.clipboard)
       writeSqlValue(this.out, value, this.kinds[column], this.temporals[column], this.dialect, this.options.clipboard)
       return
     }

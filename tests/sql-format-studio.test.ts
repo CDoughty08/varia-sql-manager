@@ -4648,6 +4648,23 @@ describe('PR #1000 Round 2 code review regressions (MF2–3, SF1–9, Nits 2 & 4
 })
 
 describe('SqlFormattingService notices', () => {
+  it('UI-662 explains a partial statement instead of calling the selection formatted', async () => {
+    const { notifications, formatSql, svc, shown } = setup()
+    const sql = 'select a,b from t where a=1'
+    const ed = createFakeCodeEditor(createFakeModel(sql).model)
+    ed.setSelection({ startLineNumber: 1, startColumn: 8, endLineNumber: 1, endColumn: 11 })
+    try {
+      const result = makeFormatResult(sql)
+      result.report.conflicts.push({ rule: 'partialStatementRange', message: 'Selection does not cover complete statements.' })
+      formatSql.mockResolvedValueOnce({ ok: true, value: result })
+      expect(await svc.formatSelection(ed.editor, undefined)).toBe(false)
+      expect(shown()).toEqual([expect.stringMatching(/complete statements.*Format Statement at Caret/)])
+    } finally {
+      svc.dispose()
+      notifications.dispose()
+    }
+  })
+
   // A large script's skipped statements are reported by line, and the lines move as the script is formatted or edited:
   // each run's outcome replaces the last one's for that editor, and a clean run takes a stale warning away. A run that
   // changes the text reports where the printer put the statement (formattedStartLine), as the backend does for a kept one.

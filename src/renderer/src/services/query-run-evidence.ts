@@ -77,7 +77,7 @@ interface Origin {
   project?: string; location?: string; mode: boolean; database: string; targetId?: string; connectionTarget?: string
   region?: string; backendRevision?: number
   binding: number; model: Model; version: number; execution: number; source: SourceOffsets; length: number
-  session?: object; request: QueryRunHints; dispatched?: boolean; omitSchema?: boolean; sessionOnly?: boolean
+  session?: QueryState['session'] | QueryState['bigQuerySession']; request: QueryRunHints; dispatched?: boolean; omitSchema?: boolean; sessionOnly?: boolean
   estimate?: EstimatedPlanMode; unverifiedSession?: boolean; history?: boolean; historyBatch?: boolean; actual?: boolean
   value?: QueryRunEvidence
   handles: Map<string, { handle: ResultSetEntry['handle']; index: number; batch: number; width: number; stop: () => void }>
@@ -457,6 +457,15 @@ export class QueryRunEvidenceService implements Disposable {
     if (origin.value) this.emit(id)
   }
 
+  unverifiedSession(id: string) {
+    const { documents, connections, queries } = this.deps
+    const doc = documents.get(id), state = queries.getSnapshot()[id]
+    const session = state?.session
+    return !!session && !state.running && !!doc && isQueryDocument(doc) && !doc.multiMode
+      && (doc.provider ?? 'sqlserver') === 'sqlserver' && doc.connectionId === session.connectionId
+      && connections.isLive(session.connectionId) && this.deps.hintOptions(id).enabled && !this.epochs.has(session)
+  }
+
   /** Session eligibility is independent of whether the last-run labels are displayed. */
   executionContext(id: string) {
     const { documents, connections, queries, settings } = this.deps
@@ -650,6 +659,20 @@ export class QueryRunEvidenceService implements Disposable {
       ? validatedRunProof(raw, { queryId, length: o.length, runHints: o.request, provider: o.provider }) : undefined
     const { queries, results } = this.deps
     const state = queries.getSnapshot()[id]
+    if (proof?.kind === 'session') {
+      // The backend checked every statement in a failed read-only submission. Keep the verified
+      // session for the next execution without publishing any results, timings or links for this one.
+      const session = state?.session
+      if (o.provider === 'sqlserver' && !o.estimate && o.dispatched && this.matches(o) && summary
+        && state?.summary === summary && !state.running && state.provenance?.queryId === queryId
+        && (summary.status === 'failed' || summary.status === 'completedWithErrors')
+        && summary.error?.code === 'SQL_ERROR' && summary.error.batchNumber > 0 && summary.error.batchNumber <= summary.totalBatches
+        && summary.database === o.database && !summary.job && !summary.bigQuerySession
+        && summary.spid && session?.spid === summary.spid && session.connectionId === o.connectionId
+        && (!o.session || 'spid' in o.session && o.session.spid === summary.spid && o.session.login === session.login))
+        this.epochs.set(session, proof.contextEpoch)
+      return this.invalidate(id)
+    }
     if ((!proof || proof.kind === 'batch') && !o.historyBatch) o.history = false
     if ((!proof && !o.history && !o.actual) || o.estimate || !o.dispatched || !this.matches(o) || !summary || summary.status !== 'completed' || summary.error
       || summary.completedBatches !== summary.totalBatches || summary.totalBatches < 1 || proof && summary.totalBatches !== (proof.batches ?? 1) || summary.database !== o.database
