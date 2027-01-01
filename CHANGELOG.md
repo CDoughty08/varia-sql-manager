@@ -100,6 +100,7 @@
 - **Connection colors** mark a custom selection with a check in Connect and in SSIS Studio’s Solution Color & Alias dialog.
 - In **Connect**, Favorites counts starred connections in folders and shows where to find them, even when the folders are collapsed.
 - In the OLE DB Destination editor, **Auto-Map by Name** skips inputs without a matching saved destination column, reports the count and stays disabled when you change the target in the open data flow.
+- The SSIS Lookup editor shows the saved **No-Match Behavior**. Applying changes keeps this setting on **Lookup Match Output** so SSIS can load the package.
 - **Refresh Metadata** asks you to save a new Data Flow or component before it reads the package. The form closes if you switch tasks or delete the selected component.
 - Repeat **Local Windows** runs in SSIS Studio can reuse the Windows host and its installed component list for script-free packages, even when the project targets an SSIS version that isn’t installed.
 - After you edit a Script Task or Script Component, **Save and Run** on Local Windows now runs the current build and reports its result. This also applies when **Auto** selects Local Windows.

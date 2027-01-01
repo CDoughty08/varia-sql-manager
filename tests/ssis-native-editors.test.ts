@@ -332,6 +332,46 @@ describe('PR 3C-1 Data Flow component codecs & canonical XML', () => {
     expect(xml).toContain('[GrossAmt] - [CostAmt]')
   })
 
+  it('repairs misplaced Lookup input dispositions and round-trips the native output through the save schema', () => {
+    const comp = baseComponent({
+      kind: 'Lookup', componentClassId: 'Microsoft.Lookup',
+      inputDetails: [{ id: 'in', name: 'Lookup Input', errorRowDisposition: 'RedirectRow', inputColumns: [], externalMetadataColumns: [] }],
+      outputDetails: [{ id: 'out', name: 'Lookup Match Output', isErrorOut: false, outputColumns: [], externalMetadataColumns: [] }]
+    })
+    const repaired = applyLookupConfig(comp, parseLookupConfig(comp))
+    expect(repaired.inputDetails?.[0]?.errorRowDisposition).toBeUndefined()
+    expect(repaired.outputDetails?.[0]?.errorRowDisposition).toBe('RedirectRow')
+    const xml = serializeDataFlowComponentXml(repaired)
+    expect(xml).not.toMatch(/<input\s[^>]*errorRowDisposition/)
+    expect(xml).toMatch(/<output\s[^>]*errorRowDisposition="RedirectRow"/)
+    const saved = ssisSaveDataFlowSchema.parse({
+      packageId: '11111111-1111-4111-8111-111111111111', taskId: 'Load', components: toComponentEdits([repaired]), paths: []
+    })
+    expect(saved.components[0]?.outputDetails?.[0]?.errorRowDisposition).toBe('RedirectRow')
+    const native = { ...comp, outputDetails: [{ ...comp.outputDetails![0]!, errorRowDisposition: 'IgnoreFailure' }] }
+    expect(parseLookupConfig(native).noMatchBehavior).toBe('IgnoreFailure')
+    const miss = applyLookupConfig(native, { ...parseLookupConfig(native), noMatchBehavior: 'RedirectRowsToNoMatchOutput' })
+    expect(parseLookupConfig(miss).noMatchBehavior).toBe('RedirectRowsToNoMatchOutput')
+    expect(miss.outputDetails?.[0]?.errorRowDisposition).toBeUndefined()
+    expect(miss.inputDetails?.[0]?.errorRowDisposition).toBeUndefined()
+  })
+
+  it('explicitly disables the separate No Match output when editing a Lookup with no saved behavior', () => {
+    const comp = baseComponent({
+      kind: 'Lookup', componentClassId: 'Microsoft.Lookup', properties: [],
+      outputDetails: [
+        { id: 'out', name: 'Lookup Match Output', isErrorOut: false, outputColumns: [], externalMetadataColumns: [] },
+        { id: 'miss', name: 'Lookup No Match Output', isErrorOut: false, outputColumns: [], externalMetadataColumns: [] }
+      ]
+    })
+    const original = parseLookupConfig(comp)
+    expect(applyLookupConfig(comp, original)).toBe(comp)
+    const edited = applyLookupConfig(comp, { ...original, noMatchBehavior: 'IgnoreFailure' })
+    expect(edited.properties?.find(p => p.name === 'NoMatchBehavior')?.value).toBe('0')
+    expect(edited.outputDetails?.[0]?.errorRowDisposition).toBe('IgnoreFailure')
+    expect(edited.outputDetails?.[1]).toEqual(comp.outputDetails?.[1])
+  })
+
   it('round-trips Lookup (cache mode, connection type, SQL, no-match behavior, joins, add/replace outputs)', () => {
     const comp = baseComponent({
       kind: 'Lookup',
@@ -1122,7 +1162,7 @@ describe('PR 3C-1 Inspector Router & Undo/Redo graph integration', () => {
     const dcCleared = applyDerivedColumnConfig(dcWithReplace, { ...dcParsed, entries: [] })
     expect(dcCleared.columns).toHaveLength(0)
 
-    // 2. Lookup: multi-join on same input, preserve facets/dispositions, preserve RedirectRow, prune opposite connection
+    // 2. Lookup: multi-join on same input, preserve column facets/dispositions, prune opposite connection
     const lkpComp = baseComponent({
       kind: 'Lookup',
       componentClassId: 'Microsoft.Lookup',
@@ -1167,7 +1207,8 @@ describe('PR 3C-1 Inspector Router & Undo/Redo graph integration', () => {
     expect(lkpApplied.connections?.some(c => c.name === 'CacheConnection')).toBe(true)
     // Multi-join preserved
     expect(lkpApplied.inputDetails?.[0]?.inputColumns).toHaveLength(2)
-    expect(lkpApplied.inputDetails?.[0]?.errorRowDisposition).toBe('RedirectRow')
+    expect(lkpApplied.inputDetails?.[0]?.errorRowDisposition).toBeUndefined()
+    expect(lkpApplied.inputDetails?.[0]?.inputColumns[0]?.errorRowDisposition).toBe('IgnoreFailure')
     expect(lkpApplied.inputDetails?.[0]?.inputColumns[0]?.precision).toBe(10)
     expect(lkpApplied.inputDetails?.[0]?.inputColumns[0]?.properties?.some(p => p.name === 'CustomInProp')).toBe(true)
     // Output column facets & dispositions preserved

@@ -255,6 +255,37 @@ describe('Wave 2 codecs & component editors (H-20, H-21, H-22, H-27, M-28, M-29,
     expect(outCol?.length).toBe(6000)
   })
 
+  it('reads the native Lookup match output and leaves an unchanged Lookup intact on Apply Changes', () => {
+    const comp: SsisDataFlowComponentDto = {
+      id: 'lookup', refId: 'lookup', name: 'Lookup Region', componentClassId: 'Microsoft.Lookup',
+      role: 'Transform', kind: 'Lookup', displayLabel: 'Lookup', inputs: [], outputs: [], columns: [],
+      properties: [{ name: 'NoMatchBehavior', value: '0' }, { name: 'SqlCommand', value: 'SELECT  * FROM Region;' }],
+      inputDetails: [{ id: 'in', name: 'Lookup Input', inputColumns: [], externalMetadataColumns: [] }],
+      outputDetails: [
+        { id: 'miss', name: 'Lookup No Match Output', isErrorOut: false, outputColumns: [], externalMetadataColumns: [] },
+        { id: 'err', name: 'Lookup Error Output', isErrorOut: true, outputColumns: [], externalMetadataColumns: [] },
+        { id: 'match', name: 'Lookup Match Output', isErrorOut: false, errorRowDisposition: 'IgnoreFailure',
+          outputColumns: [{ name: 'Region', lineageId: '102', errorRowDisposition: 'FailComponent' }], externalMetadataColumns: [] }
+      ]
+    }
+    const onApply = vi.fn()
+    const { host } = mount(createElement(LookupEditor, {
+      component: comp, connections: [], upstreamColumns: [], onApply, onCancel: vi.fn()
+    }))
+    const behavior = host.querySelector<HTMLSelectElement>('[aria-label="No-Match Behavior"]')!
+    const apply = [...host.querySelectorAll('button')].find(button => button.textContent?.includes('Apply Changes'))!
+    expect(behavior.value).toBe('IgnoreFailure')
+    act(() => { apply.click() })
+    expect(onApply.mock.calls[0]?.[0]).toBe(comp)
+    act(() => { setFieldValue(behavior, 'RedirectRowsToErrorOutput') })
+    act(() => { apply.click() })
+    const edited = onApply.mock.calls[1]?.[0] as SsisDataFlowComponentDto
+    expect(edited.inputDetails).toEqual(comp.inputDetails)
+    expect(edited.outputDetails).toEqual(comp.outputDetails!.map(o => o.id === 'match' ? { ...o, errorRowDisposition: 'RedirectRow' } : o))
+    expect(edited.properties).toEqual(comp.properties)
+    expect(parseLookupConfig(edited).noMatchBehavior).toBe('RedirectRowsToErrorOutput')
+  })
+
   it('H-22 & M-29: Lookup preserves pass-through input columns, strips invalid facets on type change, clears RedirectRow on FailComponent, and updates comp.columns', () => {
     const comp: SsisDataFlowComponentDto = {
       id: 'lkp-1',
@@ -312,7 +343,8 @@ describe('Wave 2 codecs & component editors (H-20, H-21, H-22, H-27, M-28, M-29,
     // Pass-through input column preserved
     expect(applied.inputDetails?.[0]?.inputColumns.some(c => c.lineageId === 'Src.Note')).toBe(true)
     // RedirectRow cleared on FailComponent
-    expect(applied.inputDetails?.[0]?.errorRowDisposition).toBe('FailComponent')
+    expect(applied.inputDetails?.[0]?.errorRowDisposition).toBeUndefined()
+    expect(applied.outputDetails?.[0]?.errorRowDisposition).toBe('FailComponent')
     // Invalid string facets stripped when switching str -> i4
     const updatedOut = applied.outputDetails?.[0]?.outputColumns[0]
     expect(updatedOut?.dataType).toBe('i4')
