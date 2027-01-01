@@ -160,6 +160,7 @@ internal sealed class StreamingPipelineDataReader : DbDataReader
     private readonly PipelineSchema _schema;
     private readonly IReadOnlyList<(string SourceColumn, string DestinationColumn, int InputOrdinal)> _mappings;
     private readonly int[] _inputOrdinals;
+    private readonly Type[]? _targetTypes;
     private readonly CancellationToken _cancellationToken;
     private PipelineBatch? _currentBatch;
     private PipelineColumnBuffer[]? _currentCols;
@@ -172,9 +173,11 @@ internal sealed class StreamingPipelineDataReader : DbDataReader
         ChannelReader<PipelineBatch> channelReader,
         PipelineSchema schema,
         IReadOnlyList<(string SourceColumn, string DestinationColumn, int InputOrdinal)> mappings,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Type[]? targetTypes = null)
     {
         _channelReader = channelReader;
+        _targetTypes = targetTypes;
         _schema = schema;
         _mappings = mappings;
         _cancellationToken = cancellationToken;
@@ -311,6 +314,9 @@ internal sealed class StreamingPipelineDataReader : DbDataReader
     public override Type GetFieldType(int ordinal)
     {
         var ord = _mappings[ordinal].InputOrdinal;
+        if (_targetTypes is not null && _schema[ord].DataType.IsDecimalLike
+            && (_targetTypes[ordinal] == typeof(double) || _targetTypes[ordinal] == typeof(float)))
+            return _targetTypes[ordinal];
         return ord >= 0 && ord < _schema.Count
             ? PipelineTypeConverter.ToClrType(_schema[ord].DataType)
             : typeof(object);
@@ -333,7 +339,15 @@ internal sealed class StreamingPipelineDataReader : DbDataReader
         {
             return DBNull.Value;
         }
-        return cols[ord].GetValueAsObject(_rowIndex) ?? DBNull.Value;
+        var value = cols[ord].GetValueAsObject(_rowIndex);
+        // SqlDecimal is not IConvertible. Convert only approximate destinations, directly from
+        // all 38 digits, keeping exact numeric writes and the input buffer untouched.
+        if (value is SqlDecimal number && _targetTypes is not null)
+        {
+            if (_targetTypes[ordinal] == typeof(double)) return number.ToDouble();
+            if (_targetTypes[ordinal] == typeof(float)) return (float)number.ToDouble();
+        }
+        return value ?? DBNull.Value;
     }
 
     public override object this[int ordinal] => GetValue(ordinal);
@@ -760,6 +774,20 @@ public sealed class OleDbDestinationOperator : IPipelineOperator
         return false;
     }
 
+    // Read metadata in mapping order, including renamed columns and destinations with no cached external types.
+    // The schema-only command uses the same session as bulk copy (including local temporary tables).
+    internal static async Task<Type[]?> NumericTargetTypesAsync(SqlConnection connection, PipelineSchema schema,
+        ResolvedBulkCopyConfig config, CancellationToken token)
+    {
+        if (!config.ColumnMappings.Any(mapping => schema[mapping.InputOrdinal].DataType.IsDecimalLike)) return null;
+        var columns = config.ColumnMappings.Select(mapping => SqlIdentifierQuoter.QuoteSingle(mapping.DestinationColumn));
+        await using var command = connection.CreateCommand();
+        command.CommandTimeout = config.BulkCopyTimeout >= 0 ? config.BulkCopyTimeout : 30;
+        command.CommandText = $"SELECT TOP (0) {string.Join(", ", columns)} FROM {SqlIdentifierQuoter.QuoteMultipartTable(config.DestinationTableName)};";
+        await using var reader = await command.ExecuteReaderAsync(CommandBehavior.SchemaOnly, token).ConfigureAwait(false);
+        return Enumerable.Range(0, reader.FieldCount).Select(reader.GetFieldType).ToArray();
+    }
+
     internal static List<(string SourceColumn, string DestinationColumn, int InputOrdinal)> BuildExplicitColumnMappings(
         DtsxComponentInput? inputDef,
         PipelineSchema inputSchema)
@@ -860,7 +888,8 @@ public sealed class OleDbDestinationOperator : IPipelineOperator
                 // P1-54 + P3: Stream ALL pipeline batches through ONE SqlBulkCopy.WriteToServerAsync
                 // with EnableStreaming=true and cached completed-task in-batch reads (preserving thread-safe
                 // TDS ATTENTION cancellation and atomicity).
-                await using var streamingReader = new StreamingPipelineDataReader(input.Reader, input.Schema, config.ColumnMappings, cancellationToken);
+                var targetTypes = await NumericTargetTypesAsync(sqlConn, input.Schema, config, cancellationToken).ConfigureAwait(false);
+                await using var streamingReader = new StreamingPipelineDataReader(input.Reader, input.Schema, config.ColumnMappings, cancellationToken, targetTypes);
                 var bulkTimeout = config.BulkCopyTimeout >= 0 ? config.BulkCopyTimeout : 30;
                 if (config.BatchSize <= 0)
                 {

@@ -6,20 +6,23 @@ import type { QuickPickItem } from '../quickinput/QuickInputService'
 import { documentProvider, isQueryDocument, runsFresh } from '../documents'
 import { cancelingTitle } from '../results/status'
 import { executeMultiTab } from '../services/multi-execute'
+import { connectionLabels } from '../connection-labels'
 import { hasActiveTransaction, liveQueryTransaction } from '../services/queries'
 
 const unwrap = <T>(result: ApiResult<T>): T => { if (!result.ok) throw new Error(result.error); return result.value }
 
 /** One server picker row per connection; `busy` says why one cannot be chosen now (a query running on it), which greys it with that hint. */
 export function serverItems(connections: readonly ConnectionInfo[], busy?: (id: string) => string | undefined): QuickPickItem[] {
+  const labels = connectionLabels(connections)
   return connections.map(connection => {
+    const { shortLabel, detail } = labels.get(connection.id)!
     const hint = busy?.(connection.id)
     const environment = connection.environment ?? (connection as { readonly options?: { readonly environment?: string } }).options?.environment
     const tag = environmentTag(environment)
     const keywords = tag ? [...new Set([environment!.trim(), tag.text, tag.description])] : undefined
     return {
-      id: connection.id, label: connection.displayName || connection.server, icon: 'server',
-      description: connection.displayName ? `${connection.server} · ${connection.serverVersion}` : connection.serverVersion,
+      id: connection.id, label: shortLabel, icon: 'server',
+      description: [connection.displayName && connection.server, connection.serverVersion, detail].filter(Boolean).join(' · '),
       ...tag ? { environment: environment!.trim(), keywords } : {},
       ...hint ? { disabled: true, disabledHint: hint } : {}
     }

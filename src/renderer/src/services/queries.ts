@@ -15,7 +15,7 @@ import { queryHistoryTargetSchema, type QueryHistoryRecordInput } from '../../..
 import { EventBus } from '../core/events'
 import { SnapshotStore } from '../core/store'
 import type { Disposable } from '../core/types'
-import { applyMultiOutcomes, applyTargetStateEvent, initialMultiTargetStates, type MultiResultsSink, type MultiTargetIdentity, type MultiTargetLiveState } from '../results/multi-results-contract'
+import { applyMultiOutcomes, applyTargetStateEvent, displayTargetPhase, initialMultiTargetStates, successfulTargetCount, type MultiResultsSink, type MultiTargetIdentity, type MultiTargetLiveState } from '../results/multi-results-contract'
 import type { OutputViewName } from '../results/ResultsService'
 import type { CellCapLimits } from '../results/status'
 import { isQueryDocument, runsFresh, type BigQueryMode, type SessionNotice } from '../documents'
@@ -975,15 +975,22 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     const snapshot = this.getSnapshot()
     for (const [tabId, state] of Object.entries(snapshot)) this.scheduleTxnWarning(tabId, state.transaction)
   }
-  /** Lazily reads `SELECT @@TRANCOUNT, XACT_STATE()` on an idle tab session when opening the TXN popover. */
-  async inspectTransaction(tabId: string): Promise<void> {
+  /** Lazily reads `SELECT @@TRANCOUNT, XACT_STATE()` on an idle tab session for the TXN popover or after closing database connections. */
+  async inspectTransaction(tabId: string, reason?: 'databaseAction'): Promise<void> {
+    const version = this.executionVersion(tabId), session = this.getSnapshot()[tabId]?.session
     const document = this.documents.get(tabId), connectionId = document?.connectionId
     if (!document || !connectionId || !this.connected(tabId) || this.isRunning(tabId)) return
     let response: ApiResult<import('../../../shared/contracts').SessionState>
     try { response = await this.api.querySessionState(tabId, { inspectXactState: true }) } catch { return }
     if (this.disposed || this.isRunning(tabId) || this.documents.get(tabId)?.connectionId !== connectionId || !this.connected(tabId)) return
+    // An earlier probe must never clear a session a newer execution just opened on the same connection.
+    if (version !== this.executionVersion(tabId) || session !== this.getSnapshot()[tabId]?.session) return
     if (!response.ok) {
       if (sessionGone.has(response.code)) this.sessionEnded(tabId)
+      if (reason === 'databaseAction' && session && (response.code === 'SESSION_LOST' || response.code === 'SESSION_CLOSED')) {
+        this.documents.update(tabId, { sessionNotice: 'lost' })
+        this.addSessionMessage(tabId, 'This SQL session was closed. Any open transaction was rolled back.')
+      }
       return
     }
     const state = this.getSnapshot()[tabId]
@@ -1383,7 +1390,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
       multiHistoryRecorded = true
       const durationMs = multiSummary?.elapsedMs ?? Math.max(0, this.now() - multiStartedAt)
       const resultSetsById = new Map((multiSummary?.resultSets ?? []).map(set => [set.resultId, set]))
-      const targetFailedStatuses = new Set<string>(['failed', 'rolledBack', 'commitInDoubt', 'timedOut'])
+      const targetFailedStatuses = new Set<string>(['failed', 'completedWithErrors', 'rolledBack', 'commitInDoubt', 'timedOut'])
       const summaryFailedStatuses = new Set<string>(['failed', 'completedWithErrors', 'partialFailure', 'rolledBack', 'commitInDoubt', 'timedOut'])
       const multiStatusFallback = multiSummary?.status === 'timedOut'
         ? 'Query execution timed out.'
@@ -1400,17 +1407,17 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
         const keys = new Set(subset.map(target => target.targetKey))
         const liveSubset = targetsForRecord.filter(target => keys.has(target.targetKey))
         const outcomeSubset = (multiSummary?.targets ?? []).filter(target => keys.has(target.targetKey))
-        const outcomeHasFailed = outcomeSubset.some(outcome => targetFailedStatuses.has(outcome.status))
-        const liveHasFailed = liveSubset.some(target => targetFailedStatuses.has(target.phase))
+        // The reconciled targets include earlier batch errors even when the server finished the script.
+        const subsetFailed = liveSubset.some(target => targetFailedStatuses.has(displayTargetPhase(target)))
         const outcomeHasCancelled = outcomeSubset.some(outcome => outcome.status === 'cancelled')
         const liveHasCancelled = liveSubset.some(target => target.phase === 'cancelled')
-        const allSubsetSucceeded = outcomeSubset.length > 0 && outcomeSubset.every(outcome => outcome.status === 'succeeded' || outcome.status === 'committed')
+        const allSubsetSucceeded = liveSubset.length > 0 && successfulTargetCount(liveSubset) === liveSubset.length
         const applyWholeStatus = subset.length === identities.length || !allSubsetSucceeded
         const wholeCancelled = applyWholeStatus && multiSummary?.status === 'cancelled'
         const wholeFailed = applyWholeStatus && !!multiSummary && summaryFailedStatuses.has(multiSummary.status)
         const status = code === 'CANCELLED'
           ? 'cancelled' as const
-          : (outcomeHasFailed || liveHasFailed || wholeFailed || !!error)
+          : (subsetFailed || wholeFailed || !!error)
             ? 'failed' as const
             : (outcomeHasCancelled || liveHasCancelled || wholeCancelled)
               ? 'cancelled' as const

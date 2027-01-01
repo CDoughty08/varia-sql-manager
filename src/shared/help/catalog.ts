@@ -139,12 +139,14 @@ export const guideCatalog = {
       { id: 'query.estimatePlan', context: 'queryEditor' }, { id: 'query.includeActualPlan', context: 'queryEditor' },
       { id: 'query.includeLivePlan', context: 'queryEditor' }, { id: 'window.plan', context: 'queryEditor' },
       { id: 'query.includeClientStatistics', context: 'queryEditor' }, { id: 'window.statistics', context: 'queryEditor' },
-      { id: 'output.saveResultsAs', context: 'resultsGrid' }, { id: 'output.closeResult', context: 'resultsGrid' },
+      { id: 'output.saveResultsAs', context: 'resultsGrid' }, { id: 'output.copyAsSqlInsert', context: 'resultsGrid' },
+      { id: 'output.closeResult', context: 'resultsGrid' },
       { id: 'output.closeResults', context: 'resultsGrid' }, { id: 'window.planHistory', context: 'workbench' }
     ],
     settings: ['textEditor.statusBar.queryWindow', 'textEditor.statusBar.location'], gestures: [],
     sourceAreas: [
       'src/renderer/src/services/query-output.ts', 'src/renderer/src/results/QuerySplit.tsx',
+      'src/shared/results/text-writer.ts', 'backend/Varia.Backend/Results/ResultTextWriter.cs', 'backend/Varia.Backend/Results/ResultTextWriter.BigQuery.cs',
       'src/renderer/src/results/OutputPane.tsx', 'src/renderer/src/results/output-split.ts',
       'src/renderer/src/results/output-view.ts', 'src/renderer/src/contributions/output-commands.ts',
       'src/renderer/src/contributions/output-focus.ts', 'src/renderer/src/contributions/output.ts',

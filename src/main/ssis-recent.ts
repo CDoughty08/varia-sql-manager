@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { posix, win32 } from 'node:path'
 import { z } from 'zod'
+import { ssisPortabilityLimits } from '../shared/ssis-studio/portability'
 import { quarantine, readJsonFile, writeJsonAtomic } from './json-file'
 import { profilePathsRefused } from './sandbox-guard'
 import { samePath } from './sql-files'
@@ -49,6 +50,7 @@ export const ssisRecentEntrySchema = z.object({
   kind: z.enum(ssisRecentKinds),
   openedAt: z.iso.datetime().max(ssisRecentLimits.openedAtChars),
   favorite: z.boolean().optional(),
+  executionTargetId: z.string().min(1).max(ssisPortabilityLimits.maxTargetIdChars).optional(),
   alias: aliasSchema.optional(),
   color: colorSchema.optional(),
   targetSqlVersion: z.string().min(1).max(ssisRecentLimits.targetSqlChars).optional(),
@@ -161,13 +163,14 @@ function capEntries(entries: readonly SsisRecentEntry[]): SsisRecentEntry[] {
 /**
  * `<userData>/ssis-recent.json` (version 2): recent & favorite SSIS solutions (`.sln`/`.slnx`), projects (`.dtproj`),
  * and standalone packages (`.dtsx`), with independent caps (`100` favorites + `50` recent = `150` total), optional
- * root presentation metadata (`alias`, `color`, `favorite`), lossless v1→v2 auto-migration (`pinned` → `favorite`),
+ * root presentation metadata (`alias`, `color`, `favorite`) and execution target, lossless v1→v2 auto-migration (`pinned` → `favorite`),
  * atomic temp-file replacement (`json-file.ts`), quarantine on corruption, and `profilePathsRefused(smokeProfile)`.
  */
 export class SsisRecentStore {
   private queue: Promise<void> = Promise.resolve()
   private loading?: Promise<void>
   private entries: SsisRecentEntry[] = []
+  private readonly pendingTargets = new Map<string, { readonly targetId?: string }>()
   private unreadable = false
   private readonly ids = new Map<string, string>()
   private readonly paths = new Map<string, string>()
@@ -219,10 +222,37 @@ export class SsisRecentStore {
     return ordered.slice(0, limit).map(entry => this.toItem(entry))
   }
 
-  /** Looks up an entry by canonical path (case-insensitive on Windows/macOS). */
+  /** Looks up an entry by canonical path (case-insensitive on Windows). */
   findByPath(targetPath: string): SsisRecentItem | undefined {
     const match = this.entries.find(entry => samePath(entry.path, targetPath, this.platform))
     return match ? this.toItem(match) : undefined
+  }
+
+  /** Target choices stay in the local profile. The renderer never supplies the canonical solution path. */
+  executionTarget(path: string): string | undefined {
+    // A fast switch away and back can precede a queued recent-list write.
+    const pending = this.pendingTargets.get(this.pathKey(path))
+    if (pending) return pending.targetId
+    return this.entries.find(entry => samePath(entry.path, path, this.platform))?.executionTargetId
+  }
+
+  async setExecutionTarget(path: string, executionTargetId: string | undefined): Promise<void> {
+    const kind = ssisRecentKinds.find(kind => path.toLowerCase().endsWith('.' + kind))
+    if (!kind || path.length > ssisRecentLimits.pathChars) return
+    const pending = { targetId: executionTargetId }
+    const key = this.pathKey(path)
+    this.pendingTargets.set(key, pending)
+    try {
+      await this.update(entries => {
+        const existing = entries.find(entry => samePath(entry.path, path, this.platform))
+        if (existing) return entries.map(entry => entry === existing ? { ...entry, executionTargetId } : entry)
+        if (!executionTargetId) return undefined
+        const openedAt = (this.options.now?.() ?? new Date()).toISOString()
+        return [{ path, kind, executionTargetId, openedAt }, ...entries]
+      })
+    } finally {
+      if (this.pendingTargets.get(key) === pending) this.pendingTargets.delete(key)
+    }
   }
 
   /** Resolves an opaque `id` to its path only while that entry remains in the list. */
@@ -253,6 +283,7 @@ export class SsisRecentStore {
         ...(favorite ? { favorite: true } : {}),
         ...(alias ? { alias } : {}),
         ...(color ? { color } : {}),
+        ...(existing?.executionTargetId ? { executionTargetId: existing.executionTargetId } : {}),
         ...(targetSqlVersion ? { targetSqlVersion } : {}),
         ...(projectCount !== undefined ? { projectCount } : {})
       }
@@ -397,6 +428,7 @@ export class SsisRecentStore {
       ...(favorite ? { favorite: true } : {}),
       ...(alias ? { alias } : {}),
       ...(color ? { color } : {}),
+      ...(entry.executionTargetId ? { executionTargetId: entry.executionTargetId } : {}),
       ...(entry.targetSqlVersion ? { targetSqlVersion: entry.targetSqlVersion } : {}),
       ...(entry.projectCount !== undefined ? { projectCount: entry.projectCount } : {})
     }
@@ -436,8 +468,12 @@ export class SsisRecentStore {
     return entries.filter((entry, index) => entries.findIndex(other => samePath(other.path, entry.path, this.platform)) === index)
   }
 
+  private pathKey(path: string): string {
+    return this.platform === 'win32' ? path.toLowerCase() : path
+  }
+
   private idOf(path: string): string {
-    const key = this.platform === 'win32' ? path.toLowerCase() : path
+    const key = this.pathKey(path)
     let id = this.ids.get(key)
     if (!id) { id = randomUUID(); this.ids.set(key, id) }
     this.paths.set(id, path)

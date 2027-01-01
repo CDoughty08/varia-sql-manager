@@ -49,6 +49,18 @@ export interface MultiTargetLiveState {
   readonly errorLine?: number
 }
 
+export type MultiTargetDisplayPhase = MultiQueryTargetPhase | 'completedWithErrors'
+
+/** SQL Server can finish a script and still report an earlier batch error. Keep the wire phase for execution bookkeeping. */
+export function displayTargetPhase(target: MultiTargetLiveState): MultiTargetDisplayPhase {
+  return target.phase === 'succeeded' && (target.errorCode != null || target.errorMessage != null)
+    ? 'completedWithErrors' : target.phase
+}
+
+export function successfulTargetCount(targets: readonly MultiTargetLiveState[]): number {
+  return targets.filter(target => target.phase === 'committed' || displayTargetPhase(target) === 'succeeded').length
+}
+
 /** Aggregate state for a multi-server or cross-engine run, shared between QueryService (Wave 2a) and ResultsService (Wave 2b). */
 export interface MultiRunState {
   readonly mode: MultiQueryMode

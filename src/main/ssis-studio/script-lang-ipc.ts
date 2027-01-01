@@ -608,10 +608,11 @@ export class SsisScriptEditorHost {
   }
 
   /** Synchronous trusted lookup of an active script session's owning project and normalized relative `sourcePath` for Hot Exit v5. */
-  getSessionSourceInfo(sessionId: string): { readonly projectId: string; readonly sourcePath: string } | undefined {
+  getSessionSourceInfo(sessionId: string): Pick<TrackedScriptSession, 'projectId' | 'sourcePath' | 'packageId' | 'targetId'> | undefined {
     const tracked = this.sessions.get(sessionId)
     if (!tracked) return undefined
-    return { projectId: tracked.projectId, sourcePath: tracked.sourcePath }
+    const { projectId, sourcePath, packageId, targetId } = tracked
+    return { projectId, sourcePath, packageId, targetId }
   }
 
   async openScript(rawInput: SsisScriptOpenInput): Promise<SsisScriptEditorSession> {

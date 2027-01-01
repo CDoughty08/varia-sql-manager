@@ -1034,6 +1034,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .options-sql-preview-code .sql-ln { display: inline-block; width: 3ch; color: var(--varia-descriptionForeground); user-select: none; }
 .options-sql-preview-code .sql-cm { color: var(--sql-cm, var(--varia-descriptionForeground)); font-style: var(--sql-cm-style, italic); font-weight: var(--sql-cm-weight, 400); }
 .options-sql-preview-code .sql-kw { color: var(--sql-kw, var(--varia-charts-blue)); font-style: var(--sql-kw-style, normal); font-weight: var(--sql-kw-weight, 400); }
+.options-sql-preview-code .sql-op, .monaco-preview .sql-op { color: var(--sql-op, var(--varia-foreground)); font-style: var(--sql-op-style, normal); font-weight: var(--sql-op-weight, 400); }
 .options-sql-preview-code .sql-fn { color: var(--sql-fn, var(--varia-statusPill-warningForeground)); font-style: var(--sql-fn-style, normal); font-weight: var(--sql-fn-weight, 400); }
 .options-sql-preview-code .sql-str { color: var(--sql-str, var(--varia-statusPill-successForeground)); font-style: var(--sql-str-style, normal); font-weight: var(--sql-str-weight, 400); }
 .options-sql-preview-code .sql-num { color: var(--sql-num, var(--varia-charts-purple)); font-style: var(--sql-num-style, normal); font-weight: var(--sql-num-weight, 400); }
@@ -1126,13 +1127,13 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
   /* Only syntax tokens opt out. The canvas, selections and line numbers keep system colors. */
   :is(.options-sql-preview-code, .monaco-preview-code) {
     --sql-kw: var(--hc-sql-kw, CanvasText);
+    --sql-op: var(--hc-sql-op, CanvasText);
     --sql-fn: var(--hc-sql-fn, CanvasText);
     --sql-str: var(--hc-sql-str, CanvasText);
     --sql-num: var(--hc-sql-num, CanvasText);
     --sql-cm: var(--hc-sql-cm, CanvasText);
   }
-  :is(.options-sql-preview-code, .monaco-preview-code) :is(.sql-kw, .sql-fn, .sql-str, .sql-num, .sql-cm) { forced-color-adjust: none; font-style: normal; font-weight: 400; }
-  :is(.options-sql-preview-code, .monaco-preview-code) .sql-op { forced-color-adjust: none; color: var(--hc-sql-op, CanvasText); }
+  :is(.options-sql-preview-code, .monaco-preview-code) :is(.sql-kw, .sql-op, .sql-fn, .sql-str, .sql-num, .sql-cm) { forced-color-adjust: none; font-style: normal; font-weight: 400; }
   :is(.options-sql-preview-code, .monaco-preview-code) .sql-delimiter { forced-color-adjust: none; color: var(--hc-sql-delimiter, CanvasText); }
   .monaco-preview-sel { forced-color-adjust: none; background: Highlight; color: HighlightText; }
   .monaco-preview-sel .sql-kw, .monaco-preview-sel .monaco-preview-ws { color: inherit; opacity: 1; }
@@ -2513,16 +2514,14 @@ button.ui-button.query-bar-action[aria-pressed="true"], button.ui-button.query-b
 .rt-tab > .rt-close:hover:not(:disabled) { background: var(--varia-toolbar-hoverBackground); color: inherit; }
 .rt-tab > [role="tab"]:focus-visible, .rt-view > [role="tab"]:focus-visible, .rt-stmt-tab:focus-visible, .rt-stmt-select:focus-visible, .rt-close:focus-visible, .rt-save:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: -2px; }
 .rt-panel { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; }
-/* A short pane folds the rows of tabs (tabsFold): side by side in one row, without the facts; or none, the grid alone. */
+/* A short pane folds the rows of tabs (tabsFold): side by side in one row, or none, the grid alone. */
 .rt-root[data-fold="one"] { display: grid; grid-template-columns: minmax(0, 1fr) fit-content(55%); grid-template-rows: auto minmax(0, 1fr); }
 .rt-root[data-fold="one"] > .rt-results { grid-column: 1; grid-row: 1; }
 .rt-root[data-fold="one"] > .rt-views { grid-column: 2; grid-row: 1; min-width: 0; overflow: hidden; border-bottom-color: var(--varia-panel-border); background: var(--varia-panelTitle-background); }
 .rt-root[data-fold="one"] > .rt-panel { grid-column: 1 / -1; grid-row: 2; }
-.rt-root[data-fold="one"] .rt-facts { display: none; }
-/* Reserve two chip widths even before filtering. The grid track can shrink, but adding a chip must not
-   push a scrolled result strip sideways when both rows share a line. */
-.rt-root[data-fold="one"] > .rt-views > .result-about { contain: inline-size; contain-intrinsic-inline-size: 24ch; }
-.rt-root[data-fold="one"] .rs-filters { --rs-rows-room: 0px; width: auto; }
+/* Reserve room for the selected result's counts even before rows arrive. The grid track can shrink, but
+   streaming rows or adding a filter must not push a scrolled result strip sideways. */
+.rt-root[data-fold="one"] > .rt-views > .result-about { contain: inline-size; contain-intrinsic-inline-size: 32ch; }
 .rt-root[data-fold="none"] > .rt-results, .rt-root[data-fold="none"] > .rt-views { display: none; }
 @media (forced-colors: active) {
   .rt-tab[data-selected], .rt-view[data-selected] { forced-color-adjust: none; background: Highlight; color: HighlightText; box-shadow: none; }

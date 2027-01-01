@@ -122,7 +122,7 @@ Drag a tab along a strip to reorder, onto another strip to move (on a strip's em
 guides over the group under the pointer) to tab into that group or split it, or past the window's edge to tear a text tab
 into a new OS query window. Dragging a text tab over another Varia window lights up that window's live docking compass
 (docs/popout-windows.md). In-window Dockview floating is disabled: Shift+click acts as a plain click, and a Shift-drag is
-an ordinary drag. Escape, or leaving the window for another app, cancels a drag at once, with the button still down
+an ordinary drag. Pressing Escape, switching between SQL and SSIS or leaving the window for another app cancels a drag at once, with the button still down
 (`DockingGuides.abandon` also ends Dockview's own drag). The dragged tab is see-through while the compass shows. While a workspace panel is dragged, the editor area ignores the pointer so the workspace's guides answer.
 
 From a separate query window, choosing a query in the main window with Go to Query, Next Query, Previous Query

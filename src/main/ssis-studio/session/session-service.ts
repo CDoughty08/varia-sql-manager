@@ -171,7 +171,7 @@ export class SsisStudioSessionService {
 
   validateRestoredDocument(
     wsHandle: Pick<RegisteredSsisHandle, 'canonicalRoot' | 'kind'>,
-    doc: Pick<SessionRecordSsisDocument, 'kind' | 'projectRelativePath' | 'relativePath'>
+    doc: Pick<SessionRecordSsisDocument, 'kind' | 'projectRelativePath' | 'relativePath' | 'scriptTarget'>
   ): Promise<boolean> {
     return validateRestoredSsisDocument(wsHandle, doc)
   }
@@ -503,7 +503,9 @@ export class SsisStudioSessionService {
   savePackageVariables(input: SsisSavePackageVariablesInput): Promise<SsisPackageVariablesSnapshot> { return this.packageOps.savePackageVariables(input) }
   evaluateExpression(input: SsisEvaluateExpressionInput): Promise<SsisEvaluateExpressionResult> { return this.packageOps.evaluateExpression(input) }
   getProjectProperties(projectId: string, requestId?: string): Promise<SsisProjectPropertiesDto> { return this.packageOps.getProjectProperties(projectId, requestId) }
-  saveProjectProperties(input: SsisSaveProjectPropertiesInput): Promise<SsisSaveProjectPropertiesResult> { return this.packageOps.saveProjectProperties(input) }
+  saveProjectProperties(input: SsisSaveProjectPropertiesInput, confirmedPasswordRemoval?: string): Promise<SsisSaveProjectPropertiesResult> {
+    return this.packageOps.saveProjectProperties(input, confirmedPasswordRemoval)
+  }
   getPackageProperties(packageId: string, requestId?: string): Promise<SsisPackagePropertiesSnapshot> { return this.packageOps.getPackageProperties(packageId, requestId) }
   savePackageProperties(input: SsisSavePackagePropertiesInput): Promise<SsisSavePackagePropertiesResult> { return this.packageOps.savePackageProperties(input) }
 

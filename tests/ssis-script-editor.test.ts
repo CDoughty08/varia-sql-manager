@@ -1210,10 +1210,15 @@ describe('SsisScriptEditorHost bounds & atomic validation', () => {
       })
       const openedNested = await nestedHost.openScript({
         projectId: 'proj-sub',
+        packageId: 'pkg-sales',
+        targetId: '{LOAD-RATES}',
         sourcePath: 'scripts/LoadSales/EnrichRates/ScriptMain.cs',
         scriptName: 'EnrichRates'
       })
       expect(openedNested.sourcePath).toBe('SubProj/scripts/LoadSales/EnrichRates')
+      expect(nestedHost.getSessionSourceInfo(openedNested.sessionId)).toEqual({
+        projectId: 'proj-sub', sourcePath: openedNested.sourcePath, packageId: 'pkg-sales', targetId: '{LOAD-RATES}'
+      })
       expect(openedNested.files.some(f => f.relativePath === 'ScriptMain.cs')).toBe(true)
     } finally {
       await rm(temp, { recursive: true, force: true }).catch(() => {})

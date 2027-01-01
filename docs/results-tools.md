@@ -65,6 +65,11 @@ to column commands in Tools > Options > Environment > Shortcuts.
 - **Copy** (`Ctrl+C` / `⌘C`) copies a single selected cell **raw** by default (retaining line breaks, tabs and leading/trailing spaces verbatim, replacing only NUL bytes with a space so the clipboard never truncates). Multi-cell selections follow **Line Breaks and Tabs When Copying Multiple Cells** (`queryResults.grid.copyMultiline` under Options › Query Results › SQL Server › Results to Grid: Replace with spaces, Quote for spreadsheets, or Retain verbatim (Raw)). **Copy with Headers** (`Ctrl+Shift+C` / `⇧⌘C`), and **Copy** when **Include column headers when copying results** is on, always flattens cells to tab-separated text so header-aligned pastes stay on one line per row. Overlapping non-aligned Ctrl-selected blocks are refused with a clear message (matching Excel) so cells are never silently duplicated; blocks sharing exact rows or exact columns still merge cleanly.
 - **Copy Raw** (under **Copy Special**) copies the current selection (one cell or many) without flattening line breaks or tabs inside cells.
 - **Copy Special** also offers **Copy as Quoted TSV (Excel)** (RFC-style double-quoted tab-separated fields so spreadsheets keep multiline cells inside one cell), **Copy as CSV** (RFC 4180), **Copy as JSON** (JSON array of row objects, one object per line), **Copy as SQL IN** / **Copy as SQL IN (Distinct)** (single-column selections formatted as dialect-aware `IN (...)` predicates, omitting `NULL`s cleanly), **Copy as INSERT INTO** (dialect-aware multi-row `INSERT INTO ... VALUES` statements using `#Name` or a clean fallback table name, chunked at 1,000 rows per statement for SQL Server), and **Copy as Markdown Table** (pipe/HTML-escaped GFM tables with numeric columns right-aligned).
+  In BigQuery, **Copy as INSERT INTO** uses typed JSON, interval, geography and range expressions and builds
+  typed arrays and structs from the grid's JSON values. Struct fields need simple names made of letters,
+  digits and underscores. For these types, if the value or type is cut short, or the type cannot be reconstructed (for example,
+  a struct containing JSON where a JSON null and a SQL NULL look alike), Varia stops and names the column.
+  Select other columns or convert that value to a scalar in the query before copying it.
 - **Copy Column Name**: the raw name only (an unnamed column copies an empty string).
 - **Preview Cell**: opens the **Cell preview** side panel on the clicked or active cell.
 - **Fit Column**: fits the column to its header and widest measured value, as double-clicking its right border does
@@ -595,7 +600,8 @@ fold in [narrow panes](#narrow-and-short-panes).
 - Arrow keys, Home and End move and select; each row is one Tab stop. No scroll bar wraps the grid; the Messages strip
   opens itself when both tab rows, the grid's minimum height (or a small finished result's) and the strip fit.
 - An overfull row scrolls sideways (wheel too), keeps the selection in view and fades the hiding edge.
-- In a short pane the two rows of tabs share one row and the counts move to the status line. In the shortest pane
+- In a short pane the two rows of tabs share one row. The selected result’s row and column counts stay beside
+  its view tabs as space allows. The run summary still shows the total for the whole query. In the shortest pane
   the tabs fold away. With two or more results, select the number beside **Results** to open **Go to Result…**.
   Choose a result to focus its grid or press Escape to return to the number. A comparison first leaves out the line
   that sums up selected cells to keep room for its toolbar and notices.

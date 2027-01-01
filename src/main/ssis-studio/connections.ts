@@ -30,6 +30,7 @@ import {
   ssisSaveConnectionSchema,
   ssisTestConnectionSchema
 } from '../../shared/ssis-studio/connection-schemas.ts'
+import { BackendError } from '../backend/errors'
 import type { SsisWorkspaceTrustStore } from '../ssis-workspace-trust'
 import type { SsisBackendClient, SsisStudioSessionService } from './session'
 
@@ -209,7 +210,7 @@ export class SsisConnectionsService {
     return views
   }
 
-  async saveConnection(input: SsisSaveConnectionManagerInput): Promise<SsisConnectionManagerView> {
+  async saveConnection(input: SsisSaveConnectionManagerInput, confirmedPasswordRemoval?: string): Promise<SsisConnectionManagerView> {
     const ctx = this.deps.session.resolveConnectionProject(input.projectId)
     const pkgNode = input.scope === 'package'
       ? this.requirePackage(ctx, input.packageId)
@@ -218,6 +219,7 @@ export class SsisConnectionsService {
 
     const sanitizedConnectionString = sanitizeSsisConnectionString(input.connectionString).sanitized
     const result = await this.requestBackend('ssisStudio.saveConnection', {
+      ...(confirmedPasswordRemoval ? { confirmedPasswordRemoval } : {}),
       solutionSessionId: ctx.solutionSessionId,
       rootPath: ctx.canonicalRoot,
       projectPath: ctx.canonicalPath,
@@ -272,12 +274,13 @@ export class SsisConnectionsService {
     return this.cache.get(projectId)?.get(connectionManagerId)?.view.relativePath
   }
 
-  async deleteConnection(input: SsisDeleteConnectionManagerInput): Promise<{ readonly deleted: boolean }> {
+  async deleteConnection(input: SsisDeleteConnectionManagerInput, confirmedPasswordRemoval?: string): Promise<{ readonly deleted: boolean }> {
     const ctx = this.deps.session.resolveConnectionProject(input.projectId)
     const entry = await this.resolveCachedEntry(input.projectId, input.connectionManagerId)
     const pkgNode = input.scope === 'package' ? this.requirePackage(ctx, input.packageId) : undefined
 
     const res = await this.requestBackend('ssisStudio.deleteConnection', {
+      ...(confirmedPasswordRemoval ? { confirmedPasswordRemoval } : {}),
       solutionSessionId: ctx.solutionSessionId,
       rootPath: ctx.canonicalRoot,
       projectPath: ctx.canonicalPath,
@@ -300,7 +303,7 @@ export class SsisConnectionsService {
     return res
   }
 
-  async moveConnectionScope(input: SsisMoveConnectionScopeInput): Promise<SsisConnectionManagerView> {
+  async moveConnectionScope(input: SsisMoveConnectionScopeInput, confirmedPasswordRemoval?: string): Promise<SsisConnectionManagerView> {
     const ctx = this.deps.session.resolveConnectionProject(input.projectId)
     if (ctx.isStandalone) {
       throw new Error('Standalone packages cannot promote connection managers to project scope.')
@@ -311,6 +314,7 @@ export class SsisConnectionsService {
     const dstPkg = input.targetScope === 'package' ? this.requirePackage(ctx, input.targetPackageId) : undefined
 
     const res = await this.requestBackend('ssisStudio.moveConnectionScope', {
+      ...(confirmedPasswordRemoval ? { confirmedPasswordRemoval } : {}),
       solutionSessionId: ctx.solutionSessionId,
       rootPath: ctx.canonicalRoot,
       projectPath: ctx.canonicalPath,
@@ -630,10 +634,25 @@ export function findMatchingSqlProfile(
 export interface RegisterSsisConnectionsIpcDeps {
   readonly register: <T>(channel: string, action: (arg: unknown) => Promise<T> | T, fallback: string) => void
   readonly connections: SsisConnectionsService
+  readonly confirmPasswordRemoval?: (names: string) => Promise<boolean>
+}
+
+/** Main alone supplies consent. The first refusal is before any writes. Retry once for the same names only. */
+export async function withPasswordRemovalConfirmation<T>(
+  ask: RegisterSsisConnectionsIpcDeps['confirmPasswordRemoval'],
+  save: (confirmed?: string) => Promise<T>
+): Promise<T> {
+  try {
+    return await save()
+  } catch (error) {
+    if (!(error instanceof BackendError) || error.code !== 'SSIS_PASSWORD_REMOVAL') throw error
+    if (!ask || !await ask(error.message)) throw new BackendError('CANCELLED', 'Save canceled. No passwords were removed.')
+    return save(error.message)
+  }
 }
 
 /** Registers PR 2C connection manager & SQL Workbench bridge channels into the modular `varia:ssis-studio-*` IPC seam. */
-export function registerSsisConnectionsIpc({ register, connections }: RegisterSsisConnectionsIpcDeps): void {
+export function registerSsisConnectionsIpc({ register, connections, confirmPasswordRemoval }: RegisterSsisConnectionsIpcDeps): void {
   register('varia:ssis-studio-list-connections', async arg => {
     const { projectId, requestId } = ssisListConnectionsSchema.parse(arg)
     return connections.listConnections(projectId, requestId)
@@ -641,17 +660,17 @@ export function registerSsisConnectionsIpc({ register, connections }: RegisterSs
 
   register('varia:ssis-studio-save-connection', async arg => {
     const input = ssisSaveConnectionSchema.parse(arg)
-    return connections.saveConnection(input)
+    return withPasswordRemovalConfirmation(confirmPasswordRemoval, names => connections.saveConnection(input, names))
   }, 'Could not save SSIS connection manager.')
 
   register('varia:ssis-studio-delete-connection', async arg => {
     const input = ssisDeleteConnectionSchema.parse(arg)
-    return connections.deleteConnection(input)
+    return withPasswordRemovalConfirmation(confirmPasswordRemoval, names => connections.deleteConnection(input, names))
   }, 'Could not delete SSIS connection manager.')
 
   register('varia:ssis-studio-move-connection-scope', async arg => {
     const input = ssisMoveConnectionScopeSchema.parse(arg)
-    return connections.moveConnectionScope(input)
+    return withPasswordRemovalConfirmation(confirmPasswordRemoval, names => connections.moveConnectionScope(input, names))
   }, 'Could not change SSIS connection manager scope.')
 
   register('varia:ssis-studio-test-connection', async arg => {
