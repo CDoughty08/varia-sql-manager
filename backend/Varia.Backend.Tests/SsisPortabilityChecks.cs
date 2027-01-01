@@ -430,8 +430,35 @@ internal static class SsisPortabilityChecks
             DataFlow = vbDf,
         });
         var vbReport = SsisPortabilityAnalyzer.Analyze(vbPkg);
-        check(vbReport.Findings.Any(f => f.RuleCode == "PORT008" && f.Remediation?.Kind != "migrateTierB"),
-            "VisualBasic Tier A script suppresses C#-only migrateTierB remediation");
+        check(vbReport.Findings.Any(f => f.RuleCode == "PORT007" && f.Remediation?.Kind == "switchTarget"),
+            "a Visual Basic Tier A Script Component needs Windows SSIS without offering C#-only migration");
+
+        // Local .NET runs Tier B components directly. Tier A Script Tasks' portability
+        // through the facade does not apply to a Data Flow, even with pure IL.
+        var script = vbDf.Components.Single();
+        const string projectName = "SC_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        var componentProject = new ScriptComponentProject
+        {
+            VstaProjectName = projectName,
+            BinaryItems = { new SsisScriptBinaryItem(projectName, pureIlBytes) }
+        };
+        ScriptComponentCodec.Write(script, componentProject);
+        var tierA = SsisPortabilityAnalyzer.Analyze(vbPkg);
+        check(tierA.Summary.WindowsRequiredCount > 0 && tierA.Summary.TranslatedCount == 0
+            && SsisPortabilityAnalyzer.EvaluateForTarget(tierA, macLocalCaps).Blockers.Any(f =>
+                f.RuleCode == "PORT007" && f.NodeName == script.Name && f.Message.Contains("Tier A Script Component", StringComparison.Ordinal))
+            && SsisPortabilityAnalyzer.EvaluateForTarget(tierA, winRemoteWithAce).CanExecute,
+            "a pure IL Tier A Script Component blocks Local .NET and remains eligible for Windows SSIS");
+        var worker = CompileInMemory("Terminal.Worker", """
+            using Varia.Ssis.ScriptSdk;
+            public sealed class Terminal : VariaTransformComponent<SsisRow> { }
+            """, [File.ReadAllBytes(typeof(SsisRow).Assembly.Location)]);
+        componentProject.BinaryItems.Add(new SsisScriptBinaryItem("Terminal.Worker.dll", worker));
+        ScriptComponentCodec.Write(script, componentProject);
+        var tierB = SsisPortabilityAnalyzer.Analyze(vbPkg);
+        check(tierB.Summary.WindowsRequiredCount == 0 && tierB.Summary.TranslatedCount == 0
+            && SsisPortabilityAnalyzer.EvaluateForTarget(tierB, macLocalCaps).CanExecute,
+            "a staged Tier B worker without its sidecar still runs on Local .NET beside the native proxy");
 
         // 5i. Truncation fail-closed: > MaxFindings low-tier findings + 1 WindowsRequired blocker preserves blocker & fails closed.
         var bigPkg = new DtsxPackage { ObjectName = "HugePkg" };
@@ -816,9 +843,9 @@ internal static class SsisPortabilityChecks
         });
         var vbLowerReport = SsisPortabilityAnalyzer.Analyze(vbLowerPkg);
         check(vbLowerReport.Findings.Any(f => f.RuleCode == "PORT007" && f.NodeName == "VbLower")
-            && vbLowerReport.Findings.Any(f => f.RuleCode == "PORT008" && f.NodeName == "DirectScriptHostStub")
+            && vbLowerReport.Findings.Any(f => f.RuleCode == "PORT007" && f.NodeName == "DirectScriptHostStub")
             && vbLowerReport.Findings.Any(f => f.RuleCode == "PORT007" && f.NodeName == "DirectScriptHostBin"),
-            "Case-insensitive VB scanner (PORT007), direct ScriptComponentHost stub (PORT008), and direct BinaryCode-only P/Invoke component (PORT007) all classify accurately");
+            "case-insensitive VB scanner, direct ScriptComponentHost stub and P/Invoke component all require Windows SSIS");
 
         // 6. Roslyn ScriptTierMigrator (Varia.Ssis.ScriptLangHost) — Tier A ScriptTask & ScriptComponent -> compiles cleanly against real Varia.Ssis.ScriptSdk!
         const string tierAScriptTask = """
