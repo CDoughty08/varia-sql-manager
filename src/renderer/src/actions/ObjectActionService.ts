@@ -37,6 +37,8 @@ export interface ObjectActionServiceOptions {
   readonly selectTopCount: () => number
   /** A database's rename (D3c): Varia's query windows in it, and what follows the new name. Without it the prompt counts none and nothing follows. */
   readonly databases?: DatabaseRenameHooks
+  /** A completed Object Explorer rename, enable or disable of an Agent job. */
+  readonly jobDocuments?: { jobChanged(connectionId: string, jobId: string, name: string, newName?: string): void }
   /** A toast: the logins whose default database a rename took away. */
   readonly notify?: (notice: { readonly severity: 'info' | 'warning'; readonly message: string }) => void
   readonly timers?: Timers
@@ -271,6 +273,10 @@ export class ObjectActionService extends SnapshotStore<ObjectActionSnapshot> imp
     })
     if (!outcome) return true
     const { result, thrown, dropped, stopped } = outcome
+    // Closing other sessions can succeed even when the subsequent rename fails.
+    if (!dropped && !this.disposed && plan?.closeConnections && object.name !== undefined) {
+      try { this.options.databases?.recheckSessions(node.connectionId, object.name, plan.facts.connections) } catch (failure) { onUnexpectedError(failure) }
+    }
     if (thrown !== undefined) { if (!dropped) this.options.report.error(thrown instanceof Error ? thrown.message : 'The rename failed.'); return true }
     if (dropped || this.disposed || !result) return true
     if (!result.ok) {
@@ -292,6 +298,7 @@ export class ObjectActionService extends SnapshotStore<ObjectActionSnapshot> imp
     this.options.explorer.objectRenamed?.(node.connectionId, object, text)
     if (folder !== undefined) this.options.explorer.reconcile(folder, { select: { type: 'object', object: { ...object, name: text } } })
     if (object.kind === 'database' && object.name !== undefined) this.databaseRenamed(node.connectionId, object.name, text, plan?.facts, result.value.identity)
+    if (object.kind === 'agentJob' && node.jobId && object.name !== undefined) this.options.jobDocuments?.jobChanged(node.connectionId, node.jobId, object.name, text)
     if (error) { this.options.report.error(`${node.label} was renamed to ${newName}, but: ${error.message}`); return true }
     if (object.kind === 'login') {
       this.options.report.notice(loginActionMessages.renamed(displayText(object.name ?? ''), newName))
@@ -359,6 +366,7 @@ export class ObjectActionService extends SnapshotStore<ObjectActionSnapshot> imp
       : { action: verb, connectionId: node.connectionId, requestId, target: object, agentIdentity }))
     if (!this.succeeded(node, verb, outcome)) return
     if (folder !== undefined) this.options.explorer.reconcile(folder, { select: node.ref })
+    if (verb !== 'stopJob') this.options.jobDocuments?.jobChanged(node.connectionId, node.jobId, object.name)
     const label = displayText(object.name)
     this.options.report.notice(verb === 'stopJob' ? jobActionMessages.stopped(label) : verb === 'disable' ? jobActionMessages.disabled(label) : jobActionMessages.enabled(label))
   }

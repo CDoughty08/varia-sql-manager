@@ -385,7 +385,7 @@ internal sealed class QueryStoreService : IDisposable
 
         return new QueryStoreQueryResult("detail", args.Database, 0,
             Detail: new QueryStoreDetailDto(queryId, objectId, objectName, sqlText, sqlTruncated ? true : null, plans, intervals,
-                intervalsTruncated ? true : null, plansTruncated ? true : null));
+                intervalsTruncated ? true : null, plansTruncated ? true : null, AsOf: nowUtc.ToString("O", CultureInfo.InvariantCulture)));
     }
 
     private static async Task<QueryStoreQueryResult> ReadPlanXmlAsync(SqlConnection connection, QueryStoreQueryArgs args, CancellationToken token)

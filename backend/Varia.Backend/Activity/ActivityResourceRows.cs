@@ -21,7 +21,7 @@ internal sealed record ActivityResourcesSample(List<LiveRow>? Categories, List<L
 /// baselines, so the offline checks feed it rows. Nothing is logged.</summary>
 internal sealed class ActivityResourceRows
 {
-    private readonly record struct WaitCounters(double Tasks, double WaitMs, double SignalMs);
+    private readonly record struct WaitCounters(double Tasks, double WaitMs, double SignalMs, double ActiveMs);
     private readonly record struct Interval(long At, long Span, double[] WaitMs);
 
     private readonly ActivityCatalog catalog;
@@ -119,7 +119,8 @@ internal sealed class ActivityResourceRows
         foreach (var raw in stats.Rows)
         {
             if (stats.Text(raw, "wait_type") is not { } type) continue;
-            var counters = new WaitCounters(stats.Double(raw, "waiting_tasks_count") ?? 0, stats.Double(raw, "wait_time_ms") ?? 0, stats.Double(raw, "signal_wait_time_ms") ?? 0);
+            var counters = new WaitCounters(stats.Double(raw, "waiting_tasks_count") ?? 0, stats.Double(raw, "wait_time_ms") ?? 0, stats.Double(raw, "signal_wait_time_ms") ?? 0,
+                stats.Double(raw, "active_wait_ms") ?? 0);
             if (!current.TryAdd(type, counters)) continue;
             var row = Row(type);
             (row.Now, row.MaxWaitMs, row.Read) = (counters, stats.Double(raw, "max_wait_time_ms") ?? 0, true);
@@ -152,7 +153,9 @@ internal sealed class ActivityResourceRows
             var signalMs = row.Now.SignalMs - before.SignalMs;
             var tasks = row.Now.Tasks - before.Tasks;
             // Signal wait is part of wait time; a sample that read the two a moment apart may show more of it.
-            var resourceMs = Math.Max(0, waitMs - signalMs);
+            // A finished wait moves from active to completed. Only the net change belongs to this
+            // interval. Keep SQL Server's raw counters for reset detection, totals and average duration.
+            var resourceMs = Math.Max(0, waitMs - signalMs + row.Now.ActiveMs - before.ActiveMs);
             row.WaitRate = resourceMs * 1000 / elapsed;
             row.SignalRate = signalMs * 1000 / elapsed;
             row.WaitsRate = tasks * 1000 / elapsed;

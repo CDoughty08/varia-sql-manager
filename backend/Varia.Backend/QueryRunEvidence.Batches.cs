@@ -31,7 +31,7 @@ internal static partial class QueryRunEvidence
     // 16 ASCII job ids of up to 1,024 bytes plus the shared 256-column allowance fit the 256 KiB envelope.
     internal const int MaxParts = 16;
 
-    private static RunStatement? ParseBatches(string sql, List<SqlBatch> batches, CancellationToken token)
+    private static RunStatement? ParseBatches(string sql, List<SqlBatch> batches, CancellationToken token, bool failedSelectOnly)
     {
         var projections = new List<RunProjection>();
         var resettingStatistics = false;
@@ -57,6 +57,14 @@ internal static partial class QueryRunEvidence
                 var from = batch.SourceOffset + statement.StartOffset;
                 start ??= from;
                 end = from + statement.FragmentLength;
+                // An error can leave later commands unexecuted. Check the entire submission, even across GO.
+                // A read-only SELECT preserves the session chain but supplies no successful-run observations.
+                if (failedSelectOnly)
+                {
+                    if (statement is not SelectStatement || ResultNames.Classify(statement).Class != StatementClass.One
+                        || MultiQuery.ReadOnlySqlValidator.InspectSubtree(statement, 1).Count != 0) return null;
+                    continue;
+                }
                 if (single && statement is InsertStatement or UpdateStatement or DeleteStatement or MergeStatement)
                     return new("dml", from, end);
                 // TIME and IO write messages. XML and PROFILE can add result sets, including
@@ -90,6 +98,7 @@ internal static partial class QueryRunEvidence
                 projections.Add(new(from, end, b + 1, names, projections.Count));
             }
         }
+        if (failedSelectOnly) return new("session", 0, sql.Length);
         // The result range ends at the final SELECT even if the batch switches statistics back off.
         return start is not null && projections.Count != 0
             ? new("batch", start.Value, projections[^1].End, Batches: batches.Count, Projections: [.. projections]) : null;

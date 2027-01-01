@@ -85,6 +85,8 @@ Monaco editor, and groups split side by side or stack inside the editor area.
   tab drags are isolated so SQL and SSIS tabs never drop into the opposite workspace.
 - **Query tab clicks.** Clicking a query tab puts the caret back in its editor, even if it is already selected or in a
   separate window. Typing, Backspace and Delete edit the query. A pending prompt takes focus until you answer it.
+  If you right-click another tab while editing, its menu commands act on that tab. When the command finishes or you
+  cancel its prompt, typing returns to the visible query unless you moved focus elsewhere.
 - **Tab keys.** Left, Right, Home and End on a focused tab choose the tab they reach (a right-click chooses nothing, and
   closing its menu without a choice returns the keyboard to where it was before the click, or to the document shown when it was
   nowhere; a click on another control closes the menu and gives that control the keyboard. A shortcut pressed over the open
@@ -120,7 +122,7 @@ Drag a tab along a strip to reorder, onto another strip to move (on a strip's em
 guides over the group under the pointer) to tab into that group or split it, or past the window's edge to tear a text tab
 into a new OS query window. Dragging a text tab over another Varia window lights up that window's live docking compass
 (docs/popout-windows.md). In-window Dockview floating is disabled: Shift+click acts as a plain click, and a Shift-drag is
-an ordinary drag. Escape, or leaving the window for another app, cancels a drag at once, with the button still down
+an ordinary drag. Pressing Escape, switching between SQL and SSIS or leaving the window for another app cancels a drag at once, with the button still down
 (`DockingGuides.abandon` also ends Dockview's own drag). The dragged tab is see-through while the compass shows. While a workspace panel is dragged, the editor area ignores the pointer so the workspace's guides answer.
 
 From a separate query window, choosing a query in the main window with Go to Query, Next Query, Previous Query

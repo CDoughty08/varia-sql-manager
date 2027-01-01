@@ -4,7 +4,8 @@ import { queryStoreMetricSpecs, type QueryStoreMetric } from '../../../shared/qu
 import type { QueryStoreIntervalPointDto, QueryStorePlanDto } from '../../../shared/query-store/schema'
 import { chartCategorical } from '../../../shared/theme/charts'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
-import { ChartView, chartLimits, type ChartSeries } from '../live/ChartView'
+import { ChartView, chartLimits, type ChartSeries, type ChartWindow } from '../live/ChartView'
+import { formatClock } from '../live/chart-format'
 import { ChartLineSwatch, useForcedColors } from '../live/LiveChart'
 import { MetricRing } from '../live/ring'
 import Icon from '../Icon'
@@ -13,6 +14,8 @@ import ScrollStrip from '../kit/ScrollStrip'
 export interface QueryStoreChartProps {
   readonly plans: readonly QueryStorePlanDto[]
   readonly intervals: readonly QueryStoreIntervalPointDto[]
+  readonly asOf?: string
+  readonly showDates?: boolean
   /** The query's answer is on its way: `plans` and `intervals` are the query's before it, dimmed and out of reach, or none yet. */
   readonly loading?: boolean
   /** The query's answer was never read and is not on its way, so nothing is known about its statistics. */
@@ -36,16 +39,33 @@ function chartUnitOf(metric: QueryStoreMetric): LiveUnit {
   }
 }
 
+const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+const clockMinutes = (time: number) => formatClock(time).slice(0, 5)
+function datedTime(time: number): string {
+  const date = new Date(time)
+  return `${months[date.getMonth()]} ${date.getDate()} ${clockMinutes(time)}`
+}
+const differentDates = (a: number, b: number) => new Date(a).toDateString() !== new Date(b).toDateString()
+const differentOffsets = (a: number, b: number) => new Date(a).getTimezoneOffset() !== new Date(b).getTimezoneOffset()
+function offset(time: number): string {
+  const minutes = -new Date(time).getTimezoneOffset()
+  return ` UTC${minutes < 0 ? '-' : '+'}${Math.floor(Math.abs(minutes) / 60)}${minutes % 60 ? ':' + String(Math.abs(minutes % 60)).padStart(2, '0') : ''}`
+}
+
 /** Builds a bounded MetricRing + ChartSeries[] for imperative ChartView rendering of Query Store plan intervals. */
 export function buildQueryStoreChartData(
   plans: readonly QueryStorePlanDto[],
   intervals: readonly QueryStoreIntervalPointDto[],
-  metric: QueryStoreMetric
+  metric: QueryStoreMetric,
+  asOf?: string,
+  showDates = false
 ): {
   readonly ring: MetricRing | undefined
   readonly series: readonly ChartSeries[]
   readonly spanMs: number
   readonly endTime: number
+  readonly formatAxis?: (time: number) => string
+  readonly formatSample?: (time: number) => string
   readonly unit: LiveUnit
 } {
   const unit = chartUnitOf(metric)
@@ -56,16 +76,20 @@ export function buildQueryStoreChartData(
 
   const planIndex = new Map<number, number>(limitedPlans.map((p, i) => [p.planId, i]))
   const byTime = new Map<number, (number | null)[]>()
+  const intervalEnds = new Map<number, number>()
+  const serverTime = asOf ? Date.parse(asOf) : NaN
+  const observed = Number.isFinite(serverTime) ? serverTime : Date.now()
 
   for (const pt of intervals) {
     const idx = planIndex.get(pt.planId)
     if (idx === undefined) continue
-    const parsed = Date.parse(pt.endTime || pt.startTime)
-    if (!Number.isFinite(parsed)) continue
+    const parsed = Date.parse(pt.startTime), end = Date.parse(pt.endTime)
+    if (!Number.isFinite(parsed) || !Number.isFinite(end) || end <= parsed || parsed > observed) continue
     let bucket = byTime.get(parsed)
     if (!bucket) {
       bucket = Array.from({ length: limitedPlans.length }, () => null)
       byTime.set(parsed, bucket)
+      intervalEnds.set(parsed, end)
     }
     bucket[idx] = pt.metricValue
   }
@@ -75,15 +99,13 @@ export function buildQueryStoreChartData(
     return { ring: undefined, series: [], spanMs: 60_000, endTime: Date.now(), unit }
   }
 
-  // ChartView requires at least 2 timestamps to plot a span; pad a 1-interval anchor if only 1 bucket exists.
-  const ring = new MetricRing(Math.max(2, timestamps.length + (timestamps.length === 1 ? 1 : 0)), limitedPlans.length)
+  const ring = new MetricRing(Math.max(2, timestamps.length), limitedPlans.length)
+  for (const ts of timestamps) ring.push(ts, byTime.get(ts)!)
+  // Draw one interval across its actual duration, stopping at the server's sample time while it is open.
   if (timestamps.length === 1) {
     const only = timestamps[0]
-    const vals = byTime.get(only)!
-    ring.push(only - 60_000, vals)
-    ring.push(only, vals)
-  } else {
-    for (const ts of timestamps) ring.push(ts, byTime.get(ts)!)
+    const until = Math.min(intervalEnds.get(only)!, observed)
+    if (until > only) ring.push(until, byTime.get(only)!)
   }
 
   const series: ChartSeries[] = limitedPlans.map((plan, index) => ({
@@ -94,13 +116,24 @@ export function buildQueryStoreChartData(
   }))
 
   const first = ring.time(0)
-  const last = ring.lastTime ?? Date.now()
-  const spanMs = Math.max(60_000, last - first)
-  return { ring, series, spanMs, endTime: last, unit }
+  const last = ring.lastTime!
+  // The local 01:00 can occur twice when daylight saving time ends.
+  const offsetChange = differentOffsets(first, last)
+  const formatAxis = offsetChange ? (time: number) => datedTime(time) + offset(time)
+    : showDates || differentDates(first, last) ? datedTime : undefined
+  const formatSample = (time: number) => {
+    const start = timestamps.length === 1 ? first : time
+    const end = intervalEnds.get(start)
+    if (end === undefined) return datedTime(start)
+    const showOffset = offsetChange || differentOffsets(start, end)
+    const until = differentDates(start, end) ? datedTime(end) : clockMinutes(end)
+    return showOffset ? `${datedTime(start)}${offset(start)}–${until}${offset(end)}` : `${datedTime(start)}–${until}`
+  }
+  return { ring, series, spanMs: Math.max(1, last - first), endTime: last, unit, formatAxis, formatSample }
 }
 
 /** Plan timeline / interval chart rendered exclusively through Varia's imperative ChartView. */
-export default function QueryStoreChart({ plans, intervals, loading = false, unread = false, metric, selectedPlanId, onSelectPlan }: QueryStoreChartProps) {
+export default function QueryStoreChart({ plans, intervals, asOf, showDates, loading = false, unread = false, metric, selectedPlanId, onSelectPlan }: QueryStoreChartProps) {
   const { theme } = useWorkbench()
   const themeState = useServiceSnapshot(theme)
   const forced = useForcedColors()
@@ -108,7 +141,8 @@ export default function QueryStoreChart({ plans, intervals, loading = false, unr
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const chartRef = useRef<ChartView | undefined>(undefined)
 
-  const chartData = useMemo(() => buildQueryStoreChartData(plans, intervals, metric), [plans, intervals, metric])
+  const chartData = useMemo(() => buildQueryStoreChartData(plans, intervals, metric, asOf, showDates), [plans, intervals, metric, asOf, showDates])
+  const chartWindow: ChartWindow = { spanMs: chartData.spanMs, end: chartData.endTime, formatAxis: chartData.formatAxis, formatSample: chartData.formatSample }
   const ringRef = useRef<MetricRing | undefined>(chartData.ring)
   ringRef.current = chartData.ring
 
@@ -125,7 +159,7 @@ export default function QueryStoreChart({ plans, intervals, loading = false, unr
       title,
       series: chartData.series,
       scale: { unit: chartData.unit },
-      window: { spanMs: chartData.spanMs, end: chartData.endTime },
+      window: chartWindow,
       colors: themeState.active.colors,
       current: false,
       labels: 'axes',
@@ -149,7 +183,7 @@ export default function QueryStoreChart({ plans, intervals, loading = false, unr
     if (!view) return
     view.setTitle(title)
     view.setSeries(chartData.series, { unit: chartData.unit })
-    view.setWindow({ spanMs: chartData.spanMs, end: chartData.endTime })
+    view.setWindow(chartWindow)
     view.ringChanged()
   }, [chartData, title])
 

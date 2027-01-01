@@ -6,6 +6,7 @@ import EnvironmentTag from '../EnvironmentTag'
 import Icon from '../Icon'
 import { typeAheadMatch } from '../kit/list-box'
 import type { LiveConnection } from '../services/connections'
+import { connectionLabels } from '../connection-labels'
 import { serverGroups, type SearchDocumentState } from './ObjectSearchService'
 
 /** The picker's value for All servers. */
@@ -19,6 +20,7 @@ export interface ServerOption {
   /** The server's connection id, or `allServersValue`. */
   readonly value: string
   readonly label: string
+  readonly detail?: string
   readonly color?: string
   readonly environment?: string
   /** Its results for the tab's current search, when the tab has them: a server's from its group (All servers) or from the
@@ -51,17 +53,21 @@ export function serverPickerOptions(state: SearchDocumentState, live: readonly L
     value: allServersValue, label: 'All servers',
     ...state.allServers && answered && !unlanded && !state.result!.problem ? { count: state.result!.total } : {}, ...state.allServers && state.requestId ? { pending: true } : {}
   }
-  return [all, ...live.map(connection => ({
-    value: connection.id, label: connection.displayName || connection.server, ...connection.color ? { color: connection.color } : {},
-    ...connection.options.environment ? { environment: connection.options.environment } : {}, ...countFor(connection.id)
-  }))]
+  const labels = connectionLabels(live)
+  return [all, ...live.map(connection => {
+    const { shortLabel, detail } = labels.get(connection.id)!
+    return {
+      value: connection.id, label: shortLabel, ...detail ? { detail } : {}, ...connection.color ? { color: connection.color } : {},
+      ...connection.options.environment ? { environment: connection.options.environment } : {}, ...countFor(connection.id)
+    }
+  })]
 }
 
 /** What a screen reader hears for an option: its name, environment and results, as the row shows them. */
 export function serverOptionName(option: ServerOption): string {
   const environment = environmentTag(option.environment)?.description
   const results = option.count === undefined ? undefined : `${numbers.format(option.count)} result${option.count === 1 ? '' : 's'}`
-  return [option.label, environment, results, option.pending ? 'searching' : undefined].filter(Boolean).join(', ')
+  return [option.label, option.detail, environment, results, option.pending ? 'searching' : undefined].filter(Boolean).join(', ')
 }
 
 function Mark({ option }: { readonly option: ServerOption }) {
@@ -194,7 +200,7 @@ export default function ServerPicker({ id, labelledBy, options, value, onChange 
       // Options take no focus: a press keeps it on the combobox, so choosing never blurs it.
       onPointerDown={event => event.preventDefault()}>
       {options.map((option, index) => <div key={option.value} id={optionId(index)} role="option" className="object-search-server-option" aria-selected={index === selected}
-        aria-label={serverOptionName(option)} data-active={index === active ? '' : undefined} onPointerMove={() => { if (active !== index) setActive(index) }} onClick={() => choose(index)}>
+        aria-label={serverOptionName(option)} title={serverOptionName(option)} data-active={index === active ? '' : undefined} onPointerMove={() => { if (active !== index) setActive(index) }} onClick={() => choose(index)}>
         <OptionBody option={option} counts />
       </div>)}
     </div>

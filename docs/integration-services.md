@@ -152,7 +152,9 @@ place in the history ("3 of 4"). Back and Forward show a step as it was left, wi
 F5 or Refresh reads the shown step again. A new step after Back drops the steps that were ahead, as a browser does.
 
 - **Operations** (SSISDB's Active Operations, All Executions, All Validations and All Operations): the live list described
-  under Operations below. Open (Enter, a double-click, or Open on a row's menu) goes to that execution's run. **Stop Operation** asks
+  under Operations below. Each tile counts all operation kinds. Choose a tile to clear **Kind** and apply its statuses
+  and time window. Name and caller filters and the row limit still apply. Choose the same tile again to see every status.
+  Open (Enter, a double-click, or Open on a row's menu) goes to that execution's run. **Stop Operation** asks
   beside its button, over the page: **Keep Running**, Escape, a click elsewhere or another tab leaves the operation alone. While a
   request is in flight (for example, waiting on SSISDB locks), the header shows **Stopping operation**; choose it to
   **Cancel** the request. When the list can no longer be read, its last rows stay and the header says since when they are
@@ -192,7 +194,9 @@ F5 or Refresh reads the shown step again. A new step after Back drops the steps 
   lists the rest), where choosing a task shows only its messages. Each of the two takes the document's whole width, the run
   history over the tasks (a package can run a hundred tasks with long names; a name longer than almost half the width ends in
   an ellipsis), and has a chevron that folds it to one line (the comparison, or where the run failed), remembered for every
-  run page. Then Messages, Data Flows or Details:
+  run page. **This run** shows the sum of recorded task durations. If statistics are missing, it shows elapsed time
+  from the first PreExecute event to the last PostExecute event, including any gaps between iterations. A running
+  task uses the server clock. Then Messages, Data Flows or Details:
   - **Messages**: chips for the SSIS events the run logged, in the order a run logs them (All, Problems, then PreValidate,
     PostValidate, PreExecute, Information, Warning, Error, TaskFailed and the rest, each with its count), and the messages in a
     core grid filling the rest of the page, newest first, with the grid's column filters, sort, Copy and Save Results As.

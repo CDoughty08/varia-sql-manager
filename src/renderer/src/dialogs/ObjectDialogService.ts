@@ -147,6 +147,8 @@ export interface ObjectDialogServiceOptions {
   readonly notify?: (message: string) => void
   /** Object Explorer's status samples the connection at once (ExplorerStatusService.refresh). */
   readonly refreshStatus?: (connectionId: string) => void
+  /** Reconcile affected idle query tabs if the action could have closed connections. */
+  readonly recheckSessions?: (connectionId: string, database: string, transactionTabs?: readonly string[]) => void
   /** An action removed a database: its Properties documents turn orphan and a toast counts the query windows that used it. */
   readonly databaseGone?: (gone: DatabaseGone) => void
   /** The names of the open query tabs among these ids (query session ids), in tab order: Delete Object names those its describe found
@@ -511,6 +513,12 @@ export class ObjectDialogService extends SnapshotStore<ObjectDialogSnapshot> imp
     } finally { run?.dispose(); this.update(open, { refusal: undefined }) }
     if (!this.end(open, requestId)) return
     const value: ActionExecuteResult | undefined = result.ok ? result.value : undefined
+    // A later step can fail after SQL Server has already closed connections.
+    if (open.target.kind === 'database' && open.target.name !== undefined &&
+      (('closeConnections' in sent && sent.closeConnections) || ('dropConnections' in sent && sent.dropConnections))) {
+      const tabs = open.dialog === 'deleteObject' ? (open.model as DeleteTarget | undefined)?.transactionTabs : undefined
+      try { this.options.recheckSessions?.(open.connectionId, open.target.name, tabs) } catch (failure) { onUnexpectedError(failure) }
+    }
     let deletedNotified = false
     if (value && definition.removesDatabase?.(open.target, value.steps, !value.error) && open.target.name !== undefined) {
       const gone = { connectionId: open.connectionId, server: open.server, database: open.target.name, ...open.dialog === 'detachDatabase' ? { filesKept: value.filesKept ?? [] } : {} }
