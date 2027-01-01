@@ -46,6 +46,18 @@ function makeSsisStore(path: string, extra?: { smokeProfile?: string | null; pat
 }
 
 describe('SSIS Studio layout schema and file isolation', () => {
+  it('remembers pending Properties across an empty restart without changing named or existing layouts', async () => {
+    const path = join(directory, 'ssis-layouts.json')
+    const current = defaultSsisLayout(1440, 900)
+    const state = { ...emptySsisLayoutState(), current, saved: [{ id: crypto.randomUUID(), name: 'No Properties', layout: current }] }
+    await makeSsisStore(path).save({ ...state, deferProperties: true })
+    expect((await makeSsisStore(path).load()).state).toEqual({ ...state, deferProperties: true })
+    await makeSsisStore(path).save(state)
+    expect((await makeSsisStore(path).load()).state).toEqual(state)
+    expect(() => parseSsisLayoutState({ ...state, deferProperties: 'yes' })).toThrow()
+    expect(() => parseSsisLayoutFile({ ...ssisLayoutFile(current), deferProperties: true })).toThrow()
+  })
+
   it('defers Properties in default empty layout and docks Properties right (332 px) when includeProperties is enabled and wide enough', () => {
     // UI-569 (#1797): Default empty Start Page layout defers Properties to avoid an empty 22% right rail.
     const emptyDefault = defaultSsisLayout(1440, 900)

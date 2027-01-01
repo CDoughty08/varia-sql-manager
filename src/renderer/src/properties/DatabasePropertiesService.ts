@@ -75,6 +75,7 @@ export interface PropertiesState {
 export interface PropertiesSnapshot { readonly documents: Readonly<Record<string, PropertiesState>> }
 
 export interface DatabasePropertiesServiceOptions extends CustomDocumentTargetOptions {
+  readonly recheckSessions?: (connectionId: string, database: string) => void
   readonly api: Pick<VariaApi, 'describeObject' | 'scriptObjectAction' | 'executeObjectAction' | 'cancelObjectActions' | 'writeClipboardText' | 'confirmOpenConnections'>
   readonly documents: Pick<DocumentService, 'openCustom' | 'registerProvider' | 'get' | 'update' | 'setDirty' | 'activate' | 'getSnapshot' | 'subscribe'> & DeliverScriptDeps['documents']
   readonly files: DeliverScriptDeps['files']
@@ -369,6 +370,9 @@ export class DatabasePropertiesService extends SnapshotStore<PropertiesSnapshot>
     const requestId = this.begin(id, 'apply'), request = this.requests.get(id)
     this.patch(id, { phase: 'applying', error: undefined, notice: undefined, steps: undefined })
     const result = await this.call(() => this.options.api.executeObjectAction({ ...built, connectionId, requestId } as ActionRequest))
+    if (!this.disposed && 'closeConnections' in built && built.closeConnections && state.target.name !== undefined) {
+      try { this.options.recheckSessions?.(connectionId, state.target.name) } catch (failure) { onUnexpectedError(failure) }
+    }
     if (this.requests.get(id)?.id === requestId) this.requests.delete(id)
     this.publishContext()
     // A disconnect while it ran has already said that the outcome is unknown.
