@@ -18,6 +18,7 @@ internal static class SsisSemanticDiffChecks
         {
             TestLayer1AndCanvasOverlays(check);
             TestConstraintLogicalAnd(check);
+            TestNativeIsolationLevel(check);
             TestLayer2RedactionAndLayer3LanguageDetection(check);
             TestQuotedConnectionStringAndVariableExpressionRedaction(check);
             TestLayer4ComponentHintsAndSecurityBounds(check, tempRoot);
@@ -190,6 +191,30 @@ internal static class SsisSemanticDiffChecks
                 && p.BeforeValue!.Contains("len=50", StringComparison.Ordinal)
                 && p.AfterValue!.Contains("len=200", StringComparison.Ordinal)),
             "Layer 1 detects Data Flow lineageId column metadata change (len 50 -> 200)");
+    }
+
+    private static void TestNativeIsolationLevel(Action<bool, string> check)
+    {
+        static string Package(string attributes) => $"""
+            <DTS:Executable xmlns:DTS="www.microsoft.com/SqlServer/Dts" DTS:ExecutableType="Microsoft.Package" DTS:ObjectName="Order">
+              <DTS:Executables>
+                <DTS:Executable DTS:refId="Package\Load" DTS:ObjectName="Load" DTS:CreationName="STOCK:SEQUENCE" {attributes} />
+              </DTS:Executables>
+            </DTS:Executable>
+            """;
+        const string legacy = "DTS:IsolationLevel=\"4096\"";
+        const string native = "DTS:ISOLevel=\"16777216\"";
+        foreach (var attrs in new[] { legacy, native, native + " " + legacy, legacy + " " + native })
+        {
+            var expected = attrs == legacy ? "4096" : "16777216";
+            var saved = DtsxSerializer.Write(DtsxSerializer.Parse(Package(attrs)));
+            var task = DtsxSerializer.Parse(saved).Executables.Single();
+            check(task.UnknownAttributes.GetValueOrDefault(SsisNamespaces.Dts + "ISOLevel") == expected
+                && !saved.Contains("IsolationLevel", StringComparison.Ordinal), "Save writes only native ISOLevel with native values preferred");
+        }
+        var diff = SsisSemanticDiffEngine.Compare(SemanticDiffFileKinds.Dtsx, Package(legacy), Package(native), "Order.dtsx");
+        check(diff.Items.Any(item => item.Properties?.Any(p => p.Path == "IsolationLevel" && p.BeforeValue == "4096" && p.AfterValue == "16777216") == true),
+            "Changing the native isolation level appears in the task comparison");
     }
 
     private static void TestConstraintLogicalAnd(Action<bool, string> check)

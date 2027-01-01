@@ -114,6 +114,12 @@ SSDT embeds volatile layout coordinates (`<DTS:DesignTimeProperties>`) and compi
 
 ## Visual Designers: Control Flow, Data Flow, Column Lineage & Event Handlers
 
+**IsolationLevel** in Properties uses the SSIS `DTS:ISOLevel` attribute. Saving a package migrates the earlier
+`DTS:IsolationLevel` spelling. If both exist, the value written by SSIS takes precedence.
+
+For an unfamiliar Foreach enumerator, including Data Lake Storage Gen2, the loop editor marks its type as
+**Preserved**. You can edit Variable Mappings without changing the enumerator or its configuration.
+
 On the Control Flow canvas, double-click an Execute Process Task to open its properties. Packages saved by SSIS 17
 use `Microsoft.ExecuteProcess` for this task. Varia also recognizes the older `STOCK:ExecuteProcessTask` name.
 
