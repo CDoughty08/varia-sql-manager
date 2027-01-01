@@ -189,12 +189,19 @@ export function inspectCustomEnvironmentRules(raw: string | undefined) {
     }
     const key = normalizeEnvironmentKey(tag.data)
     if (invalid.has(key)) continue
+    const previous = entries.get(key)
+    if (previous) {
+      const firstTag = previous.slice(0, previous.indexOf('=')).trim()
+      problem ??= `Rule ${index + 1} repeats ${firstTag}. Use one rule per environment tag.`
+      invalid.add(key)
+      policies.delete(key)
+      entries.delete(key)
+      continue
+    }
     const policy = eq < 0 ? `Use ${tag.data}= followed by a preset or categories.` : customPolicy(tag.data, entry.slice(eq + 1).trim())
     if (typeof policy === 'string') {
       problem ??= `Rule ${index + 1}. ${policy}`
       invalid.add(key)
-      policies.delete(key)
-      entries.delete(key)
       continue
     }
     policies.set(key, policy)

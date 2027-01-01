@@ -184,6 +184,9 @@ describe('Options OK', () => {
     const key = 'queryExecution.safety.customEnvironmentRules'
     for (const [text, problem] of [
       ['Production=productionLike; Staging', /Staging/],
+      ['Production=dmlUnscoped; Production=destructiveDdl', /Rule 2 repeats Production/],
+      ['Production=destructiveDdl; prod=off', /Rule 2 repeats Production/],
+      ['QA=allWrites; Test=off; qa=off', /Rule 3 repeats QA/],
       ['Production=destructiveDdl,misspelled', /misspelled/],
       ['Production=', /Production/],
       ['=allWrites', /tag/i],
