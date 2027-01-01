@@ -29,6 +29,7 @@ export default function SsisStudioGuide({ documentId }: GuideProps) {
         <li><strong>Password-protected projects:</strong> 3DES-CBC and AES-256-CBC projects auto-unlock silently from the OS credential store or stay inline in a non-blocking Locked state. Manage saved passwords with <CommandRef id="ssisStudio.manageVault" context="workbench" />.</li>
       </ul>
       <SsisCleanGitTreeVisual />
+      <p>If you trust the solution’s source, select <strong>Restricted Mode</strong> on the status bar and choose <strong>Trust Folder</strong>. You can also select the warning button on that solution’s row in Solution Explorer. Check the folder in the confirmation before granting trust.</p>
       <SsisTrustModeVisual />
     </>,
     design: <>
