@@ -23,13 +23,16 @@
 - Renaming a database in Object Explorer keeps Table Designer and Table Properties edits attached to the new name and updates the database filter in Search Objects.
 - SSIS Studio now uses the SQL Server password you entered for a connection or saved in an encrypted project when you run or validate a package.
 - Connect now identifies an invalid BigQuery project ID in the footer and button hints before asking for a missing credential.
+- When a failed BigQuery statement leaves a transaction in doubt, **TXN (?)** stays visible in both bars. Commit and Roll Back remain available from the indicator and command palette.
 - **Edit Script…** and **F7** on a Script Task or Script Component now open its C# editor tab. If the script is already open, they bring its tab forward.
+- In SSIS Studio, **New Connection Manager** now selects the active package in the project when you choose **Package** scope and shows its name beside the scope.
 - Entering or clearing a SQL Server login keeps the Connect form in place. The standard sign-in fields fit at the default window size, and larger text can still scroll.
 - Options opens with its action buttons in reach even from a query window at the edge of a display. Dialog windows fit inside the usable area when opened or restored.
 - **Custom Rules by Environment Tag** now accepts mixed-case categories and the `productionLike` and `destructiveOnly` presets. Options flags an invalid rule, and a malformed saved rule leaves the tag’s usual query confirmations in place.
 - Find in Solution keeps same-named SSIS packages in separate groups and shows which solution owns each group when several solutions are open.
 - Find in Solution clears old matches when you open or close an SSIS solution. It keeps the search text so you can press Enter to search again.
 - In SSIS Studio, console output from an Execute Process Task no longer interrupts a Windows run. Failed launches clear the old result. If the Windows host stops repeatedly, use **Restart Windows Host** on the Run Bar.
+- Job Properties follows a rename, enable or disable in Object Explorer. If you have unsaved edits, you can compare them with the updated job before saving.
 - The Variables pane saves user variables in SSIS packages with event handlers. Turn on **System:: vars** to see and change each handler's **Propagate** value as True or False.
 - Local .NET now runs Derived Column and Conditional Split expressions with bracketed function names and plain column names from Visual Studio.
 - New Query uses the dataset selected in Object Explorer, including when you select a table, if it belongs to the BigQuery billing project.
@@ -62,6 +65,7 @@
 ### Fixes
 
 - **Typing after a query tab click** goes to that query, even when it was already selected. Backspace and Delete edit the text. To rename with the mouse, double-click the tab or use its menu. F2 still renames a tab reached with the keyboard.
+- After you use another query tab’s right-click menu or cancel its prompt, typing returns to the visible query. Backspace edits the text instead of closing the other tab.
 - **Renamed query tabs** show the full custom name in the tooltip above the file path or the original tab name.
 - **Clear all snapshots removed pinned plans without asking:** In Plan History it now asks first when a plan is pinned. The keyboard focus stays in the toolbar afterwards.
 - **Reopened queries** return to the caret and scroll position you left in each tab, including both panes of a split Cross-Engine query.

@@ -7,6 +7,7 @@ import { documentProvider, isQueryDocument, runsFresh } from '../documents'
 import { cancelingTitle } from '../results/status'
 import { executeMultiTab } from '../services/multi-execute'
 import { connectionLabels } from '../connection-labels'
+import { hasActiveTransaction, liveQueryTransaction } from '../services/queries'
 
 const unwrap = <T>(result: ApiResult<T>): T => { if (!result.ok) throw new Error(result.error); return result.value }
 
@@ -90,6 +91,15 @@ export function queryContribution(
     || !!args.tabId && queries.getSnapshot()[args.tabId]?.running?.queryId === args.outputQueryId
   const canceling = (args?: CommandArgs) => { const tab = targetTab(args?.tabId); return !!tab && !!queries.getSnapshot()[tab.id]?.running?.canceling }
   const targetTab = (tabId?: string) => tabId === undefined ? documents.active : documents.get(tabId)
+  const canManageTransaction = (tabId: string | undefined, action: 'commit' | 'rollback') => {
+    const tab = targetTab(tabId)
+    if (!tab || !isQueryDocument(tab) || tab.multiMode || !tab.connectionId || !connections.isLive(tab.connectionId)
+      || queries.isRunning(tab.id) || documents.getSnapshot().busy) return false
+    const connection = connections.get(tab.connectionId)
+    const txn = liveQueryTransaction(queries.getSnapshot()[tab.id], connection)
+    return hasActiveTransaction(txn, connection?.providerId ?? tab.provider) && !txn.actionInFlight &&
+      (action === 'rollback' || !tab.readOnlyLock && txn.tranState !== 'uncommittable' && txn.xactState !== 'uncommittable')
+  }
   /** Only an idle single-server query may request explicit connection. Multi-target tabs never fall through here. */
   const connectsFirst = (tabId?: string) => {
     const tab = targetTab(tabId)
@@ -453,13 +463,7 @@ export function queryContribution(
       run: args => { const tab = targetTab(args?.tabId); if (tab && isQueryDocument(tab) && !tab.multiMode && documentProvider(tab) !== 'bigquery' && !queries.isRunning(tab.id) && !documents.getSnapshot().busy) queries.statistics.reset(tab.id) }
     }),
     commands.register('query.commitTransaction', {
-      when: args => {
-        const tab = targetTab(args?.tabId)
-        const txn = tab && !tab.multiMode && tab.connectionId && connections.isLive(tab.connectionId) ? queries.getSnapshot()[tab.id]?.transaction : undefined
-        return !!tab && isQueryDocument(tab) && !tab.multiMode && !tab.readOnlyLock && !!tab.connectionId && connections.isLive(tab.connectionId)
-          && !queries.isRunning(tab.id) && !documents.getSnapshot().busy
-          && !!txn && (txn.tranCount > 0 || txn.tranState === 'open') && txn.tranState !== 'uncommittable' && txn.xactState !== 'uncommittable'
-      },
+      when: args => canManageTransaction(args?.tabId, 'commit'),
       run: async args => {
         const tab = targetTab(args?.tabId)
         if (!tab) return
@@ -472,13 +476,7 @@ export function queryContribution(
       }
     }),
     commands.register('query.rollbackTransaction', {
-      when: args => {
-        const tab = targetTab(args?.tabId)
-        const txn = tab && !tab.multiMode && tab.connectionId && connections.isLive(tab.connectionId) ? queries.getSnapshot()[tab.id]?.transaction : undefined
-        return !!tab && isQueryDocument(tab) && !tab.multiMode && !!tab.connectionId && connections.isLive(tab.connectionId)
-          && !queries.isRunning(tab.id) && !documents.getSnapshot().busy
-          && !!txn && (txn.tranCount > 0 || txn.tranState === 'open' || txn.tranState === 'uncommittable')
-      },
+      when: args => canManageTransaction(args?.tabId, 'rollback'),
       run: async args => {
         const tab = targetTab(args?.tabId)
         if (!tab) return

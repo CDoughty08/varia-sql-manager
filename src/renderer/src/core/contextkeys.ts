@@ -10,7 +10,7 @@ import type { EditorOptions } from '../services/editor-options'
 import { panelShown, type QueryOutputService } from '../services/query-output'
 import { windows, type WindowRegistry } from './windows'
 import type { ShellOptions } from '../services/shell-options'
-import type { QuerySnapshot } from '../services/queries'
+import { hasActiveTransaction, liveQueryTransaction, type QuerySnapshot } from '../services/queries'
 import type { RecoverySnapshot } from '../services/recovery'
 import type { BackendSnapshot } from '../services/backend'
 import type { LiveConnection } from '../services/connections'
@@ -136,7 +136,7 @@ export interface ContextInputs {
   readonly focus?: FocusFacts
   readonly documents: DocumentSnapshot
   readonly queries: QuerySnapshot
-  readonly connections: readonly Pick<LiveConnection, 'id' | 'lost' | 'targetId' | 'lifecycle' | 'inExplorer' | 'reconnectable'>[]
+  readonly connections: readonly Pick<LiveConnection, 'id' | 'providerId' | 'lost' | 'targetId' | 'lifecycle' | 'inExplorer' | 'reconnectable'>[]
   readonly quickInputVisible: boolean
   /** The active main-window workspace (`activeWorkspace`); defaults to `'sql'`. */
   readonly activeWorkspace?: WorkspaceId
@@ -254,6 +254,7 @@ export function computeContextKeys(inputs: ContextInputs): ContextKeys {
   const resultsWhitespace = grid?.whitespace ?? inputs.resultsWhitespace
   const resultsSortText = grid?.sortText ?? inputs.resultsSortText
   const activeConnection = active?.connectionId ? connections.find(connection => connection.id === active.connectionId) : undefined
+  const transaction = active && !active.multiMode ? liveQueryTransaction(inputs.queries[active.id], activeConnection) : undefined
   const rememberedConnection = activeConnection ?? (active?.targetId ? connections.find(connection => connection.targetId === active.targetId) : undefined)
   const designer = active ? inputs.designer?.byDocument[active.id] : undefined, monitor = active ? inputs.activity?.byDocument[active.id] : undefined
   const properties = active ? inputs.properties?.byDocument[active.id] ?? inputs.tableProperties?.byDocument[active.id] : undefined
@@ -314,9 +315,7 @@ export function computeContextKeys(inputs: ContextInputs): ContextKeys {
     activeDocumentConnected: isDocumentConnected(active), activeConnectionLost: !!rememberedConnection && offline(rememberedConnection),
     anyDocumentConnected: documents.documents.some(document => isQueryDocument(document) && isDocumentConnected(document)),
     queryRunning: !!active && !!inputs.queries[active.id]?.running, queryCanceling: !!active && !!inputs.queries[active.id]?.running?.canceling,
-    activeTabHasOpenTransaction: !!active && ((inputs.queries[active.id]?.transaction?.tranCount ?? 0) > 0
-      || inputs.queries[active.id]?.transaction?.tranState === 'open'
-      || inputs.queries[active.id]?.transaction?.tranState === 'uncommittable'),
+    activeTabHasOpenTransaction: connected(activeConnection) && hasActiveTransaction(transaction, activeConnection.providerId ?? active?.provider),
     activeTabReadOnlyLocked: isQueryDocument(active) && !!active?.readOnlyLock,
     hasResults: !!active && !!inputs.results?.[active.id], hasResultSets: !!active && !!inputs.resultSets?.[active.id], multipleResults: !!active && !!inputs.resultsSteppable?.[active.id],
     hasExecutionPlan: !!output?.available.includes('plan'), hasClientStatistics: !!output?.available.includes('statistics'), outputPaneVisible: !!output?.shown, panelTabsVisible: !!inputs.panelTabs,
