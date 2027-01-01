@@ -1,4 +1,5 @@
 import type { VariaApi } from '../../../shared/contracts'
+import { isGestureId, type GestureId } from '../../../shared/commands/gestures'
 import { defaultSettings, settingDefs, type BooleanSettingKey, type SettingKey, type SettingsValues, type SettingValue } from '../../../shared/settings/catalog'
 import { guardedSettingsPatchSchema, SettingsConflictError, settingsPatchSchema, settingsStateSchema, type SettingsExpected, type SettingsPatch, type SettingsState } from '../../../shared/settings/schema'
 import { onUnexpectedError } from '../core/errors'
@@ -15,7 +16,7 @@ export interface SettingsSnapshot {
   readonly warning?: string
 }
 export type SettingsApi = Pick<VariaApi, 'getSettings' | 'updateSettings' | 'onSettingsChanged'>
-export interface OptionsDialogState { readonly open: boolean; readonly page?: string; readonly setting?: SettingKey }
+export interface OptionsDialogState { readonly open: boolean; readonly page?: string; readonly setting?: SettingKey; readonly gesture?: GestureId }
 type Report = (message: string, kind: 'error' | 'warning') => void
 
 class DialogStore extends SnapshotStore<OptionsDialogState> {
@@ -179,7 +180,11 @@ export class SettingsService extends SnapshotStore<SettingsSnapshot> implements 
 
   /** Opens Options on `page`, else the page last shown in this session, else Environment › General; with a known `setting`,
    *  on that setting's page with its control focused. */
-  openDialog(page?: string, setting?: string): void {
+  openDialog(page?: string, setting?: string, gesture?: GestureId): void {
+    if (isGestureId(gesture)) {
+      this.dialogStore.set({ open: true, page: 'environment.shortcuts', gesture })
+      return
+    }
     const def = setting === undefined ? undefined : settingDefs.find(candidate => candidate.key === setting)
     this.dialogStore.set(def ? { open: true, page: def.page, setting: def.key as SettingKey } : { open: true, page: page ?? this.lastPage ?? 'environment.general' })
   }

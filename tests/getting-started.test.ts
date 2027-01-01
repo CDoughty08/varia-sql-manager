@@ -63,6 +63,11 @@ describe('Getting Started registration and dependencies', () => {
         for (const [, command] of html.matchAll(/data-help-action="([^"]+)"/g)) expect(guide.commands.some(ref => ref.id === command)).toBe(true)
         expect(new Set([...html.matchAll(/data-help-setting="([^"]+)"/g)].map(match => match[1]))).toEqual(new Set(guide.settings))
         expect(new Set([...html.matchAll(/data-help-gesture="([^"]+)"/g)].map(match => match[1]))).toEqual(new Set(guide.gestures))
+        if (id === 'bigquery') {
+          expect(html).toContain('data-help-setting="environment.network.proxy"')
+          expect(html).toContain('Environment › Network')
+          expect(html).not.toContain('system proxy settings, which Varia uses')
+        }
         expect(html).not.toMatch(/<iframe|<script|contenteditable|type="password"/)
       }
       expect(fixture.api.execute).not.toHaveBeenCalled()
