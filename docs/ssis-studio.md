@@ -200,6 +200,8 @@ Every editor of a package (designer, Data Flow, Variables, Properties and connec
 
 In **New Connection Manager**, choose **Package** for **Scope** to save the connection in a `.dtsx` file. **Target Package** starts on the active package if it belongs to that project, otherwise on the first package in the project. The scope shows the selected package name. You can change the target before saving.
 
+Renaming a connection manager or using **Promote** or **Demote** updates the Data Flows that use it, including those in event handlers. Renaming a project connection checks every package in the project and saves only the packages whose references change. Before demoting a project connection to one package, reassign any references in other packages. If an open Data Flow still shows the former connection, reload it before editing.
+
 The bottom **Connection Managers Tray** and full **Connection Managers** tab manage Project (`.conmgr`) and Package-scoped connection managers (OLE DB, ADO.NET, Flat File, File, Excel, HTTP, SMTP, and Custom):
 
 - **Write-only credentials:** Passwords are never displayed back in the UI and travel only over write-only secret slots.
