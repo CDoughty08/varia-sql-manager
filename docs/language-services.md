@@ -88,6 +88,9 @@ that can run on its own.
 
 Try `DECLARE @price decimal(12,2), @rate decimal(10,4)` followed by `SELECT @price * @rate AS total`.
 The inferred result is `decimal(23,6)`. A `SUM(@price)` in that query's place yields `decimal(38,2)`.
+For `@price`, both `ABS(@price)` and `COALESCE(@price, 0)` show `decimal(12,2)`. In `CASE` and `COALESCE`,
+an integer literal needs only its own digits alongside a decimal. An `int` variable needs ten integer places.
+Adding two `decimal(38,10)` values keeps ten fractional places.
 These are SQL Server's [precision and scale rules](https://learn.microsoft.com/en-us/sql/t-sql/data-types/precision-scale-and-length-transact-sql).
 A type describes the result shape. A calculation can still overflow or fail.
 
@@ -695,7 +698,9 @@ change the highlight style. Escape, **Clear Column Trace** or an edit clears a p
   and schema/object counts; hovering a **schema** shows object counts and sample objects; hovering a **table, view,
   procedure, function, synonym, or table type** shows columns with `PK`/`UK`/`FK`/`IDENTITY` markers, parameters/return
   type, and incoming/outgoing foreign keys; hovering an alias, column, `#temp` table, `@var`, CTE, `@@` global, or
-  built-in function shows its resolved schema, type, FK target, or signature.
+  built-in function shows its resolved schema, type, FK target, or signature. If a synonym points to another
+  database whose columns are on disk, the column hover names the database being loaded. Hover again to see
+  the column details.
 - **Lazy schema preview drawer.** Arrowing through completion suggestions lazily resolves a full schema preview in Monaco's details pane from the local Search Objects RAM index (~1 ms, zero extra SQL Server or BigQuery calls): BigQuery items show their path, discovery tier (`Billing`, `★ Starred`, `Discovered`), rows, size, partitioning/clustering, description, nested `STRUCT` field summaries, and top columns; SQL Server items enrich suggestions with columns, types, `PK`/`UK`/`FK`/`IDENTITY` markers, indexes, and incoming/outgoing foreign keys.
 - **Unified status bar IntelliSense popover.** Clicking the status bar's SQL IntelliSense chip opens a Calm Pro popover (dismissible with **Esc** or an outside click) summarizing index and provider health, the shared Search Objects memory budget bar, one-click **Refresh Cache** / **Refresh Local Cache** (`Ctrl+Shift+R`), **Build Index** / **Refresh Index** when unindexed or memory-capped (`CHILDREN_LEFT_OUT`), and **Settings**. On BigQuery tabs it breaks down the 3-wave index (billing, ★ starred, and discovered / memory-capped projects) and checks the health of each `FROM`/`JOIN` table in the active query; on SQL Server tabs it reports `ScriptDom + Index` for completion, hover, and error checking (`ScriptDom (syntax)` when disconnected or unindexed) and indexed database counts. The status beside the title describes the language service only; errors and warnings in the query show in their own row, in the error or warning color.
 - Function help and hover cards open above the line, or below it near the top of the editor so that they leave the query

@@ -743,10 +743,10 @@ export function workbenchFixture(options: { placeFocus?: (place: () => void) => 
   const commands = new CommandService({ state: (ws, documentId) => context.getState(ws, documentId), modalOpen: options.modal, held: (id, args) => outputHeld({ documents, menuTargets }, id, args), workspace: () => workspace.active })
   const stopConnectionBindings = api.onConnectionBindingsChanged(update => { if (connections.bindingsChanged(update) && update.warning) commands.reportWarning(update.warning) })
   const actions = new ObjectActionService({
-    api, explorer, documents, queries, connections, selectTopCount: () => settings.get('objectExplorer.selectTopRows'),
+    api, explorer, documents, queries, connections, jobDocuments, selectTopCount: () => settings.get('objectExplorer.selectTopRows'),
     report: { error: message => commands.reportError(message), warning: message => commands.reportWarning(message), clear: message => commands.clearError(message), notice: message => notifications.notify({ severity: 'info', message, key: objectActionNoticeKey }) },
     ...(options.timers ? { timers: options.timers } : {}),
-    databases: databaseRenameHooks({ documents, queries, connections, targets, properties }), notify: notice => { notifications.notify(notice) }
+    databases: databaseRenameHooks({ documents, queries, connections, targets, properties, followers: [designers, tableProperties, objectSearch] }), notify: notice => { notifications.notify(notice) }
   })
   const inspector = new InspectorService({ platform, activeElement })
   const keybindings = new KeybindingService({ platform, commands, context, modalOpen: options.modal ?? (() => false), workspace: () => workspace.active,

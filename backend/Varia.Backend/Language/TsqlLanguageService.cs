@@ -282,6 +282,26 @@ internal sealed class TsqlLanguageService : ILanguageServiceProvider
         finally { lock (gate) if (ReferenceEquals(doc.Active, active)) doc.Active = null; doc.Serial.Release(); }
     }
 
+    // A synonym can reveal a target outside the pre-pass. Collect the load before releasing
+    // the leases, and return the database name for a hover that has no column details yet.
+    private static string? CollectColdSynonymTargets(IndexLookup? lookup, TsqlPrepass state,
+        ref Dictionary<string, IndexLedgerTier>? pending)
+    {
+        if (lookup?.DiscoveredCold is not { } targets) return null;
+        string? loading = null;
+        foreach (var (key, tiers) in targets)
+        {
+            if (!state.TouchedTiers.TryGetValue(key, out var requested) || (requested & tiers) != tiers)
+            {
+                pending ??= new(StringComparer.Ordinal);
+                pending[key] = pending.GetValueOrDefault(key) | tiers;
+            }
+            if (pending?.ContainsKey(key) == true || state.Prepared?.LoadingUnits.Contains(key) == true)
+                loading ??= key;
+        }
+        return loading;
+    }
+
     public Task<LanguageCompletionResult> CompleteAsync(LanguageRequest request, CancellationToken token) =>
         CompleteAsync(request, token, prepass: null, textFingerprint: null);
 
@@ -343,13 +363,7 @@ internal sealed class TsqlLanguageService : ILanguageServiceProvider
                     }
                 }
                 result = TsqlCompletionService.Complete(state.CompletionContext!, lookup, operation.Token);
-                if (lookup?.DiscoveredCold is { } targets)
-                    foreach (var (key, tiers) in targets)
-                    {
-                        if (state.TouchedTiers.TryGetValue(key, out var requested) && (requested & tiers) == tiers) continue;
-                        evictedInGap ??= new Dictionary<string, IndexLedgerTier>(StringComparer.Ordinal);
-                        evictedInGap[key] = tiers;
-                    }
+                CollectColdSynonymTargets(lookup, state, ref evictedInGap);
                 if (incomplete && !result.IsIncomplete)
                     result = result with { IsIncomplete = true };
             }
@@ -431,6 +445,9 @@ internal sealed class TsqlLanguageService : ILanguageServiceProvider
                     }
                 }
                 result = TsqlHoverService.Hover(state.HoverContext, lookup, loadingDatabases);
+                var loadingTarget = CollectColdSynonymTargets(lookup, state, ref evictedInGap);
+                if (result is null && loadingTarget is not null && state.HoverContext is { } context)
+                    result = new LanguageHover(TsqlHoverService.FormatLoadingHover(loadingTarget), context.Range);
             }
             finally
             {

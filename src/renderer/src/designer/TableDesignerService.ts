@@ -172,6 +172,24 @@ export class TableDesignerService extends SnapshotStore<DesignerSnapshot> implem
     return document.id
   }
 
+  /** Follow a successful F2 rename without rebuilding the draft or its undo history. */
+  databaseRenamed(connections: ReadonlySet<string>, database: string, newName: string): void {
+    for (const state of Object.values(this.getSnapshot().designers)) {
+      const { id } = state, connectionId = this.connectionOf(id)
+      if (!connectionId || !connections.has(connectionId) || state.database !== database) continue
+      this.dropScript(id)
+      this.patch(id, { database: newName, folderNodeId: undefined, model: state.model && { ...state.model, database: newName } })
+      this.options.documents.update(id, { database: newName, name: designerCaption(state.server, newName, state.schema, state.name) })
+      const request = this.requests.get(id)
+      if (request?.kind === 'describe' && this.live(id)) {
+        this.requests.delete(id)
+        this.cancel([request.id])
+        if (state.restored) this.retryRestoredRefresh(id)
+        else if (state.phase === 'loading') void this.describe(id)
+      }
+    }
+  }
+
   private async describe(id: string): Promise<void> {
     const state = this.get(id), connectionId = this.connectionOf(id)
     if (!state || !connectionId) return
@@ -428,9 +446,11 @@ export class TableDesignerService extends SnapshotStore<DesignerSnapshot> implem
       this.patch(id, { phase: 'saved', dirty: false, error: undefined, notice: designerStrings.savedDetail(label), selected: [], anchor: undefined })
       this.options.notices.notify({ severity: 'success', key: designerNoticeKey(id), message: designerStrings.saved(label) })
       this.options.documents.setDirty(id, false)
-      const folderNodeId = this.resolveFolderNodeId(connectionId, state, design.schema)
+      const current = this.get(id)
+      if (!current) return true
+      const folderNodeId = this.resolveFolderNodeId(connectionId, current, design.schema)
       if (folderNodeId !== undefined) {
-        try { this.options.explorer.reconcile(folderNodeId, { select: { type: 'object', object: { kind: 'table', database: state.database, schema: design.schema, name: design.name } } }) }
+        try { this.options.explorer.reconcile(folderNodeId, { select: { type: 'object', object: { kind: 'table', database: current.database, schema: design.schema, name: design.name } } }) }
         catch (failure) { onUnexpectedError(failure) }
       }
       return true

@@ -153,7 +153,8 @@ internal static class ObjectSearchSql
     /// <item>the objects of <see cref="ObjectTypes"/>, each with its parent's id (a child's table or view), whether it is a system
     /// one (Microsoft-shipped, or a database diagrams support object, as Object Explorer's System folders decide), and for a table
     /// or view the folder variant it is listed in (FileTables, External Tables, Graph Tables, Dropped Ledger, or under its
-    /// temporal or ledger table, whose id comes last);</item>
+    /// temporal or ledger table, whose id precedes the object hash). With <paramref name="children"/>, a synonym's
+    /// base_object_name follows the hash;</item>
     /// <item>the user-defined types, with a table type's own object id, which its columns, keys and indexes name;</item>
     /// <item>the other named database objects (principals, schemas, assemblies, keys, certificates, storage and external
     /// resources, XML schema collections) by a two-letter code;</item>
@@ -330,7 +331,7 @@ internal static class ObjectSearchSql
 
     /// <summary>
     /// Each indexed sys.objects row's own 8-byte hash, the same in the fingerprint (summed as two 32-bit halves), the listing
-    /// and the last column of <see cref="Batch"/>'s first result set: over its id, parent, date, name, schema, type, owner (its own,
+    /// and the first result set of <see cref="Batch"/>. It covers its id, parent, date, name, schema, type, owner (its own,
     /// or its schema's: ALTER AUTHORIZATION), whether the database tools support property hides it, and its statistics'
     /// summed hashes (CREATE STATISTICS leaves the table's date as it was), so a rename, a schema transfer, a type change, a new
     /// owner, a property or a statistic created, renamed or dropped changes it even where the date stays. Over

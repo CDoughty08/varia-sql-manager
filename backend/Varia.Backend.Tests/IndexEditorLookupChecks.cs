@@ -466,6 +466,22 @@ internal static class IndexEditorLookupChecks
             check(gapHover is not null && gapHover.Contents.Contains("loading this database", StringComparison.OrdinalIgnoreCase) && queuedInGap.TryDequeue(out _),
                 $"T-3c: gap-evicted hover answers loading text and queues non-blocking load outside Serial/leases (hover={gapHover?.Contents})");
 
+            var synonymRequest = new LanguageRequest(Guid.NewGuid().ToString("D"), 1,
+                "SELECT s.OrderId FROM dbo.MySyn s", new("sqlserver", connId, "SourceDb"), new(0, 11));
+            var synonymHover = await gapService.HoverAsync(synonymRequest, CancellationToken.None);
+            var queuedTarget = queuedInGap.TryDequeue(out var hoverTiers);
+            check(queuedTarget && hoverTiers is { Count: 1 } && hoverTiers.TryGetValue("GapDb", out var hoverCold)
+                && hoverCold == IndexLedgerTier.Children && synonymHover?.Contents == TsqlHoverService.FormatLoadingHover("GapDb"),
+                "hovering a synonym column names and queues its cold target database without waiting");
+            if (hoverTiers is not null)
+            {
+                using var loaded = await search.PrepareSqlLanguageLookupAsync(connId, hoverTiers, Wait, CancellationToken.None);
+                using var warmService = new TsqlLanguageService(indexLookup: search.Lookup, activeDatabase: c => c.Database);
+                var warmed = await warmService.HoverAsync(synonymRequest, CancellationToken.None);
+                check(warmed is not null && warmed.Contents.Contains("OrderId") && warmed.Contents.Contains("GapDb"),
+                    "hovering the synonym column again after its queued load shows the target column");
+            }
+
             // Diagnostics: 20 cold DBs -> bounded ColdDatabases (16), ColdTruncated = true, ColdCount = 20, AttachSequence set, no false SQL208/SQL207;
             // active = false starts 0 loads; active = true queues cold loads outside Serial.
             var coldNames = Enumerable.Range(1, 20).Select(i => $"ColdDb{i:D2}").ToArray();
