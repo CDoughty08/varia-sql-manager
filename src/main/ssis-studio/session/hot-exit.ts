@@ -1,4 +1,5 @@
 import { dirname } from 'node:path'
+import { ssisStudioLimits } from '../../../shared/ssis-studio/contracts'
 import { remapEditorGroups, type EditorGroupsLayout } from '../../../shared/editor-groups'
 import {
   isValidSsisRelativePath,
@@ -15,6 +16,8 @@ import type { OpenSolutionRecord } from './types'
 export interface ScriptSessionSourceInfo {
   readonly projectId: string
   readonly sourcePath: string
+  readonly packageId?: string
+  readonly targetId?: string
 }
 
 export interface ResolvedSsisSessionWrite {
@@ -31,6 +34,7 @@ interface PendingResolvedDoc {
   readonly kind: SsisSessionDocumentKind
   readonly projectRelativePath?: string
   readonly relativePath?: string
+  readonly scriptTarget?: SessionRecordSsisDocument['scriptTarget']
   readonly pinned?: boolean
 }
 
@@ -91,6 +95,7 @@ export function resolveSsisSessionWrite(
       kind: doc.kind,
       ...(doc.projectRelativePath !== undefined ? { projectRelativePath: doc.projectRelativePath } : {}),
       ...(doc.relativePath !== undefined ? { relativePath: doc.relativePath } : {}),
+      ...(doc.scriptTarget ? { scriptTarget: doc.scriptTarget } : {}),
       ...(doc.pinned ? { pinned: true } : {})
     })
   }
@@ -173,14 +178,21 @@ function resolveOneDocument(
   }
   if (doc.kind === 'script') {
     if (!doc.projectId || !doc.scriptSessionId || !resolveScriptSession) return null
-    const proj = sol.projects.get(doc.projectId)
-    if (!proj || proj.handle.isExternal) return null
     const info = resolveScriptSession(doc.scriptSessionId)
     if (!info || info.projectId !== doc.projectId) return null
-    const projectRelativePath = normalizeSsisRelativePath(proj.relativePath)
+    const standalone = sol.kind === 'standalone' && sol.standalonePackage?.id === info.projectId
+    const proj = sol.projects.get(doc.projectId)
+    if (!standalone && (!proj || proj.handle.isExternal)) return null
+    const projectRelativePath = proj && normalizeSsisRelativePath(proj.relativePath)
     const relativePath = normalizeSsisRelativePath(info.sourcePath)
-    if (!isValidSsisRelativePath(projectRelativePath) || !isValidSsisRelativePath(relativePath)) return null
-    return { kind: 'script', projectRelativePath, relativePath, ...(pinned ? { pinned } : {}) }
+    if ((projectRelativePath !== undefined && !isValidSsisRelativePath(projectRelativePath)) || !isValidSsisRelativePath(relativePath)) return null
+    const pkg = standalone ? sol.standalonePackage : proj?.summary.packages.find(item => item.id === info.packageId)
+    const packageRelativePath = pkg && normalizeSsisRelativePath(pkg.relativePath)
+    const scriptTarget = packageRelativePath && isValidSsisRelativePath(packageRelativePath)
+      && info.targetId && info.targetId.length <= ssisStudioLimits.maxNameChars
+      ? { packageRelativePath, targetId: info.targetId } : undefined
+    if (standalone && !scriptTarget) return null
+    return { kind: 'script', projectRelativePath, relativePath, scriptTarget, ...(pinned ? { pinned } : {}) }
   }
   return null
 }
@@ -191,7 +203,7 @@ function resolveOneDocument(
  */
 export async function validateRestoredSsisDocument(
   wsHandle: Pick<RegisteredSsisHandle, 'canonicalRoot' | 'kind'>,
-  doc: Pick<SessionRecordSsisDocument, 'kind' | 'projectRelativePath' | 'relativePath'>
+  doc: Pick<SessionRecordSsisDocument, 'kind' | 'projectRelativePath' | 'relativePath' | 'scriptTarget'>
 ): Promise<boolean> {
   try {
     let projectDir = wsHandle.canonicalRoot
@@ -203,6 +215,11 @@ export async function validateRestoredSsisDocument(
     if (doc.relativePath !== undefined) {
       if (!isValidSsisRelativePath(doc.relativePath)) return false
       if (doc.kind === 'script') {
+        if ((wsHandle.kind === 'standalone') !== (doc.projectRelativePath === undefined)) return false
+        if (doc.scriptTarget) {
+          if (!isValidSsisRelativePath(doc.scriptTarget.packageRelativePath)) return false
+          await resolveContainedPath(projectDir, doc.scriptTarget.packageRelativePath)
+        }
         await resolveContainedPath(wsHandle.canonicalRoot, doc.relativePath)
       } else {
         const pkgCanonical = await resolveContainedPath(projectDir, doc.relativePath)

@@ -17,6 +17,18 @@ afterEach(async () => {
 })
 
 describe('SsisRecentStore', () => {
+  it('uses the same Windows path identity before and after target changes reach disk (UI-674)', async () => {
+    const store = new SsisRecentStore(join(await tempDir(), 'ssis-recent.json'), { platform: 'win32' })
+    const path = 'C:\\repos\\Import.sln'
+    const selecting = store.setExecutionTarget(path, 'local-dotnet')
+    expect(store.executionTarget(path.toUpperCase())).toBe('local-dotnet')
+    await selecting
+    const clearing = store.setExecutionTarget(path.toUpperCase(), undefined)
+    expect(store.executionTarget(path)).toBeUndefined()
+    await clearing
+    expect(store.executionTarget(path)).toBeUndefined()
+  })
+
   it('writes atomically, deduplicates case-insensitively on Windows, orders pinned first, and resolves opaque ids', async () => {
     const dir = await tempDir()
     const file = join(dir, 'ssis-recent.json')

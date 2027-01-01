@@ -50,6 +50,7 @@ export default function SsisStudioGuide({ documentId }: GuideProps) {
       <SsisToolboxAndSchemaVisual />
     </>,
     reuse: <>
+      <p>When a script tab reopens, Varia checks whether the original Script Task or Script Component still uses that source. If so, the tab shows its current name and provides its package actions.</p>
       <p>In a Tier A Script Task, type <code>Dts.</code> to see available members. If the editor cannot resolve SSIS types, check that the SSIS references for the script’s target SQL Server version are installed, then reopen the script. The editor and <strong>Build Script</strong> use the same SSIS references.</p>
       <ul className="help-ssis-action-list">
         <li><strong>Linked Shared Scripts:</strong> Drag a shared script from the Toolbox’s <strong>Solution Library</strong> to insert linked by default, use <GestureRef id="ssisLibrary.insertCopy" /> to insert an independent copy, or run <CommandRef id="ssisCanvas.detachScriptToLocalCopy" context="ssisStudio" /> to fork a local copy later.</li>
@@ -58,6 +59,7 @@ export default function SsisStudioGuide({ documentId }: GuideProps) {
       <SsisReuseWalkthroughVisual />
     </>,
     run: <>
+      <p>Varia remembers your execution target for each solution in the local Recent list. If the saved runtime is unavailable, Varia uses <strong>Auto</strong>. Choose <strong>Auto</strong> to clear the saved choice.</p>
       <p>On <strong>Local Windows</strong>, Varia uses the newest supported SSIS version installed on your computer if the project’s version is missing. Subsequent runs reuse the same Windows host. Restart Varia after installing new SSIS components.</p>
       <p>Pick an execution target from the Run Bar’s unified <strong>Target | Portability</strong> split-pill to run full packages, containers or Ctrl+Click subsets across four unified modes—<strong>Local Windows</strong> (<code>Varia.SsisHost</code>), <strong>Local .NET Cross-Platform</strong> (<code>Varia.Ssis.Runner</code> / standalone <code>varia-ssis-run</code> CLI), <strong>Remote Windows Host</strong> (opt-in <code>VariaRemoteHostService</code> over TLS 1.3 mTLS or hardened OS-<code>ssh</code> tunnel; manage paired hosts with <CommandRef id="ssisStudio.manageRemoteHosts" context="workbench" />), and <strong>Task-Level Hybrid Split Execution</strong>. Right-click any Data Flow path and choose <CommandRef id="ssisCanvas.attachDataViewer" context="ssisStudio" /> to inspect live bounded rows in <code>GridView</code> with <CommandRef id="ssisDataViewer.find" context="ssisDataViewer" />, Pause/Next Buffer stepping, Transpose and CSV/TSV/JSON export. Check the export notification for any rows left out when the shared 32 MiB buffer or transpose limit fills.</p>
       <p>Run and Validate ask you to save unsaved scripts first. Varia builds changed scripts and includes the compiled code in a temporary copy of the package. If a script is missing or fails to build, open it with <CommandRef id="ssisCanvas.editScript" context="ssisStudio" /> and resolve the error before trying again.</p>
