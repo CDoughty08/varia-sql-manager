@@ -924,7 +924,7 @@ describe('Portability UI helpers & SsisStudioService stale-result guard', () => 
     const root = createRoot(host)
     domCleanups.push(() => { act(() => { root.unmount() }); host.remove() })
 
-    const renderDrawer = (report: SsisPortabilityReport) => {
+    const renderDrawer = (report: SsisPortabilityReport, workspaceTrusted = true) => {
       act(() => {
         root.render(createElement(PortabilityDrawer, {
           open: true,
@@ -932,7 +932,7 @@ describe('Portability UI helpers & SsisStudioService stale-result guard', () => 
           loading: false,
           projectId: 'proj-1',
           packageId: 'pkg-1',
-          workspaceTrusted: true,
+          workspaceTrusted,
           onReanalyze: vi.fn(),
           onJumpToNode: vi.fn(),
           onPreviewTierBMigration,
@@ -982,6 +982,13 @@ describe('Portability UI helpers & SsisStudioService stale-result guard', () => 
     expect(modal).toBeTruthy()
     // Over the whole window, not inside the dock pane.
     expect(modal.closest('.modal-portal')?.parentElement).toBe(document.body)
+    renderDrawer(reportA, false)
+    const apply = modal.querySelector<HTMLButtonElement>('[data-testid="ssis-tierb-migration-apply-btn"]')!
+    expect(apply.disabled).toBe(true)
+    expect(apply.title).toMatch(/Cancel.*Restricted Mode.*status bar.*Trust Folder/)
+    expect(modal.querySelector('[data-testid="ssis-tierb-migration-hint"]')?.textContent).toBe(apply.title)
+    renderDrawer(reportA)
+    expect(apply.disabled).toBe(false)
     const buttons = [...modal.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')]
     expect(buttons.length).toBeGreaterThanOrEqual(2)
     const lastBtn = buttons[buttons.length - 1]!

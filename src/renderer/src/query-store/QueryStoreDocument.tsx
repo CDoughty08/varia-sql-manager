@@ -585,6 +585,8 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
                     <QueryStoreChart
                       plans={shown.detail?.plans ?? []}
                       intervals={shown.detail?.intervals ?? []}
+                      asOf={shown.detail?.asOf}
+                      showDates={queryStoreWindowSpecs[doc.window].minutes > 1440}
                       loading={noDetail && !detailUnread}
                       unread={detailUnread}
                       metric={doc.metric}

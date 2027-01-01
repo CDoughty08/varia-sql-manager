@@ -917,6 +917,8 @@ internal static partial class SsisEngineParityLiveChecks
             summaries.Add(await RunControlFlowParityCaseAsync(
                 SoftCheck, dtExec, tempRoot, dbSqlClientConnStr, oleDbConnStr, password).ConfigureAwait(false));
 
+            await SsisEngineDataFlowChecks.CheckNumericBulkCopyAsync(SoftCheck, dbSqlClientConnStr).ConfigureAwait(false);
+
             // Category 2: Data Flow Core & Numeric/Encoding Fidelity
             summaries.Add(await RunDataFlowCoreParityCaseAsync(
                 SoftCheck, dtExec, tempRoot, dbSqlClientConnStr, oleDbConnStr, password).ConfigureAwait(false));
@@ -1603,6 +1605,19 @@ internal static partial class SsisEngineParityLiveChecks
             check(dtOk, $"[Case 2 DF Core] DTExec succeeded (exit={dtExit}; out={TrimDiag(dtOut, password)}; err={TrimDiag(dtErr, password)})");
             check(engOk, $"[Case 2 DF Core] Varia.Ssis.Engine succeeded ({ScrubSecrets(engRes.Message, password)})");
             check(matched, $"[Case 2 DF Core] Data Flow Core/Numeric(38,10)/CP1252/KeepNulls exact parity (diffs={string.Join("; ", diffs)})");
+
+            // Row 4 has NULL Category. Remove only the ISNULL guard from the split that just succeeded.
+            var unguarded = DtsxSerializer.Write(BuildDataFlowCoreParityPackage(oleDbConnStr, guardNull: false));
+            await File.WriteAllTextAsync(dtsxPath, unguarded, new UTF8Encoding(false)).ConfigureAwait(false);
+            await TruncateTablesAsync(dbConnStr, "dbo.Dst_Core_High", "dbo.Dst_Core_Other", "dbo.Dst_Core_Counts").ConfigureAwait(false);
+            var (nullExit, nullOut, nullErr) = await RunDtExecFileAsync(dtExec.Path, dtsxPath).ConfigureAwait(false);
+            var nativeFailed = nullExit != 0 && (nullOut + nullErr).Contains("NULL", StringComparison.OrdinalIgnoreCase);
+            await TruncateTablesAsync(dbConnStr, "dbo.Dst_Core_High", "dbo.Dst_Core_Other", "dbo.Dst_Core_Counts").ConfigureAwait(false);
+            var splitResult = await new SsisEngineExecutor().ExecutePackageXmlAsync(unguarded).ConfigureAwait(false);
+            var localFailed = !splitResult.Succeeded && splitResult.Events.Any(item =>
+                item.Message.Contains("Conditional Split", StringComparison.OrdinalIgnoreCase) && item.Message.Contains("NULL", StringComparison.OrdinalIgnoreCase));
+            check(nativeFailed && localFailed, $"[Case 2 DF Core] NULL split condition fails both engines (DTExec={nativeFailed}, Local .NET={localFailed})");
+            matched &= nativeFailed && localFailed;
 
             var detail = matched
                 ? $"High={engHigh.Rows.Count}, Other={engOther.Rows.Count}, NUMERIC(38,10)+CP1252+KeepNulls EXACT"
@@ -2431,7 +2446,7 @@ internal static partial class SsisEngineParityLiveChecks
         return pkg;
     }
 
-    private static DtsxPackage BuildDataFlowCoreParityPackage(string oleDbConnStr)
+    private static DtsxPackage BuildDataFlowCoreParityPackage(string oleDbConnStr, bool guardNull = true)
     {
         var pkg = NewPackage("DataFlowCoreParity");
         var connId = NewGuid();
@@ -2686,8 +2701,8 @@ internal static partial class SsisEngineParityLiveChecks
             UnknownElements =
             {
                 new XElement("properties",
-                    new XElement("property", new XAttribute("containsID", "true"), new XAttribute("dataType", "System.String"), new XAttribute("name", "Expression"), $"!ISNULL(#{{{linCat}}}) && #{{{linCat}}} == \"HIGH\""),
-                    new XElement("property", new XAttribute("containsID", "true"), new XAttribute("dataType", "System.String"), new XAttribute("name", "FriendlyExpression"), "!ISNULL(Category) && Category == \"HIGH\""),
+                    new XElement("property", new XAttribute("containsID", "true"), new XAttribute("dataType", "System.String"), new XAttribute("name", "Expression"), guardNull ? $"!ISNULL(#{{{linCat}}}) && #{{{linCat}}} == \"HIGH\"" : $"#{{{linCat}}} == \"HIGH\""),
+                    new XElement("property", new XAttribute("containsID", "true"), new XAttribute("dataType", "System.String"), new XAttribute("name", "FriendlyExpression"), guardNull ? "!ISNULL(Category) && Category == \"HIGH\"" : "Category == \"HIGH\""),
                     new XElement("property", new XAttribute("dataType", "System.Int32"), new XAttribute("name", "EvaluationOrder"), "0")),
             },
         };

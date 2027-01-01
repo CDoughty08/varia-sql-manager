@@ -238,8 +238,8 @@ describe('editor options from settings', () => {
     const options = new EditorOptionsService(service)
     cleanups.push(() => options.dispose())
     expect(options.monacoOptions()).toMatchObject({ wordWrap: 'off', lineNumbers: 'on', renderWhitespace: 'none', fontSize: 13, dragAndDrop: true, renderLineHighlight: 'line', multiCursorModifier: 'alt' })
-    const applied: unknown[] = []
-    options.bindEditor({ updateOptions: value => applied.push(value) })
+    const editor = new TestEditor(), applied = editor.options
+    options.bindEditor(editor.asEditor())
     await service.load()
     api.onSettingsChanged.mock.calls[0][0]({ revision: 2, values: { ...stored, 'textEditor.sql.lineNumbers': false, 'textEditor.sql.viewWhiteSpace': true, 'environment.fonts.editorFontSize': 18, 'textEditor.dragAndDrop': false, 'textEditor.highlightCurrentLine': false, 'textEditor.multiCursorModifier': 'ctrlCmd' } })
     expect(applied).toMatchObject([

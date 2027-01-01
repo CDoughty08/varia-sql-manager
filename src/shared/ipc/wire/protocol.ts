@@ -177,6 +177,7 @@ export const errorCodes = [
   'SSIS_ARCHIVE_DUPLICATE_ENTRY', 'SSIS_ARCHIVE_DISALLOWED_ENTRY',
   // Backend: an SSIS Studio save is based on a version of the file that another program replaced since.
   'SSIS_FILE_CHANGED',
+  'SSIS_PASSWORD_REMOVAL',
   'ALREADY_EXISTS', 'NOT_IMPLEMENTED', 'NOT_SUPPORTED', 'WINDOWS_AUTH_REQUIRED',
   // GOAWAY.
   'PROTOCOL_ERROR', 'PROTOCOL_UNSUPPORTED', 'BACKEND_CRASH',
