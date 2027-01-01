@@ -473,6 +473,66 @@ describe('Main-process SsisConnectionsService (Trust gate, Providers parity, Ssi
 })
 
 describe('Calm Pro Connection Managers UI & cross-workspace SQL Workbench bridge', () => {
+  it.each(['other project', 'edit', 'standalone'])('keeps package selection in scope for %s', owner => {
+    const first = sampleProject.packages[0]
+    const second = { ...first, id: 'second', name: 'Load.dtsx', relativePath: 'Load.dtsx' }
+    const host = mount(createElement(ConnectionManagerEditor, {
+      mode: owner === 'edit' ? 'edit' : 'create', project: { ...sampleProject, packages: [first, second] },
+      initialScope: 'package', initialPackageId: owner === 'other project' ? 'foreign' : second.id,
+      initialConnection: owner === 'edit' ? sampleConnections[1] : undefined,
+      isStandalone: owner === 'standalone', standalonePackage: first,
+      trusted: true, onSave: vi.fn(), onTest: vi.fn(), onClose: vi.fn()
+    }))
+    const target = host.querySelector<HTMLSelectElement>('#ssis-cm-package')!
+    expect(target.value).toBe(first.id)
+    expect(target.disabled).toBe(owner !== 'other project')
+    expect(host.textContent).not.toContain('Unsaved')
+  })
+
+  it('targets the active package when New switches to Package scope, and saves the displayed selection', async () => {
+    const { default: SsisStudioModals } = await import('../src/renderer/src/ssis-studio/SsisStudioModals')
+    const { WorkbenchProvider } = await import('../src/renderer/src/core/WorkbenchContext')
+    const first = sampleProject.packages[0]
+    const second = { ...first, id: 'other-package', name: 'Load.dtsx', relativePath: 'Load.dtsx' }
+    const project = { ...sampleProject, packages: [first, second] }
+    const workspace = { kind: 'solution', solutionId: 'sln-1', trusted: true, projects: [project] }
+    const studio = new SsisStudioService({ platform: 'win32' } as unknown as ConstructorParameters<typeof SsisStudioService>[0])
+    const internals = studio as unknown as { publish(snapshot: unknown): void }
+    internals.publish({ ...studio.getSnapshot(), workspace, workspaces: [workspace], activeSolutionId: workspace.solutionId })
+    const save = vi.spyOn(studio, 'saveConnection').mockResolvedValue(sampleConnections[1])
+    studio.openPackage({ ...second, projectId: project.id })
+    studio.openConnectionEditor({ mode: 'create', projectId: project.id, initialScope: 'project' })
+    mount(createElement(WorkbenchProvider, { workbench: { ssisStudio: studio } as never,
+      children: createElement(SsisStudioModals, { liveConnections: [] }) }))
+    cleanups.push(() => studio.dispose())
+    const scope = document.querySelector<HTMLSelectElement>('#ssis-cm-scope')!
+    const choose = (field: HTMLSelectElement, value: string) => act(() => {
+      field.value = value
+      field.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    expect(scope.value).toBe('project')
+    expect(document.body.textContent).not.toContain('Unsaved')
+    choose(scope, 'package')
+    const target = document.querySelector<HTMLSelectElement>('#ssis-cm-package')!
+    expect(target.value).toBe(second.id)
+    expect(scope.selectedOptions[0].textContent).toContain(second.name)
+    act(() => { studio.openConnectionEditor({ mode: 'create', projectId: project.id, initialPackageId: first.id, initialScope: 'project' }) })
+    expect(studio.getSnapshot().connectionEditor?.initialPackageId).toBe(second.id)
+    expect(target.value).toBe(second.id)
+    choose(target, first.id)
+    expect(scope.selectedOptions[0].textContent).toContain(first.name)
+    choose(scope, 'project')
+    choose(scope, 'package')
+    expect(document.querySelector<HTMLSelectElement>('#ssis-cm-package')!.value).toBe(first.id)
+    act(() => {
+      const name = document.querySelector<HTMLInputElement>('#ssis-cm-name')!
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(name, 'Target')
+      name.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await act(async () => { document.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })) })
+    expect(save).toHaveBeenCalledWith(expect.objectContaining({ scope: 'package', projectId: project.id, packageId: first.id }), undefined)
+  })
+
   it('renders ConnectionManagersTab & ConnectionManagersTray with scope badges, fx chips, arrow-right icons, and zero inline SVG or Unicode arrows', () => {
     const onOpenWorkbench = vi.fn()
     const onOpenExpr = vi.fn()
