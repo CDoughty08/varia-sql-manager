@@ -406,7 +406,7 @@ function ServerLogPane({ documentId, state }: { readonly documentId: string; rea
   const rows = table?.descriptor.rowsAvailable
   const oldestFirst = state.engine === 'managedInstance' || (state.profile.status === 'ready' && state.profile.profile.platform === 'managedInstance')
   const failed = service.serverErrorLogFailure(documentId)
-  const entry = state.serverEntry
+  const entry = rows && !failed ? state.serverEntry : undefined
   const copy = () => {
     if (!entry) return
     const keyAtCopy = entry.key
@@ -479,7 +479,7 @@ function ErrorLogPane({ documentId, state }: { readonly documentId: string; read
   // Managed Instance's reader takes no sort argument, so a capped read keeps its oldest rows (the probe's errorLogOldestFirst status).
   const oldestFirst = state.profile.status === 'ready' && state.profile.profile.platform === 'managedInstance'
   const failed = service.errorLogFailure(documentId)
-  const entry = state.entry
+  const entry = rows && !failed ? state.entry : undefined
   const copy = () => {
     if (!entry) return
     const keyAtCopy = entry.key

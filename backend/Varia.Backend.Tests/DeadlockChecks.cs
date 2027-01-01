@@ -548,6 +548,48 @@ internal static class DeadlockChecks
             && queriesSeen[^1] == "xelFileSingle",
             "H1: cold deadlocks.get works under exclusive fn_xe_file_target_read_file offset semantics and disambiguates multiple events sharing one file_offset by hash");
 
+        // SQL Server sometimes writes an identifier literally into a quoted XE attribute.
+        static string ReportEvent(string time, string payload) =>
+            $"""<event name="xml_deadlock_report" timestamp="{time}"><data name="xml_report"><value>{payload}</value></data><action name="other"><value>unrelated</value></action></event>""";
+        const string bare = """
+            <deadlock victim="p"><process-list><process id="p" spid="71" currentdbname='R&D &amp; &#x41; &#66; <costs>'>
+            <inputbuf><![CDATA[SELECT '</deadlock><fake name="a&b">']]></inputbuf></process></process-list>
+            <resource-list><objectlock id="l" objectname="dbo.[R&D costs</value>]"/></resource-list></deadlock>
+            """;
+        const string broken = """<deadlock><resource-list><objectlock objectname="R&D"></resource-list></deadlock>""";
+        const string failedTime = "2026-12-13T11:26:00Z";
+        var literal = ReportEvent("2026-12-13T11:24:00Z", "\r\n  " + bare);
+        var wrapped = ReportEvent("2026-12-13T11:25:00Z", "<![CDATA[" + bare.Replace("]]>", "]]]]><![CDATA[>", StringComparison.Ordinal) + "]]>");
+        var unreadable = ReportEvent(failedTime, broken);
+        var rootEvent = ReportEvent(failedTime, """<deadlock name="A&B"><resource-list/></deadlock>""");
+        var rootReport = DeadlockXmlParser.ExtractDeadlockFromEventXml(rootEvent);
+        check(rootReport is { } extractedRoot && DeadlockXmlParser.ParseReport(extractedRoot.DeadlockXml, out var fixedRoot) is not null
+            && fixedRoot.Contains("A&amp;B", StringComparison.Ordinal),
+            "a bare ampersand on the report root can be recovered before the XML reader enters the graph");
+        var invalidAction = """<event><action name="sql_text"><value><deadlock name="A&B"/></value></action></event>""";
+        check(DeadlockXmlParser.ExtractDeadlockFromEventXml(invalidAction) is null,
+            "a malformed action cannot supply a deadlock report");
+
+        mockXelRows.AddRange([(longXelFileName, 245760L, literal), (longXelFileName, 245760L, wrapped), (longXelFileName, 245760L, unreadable)]);
+        var reports = await reader.ListAsync(new DeadlocksListArgs(Guid.NewGuid().ToString(), connId, 10), CancellationToken.None);
+        var fixedEntries = reports.Entries.Where(entry => entry.Database == "R&D & A B <costs>").ToList();
+        var unreadableEntry = reports.Entries.FirstOrDefault(entry => entry.TimestampUtc == failedTime);
+        check(reports.Entries.Count == 6 && fixedEntries.Count == 2 && unreadableEntry?.Summary.Contains("could not be read", StringComparison.Ordinal) == true,
+            "Recent Deadlocks lists bare XML and CDATA identifiers alongside a timestamped unreadable report");
+        var newEntries = reports.Entries.Where(entry => entry.FileOffset == 245760L).ToList();
+        var warmReports = await Task.WhenAll(newEntries.Select(entry =>
+            reader.GetAsync(new DeadlocksGetArgs(Guid.NewGuid().ToString(), connId, entry.Id), CancellationToken.None)));
+        reader.Forget(connId);
+        foreach (var (entry, warm) in newEntries.Zip(warmReports))
+        {
+            var cold = await reader.GetAsync(new DeadlocksGetArgs(Guid.NewGuid().ToString(), connId, entry.Id, "xel"), CancellationToken.None);
+            check(warm.State == "present" && cold.State == "present" && warm.Xml == cold.Xml && (entry == unreadableEntry
+                ? cold.Xml == broken
+                : cold.Xml is not null && DeadlockXmlParser.ParseGraph(cold.Xml).Processes[0] is { CurrentDbName: "R&D & A B <costs>", InputBuffer: "SELECT '</deadlock><fake name=\"a&b\">'" }),
+                "Open XML preserves unrepairable reports and only escapes bare attribute characters on a cached or cold read");
+        }
+        mockXelRows.RemoveAll(row => row.Offset == 245760L);
+
         // 5. H2: XelFileList newest-first ordering keeps the newest `limit` deadlocks when a rollover file has > limit deadlocks.
         var manyXelRows = Enumerable.Range(1, 5).Select(i =>
         {
