@@ -444,6 +444,7 @@ export function applyColdBatch(
       ...existing,
       hits,
       total: existing.total + batch.totalAdded,
+      ...batch.changedDatabases ? { changedDatabases: batch.changedDatabases } : {},
       partial: existing.partial || batch.partial,
       elapsedMs: Math.max(existing.elapsedMs, batch.elapsedMs)
     },
@@ -1060,6 +1061,19 @@ export class ObjectSearchService extends SnapshotStore<ObjectSearchSnapshot> imp
     else void this.search(id)
   }
 
+  /** Move the database chip and discard old hits before issuing the same search against the new name. */
+  databaseRenamed(connections: ReadonlySet<string>, database: string, newName: string): void {
+    for (const document of Object.values(this.getSnapshot().documents)) {
+      const { id, connectionId } = document
+      if (document.allServers || !connections.has(connectionId) || document.database !== database) continue
+      this.cancelSearch(document)
+      this.putDocument({ id, connectionId, ...this.query(document), database: newName })
+      void this.search(id)
+    }
+    // Refresh existing indexes only. Both the missing old name and newly discoverable database matter.
+    for (const id of connections) this.refreshBigQuery(id, { stale: true, checkAll: true })
+  }
+
   /** Points a tab at another connected server. */
   setConnection(id: string, connectionId: string): void {
     const document = this.getSnapshot().documents[id]
@@ -1516,6 +1530,7 @@ export class ObjectSearchService extends SnapshotStore<ObjectSearchSnapshot> imp
         const done = batch.value.done
         if (done) this.finishColdHandle(handle)
         this.receiveColdBatch(documentId, connectionId, batch.value)
+        this.staleHint(connectionId, batch.value.staleMark)
         if (!done && !handle.closed) step()
       }, error => {
         onUnexpectedError(error)

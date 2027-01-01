@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Generic;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
 namespace Varia.SsisHost.Runtime;
@@ -12,6 +14,9 @@ namespace Varia.SsisHost.Runtime;
 internal static class ManagedDtsPackageLoader
 {
     private const string PackageTypeName = "Microsoft.SqlServer.Dts.Runtime.Package";
+    private static readonly string[] Registries =
+        { "TaskInfos", "ConnectionInfos", "PipelineComponentInfos", "ForEachEnumeratorInfos", "LogProviderInfos" };
+    private static readonly ConditionalWeakTable<Type, HashSet<string>> Warmed = new();
 
     public static object? TryLoadFromXml(
         Assembly managedDts,
@@ -95,16 +100,33 @@ internal static class ManagedDtsPackageLoader
         }
     }
 
-    /// <summary>Warms native DTS.dll extension caches on a ManagedDTS Application instance (best-effort).</summary>
+    /// <summary>Warms native DTS.dll extension caches once per ManagedDTS runtime, without retaining an Application or its package password.</summary>
     internal static void WarmExtensionRegistries(object? app)
     {
-        if (app is null) return;
-        var appType = app.GetType();
-        try { _ = appType.GetProperty("TaskInfos", BindingFlags.Public | BindingFlags.Instance)?.GetValue(app); } catch { }
-        try { _ = appType.GetProperty("ConnectionInfos", BindingFlags.Public | BindingFlags.Instance)?.GetValue(app); } catch { }
-        try { _ = appType.GetProperty("PipelineComponentInfos", BindingFlags.Public | BindingFlags.Instance)?.GetValue(app); } catch { }
-        try { _ = appType.GetProperty("ForEachEnumeratorInfos", BindingFlags.Public | BindingFlags.Instance)?.GetValue(app); } catch { }
-        try { _ = appType.GetProperty("LogProviderInfos", BindingFlags.Public | BindingFlags.Instance)?.GetValue(app); } catch { }
+        if (app is not null) WarmExtensionRegistries(app.GetType(), app);
+    }
+
+    private static void WarmExtensionRegistries(Type appType, object? app)
+    {
+        var warmed = Warmed.GetOrCreateValue(appType);
+        lock (warmed)
+        {
+            if (warmed.Count == Registries.Length) return;
+            app ??= Activator.CreateInstance(appType);
+            foreach (var property in Registries)
+            {
+                if (warmed.Contains(property)) continue;
+                try
+                {
+                    _ = appType.GetProperty(property, BindingFlags.Public | BindingFlags.Instance)?.GetValue(app);
+                    warmed.Add(property);
+                }
+                catch
+                {
+                    // A failing provider must not block other registries. Retry only this one on the next load.
+                }
+            }
+        }
     }
 
     /// <summary>Instantiates a ManagedDTS Application and warms native DTS.dll extension registries (used before Project.OpenProject).</summary>
@@ -114,8 +136,7 @@ internal static class ManagedDtsPackageLoader
         {
             var appType = managedDts.GetType("Microsoft.SqlServer.Dts.Runtime.Application", throwOnError: false);
             if (appType is null) return;
-            var app = Activator.CreateInstance(appType);
-            WarmExtensionRegistries(app);
+            WarmExtensionRegistries(appType, null);
         }
         catch
         {

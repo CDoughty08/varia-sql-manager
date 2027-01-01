@@ -13,6 +13,7 @@ import type { QuickInputAnchor, QuickInputMessage, QuickPickAnswerItem, QuickPic
 import { hitIcon, hitKindSpec, openHit } from '../search/hit-actions'
 import { quickSearchId, serverGroups, serverHitKey } from '../search/ObjectSearchService'
 import { queryConnectionPresentation } from '../query-connection'
+import { revealQueryWorkspace } from '../services/workspace'
 import { activeWorkspacesFromSnapshot, unloadedProjectsInScope } from '../ssis-studio/services/workspace-collection'
 
 /**
@@ -40,7 +41,7 @@ export function objectRow(hit: ObjectSearchHit, server: string): { label: string
     : [object.database]
   return { label: shown.text, description: [server, ...where].filter(Boolean).join(' › '), ...shown.range ? { ranges: [[shown.range[0], shown.range[0] + shown.range[1]]] } : {} }
 }
-export type PaletteWorkbench = Pick<Workbench, 'commands' | 'keybindings' | 'quickInput' | 'documents' | 'connections' | 'events'> & Partial<Pick<Workbench, 'settings' | 'explorer' | 'objectSearch' | 'targets' | 'jobDocuments' | 'schedules' | 'alertDocuments' | 'operatorDocuments' | 'proxyDocuments' | 'ssisProperties' | 'workspace' | 'ssisStudio'>>
+export type PaletteWorkbench = Pick<Workbench, 'commands' | 'keybindings' | 'quickInput' | 'documents' | 'connections' | 'events'> & Partial<Pick<Workbench, 'settings' | 'explorer' | 'objectSearch' | 'targets' | 'jobDocuments' | 'schedules' | 'alertDocuments' | 'operatorDocuments' | 'proxyDocuments' | 'ssisProperties' | 'workspace' | 'editorGroups' | 'ssisStudio'>>
 /** What no prefix searches: open queries (Go to Query), or open queries, commands and the servers' objects (Search). */
 type Scope = 'queries' | 'search'
 /** The groups Search lists, in this order. */
@@ -141,13 +142,20 @@ export function paletteContribution(workbench: PaletteWorkbench, history = new C
       }
     })
   }
+  const activateQuery = (id: string) => {
+    // The picker can outlive a tab closed in another window.
+    if (!documents.getSnapshot().documents.some(document => document.id === id)) return
+    revealQueryWorkspace(workbench.workspace, workbench.editorGroups, id)
+    documents.activate(id)
+    documents.focusActive()
+  }
   const queryPicker = (): Picker => {
     const items = queryItems()
     return {
       ariaLabel: 'Go to Query', placeholder: 'Search open queries by name (type > for commands, ? for help)', noun: 'queries', sort: 'score', matchOnDescription: true, items,
       // The previous query is active, so mod+P then Enter switches between the last two.
       activeId: items[1]?.id ?? items[0]?.id,
-      onDidAccept: item => { documents.activate(item.id); documents.focusActive() }
+      onDidAccept: item => activateQuery(item.id)
     }
   }
   /**
@@ -351,7 +359,7 @@ export function paletteContribution(workbench: PaletteWorkbench, history = new C
       activeId: queries[1]?.id,
       onDidAccept: item => {
         const at = item.id.indexOf(':'), kind = item.id.slice(0, at), id = item.id.slice(at + 1)
-        if (kind === 'query') { documents.activate(id); documents.focusActive() }
+        if (kind === 'query') activateQuery(id)
         else if (kind === 'command') runCommand(id)
         else if (item.id === seeAllId) openSearchObjects(found.text)
         else if (kind === 'object') { const object = found.hits.get(item.id); if (object) revealObject(object.connectionId, object.hit) }

@@ -821,7 +821,8 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
   test schemas (unpackaged smoke runs) and a backend with test hooks. Probe SQL is constant text per probe and band in
   `Live/LiveSql.cs`, or for Activity Monitor `Activity/ActivitySql.cs` run statement by statement through
   `ActivityReader` (a statement the login may not run fails alone). Each offline lint refuses metadata built-ins,
-  temporary tables, writes, DDL, transactions, waits, dynamic SQL and TOP without ORDER BY. `LiveSql.Lint` also allows,
+  temporary tables, writes, DDL, transactions, waits, dynamic SQL and TOP without ORDER BY. The only metadata exception in
+  `LiveSql.Lint` permits `HAS_DBACCESS` in the exact SSISDB probe `UncommittedPrologue + CatalogAccess`. It also allows,
   after the prologue, only the statement kinds SELECT, WITH, DECLARE and IF/ELSE/BEGIN … END, and no number holding a
   letter but a hex literal (T-SQL reads `1DELETE` as 1 and DELETE, where a regex word boundary sees one word). It
   refuses a code or name character outside printable ASCII (SQL Server reads U+200B as whitespace, which .NET's `\s`
@@ -1422,9 +1423,10 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
   `KeybindingService` (`src/renderer/src/core/keybindings.ts`) is the only key listener and routes keys to an open menu
   first; main handles no keys (`tests/keyboard-lint.test.ts`). Electron roles are commands (`role`): native menus show
   the role, custom menus and the palette run it through `varia:run-role`. Varia's two-part chords are `bridge`
-  keybindings, registered with Monaco by `registerEditorBridge`, which Monaco dispatches. Over an open menu Monaco never sees the
-  prefix, so `KeybindingService` runs that chord itself: a tab's command on the menu's tab, any other in the editor's text
-  only; a second key that makes no chord is an ordinary one. Monaco has two other rules:
+  keybindings, registered with Monaco by `registerEditorBridge`. Outside editor text, `KeybindingService` handles the
+  default Split Editor Down and Focus Next or Previous Editor Group chords in both workspaces. User-defined chords stay
+  in the query editor. When a menu receives the prefix, the service runs the chord for the menu's tab if applicable.
+  An unmatched or late second key keeps its ordinary binding. Monaco has two other rules.
   Enter starting a new line instead of accepting a suggestion while a SQL editor's `variaSuggestKeepsWord` key is set
   (`registerSuggestEnter`, `src/renderer/src/languages/suggest-enter.ts`; the key follows the suggest widget's focused
   item, read through Monaco internals that `tests/monaco-keybindings.test.ts` pins), and Escape closing Peek's card (`registerPeekCardEscape`), while a query editor's `variaPeekCard` key is set (never in Peek's

@@ -1434,7 +1434,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   const actions = new ObjectActionService({
     api, explorer, documents, queries, connections, selectTopCount: () => settings.get('objectExplorer.selectTopRows'),
     report: { error: message => commands.reportError(message), warning: message => commands.reportWarning(message), clear: message => commands.clearError(message), notice: message => notifications.notify({ severity: 'info', message, key: objectActionNoticeKey }) },
-    databases: databaseRenameHooks({ documents, queries, connections, targets, properties }),
+    databases: databaseRenameHooks({ documents, queries, connections, targets, properties, followers: [designers, tableProperties, objectSearch] }),
     notify: notice => { notifications.notify(notice) }
   })
   const cleanup = events.subscribe(event => { if (event.type === 'documents.closed') queries.forget(event.tabId) })

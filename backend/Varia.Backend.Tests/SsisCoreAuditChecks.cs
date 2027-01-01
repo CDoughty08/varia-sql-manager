@@ -1032,7 +1032,7 @@ internal static class SsisCoreAuditChecks
             "P1-53: DT_UI8 bitwise OR preserves high bit natively and NULL(DT_UI8) | 1 returns NULL(DT_UI8) rather than DT_NUMERIC");
 
         // 4. ROUND with int.MinValue does not throw DivideByZeroException or OverflowException
-        var roundMin = SsisExpressionEngine.Evaluate("ROUND(123.45, -2147483648)", ctx);
+        var roundMin = SsisExpressionEngine.Evaluate("ROUND(123.45, -2147483648L)", ctx);
         check(roundMin.Diagnostics.Count == 0 && Convert.ToDecimal(roundMin.Value?.RawValue) == 0m,
             "P1-53: ROUND(123.45, int.MinValue) guards overflow and returns 0 cleanly");
 

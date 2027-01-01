@@ -410,18 +410,23 @@ internal sealed class DiscoverScriptRefsHandler : ISsisStudioHandler
             result = SsisReferenceAssemblyLocator.Discover(targetVersion, options);
         }
 
-        return Task.FromResult<object>(new SsisStudioScriptsDiscoverRefsResult(
+        return Task.FromResult<object>(ToResult(result));
+    }
+
+    // Main passes these paths directly to the isolated language host. Editor views expose only file names.
+    internal static SsisStudioScriptsDiscoverRefsResult ToResult(SsisReferenceDiscoveryResult result) =>
+        new(
             result.TargetBand,
             result.SourceKind,
             result.Complete,
             result.Resolved.Select(r => new SsisStudioRefAssemblyDto(
                 r.AssemblyName,
+                r.FilePath,
                 r.Version,
                 r.PublicKeyToken,
                 r.SourceKind,
                 r.MetadataOnly)).ToList(),
-            [.. result.Missing]));
-    }
+            [.. result.Missing]);
 }
 
 internal sealed class StageTierBScriptHandler(SsisStudioWorkspaceState state) : ISsisStudioHandler

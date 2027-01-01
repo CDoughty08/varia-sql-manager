@@ -22,6 +22,7 @@ internal static class SsisLineageChecks
         CheckSharedColumnFlow(check);
         CheckPipelineEditorPreservesUnknownXml(check);
         CheckNativeDataFlowMetadata(check);
+        CheckAdoNetToolboxMetadata(check);
         await CheckLoadSaveAndCleanGitIsolationAsync(check, json);
         await CheckMetadataRefreshTrustProvidersFlatFileAndEncryptionAsync(check, json);
         await CheckRound1RegressionsAsync(check, json);
@@ -406,6 +407,48 @@ internal static class SsisLineageChecks
             "Unknown component XML attribute preserved verbatim across round-trip");
         check(serialized.Contains("OLE DB Source Customers", StringComparison.Ordinal), "Renamed component persisted in XML");
         check(serialized.Contains("Microsoft.RowCount", StringComparison.Ordinal), "Added component persisted in XML");
+    }
+
+    private static void CheckAdoNetToolboxMetadata(Action<bool, string> check)
+    {
+        var package = DtsxSerializer.Parse(BuildRichPipelinePackageXml());
+        var pipeline = package.Executables.Single().DataFlow!;
+        pipeline.Components.Clear();
+        pipeline.Paths.Clear();
+        const string source = @"Package\DFT Load Customers\ADO NET Source";
+        const string destination = @"Package\DFT Load Customers\ADO NET Destination";
+        DataFlowComponentEdit[] edits =
+        [
+            new(source, source, "ADO NET Source", "Microsoft.ManagedComponentHost", null,
+                Properties: [new("UserComponentTypeName", "Microsoft.DataReaderSourceAdapter", "System.String"),
+                    new("SqlCommand", "SELECT 1", "System.String")]),
+            new(destination, destination, "ADO NET Destination", "Microsoft.ManagedComponentHost", null,
+                Properties: [new("UserComponentTypeName", "Microsoft.ADONETDestination", "System.String"),
+                    new("TableOrViewName", "dbo.Orders", "System.String")])
+        ];
+        for (var pass = 0; pass < 2; ++pass)
+        {
+            DataFlowPipelineEditor.MergePipelineEdits(package.Executables.Single(), edits, []);
+            package = DtsxSerializer.Parse(DtsxSerializer.Write(package));
+            var components = package.Executables.Single().DataFlow!.Components;
+            var read = components[0];
+            var write = components[1];
+            check(DataFlowComponentCatalog.Classify(read).Kind == "AdoNetSource" && read.Version == "4"
+                && read.Outputs.Any(o => o.Name == "ADO NET Source Output" && o.ExternalMetadataColumnsIsUsed == true)
+                && DataFlowComponentCatalog.GetPropertyValue(read, "AccessMode") == "2"
+                && DataFlowComponentCatalog.GetPropertyValue(read, "SqlCommand") == "SELECT 1",
+                "The ADO.NET source retains its managed type, ports and query after a save");
+            check(DataFlowComponentCatalog.Classify(write).Kind == "AdoNetDestination" && write.Version == "2"
+                && write.Inputs.Single().Name == "ADO NET Destination Input"
+                && write.Outputs.Single().SynchronousInputId == write.Inputs.Single().RefId
+                && DataFlowComponentCatalog.GetPropertyValue(write, "UseBulkInsertWhenPossible") == "true"
+                && DataFlowComponentCatalog.GetPropertyValue(write, "TableOrViewName") == "dbo.Orders",
+                "The ADO.NET destination retains its managed type, input and table after a save");
+            check(components.All(c => c.Connections.Count == 1 && c.Connections[0].RefId == c.RefId + ".Connections[IDbConnection]"
+                && c.Outputs.Single(o => o.IsErrorOut).OutputColumns.Select(col => col.UnknownAttributes.GetValueOrDefault("specialFlags"))
+                    .SequenceEqual(["1", "2"])),
+                "ADO.NET toolbox adapters have a single native connection slot and flagged error columns");
+        }
     }
 
     private static void CheckNativeDataFlowMetadata(Action<bool, string> check)
