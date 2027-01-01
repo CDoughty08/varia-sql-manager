@@ -19,6 +19,7 @@ import type { ApiResult, QueryResult, SessionState, TransactionActionParams, Tra
 import { DocumentService } from '../src/renderer/src/services/documents'
 import { QueryService, type QueryApi, type TransactionIndicatorState } from '../src/renderer/src/services/queries'
 import type { MultiResultsSink } from '../src/renderer/src/results/multi-results-contract'
+import { deferred } from './fixtures/documents'
 
 const createStubModel = (text: string, uri: string, language: string) => ({
   getValue: () => text, setValue: () => {}, uri: { toString: () => uri },
@@ -128,8 +129,10 @@ describe('QueryService transaction lifecycle, lazy inspect, and idle warning', (
     const stateSpy = vi.fn<QueryApi['querySessionState']>()
     const actionSpy = vi.fn<(params: TransactionActionParams) => Promise<ApiResult<TransactionActionResult>>>()
     const notifySpy = vi.fn<(text: string) => void>()
+    const addMessage = vi.fn<NonNullable<MultiResultsSink['addMessage']>>()
 
     const resultsSink: MultiResultsSink = {
+      addMessage,
       begin: (_tabId, _queryId, onEvent) => { onEvent?.({ type: 'session.opened', spid: 54, login: 'sa' }) },
       finish: vi.fn(async () => {})
     }
@@ -148,7 +151,7 @@ describe('QueryService transaction lifecycle, lazy inspect, and idle warning', (
     const tab = documents.create('SQLQuery1.sql', 'BEGIN TRANSACTION;', 'master', connectionId, false, undefined, undefined, providerId)
 
     return {
-      tab, connectionId, connection, service, documents, executeSpy, stateSpy, actionSpy, notifySpy,
+      tab, connectionId, connection, service, documents, executeSpy, stateSpy, actionSpy, notifySpy, addMessage,
       advanceClock: (ms: number) => { clock += ms },
       setSettings: (patch: Partial<typeof currentSettings>) => {
         currentSettings = { ...currentSettings, ...patch }
@@ -180,6 +183,51 @@ describe('QueryService transaction lifecycle, lazy inspect, and idle warning', (
     await h.service.inspectTransaction(h.tab.id)
     expect(h.stateSpy).toHaveBeenCalledWith(h.tab.id, { inspectXactState: true })
     expect(h.service.getSnapshot()[h.tab.id]?.transaction).toMatchObject({ tranCount: 2, xactState: 'committable', inspected: true })
+  })
+
+  it.each([
+    ['sqlserver', 'inspect', 'SESSION_LOST', 'The SQL session was lost, so SQL Server rolled back its transaction.'],
+    ['sqlserver', 'commit', 'SESSION_LOST', 'The SQL session was lost. Nothing was committed.'],
+    ['sqlserver', 'commitAll', 'SESSION_LOST', 'It is not known whether its transaction was committed. Check the data before running the work again.'],
+    ['sqlserver', 'rollback', 'SESSION_CLOSED', 'This query has no open SQL session.'],
+    ['bigquery', 'inspect', 'SESSION_CLOSED', 'This query has no open BigQuery session.'],
+    ['bigquery', 'commit', 'SESSION_LOST', 'The BigQuery session expired. Nothing was committed.'],
+    ['bigquery', 'rollback', 'SESSION_LOST', 'The BigQuery session expired. Nothing was committed.']
+  ] as const)('reveals the %s session error in Messages before %s clears the transaction chip', async (providerId, action, code, error) => {
+    const { tab, service, executeSpy, stateSpy, actionSpy, addMessage } = setupQueryService({ providerId })
+    executeSpy.mockResolvedValueOnce({ ok: true, value: makeQueryResult({
+      tranCount: action === 'commitAll' ? 2 : 1, tranState: 'open',
+      ...providerId === 'bigquery' ? { spid: undefined, bigQuerySession: { tempTables: [], tempTableCount: 0, transaction: 'open' } } : {}
+    }) })
+    await service.execute(tab.id)
+    addMessage.mockImplementationOnce(() => { expect(service.getSnapshot()[tab.id]?.transaction).toBeDefined() })
+    if (action === 'inspect') {
+      stateSpy.mockResolvedValueOnce({ ok: false, code, error })
+      await service.inspectTransaction(tab.id)
+    } else {
+      actionSpy.mockResolvedValueOnce({ ok: false, code, error })
+      expect(await service.executeTransactionAction(tab.id, action)).toBe(error)
+    }
+    expect(addMessage.mock.calls).toEqual([[tab.id, error, 'error', true]])
+    expect(service.getSnapshot()[tab.id]?.transaction).toBeUndefined()
+    expect(service.getSnapshot()[tab.id]?.session).toBeUndefined()
+    expect(service.getSnapshot()[tab.id]?.bigQuerySession).toBeUndefined()
+  })
+
+  it('reports a late commit failure without clearing a replacement session in the same query', async () => {
+    const { tab, service, executeSpy, actionSpy, addMessage } = setupQueryService()
+    executeSpy.mockResolvedValueOnce({ ok: true, value: makeQueryResult({ tranCount: 1, tranState: 'open' }) })
+    await service.execute(tab.id)
+    const pending = deferred<ApiResult<TransactionActionResult>>()
+    actionSpy.mockReturnValueOnce(pending.promise)
+    const commit = service.executeTransactionAction(tab.id, 'commit')
+    executeSpy.mockResolvedValueOnce({ ok: true, value: makeQueryResult({ spid: 77, tranCount: 2, tranState: 'open' }) })
+    await service.execute(tab.id)
+    const error = 'The SQL session was lost while committing.'
+    pending.resolve({ ok: false, code: 'SESSION_LOST', error })
+    expect(await commit).toBe(error)
+    expect(addMessage).toHaveBeenCalledWith(tab.id, error, 'error', true)
+    expect(service.getSnapshot()[tab.id]).toMatchObject({ session: { spid: 77 }, transaction: { tranCount: 2 } })
   })
 
   it('forwards probeTransactionFallback only when opt-in setting is enabled', async () => {
