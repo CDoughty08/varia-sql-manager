@@ -2,7 +2,10 @@
 
 Object Explorer shows the SSIS Catalog (`SSISDB`) with live status chips across servers, `SSISDB`, folders, projects and
 packages (mirroring SQL Server Agent: running/stopping counts, package task progress, and last-failed badges, powered by the
-`ssis.explorer` live source). Properties on any folder, project, package or environment (and Enter or a double-click on a
+`ssis.explorer` live source). On connect and refresh, Object Explorer checks from your login database whether the
+catalog exists and you can open it. If the catalog is missing or inaccessible, Varia skips the background catalog login.
+For Azure SQL Database, connect directly to the catalog database to see its background status.
+Properties on any folder, project, package or environment (and Enter or a double-click on a
 package or environment, as in SSMS) opens its properties as a document tab, which `ssis.describe` reads.
 [Search Objects](object-search.md) indexes `SSISDB` folders, projects, packages, environments, project/package parameters
 and environment variables (never querying or storing sensitive values), with dedicated **SSIS Packages** and **SSIS Catalog**

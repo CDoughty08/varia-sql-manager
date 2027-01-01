@@ -154,6 +154,7 @@ internal static class LiveSchedulerChecks
         var queries = LiveSql.All(catalog).ToList();
         var problems = queries.SelectMany(query => LiveSql.Lint(query.Text(LiveSql.UncommittedPrologue)).Select(problem => query.Probe + " band " + query.Band + ": " + problem))
             .Concat(LiveSql.Lint(LiveSql.UncommittedPrologue + LiveSql.Session).Select(problem => "session: " + problem))
+            .Concat(LiveSql.Lint(LiveSql.UncommittedPrologue + LiveSql.CatalogAccess).Select(problem => "catalog access: " + problem))
             .Concat(LiveSql.Lint(LiveSql.UncommittedPrologue + LiveSql.CatalogState).Select(problem => "catalog state: " + problem))
             .Concat(queries.Where(query => query.Probe == LiveSql.CatalogProbe).SelectMany(query => LiveSql.Lint(query.Text(LiveSql.CommittedPrologue))).Select(problem => "catalog probe, read committed: " + problem))
             .Concat(queries.Where(query => query.Restricted is not null).SelectMany(query => LiveSql.Lint(query.Text(LiveSql.UncommittedPrologue, admin: false))
@@ -925,6 +926,24 @@ internal static class LiveSchedulerChecks
             && new[] { LiveErrors.BlockedMessage, LiveErrors.TimeoutMessage, LiveErrors.PermissionMessage, LiveErrors.UnsupportedMessage, LiveErrors.UnavailableMessage, LiveErrors.LostMessage, LiveErrors.BusyMessage, LiveErrors.LoginFailedMessage }.All(message => message.EndsWith('.')),
             "probe error messages are complete sentences of at most 2,000 characters, and a sign-in failure keeps its own advice");
         // An SSISDB source that cannot open the catalog's database, by its sys.databases row (state, user_access).
+        check(LiveSql.CatalogAccess.Contains("HAS_DBACCESS(d.name)", StringComparison.Ordinal)
+            && LiveSql.CatalogAccess.Contains("d.name = @catalog", StringComparison.Ordinal)
+            && LiveSql.Lint(LiveSql.UncommittedPrologue + LiveSql.CatalogAccess + " SELECT 1;").Count > 0,
+            "only the exact background catalog check may ask for database access");
+        const string catalogProbe = LiveSql.CatalogProbe;
+        check(SqlSampler.CatalogOnLogin(5, "CustomSSIS", "CustomSSIS") == true
+            && SqlSampler.CatalogOnLogin(5, "master", "CustomSSIS") == false
+            && SqlSampler.CatalogOnLogin(8, "master", "SSISDB") is null
+            && SqlSampler.CatalogOnLogin(3, "master", "SSISDB") is null,
+            "Azure SQL Database uses the connected catalog only, while SQL Server and MI check the requested database");
+        check(SqlSampler.CatalogResult(catalogProbe, 0, 0, true, 1) is null
+            && SqlSampler.CatalogResult(catalogProbe, 0, 2, true, 1) is null
+            && SqlSampler.CatalogResult(catalogProbe, null, null, true, null)?.Code == "CATALOG_MISSING"
+            && SqlSampler.CatalogResult(catalogProbe, 0, 0, true, 0)?.Code == "PERMISSION_DENIED"
+            && SqlSampler.CatalogResult(catalogProbe, 0, 0, true, null)?.Code == "PERMISSION_DENIED"
+            && SqlSampler.CatalogResult(catalogProbe, 0, 1, true, 1)?.Code == "DATABASE_UNAVAILABLE"
+            && SqlSampler.CatalogResult(catalogProbe, 6, 0, true, 1)?.Code == "DATABASE_UNAVAILABLE",
+            "only positive access to an online catalog outside single-user mode permits a background login");
         var missing = LiveErrors.Catalog(LiveSql.CatalogProbe, null, null, seesAll: true);
         var offline = LiveErrors.Catalog(LiveSql.CatalogProbe, 6, 0, seesAll: true);
         var restoring = LiveErrors.Catalog(LiveSql.CatalogProbe, 1, 0, seesAll: true);
@@ -1050,6 +1069,28 @@ internal static class LiveSchedulerChecks
     private static async Task SamplerChecks(Action<bool, string> check)
     {
         var id = Guid.NewGuid().ToString();
+        // Object Explorer starts this background subscription on connect and starts it again on F5.
+        foreach (var paused in new[] { false, true })
+        {
+            var host = new ScriptedOpenHost(id);
+            var opens = new List<string>();
+            host.Open = (connection, _) =>
+            {
+                opens.Add(connection.Database);
+                throw new RequestException("AUTH_KERBEROS", "Ticket expired");
+            };
+            var source = LiveCatalog.Current.Sources[SsisExplorerReader.Source];
+            using var sampler = new SqlSampler(host, new LiveGates(2, 8, host.IsConnected), Guid.NewGuid().ToString(), id, source,
+                LiveCatalog.Current.Limits, null, null, new SsisExplorerReader(Ssis.SsisCatalog.Current, () => "SSISDB"));
+            var probe = new LiveProbeState(LiveCatalog.Current.Probes[LiveSql.SsisExplorerProbe], 5000) { Paused = paused };
+            await sampler.OpenAsync([probe], [], CancellationToken.None);
+            var before = opens.Count;
+            probe.Paused = false;
+            var sample = await sampler.SampleAsync([new LiveDue(probe, null, null, null, null,
+                new Dictionary<int, LiveTrackArgs>(), probe.BudgetMs, 5000)], CancellationToken.None);
+            check(before == 0 && opens.SequenceEqual([""]) && sample.Errors is [{ Code: "AUTH_KERBEROS" }],
+                "Explorer SSIS status checks access from the login database before any catalog login, including on resume");
+        }
         var activity = LiveCatalog.Current.Sources["activity"];
         var overview = LiveCatalog.Current.Probes[ActivityReader.OverviewProbe];
         {

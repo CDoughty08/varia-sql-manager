@@ -200,7 +200,7 @@ export const liveSources: { readonly [S in LiveSourceId]: LiveSourceSpec } = {
   },
   'ssis.explorer': {
     id: 'ssis.explorer', label: 'SSIS Object Explorer status', scope: 'ssisdb', testOnly: false, probes: ['ssis.explorer.status'], hidden: 'pause',
-    description: 'Live SSIS Catalog execution counts and active or failed package states for Object Explorer chips (server, SSISDB, folders, projects and packages), read on the connection\'s " - Integration Services" pool in SSISDB. Ends quietly with CATALOG_MISSING on servers without SSISDB.'
+    description: 'Live SSIS Catalog execution counts and active or failed package states for Object Explorer chips (server, SSISDB, folders, projects and packages), read on the connection\'s " - Integration Services" pool in SSISDB. Checks access from the login database before connecting to SSISDB. Ends quietly with CATALOG_MISSING on servers without SSISDB.'
   },
   'ssis.watched': {
     id: 'ssis.watched', label: 'SSIS Watched Executions', scope: 'ssisdb', testOnly: false, probes: ['ssis.watched.runs'], hidden: 'statusOnly',
