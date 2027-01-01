@@ -34,6 +34,7 @@ internal static class MultiQueryBigQueryChecks
     public static async Task RunAsync(Action<bool, string> check)
     {
         ScannerChecks(check);
+        ReadOnlyPipeChecks(check);
         DeclareScannerChecks(check);
         using var rsa = RSA.Create(2048);
         var key = BigQueryCredentialChecks.Key(rsa.ExportPkcs8PrivateKeyPem());
@@ -107,7 +108,7 @@ internal static class MultiQueryBigQueryChecks
         check(!GoogleSqlScanner.IsReadOnlySelect("CALL ds.my_proc()"), "IsReadOnlySelect rejects CALL");
         check(!GoogleSqlScanner.IsReadOnlySelect("EXECUTE IMMEDIATE 'SELECT 1'"), "IsReadOnlySelect rejects EXECUTE IMMEDIATE");
         check(!GoogleSqlScanner.IsReadOnlySelect("WITH cte AS (SELECT 1) INSERT INTO ds.t SELECT * FROM cte"), "IsReadOnlySelect rejects WITH ... INSERT");
-        check(!GoogleSqlScanner.IsReadOnlySelect("FROM ds.t |> SELECT *"), "IsReadOnlySelect enforces strict SELECT/WITH allowlist");
+        check(!GoogleSqlScanner.IsReadOnlySelect("FROM ds.t"), "IsReadOnlySelect requires a pipe for a FROM-led query");
 
         // FindTransactionBlockers: allow DML, SELECT, CREATE/DROP TEMP TABLE, DROP TABLE _SESSION.*, and BEGIN...END script blocks.
         var allowedTx = """
@@ -166,6 +167,70 @@ internal static class MultiQueryBigQueryChecks
         // Line number reporting on blockers.
         var lineBlockers = GoogleSqlScanner.FindTransactionBlockers("SELECT 1;\n\nDROP TABLE ds.t;");
         check(lineBlockers.Count == 1 && lineBlockers[0].Line == 3, $"FindTransactionBlockers reports exact 1-based line number: {(lineBlockers.Count == 1 ? lineBlockers[0].Line : -1)}");
+    }
+
+    static void ReadOnlyPipeChecks(Action<bool, string> check)
+    {
+        foreach (var sql in new[]
+        {
+            "FROM sales.orders |> SELECT id |> LIMIT 5",
+            "((from `sales.orders` |> /* comment */ select id)) ; -- |> DELETE",
+            "(FROM orders) |> WHERE id > 1 |> ORDER BY id",
+            "WITH t AS (SELECT 1 AS id) FROM t |> EXTEND id + 1 AS next_id |> DROP id |> RENAME next_id AS id",
+            "WITH t AS (FROM orders |> SELECT id) (FROM t |> SET id = id + 1 |> AS u)",
+            "FROM (SELECT 1 AS id) |> AGGREGATE COUNT(*) AS n |> DISTINCT",
+            "SELECT 1 AS id |> UNION ALL (FROM t |> SELECT id) |> EXCEPT DISTINCT (SELECT 2)",
+            "FROM t |> TABLESAMPLE SYSTEM (10 PERCENT) |> DROP x, `table` |> SELECT id | 1 AS bits",
+            "FROM t |> RENAME a new_a, b AS new_b, `c` `new_c` |> DROP table, new_c",
+            "FROM t |> DROP table",
+            "FROM t |> LEFT UNION ALL CORRESPONDING (FROM u)",
+            "FROM t |> FULL OUTER UNION ALL BY NAME ON (a, b) (FROM u), (FROM v)",
+            "FROM t |> OUTER UNION ALL BY NAME (FROM u)",
+            "FROM t |> INNER INTERSECT DISTINCT CORRESPONDING BY (a, b) (SELECT a, b FROM u)",
+            "FROM t |> LEFT OUTER EXCEPT DISTINCT BY NAME (FROM u)",
+            "SELECT 4 | 1 AS bits, 'text |> CALL p()', r'''|> WRITE''', `|> INSERT` /* |> DELETE */",
+            "FROM UNNEST([1, 2]) AS id |> SELECT id # |> CALL p()\n |> DISTINCT"
+        })
+        {
+            var result = GoogleSqlScanner.InspectReadOnlySelect(sql);
+            check(result.Allowed && !result.HasDeclarePrefix, $"Read-only query allows {sql}: {result}");
+        }
+        foreach (var join in new[] { "JOIN", "INNER JOIN", "CROSS JOIN", "LEFT JOIN", "RIGHT OUTER JOIN", "FULL OUTER JOIN" })
+            check(GoogleSqlScanner.IsReadOnlySelect($"FROM t |> {join} u" + (join == "CROSS JOIN" ? "" : " USING(id)")),
+                $"Read-only pipes allow {join}");
+
+        var script = GoogleSqlScanner.InspectReadOnlySelect(
+            "DECLARE n INT64 DEFAULT (FROM t |> AGGREGATE COUNT(*) AS total); DECLARE m INT64 DEFAULT 2; FROM t |> WHERE id < n + m;");
+        check(script.Allowed && script.HasDeclarePrefix, $"Read-only pipes preserve DECLARE script handling: {script}");
+
+        foreach (var sql in new[]
+        {
+            "FROM", "(FROM)", "WITH c AS (SELECT 1) FROM", "FROM |> SELECT 1", "FROM () |> SELECT 1",
+            "`FROM` t |> SELECT 1", "WITH c AS (SELECT 1) 'FROM' c |> SELECT 1",
+            "FROM t /* |> SELECT 1 */", "FROM (|> SELECT 1) |> LIMIT 1", "(FROM t) UNION ALL (FROM u |> SELECT id)",
+            "FROM (FROM t |> SELECT 1)", "WITH c AS (FROM t |> SELECT id) FROM c",
+            "FROM t |> SELECT 1; DELETE FROM t", "WITH t AS (SELECT 1) DELETE FROM t |> SELECT *",
+            "FROM t | > SELECT *", "SELECT 1 | /* gap */ > SELECT 1", "FROM t |> SELECT id | > CALL p()",
+            "FROM t |>", "FROM t |> WHERE |> SELECT *", "(FROM t |> SELECT)", "SELECT 1 |> LIMIT",
+            "FROM t |> ORDER id", "FROM t |> ORDER BY", "FROM t |> LEFT OUTER", "FROM t |> FULL DELETE x",
+            "FROM t |> DISTINCT | 1", "FROM t |> DROP a | 1", "FROM t |> SELECT | 1", "FROM t |> UNION ALL",
+            "FROM t |> RENAME x", "FROM t |> AS", "FROM t |> SET id =", "FROM t |> DROP x,",
+            "FROM t |> RENAME a AS b, c", "FROM t |> RENAME a b, c AS", "FROM t |> RENAME a AS b,",
+            "FROM t |> RENAME TABLE a TO b", "FROM t |> RIGHT UNION ALL (FROM u)",
+            "FROM t |> CROSS EXCEPT DISTINCT (FROM u)", "FROM t |> INNER OUTER UNION ALL (FROM u)",
+            "FROM t |> LEFT OUTER UNION ALL", "FROM t |> FULL INTERSECT DISTINCT |> LIMIT 1",
+            "FROM t |> OUTER JOIN u USING(id)", "FROM t |> OUTER DELETE FROM t",
+            "FROM t |> SOMETHING id", "FROM t |> `SELECT` *", "FROM t |> INSERT INTO t", "FROM t |> EXPORT DATA",
+            "FROM t |> DROP TABLE ds.orders", "FROM t |> SET @@dataset_id = 'x'",
+            "SELECT 1 |> CALL p()", "SELECT (FROM t |> CALL p())", "WITH x AS (SELECT 1 |> DELETE) SELECT * FROM x",
+            "DECLARE n INT64 DEFAULT (FROM t |> CALL p()); SELECT n",
+            "DECLARE n INT64 DEFAULT (SELECT 1 |> WRITE t); FROM t |> SELECT n"
+        })
+            check(!GoogleSqlScanner.IsReadOnlySelect(sql), $"Read-only pipes refuse {sql}");
+        var literal = GoogleSqlScanner.InspectReadOnlySelect("SELECT 1\n|>\n  'hidden value'");
+        var oversized = GoogleSqlScanner.InspectReadOnlySelect("FROM t |> " + new string('x', 1024));
+        check(!literal.Allowed && literal.Line == 3 && !literal.Message.Contains("hidden value", StringComparison.Ordinal)
+            && !oversized.Allowed && oversized.Message.Length < 200, "Pipe diagnostics locate the operator without echoing literals or unbounded tokens");
     }
 
     static void DeclareScannerChecks(Action<bool, string> check)
@@ -1134,6 +1199,18 @@ internal static class MultiQueryBigQueryChecks
         var res5 = await cross.ValidatePreflightAsync("SELECT 1", 1, "SELECT 1", 10, [bqTarget], CancellationToken.None);
         check(res5.Passed && res5.BigQueryOutcomes is [{ Passed: true, EstimatedBytes: 1024 }],
             $"CrossEngineRunner passes valid T-SQL + BigQuery SELECT dry-run: {res5}");
+
+        var beforePipes = bq.DryRuns.Count;
+        var unsafePipe = await cross.ValidatePreflightAsync("SELECT 1", 1, "SELECT 1\n|> CALL p()", 10, [bqTarget], CancellationToken.None);
+        check(!unsafePipe.Passed && unsafePipe.ErrorCode == "READ_ONLY_VIOLATION" && unsafePipe.Line == 11 && bq.DryRuns.Count == beforePipes,
+            "CrossEngineRunner rejects a CALL pipe on the correct editor line before making a request");
+        const string pipeSql = "FROM sales.orders |> SELECT id |> LIMIT 5";
+        var safePipe = await cross.ValidatePreflightAsync("SELECT 1", 1, pipeSql, 10, [bqTarget], CancellationToken.None);
+        check(safePipe.Passed && bq.DryRuns.Count == beforePipes + 1, "CrossEngineRunner still dry-runs a read-only FROM pipeline");
+        dryRunStatementType = "INSERT";
+        var wrongType = await cross.ValidatePreflightAsync("SELECT 1", 1, pipeSql, 10, [bqTarget], CancellationToken.None);
+        check(!wrongType.Passed && wrongType.ErrorCode == "READ_ONLY_VIOLATION" && bq.DryRuns.Count == beforePipes + 2,
+            "CrossEngineRunner rejects a FROM pipeline when the dry run does not report SELECT");
 
         // 6. Emulator mode (estimate.Faked == true) passes when static allowlists pass!
         var emuFake = new BigQueryFake();

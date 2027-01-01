@@ -180,6 +180,15 @@ function addBqConnection(connections: ReturnType<typeof uiFixture>['connections'
 }
 
 describe('Cross-Engine read-only guard evaluation', () => {
+  it('permits BigQuery read pipes in Split and File views and marks the exact blocked stage', () => {
+    const query = 'FROM sales.orders |> SELECT id |> LIMIT 5'
+    const split = evaluateCrossEngineGuard({ crossView: 'split', primaryText: 'SELECT 1', secondaryText: query })
+    expect(split.bqViolations).toEqual([])
+    const file = (sql: string) => evaluateCrossEngineGuard({ crossView: 'file', primaryText: serializeCrossEngineSql('SELECT 1', sql) })
+    expect(file(query).bqViolations).toEqual([])
+    expect(file(query + '\n|>\n  CALL p()').bqViolations[0]).toMatchObject({ line: 6, keyword: 'CALL', dialect: 'bigquery' })
+  })
+
   it('allows clean SELECT and WITH queries in both dialects and flags DML/DDL/multi-statement violations with exact lines', () => {
     const clean = evaluateCrossEngineGuard({
       crossView: 'split',

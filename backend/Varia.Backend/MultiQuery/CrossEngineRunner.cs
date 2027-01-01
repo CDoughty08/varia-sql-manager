@@ -64,7 +64,7 @@ internal sealed class CrossEngineRunner(SqlService service, IReadOnlySqlValidato
                 SqlServerViolations: sqlViolations);
         }
 
-        // 2. Validate GoogleSQL single-statement SELECT/WITH allowlist and reject legacy SQL before any dry-run.
+        // 2. Validate the GoogleSQL single-query allowlist and reject legacy SQL before any dry-run.
         if (ValidateBigQueryStatic(bigQuerySql, normalizedBqStart) is { } staticErr)
         {
             return new(
