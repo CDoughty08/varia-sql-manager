@@ -36,24 +36,8 @@ internal static class SsisGraphLimits
 
 internal static class PackageGraphMapper
 {
-    public static string ClassifyExecutableKind(string creationName, string? executableType)
-    {
-        var raw = $"{creationName} {executableType}".ToLowerInvariant();
-        if (raw.Contains("pipeline", StringComparison.Ordinal) || raw.Contains("dataflow", StringComparison.Ordinal)) return "DataFlow";
-        if (raw.Contains("executesqltask", StringComparison.Ordinal) || raw.Contains("sqlserver.dts.tasks.executesql", StringComparison.Ordinal)) return "ExecuteSql";
-        if (raw.Contains("scripttask", StringComparison.Ordinal)) return "ScriptTask";
-        if (raw.Contains("stock:sequence", StringComparison.Ordinal) || raw.Contains(".sequence", StringComparison.Ordinal)) return "Sequence";
-        if (raw.Contains("stock:forloop", StringComparison.Ordinal) || raw.Contains(".forloop", StringComparison.Ordinal)) return "ForLoop";
-        if (raw.Contains("stock:foreachloop", StringComparison.Ordinal) || raw.Contains(".foreachloop", StringComparison.Ordinal)) return "ForEachLoop";
-        if (raw.Contains("filesystemtask", StringComparison.Ordinal)) return "FileSystem";
-        if (raw.Contains("ftptask", StringComparison.Ordinal)) return "Ftp";
-        if (raw.Contains("executepackagetask", StringComparison.Ordinal)) return "ExecutePackage";
-        if (raw.Contains("executeprocesstask", StringComparison.Ordinal)) return "ExecuteProcess";
-        if (raw.Contains("sendmailtask", StringComparison.Ordinal)) return "SendMail";
-        if (raw.Contains("webservicetask", StringComparison.Ordinal)) return "WebService";
-        if (raw.Contains("expressiontask", StringComparison.Ordinal)) return "ExpressionTask";
-        return "Other";
-    }
+    public static string ClassifyExecutableKind(string creationName, string? executableType) =>
+        SsisExecutableKinds.Classify(creationName, executableType);
 
     public static bool IsContainerKind(string kind) =>
         kind is "Sequence" or "ForLoop" or "ForEachLoop";

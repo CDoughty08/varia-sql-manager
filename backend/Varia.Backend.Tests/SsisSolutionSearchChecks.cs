@@ -15,6 +15,23 @@ internal static class SsisSolutionSearchChecks
 
     public static async Task RunAsync(Action<bool, string> check, JsonSerializerOptions json)
     {
+        var reference = new SsisSemanticSymbolRef(SsisSymbolKinds.Variable, "User", "Total", "User::Total",
+            SsisReferenceKinds.VariableBinding, -1, 0);
+        SsisIndexedEntry TaskEntry(string text, int offset) => new(SsisSearchCategories.Components, "project", "Project",
+            "test.dtsx", "test", "controlFlow", text, null, null, "Count Customers", text, text,
+            null, null, null, null, [reference with { Offset = offset, Length = offset < 0 ? 0 : 11 }]);
+        var snapshot = new SsisSolutionSearchSnapshot("test",
+            [TaskEntry("Count Customers", -1), TaskEntry("Count Customers   User::Total", 0), TaskEntry("Count User::Total", -1)],
+            [], 1, false, DateTimeOffset.UtcNow);
+        var hits = SsisSolutionSearchEngine.FindAllReferences(snapshot, new("User::Total", SsisSymbolKinds.Variable)).Matches;
+        check(hits.Count == 3 && hits.All(x => x.Snippet.Substring(x.MatchStart, x.MatchLength)
+            == (x.Snippet == "Count Customers" ? "" : "User::Total")),
+            "UI-676 stale or absent offsets never highlight unrelated task text");
+        var repeated = TaskEntry("User::Total + User::Total", 14) with { Category = SsisSearchCategories.Scripts };
+        var exact = SsisSolutionSearchEngine.FindAllReferences(new("test", [repeated], [], 1, false, DateTimeOffset.UtcNow),
+            new("User::Total", SsisSymbolKinds.Variable)).Matches;
+        check(exact is [{ MatchStart: 14, MatchLength: 11 }], "UI-676 keeps the indexed occurrence of a repeated name");
+
         var tempRoot = Path.Combine(Path.GetTempPath(), "varia-ssis-search-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(tempRoot);
         try
@@ -115,7 +132,10 @@ internal static class SsisSolutionSearchChecks
                         sqlNs + "ParameterBinding",
                         new XAttribute(sqlNs + "ParameterName", "0"),
                         new XAttribute(sqlNs + "DtsVariableName", "User::BatchId"),
-                        new XAttribute(sqlNs + "ParameterDirection", "Input"))))
+                        new XAttribute(sqlNs + "ParameterDirection", "Input")),
+                    new XElement(sqlNs + "ResultBinding", new XAttribute(sqlNs + "DtsVariableName", "User::BatchId")),
+                    new XElement(sqlNs + "ResultBinding", new XAttribute(sqlNs + "Sensitive", "-1"),
+                        new XAttribute(sqlNs + "DtsVariableName", "User::PrivateBinding"))))
         };
         execSqlTask.PropertyExpressions.Add(new SsisPropertyExpression(
             "Description",
@@ -187,6 +207,12 @@ internal static class SsisSolutionSearchChecks
         dftPipeline.Components.Add(oleSource);
         dftPipeline.Components.Add(derivedCol);
         dftPipeline.Components.Add(oleDest);
+        var scriptComponent = new DtsxPipelineComponent
+        {
+            Id = "14", RefId = "Package\\Load Sales DFT\\Count", Name = "Count", ComponentClassId = "Microsoft.ScriptComponent"
+        };
+        scriptComponent.Properties.Add(new DtsxComponentProperty { Name = "ReadOnlyVariables", Value = "User::TotalAmount,  User::Total" });
+        dftPipeline.Components.Add(scriptComponent);
 
         var dftTask = new DtsxExecutable
         {
@@ -230,6 +256,12 @@ internal static class SsisSolutionSearchChecks
         });
         pkg.Executables.Add(execSqlTask);
         pkg.Executables.Add(dftTask);
+        pkg.Executables.Add(new DtsxExecutable
+        {
+            DtsId = "{E0000003-0000-0000-0000-000000000003}", ObjectName = "Count Customers", CreationName = "Microsoft.ScriptTask",
+            RawObjectData = new XElement(SsisNamespaces.Dts + "ObjectData", new XElement("ScriptProject",
+                new XAttribute("ReadOnlyVariables", "User::TotalAmount"), new XAttribute("ReadWriteVariables", "User::Total")))
+        });
         pkg.PrecedenceConstraints.Add(new DtsxPrecedenceConstraint
         {
             DtsId = "{PC000001-0000-0000-0000-000000000001}",
@@ -385,7 +417,26 @@ internal static class SsisSolutionSearchChecks
         check(varRefs.Matches.Any(m => m.ReferenceKind == SsisReferenceKinds.Expression && m.Surface == "dataFlow"), "finds User::BatchId in Derived Column expression");
         check(varRefs.Matches.Any(m => m.ReferenceKind == SsisReferenceKinds.VariableBinding && m.Surface == "dataFlow"), "finds User::BatchId in Data Flow SqlCommandVariable");
         check(varRefs.Matches.Any(m => m.ReferenceKind == SsisReferenceKinds.VariableBinding && m.Surface == "controlFlow"), "finds User::BatchId in Execute SQL ParameterBinding");
+        var bindings = varRefs.Matches.Where(m => m.ReferenceKind == SsisReferenceKinds.VariableBinding && m.NodeId == execSqlTask.DtsId).ToList();
+        check(bindings.Count == 2 && bindings.All(m => m.Snippet.Substring(m.MatchStart, m.MatchLength) == "User::BatchId"),
+            "UI-676 Execute SQL references highlight just the binding, once per occurrence");
+        var bindingArgs = JsonSerializer.SerializeToElement(new SsisStudioSearchQueryArgs(sessionId, "BatchId|PrivateBinding",
+            targets, Categories: ["variables"], UseRegex: true), json);
+        var bindingResults = (SsisStudioSearchResultDto)await dispatcher.DispatchAsync("ssisStudio.search.query", bindingArgs, json, CancellationToken.None);
+        var taskBindings = bindingResults.Matches.Where(m => m.NodeId == execSqlTask.DtsId).ToList();
+        check(taskBindings.Count == 2 && taskBindings.All(m => m.Surface == "controlFlow" && m.Snippet == "User::BatchId"
+            && m.MatchStart == 6 && m.MatchLength == 7) && taskBindings.Select(m => m.LocationLabel).Distinct().Count() == 2,
+            "UI-677 Find in Solution returns parameter and result names as distinct task targets and omits sensitive bindings");
         check(varRefs.Matches.Any(m => m.ReferenceKind == SsisReferenceKinds.Script && m.Surface == "script"), "finds User::BatchId in externalized C# script");
+        check(varRefs.Matches.All(m => m.MatchLength == 0 ? !m.Snippet.Contains("User::BatchId", StringComparison.Ordinal)
+            : m.Snippet.Substring(m.MatchStart, m.MatchLength) == "User::BatchId"),
+            "UI-676 declarations, scripts, bindings and expressions highlight only the variable name");
+        var totalArgs = JsonSerializer.SerializeToElement(new SsisStudioFindReferencesArgs(sessionId, "User::Total", "variable", targets), json);
+        var totals = (SsisStudioSearchResultDto)await dispatcher.DispatchAsync("ssisStudio.search.references", totalArgs, json, CancellationToken.None);
+        var csvHits = totals.Matches.Where(m => m.Category == SsisSearchCategories.Scripts).ToList();
+        check(csvHits.Count == 2 && csvHits.All(m => m.MatchLength == 11 && m.MatchStart == m.Snippet.LastIndexOf("User::Total", StringComparison.Ordinal))
+            && totals.Matches.Any(m => m.Snippet.StartsWith("Count Customers", StringComparison.Ordinal) && m.MatchLength == 0),
+            "UI-676 task and component lists distinguish Total from an earlier TotalAmount and leave task titles unmarked");
 
         // 5. Semantic Find All References: Project Parameter ($Project::TargetEnv)
         var paramRefsArgs = JsonSerializer.SerializeToElement(new SsisStudioFindReferencesArgs(sessionId, "$Project::TargetEnv", "parameter", targets), json);

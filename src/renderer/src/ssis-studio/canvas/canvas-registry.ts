@@ -30,6 +30,10 @@ export interface SsisCanvasCommandHandler {
   selectBeside?(step: 1 | -1): void
   runPackage?(): void
   stopExecution?(): void
+  /** The control flow controller can be mounted before the package graph is available. */
+  isReady?(): boolean
+  /** The designer's Run and Stop state, including a launch before it has a run id. */
+  isRunning?(): boolean
   autoLayout(): void
   renameSelected(nodeId?: string): void
   toggleDisable(nodeId?: string, constraintId?: string): void
@@ -224,6 +228,11 @@ function resolveFocusedController(): SsisCanvasCommandHandler | undefined {
 export function getSsisCanvasController(packageId?: string): SsisCanvasCommandHandler | undefined {
   if (packageId) return controllersByPackage.get(packageId)
   return resolveFocusedController() ?? activeController
+}
+
+/** Only the shown sub-tab registers a controller. Do not fall back to another group's last active designer. */
+export function packageCanvas(packageId: string): SsisCanvasCommandHandler | undefined {
+  return controllersByPackage.get(packageId) ?? controllersByPackage.get(`df:${packageId}`)
 }
 
 // Clean extension slot for PR 3B's PixiJS Data Flow canvas & Column Lineage view.

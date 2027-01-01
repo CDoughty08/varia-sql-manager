@@ -61,6 +61,8 @@ tooltip, which stay in place while the plan loads; a narrow pane scrolls it side
   Rows. A header line comes first when **Include column headers when copying the results** is on. The text is formatted as a
   results grid's copy is.
 - What Varia has to say about the plan itself, such as text it left out, is behind the **Notice** chip at the end of the toolbar.
+  A shortening notice means a viewer limit cut some text or details. Different values of the same attribute, such as
+  the names of two output columns, do not trigger the notice. The original XML stays intact.
   The chip is a warning when a captured plan could not be displayed, the run has more than the 64 plan documents the canvas
   shows, partial snapshots were left out to stay within the viewer's limits, or live sampling failed. Other notices, such as shortened text, are only information. The chip, the filter
   and **Missing Index** stay in view while a narrow toolbar scrolls.

@@ -19,6 +19,7 @@ import {
   type SsisDataFlowPropertyDto,
   type SsisDataFlowRole
 } from '../../../../shared/ssis-studio/dataflow'
+import { oleDbDestinationTarget, type OleDbDestinationTarget } from '../../../../shared/ssis-studio/editor-codecs'
 import { withDefaultsSetLater } from '../../../../shared/ssis-studio/properties'
 import type { SsisExtensionComponentView } from '../../../../shared/ssis-studio/extensions'
 import type { SsisCanvasLayoutDto, SsisExecutableDto, SsisLayoutSidecarDto, SsisNodeGeometryDto } from '../../../../shared/ssis-studio/graph'
@@ -2307,9 +2308,13 @@ export function toPathEdits(paths: readonly SsisDataFlowPathDto[]): readonly Ssi
 }
 
 /** One component through every snapshot of a history. Its id is not enough: a new component can get the id that a deleted or renamed one had. */
-export interface DataFlowComponentIdentity { readonly id: string }
+interface ComponentIdentity {
+  id: string
+  destinationTarget?: OleDbDestinationTarget
+}
 
-type ComponentIdentities = ReadonlyMap<string, { id: string }>
+export type DataFlowComponentIdentity = Readonly<ComponentIdentity>
+type ComponentIdentities = ReadonlyMap<string, ComponentIdentity>
 
 interface HistoryEntry {
   readonly model: DataFlowModelState
@@ -2329,7 +2334,7 @@ export class DataFlowHistory {
   private nextLogical = 0
   private nextLayout = 0
   /** Every identity handed out, whose ids follow the saves and the names of the task. */
-  private readonly identities = new Set<{ id: string }>()
+  private readonly identities = new Set<ComponentIdentity>()
   /** Which component each id means, for the components of a snapshot. */
   private readonly identitiesOf = new WeakMap<readonly SsisDataFlowComponentDto[], ComponentIdentities>()
   /** The components that the package has, as far as this history read or saved it. */
@@ -2344,13 +2349,19 @@ export class DataFlowHistory {
   private identify(components: readonly SsisDataFlowComponentDto[], from: ComponentIdentities): ComponentIdentities {
     let found = this.identitiesOf.get(components)
     if (!found) {
-      found = new Map(components.map(comp => [comp.id, from.get(comp.id) ?? this.newIdentity(comp.id)]))
+      found = new Map(components.map(comp => {
+        const identity = from.get(comp.id) ?? this.newIdentity(comp.id)
+        // Apply and Save retain existing external columns. Remember the target they came from even after a rename.
+        if (comp.kind === 'OleDbDestination' && comp.inputDetails?.[0]?.externalMetadataColumns.length)
+          identity.destinationTarget ??= oleDbDestinationTarget(comp)
+        return [comp.id, identity]
+      }))
       this.identitiesOf.set(components, found)
     }
     return found
   }
 
-  private newIdentity(id: string): { id: string } {
+  private newIdentity(id: string): ComponentIdentity {
     const identity = { id }
     this.identities.add(identity)
     return identity
@@ -2465,6 +2476,12 @@ export class DataFlowHistory {
     const next = componentIdMoves(moves), rekey: ComponentIdRekey = id => next.get(id.toLowerCase()) ?? id
     this.rekeyEntries(rekey, model => rekeyDataFlowComponentIds(model, moves))
     return rekey
+  }
+
+  /** Metadata refresh reads the saved package. A replacement can reuse a deleted component's id. */
+  hasSavedComponent(id: string): boolean {
+    const identity = this.identitiesIn(this.current).get(id)
+    return identity !== undefined && this.inPackage.has(identity)
   }
 
   /** The component that has `id` now, to find it again with `componentOf`. One that is not there is a component that nothing has yet. */

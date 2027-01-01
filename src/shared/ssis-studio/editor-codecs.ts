@@ -2477,6 +2477,26 @@ export function serializeFastLoadOptions(opts: {
   return parts.join(',')
 }
 
+// Imported mappings may use either ID. Display an exact match first, but Auto-Map
+// needs an unambiguous match in the local engine's case-insensitive lookup.
+export function destinationColumnReferences(columns: readonly SsisDataFlowColumnDetailDto[]) {
+  type Index = Map<string, SsisDataFlowColumnDetailDto | undefined>
+  const exact: Index = new Map(), folded: Index = new Map()
+  const add = (index: Index, key: string, column: SsisDataFlowColumnDetailDto) => {
+    if (!index.has(key)) index.set(key, column)
+    else if (index.get(key) !== column) index.set(key, undefined)
+  }
+  for (const column of columns) {
+    for (const id of [column.refId || column.id || column.name, column.id]) {
+      if (!id) continue
+      add(exact, id, column)
+      add(folded, id.toLowerCase(), column)
+    }
+  }
+  const unambiguous = (id: string) => folded.get(id.toLowerCase())
+  return { unambiguous, resolve: (id: string) => exact.get(id) ?? unambiguous(id) }
+}
+
 function mergeDestinationInputColumns(
   baseIn: SsisDataFlowInputDetailDto,
   mappings: readonly DestinationColumnMapping[],
@@ -2484,35 +2504,53 @@ function mergeDestinationInputColumns(
 ): { readonly inputColumns: readonly SsisDataFlowColumnDetailDto[]; readonly externalMetadataColumns: readonly SsisDataFlowColumnDetailDto[] } {
   const inRef = baseIn.refId || baseIn.id
   const existingByLid = new Map<string, SsisDataFlowColumnDetailDto>()
-  const existingByName = new Map<string, SsisDataFlowColumnDetailDto>()
+  const existingByName = new Map<string, SsisDataFlowColumnDetailDto | undefined>()
+  const usedRefs = new Set<string>()
   for (const col of baseIn.inputColumns) {
+    if (col.refId) usedRefs.add(col.refId.toLowerCase())
+    if (col.id) usedRefs.add(col.id.toLowerCase())
     if (col.lineageId) existingByLid.set(col.lineageId, col)
-    existingByName.set((col.cachedName || col.name).toLowerCase(), col)
+    const key = (col.cachedName || col.name).toLowerCase()
+    existingByName.set(key, existingByName.has(key) ? undefined : col)
+  }
+  // Reserve existing input identities for their lineage. A case-folded name alone cannot
+  // distinguish e.g. ID and id, or two columns from a merge with the same cached name.
+  const mappedNames = new Set<string>()
+  for (const mapping of mappings) {
+    const key = mapping.inputColumnName.trim().toLowerCase()
+    if (mappedNames.has(key)) existingByName.delete(key)
+    mappedNames.add(key)
+    const claimed = existingByLid.get(mapping.inputColumnLineageId)
+    if (claimed) existingByName.delete((claimed.cachedName || claimed.name).toLowerCase())
   }
 
   const extCols: SsisDataFlowColumnDetailDto[] = [...externalColumns]
   const nextInputCols: SsisDataFlowColumnDetailDto[] = mappings
     .filter(m => m.inputColumnName.trim() && m.externalColumnName.trim())
     .map(m => {
-      const extName = m.externalColumnName.trim()
-      const matchedExt = extCols.find(c =>
-        (m.externalColumnId && (c.refId || c.id) === m.externalColumnId)
-        || c.name.toLowerCase() === extName.toLowerCase()
-      )
-      const extRef = m.externalColumnId || matchedExt?.refId || matchedExt?.id || `${inRef}.ExternalColumns[${extName}]`
-      if (!matchedExt) {
-        extCols.push({ id: extRef, refId: extRef, name: extName })
+      // Only a manually entered destination name needs an ID. Preserve imported references even if stale.
+      let extRef = m.externalColumnId
+      if (!extRef) {
+        const extName = m.externalColumnName.trim()
+        const matched = extCols.find(c => c.name === extName) ?? extCols.find(c => c.name.toLowerCase() === extName.toLowerCase())
+        extRef = matched?.refId || matched?.id || `${inRef}.ExternalColumns[${extName}]`
+        if (!matched) extCols.push({ id: extRef, refId: extRef, name: extName })
       }
       const inColName = m.inputColumnName.trim()
       const existing = (m.inputColumnLineageId ? existingByLid.get(m.inputColumnLineageId) : undefined)
         ?? existingByName.get(inColName.toLowerCase())
-      const colRef = existing?.refId || `${inRef}.Columns[${inColName}]`
+      let colRef = existing?.refId || `${inRef}.Columns[${inColName}]`
+      if (!existing?.refId && existing?.id !== colRef) {
+        // Use the same suffixes as DataFlowNativeMetadata.AllocateRef, regardless of input order.
+        for (let n = 1; usedRefs.has(colRef.toLowerCase()); n++) colRef = `${inRef}.Columns[${inColName}_${n}]`
+        usedRefs.add(colRef.toLowerCase())
+      }
       return {
         ...(existing ?? {}),
         id: existing?.id || colRef,
         refId: colRef,
         name: inColName,
-        cachedName: existing?.cachedName || inColName,
+        cachedName: inColName,
         lineageId: m.inputColumnLineageId || existing?.lineageId || inColName,
         externalMetadataColumnId: extRef
       }
@@ -2520,17 +2558,30 @@ function mergeDestinationInputColumns(
   return { inputColumns: nextInputCols, externalMetadataColumns: extCols }
 }
 
-export function parseOleDbDestinationConfig(comp: SsisDataFlowComponentDto): OleDbDestinationConfig {
+/** The fields that identify the target whose columns a destination carries. */
+export function oleDbDestinationTarget(comp: SsisDataFlowComponentDto) {
   const accessRaw = getDfPropVal(comp.properties, 'AccessMode', '3')
-  const accessMode = parseOleDbDestAccessMode(accessRaw)
+  return {
+    connectionManagerRef: comp.connections?.[0]?.connectionManagerRefId ?? comp.connectionManagerRef ?? '',
+    ...(comp.connections?.[0]?.connectionManagerId ? { connectionManagerId: comp.connections[0].connectionManagerId } : {}),
+    accessMode: parseOleDbDestAccessMode(accessRaw),
+    openRowset: getDfPropVal(comp.properties, 'OpenRowset') || comp.openRowset || '',
+    openRowsetVariable: getDfPropVal(comp.properties, 'OpenRowsetVariable'),
+    sqlCommand: getDfPropVal(comp.properties, 'SqlCommand') || comp.sqlCommand || ''
+  }
+}
+
+export type OleDbDestinationTarget = ReturnType<typeof oleDbDestinationTarget>
+
+export function parseOleDbDestinationConfig(comp: SsisDataFlowComponentDto): OleDbDestinationConfig {
   const timeoutRaw = Number.parseInt(getDfPropVal(comp.properties, 'CommandTimeout', '0'), 10)
   const commitRaw = Number.parseInt(getDfPropVal(comp.properties, 'FastLoadMaxInsertCommitSize', '2147483647'), 10)
   const flOpts = parseFastLoadOptions(getDfPropVal(comp.properties, 'FastLoadOptions', 'TABLOCK,CHECK_CONSTRAINTS'))
   const baseIn = ensureInputDetail(comp)
-  const extById = new Map(baseIn.externalMetadataColumns.map(c => [c.refId || c.id || c.name, c]))
+  const references = destinationColumnReferences(baseIn.externalMetadataColumns)
 
   const mappings: DestinationColumnMapping[] = baseIn.inputColumns.map((col, idx) => {
-    const ext = col.externalMetadataColumnId ? extById.get(col.externalMetadataColumnId) : undefined
+    const ext = col.externalMetadataColumnId ? references.resolve(col.externalMetadataColumnId) : undefined
     return {
       id: `od-map-${idx}`,
       inputColumnLineageId: col.lineageId ?? col.name,
@@ -2543,12 +2594,7 @@ export function parseOleDbDestinationConfig(comp: SsisDataFlowComponentDto): Ole
   return {
     name: comp.name,
     description: comp.description ?? '',
-    connectionManagerRef: comp.connections?.[0]?.connectionManagerRefId ?? comp.connectionManagerRef ?? '',
-    ...(comp.connections?.[0]?.connectionManagerId ? { connectionManagerId: comp.connections[0].connectionManagerId } : {}),
-    accessMode,
-    openRowset: getDfPropVal(comp.properties, 'OpenRowset') || comp.openRowset || '',
-    openRowsetVariable: getDfPropVal(comp.properties, 'OpenRowsetVariable'),
-    sqlCommand: getDfPropVal(comp.properties, 'SqlCommand') || comp.sqlCommand || '',
+    ...oleDbDestinationTarget(comp),
     commandTimeout: Number.isFinite(timeoutRaw) && timeoutRaw >= 0 ? timeoutRaw : 0,
     fastLoadKeepIdentity: getDfPropVal(comp.properties, 'FastLoadKeepIdentity', 'false').toLowerCase() === 'true',
     fastLoadKeepNulls: getDfPropVal(comp.properties, 'FastLoadKeepNulls', 'false').toLowerCase() === 'true',
@@ -2685,9 +2731,9 @@ export interface FlatFileDestinationConfig {
 
 export function parseFlatFileDestinationConfig(comp: SsisDataFlowComponentDto): FlatFileDestinationConfig {
   const baseIn = ensureInputDetail(comp)
-  const extById = new Map(baseIn.externalMetadataColumns.map(c => [c.refId || c.id || c.name, c]))
+  const references = destinationColumnReferences(baseIn.externalMetadataColumns)
   const mappings: DestinationColumnMapping[] = baseIn.inputColumns.map((col, idx) => {
-    const ext = col.externalMetadataColumnId ? extById.get(col.externalMetadataColumnId) : undefined
+    const ext = col.externalMetadataColumnId ? references.resolve(col.externalMetadataColumnId) : undefined
     return {
       id: `ff-map-${idx}`,
       inputColumnLineageId: col.lineageId ?? col.name,

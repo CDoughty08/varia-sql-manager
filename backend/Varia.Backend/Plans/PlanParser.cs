@@ -109,8 +109,6 @@ internal static class PlanParser
             // Counted, not flagged: a change across one element attributes the loss to the statement or operator that owns it.
             var omissions = 0;
             // Properties keep the first value of a repeated attribute by design; the structured diagnostics carry the repeats.
-            // That is worth the notice but is not a shortened field, or nearly every operator would be marked.
-            var repeated = false;
             // Stage at most one text budget of details, then fit them into what legacy fields leave unused.
             // Details must never change the identity-bearing raw properties of the same live/actual XML.
             var diagnostics = new PlanDiagnostics((value, cap) => Budget(value, cap, ref stagedRemaining), () => omissions++);
@@ -247,8 +245,7 @@ internal static class PlanParser
                                 continue;
                             }
                             var key = name + thread + "." + xml.LocalName;
-                            if (node.Properties.FirstOrDefault(property => property.Name == key) is { } previousProperty)
-                            { if (previousProperty.Value != xml.Value) repeated = true; continue; }
+                            if (node.Properties.Any(property => property.Name == key)) continue;
                             if (node.Properties.Count + (hidden?.Count ?? 0) >= Properties || remaining == 0) { omissions++; continue; }
                             node.Properties.Add(new(Bound(key, 128), Bound(xml.Value)));
                         } while (xml.MoveToNextAttribute());
@@ -265,7 +262,7 @@ internal static class PlanParser
             }
             if (!found) throw new RequestException("INVALID_PARAMS", "This document is not SQL Server Showplan XML.");
             if (includeDiagnostics) PlanDiagnostics.ApplyTextBudget(statements, (value, cap) => Bound(value, cap), token);
-            var result = new PlanDocument(version, build, statements, omissions > 0 || repeated ? ["Some plan text, properties or diagnostic details were shortened to stay within the viewer's budgets. The XML source is unchanged."] : [])
+            var result = new PlanDocument(version, build, statements, omissions > 0 ? ["Some plan text, properties or diagnostic details were shortened to stay within the viewer's budgets. The XML source is unchanged."] : [])
             {
                 LiveLiteralDigest = literals is null ? null : Convert.ToHexString(literals.GetHashAndReset())
             };

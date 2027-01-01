@@ -188,6 +188,9 @@ internal static class PlanChecks
         var repeated = Parse(Wrap("<RunTimeInformation>" + string.Concat(Enumerable.Repeat("<RunTimeCountersPerThread Thread=\"0\" ActualRows=\"2\" ActualCPUms=\"1\" ActualElapsedms=\"4\" ActualExecutions=\"3\"/>", 140)) + "</RunTimeInformation>"));
         check(repeated.Statements[0].Nodes[0] is { ActualRows: 280, CpuMs: 140, ElapsedMs: 4, Executions: 420, Diagnostics.Threads.Count: 128 } && repeated.Notices.Count == 1,
             "repeated thread IDs remain separate and detail truncation does not truncate aggregates");
+        var twoColumns = Parse(Wrap("<OutputList><ColumnReference Column='[A]'/><ColumnReference Column='[B]'/></OutputList>"));
+        check(twoColumns.Notices.Count == 0 && twoColumns.Statements[0].Nodes[0].Diagnostics.OutputColumns.SequenceEqual(["[A]", "[B]"]),
+            "different values of a repeated attribute retained in diagnostics do not claim a plan budget was exceeded");
         var hugeColumns = Parse(Wrap("<OutputList>" + string.Concat(Enumerable.Repeat("<ColumnReference Column=\"x\"/>", 100)) + "</OutputList>"));
         check(hugeColumns.Statements[0].Nodes[0].Diagnostics.OutputColumns.Count == 64 && hugeColumns.Notices.Count == 1, "structured diagnostic collections are capped explicitly");
         var sparse = Parse(Wrap("<IndexScan><SeekPredicates><SeekPredicate><StartRange ScanType=\"GE\"><RangeColumns><ColumnReference Column=\"[id]\"/></RangeColumns><RangeExpressions><ScalarOperator><Const ConstValue=\"(0)\"/></ScalarOperator></RangeExpressions></StartRange></SeekPredicate></SeekPredicates></IndexScan>"));

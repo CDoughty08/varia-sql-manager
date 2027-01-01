@@ -1,5 +1,6 @@
 import { remapEditorGroups, type EditorGroupsLayout } from '../../../../shared/editor-groups'
 import type { RestoredSsisDocument, RestoredSsisWorkspace, SsisStudioApi } from '../../../../shared/contracts'
+import { normalizeSsisRelativePath } from '../../../../shared/files/session'
 import type { SsisProjectSummary, SsisWorkspaceSnapshot } from '../../../../shared/ssis-studio/contracts'
 import { nextFrame } from '../../core/frame'
 import type { EditorGroupService } from '../../services/editor-groups'
@@ -30,7 +31,7 @@ export interface RestoreSsisSessionDeps {
     | 'refreshConnections'
     | 'getRestoreSeq'
     | 'bumpRestoreSeq'
-  > & Partial<Pick<SsisStudioService, 'showNotice'>>
+  > & Partial<Pick<SsisStudioService, 'showNotice' | 'inspectScriptTarget'>>
   readonly ssisDocuments: Pick<
     SsisDocumentService,
     | 'markAutoOverviewSuppressed'
@@ -316,15 +317,34 @@ async function restoreOneDocument(
   }
   if (doc.kind === 'script') {
     const proj = findProjectByRelativePath(ws, doc.projectRelativePath)
-    if (!proj) { skippedItems.push(doc.relativePath ?? doc.projectRelativePath ?? ws.name); return undefined }
-    if (proj.state !== 'loaded') {
+    const standalone = ws.kind === 'standalone' ? ws.standalonePackage : undefined
+    if (!proj && !standalone) { skippedItems.push(doc.relativePath ?? doc.projectRelativePath ?? ws.name); return undefined }
+    if (proj && proj.state !== 'loaded') {
       skippedItems.push(`${doc.relativePath ?? proj.name} (${proj.state === 'locked' ? 'locked project' : 'unloaded project'})`)
       return undefined
     }
     if (!doc.relativePath) return undefined
     try {
+      const project = proj ? { projectId: proj.id } : {}
+      const owner = doc.scriptTarget
+      const pkg = owner && (standalone ? [standalone] : proj?.packages)?.find(item =>
+        normalizeSsisRelativePath(item.relativePath) === owner.packageRelativePath)
+      // Inspector reads the current task/component name and binding without opening a designer or creating a script.
+      // If the task has gone or now points at another source, restore only the original script.
+      const target = owner && pkg && await deps.ssisStudio.inspectScriptTarget?.({
+        ...project, packageId: pkg.id, targetId: owner.targetId
+      }).catch(() => undefined)
+      if (deps.isDisposed?.()) return undefined
       const opened = await deps.ssisDocuments.openScript({
-        projectId: proj.id,
+        ...project,
+        ...(standalone && { packageId: standalone.id }),
+        ...(pkg && target?.externalized && normalizeSsisRelativePath(target.sourcePath) === doc.relativePath ? {
+          packageId: pkg.id,
+          packageName: pkg.name,
+          scriptName: target.displayName,
+          targetId: target.targetId,
+          kind: target.kind
+        } : {}),
         sourcePath: doc.relativePath,
         ...(ws.solutionId ? { solutionId: ws.solutionId } : {}),
         activate: false

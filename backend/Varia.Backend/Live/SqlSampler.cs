@@ -137,7 +137,9 @@ internal sealed class SqlSampler(ILiveHost host, LiveGates gates, string subscri
         // The session probe was sent: a cancel that comes after it may have cut a statement short.
         var probing = false;
         // A view subscribed hidden runs no SQL until a probe resumes; its first sample connects and reads the session then.
-        if (!probes.All(probe => probe.Paused))
+        // Explorer opens a background SSIS view on every connect and refresh. Defer its session
+        // read to the first tick, where we can report the catalog check before any SSISDB login.
+        if (source.Id != SsisExplorerReader.Source && !probes.All(probe => probe.Paused))
         {
             try
             {
@@ -279,6 +281,13 @@ internal sealed class SqlSampler(ILiveHost host, LiveGates gates, string subscri
             using var budget = CancellationTokenSource.CreateLinkedTokenSource(token);
             try
             {
+                if (source.Id == SsisExplorerReader.Source && connection is not { State: ConnectionState.Open }
+                    && await CatalogCheckAsync(id, item.BudgetMs, token, preflight: true).ConfigureAwait(false) is { } unavailable)
+                {
+                    errors.Add(unavailable);
+                    unconnected = unavailable;
+                    continue;
+                }
                 await ConnectAsync(token).ConfigureAwait(false);
                 connected = true;
                 using var lease = await gates.WaitAsync(connectionId, item.BudgetMs, token).ConfigureAwait(false);
@@ -354,7 +363,7 @@ internal sealed class SqlSampler(ILiveHost host, LiveGates gates, string subscri
             catch (SqlException error) when (ssisdb && !connected && LiveErrors.OpensNoDatabase(error))
             {
                 Drop();
-                failure = await CatalogFailureAsync(id, item.BudgetMs, token).ConfigureAwait(false) ?? LiveErrors.From(id, error);
+                failure = await CatalogCheckAsync(id, item.BudgetMs, token, preflight: false).ConfigureAwait(false) ?? LiveErrors.From(id, error);
             }
             catch (SqlException error)
             {
@@ -383,10 +392,18 @@ internal sealed class SqlSampler(ILiveHost host, LiveGates gates, string subscri
         return new(samples, errors, reopened, cursors.Count > 0 ? cursors : null);
     }
 
-    /// <summary>Why an SSISDB source's connection could not open the catalog's database, read in the login's own database on the
-    /// same pool's connection (under a live gate and the probe's budget); null when that read fails too, so the open's own
-    /// error is reported. A subscription that ends during the read is an OperationCanceledException, however SqlClient words it.</summary>
-    private async Task<LiveProbeError?> CatalogFailureAsync(string probe, int budgetMs, CancellationToken token)
+    // Azure SQL Database has no cross-database HAS_DBACCESS. The open connection proves
+    // access only to its current database. A null decision requests the SQL Server probe.
+    internal static bool? CatalogOnLogin(int? edition, string database, string catalog) =>
+        edition == 5 ? string.Equals(database, catalog, StringComparison.Ordinal) : null;
+
+    internal static LiveProbeError? CatalogResult(string probe, int? state, int? access, bool seesAll, int? canOpen) =>
+        state == 0 && access is 0 or 2 && canOpen == 1 ? null : LiveErrors.Catalog(probe, state, access, seesAll);
+
+    /// <summary>Check from the login's own database under a gate and the probe's budget. For Explorer's background
+    /// preflight, only a positive access check permits a catalog login. When explaining a failed login instead, leave
+    /// the original error intact if the diagnostic query fails.</summary>
+    private async Task<LiveProbeError?> CatalogCheckAsync(string probe, int budgetMs, CancellationToken token, bool preflight)
     {
         SqlConnection? server = null;
         // The state statement was sent: only then can a cancel have cut one short (before it, nothing on the connection is dirty).
@@ -399,18 +416,22 @@ internal sealed class SqlSampler(ILiveHost host, LiveGates gates, string subscri
                 bound.CancelAfter(ConnectBudgetMs);
                 await host.OpenAsync(server, bound.Token).ConfigureAwait(false);
             }
+            if (preflight && CatalogOnLogin(host.Profile(connectionId)?.EngineEdition, server.Database, host.SsisCatalog) is { } current)
+                return current ? null : LiveErrors.Catalog(probe, null, null, false);
             using var lease = await gates.WaitAsync(connectionId, budgetMs, token).ConfigureAwait(false);
-            if (lease is null) return null;
+            if (lease is null) return preflight ? LiveErrors.Create(probe, "BUSY", LiveErrors.BusyMessage) : null;
             sent = true;
             using var budget = CancellationTokenSource.CreateLinkedTokenSource(token);
             budget.CancelAfter(budgetMs);
             await using var command = server.CreateCommand();
             command.CommandTimeout = 0;
-            command.CommandText = LiveSql.UncommittedPrologue + LiveSql.CatalogState;
+            command.CommandText = LiveSql.UncommittedPrologue + (preflight ? LiveSql.CatalogAccess : LiveSql.CatalogState);
             command.Parameters.Add(new SqlParameter("@catalog", SqlDbType.NVarChar, 128) { Value = host.SsisCatalog });
             await using var reader = await command.ExecuteReaderAsync(CommandBehavior.SingleRow, budget.Token).ConfigureAwait(false);
-            if (!await reader.ReadAsync(budget.Token).ConfigureAwait(false)) return null;
+            if (!await reader.ReadAsync(budget.Token).ConfigureAwait(false))
+                return preflight ? LiveErrors.Catalog(probe, null, null, false) : null;
             int? Number(int ordinal) => reader.IsDBNull(ordinal) ? null : Convert.ToInt32(reader.GetValue(ordinal), CultureInfo.InvariantCulture);
+            if (preflight) return CatalogResult(probe, Number(0), Number(1), Number(2) == 1, Number(3));
             return LiveErrors.Catalog(probe, Number(0), Number(1), Number(2) == 1);
         }
         catch (Exception error) when (token.IsCancellationRequested && error is SqlException or InvalidOperationException or OperationCanceledException)
@@ -428,7 +449,14 @@ internal sealed class SqlSampler(ILiveHost host, LiveGates gates, string subscri
         catch (Exception error) when (error is SqlException or InvalidOperationException or OperationCanceledException
             || error is RequestException { Code: "AUTH_KERBEROS" or "AUTH_UNSUPPORTED" or "AUTH_ENTRA" or "AUTH_IDENTITY" })
         {
-            return null;
+            if (!preflight) return null;
+            return error switch
+            {
+                RequestException signIn => LiveErrors.SignIn(probe, signIn),
+                SqlException sql => LiveErrors.From(probe, sql),
+                OperationCanceledException => LiveErrors.Create(probe, "TIMEOUT", LiveErrors.TimeoutMessage),
+                _ => LiveErrors.Create(probe, "CONNECTION_LOST", LiveErrors.LostMessage)
+            };
         }
         finally
         {

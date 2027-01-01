@@ -27,7 +27,9 @@ import ResultsToolbar, { resolveMoreTabIndex } from '../src/renderer/src/results
 import { entrySecondary, isSummaryActive, numberedName, pivotOutOfDate, ResultsService, resultTitle, slotNamed, summaryEntryKey, turnableKinds, type TabResults } from '../src/renderer/src/results/ResultsService'
 import type { RemoteViews } from '../src/renderer/src/results/remote-views'
 import type { MultiTargetIdentity } from '../src/renderer/src/results/multi-results-contract'
+import { QueryService } from '../src/renderer/src/services/queries'
 import { stylesheetRules } from './fixtures/css-rules'
+import { documentFixture } from './fixtures/documents'
 import { descriptor, fakeResultClient, type FakeHandle } from './fixtures/results'
 import { workbenchFixture } from './fixtures/workbench'
 
@@ -264,6 +266,90 @@ describe('ResultsService MultiResultsSink, Summary, Combined rebuild, and Pivot/
 })
 
 describe('MultiRunSummary, OutputPane, and ResultsToolbar', () => {
+  it('records only the affected dialect as failed in Cross-Engine history after a batch error', async () => {
+    const { documents } = documentFixture()
+    const { results, events } = serviceFixture()
+    const doc = documents.openMultiQuery({
+      mode: 'cross', sql: 'SELECT 1 / 0\nGO\nSELECT 1', bigQuerySql: 'SELECT 2',
+      targets: crossTargets.map(({ targetKey, connectionId, provider, database }) => ({
+        targetId: targetKey, connectionId, provider, database: database!, enabled: true, attachWanted: true
+      }))
+    })
+    const value = multiSummaryOf([
+      multiOutcome(crossTargets[0], { error: { code: 'SQL_ERROR', message: 'Divide by zero.', batchNumber: 1 }, batchesTotal: 2, batchesCompleted: 2 }),
+      multiOutcome(crossTargets[1])
+    ], [], { mode: 'crossEngineReadOnly', status: 'completedWithErrors' })
+    const queries = new QueryService(documents, {
+      executeMulti: async () => ({ ok: true, value }), execute: vi.fn(), cancel: vi.fn(), confirmSessions: vi.fn(), querySessionState: vi.fn()
+    }, id => {
+      const target = crossTargets.find(item => item.connectionId === id)
+      return target && { id, server: target.label, database: target.database!, providerId: target.provider, serverVersion: '', generation: 1 }
+    }, events, results)
+    cleanups.add(() => queries.dispose())
+    const record = vi.fn()
+    queries.onQueryRecorded = record
+    await queries.executeMulti(doc.id, { mode: 'crossEngineReadOnly' })
+    expect(record.mock.calls.map(([entry]) => entry)).toMatchObject([
+      { dialect: 'sqlserver', status: 'failed', errorSummary: 'Divide by zero.' },
+      { dialect: 'bigquery', status: 'succeeded' }
+    ])
+  })
+
+  it('shows a warning as soon as the server finishes, while other targets are still running', () => {
+    const { results, client } = serviceFixture()
+    results.begin('t1', 'q1', undefined, { multi: { mode: 'fireAndForget', targets: sqlTargets } })
+    client.emit('q1', { type: 'resultSet.opened', descriptor: descriptor(1, { targetKey: 'prod-east' }) })
+    client.emit('q1', {
+      type: 'multiQuery.targetState', targetKey: 'prod-east', phase: 'succeeded',
+      batchesCompleted: 2, batchesTotal: 2, rowsAffected: 0, resultSetCount: 1, elapsedMs: 10,
+      errorCode: 'SQL_ERROR', errorMessage: 'Divide by zero error encountered.'
+    })
+    const tab = results.getSnapshot().t1
+    expect(tab.status).toBe('running')
+    expect(topItems(tab).find(item => item.targetKey === 'prod-east')?.targetPhase).toBe('completedWithErrors')
+  })
+
+  it.each([
+    { run: 'parallel', mode: 'fireAndForget', targets: sqlTargets.slice(0, 2), skipped: false },
+    { run: 'sequential', mode: 'fireAndForget', targets: sqlTargets.slice(0, 2), skipped: true },
+    { run: 'Cross-Engine', mode: 'crossEngineReadOnly', targets: crossTargets, skipped: false }
+  ] as const)('warns on a $run target that returned a result after a batch error', ({ mode, targets, skipped }) => {
+    const f = workbenchFixture()
+    cleanups.add(f.dispose)
+    const doc = f.documents.create('batches.sql', 'SELECT 1 / 0\nGO\nSELECT 1', 'SalesDB')
+    const [first, second] = targets
+    f.results.begin(doc.id, 'q1', undefined, { multi: { mode, targets } })
+    const result = descriptor(1, { index: 0, targetKey: first.targetKey, statementSlot: 1, batchNumber: 2 })
+    void f.results.finish(doc.id, 'q1', { multiSummary: multiSummaryOf([
+      multiOutcome(first, {
+        status: 'succeeded', batchesCompleted: 2, batchesTotal: 2, resultSetIds: [1],
+        error: { code: 'SQL_ERROR', message: 'Divide by zero error encountered.', batchNumber: 1 }
+      }),
+      multiOutcome(second, skipped ? { status: 'skipped', batchesCompleted: 0 } : {})
+    ], [result], { mode, status: skipped ? 'partialFailure' : 'completedWithErrors' }) })
+    f.results.focusEntry(doc.id, summaryEntryKey)
+    const tab = f.results.getSnapshot()[doc.id]!
+    const host = mount(createElement(WorkbenchProvider, {
+      workbench: f as unknown as Workbench, children: [
+        createElement(ResultsTabs, { key: 'tabs', tabId: doc.id, tab }),
+        createElement(ResultsStack, { key: 'stack', tabId: doc.id, tab })
+      ]
+    }))
+    const card = host.querySelector('.multi-target-card')!
+    expect(card.querySelector('.multi-phase-pill')?.textContent).toBe('Completed with errors')
+    expect(card.getAttribute('data-tone')).toBe('warn')
+    expect(card.textContent).toContain('Divide by zero')
+    expect(host.querySelectorAll('.multi-phase-pill')[1]?.textContent).toBe(skipped ? 'Skipped' : 'Succeeded')
+    const resultTab = host.querySelector('.rt-tab[data-target-key] [role="tab"]')!
+    expect(resultTab.getAttribute('aria-label')).toContain('Completed with errors')
+    expect(resultTab.querySelector('.rt-server-status')?.getAttribute('data-tone')).toBe('warn')
+    const success = skipped ? 0 : 1
+    expect(host.querySelector('.multi-banner-facts')?.textContent).toContain(`${success} of 2 servers`)
+    expect(host.querySelector('.rs-multi-summary-facts')?.textContent).toBe(`${success}/2 servers`)
+    expect(summaryRoom(tab)[1]).toContain(`${success}/2 servers`)
+    expect(tab.sets[0]?.descriptor.resultId).toBe(1)
+  })
+
   it('renders Calm Pro summary cards, rolled-back preview & warnings, F6 data-pane-focus, and jump actions', () => {
     const f = workbenchFixture()
     cleanups.add(f.dispose)

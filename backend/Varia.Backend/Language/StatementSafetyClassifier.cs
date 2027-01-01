@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.IO;
+using System.Text;
 using Microsoft.SqlServer.TransactSql.ScriptDom;
 using Varia.Backend.BigQuery;
 using Varia.Backend.MultiQuery;
@@ -356,7 +357,12 @@ internal static class StatementSafetyClassifier
             }
 
             var safe = IsSafeSetCommand(setCmd);
-            var labels = setCmd.Commands.Select(c => c is GeneralSetCommand g ? g.CommandType.ToString().ToUpperInvariant() : FormatStatementType(stmt));
+            var labels = setCmd.Commands.Select(c => c switch
+            {
+                GeneralSetCommand g => g.CommandType.ToString().ToUpperInvariant(),
+                SetFipsFlaggerCommand => "FIPS_FLAGGER",
+                _ => "OPTION"
+            });
             var label = $"SET {string.Join(", ", labels)}";
             return new ClassifiedStatement(safe ? "readOnly" : "otherWrite", label, startLine, startCol, endLine, endCol, batchNumber,
                 TempOnly: false, ReadOnlyAllowed: safe,
@@ -923,16 +929,30 @@ internal static class StatementSafetyClassifier
         if (typeName.EndsWith("Statement", StringComparison.Ordinal))
             typeName = typeName[..^"Statement".Length];
         if (typeName.StartsWith("Drop", StringComparison.Ordinal) && typeName.Length > 4)
-            return "DROP " + typeName[4..].ToUpperInvariant();
+            return "DROP " + StatementWords(typeName[4..]);
         return "DROP";
     }
 
     private static string FormatStatementType(TSqlFragment stmt)
     {
+        if (stmt is EnableDisableTriggerStatement trigger)
+            return trigger.TriggerEnforcement == TriggerEnforcement.Enable ? "ENABLE TRIGGER" : "DISABLE TRIGGER";
         var name = stmt.GetType().Name;
-        if (name.EndsWith("Statement", StringComparison.Ordinal))
-            name = name[..^"Statement".Length];
-        return name.ToUpperInvariant();
+        return StatementWords(name.EndsWith("Statement", StringComparison.Ordinal) ? name[..^"Statement".Length] : name);
+    }
+
+    // Use only parser type names for display. Keep SQL acronyms together and spell FULLTEXT as one keyword.
+    private static string StatementWords(string name)
+    {
+        name = name.Replace("FullText", "Fulltext", StringComparison.Ordinal);
+        var words = new StringBuilder(name.Length);
+        for (var i = 0; i < name.Length; i++)
+        {
+            if (i > 0 && char.IsUpper(name[i]) && (char.IsLower(name[i - 1]) || (i + 1 < name.Length && char.IsLower(name[i + 1]))))
+                words.Append(' ');
+            words.Append(char.ToUpperInvariant(name[i]));
+        }
+        return words.ToString();
     }
 
     private static (int StartLine, int StartColumn, int EndLine, int EndColumn) SpanOf(TSqlFragment fragment, int batchFirstLine)

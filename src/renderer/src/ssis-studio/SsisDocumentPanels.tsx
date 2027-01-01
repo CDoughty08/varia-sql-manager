@@ -5,7 +5,9 @@ import { editorGroupLimits } from '../../../shared/editor-groups'
 import type { IconId } from '../../../shared/icons'
 import { gitDiffTitle } from '../../../shared/page-title'
 import type { SsisScriptNode, SsisWorkspaceSnapshot } from '../../../shared/ssis-studio/contracts'
-import { isElement } from '../core/focus'
+import { focusNowhere, isElement } from '../core/focus'
+import { nextFrame } from '../core/frame'
+import { focusHeld } from '../core/modal'
 import { windows } from '../core/windows'
 import type { Workbench } from '../core/workbench'
 import { useConnectionAccent, useServiceSelector, useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
@@ -468,8 +470,23 @@ function SsisDocumentPanelView({ id, api }: { readonly id: string; readonly api:
   }, [api])
   const handOn = useRef<{ dispose(): void } | undefined>(undefined)
   useEffect(() => () => handOn.current?.dispose(), [])
+  const panel = useRef<HTMLDivElement>(null)
+  const shown = panelVisible && (inPopout || shell.active && editorVisible)
+  useEffect(() => {
+    if (!shown || (doc?.kind !== 'overview' && doc?.kind !== 'package')) return
+    // Opening from Start or Overview removes the button that held the keyboard.
+    // The panel can hold it while loading, then hand it on to the canvas.
+    const input = windows.inputRevision
+    return nextFrame(() => {
+      const area = panel.current, page = area?.ownerDocument
+      if (input !== windows.inputRevision || focusHeld() || !area?.isConnected || !page?.hasFocus() || windows.activeDocument() !== page
+        || ssisDocuments.getSnapshot().activeId !== id || !focusNowhere(page.activeElement, area)) return
+      if (!focusContent(area)) area.focus()
+    })
+  }, [shown, doc?.kind, id, ssisDocuments])
   if (!doc) return null
   return <div
+    ref={panel}
     className="document-view ssis-doc-panel"
     data-ssis-doc-panel={doc.id}
     data-focus-stand-in

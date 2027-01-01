@@ -87,6 +87,10 @@ Monaco editor, and groups split side by side or stack inside the editor area.
   separate window. Typing, Backspace and Delete edit the query. A pending prompt takes focus until you answer it.
   If you right-click another tab while editing, its menu commands act on that tab. When the command finishes or you
   cancel its prompt, typing returns to the visible query unless you moved focus elsewhere.
+- **Returning to the main window.** After moving a query to a separate window or restoring a session, you can type
+  in the query shown in the main window as soon as you return. Any field or dialog with focus keeps it.
+  In SSIS Studio, opening a solution from the Start Page puts the keyboard in its Overview. Open a package there
+  to use the canvas keyboard shortcuts right away.
 - **Tab keys.** Left, Right, Home and End on a focused tab choose the tab they reach (a right-click chooses nothing, and
   closing its menu without a choice returns the keyboard to where it was before the click, or to the document shown when it was
   nowhere; a click on another control closes the menu and gives that control the keyboard. A shortcut pressed over the open

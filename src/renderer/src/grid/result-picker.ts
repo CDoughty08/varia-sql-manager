@@ -1,4 +1,4 @@
-import type { MultiQueryTargetPhase } from '../../../shared/contracts'
+import { displayTargetPhase, type MultiTargetDisplayPhase } from '../results/multi-results-contract'
 import { Emitter } from '../core/events'
 import type { Disposable } from '../core/types'
 import { formatCount } from '../results/status'
@@ -30,7 +30,7 @@ export interface TopItem {
   /** Multi-server per-server top tab metadata. */
   readonly targetKey?: string
   readonly targetIndex?: number
-  readonly targetPhase?: MultiQueryTargetPhase
+  readonly targetPhase?: MultiTargetDisplayPhase
   readonly statementCount?: number
 }
 /** The characters a comparison's tab keeps of each side's name; a longer one is shortened in the middle. */
@@ -152,7 +152,7 @@ export function topItems(tab: MultiTabShape, includeSummary = true): TopItem[] {
       named: true,
       targetKey: target.targetKey,
       targetIndex,
-      targetPhase: target.phase,
+      targetPhase: displayTargetPhase(target),
       group: picked,
       statementCount: targetGroups.length
     })

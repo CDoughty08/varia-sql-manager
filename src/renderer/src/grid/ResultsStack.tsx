@@ -5,6 +5,7 @@ import { observeResize } from '../core/windows'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import EnvironmentTag from '../EnvironmentTag'
 import Icon from '../Icon'
+import { successfulTargetCount } from '../results/multi-results-contract'
 import MultiRunSummary, { multiModeLabel, multiOutcomeInfo, normalizeMultiEnvironment } from '../results/MultiRunSummary'
 import { distinctName, entryName, entryNumber, entrySecondary, entryTitle, hasMultiSummary, pivotOutOfDate, setKey, slotNamed, summaryEntryKey, targetOfEntry, transposedView, type EntryKey, type GridSort, type GridViewState, type ResultSetEntry, type TabResults } from '../results/ResultsService'
 import { formatCount, plural, rowsFact } from '../results/status'
@@ -900,7 +901,7 @@ export default function ResultsStack({ tabId, tab, visible = true, revealFocused
   }
 
   const multiOutcome = multi ? multiOutcomeInfo(tab, canceling) : undefined
-  const okCount = multi ? tab.multi!.targets.filter(target => target.phase === 'committed' || target.phase === 'succeeded').length : 0
+  const okCount = multi ? successfulTargetCount(tab.multi!.targets) : 0
 
   const selectStmt = (next: number | 'all') => {
     setSelectedStmt(next)
