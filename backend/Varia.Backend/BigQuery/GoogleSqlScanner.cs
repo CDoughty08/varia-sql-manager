@@ -5,8 +5,7 @@ namespace Varia.Backend.BigQuery;
 /// <summary>A GoogleSQL statement that cannot execute inside a coordinated BigQuery multi-statement transaction.</summary>
 internal sealed record BigQueryTransactionBlocker(int Line, string Keyword, string Message);
 
-/// <summary>Outcome of checking a GoogleSQL script against the Cross-Engine read-only allowlist
-/// (<c>DECLARE* + single (SELECT | WITH ... SELECT)</c>).</summary>
+/// <summary>Outcome of checking a GoogleSQL script against the Cross-Engine read-only allowlist.</summary>
 internal sealed record BigQueryReadOnlyInspection(bool Allowed, bool HasDeclarePrefix, int Line, string Message);
 
 /// <summary>A top-level GoogleSQL statement's span (in the submitted SQL text), its 1-based start line, start column and
@@ -176,9 +175,8 @@ internal static class GoogleSqlScanner
         return (mentions, setsProject);
     }
 
-    /// <summary>Whether <paramref name="sql"/> is a read-only <c>DECLARE* + single (SELECT | WITH ... SELECT)</c> script
-    /// (allowing parenthesized queries and a single optional trailing semicolon, rejecting empty statements, multi-SELECT
-    /// scripts, and non-SELECT/WITH statements).</summary>
+    /// <summary>Whether <paramref name="sql"/> is a single SELECT or read-only FROM pipe query, allowing leading
+    /// DECLARE statements, WITH, parenthesized queries and one trailing semicolon.</summary>
     public static bool IsReadOnlySelect(string sql) => InspectReadOnlySelect(sql).Allowed;
 
     /// <summary>Whether <paramref name="sql"/> contains a top-level <c>DECLARE</c> statement (including inside
@@ -255,8 +253,7 @@ internal static class GoogleSqlScanner
         "DATE", "DATETIME", "TIME", "TIMESTAMP", "NUMERIC", "BIGNUMERIC", "JSON", "RANGE", "STRUCT", "ARRAY"
     };
 
-    /// <summary>Checks <paramref name="sql"/> against the Cross-Engine read-only allowlist
-    /// (<c>DECLARE* + single (SELECT | WITH ... SELECT)</c>) using strict fail-closed lexing and returns
+    /// <summary>Checks <paramref name="sql"/> against the Cross-Engine read-only allowlist using strict fail-closed lexing and returns
     /// whether it is allowed, whether it starts with <c>DECLARE</c>, and the 1-based line and reason of the first violation.</summary>
     internal static BigQueryReadOnlyInspection InspectReadOnlySelect(string sql)
     {
@@ -264,7 +261,7 @@ internal static class GoogleSqlScanner
             return new(false, false, lexLine, lexMessage);
 
         if (tokens.Count == 0)
-            return new(false, false, 1, "Cross-Engine BigQuery requires a single SELECT or WITH statement.");
+            return new(false, false, 1, "Cross-Engine BigQuery requires a single SELECT or read-only FROM pipe query.");
 
         // Split on top-level semicolons while forbidding empty statements anywhere except a single optional trailing ';'.
         var statements = new List<List<StrictToken>>();
@@ -296,71 +293,125 @@ internal static class GoogleSqlScanner
         }
 
         var hasDeclarePrefix = declareCount > 0;
-        if (hasDeclarePrefix && declareCount == statements.Count)
-        {
-            // Validate the DECLARE statements first if malformed, otherwise report the missing SELECT.
-            for (var i = 0; i < declareCount; i++)
-            {
-                if (!ValidateDeclareStatement(sql, statements[i], out var errLine, out var errMsg))
-                    return new(false, true, errLine, errMsg);
-            }
-            return new(false, true, LineOf(sql, statements[0][0].Start),
-                "Cross-Engine BigQuery requires a SELECT or WITH statement after DECLARE.");
-        }
-
         for (var i = 0; i < declareCount; i++)
         {
             if (!ValidateDeclareStatement(sql, statements[i], out var errLine, out var errMsg))
                 return new(false, true, errLine, errMsg);
+            if (BlockedReadOnlyPipe(sql, statements[i]) is { } invalid)
+                return ReadOnlyViolation(sql, statements[i][invalid], hasDeclarePrefix, pipe: true);
         }
+        if (declareCount == statements.Count)
+            return new(false, true, LineOf(sql, statements[0][0].Start),
+                "Cross-Engine BigQuery requires a SELECT or read-only FROM pipe query after DECLARE.");
 
-        // Validate the single SELECT / WITH ... SELECT statement following optional DECLAREs.
-        var selectStmt = statements[declareCount];
-        if (!ValidateReadOnlySelectStatement(sql, selectStmt, out var selectErrLine, out var selectErrMsg))
-            return new(false, hasDeclarePrefix, selectErrLine, selectErrMsg);
+        // Validate the single query following optional DECLAREs.
+        var query = statements[declareCount];
+        var main = 0;
+        while (main + 1 < query.Count && query[main].Kind == StrictKind.OpenParen) main++;
+        if (query[main].Kind == StrictKind.Word && IsStrict(sql, query[main], "WITH"))
+            main = ResolveWithMainStrict(sql, query, main).Index;
+        var verb = query[main];
+        var from = verb.Kind == StrictKind.Word && IsStrict(sql, verb, "FROM") ? main : -1;
+        var blocked = from >= 0 || (verb.Kind == StrictKind.Word && IsStrict(sql, verb, "SELECT"))
+            ? BlockedReadOnlyPipe(sql, query, from)
+            : main;
+        if (blocked is { } at)
+            return ReadOnlyViolation(sql, query[at], hasDeclarePrefix, pipe: at != main);
 
         if (declareCount + 1 < statements.Count)
         {
             var extra = statements[declareCount + 1][0];
             return new(false, hasDeclarePrefix, LineOf(sql, extra.Start),
-                "Cross-Engine BigQuery supports a single SELECT or WITH statement only.");
+                "Cross-Engine BigQuery supports optional leading DECLARE statements followed by a single SELECT or read-only FROM pipe query.");
         }
 
         return new(true, hasDeclarePrefix, 1, "");
     }
 
-    static bool ValidateReadOnlySelectStatement(string sql, List<StrictToken> stmt, out int errorLine, out string errorMessage)
+    static BigQueryReadOnlyInspection ReadOnlyViolation(string sql, StrictToken token, bool hasDeclarePrefix, bool pipe)
     {
-        var firstIdx = 0;
-        while (firstIdx < stmt.Count && stmt[firstIdx].Kind == StrictKind.OpenParen) firstIdx++;
-        if (firstIdx >= stmt.Count)
+        var found = token.Kind switch
         {
-            errorLine = LineOf(sql, stmt[0].Start);
-            errorMessage = "Only a single SELECT or WITH statement is allowed in Cross-Engine BigQuery mode.";
-            return false;
-        }
-        var first = stmt[firstIdx];
-        if (first.Kind != StrictKind.Word || !(IsStrict(sql, first, "SELECT") || IsStrict(sql, first, "WITH")))
+            StrictKind.Word => sql.Substring(token.Start, Math.Min(token.Length, 64)).ToUpperInvariant(),
+            _ when pipe => "|>",
+            StrictKind.String => "string literal",
+            StrictKind.QuotedIdentifier => "quoted identifier",
+            _ => sql.Substring(token.Start, Math.Min(token.Length, 64))
+        };
+        return new(false, hasDeclarePrefix, LineOf(sql, token.Start), pipe
+            ? $"Only read-only pipe operators are allowed in Cross-Engine BigQuery mode (found {found})."
+            : $"Only a single SELECT or read-only FROM pipe query (optionally preceded by DECLARE and WITH) is allowed in Cross-Engine BigQuery mode (found {found}).");
+    }
+
+    // Mirror checkBqPipes in multi-query.ts at every depth, including CTEs and DECLARE defaults.
+    // Only a pipe following the main FROM can qualify that form. The dry run still verifies syntax and type.
+    static int? BlockedReadOnlyPipe(string sql, List<StrictToken> stmt, int from = -1)
+    {
+        bool Has(int at) => at < stmt.Count;
+        bool CharAt(int at, char c) => Has(at) && IsStrictChar(sql, stmt[at], c);
+        bool Word(int at, string word) => Has(at) && stmt[at].Kind == StrictKind.Word && IsStrict(sql, stmt[at], word);
+        bool Name(int at) => Has(at) && stmt[at].Kind is StrictKind.Word or StrictKind.QuotedIdentifier;
+        bool End(int at) => !Has(at) || stmt[at].Kind is StrictKind.CloseParen or StrictKind.CloseBracket
+            || (CharAt(at, '|') && CharAt(at + 1, '>'));
+        bool Operand(int at) => !End(at) && !CharAt(at, '|') && !CharAt(at, ',');
+        bool SetOperand(int at) => Operand(Word(at, "ALL") || Word(at, "DISTINCT") ? at + 1 : at);
+
+        var mainDepth = -1;
+        var hasMainPipe = false;
+        for (var i = 0; i < stmt.Count; i++)
         {
-            var kw = first.Kind == StrictKind.Word ? sql.Substring(first.Start, first.Length).ToUpperInvariant() : sql.Substring(first.Start, first.Length);
-            errorLine = LineOf(sql, first.Start);
-            errorMessage = $"Only a single SELECT or WITH statement is allowed in Cross-Engine BigQuery mode (found {kw}).";
-            return false;
-        }
-        if (IsStrict(sql, first, "WITH"))
-        {
-            var (verb, verbIndex) = ResolveWithMainStrict(sql, stmt, firstIdx);
-            if (!string.Equals(verb, "SELECT", StringComparison.OrdinalIgnoreCase))
+            if (i == from)
             {
-                var targetTok = verbIndex >= 0 && verbIndex < stmt.Count ? stmt[verbIndex] : first;
-                errorLine = LineOf(sql, targetTok.Start);
-                errorMessage = $"Only a single SELECT or WITH ... SELECT statement is allowed in Cross-Engine BigQuery mode (found {verb}).";
-                return false;
+                if (!Name(i + 1) && !(Has(i + 1) && stmt[i + 1].Kind == StrictKind.OpenParen && Operand(i + 2))) return i;
+                mainDepth = stmt[i].Depth;
+            }
+            // (FROM t) |> ... is valid. A pipe in a sibling subquery after the ')' does not count.
+            mainDepth = Math.Min(mainDepth, stmt[i].Depth);
+            if (!CharAt(i, '|') || !CharAt(i + 1, '>')) continue;
+            if (stmt[i].Start + 1 != stmt[i + 1].Start || !Has(i + 2)) return i;
+            var op = stmt[i + 2];
+            if (op.Kind != StrictKind.Word || op.Length > 64 || !ValidStage(sql.Substring(op.Start, op.Length).ToUpperInvariant(), i + 3))
+                return i + 2;
+            if (stmt[i].Depth == mainDepth) hasMainPipe = true;
+        }
+        return from >= 0 && !hasMainPipe ? from : null;
+
+        bool ValidStage(string name, int arg)
+        {
+            switch (name)
+            {
+                case "DISTINCT": return End(arg);
+                case "ORDER": return Word(arg, "BY") && Operand(arg + 1);
+                case "LEFT" or "RIGHT" or "FULL" or "INNER" or "CROSS" or "OUTER":
+                    if (name is ("LEFT" or "RIGHT" or "FULL") && Word(arg, "OUTER")) arg++;
+                    if (Word(arg, "JOIN")) return name != "OUTER" && Operand(arg + 1);
+                    return name is not ("RIGHT" or "CROSS")
+                        && (Word(arg, "UNION") || Word(arg, "INTERSECT") || Word(arg, "EXCEPT")) && SetOperand(arg + 1);
+                case "UNION" or "INTERSECT" or "EXCEPT": return SetOperand(arg);
+                case "AS": return Name(arg);
+                // Check the column transforms by shape: DROP table can name a column, DROP TABLE t cannot.
+                case "SET": return Name(arg) && CharAt(arg + 1, '=') && Operand(arg + 2);
+                case "DROP" or "RENAME":
+                    while (Name(arg))
+                    {
+                        arg++;
+                        if (name == "RENAME")
+                        {
+                            if (Word(arg, "AS")) arg++;
+                            if (!Name(arg)) return false;
+                            arg++;
+                        }
+                        if (End(arg)) return true;
+                        if (!CharAt(arg, ',')) return false;
+                        arg++;
+                    }
+                    return false;
+                case "SELECT" or "EXTEND" or "WHERE" or "AGGREGATE" or "JOIN" or "LIMIT" or "TABLESAMPLE"
+                    or "WITH" or "PIVOT" or "UNPIVOT" or "MATCH_RECOGNIZE":
+                    return Operand(arg);
+                default: return false;
             }
         }
-        errorLine = 1;
-        errorMessage = "";
-        return true;
     }
 
     static bool ValidateDeclareStatement(string sql, List<StrictToken> stmt, out int errorLine, out string errorMessage)
