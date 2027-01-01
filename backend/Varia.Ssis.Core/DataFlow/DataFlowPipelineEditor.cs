@@ -925,9 +925,18 @@ public static class DataFlowPipelineEditor
         string ownerRef,
         string segmentName)
     {
+        // Reserve exact references before the legacy lineage/name fallback. An earlier new ID mapping
+        // must not take the existing id column and its opaque metadata, even with a distinct new RefId.
+        var requestedRefs = incoming.Select(c => c.RefId).Where(id => !string.IsNullOrWhiteSpace(id)).ToHashSet(StringComparer.Ordinal);
+        var exactRefs = new Dictionary<string, DtsxPipelineColumn>(StringComparer.Ordinal);
         var existingByKey = new Dictionary<string, DtsxPipelineColumn>(StringComparer.OrdinalIgnoreCase);
         foreach (var col in targetList)
         {
+            if (requestedRefs.Contains(col.RefId))
+            {
+                exactRefs.TryAdd(col.RefId, col);
+                continue;
+            }
             if (!string.IsNullOrWhiteSpace(col.RefId)) existingByKey.TryAdd(col.RefId, col);
             if (!string.IsNullOrWhiteSpace(col.LineageId)) existingByKey.TryAdd(col.LineageId, col);
             if (!string.IsNullOrWhiteSpace(col.Name)) existingByKey.TryAdd(col.Name, col);
@@ -938,7 +947,8 @@ public static class DataFlowPipelineEditor
         foreach (var item in incoming)
         {
             DtsxPipelineColumn? existing = null;
-            if (!string.IsNullOrWhiteSpace(item.RefId)) existingByKey.TryGetValue(item.RefId, out existing);
+            if (!string.IsNullOrWhiteSpace(item.RefId) && !exactRefs.TryGetValue(item.RefId, out existing))
+                existingByKey.TryGetValue(item.RefId, out existing);
             if (existing is null && !string.IsNullOrWhiteSpace(item.LineageId)) existingByKey.TryGetValue(item.LineageId, out existing);
             if (existing is null && !string.IsNullOrWhiteSpace(item.Name)) existingByKey.TryGetValue(item.Name, out existing);
 

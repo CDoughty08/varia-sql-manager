@@ -54,10 +54,10 @@ export const ssisWorkflowStages: readonly SsisWorkflowStage[] = [
   {
     number: '5',
     title: 'Lint, Diff & Env Matrix',
-    subtitle: 'SSIS001-012 & PR Diff',
+    subtitle: 'SSIS001-013 & PR Diff',
     icon: 'git-compare',
     sectionId: 'analyze',
-    summary: 'Catch issues offline with SSIS001-SSIS012, audit DEV/QA/PROD SSISDB environments and review 4-layer semantic Git/PR diffs.'
+    summary: 'Catch issues offline with SSIS001-SSIS013, audit DEV/QA/PROD SSISDB environments and review 4-layer semantic Git/PR diffs.'
   },
   {
     number: '6',
@@ -147,7 +147,7 @@ const cleanGitTreeEntries: readonly FolderTreeEntry[] = [
   { path: 'shared-scripts/AuditLogger/', depth: 1, icon: 'ssis-script', kind: 'varia', note: 'Linked C# script + varia.script.json contract' },
   { path: 'blueprints/StagingLoad/', depth: 1, icon: 'folder-library', kind: 'varia', note: 'Secret-stripped cross-project Blueprint template' },
   { path: '.varia/OrdersLoad.dtsx.varia.json', depth: 1, icon: 'json', kind: 'varia', note: 'Canvas layout, collapse state & script bindings' },
-  { path: '.varia/linter.json', depth: 1, icon: 'law', kind: 'varia', note: 'Per-solution SSIS001-SSIS012 rule severities' },
+  { path: '.varia/linter.json', depth: 1, icon: 'law', kind: 'varia', note: 'Per-solution SSIS001-SSIS013 rule severities' },
   { path: '.varia/plugins.lock.json', depth: 1, icon: 'pinned', kind: 'varia', note: 'SHA-256 pins for .varia-ssis-pkg.zip cross-platform plugins' }
 ]
 
@@ -191,7 +191,7 @@ interface TrustCapabilityRow {
 
 const trustCapabilities: readonly TrustCapabilityRow[] = [
   { label: 'Browse .sln, .dtproj, .dtsx & Column Lineage', detail: 'Control Flow, Data Flow, Event Handlers and XML properties', allowedInRestricted: true },
-  { label: 'Solution Search, Offline Linter & Roslyn Diagnostics', detail: 'SSIS001-SSIS012, Git Diff in Local File mode and expression evaluation', allowedInRestricted: true },
+  { label: 'Solution Search, Offline Linter & Roslyn Diagnostics', detail: 'SSIS001-SSIS013, Git Diff in Local File mode and expression evaluation', allowedInRestricted: true },
   { label: 'Build C# Scripts, Test Connection & Metadata Refresh', detail: 'Requires Trust Folder to block untrusted MSBuild or outbound probes', allowedInRestricted: false },
   { label: 'Git Diff (except Local File), .ispac Deploy, Validate Package & Local Run', detail: 'Unlocks Working Tree, Branch vs Branch and PR Link modes, SSISDB deploy, Live Data Viewers and the Windows SSIS editor', allowedInRestricted: false }
 ]
@@ -866,7 +866,7 @@ export function SsisAnalyzeTrioVisual() {
             <span>Multi-task package missing OnError handler</span>
           </div>
         </div>
-        <p className="help-muted">Instant static checks (<code>SSIS001</code>–<code>SSIS012</code>) customized via <code>.varia/linter.json</code>, paired with on-demand Windows COM <strong>Validate Package</strong>.</p>
+        <p className="help-muted">Instant static checks (<code>SSIS001</code>–<code>SSIS013</code>) customized via <code>.varia/linter.json</code>, paired with on-demand Windows COM <strong>Validate Package</strong>.</p>
       </figure>
 
       <figure className="help-ssis-card">

@@ -1,4 +1,4 @@
-// Shared contracts & strict Zod schemas for PR 7G: Offline SSIS Best-Practices Linter (SSIS001-SSIS012)
+// Shared contracts & strict Zod schemas for PR 7G: Offline SSIS Best-Practices Linter (SSIS001-SSIS013)
 // and Explicit On-Demand "Validate Package" via Windows Varia.SsisHost.
 import { z } from 'zod'
 import type { SsisStudioCompiledScriptRef } from './deploy.ts'

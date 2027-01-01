@@ -242,6 +242,13 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     const base = this.execBatcher.drainBase()
     this.execBatcher.resetPending()
     const next = { ...base, ...update }
+    if (next.activeSolutionId && next.activeSolutionId !== base.activeSolutionId) {
+      void this.executionCtrl.selectExecutionTarget({ restoreSolutionId: next.activeSolutionId }).catch(error => {
+        if (this.getSnapshot().activeSolutionId === next.activeSolutionId) {
+          this.patch({ error: error instanceof Error ? error.message : 'Could not restore the SSIS execution target.' })
+        }
+      })
+    }
     this.publish(next)
     if (
       next.dirtyDocuments !== base.dirtyDocuments || next.activePackageId !== base.activePackageId
@@ -577,7 +584,10 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
   setHeatMapEnabled(packageId: string, enabled: boolean) { this.executionCtrl.setHeatMapEnabled(packageId, enabled) }
   setPerfSnapshot(packageId: string, snapshot: SsisPerfSnapshot | null, enableHeatMap?: boolean) { this.executionCtrl.setPerfSnapshot(packageId, snapshot, enableHeatMap) }
   refreshExecutionTargets(forceRefresh = false) { return this.executionCtrl.refreshExecutionTargets(forceRefresh) }
-  selectExecutionTarget(targetId: string) { return this.executionCtrl.selectExecutionTarget(targetId) }
+  selectExecutionTarget(targetId: string, packageId?: string) {
+    const solutionId = packageId ? this.solutionForPackage(packageId)?.solutionId : this.getSnapshot().activeSolutionId
+    return this.executionCtrl.selectExecutionTarget({ targetId, ...(solutionId ? { solutionId } : {}) })
+  }
   analyzePortability(packageId: string, targetId?: string) { return this.executionCtrl.analyzePortability(packageId, targetId) }
   previewTierBMigration(input: SsisTierBMigrationPreviewInput) { return this.executionCtrl.previewTierBMigration(input) }
   applyTierBMigration(input: SsisTierBMigrationApplyInput) { return this.packageLinks.after(undefined, () => this.executionCtrl.applyTierBMigration(input)) }

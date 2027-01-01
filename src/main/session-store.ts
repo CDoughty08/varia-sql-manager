@@ -3,6 +3,7 @@ import { chmod, mkdir, readdir, rename, rm, stat, utimes } from 'node:fs/promise
 import { join } from 'node:path'
 import { z } from 'zod'
 import { documentKinds, type DocumentKind } from '../shared/contracts'
+import { ssisStudioLimits } from '../shared/ssis-studio/contracts'
 import { isKeptCustomKind, isValidSsisRelativePath, keptCustomKinds, keptCustomMaxChars, sessionLimits, ssisSessionDocumentKinds, ssisSessionKinds, type KeptCustomKind, type RestoredDocument, type SessionWrite, type SsisSessionKind } from '../shared/files/session'
 import { workspaceIds } from '../shared/workspace'
 import { editorGroupsLayoutSchema, layoutViews, remapEditorGroups } from '../shared/editor-groups'
@@ -130,11 +131,16 @@ const ssisDocumentRecordSchema = z.object({
   kind: z.enum(ssisSessionDocumentKinds),
   projectRelativePath: ssisRelativePathSchema.optional(),
   relativePath: ssisRelativePathSchema.optional(),
+  scriptTarget: z.object({
+    packageRelativePath: ssisRelativePathSchema,
+    targetId: z.string().min(1).max(ssisStudioLimits.maxNameChars)
+  }).strict().optional(),
   pinned: z.boolean().optional()
 }).strict().refine(doc => {
+  if (doc.scriptTarget && doc.kind !== 'script') return false
   if (doc.kind === 'overview') return doc.projectRelativePath === undefined && doc.relativePath === undefined
   if (doc.kind === 'package') return doc.relativePath !== undefined
-  if (doc.kind === 'script') return doc.projectRelativePath !== undefined && doc.relativePath !== undefined
+  if (doc.kind === 'script') return (doc.projectRelativePath !== undefined || !!doc.scriptTarget) && doc.relativePath !== undefined
   if (doc.kind === 'projectParams' || doc.kind === 'envMatrix') return doc.projectRelativePath !== undefined && doc.relativePath === undefined
   if (doc.kind === 'connections') return doc.relativePath === undefined
   return false
@@ -331,6 +337,7 @@ export function encodeSession(session: SessionInput, options: SessionStoreOption
       kind: doc.kind,
       ...doc.projectRelativePath !== undefined ? { projectRelativePath: doc.projectRelativePath } : {},
       ...doc.relativePath !== undefined ? { relativePath: doc.relativePath } : {},
+      ...doc.scriptTarget ? { scriptTarget: doc.scriptTarget } : {},
       ...doc.pinned ? { pinned: true } : {}
     }
     if (!ssisDocumentRecordSchema.safeParse(candidate).success) continue

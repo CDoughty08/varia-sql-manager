@@ -99,6 +99,21 @@ internal static class AgentErrorLogChecks
 
     private static async Task ReaderAsync(Action<bool, string> check)
     {
+        var filtered = new AgentErrorLogReader(new([0], Text: "NoSuchLine"))
+        {
+            Reader = Fake([], [], (statement, _) => statement.Id == "errorLog" ? AgentReader.NoResultSet(statement) : null)
+        };
+        var empty = await filtered.ReadAsync(null!, LiveSql.UncommittedPrologue, Due(), null, CancellationToken.None);
+        check(empty.Sampled && empty.Errors.Count == 0 && empty.Tables[0].Rows.Count == 0,
+            "AgentErrorLog stays live when xp_readerrorlog returns no result set for a search");
+        var mixed = new AgentErrorLogReader(new([0, 1]))
+        {
+            Reader = Fake([], [], (statement, archive) => statement.Id == "errorLog" && archive == 1 ? AgentReader.NoResultSet(statement) : null)
+        };
+        var combined = await mixed.ReadAsync(null!, LiveSql.UncommittedPrologue, Due(), null, CancellationToken.None);
+        check(combined.Sampled && combined.Errors.Count == 0 && combined.Tables[0].Rows.Count == 3,
+            "AgentErrorLog keeps Current when an empty archive returns no result set");
+
         var spec = LiveCatalog.Current.Probes[AgentErrorLogReader.ReadProbe];
         var ran = new List<string>();
         var searches = new List<object?>();
@@ -244,7 +259,7 @@ internal static class AgentErrorLogChecks
         var texts = await service.ReadErrorLogsAsync(Listing(statement => new(statement.Columns, [[0, "11/22/2026  21:44", 204], [1, "garbage", 10]], false)), null, CancellationToken.None);
         check(texts.Logs.Select(log => log.Date ?? "none").SequenceEqual(["2026-11-22T21:44:00", "none"]), "agent.errorLogs reads the Date text xp_enumerrorlogs sends, and lists a log whose date it cannot read with none: "
             + string.Join(",", texts.Logs.Select(log => log.Date)));
-        var linux = await service.ReadErrorLogsAsync(new AgentReader { TestRun = (_, _, _) => throw new AgentShapeException("NOT_SUPPORTED", AgentReader.MissingMessage) }, null, CancellationToken.None);
+        var linux = await service.ReadErrorLogsAsync(new AgentReader { TestRun = (statement, _, _) => Task.FromResult(AgentReader.NoResultSet(statement)) }, null, CancellationToken.None);
         check(linux is { Archives: false, Error: null, Logs: [{ Archive: 0, Date: null }] }, "where xp_enumerrorlogs returns no list (SQL Server on Linux) the current log is listed alone");
         var refused = await service.ReadErrorLogsAsync(new AgentReader { TestRun = (_, _, _) => throw ConnectionFailureChecks.Sql(229, 5, 14, "server", "The EXECUTE permission was denied on the object 'xp_enumerrorlogs'.") }, null, CancellationToken.None);
         check(refused is { Logs: [], Error.Code: "PERMISSION_DENIED" }, "below sysadmin agent.errorLogs answers PERMISSION_DENIED as a value");

@@ -3,7 +3,7 @@ import type { CommandService } from '../core/commands'
 import type { CommandArgs, Disposable } from '../core/types'
 import { ssisCanvasOf, ssisExplorerOf } from '../menus/targets'
 import type { QuickInputService } from '../quickinput/QuickInputService'
-import { getSsisCanvasController, triggerSsisDataViewerFind } from '../ssis-studio/canvas/canvas-registry'
+import { getSsisCanvasController, packageCanvas, triggerSsisDataViewerFind } from '../ssis-studio/canvas/canvas-registry'
 import type { SsisDocumentService } from '../ssis-studio/SsisDocumentService'
 import type { SsisStudioService } from '../ssis-studio/SsisStudioService'
 import { activePackageRun } from '../ssis-studio/explorer/solution-tree-model'
@@ -90,6 +90,25 @@ export function ssisStudioContribution({
   const canChangePackage = (args?: CommandArgs) => {
     const target = ssisExplorerOf(args)
     return !!target?.projectId && !!target.packageId && ssisStudio.canChangePackageIdentity(target.packageId)
+  }
+  // A context menu names its own canvas. The palette has taken the keyboard, so follow the active document
+  // instead of the last controller to have focus (possibly in a different group or window).
+  const canvas = (args?: CommandArgs) => {
+    const target = ssisCanvasOf(args)
+    if (target) return getSsisCanvasController(target.packageId)
+    const active = ssisDocuments?.active
+    return active?.kind === 'package' && active.packageId ? packageCanvas(active.packageId) : undefined
+  }
+  const canvasAvailability = {
+    targetState: (args?: CommandArgs) => {
+      const controller = canvas(args)
+      return { ssisPackageShown: !!controller && controller.isReady?.() !== false, ssisActivePackageRunning: !!controller?.isRunning?.() }
+    },
+    unavailable: (args?: CommandArgs) => {
+      const controller = canvas(args)
+      if (!controller) return 'Open a package first.'
+      return controller.isReady?.() === false ? 'The package designer is unavailable.' : undefined
+    }
   }
   const registrations = [
     commands.register('ssisStudio.openSolution', { run: () => ssisStudio.openSolution('add').then(() => {}) }),
@@ -560,13 +579,16 @@ export function ssisStudioContribution({
     }),
     // SSIS Studio Control Flow & Event Handlers Canvas commands (PR 3A)
     commands.register('ssisCanvas.undo', {
-      run: args => { getSsisCanvasController(ssisCanvasOf(args)?.packageId)?.undo() }
+      ...canvasAvailability,
+      run: args => { canvas(args)?.undo() }
     }),
     commands.register('ssisCanvas.redo', {
-      run: args => { getSsisCanvasController(ssisCanvasOf(args)?.packageId)?.redo() }
+      ...canvasAvailability,
+      run: args => { canvas(args)?.redo() }
     }),
     commands.register('ssisCanvas.save', {
-      run: args => { getSsisCanvasController(ssisCanvasOf(args)?.packageId)?.save() }
+      ...canvasAvailability,
+      run: args => { canvas(args)?.save() }
     }),
     commands.register('ssisCanvas.delete', {
       run: args => {
@@ -575,10 +597,12 @@ export function ssisStudioContribution({
       }
     }),
     commands.register('ssisCanvas.selectAll', {
-      run: args => { getSsisCanvasController(ssisCanvasOf(args)?.packageId)?.selectAll() }
+      ...canvasAvailability,
+      run: args => { canvas(args)?.selectAll() }
     }),
     commands.register('ssisCanvas.zoomFit', {
-      run: args => { getSsisCanvasController(ssisCanvasOf(args)?.packageId)?.zoomFit() }
+      ...canvasAvailability,
+      run: args => { canvas(args)?.zoomFit() }
     }),
     commands.register('ssisCanvas.zoomIn', {
       run: args => { getSsisCanvasController(ssisCanvasOf(args)?.packageId)?.zoomIn() }
@@ -587,13 +611,16 @@ export function ssisStudioContribution({
       run: args => { getSsisCanvasController(ssisCanvasOf(args)?.packageId)?.zoomOut() }
     }),
     commands.register('ssisCanvas.resetZoom', {
-      run: args => { getSsisCanvasController(ssisCanvasOf(args)?.packageId)?.resetZoom?.() }
+      ...canvasAvailability,
+      run: args => { canvas(args)?.resetZoom?.() }
     }),
     commands.register('ssisCanvas.runPackage', {
-      run: args => { getSsisCanvasController(ssisCanvasOf(args)?.packageId)?.runPackage?.() }
+      ...canvasAvailability,
+      run: args => { canvas(args)?.runPackage?.() }
     }),
     commands.register('ssisCanvas.stopExecution', {
-      run: args => { getSsisCanvasController(ssisCanvasOf(args)?.packageId)?.stopExecution?.() }
+      ...canvasAvailability,
+      run: args => { canvas(args)?.stopExecution?.() }
     }),
     commands.register('ssisCanvas.nudgeUp', {
       run: args => { getSsisCanvasController(ssisCanvasOf(args)?.packageId)?.nudgeSelection?.(0, -8, args?.repeat) }
@@ -620,10 +647,12 @@ export function ssisStudioContribution({
       run: args => { getSsisCanvasController(ssisCanvasOf(args)?.packageId)?.nudgeSelection?.(32, 0, args?.repeat) }
     }),
     commands.register('ssisCanvas.selectNext', {
-      run: args => { getSsisCanvasController(ssisCanvasOf(args)?.packageId)?.selectBeside?.(1) }
+      ...canvasAvailability,
+      run: args => { canvas(args)?.selectBeside?.(1) }
     }),
     commands.register('ssisCanvas.selectPrevious', {
-      run: args => { getSsisCanvasController(ssisCanvasOf(args)?.packageId)?.selectBeside?.(-1) }
+      ...canvasAvailability,
+      run: args => { canvas(args)?.selectBeside?.(-1) }
     }),
     commands.register('ssisCanvas.rename', {
       run: args => {
@@ -688,7 +717,8 @@ export function ssisStudioContribution({
       }
     }),
     commands.register('ssisCanvas.autoLayout', {
-      run: args => { getSsisCanvasController(ssisCanvasOf(args)?.packageId)?.autoLayout() }
+      ...canvasAvailability,
+      run: args => { canvas(args)?.autoLayout() }
     }),
     commands.register('ssisCanvas.constraintSuccess', {
       run: args => {
@@ -725,9 +755,10 @@ export function ssisStudioContribution({
       }
     }),
     commands.register('ssisCanvas.editScript', {
+      ...canvasAvailability,
       run: args => {
         const target = ssisCanvasOf(args)
-        getSsisCanvasController(target?.packageId)?.editScript?.(target?.nodeId)
+        canvas(args)?.editScript?.(target?.nodeId)
       }
     }),
     commands.register('ssisCanvas.edit', {
@@ -819,27 +850,28 @@ export function ssisStudioContribution({
     }),
     // SSIS Studio Solution Library & Cross-Project Blueprints commands (PR 6B)
     commands.register('ssisCanvas.saveAsBlueprint', {
+      ...canvasAvailability,
       when: args => {
         const target = ssisCanvasOf(args)
         if (target?.scopeKey?.includes('.EventHandlers[')) return false
-        const ctrl = getSsisCanvasController(target?.packageId)
+        const ctrl = canvas(args)
         return !!ctrl?.saveAsBlueprint && !ctrl.isEventHandlerScope?.()
       },
       run: args => {
         const target = ssisCanvasOf(args)
-        getSsisCanvasController(target?.packageId)?.saveAsBlueprint?.(target?.nodeId)
+        canvas(args)?.saveAsBlueprint?.(target?.nodeId)
       }
     }),
     commands.register('ssisCanvas.insertBlueprint', {
+      ...canvasAvailability,
       when: args => {
         const target = ssisCanvasOf(args)
         if (target?.scopeKey?.includes('.EventHandlers[')) return false
-        const ctrl = getSsisCanvasController(target?.packageId)
+        const ctrl = canvas(args)
         return !!ctrl?.insertBlueprint && !ctrl.isEventHandlerScope?.()
       },
       run: args => {
-        const target = ssisCanvasOf(args)
-        getSsisCanvasController(target?.packageId)?.insertBlueprint?.()
+        canvas(args)?.insertBlueprint?.()
       }
     }),
     commands.register('ssisCanvas.detachScriptToLocalCopy', {
@@ -868,9 +900,11 @@ export function ssisStudioContribution({
     }),
     // SSIS Studio Interactive Live Data Viewers commands (PR 7B)
     commands.register('ssisCanvas.attachDataViewer', {
+      ...canvasAvailability,
+      when: args => !!canvas(args)?.attachDataViewer,
       run: args => {
         const target = ssisCanvasOf(args)
-        getSsisCanvasController(target?.packageId)?.attachDataViewer?.(target?.constraintId)
+        canvas(args)?.attachDataViewer?.(target?.constraintId)
       }
     }),
     commands.register('ssisDataViewer.find', {

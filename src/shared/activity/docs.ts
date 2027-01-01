@@ -17,8 +17,8 @@ export const copyKeys = {
 const shownPaneNotes: { readonly [P in (typeof activityPanes)[number]]?: string } = {
   processes: 'A live grid of sessions with a choice of view, Show chips, header funnels and a filter box (below).',
   blocking: 'A live grid of the blocking chains, lead blockers first (below).',
-  waits: 'A live grid of the wait categories, or, with **By type** chosen beside **By category**, of the wait types, the most wait time first, with Hide Benign Waits (below).',
-  fileIo: 'A live grid of the database files, the busiest first, toned by read and write latency, with a choice of view (below).',
+  waits: 'A live grid of the wait categories, or, with **By type** chosen beside **By category**, of the wait types, the highest wait time per second first once rates are available, with Hide Benign Waits (below).',
+  fileIo: 'A live grid of the database files, the highest combined read and write MB per second first once rates are available, toned by read and write latency, with a choice of view (below).',
   activeQueries: 'A live grid of the running requests, the most CPU first (below).',
   recentQueries: 'A live grid of the statements that ran since the previous sample, grouped by query hash, with a choice of ranking (below).',
   tempdbMemory: 'Live TempDB file space allocation, top TempDB sessions, top 30 memory clerks, and a manual one-shot buffer pool snapshot (below).'

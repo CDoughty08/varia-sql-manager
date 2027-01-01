@@ -1,3 +1,4 @@
+import { resolveExecutableEditorRoute } from '../src/renderer/src/ssis-studio/editors/editor-router'
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import {
@@ -112,6 +113,22 @@ function makeConstraint(
 const emptyLayout: SsisCanvasLayoutDto = { nodes: {}, annotations: [] }
 
 describe('SSIS Control Flow graph engine (PR 3A)', () => {
+  it('opens SSIS 17 and legacy Execute Process tasks with the toolbox icon and named editor', () => {
+    for (const [creationName, executableType] of [
+      ['Microsoft.ExecuteProcess', 'Microsoft.ExecuteProcess'],
+      ['', 'Microsoft.ExecuteProcess'],
+      ['STOCK:ExecuteProcessTask', ''],
+      ['Microsoft.SqlServer.Dts.Tasks.ExecuteProcess.ExecuteProcess, Microsoft.SqlServer.ExecProcTask, Version=17.0.0.0', '']
+    ]) {
+      const kind = classifyExecutableKind(creationName, executableType)
+      expect(kind).toBe('ExecuteProcess')
+      expect(resolveExecutableEditorRoute({ kind, creationName, hasDataFlow: false, objectName: 'Generate' }))
+        .toMatchObject({ title: 'Execute Process Task Properties', subtitle: 'Generate', icon: 'step-cmdexec' })
+    }
+    expect(classifyExecutableKind('Microsoft.ExecuteProcessCustom')).toBe('Other')
+    for (const item of ssisControlFlowToolbox) expect(classifyExecutableKind(item.creationName, item.executableType)).toBe(item.kind)
+  })
+
   it('classifies standard SSIS executables and containers deterministically', () => {
     expect(classifyExecutableKind('Microsoft.Pipeline')).toBe('DataFlow')
     expect(classifyExecutableKind('Microsoft.ExecuteSQLTask')).toBe('ExecuteSql')

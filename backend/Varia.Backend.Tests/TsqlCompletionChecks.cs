@@ -40,6 +40,68 @@ internal static class TsqlCompletionChecks
 
             static bool Has(LanguageCompletionResult r, string label) => r.Items.Any(i => i.Label == label);
 
+            foreach (var (statement, kindNames) in new (string, string[])[]
+            {
+                ("DROP PROCEDURE sales.|", ["[uspOrders]"]),
+                ("ALTER PROC [sales].|", ["[uspOrders]"]),
+                ("CREATE OR ALTER VIEW sales.|", ["[vOrders]"]),
+                ("DROP VIEW IF EXISTS sales.|", ["[vOrders]"]),
+                ("ALTER FUNCTION sales.|", ["[fnTax]", "[fnRows]"]),
+                ("DROP TRIGGER sales.|", ["[trOrders]"])
+            })
+            {
+                var names = Complete(statement);
+                check(names.Items.Select(item => item.Label).Order().SequenceEqual(kindNames.Order()),
+                    $"completion for {statement} limits names to the requested schema object kind");
+            }
+            foreach (var statement in new[] { "GRANT SELECT ON sales.|", "DENY EXECUTE ON OBJECT::sales.|", "REVOKE SELECT ON sales.|" })
+            {
+                var names = Complete(statement);
+                check(Has(names, "[OrderBook]") && Has(names, "[uspOrders]") && Has(names, "[vOrders]") && Has(names, "[fnTax]")
+                    && Has(names, "[fnRows]") && !Has(names, "[trOrders]"), $"completion for {statement} lists grantable schema objects");
+            }
+            check(Has(Complete("DROP TRIGGER trOr|"), "[sales].[trOrders]") && Has(Complete("DROP PROCEDURE uspOr|"), "[sales].[uspOrders]"),
+                "unqualified DDL completes existing procedures and DML triggers in their owning schema");
+            check(Has(Complete("DROP PROC IF EXISTS dbo.usp_get, [sales].|"), "[uspOrders]")
+                && Has(Complete("DROP VIEW dbo.a, vOr|"), "[sales].[vOrders]"),
+                "multiple-object DROP keeps the kind and accepts quoted schema names");
+
+            var execParameters = Complete("EXEC sales.uspOrders @|");
+            check(execParameters.Items.Take(2).Select(item => item.Label).SequenceEqual(["@CustomerId", "@Since"])
+                && execParameters.Items[0].TextEdit?.Range.Start.Character == "EXEC sales.uspOrders ".Length,
+                "EXEC lists indexed procedure parameters before globals, replacing the typed @");
+            var remaining = Complete("EXECUTE @result = [sales].[uspOrders] @customerid = 1, @|");
+            check(Has(remaining, "@Since") && !Has(remaining, "@CustomerId"), "EXEC respects assigned names and the return parameter");
+            check(!Has(Complete("EXEC sales.uspOrders @CustomerId = @|"), "@Since"), "EXEC argument values stay local variables");
+            var positional = Complete("EXEC sales.uspOrders 1, @|");
+            check(Has(positional, "@Since") && !Has(positional, "@CustomerId"), "EXEC respects positional arguments");
+            var types = Complete("DECLARE @i sales.|");
+            check(Has(types, "[OrderCode]") && Has(types, "[OrderList]") && !Has(types, "[fnTax]")
+                && Has(Complete("CREATE TABLE t (Code [sales].|)"), "[OrderCode]"), "schema-qualified user data and table types");
+            var synonym = Complete("SELECT c.| FROM dbo.Cust c");
+            var alias = lookup.Objects("Sales", "dbo", "Cust").Value.Single();
+            check(alias.Type is null && lookup.Columns(alias).Count == 0 && lookup.SynonymTarget(alias) == "[dbo].[Customers]",
+                "a synonym target is index metadata, never a synthetic type or column");
+            check(Has(synonym, "[customer_name]") && Has(synonym, "[id]") && !Has(synonym, "[total]"),
+                "a synonym projected through an alias completes the base table's columns");
+            check(Has(Complete("SELECT r.| FROM dbo.Revenue r"), "[GrossRevenue]"),
+                "an explicit synonym database resolves against that database's index");
+            check(Has(Complete("SELECT c.| FROM Sales.dbo.Cust c", db: "AnalyticsDB"), "[customer_name]"),
+                "a two-part target belongs to the synonym database even when the active database differs");
+            var skips = new LookupLedger();
+            skips.Start();
+            skips.List(["Sales", "AnalyticsDB"]);
+            skips.Done("Sales", null);
+            skips.Done("AnalyticsDB", new("AnalyticsDB", "ACCESS_DENIED", "inaccessible"));
+            var unavailableLookup = new IndexLookup(conn, budget, false, skips.Snapshot());
+            check(Complete("SELECT r.| FROM dbo.Revenue r", customLookup: unavailableLookup).Items.Count == 0,
+                "a synonym cannot surface columns from an inaccessible database's older index");
+            check(TsqlScopeReader.SynonymName("[dbo].[a.b]]c]") == new TsqlObjectRef(null, "dbo", "a.b]c"),
+                "quoted synonym targets retain embedded dots and escaped brackets");
+            foreach (var unavailable in new[] { "Cycle", "Remote", "Missing", "OldCache", "Ambiguous" })
+                check(Complete($"SELECT s.| FROM dbo.{unavailable} s").Items.Count == 0,
+                    $"a synonym with no unique local indexed target ({unavailable}) cannot invent columns");
+
             // 1. #temp tables (CREATE TABLE #Recent + SELECT INTO #Stage) persist across GO; DROP TABLE removes them; ##global_temp works.
             const string tempScript = """
                 CREATE TABLE #Recent (OrderId INT NOT NULL, CutoffDate DATETIME2 NULL, Amount DECIMAL(18,2));
@@ -525,7 +587,7 @@ internal static class TsqlCompletionChecks
             check(Has(Complete("SELECT a FROM dbo.T ORDER BY a OFFSET 5 ROWS\nFETCH NEXT FROM cur INTO @id\nwh|"), "WHILE"), "a cursor FETCH after OFFSET n ROWS is its own statement");
             foreach (var nameOnly in new[]
             {
-                "CREATE TRIGGER tr|", "CREATE OR ALTER VIEW re|", "DROP TRIGGER IF EXISTS tr|", "CREATE STATISTICS st|", "DECLARE cu|", "DROP DATABASE IF EXISTS app, ap|",
+                "CREATE TRIGGER tr|", "CREATE VIEW re|", "CREATE STATISTICS st|", "DECLARE cu|", "DROP DATABASE IF EXISTS app, ap|",
                 "GRANT SELECT ON dbo.T TO app, re|", "ALTER TABLE dbo.T DROP COLUMN a, id|", "BACKUP DATABASE Re|",
                 "ALTER LOGIN app WITH DEFAULT_DATABASE = ap|", "ALTER ROLE r WITH NAME = ap|"
             })
@@ -579,7 +641,7 @@ internal static class TsqlCompletionChecks
                 "ENABLE TRIGGER takes ALL, and a statement may follow it");
             check(Complete("WITH a AS (SELECT 1 x), b AS (SELECT TOP 5 x FROM a ORDER BY x ro|").LineKeywords is null
                 && Has(Complete("SELECT a FROM dbo.T WINDOW v AS (ORDER BY a), w AS (ORDER BY b ROWS be|"), "BETWEEN"), "a second CTE is no window; a second window is");
-            foreach (var nameOnly in new[] { "CREATE UNIQUE NONCLUSTERED INDEX ap|", "CREATE INDEX ap|", "DROP VIEW dbo.a, re|" })
+            foreach (var nameOnly in new[] { "CREATE UNIQUE NONCLUSTERED INDEX ap|", "CREATE INDEX ap|" })
             {
                 var listed = Complete(nameOnly);
                 check(listed.Items.Count == 0 && listed.KeywordsOnly == true, $"only a name can go here, so nothing is listed: {nameOnly}");
@@ -1622,7 +1684,7 @@ internal static class TsqlCompletionChecks
         return (conn, budget, new IndexLookup(conn, budget, false, ledger.Snapshot()), ledger);
     }
 
-    private static async Task<DatabaseIndex> ReadSalesWithArchiveAsync(StringPool pool)
+    internal static async Task<DatabaseIndex> ReadSalesWithArchiveAsync(StringPool pool)
     {
         var at = DateTime.UnixEpoch;
         var reader = SearchChecks.Batch(true,
@@ -1634,9 +1696,24 @@ internal static class TsqlCompletionChecks
                 [31, "dbo", "fk_orders_customers", "F", at, 10, false, (byte)0, null],
                 [32, "dbo", "uq_customers", "UQ", at, 20, false, (byte)0, null],
                 [40, "dbo", "usp_get", "P", at, 0, false, (byte)0, null],
-                [41, "dbo", "fn_total", "FN", at, 0, false, (byte)0, null]
+                [41, "dbo", "fn_total", "FN", at, 0, false, (byte)0, null],
+                [50, "sales", "OrderBook", "U", at, 0, false, (byte)0, null],
+                [51, "sales", "uspOrders", "P", at, 0, false, (byte)0, null],
+                [52, "sales", "vOrders", "V", at, 0, false, (byte)0, null],
+                [53, "sales", "fnTax", "FN", at, 0, false, (byte)0, null],
+                [54, "sales", "fnRows", "IF", at, 0, false, (byte)0, null],
+                [55, "sales", "trOrders", "TR", at, 50, false, (byte)0, null],
+                [60, "dbo", "Cust", "SN", at, 0, false, (byte)0, null],
+                [61, "dbo", "Revenue", "SN", at, 0, false, (byte)0, null],
+                [62, "dbo", "Cycle", "SN", at, 0, false, (byte)0, null],
+                [63, "dbo", "Remote", "SN", at, 0, false, (byte)0, null],
+                [64, "dbo", "Missing", "SN", at, 0, false, (byte)0, null],
+                [65, "dbo", "OldCache", "SN", at, 0, false, (byte)0, null],
+                [66, "dbo", "Ambiguous", "SN", at, 0, false, (byte)0, null],
+                [67, "dbo", "Other", "U", at, 0, false, (byte)0, null],
+                [68, "sales", "Other", "U", at, 0, false, (byte)0, null]
             ],
-            [],
+            [[500, "sales", "OrderCode", false, false, null], [501, "sales", "OrderList", true, false, 1001]],
             [],
             [
                 [10, "id", 1, 56, (short)4, (byte)10, (byte)0, false, true, false, false],
@@ -1646,19 +1723,28 @@ internal static class TsqlCompletionChecks
                 [10, "note", 5, 231, (short)-1, (byte)0, (byte)0, true, false, false, false],
                 [20, "id", 1, 56, (short)4, (byte)10, (byte)0, false, false, false, false],
                 [20, "customer_name", 2, 231, (short)100, (byte)0, (byte)0, false, false, false, false],
-                [25, "id", 1, 56, (short)4, (byte)10, (byte)0, false, false, false, false]
+                [25, "id", 1, 56, (short)4, (byte)10, (byte)0, false, false, false, false],
+                [67, "a", 1, 56, (short)4, (byte)10, (byte)0, false, false, false, false],
+                [68, "b", 1, 56, (short)4, (byte)10, (byte)0, false, false, false, false]
             ],
             [[10, "pk_orders", (byte)1, 1], [20, "uq_customers", (byte)2, 2]],
             [],
             [
                 [40, "@id", false, 1, 56, (short)4, (byte)10, (byte)0, false],
                 [41, "", false, 0, 106, (short)9, (byte)18, (byte)2, false],
-                [41, "@x", false, 1, 56, (short)4, (byte)10, (byte)0, false]
+                [41, "@x", false, 1, 56, (short)4, (byte)10, (byte)0, false],
+                [51, "@CustomerId", false, 1, 56, (short)4, (byte)10, (byte)0, false],
+                [51, "@Since", false, 2, 56, (short)4, (byte)10, (byte)0, false]
             ],
             allTypes: SearchChecks.SystemTypes,
             indexColumns: [[10, 1, 1, false, false], [20, 2, 1, false, false]],
             keys: [[30, 10, 1], [32, 20, 2]],
             foreignKeys: [[31, 2, 20, 1]],
+            synonyms: new Dictionary<int, string>
+            {
+                [60] = "[dbo].[Customers]", [61] = "[AnalyticsDB].[dbo].[DailyRevenue]", [62] = "[dbo].[Cycle]",
+                [63] = "[linked].[Sales].[dbo].[Orders]", [64] = "[Invisible].[dbo].[Orders]", [66] = "Other"
+            },
             caseSensitive: false);
         return (await new DatabaseReader("Sales", new ObjectIndexLimits(), pool).ReadAsync(reader, false, CancellationToken.None))!;
     }

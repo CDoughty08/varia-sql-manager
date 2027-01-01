@@ -248,6 +248,16 @@ describe('PR 3 — SsisDocumentService', () => {
     expect(await saveGraph('Package\\Seq\\Load')).toBe(1)
   })
 
+  it('follows the solution for target selection on package open and close (UI-674)', async () => {
+    const { docs, studio } = createHarness()
+    const activate = vi.spyOn(studio, 'setActiveSolution')
+    docs.openPackage({ id: 'pkg-1', name: 'First.dtsx', solutionId: 'sol-1' })
+    const second = docs.openPackage({ id: 'pkg-2', name: 'Second.dtsx', solutionId: 'sol-2' })
+    expect(activate).toHaveBeenLastCalledWith('sol-2')
+    await docs.close(second.id)
+    expect(activate).toHaveBeenLastCalledWith('sol-1')
+  })
+
   it('keeps the Variables pane on the package whose tab is active', async () => {
     const { docs } = createHarness()
     const one = docs.openPackage({ id: 'pkg-1', name: 'Main.dtsx', projectId: 'proj-1', solutionId: 'sol-1' })
