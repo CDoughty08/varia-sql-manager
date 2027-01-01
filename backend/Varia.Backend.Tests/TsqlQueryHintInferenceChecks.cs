@@ -17,6 +17,13 @@ internal static partial class TsqlQueryHintChecks
                ISNULL(@a, @b), CAST(NULL AS varchar(30)) + 'ab', CAST(NULL AS nvarchar(8)) + N'🌈';
         """;
 
+    private const string DecimalGolden = """
+        DECLARE @d decimal(9,2), @wide decimal(38,10), @n numeric(38,10), @i int;
+        SELECT ABS(@d), COALESCE(@d, 0), CASE WHEN @i > 0 THEN @d ELSE 1 END,
+               @wide + @wide, @wide - 1, COALESCE(@d, @i), SUM(@d) OVER (), AVG(@d) OVER (),
+               ABS(@n), @n + @d, 1 - @n, COALESCE(1, @n), COALESCE(@d, @n), COALESCE(@n, @d);
+        """;
+
     private const string WidthGolden = """
         DECLARE @v varchar(5000), @n nvarchar(3000), @long varchar(max);
         SELECT @v+@v, @n+@n, @v+@long, LEN(@long), @v COLLATE Latin1_General_100_BIN2;
@@ -39,7 +46,7 @@ internal static partial class TsqlQueryHintChecks
             """;
         foreach (var sql in new[]
         {
-            ArithmeticGolden, WidthGolden, JoinGolden, SetGolden,
+            ArithmeticGolden, DecimalGolden, WidthGolden, JoinGolden, SetGolden,
             "DECLARE @v decimal(24,8); SELECT AVG(@v), SUM(@v), COUNT_BIG(*), MIN(@v), MAX(@v);",
             "SELECT ROW_NUMBER() OVER (ORDER BY (SELECT NULL)), SUM(CAST(1 AS smallint)) OVER ();"
         })
@@ -99,15 +106,57 @@ internal static partial class TsqlQueryHintChecks
             { Type.Value.Capacity: { Size: 10, Unit: "utf16" } }],
             "decimal arithmetic, branch unification and ISNULL use distinct rules for scale and integral digits");
 
+        check(await Types(DecimalGolden) is [
+            { Type.Value: { Base: "decimal", Precision: 9, Scale: 2 } },
+            { Type.Value: { Precision: 9, Scale: 2 } }, { Type.Value: { Precision: 9, Scale: 2 } },
+            { Type.Value: { Precision: 38, Scale: 10 } }, { Type.Value: { Precision: 38, Scale: 10 } },
+            { Type.Value: { Precision: 12, Scale: 2 } }, { Type.Value: { Precision: 38, Scale: 2 } },
+            { Type.Value: { Precision: 38, Scale: 6 } },
+            { Type.Value: { Base: "numeric", Precision: 38, Scale: 10 } },
+            { Type.Value: { Base: "numeric", Precision: 38, Scale: 10 } },
+            { Type.Value: { Base: "numeric", Precision: 38, Scale: 10 } },
+            { Type.Value: { Base: "numeric", Precision: 38, Scale: 10 } },
+            { Type.Value: { Base: "decimal", Precision: 38, Scale: 10 } },
+            { Type.Value: { Base: "numeric", Precision: 38, Scale: 10 } }],
+            "ABS and integer alternatives preserve decimal facets while addition caps precision before losing scale");
+
+        const string decimalWrites = """
+            DECLARE @d decimal(9,2);
+            DECLARE @t TABLE (a decimal(9,2), b decimal(9,2), c decimal(8,2));
+            INSERT @t (a,b,c) SELECT ABS(@d), COALESCE(@d, 0), ABS(@d);
+            """;
+        var convertedDecimals = await Bind(service, decimalWrites, families: ["narrowing"]);
+        check(convertedDecimals.Items.Where(i => i.Conversion?.Context == "write").ToArray() is
+            [{ Conversion: { From.Precision: 9, To.Precision: 8 } }] &&
+            convertedDecimals.Items.Any(i => i.Conversion is { Context: "expression", IntegerFits: true }),
+            "equal decimal destinations need no warning, the narrower one still does and zero fits the COALESCE result");
+        var signedChoices = await Bind(service, """
+            DECLARE @d decimal(9,2);
+            SELECT COALESCE(@d, ((-(00123)))), CASE WHEN @d IS NULL THEN (+0001) ELSE @d END;
+            """, families: ["narrowing"]);
+        check(signedChoices.Items.Where(i => i.Conversion is not null).ToArray() is
+            [{ Conversion.IntegerFits: true }, { Conversion.IntegerFits: true }],
+            "parenthesized integer alternatives fit the common decimal just like bare literals");
+
         check(await Types("""
             DECLARE @a decimal(30,10), @b decimal(18,4), @c decimal(30,2), @d decimal(30,20), @i int;
             SELECT @a*@b, @c*@c, @d*@d, @a+@i, @a+1, 123.400, .05, 0x1234, -2 + 1;
             """) is [
             { Type.Value: { Precision: 38, Scale: 6 } }, { Type.Value: { Precision: 38, Scale: 4 } },
             { Type.Value: { Precision: 38, Scale: 17 } }, { Type.Value: { Precision: 31, Scale: 10 } },
-            { Type: null }, { Type.Value: { Precision: 6, Scale: 3 } }, { Type.Value: { Precision: 2, Scale: 2 } },
+            { Type.Value: { Precision: 31, Scale: 10 } }, { Type.Value: { Precision: 6, Scale: 3 } }, { Type.Value: { Precision: 2, Scale: 2 } },
             { Type.Value: { Base: "varbinary", Capacity: { Size: 2, Unit: "bytes" } } }, { Type.Value.Base: "int" }],
-            "precision 38 products preserve six digits, low scales or remaining capacity and avoid parameter-sensitive integer promotion");
+            "precision 38 products preserve six digits, low scales or remaining capacity and stable integer addition retains its scale");
+
+        check(await Types("""
+            DECLARE @d decimal(9,2), @part decimal(38,20), @wide decimal(38,10), @i int;
+            SELECT @d + 1, 1 - @wide, @wide + @part, @part - @wide,
+                   COALESCE(1, -12345678, @d), CASE @i WHEN 1 THEN (+0001) ELSE @d END, COALESCE(@i, 0);
+            """) is [
+            { Type: null }, { Type.Value: { Precision: 38, Scale: 10 } }, { Type.Value: { Precision: 38, Scale: 10 } },
+            { Type.Value: { Precision: 38, Scale: 10 } }, { Type.Value: { Precision: 10, Scale: 2 } },
+            { Type.Value: { Precision: 9, Scale: 2 } }, { Type.Value.Base: "int" }],
+            "decimal scale follows integral capacity, signed literal alternatives use their own digits and ambiguous arithmetic stays unknown");
 
         check(await Types("""
             DECLARE @d decimal(12,2);
@@ -303,12 +352,16 @@ internal static partial class TsqlQueryHintChecks
             sites[("expression","a.Id")] is { To.Base: "bigint" } && Outputs(result) is [{ Type: null }],
             "join, predicate and arithmetic conversion spans identify only the coerced operand in either direction");
 
-        var additions = await Bind(service, "SELECT Code + 1, 2 + Code, Price + ((-1)), CAST(1 AS date) FROM Thing", id,
+        var additions = await Bind(service, """
+            DECLARE @narrow decimal(9,2);
+            SELECT Code + 1, 2 + Code, Price + ((-1)), @narrow + ((-1)), CAST(1 AS date) FROM Thing
+            """, id,
             ["outputType", "implicitConversion", "narrowing"]);
-        check(Outputs(additions) is [{ Type.Value.Base: "int" }, { Type.Value.Base: "int" }, { Type: null }, _] &&
+        check(Outputs(additions) is [{ Type.Value.Base: "int" }, { Type.Value.Base: "int" },
+            { Type.Value: { Precision: 19, Scale: 2 } }, { Type: null }, _] &&
             additions.Items.Where(i => i.Conversion is not null).ToArray() is
                 [{ Conversion: { Column: true, To.Base: "int" } }, { Conversion: { Column: true, To.Base: "int" } }],
-            "numeric addition coerces text on either side and excludes uncertain promotion and illegal conversions");
+            "numeric addition coerces text on either side, retains stable precision and excludes uncertain promotion and illegal conversions");
 
         const string writes = "INSERT app.Thing(Id,Code) SELECT CAST(1 AS bigint), CAST('x' AS nvarchar(90))";
         var write = await Bind(service, writes, id, ["narrowing"]);

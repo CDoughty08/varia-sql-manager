@@ -324,6 +324,30 @@ export class TablePropertiesService extends SnapshotStore<TablePropertiesSnapsho
     const state = this.get(id)
     return !!state && this.live(id) && (state.phase === 'ready' || state.phase === 'loadFailed') && !state.changed
   }
+  /** Keep the draft and table identity, but discard previews produced for the previous database name. */
+  databaseRenamed(connections: ReadonlySet<string>, database: string, newName: string): void {
+    for (const state of Object.values(this.getSnapshot().documents)) {
+      const { id } = state, connectionId = this.connectionOf(id)
+      if (!connectionId || !connections.has(connectionId) || state.target.database !== database) continue
+      this.clearPreviewTimer(id)
+      const preview = this.previews.get(id)
+      if (preview) { this.previews.delete(id); this.previewFlights.delete(id); this.cancel([preview]) }
+      this.patch(id, {
+        // An outstanding confirmation describes the previous target. Leave the edits ready for a fresh Apply.
+        ...state.phase === 'confirming' ? { phase: 'ready' as const } : {},
+        target: { ...state.target, database: newName }, revision: state.revision + 1,
+        script: { state: 'idle', message: noScriptNotice }, scriptRevision: undefined, scriptDatabase: undefined
+      })
+      this.options.documents.update(id, { database: newName })
+      this.resetLazyTabs(id, this.live(id))
+      const request = this.requests.get(id)
+      if (request?.kind === 'describe' && this.live(id)) {
+        this.cancel([request.id])
+        void this.describe(id)
+      } else this.schedulePreview(id, 0)
+    }
+  }
+
   private async describe(id: string, notice?: string): Promise<void> {
     const state = this.get(id), connectionId = this.connectionOf(id)
     if (!state || !connectionId) return

@@ -77,6 +77,7 @@ export interface SsisConnectionEditorState {
   readonly mode: 'create' | 'edit'
   readonly projectId: string
   readonly initialScope?: SsisConnectionScope
+  readonly initialPackageId?: string
   readonly connection?: SsisConnectionManagerView
 }
 

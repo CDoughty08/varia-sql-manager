@@ -81,7 +81,7 @@ export interface JobLive {
 /** The job's last finished run: its outcome and start (yyyymmddhhmmss, server time). */
 export interface JobLastRun { readonly outcome?: number; readonly started?: number }
 /** A STALE refusal: the job as read now, the compare, and the conflicts the user chose the server's value for. */
-export interface JobStale { readonly current: AgentJobDocumentModel; readonly rows: readonly AgentJobCompareRow[]; readonly keepServer: readonly AgentJobField[] }
+export interface JobStale { readonly current: AgentJobDocumentModel; readonly rows: readonly AgentJobCompareRow[]; readonly keepServer: readonly AgentJobField[]; readonly explorerChange?: true }
 
 /** The fields `settled` answers for. */
 const selectionKeys = ['step', 'stepPicked', 'goneStep', 'runPass', 'runDefault'] as const
@@ -259,6 +259,8 @@ export const jobDocumentText = {
   lost: 'The connection closed while the job was being saved, so whether it was saved is unknown. Reload the job to check.',
   backendLost: 'The SQL backend stopped while the job was being saved, so whether it was saved is unknown. Reload the job to check.',
   copyFailed: 'The job to copy could not be read:',
+  changed: 'This job changed on the server. Your unsaved changes are kept.',
+  missing: 'This job was renamed, deleted or replaced. Reload to continue.',
   replaced: 'The job was deleted and another job now has its name, so your changes were not saved. Reload opens the new job; your changes are discarded.',
   pickedChanged: 'A schedule you attached was changed or deleted since it was read, so the job was not created. Those still attached now show the server’s version with your edits kept: check them and save again.',
   pickedUnread: (error: string) => `A schedule you attached was changed or deleted since it was read, so the job was not created, and the shared schedules could not be read again: ${error} Save again to retry.`,
@@ -341,6 +343,8 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
   private readonly views = new Map<string, { readonly jobId: string; readonly stop: () => void; readonly handle: LiveHandle }>()
   private readonly targetBindings: CustomDocumentTargets
   private readonly expectedJobs = new Map<string, string>()
+  /** An Explorer write while a read or save is pending gets a fresh read after it settles. */
+  private readonly changedJobs = new Map<string, { connectionId: string; jobId: string; name: string }>()
   private readonly verbs = new Map<string, () => boolean>()
   /** Create several's columns, built once per table from its template. */
   private readonly contexts = new Map<string, { readonly template: AgentJobDraft; readonly context: SeveralContext }>()
@@ -1426,6 +1430,38 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
 
   // --- Reading -------------------------------------------------------------------------------------------------------
 
+  /** A successful F2, Enable or Disable in Object Explorer. Only the same job on this connection follows. */
+  jobChanged(connectionId: string, jobId: string, name: string, newName?: string): void {
+    const key = jobId.toLowerCase()
+    for (const state of Object.values(this.getSnapshot().documents)) {
+      const { id, target } = state
+      if (target.kind !== 'agentJob' || this.connectionOf(id) !== connectionId || !this.live(id)) continue
+      const pending = this.changedJobs.get(id)
+      const known = state.model?.job?.jobId.toLowerCase() ?? this.expectedJobs.get(id) ?? pending?.jobId
+      if (known ? known !== key : target.name !== name) continue
+      this.changedJobs.set(id, { connectionId, jobId: key, name: newName ?? pending?.name ?? target.name ?? name })
+      this.refreshChangedJob(id)
+    }
+  }
+
+  private refreshChangedJob(id: string): void {
+    const changed = this.changedJobs.get(id), state = this.get(id)
+    if (!changed || !state || this.disposed || state.phase === 'loading' || state.phase === 'saving' || state.copying) return
+    this.changedJobs.delete(id)
+    if (!this.live(id) || this.connectionOf(id) !== changed.connectionId || state.model?.job && state.model.job.jobId.toLowerCase() !== changed.jobId) return
+    this.clearPreviewTimer(id)
+    const preview = this.previews.get(id)
+    if (preview) { this.previews.delete(id); this.cancel([preview]) }
+    const dirty = !!state.model?.job && !!state.draft && (state.changes > 0 || !!state.stale || this.options.documents.get(id)?.dirty)
+    this.patch(id, {
+      target: { kind: 'agentJob', name: changed.name }, phase: 'loading', error: undefined, stale: undefined, reloadAsked: undefined,
+      script: { state: 'idle', message: noScriptNotice }, scriptRevision: undefined, pendingProdConfirm: undefined
+    })
+    this.options.documents.update(id, { name: agentJobTabName(changed.name) })
+    if (dirty) void this.compare(id, fallback('STALE', jobDocumentText.changed), false, true)
+    else void this.describe(id, undefined, false, undefined, changed.jobId)
+  }
+
   canReload(id: string): boolean {
     const state = this.get(id)
     // Create several's table and its rows' editors are not a job msdb has: a read would start them over as a blank New Job.
@@ -1447,7 +1483,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
   }
   cancelReload(id: string): void { this.patch(id, { reloadAsked: undefined }) }
   /** With `kept` (a reopened document's first read, AG-6g), the user's draft is put on the job as read now rather than replaced. */
-  private async describe(id: string, notice?: string, followed = false, kept?: { readonly model: AgentJobDocumentModel; readonly draft: AgentJobDraft }): Promise<void> {
+  private async describe(id: string, notice?: string, followed = false, kept?: { readonly model: AgentJobDocumentModel; readonly draft: AgentJobDraft }, changedId?: string): Promise<void> {
     const state = this.get(id), connectionId = this.connectionOf(id)
     if (!state || !connectionId) return
     const requestId = this.begin(id, 'describe')
@@ -1455,16 +1491,17 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     const result = await this.call(() => this.options.api.describeObject({ connectionId, requestId, dialog: 'agentJob', target: state.target }))
     if (!this.end(id, requestId)) return
     const model = result.ok ? result.value.agentJobDocument : undefined
-    const expected = this.expectedJobs.get(id)
+    // Explorer can identify a job while the first describe is still pending. Its old name may already be reused.
+    const expected = this.expectedJobs.get(id) ?? changedId ?? this.changedJobs.get(id)?.jobId
     const failure = !result.ok ? fallback('SQL_ERROR', result.error) : result.value.error ??
       (expected && model?.job?.jobId.toLowerCase() !== expected ? fallback('NOT_FOUND', 'The requested job is no longer listed under this name.') : undefined)
-    if (failure?.code === 'NOT_FOUND' && !followed && await this.followRename(id)) return this.describe(id, notice, true, kept)
+    if (failure?.code === 'NOT_FOUND' && !followed && await this.followRename(id)) return this.describe(id, notice, true, kept, changedId)
     const current = this.get(id)
     if (!current) return
     const discarded = this.discarding.delete(id)
     if (failure || !model) {
       this.pendingSteps.delete(id)
-      const shown = failure ?? fallback('NOT_FOUND', jobDocumentText.readFailed)
+      const shown = changedId && failure?.code === 'NOT_FOUND' ? fallback('NOT_FOUND', jobDocumentText.missing) : failure ?? fallback('NOT_FOUND', jobDocumentText.readFailed)
       this.patch(id, { phase: current.model ? 'ready' : 'loadFailed', ...current.like ? { like: undefined, copying: undefined } : {}, ...current.promotePending ? { promotePending: undefined, copying: undefined } : {}, error: notice || kept ? { ...shown, message: `${kept ? keptAgentText.rereadFailed('job') : jobDocumentText.savedUnread} ${shown.message}` } : shown })
       return
     }
@@ -1543,7 +1580,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     const save = agentJobSave(state.model, state.draft)
     if (!save) return undefined
     const job = state.model.job
-    return job ? { action: 'agentJob', target: { kind: 'agentJob', name: job.name }, agentIdentity: { jobId: job.jobId }, agentJob: save } : { action: 'agentJob', target: { kind: 'agent' }, agentJob: save }
+    return job ? { action: 'agentJob', target: { kind: 'agentJob', name: state.target.name ?? job.name }, agentIdentity: { jobId: job.jobId }, agentJob: save } : { action: 'agentJob', target: { kind: 'agent' }, agentJob: save }
   }
   private async runSave(id: string): Promise<boolean> {
     const state = this.get(id)
@@ -1581,7 +1618,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     return false
   }
   /** STALE: the job as it is now, and the compare of what each side changed since the document opened. */
-  private async compare(id: string, refusal: ActionError, followed = false): Promise<void> {
+  private async compare(id: string, refusal: ActionError, followed = false, explorerChange = false): Promise<void> {
     const state = this.get(id), connectionId = this.connectionOf(id)
     if (!state?.model || !state.draft || !connectionId) return
     // A new job has no version of its own: only an attached schedule's guard can refuse it. Its pick is read again and moved onto the
@@ -1601,7 +1638,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     const result = await this.call(() => this.options.api.describeObject({ connectionId, requestId, dialog: 'agentJob', target: state.target }))
     if (!this.end(id, requestId)) return
     // Renamed elsewhere: the compare reads the job under its new name and lists Name as the server's change.
-    if (result.ok && result.value.error?.code === 'NOT_FOUND' && !followed && await this.followRename(id)) return this.compare(id, refusal, true)
+    if (result.ok && result.value.error?.code === 'NOT_FOUND' && !followed && await this.followRename(id)) return this.compare(id, refusal, true, explorerChange)
     const current = result.ok && !result.value.error ? result.value.agentJobDocument : undefined
     const latest = this.get(id)
     if (!latest) return
@@ -1609,10 +1646,11 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     const replaced = !!current?.job && !!latest.model?.job && current.job.jobId.toLowerCase() !== latest.model.job.jobId.toLowerCase()
     if (!current?.job || !latest.model || !latest.draft || replaced) {
       // The job is gone (or unreadable) since: the refusal says so; the draft stays for a Reload.
-      this.patch(id, { phase: 'ready', error: replaced ? fallback('NOT_FOUND', jobDocumentText.replaced) : result.ok && result.value.error ? result.value.error : refusal })
+      const error = replaced ? fallback('NOT_FOUND', jobDocumentText.replaced) : result.ok && result.value.error ? result.value.error : refusal
+      this.patch(id, { phase: 'ready', error: explorerChange && error.code === 'NOT_FOUND' ? fallback('NOT_FOUND', jobDocumentText.missing) : error })
       return
     }
-    this.patch(id, { phase: 'ready', restored: undefined, error: refusal, stale: { current, rows: agentJobCompare(latest.model, current, latest.draft), keepServer: [] } })
+    this.patch(id, { phase: 'ready', restored: undefined, error: refusal, stale: { current, rows: agentJobCompare(latest.model, current, latest.draft), keepServer: [], ...explorerChange ? { explorerChange: true as const } : {} } })
   }
   /** A conflict's choice: the server's value, or the user's (the default). */
   chooseServer(id: string, field: AgentJobField, server: boolean): void {
@@ -1669,16 +1707,16 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
   async start(id: string, stepName?: string): Promise<void> {
     if (!this.canStart(id)) return
     await this.verb(id, 'starting', connectionId => {
-      const job = this.get(id)!.model!.job!
-      const request = { action: 'startJob', connectionId, requestId: this.newId(), target: { kind: 'agentJob', name: job.name }, agentIdentity: { jobId: job.jobId }, ...stepName ? { stepName } : {} } as const
+      const state = this.get(id)!, job = state.model!.job!
+      const request = { action: 'startJob', connectionId, requestId: this.newId(), target: { kind: 'agentJob', name: state.target.name ?? job.name }, agentIdentity: { jobId: job.jobId }, ...stepName ? { stepName } : {} } as const
       return this.options.starts.start(request, job.lastRun)
     }, jobDocumentText.started)
   }
   async stop(id: string): Promise<void> {
     if (!this.canStop(id)) return
     await this.verb(id, 'stopping', connectionId => {
-      const job = this.get(id)!.model!.job!
-      return this.options.api.executeObjectAction({ action: 'stopJob', connectionId, requestId: this.newId(), target: { kind: 'agentJob', name: job.name }, agentIdentity: { jobId: job.jobId } })
+      const state = this.get(id)!, job = state.model!.job!
+      return this.options.api.executeObjectAction({ action: 'stopJob', connectionId, requestId: this.newId(), target: { kind: 'agentJob', name: state.target.name ?? job.name }, agentIdentity: { jobId: job.jobId } })
     }, jobDocumentText.stopped)
   }
   private async verb(id: string, verb: 'starting' | 'stopping', send: (connectionId: string) => Promise<SingleStart>, done: string): Promise<void> {
@@ -1697,7 +1735,8 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     if (!owns) { this.patch(id, { verb: undefined }); return }
     const failure = !result.ok ? fallback('SQL_ERROR', result.error) : result.value.error
     // A start that already has its own notification, with the way to its activity, is not said a second time.
-    this.patch(id, { verb: undefined, ...failure && !result.announced ? { error: failure } : {} })
+    const error = failure?.code === 'NOT_FOUND' && !failure.field ? { ...failure, message: jobDocumentText.missing } : failure
+    this.patch(id, { verb: undefined, ...error && !result.announced ? { error } : {} })
     if (failure) return
     if (!result.announced) this.feedback.say(id, namedNotice(this.noticeName(id), done), 'info')
     this.views.get(id)?.handle.refresh()
@@ -1950,6 +1989,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     this.options.notices?.dismissByKey(stepTextToastKey(id), { silent: true })
     this.rereadOn.delete(id)
     this.expectedJobs.delete(id)
+    this.changedJobs.delete(id)
     this.verbs.delete(id)
     this.pendingSteps.delete(id)
     this.discarding.delete(id)
@@ -1989,6 +2029,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     this.previews.clear()
     this.previewTimers.clear()
     this.pendingSteps.clear()
+    this.changedJobs.clear()
     this.discarding.clear()
     this.preflightMemo.clear()
     this.registration.dispose()
@@ -2544,11 +2585,15 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
         ...next.unread || next.error?.code === 'NOT_FOUND' ? { actions: [{ label: 'Reload', run: () => this.reload(id) }] } : {}
       }
     })
+    if (this.changedJobs.has(id) && next.phase !== 'loading' && next.phase !== 'saving' && !next.copying) {
+      // Let the previous read finish updating the document's dirty flag first.
+      queueMicrotask(() => this.refreshChangedJob(id))
+    }
   }
-  /** The job's name: as read, or as it was opened or just saved while that is not read yet. */
+  /** The saved target follows F2 even while a comparison or failed refresh keeps the previous model. */
   jobName(id: string): string | undefined {
     const state = this.get(id), saved = state?.target.kind === 'agentJob' ? state.target.name : undefined
-    return (state?.unread ? saved : state?.model?.job?.name) ?? saved ?? (state?.draft?.name || undefined)
+    return saved ?? state?.model?.job?.name ?? (state?.draft?.name || undefined)
   }
   /** What the document's notifications are named for: its job, or the table or New Job and the server it is on. */
   private noticeName(id: string): string {

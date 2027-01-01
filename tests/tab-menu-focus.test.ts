@@ -7,25 +7,27 @@ import { trackWorkspacePlaces } from '../src/renderer/src/core/workspace-places'
 import type { KeyDownEvent } from '../src/renderer/src/core/keybindings'
 import { MenuService } from '../src/renderer/src/menus/MenuService'
 import { MenuTargetService } from '../src/renderer/src/menus/targets'
+import { TabRenameService } from '../src/renderer/src/services/tab-rename'
 import { workbenchFixture } from './fixtures/workbench'
+import { deferred } from './fixtures/documents'
 
 const cleanups: (() => void)[] = []
 beforeEach(() => { vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'requestAnimationFrame', 'cancelAnimationFrame'] }) })
 afterEach(() => { cleanups.splice(0).reverse().forEach(clean => clean()); vi.useRealTimers(); vi.restoreAllMocks(); document.body.replaceChildren() })
 
 /** A workspace that shows a page, which takes the focus on the next frame as Activity Monitor does, beside another document's tab, and a status bar around it. */
-function setup() {
+function setup(modalOpen = () => false) {
   vi.spyOn(document, 'hasFocus').mockReturnValue(true)
   document.body.innerHTML = `<div id="sql"><div id="tab" data-document-tab tabindex="-1"></div><div id="shown" data-document-tab tabindex="-1"></div>
     <button id="page"></button><input id="filter"><p id="text"></p></div><div id="ssis"><button id="canvas"></button></div><button id="status"></button>`
   const at = (id: string) => document.getElementById(id)!
   const fixture = workbenchFixture(), { documents, commands, context, keybindings, theme } = fixture
-  const { id: tabId } = documents.create('one.sql', '', 'master')
+  const { id: tabId } = documents.create('one.sql', 'SELECT 1', 'master', undefined, true)
   documents.create('two.sql', '', 'master')
   const focusActive = () => focusWhenDrawn(nextFrame, () => at('page').focus())
   const targets = new MenuTargetService({ editor: () => undefined, commandEnabled: () => true })
   targets.register(at('tab'), () => ({ kind: 'documentTab', tabId }))
-  const menus = new MenuService({ platform: 'win32', commands, context, keybindings, theme, targets, modalOpen: () => false, keyActsOnTab: () => false,
+  const menus = new MenuService({ platform: 'win32', commands, context, keybindings, theme, targets, modalOpen, keyActsOnTab: () => false,
     focus: domFocusAdapter({ getSnapshot: () => documents.getSnapshot(), focusActive }), focusBeside: focusActive })
   const attached = menus.attach(window), places = trackWorkspacePlaces(document, workspace => at(workspace), menus)
   cleanups.push(() => { places.dispose(); attached.dispose(); menus.dispose(); fixture.dispose() })
@@ -44,8 +46,76 @@ function setup() {
   }
   const shortcut = () => menus.handleKeyDown({ key: 'w', code: 'KeyW', ctrlKey: true, shiftKey: true, altKey: false, metaKey: false, repeat: false, defaultPrevented: false, preventDefault() {}, stopPropagation() {} } as KeyDownEvent)
   const drawn = () => { vi.advanceTimersByTime(100) }
-  return { at, menus, places, press, openMenu, shortcut, drawn, focused: () => document.activeElement?.id }
+  const execute = vi.spyOn(commands, 'execute')
+  const choose = async (id: string) => {
+    const index = menus.controller.view.levels[0].items.findIndex(item => item.kind === 'command' && item.id === id)
+    expect(index).toBeGreaterThanOrEqual(0)
+    menus.controller.click(0, index)
+    expect(execute).toHaveBeenLastCalledWith(id, expect.objectContaining({ tabId }), 'menu')
+    await execute.mock.results.at(-1)!.value
+  }
+  return { at, menus, places, press, openMenu, shortcut, drawn, focused: () => document.activeElement?.id, choose, fixture, tabId }
 }
+
+describe('commands chosen from another query tab’s pointer menu', () => {
+  it.each(['file.close', 'file.closeOthers', 'file.closeToRight'])('returns typing to the shown query after cancelling %s', async command => {
+    const { openMenu, fixture: { api, documents }, choose, focused, drawn } = setup()
+    const shown = documents.create('shown.sql', 'SELECT 1', 'master', undefined, true)
+    api.confirmClose.mockResolvedValue({ ok: true, value: 'cancel' })
+    openMenu('page')
+    await choose(command)
+    expect(api.confirmClose).toHaveBeenCalledOnce()
+    expect(documents.getSnapshot().activeId).toBe(shown.id)
+    drawn()
+    expect(focused()).toBe('page')
+  })
+  it('returns typing after cancelling Save As', async () => {
+    const { openMenu, fixture: { api }, choose, focused, drawn } = setup()
+    api.saveSqlFile.mockResolvedValue({ ok: true, value: null })
+    openMenu('page')
+    await choose('file.saveAs')
+    drawn()
+    expect(focused()).toBe('page')
+    expect(api.saveSqlFile).toHaveBeenCalledOnce()
+  })
+  it.each([false, true])('returns typing after toggling the pin from %s even if the tab is remounted', async pinned => {
+    const { openMenu, fixture: { documents }, choose, focused, drawn, at, tabId } = setup()
+    if (pinned) documents.setPinned(tabId, true)
+    openMenu('page')
+    const done = choose('document.pin')
+    if (!pinned) at('tab').remove()
+    await done
+    drawn()
+    expect(focused()).toBe('page')
+    expect(!!documents.get(tabId)?.pinned).toBe(!pinned)
+  })
+  it('gives inline Rename the shown query as its return target for Escape and Enter', async () => {
+    const { openMenu, choose, at, tabId } = setup()
+    const start = vi.spyOn(TabRenameService.prototype, 'start')
+    openMenu('page')
+    await choose('document.rename')
+    const rename = (start.mock.instances[0] as TabRenameService).getSnapshot()
+    expect(rename.id).toBe(tabId)
+    expect(rename.returnTo).toBe(at('page'))
+  })
+  it('leaves a newer focus or a dialog alone while Save As finishes', async () => {
+    let modal = false
+    const { at, openMenu, fixture: { api }, choose, focused, drawn, press } = setup(() => modal)
+    for (const next of ['filter', 'shown', 'tab', 'modal']) {
+      const wait = deferred<void>()
+      api.saveSqlFile.mockImplementationOnce(async () => { await wait.promise; return { ok: true, value: null } })
+      openMenu('page')
+      const done = choose('file.saveAs')
+      if (next === 'modal') modal = true
+      else if (next === 'tab') press('tab')
+      else at(next).focus()
+      wait.resolve()
+      await done
+      drawn()
+      expect(focused()).toBe(modal ? 'tab' : next)
+    }
+  })
+})
 
 describe('a tab\'s menu over a page that takes the focus a frame later', () => {
   it('leaves the focus with the control whose press closed the menu', () => {
