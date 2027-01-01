@@ -239,6 +239,7 @@ describe('ScriptEditorTab', () => {
           stderr: '',
           outputTruncated: false,
           diagnostics: [],
+          referenceNote: 'SSIS 16.0 references for SQL Server 2022 were unavailable. This local build uses SSIS 17.0 references.',
           warnings: [
             {
               code: 'NATIVE_DLL_DETECTED',
@@ -298,6 +299,7 @@ describe('ScriptEditorTab', () => {
     await act(async () => { buildBtn.click() })
     expect(api.saveScriptFile).toHaveBeenCalled()
     expect(api.buildScriptTierA).toHaveBeenCalled()
+    expect(container.textContent).toContain('This local build uses SSIS 17.0 references.')
     expect(container.textContent).toContain('Native / mixed-mode DLL warnings (1)')
     expect(container.textContent).toContain('e_sqlite3.dll')
   })
@@ -1027,7 +1029,7 @@ describe('SsisScriptEditorHost bounds & atomic validation', () => {
       })
       const input = { projectId: 'project', sourcePath }
       const view = await host.openScript(input)
-      expect(discover).toHaveBeenCalledExactlyOnceWith('ssisStudio.scripts.discoverRefs', { targetServerVersion: 'SQLServer2025' })
+      expect(discover).toHaveBeenCalledExactlyOnceWith('ssisStudio.scripts.discoverRefs', { targetServerVersion: 'SQLServer2025', allowInstalledFallback: true })
       expect(open).toHaveBeenCalledWith('scriptLang.openSession', expect.objectContaining({
         tier: 'tierA', targetServerVersion: 'SQLServer2025', allowlistedReferencePaths: paths, optionalReferences: true
       }), expect.anything())
@@ -1046,7 +1048,7 @@ describe('SsisScriptEditorHost bounds & atomic validation', () => {
       discover.mockRejectedValueOnce(new Error('Discovery unavailable'))
       open.mockClear()
       const fallback = await host.openScript(input)
-      expect(discover).toHaveBeenLastCalledWith('ssisStudio.scripts.discoverRefs', { targetServerVersion: 'SQLServer2022' })
+      expect(discover).toHaveBeenLastCalledWith('ssisStudio.scripts.discoverRefs', { targetServerVersion: 'SQLServer2022', allowInstalledFallback: true })
       expect(open).toHaveBeenCalledWith('scriptLang.openSession', expect.not.objectContaining({
         allowlistedReferencePaths: expect.anything()
       }), expect.anything())

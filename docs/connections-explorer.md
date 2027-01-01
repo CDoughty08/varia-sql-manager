@@ -191,9 +191,14 @@ profiles.
 startup reconnect preference at once to every Explorer connection with the same server, database, login and settings
 (Explorer, query tabs and both status bars), changing only the labels the save changed. When History aliases share those settings, only connections still showing
 the saved entry's previous labels follow it. Add favorite and Register server save the same way. Save opens no session
-and never reconnects. A connection saved before it ever connected stays in History's **Saved** group (a favorite is
-listed under Favorites only) and moves to Recent Connections once it connects; Saved entries do not count toward the 30
-recent ones. A password typed into the form is kept only when Remember password is checked: Save first signs in with it
+and never reconnects.
+
+In History, **Favorites** counts all matching favorites and names each folder that holds them,
+even when it is collapsed. Open the folder to select the connection or remove its star. Favorites outside folders appear
+directly in **Favorites**. Other ungrouped connections stay in **Saved** until they connect, then move to
+**Recent Connections**. Saved entries do not count toward the 30 recent ones.
+
+Varia keeps a password typed into the form only when Remember password is checked. Save first signs in with it
 (as Load databases does, so a wrong password saves nothing and shows the failure at Connect), then remembers it, and the
 field goes back to the saved-password dots. Object Explorer connections that used the old password keep their sessions
 but need the new one entered when they next connect, as after Connect with a new password. Unchecking Remember password

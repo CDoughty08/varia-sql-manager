@@ -111,6 +111,28 @@ const TIME_RE = /^(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,6}))?$/
 const DATETIME_RE = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,6}))?$/
 const TIMESTAMP_RE = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,6}))?)?(?:Z|[+-]\d{2}(?::?\d{2})?|\s+UTC)?$/i
 const BASE64_CHARS_RE = /^[A-Za-z0-9+/]+={0,2}$/
+
+/** The grid copies BYTES in 0x notation. Base64 can have the very same spelling, so allow an explicit override. */
+export function parseBigQueryBytes(raw: string) {
+  if (raw.length > bigQueryParameterLimits.maxValueChars) return undefined
+  const compact = raw.replace(/\s+/g, '')
+  if (compact.length % 2 === 0 && /^0x[0-9a-f]*$/i.test(compact)) {
+    return { encoding: 'hex' as const, data: compact.slice(2), count: (compact.length - 2) / 2 }
+  }
+  const data = compact.replace(/^base64:/i, '')
+  if (compact && (data.length % 4 !== 0 || !BASE64_CHARS_RE.test(data))) return undefined
+  const padding = data.endsWith('==') ? 2 : data.endsWith('=') ? 1 : 0
+  return { encoding: 'Base64' as const, data, count: data.length / 4 * 3 - padding }
+}
+
+/** Convert validated editor input once, before dry run or execution. Wire BYTES are always Base64. */
+export function bigQueryBytesToBase64(raw: string): string {
+  const bytes = parseBigQueryBytes(raw)
+  if (!bytes) throw new Error('Invalid BYTES parameter.')
+  if (bytes.encoding === 'Base64') return bytes.data
+  return btoa(bytes.data.replace(/../g, pair => String.fromCharCode(Number.parseInt(pair, 16))))
+}
+
 /** Matches C#'s `JsonDocumentOptions { MaxDepth = 64 }` in `BigQueryParameters.cs`. */
 export const MAX_JSON_PARAMETER_DEPTH = 64
 
@@ -211,11 +233,8 @@ export function validateBigQueryScalarValue(type: BigQueryParameterScalarType, r
       if (m[4] !== undefined && !isValidTimeParts(Number(m[4]), Number(m[5]), Number(m[6]))) return 'Invalid time component in TIMESTAMP.'
       return undefined
     }
-    case 'BYTES': {
-      const compact = raw.replace(/\s+/g, '')
-      if (compact.length > 0 && (compact.length % 4 !== 0 || !BASE64_CHARS_RE.test(compact))) return 'Enter valid Base64-encoded bytes.'
-      return undefined
-    }
+    case 'BYTES':
+      return parseBigQueryBytes(raw) ? undefined : 'Enter 0x followed by pairs of hex digits, or valid Base64.'
     case 'JSON': {
       if (!raw.trim()) return 'Enter valid JSON (e.g. {"key": "value"}).'
       try {
@@ -267,7 +286,7 @@ export function placeholderForParameterType(type: BigQueryParameterScalarType): 
     case 'DATETIME': return '2026-01-15 14:30:00'
     case 'TIME': return '14:30:00'
     case 'TIMESTAMP': return '2026-01-15T14:30:00Z'
-    case 'BYTES': return 'SGVsbG8='
+    case 'BYTES': return '0xDEADBE or SGVsbG8='
     case 'JSON': return '{"key": "value"}'
   }
 }

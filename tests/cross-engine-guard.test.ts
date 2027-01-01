@@ -180,6 +180,15 @@ function addBqConnection(connections: ReturnType<typeof uiFixture>['connections'
 }
 
 describe('Cross-Engine read-only guard evaluation', () => {
+  it('permits BigQuery read pipes in Split and File views and marks the exact blocked stage', () => {
+    const query = 'FROM sales.orders |> SELECT id |> LIMIT 5'
+    const split = evaluateCrossEngineGuard({ crossView: 'split', primaryText: 'SELECT 1', secondaryText: query })
+    expect(split.bqViolations).toEqual([])
+    const file = (sql: string) => evaluateCrossEngineGuard({ crossView: 'file', primaryText: serializeCrossEngineSql('SELECT 1', sql) })
+    expect(file(query).bqViolations).toEqual([])
+    expect(file(query + '\n|>\n  CALL p()').bqViolations[0]).toMatchObject({ line: 6, keyword: 'CALL', dialect: 'bigquery' })
+  })
+
   it('allows clean SELECT and WITH queries in both dialects and flags DML/DDL/multi-statement violations with exact lines', () => {
     const clean = evaluateCrossEngineGuard({
       crossView: 'split',
@@ -2384,6 +2393,25 @@ describe('Round 4 Editor Surfaces regressions', () => {
     expect(executeSpy).toHaveBeenCalledWith('connection.reconnect', expect.objectContaining({
       target: expect.objectContaining({ node: expect.objectContaining({ connectionId: 'lost-sql-2', lost: true }) })
     }), 'toolbar')
+  })
+
+  it('clears a refused Split notice on the first edit without a view change (UI-668)', async () => {
+    const { documents, mount } = uiFixture()
+    const valid = serializeCrossEngineSql('SELECT 1;', 'SELECT 2;')
+    const sql = valid.replace('"bigquery"', 'bigquery')
+    const tab = documents.openMultiQuery({ mode: 'cross', name: 'Headers.sql', sql, crossView: 'file', targets: [] })
+    const { host } = await mount(createElement(CrossEngineEditor, {
+      tabId: tab.id, visible: true, primarySlotRef: createRef<HTMLDivElement>()
+    }))
+    const split = host.querySelector<HTMLButtonElement>('.cross-engine-switch-btn')!
+    await act(async () => { split.click() })
+    expect(host.textContent).toContain('Cannot switch to Split view: Malformed -- #Dialect header on line 3.')
+    const model = documents.getModel(tab.id)! as unknown as { edit(text: string): void }
+    await act(async () => { model.edit(valid) })
+    expect(host.textContent).not.toContain('Cannot switch to Split view')
+    expect(documents.get(tab.id)?.crossView).toBe('file')
+    await act(async () => { split.click() })
+    expect(documents.get(tab.id)?.crossView).toBe('split')
   })
 
   it('R5 D2 #2: CrossEngineEditor disables view-switch buttons while busy, names the target view in switchError, and clears it on view or tab change', async () => {

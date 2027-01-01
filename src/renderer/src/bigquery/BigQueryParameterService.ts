@@ -1,4 +1,5 @@
 import {
+  bigQueryBytesToBase64,
   bigQueryParameterIssue,
   bigQueryParameterLimits,
   type BigQueryParameterScalarType,
@@ -236,7 +237,7 @@ function mapEffectiveOffsetToDocument(
   return undefined
 }
 
-function wireValueChars(param: BigQueryQueryParameter): number {
+function inputValueChars(param: BigQueryQueryParameter): number {
   if (param.isNull) return 0
   if (param.isArray) {
     let sum = 0
@@ -256,7 +257,7 @@ const DEFAULT_BINDING: BigQueryParameterBinding = {
   allowEmptyArray: false
 }
 
-function toWireParameter(row: Pick<TabParameterRow, 'name' | 'binding'>): BigQueryQueryParameter {
+function inputParameter(row: Pick<TabParameterRow, 'name' | 'binding'>): BigQueryQueryParameter {
   const b = row.binding
   if (b.isNull) {
     return {
@@ -279,6 +280,13 @@ function toWireParameter(row: Pick<TabParameterRow, 'name' | 'binding'>): BigQue
     type: b.type,
     value: b.value
   }
+}
+
+function toWireParameter(param: BigQueryQueryParameter): BigQueryQueryParameter {
+  if (param.type !== 'BYTES' || param.isNull) return param
+  return param.isArray
+    ? { ...param, arrayValues: param.arrayValues!.map(bigQueryBytesToBase64) }
+    : { ...param, value: bigQueryBytesToBase64(param.value!) }
 }
 
 function validateRowParameter(param: BigQueryQueryParameter) {
@@ -305,12 +313,12 @@ function buildState(entry: TabEntry): TabBigQueryParametersState {
     const key = `named:${item.key}`
     const binding = entry.bindings.get(key) ?? DEFAULT_BINDING
     const unset = !isBigQueryBindingSet(binding)
-    const wire = toWireParameter({ name: item.name, binding })
-    if (!unset) totalValueChars += wireValueChars(wire)
+    const input = inputParameter({ name: item.name, binding })
+    if (!unset) totalValueChars += inputValueChars(input)
     const nameError = item.name.length > bigQueryParameterLimits.maxNameChars
       ? `Parameter name exceeds ${bigQueryParameterLimits.maxNameChars} characters.`
       : undefined
-    const issue = nameError ? { error: nameError } : !unset ? validateRowParameter(wire) : key === entry.refusedKey ? { error: `Parameter @${item.name} has no value` } : undefined
+    const issue = nameError ? { error: nameError } : !unset ? validateRowParameter(input) : key === entry.refusedKey ? { error: `Parameter @${item.name} has no value` } : undefined
     rows.push({ key, label: `@${item.name}`, name: item.name, binding, unset, ...issue })
   }
   const positionalStart = Math.max(0, rowOffset - extracted.named.length)
@@ -319,9 +327,9 @@ function buildState(entry: TabEntry): TabBigQueryParametersState {
     const key = `pos:${item.index}`
     const binding = entry.bindings.get(key) ?? DEFAULT_BINDING
     const unset = !isBigQueryBindingSet(binding)
-    const wire = toWireParameter({ binding })
-    if (!unset) totalValueChars += wireValueChars(wire)
-    const issue = !unset ? validateRowParameter(wire) : key === entry.refusedKey ? { error: `Positional parameter #${item.index + 1} has no value` } : undefined
+    const input = inputParameter({ binding })
+    if (!unset) totalValueChars += inputValueChars(input)
+    const issue = !unset ? validateRowParameter(input) : key === entry.refusedKey ? { error: `Positional parameter #${item.index + 1} has no value` } : undefined
     rows.push({ key, label: item.label, index: item.index, binding, unset, ...issue })
   }
   const countError = totalCount > maxRows
@@ -741,17 +749,17 @@ export class BigQueryParameterService extends SnapshotStore<TabParametersSnapsho
     }
     const entry = this.entries.get(tabId)
     const bindings = entry?.bindings
-    const wire: BigQueryQueryParameter[] = []
+    const inputs: BigQueryQueryParameter[] = []
     let totalValueChars = 0
     let overLimitKey: string | undefined
     const append = (key: string, binding: BigQueryParameterBinding, name?: string) => {
       let check = checks?.get(key)
       if (!check) {
-        const param = toWireParameter({ name, binding })
+        const param = inputParameter({ name, binding })
         const error = validateRowParameter(param)?.error
-        check = { error, chars: error ? 0 : wireValueChars(param) }
+        check = { error, chars: error ? 0 : inputValueChars(param) }
         if (checks) checks.set(key, check)
-        else wire.push(param)
+        else inputs.push(param)
       }
       totalValueChars += check.chars
       if (totalValueChars > bigQueryParameterLimits.maxTotalValueChars) overLimitKey ??= key
@@ -820,6 +828,7 @@ export class BigQueryParameterService extends SnapshotStore<TabParametersSnapsho
     }
     if (overLimitKey) return { ok: false, error: totalValueError(), reason: 'invalid', parameterKey: overLimitKey }
     if (checks) return { ok: true, signature: '', proof }
+    const wire = inputs.map(toWireParameter)
     // Ordinary Execute can outlive a binding even when its occurrences cannot be mapped.
     // Keep only the revision for detached pricing. It never authorizes hints or Run.
     return { ok: true, parameters: wire, signature: exact === 'describe' ? '' : JSON.stringify(wire), ...proof && { proof },

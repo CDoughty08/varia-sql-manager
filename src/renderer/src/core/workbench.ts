@@ -598,7 +598,8 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       providerChanged: document => notifications.notify(providerSwitchToast(document)),
       readOnly: id => { const conn = connections.get(id); return !!(conn?.readOnly ?? conn?.options?.readOnly) } })
   const editorStatus = new EditorStatusService(callback => frame(callback)), editorSelections = new EditorSelectionService(callback => frame(callback)), inputMode = new InputModeService()
-  const sqlLanguage = new SqlLanguageService(monaco, api, documents, connections, backend)
+  const wordBasedSuggestions = () => editorOptions.getSnapshot().wordBasedSuggestions
+  const sqlLanguage = new SqlLanguageService(monaco, api, documents, connections, backend, undefined, wordBasedSuggestions)
   const sqlDiagnostics = new SqlDiagnosticsService(monaco, sqlLanguage, documents, connections,
     { enabled: () => settings.get('textEditor.sql.errorChecking'), subscribe: listener => settings.subscribe(listener) }, backend)
   const refreshDocuments = settings.subscribe(() => { documents.refreshOptions(); ssisDocuments.scripts.applyModelSettingsAll() })
@@ -1114,6 +1115,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   sqlDiagnostics.bindIndexState(objectSearch)
   // BigQuery tabs' completion and hover, from the Search Objects index; the first lookup that finds none starts it as a search would.
   const indexCompletion = new IndexCompletionService(monaco, api, documents, connections, {
+    wordBasedSuggestions,
     ensureIndex: id => objectSearch.ensureIndex(id),
     refreshScopes: (id, scopes) => objectSearch.refreshBigQueryScopes(id, scopes),
     refreshScopesOutcome: (id, scopes) => objectSearch.refreshBigQueryScopesOutcome(id, scopes),

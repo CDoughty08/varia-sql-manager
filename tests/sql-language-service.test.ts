@@ -84,7 +84,8 @@ async function fixture(status = configured, withBackend = false) {
     restartBackend: vi.fn<VariaApi['restartBackend']>(async () => ({ ok: true, value: true }))
   }
   const backend = withBackend ? new BackendStateService(backendApi, connections) : undefined
-  const service = new SqlLanguageService(monaco, api, docs.documents, connections, backend)
+  const words = { mode: 'off' as 'off' | 'currentDocument' | 'matchingDocuments' }
+  const service = new SqlLanguageService(monaco, api, docs.documents, connections, backend, undefined, () => words.mode)
   cleanups.push(() => { service.dispose(); docs.documents.dispose(); connections.dispose(); backend?.dispose() })
   await service.refresh()
   const model = (id: string) => {
@@ -107,10 +108,64 @@ async function fixture(status = configured, withBackend = false) {
     { id, providerId, generation, server: id, database: 'master', serverVersion: 'test' },
     { server: id, database: 'master', authentication: 'windows', trustServerCertificate: false })
   const getDefinition = async (id: string, at = position, cancel = token()) => await definition.provideDefinition(model(id), at, cancel)
-  return { ...docs, documentApi: docs.api, api, connections, service, completion, hover, definition, complete, getHover, getDefinition, model, addConnection, monaco, unregisterCompletion, unregisterHover, unregisterDefinition, backend }
+  return { ...docs, words, documentApi: docs.api, api, connections, service, completion, hover, definition, complete, getHover, getDefinition, model, addConnection, monaco, unregisterCompletion, unregisterHover, unregisterDefinition, backend }
 }
 
 describe('SQL language editor integration', () => {
+  it.each([false, true])('adds current query words alongside SQL results, including when reranking a cached list (connected %s)', async connected => {
+    const f = await fixture()
+    if (connected) f.addConnection('connection-a')
+    const tab = f.documents.create('words.sql', 'SELECT zebracrossing\nzeb', 'master', connected ? 'connection-a' : undefined)
+    const at = { lineNumber: 2, column: 4 } as Monaco.Position
+    expect(monacoOrder((await f.complete(tab.id, at)).suggestions, 'zeb')).toEqual([])
+    f.words.mode = 'currentDocument'
+    const list = await f.complete(tab.id, at)
+    expect(monacoOrder(list.suggestions, 'zeb')).toEqual(['zebracrossing'])
+    expect(list.suggestions.map(s => labelText(s.label))).toContain('Customer')
+    expect(list.suggestions.find(s => s.insertText === 'zebracrossing')).toMatchObject({
+      kind: f.monaco.languages.CompletionItemKind.Text,
+      range: { insert: { startLineNumber: 2, endLineNumber: 2, startColumn: 1, endColumn: 4 } }
+    })
+    const model = f.model(tab.id)
+    model.applyEdits([{ range: { startLineNumber: 2, endLineNumber: 2, startColumn: 4, endColumn: 4 }, text: 'r' }])
+    const grown = await f.completion.provideCompletionItems(model, { lineNumber: 2, column: 5 } as Monaco.Position, { triggerKind: 2 }, token()) as Monaco.languages.CompletionList
+    expect(monacoOrder(grown.suggestions, 'zebr')).toEqual(['zebracrossing'])
+    expect(f.api.languageComplete).toHaveBeenCalledTimes(2)
+    f.words.mode = 'off'
+    expect(monacoOrder((await f.complete(tab.id, at)).suggestions, 'zeb')).toEqual([])
+  })
+
+  it('reads matching open queries locally and keeps SQL items ahead of duplicate document words', async () => {
+    const f = await fixture()
+    const other = f.documents.create('other.sql', 'SELECT customer, CustomerNumber, customernumber', 'master')
+    f.documents.create('other.bq', 'SELECT customerGoogle', '', undefined, false, undefined, undefined, 'bigquery')
+    const tab = f.documents.create('words.sql', 'cus', 'master')
+    f.words.mode = 'currentDocument'
+    expect((await f.complete(tab.id)).suggestions.map(s => labelText(s.label))).toEqual(['Customer'])
+    f.words.mode = 'matchingDocuments'
+    const list = await f.complete(tab.id)
+    expect(list.suggestions.map(s => labelText(s.label))).toEqual(['Customer', 'CustomerNumber'])
+    expect(f.api.languageComplete.mock.calls.at(-1)?.[0].text).toBe('cus')
+    f.model(other.id).setValue('SELECT CustomerDifferent')
+    expect((await f.complete(tab.id)).suggestions.map(s => labelText(s.label))).toEqual(['Customer', 'CustomerDifferent'])
+  })
+
+  it('bounds the open-query scan and list without truncating words', async () => {
+    const f = await fixture()
+    f.words.mode = 'matchingDocuments'
+    const huge = f.documents.create('huge.sql', 'zebOversized ' + ' '.repeat(languageLimits.documentCharacters), 'master')
+    const model = f.model(huge.id)
+    vi.spyOn(model, 'getValueLength').mockReturnValue(model.getValueLength())
+    const hugeRead = vi.spyOn(model, 'getValue')
+    f.documents.create('other.sql', Array.from({ length: 150 }, (_, n) => 'zebra_' + n).join(' '), 'master')
+    const tab = f.documents.create('query.sql', 'zeb', 'master')
+    const words = (await f.complete(tab.id)).suggestions.filter(s => s.kind === f.monaco.languages.CompletionItemKind.Text)
+    expect(words).toHaveLength(100)
+    expect(words[0].insertText).toBe('zebra_0')
+    expect(words.at(-1)?.insertText).toBe('zebra_99')
+    expect(hugeRead).not.toHaveBeenCalled()
+  })
+
   it('pauses background analysis immediately until overlapping foreground IPC really settles, then restores markers', async () => {
     const f = await fixture()
     vi.useFakeTimers()

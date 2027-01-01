@@ -541,8 +541,12 @@ change the highlight style. Escape, **Clear Column Trace** or an edit clears a p
 
 - **Completion.** **Ctrl+Space**, or a provider trigger character such as `.` (and `` ` `` in GoogleSQL). Suggestions use the query tab's
   connection and database; switching tabs does not change another editor's pending request. Suggestions show the identifier
-  name with right-aligned kind/type metadata, with document-word suggestions (`wordBasedSuggestions`) disabled so comments and
-  unrelated words never pollute SQL lists. Accept suggestions with **Tab**, **Enter** or click. In a list that opened as
+  name with right-aligned kind/type metadata. To include plain words alongside IntelliSense, go to **Tools › Options ›
+  Text Editor › Monaco Advanced › Document Word Suggestions**. The default is **Off**. Choose **Current query** to match
+  the prefix you type against words in this script, including comments and strings. **Open queries** also checks other
+  queries in the same language. Matching runs locally, even when disconnected. Each list adds up to 100 words, each at
+  most 128 characters. Other queries share a 250,000-character budget and scripts too large to fit are skipped.
+  Accept suggestions with **Tab**, **Enter** or click. In a list that opened as
   you typed, Enter starts a new line instead when accepting would not just finish the word you are typing:
   - the highlighted suggestion is the typed word but for case or brackets (a typed `total` stays `total` rather than
     becoming `[Total]`, and a typed `select` stays `select`; a function's parentheses, a qualified name and quotes the name needs, such as `[User]` for a
@@ -730,7 +734,11 @@ Object Explorer row ([Peek](object-explorer.md#peek)):
 - **Ctrl+click** (**⌘-click**), **Open Definition in Peek Tab** on the editor's context menu, or **Ctrl+Enter** in the card
   opens the object in a Peek tab.
 
-Both modifiers are changeable among the Shortcuts page's mouse gestures. F12 and Alt+F12 work in query tabs and Peek's
+Change either modifier under **Shortcuts › Mouse** in Options. Choose a different click for **Open Definition in Peek Tab**
+and **Text Editor › General › Add a Cursor With**. If both actions use the same click, the editor adds a cursor.
+Options marks the conflict on both pages and asks you to resolve it before saving the change.
+
+F12 and Alt+F12 work in query tabs and Peek's
 read-only definition editor; hovering in Peek's own editor peeks nothing, since the new card would replace the one it is
 in. Keywords are never looked up on hover, and a hover that finds nothing says nothing. Go To Definition runs in
 Varia's backend using ScriptDom and catalog views.

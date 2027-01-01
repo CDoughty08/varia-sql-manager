@@ -2008,6 +2008,68 @@ describe('closing with a new, unsaved connection', () => {
 })
 
 describe('Connect v2 sidebar deduplication, filter clear and Undo', () => {
+  it('counts and locates a folder favorite without duplicating its selectable row (UI-664)', async () => {
+    const saved = { ...profile('Ledger', 11), favorite: false, saved: true }
+    const member = connectionFolderMemberKey({ options: saved.options })!
+    const view = await mount(undefined, { profiles: [saved], beforeRender: ({ connectionFolders }) => {
+      connectionFolders.createFolder('Accounting', id(21))
+      connectionFolders.assignConnection(member, id(21))
+    } })
+    const favorites = () => view.host.querySelector('.connect-ungrouped-drop details')!.textContent!
+    expect(favorites()).toContain('No favorite connections')
+    await view.choose('Ledger')
+    const star = view.button('Favorite Ledger')
+    star.focus()
+    await act(async () => star.click())
+    expect(favorites()).toContain('Favorites (1)')
+    expect(favorites()).toContain('In folder Accounting (1)')
+    expect(favorites()).not.toContain('No favorite connections')
+    expect(view.host.querySelectorAll('.connection-choice')).toHaveLength(1)
+    expect(view.host.querySelectorAll('.connection-list-row.selected')).toHaveLength(1)
+    const unstar = view.button('Unfavorite Ledger')
+    expect(document.activeElement).toBe(unstar)
+    await act(async () => unstar.click())
+    expect(favorites()).toContain('Favorites (0)')
+    expect(favorites()).toContain('No favorite connections')
+    expect(favorites()).not.toContain('Accounting')
+    expect(view.connectionFolders.folderIdOf(member)).toBe(id(21))
+    expect(document.activeElement).toBe(view.button('Favorite Ledger'))
+  })
+
+  it('names a collapsed folder and counts only matching SQL and BigQuery favorites (UI-664)', async () => {
+    const sql = profile('Accounts', 12), other = profile('Local', 13)
+    const bq: BigQueryConnectionProfile = { id: id(14), favorite: true, options: { provider: 'bigquery', project: 'archive-ledger', authentication: 'gcloud' } }
+    const view = await mount(undefined, { profiles: [sql, other], bigQueryProfiles: [bq], beforeRender: ({ connectionFolders }) => {
+      connectionFolders.createFolder('Finance', id(22))
+      for (const entry of [sql, bq]) connectionFolders.assignConnection(connectionFolderMemberKey({ options: entry.options })!, id(22))
+      connectionFolders.setCollapsed(id(22), true)
+    } })
+    const favorites = () => view.host.querySelector('.connect-ungrouped-drop details')!.textContent!
+    expect(favorites()).toContain('Favorites (3)')
+    expect(favorites()).toContain('In folder Finance (2)')
+    expect(favorites()).toContain('Local')
+    const filter = 'input[aria-label="Filter Connections"]'
+    const field = view.host.querySelector<HTMLInputElement>(filter)!
+    const local = view.host.querySelector<HTMLButtonElement>('.connect-ungrouped-drop .connection-choice')!
+    // Happy DOM gives even the hidden children of a closed details element a client rectangle.
+    expect(view.host.querySelector<HTMLDetailsElement>('.connect-folder-section')!.open).toBe(false)
+    for (const row of view.host.querySelectorAll<HTMLElement>('details:not([open]) .connection-choice')) {
+      row.getClientRects = () => [] as unknown as DOMRectList
+    }
+    field.focus()
+    await act(async () => { field.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true })) })
+    expect(document.activeElement).toBe(local)
+    await pick(view, filter, 'archive')
+    expect(favorites()).toContain('Favorites (1)')
+    expect(favorites()).toContain('In folder Finance (1)')
+    expect(favorites()).not.toContain('No matching')
+    expect(view.host.querySelector<HTMLDetailsElement>('.connect-folder-section')!.open).toBe(false)
+    await pick(view, filter, 'absent')
+    expect(favorites()).toContain('Favorites (0)')
+    expect(favorites()).toContain('No matching favorite connections')
+    expect(favorites()).not.toContain('Finance')
+  })
+
   const mouse = (target: Element, type: string, detail: number) => act(async () => { target.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, detail })) })
   it('keeps the end of a server\'s own name, and of a BigQuery project, in the lists and leads the second line with its domain', async () => {
     const own = (value: number, server: string, displayName = ''): ConnectionProfile => ({ ...profile('', value, 'inherit'), options: { ...connectionDefaults('win32'), server, displayName, authentication: 'sql', username: 'reader' } })

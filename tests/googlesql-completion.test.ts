@@ -76,6 +76,98 @@ async function complete(source: string, lookup = fakeLookup()) {
   return { ...list, labels: (kind?: CompletionItem['kind']) => list.items.filter(item => !kind || item.kind === kind).map(item => item.label), item: (label: string) => list.items.find(item => item.label === label) }
 }
 
+describe('GoogleSQL script and query completion', () => {
+  const atEnd = async (sql: string) => (await completeFromIndex(readGoogleSqlCompletion(sql, sql.length), dialect, fakeLookup())).items
+  const labels = async (sql: string) => (await atEnd(sql)).map(item => item.label)
+
+  it('includes variables and temporary routines declared before the query, including quoted names', async () => {
+    const script = 'DECLARE total, total2 INT64 DEFAULT 0; CREATE TEMP FUNCTION twice(x INT64) AS (2*x); '
+    expect(await labels(script + 'SELECT tot')).toEqual(expect.arrayContaining(['total', 'total2']))
+    expect((await atEnd(script + 'SELECT tw')).find(item => item.label === 'twice')).toMatchObject({ kind: 'function' })
+    expect(await labels('DECLARE `daily cost` NUMERIC; SELECT dai')).toContain('daily cost')
+    expect(await labels("SELECT 'DECLARE phantom INT64;'; -- DECLARE phantom INT64;\n SELECT pha")).not.toContain('phantom')
+    expect(await labels('BEGIN DECLARE localOnly INT64; SELECT loc')).toContain('localOnly')
+    expect(await labels('BEGIN DECLARE localOnly INT64; CASE WHEN TRUE THEN SELECT 1; END CASE; SELECT loc')).toContain('localOnly')
+    expect(await labels('BEGIN DECLARE localOnly INT64; REPEAT SELECT 1; UNTIL TRUE END REPEAT; SELECT loc')).toContain('localOnly')
+    expect(await labels('BEGIN DECLARE localOnly INT64; END; SELECT loc')).not.toContain('localOnly')
+  })
+
+  it('hides the failed block’s variables throughout its exception handler and preserves the outer scope', async () => {
+    const script = 'BEGIN DECLARE scopeOuter INT64; BEGIN DECLARE scopeInner INT64; SELECT 1/0; '
+    const handler = script + 'EXCEPTION /* handler */ WHEN ERROR THEN '
+    for (const sql of [handler, handler + 'SELECT 0; ']) {
+      const names = await labels(sql + 'SELECT scop')
+      expect(names).toContain('scopeOuter')
+      expect(names).not.toContain('scopeInner')
+    }
+    const nested = handler + 'BEGIN DECLARE scopeHandler INT64; '
+    expect(await labels(nested + 'SELECT scop')).toEqual(expect.arrayContaining(['scopeOuter', 'scopeHandler']))
+    const after = nested + 'SELECT 0; END; END; '
+    expect(await labels(after + 'SELECT scop')).toContain('scopeOuter')
+    expect(await labels(after + 'END; SELECT scop')).not.toContain('scopeOuter')
+  })
+
+  it('keeps the block open when exception is an identifier', async () => {
+    const script = 'BEGIN DECLARE scopeLocal INT64; SELECT exception FROM t; SELECT `EXCEPTION` FROM t; '
+    expect(await labels(script + 'exception: LOOP LEAVE exception; END LOOP exception; SELECT scop')).toContain('scopeLocal')
+  })
+
+  it('bounds nested script variables in labeled and conditional blocks', async () => {
+    for (const [opener, closer] of [
+      ['inner_label: BEGIN', 'END inner_label;'],
+      ['IF CASE WHEN FALSE THEN FALSE ELSE TRUE END THEN BEGIN', 'END; END IF;'],
+      ['WHILE TRUE DO BEGIN', 'END; END WHILE;']
+    ]) {
+      const script = 'BEGIN DECLARE scopeOuter INT64; ' + opener + ' DECLARE scopeInner INT64; '
+      expect(await labels(script + 'SELECT scop')).toEqual(expect.arrayContaining(['scopeInner', 'scopeOuter']))
+      const handler = script + 'SELECT 1/0; EXCEPTION WHEN ERROR THEN '
+      for (const sql of [handler, handler + 'SELECT 0; ' + closer]) {
+        const names = await labels(sql + ' SELECT scop')
+        expect(names).toContain('scopeOuter')
+        expect(names).not.toContain('scopeInner')
+      }
+    }
+  })
+
+  it('offers only the pipe operators after |> even with an indexed source', async () => {
+    for (const sql of ['FROM orders |> ', 'FROM orders |> ex', 'FROM orders |> /*next*/ ']) {
+      const items = await atEnd(sql)
+      expect(items.length).toBeGreaterThan(0)
+      expect(items.every(item => item.kind === 'keyword')).toBe(true)
+      expect(items.map(item => item.label)).toContain('EXTEND')
+    }
+    expect(await labels('FROM orders |> ')).toEqual(expect.arrayContaining(['SELECT', 'WHERE', 'AGGREGATE', 'ORDER BY', 'LIMIT']))
+  })
+
+  it('tracks pipe output names across stages and drops columns projected away', async () => {
+    expect(await labels('FROM t |> AGGREGATE COUNT(*) nRows |> WHERE nR')).toContain('nRows')
+    expect(await labels('FROM t |> EXTEND id*2 dbl |> SELECT db')).toContain('dbl')
+    expect(await labels('FROM t |> EXTEND id*2 AS dbl |> SELECT db')).toContain('dbl')
+    expect(await labels('FROM t |> AGGREGATE COUNT(*) AS nRows GROUP BY id |> WHERE nR')).toContain('nRows')
+    expect(await labels('FROM t |> EXTEND id AS savedName |> SELECT id |> SELECT sav')).not.toContain('savedName')
+    expect(await labels('FROM t |> EXTEND id AS savedName |> SELECT * |> SELECT sav')).toContain('savedName')
+    expect(await labels('FROM t |> EXTEND id AS savedName |> DROP savedName |> SELECT sav')).not.toContain('savedName')
+  })
+
+  it('offers SELECT aliases in ORDER BY, outside nested windows and only in the same query', async () => {
+    expect(await labels('SELECT id * 2 doubled FROM orders ORDER BY dou')).toContain('doubled')
+    expect(await labels('SELECT id * 2 AS doubled FROM orders ORDER BY dou')).toContain('doubled')
+    expect(await labels('SELECT id AS doubled FROM orders WHERE dou')).not.toContain('doubled')
+    expect(await labels('SELECT id AS doubled, SUM(x) OVER (ORDER BY dou')).not.toContain('doubled')
+    expect(await labels('SELECT id AS doubled FROM orders; SELECT dou')).not.toContain('doubled')
+  })
+
+  it('removes only the aliases excluded by a completed pipe projection', async () => {
+    const stage = 'FROM t |> EXTEND id AS savedOne, id AS savedTwo, id AS savedThree |> SELECT * EXCEPT(savedOne, `SAVEDTWO`)'
+    expect(await labels(stage + ', sav')).toContain('savedOne')
+    const names = await labels(stage + ' |> SELECT sav')
+    expect(names).not.toContain('savedOne')
+    expect(names).not.toContain('savedTwo')
+    expect(names).toContain('savedThree')
+    expect(await labels(stage + ', id AS savedOne |> SELECT sav')).toContain('savedOne')
+  })
+})
+
 describe('GoogleSQL scope reader', () => {
   it('reads FROM and JOIN sources with their aliases, and the caret\'s site', () => {
     const select = read('SELECT | FROM sales.orders o JOIN `varia-alpha.sales.daily` AS d ON o.id = d.n')

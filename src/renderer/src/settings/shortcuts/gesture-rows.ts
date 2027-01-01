@@ -9,6 +9,7 @@ import { effectiveRules } from '../../../../shared/commands/effective'
 import { keybindingLabel, type KeybindingLabel, type Platform } from '../../../../shared/commands/keybindings'
 import type { ShortcutFile } from '../../../../shared/commands/shortcut-schema'
 import { parseShortcutQuery, type SearchToken } from './shortcuts-search'
+import { cursorGestureClash } from './shortcut-draft'
 
 /** The Mouse view's groups, in order; `linked` rows are settings of other pages shown with the gestures. */
 export type GestureRowGroup = GestureKind | 'linked'
@@ -107,15 +108,17 @@ function matches(row: GestureRow, words: readonly string[], tokens: readonly Sea
 
 /**
  * The gestures as the Shortcuts page lists them, in group order: each with the draft's choice, what it may choose on
- * `platform`, and its problems; then, given `linked` (the Mouse view does; the All view does not), the linked editor
- * setting. Gestures that do not exist on `platform` are left out.
+ * `platform`, and its problems. The Mouse and All views pass `linked` to include the editor's cursor setting.
+ * Gestures that do not exist on `platform` are left out.
  * `search` is the page's text, read by the page's rules: every word must match (titles, ids, scopes, bindings,
  * keyboard commands), and `@` tokens filter (`@kind:m` is a prefix of mouse; a token it does not know filters nothing).
  * Keyboard paths are labelled from the draft's own rules.
  */
 export function gestureRows(draft: ShortcutFile, platform: Platform, search: string, linked?: LinkedSettings): readonly GestureRow[] {
   const overrides = gestureOverrides(draft.gestures, platform)
-  const problems = validateGestures(platform, overrides)
+  const cursorClash = linked && cursorGestureClash(draft, platform, linked.multiCursorModifier)
+  const problems = [...validateGestures(platform, overrides)]
+  if (cursorClash) problems.push(cursorClash)
   const rules = effectiveRules(platform, draft).rules
   const keyOf = (command: CommandId) => {
     const rule = rules.find(candidate => candidate.command === command && candidate.chords.length === 1) ?? rules.find(candidate => candidate.command === command)
@@ -137,7 +140,7 @@ export function gestureRows(draft: ShortcutFile, platform: Platform, search: str
       problems: problems.filter(problem => problem.id === id)
     }
   })
-  if (linked) rows.push(linkedRow(platform, linked))
+  if (linked) rows.push({ ...linkedRow(platform, linked), problems: cursorClash ? [cursorClash] : [] })
   rows.sort((a, b) => groupOrder(a.kind) - groupOrder(b.kind))
   // The page's own parser, so its token syntax and its length cap hold here too.
   return filterGestureRows(rows, search)
