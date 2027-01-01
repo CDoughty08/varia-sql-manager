@@ -1031,6 +1031,20 @@ internal static class SsisStudioChecks
             var constraints = DtsxSerializer.Parse(File.ReadAllText(path)).PrecedenceConstraints;
             check(constraints.Count == 4 && constraints.All(c => c.To == @"Package\Either" ? c.LogicalAnd == true : c.LogicalAnd is null),
                 "changing the joins writes explicit True for AND and omits LogicalAnd for OR");
+
+            // Interleave the two targets as in the SSIS 17 file and invert only their second lines.
+            var mixed = DtsxSerializer.Parse(File.ReadAllText(path));
+            foreach (var pc in mixed.PrecedenceConstraints.Where(c => c.From == @"Package\Right"))
+                pc.LogicalAnd = pc.To == @"Package\Both" ? true : null;
+            File.WriteAllText(path, DtsxSerializer.Write(mixed));
+            var opened = await Load();
+            check(opened.PrecedenceConstraints.Count == 4 && opened.PrecedenceConstraints.All(c => c.LogicalAnd == (c.ToRefId == @"Package\Either")),
+                "The canvas uses the first incoming line of each destination even when later lines disagree");
+            await Save(opened);
+            var saved = DtsxSerializer.Parse(File.ReadAllText(path));
+            check(saved.PrecedenceConstraints.Count == 4
+                && saved.PrecedenceConstraints.All(c => c.To == @"Package\Either" ? c.LogicalAnd == true : c.LogicalAnd is null),
+                "Graph save writes a consistent join at each destination without changing its effective condition");
         }
         finally { root.Delete(recursive: true); }
     }

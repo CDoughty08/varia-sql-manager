@@ -194,16 +194,16 @@ internal static class SsisSemanticDiffChecks
 
     private static void TestConstraintLogicalAnd(Action<bool, string> check)
     {
-        static string Package(string attribute) => $"""
+        static string Package(string attribute, string? second = null, string destination = @"Package\Target") => $$"""
             <DTS:Executable xmlns:DTS="www.microsoft.com/SqlServer/Dts" DTS:ExecutableType="Microsoft.Package" DTS:ObjectName="Join">
               <DTS:Executables>
                 <DTS:Executable DTS:refId="Package\A" DTS:ObjectName="A" />
                 <DTS:Executable DTS:refId="Package\B" DTS:ObjectName="B" />
-                <DTS:Executable DTS:refId="Package\Target" DTS:ObjectName="Target" />
+                <DTS:Executable DTS:refId="Package\Target" DTS:DTSID="{00000000-1111-2222-3333-444444444444}" DTS:ObjectName="Target" />
               </DTS:Executables>
               <DTS:PrecedenceConstraints>
-                <DTS:PrecedenceConstraint DTS:From="Package\A" DTS:To="Package\Target" {attribute} />
-                <DTS:PrecedenceConstraint DTS:From="Package\B" DTS:To="Package\Target" {attribute} />
+                <DTS:PrecedenceConstraint DTS:From="Package\A" DTS:To="Package\Target" {{attribute}} />
+                <DTS:PrecedenceConstraint DTS:From="Package\B" DTS:To="{{destination}}" {{second ?? attribute}} />
               </DTS:PrecedenceConstraints>
             </DTS:Executable>
             """;
@@ -219,6 +219,14 @@ internal static class SsisSemanticDiffChecks
                 && item.Properties is [{ Path: "LogicalAnd", BeforeValue: "False", AfterValue: "True" }]),
                 $"Constraint diff reports only a change of join semantics when LogicalAnd becomes {value}");
         }
+        const string andJoin = "DTS:LogicalAnd=\"True\"";
+        var byId = Package(andJoin, "", "00000000-1111-2222-3333-444444444444");
+        var mixed = SsisSemanticDiffEngine.Compare(SemanticDiffFileKinds.Dtsx, Package(andJoin), byId, "Join.dtsx");
+        check(mixed.Items.Count == 0 && mixed.ControlFlowCanvas!.Edges.Count == 2 && mixed.ControlFlowCanvas.Edges.All(edge => edge.LogicalAnd),
+            "A later conflicting incoming line leaves the destination's AND condition unchanged in the comparison");
+        var changed = SsisSemanticDiffEngine.Compare(SemanticDiffFileKinds.Dtsx, Package(andJoin), Package("", andJoin), "Join.dtsx");
+        check(changed.Items.Count == 2 && changed.ControlFlowCanvas!.Edges.All(edge => !edge.LogicalAnd),
+            "Changing just the first incoming line changes both edges to OR in the comparison");
     }
 
     private static void TestLayer2RedactionAndLayer3LanguageDetection(Action<bool, string> check)
