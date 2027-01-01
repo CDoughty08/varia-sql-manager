@@ -130,7 +130,7 @@ internal static class ActivityOverview
             var waiting = 0.0;
             foreach (var row in waits.Rows)
                 if (waits.Text(row, "wait_type") is { } type && catalog.Classify(type).CountsAsWaiting)
-                    waiting += (waits.Double(row, "wait_time_ms") ?? 0) - (waits.Double(row, "signal_wait_time_ms") ?? 0);
+                    waiting += (waits.Double(row, "wait_time_ms") ?? 0) + (waits.Double(row, "active_wait_ms") ?? 0) - (waits.Double(row, "signal_wait_time_ms") ?? 0);
             values["waitingTasks"] = (waiting, null);
         }
         if (results.TryGetValue("blocked", out var blocked) && blocked.Rows is [var b, ..])
