@@ -47,6 +47,20 @@ internal static class QueryRunEvidenceChecks
         var args = new QueryArgs("con", "tab", "db", sql, Guid.NewGuid().ToString(), 0, 0, RunHints: new("initial", true));
         var epoch = QueryRunEvidence.Begin(args, false, null);
         var reuse = args with { RunHints = new("reuse", true, epoch) };
+        static Task<RunStatement?> Failed(string source) =>
+            QueryRunEvidence.SqlAsync(source, SqlScript.Parse(source), CancellationToken.None, failedSelectOnly: true);
+        foreach (var source in new[] { "SELECT id, typo FROM dbo.T;", "SELECT 1/0", "SELECT * FROM t; SELECT 1/0;",
+            "SELECT 1;\nGO\nSELECT 1/0;" })
+        {
+            var receipt = QueryRunEvidence.Finish(args with { Sql = source }, epoch, await Failed(source), [], 0, null);
+            check(receipt is { Kind: "session", Start: 0, Schema: null, ResultId: null, Parts: null }
+                && receipt.End == source.Length && receipt.ContextEpoch == epoch,
+                "UI-662 failed read-only selections preserve only SQL session continuity: " + source);
+        }
+        foreach (var source in new[] { "USE db; SELECT 1/0", "SET NOCOUNT ON; SELECT 1/0", "SELECT 1/0; SET STATISTICS IO OFF",
+            "SELECT 1/0;\nGO\nDELETE FROM dbo.T", "SELECT 1 INTO #t", "SELECT @x = 1", "SELECT NEXT VALUE FOR dbo.s",
+            "UPDATE t SET id = 1", "EXEC p", "SELECT 1/0\nGO 2", "SELECT FROM" })
+            check(await Failed(source) is null, "UI-662 refuses unverified session continuity: " + source);
         check(epoch is not null && QueryRunEvidence.Begin(reuse, true, epoch) == epoch && QueryRunEvidence.Begin(reuse, false, epoch) is null
             && QueryRunEvidence.Begin(reuse, true, Guid.NewGuid().ToString()) is null && QueryRunEvidence.Begin(args, true, null) is null
             && QueryRunEvidence.Begin(args with { Parameters = [] }, false, null) is null
