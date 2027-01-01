@@ -406,10 +406,12 @@ try {
   await field('Word wrap').check()
   await node('Tabs').click()
   await field('Tab Size').fill('2')
-  await field('Indent Size').fill('2')
+  await expect(field('Indent Size')).toBeDisabled()
   // SSMS's default is Keep tabs; with Insert spaces, Tab inserts an indent's two columns as spaces.
   await dialog().getByRole('radio', { name: 'Insert spaces', exact: true }).click()
   await expect(dialog().getByRole('radio', { name: 'Insert spaces', exact: true })).toHaveAttribute('aria-checked', 'true')
+  await expect(field('Indent Size')).toBeEnabled()
+  await field('Indent Size').fill('2')
   await showPage('SQL Server Object Explorer', 'Commands')
   await field('Value for Select Top <n> Rows Command').fill('50')
   await showPage('Environment', 'Object Explorer')

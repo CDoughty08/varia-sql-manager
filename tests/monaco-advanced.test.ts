@@ -316,6 +316,27 @@ describe('Monaco Advanced editor options', () => {
     expect(clear(next)).toBe(true)
   }, 120_000)
 
+  it('uses one tab per Tab press under Keep tabs, and restores Indent Size for Insert spaces (UI-657)', async () => {
+    const { monaco } = await loadMonaco()
+    const { service, patch } = fakeSettings({ 'textEditor.sql.tabSize': 8, 'textEditor.sql.indentSize': 3 })
+    const options = settingsDocumentOptions(() => service.getSnapshot().values)
+    const container = document.body.appendChild(document.createElement('div'))
+    const model = monaco.editor.createModel('', 'sql')
+    const instance = monaco.editor.create(container, { model, overviewRulerLanes: 0, minimap: { enabled: false } })
+    cleanups.push(() => { instance.dispose(); model.dispose(); container.remove() })
+    const tabThreeTimes = () => {
+      model.setValue('')
+      model.updateOptions(options.modelOptions())
+      for (let i = 0; i < 3; i++) instance.trigger('keyboard', 'tab', {})
+      return model.getValue()
+    }
+    expect(tabThreeTimes()).toBe('\t\t\t')
+    expect(model.getOptions()).toMatchObject({ tabSize: 8, indentSize: 8, insertSpaces: false })
+    patch({ 'textEditor.sql.tabs': 'spaces' })
+    expect(tabThreeTimes()).toBe(' '.repeat(9))
+    expect(model.getOptions()).toMatchObject({ tabSize: 8, indentSize: 3, insertSpaces: true })
+  }, 120_000)
+
   it('toggles real Monaco model bracketPairColorizationOptions while keeping plain large-value models uncolored', async () => {
     const { monaco } = await loadMonaco()
     const { service, patch } = fakeSettings()
