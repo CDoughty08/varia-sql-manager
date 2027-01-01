@@ -24,6 +24,7 @@ export default function SsisStudioGuide({ documentId }: GuideProps) {
     projects: <>
       <ul className="help-ssis-action-list">
         <li><strong>Open any repo on Windows, macOS or Linux:</strong> Run <CommandRef id="ssisStudio.openSolution" context="workbench" /> for <code>.sln</code>, <code>.slnx</code> or <code>.dtproj</code> files, or <CommandRef id="ssisStudio.openStandalone" context="workbench" /> for a single <code>.dtsx</code> package. Even packages containing Windows-only custom components open and save losslessly (never failing to load like Visual Studio SSDT), with live per-node guidance in the <strong>Portability Drawer</strong>.</li>
+        <li>Opening a solution from the Start Page moves keyboard focus to its Overview. Open a package there to use the canvas without clicking it first.</li>
         <li><strong>Start fresh with Clean-Git defaults:</strong> Run <CommandRef id="ssisStudio.newProject" context="workbench" /> to create a solution or project, and <CommandRef id="ssisStudio.closeSolution" context="workbench" /> to return to the Start Page.</li>
         <li>In the default layout, <strong>Properties</strong> opens on the right with your first solution, project or package if the window is at least 860 pixels wide. You can leave it closed in your own layouts.</li>
         <li>Choose <strong>Favorite</strong> on a solution’s overview to pin it in Solution Explorer. A dot beside a favorite means it’s open. Tab into the row to change its color or alias or remove it from Favorites.</li>
