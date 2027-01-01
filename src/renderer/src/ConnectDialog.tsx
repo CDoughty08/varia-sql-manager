@@ -1857,8 +1857,12 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
     return map
   }, [unfilteredGroupedHistory])
   const ungroupedRows = groupedHistory.ungrouped
-  // Deduplicate Favorites out of Recent Connections so each server appears in one list and highlights once.
+  // Count folder favorites too, but leave each selectable, draggable connection in just one list.
   const favorite = ungroupedRows.filter(row => entryOf(row).favorite)
+  const favoriteFolders = groupedHistory.groups.map(({ folder, items }) => ({
+    folder, count: items.filter(row => entryOf(row).favorite).length
+  })).filter(group => group.count > 0)
+  const favoriteCount = favoriteFolders.reduce((total, group) => total + group.count, favorite.length)
   const recent = ungroupedRows.filter(row => entryOf(row).lastConnected && !entryOf(row).favorite).sort((a, b) => rowTime(b).localeCompare(rowTime(a)))
   // Saved with Save and not yet connected (a favorite is listed under Favorites); connecting moves it to Recent.
   const savedOnly = ungroupedRows.filter(row => entryOf(row).saved && !entryOf(row).lastConnected && !entryOf(row).favorite)
@@ -2364,7 +2368,11 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
               })}
               <div className={'connect-ungrouped-drop' + (folderDropTarget === 'ungrouped' ? ' connect-folder-drop-active' : '')}
                 onDragOver={belowFoldersDragOver} onDrop={belowFoldersDrop}>
-                <details open><Summary>Favorites ({favorite.length})</Summary>{profileRows(favorite, filterQuery && hasFavorites ? 'No matching favorite connections' : 'No favorite connections')}</details>
+                <details open>
+                  <Summary>Favorites ({favoriteCount})</Summary>
+                  {(favorite.length > 0 || !favoriteCount) && profileRows(favorite, filterQuery && hasFavorites ? 'No matching favorite connections' : 'No favorite connections')}
+                  {favoriteFolders.map(({ folder, count }) => <p className="connection-empty" key={folder.id}>In folder <bdi>{folder.name}</bdi> ({count})</p>)}
+                </details>
                 {savedOnly.length > 0 && <details open><Summary>Saved ({savedOnly.length})</Summary>{profileRows(savedOnly, '')}</details>}
                 <details open><Summary>Recent connections ({recent.length})</Summary>{profileRows(recent, filterQuery && hasRecent ? 'No matching recent connections' : 'No recent connections')}</details>
               </div>
