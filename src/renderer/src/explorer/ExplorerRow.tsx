@@ -181,7 +181,10 @@ function tooltipFacts(node: TreeNode, note?: string, backend: BackendStatus = 'r
  *  service's note on the node. */
 export function rowTooltip(node: TreeNode, note?: string, backend: BackendStatus = 'ready'): string {
   const name = [node.label, node.filtered && '(filtered)', serverConnectionStatus(node) ? shownSublabel(node) : node.sublabel, !node.lost && node.note?.label].filter(Boolean).join(' ')
-  return clip([displayText(name), ...tooltipFacts(node, note, backend)].join('\n'))
+  // A long project name and impersonated account can crowd the billing limit out of a clipped tooltip.
+  const text = displayText(name), facts = tooltipFacts(node, note, backend)
+  if (node.kind === 'server' && node.detail && text.length > explorerLimits.detail / 2) return clip([...facts, text].join('\n'))
+  return clip([text, ...facts].join('\n'))
 }
 /**
  * The row's accessible description: the tooltip without the name, which the accessible name already says (a title

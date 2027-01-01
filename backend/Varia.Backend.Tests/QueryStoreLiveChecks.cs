@@ -157,8 +157,9 @@ internal static class QueryStoreLiveChecks
             Window: "1h", Metric: "duration", Statistic: "avg", QueryId: sampleRow.QueryId));
         var planId = detail.Detail?.Plans.FirstOrDefault()?.PlanId ?? 0;
         check(detail is { Error: null, Detail.Plans.Count: >= 1 } && planId > 0
+            && DateTimeOffset.TryParse(detail.Detail.AsOf, out _)
             && detail.Detail.Plans[0].Executions == 2 && detail.Detail.Plans[0].AvgDurationMs > 0,
-            "Query Store detail returns SQL text, plan with exact executions=2, and intervals: " + detail.Error?.Message);
+            "Query Store detail returns server time, SQL text, plan with exact executions=2, and intervals: " + detail.Error?.Message);
         if (planId <= 0) return;
 
         var planXml = await client.Query(new QueryStoreQueryArgs(info.Id, Guid.NewGuid().ToString(), db, "planXml",

@@ -30,6 +30,7 @@ export default function SsisStudioGuide({ documentId }: GuideProps) {
         <li><strong>Password-protected projects:</strong> 3DES-CBC and AES-256-CBC projects auto-unlock silently from the OS credential store or stay inline in a non-blocking Locked state. Manage saved passwords with <CommandRef id="ssisStudio.manageVault" context="workbench" />.</li>
       </ul>
       <SsisCleanGitTreeVisual />
+      <p>If you trust the solution’s source, select <strong>Restricted Mode</strong> on the status bar and choose <strong>Trust Folder</strong>. You can also select the warning button on that solution’s row in Solution Explorer. Check the folder in the confirmation before granting trust.</p>
       <SsisTrustModeVisual />
     </>,
     design: <>
@@ -42,6 +43,8 @@ export default function SsisStudioGuide({ documentId }: GuideProps) {
       <p>Use <strong>Save</strong> on the package toolbar to include Data Flow changes. <strong>Save Data Flow</strong> saves the flow on screen and the one you edited in an open component editor. If Properties stays on another open package, use its footer to save changes to that package.</p>
       <p>In <strong>New Connection Manager</strong>, choose <strong>Package</strong> for <strong>Scope</strong> to save the connection in one package. Check the name beside the scope. <strong>Target Package</strong> starts on the active package in this project, or the first package if none is active here. You can choose another before saving.</p>
       <p>For a SQL Server connection manager, choose <strong>True</strong> for <strong>Encrypt Connection (TLS)</strong> and <strong>False</strong> for <strong>Trust Server Certificate</strong> to require encryption and check the server certificate. For older OLE DB connections, review these settings and save the connection manager again to apply them.</p>
+      <p>With <code>DontSaveSensitive</code> or <code>ServerStorage</code>, saving a connection can remove passwords from other connections in the same file. Check the list before you continue. Choose <strong>Cancel</strong> to leave the file unchanged.</p>
+      <p>To keep connection passwords after reopening a project, set <strong>ProtectionLevel</strong> in Project Properties to <code>EncryptSensitiveWithPassword</code> or <code>EncryptAllWithPassword</code>. Choose <strong>Save</strong>, enter the project password twice and select <strong>Encrypt and save connection passwords entered this session</strong> before choosing <strong>Encrypt &amp; Save</strong>.</p>
       <p>If SSIS cannot find a package connection saved with an older version of Varia, select it again in the Data Flow component editor and save the package. For Script Component, use <strong>Connections</strong>. Use <strong>Refresh Metadata</strong> on an OLE DB source before mapping columns so Varia can save the types needed by Derived Column and the destination.</p>
       <p>Drag <strong>ADO.NET Source</strong> or <strong>ADO.NET Destination</strong> onto the Data Flow. The canvas uses <strong>ADO NET</strong> without a dot so SSIS can load it. Set the connection and columns in Visual Studio before running the package.</p>
       <SsisToolboxAndSchemaVisual />
@@ -63,6 +66,7 @@ export default function SsisStudioGuide({ documentId }: GuideProps) {
       <p>When you close a solution, Varia asks before stopping its runs, including packages still starting. Choose <strong>Cancel</strong> to keep the solution open and let those packages continue.</p>
       <p>When you close a running package tab, choose <strong>Stop and Close</strong>, <strong>Keep Running and Close</strong> or <strong>Cancel</strong>. If you keep it running, output and the timeline continue to update. Look for the running or paused icon beside the package in Solution Explorer. To end the run without reopening its tab, right-click the package and choose <CommandRef id="ssisStudio.stopPackage" context="ssisStudio" />.</p>
       <p>If the Windows host stops repeatedly, choose <strong>Restart Windows Host</strong> on the Run Bar or in its <strong>More actions</strong> menu. Check the last run’s output before you run the package again. Restarting the host leaves the package stopped.</p>
+      <p>A Conditional Split condition that returns NULL follows its error setting. To continue to the next condition instead, use a check such as <code>!ISNULL(Amount) &amp;&amp; Amount &gt; 0</code>. When using OLE DB Destination Fast Load, choose a decimal target for exact values. SQL Server float and real columns store approximate values.</p>
       <SsisCrossPlatformExecutionVisual />
       <SsisRunAndGanttVisual />
     </>,

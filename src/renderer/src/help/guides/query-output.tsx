@@ -12,6 +12,7 @@ export default function QueryOutputGuide({ documentId }: GuideProps) {
     </>,
     arrange: <>
       <p>To read two queries side by side, open both tabs in the same group. Select the second and choose <CommandRef id="editor.splitRight" context="queryEditor" />. You can keep a grid visible in one group and inspect errors in the other. Click in a query’s output to make that query active.</p>
+      <p>You can also drag a tab onto a side of the docking compass to split the group. Switching between SQL and SSIS cancels the drag and leaves the tab where it was.</p>
       <p>For another monitor, use <CommandRef id="editor.moveToNewWindow" context="queryEditor" />. The query and output move together. On its tab, choose <CommandRef id="editor.moveToMainWindow" context="queryEditor" /> to bring both back.</p>
       <p>Use <CommandRef id="view.toggleOutputPosition" context="queryEditor" /> to switch between below and to the right of the editor. If the editor gets too narrow, output moves below until you widen it. A Cross-Engine query always shares one output below both dialects.</p>
       <p>Drag the divider to resize output, or focus it and press the arrow keys. Home minimizes the space for output and End maximizes it. Double-click the divider or press Enter to reset its size. Each query remembers its choice. The next query starts with the last position you chose. Varia also remembers separate sizes for output below and to the right.</p>
@@ -28,6 +29,7 @@ export default function QueryOutputGuide({ documentId }: GuideProps) {
     </>,
     release: <>
       <p>To keep a copy before you run the query again, choose <CommandRef id="output.saveResultsAs" context="resultsGrid" />. If Results is out of view when the save finishes, use <strong>Show results</strong> in the notification to return to that query while the original result is still available.</p>
+      <p>For a BigQuery result, select cells and use <CommandRef id="output.copyAsSqlInsert" context="resultsGrid" />. The statement keeps types such as JSON, arrays and structs. Check the destination table before running it. If a nested value is incomplete or unsupported, leave out the named column or convert it to a scalar in your query.</p>
       <p><CommandRef id="output.closeResult" context="resultsGrid" /> releases one result. Closing a table also closes its Pivot. <CommandRef id="output.closeResults" context="resultsGrid" /> releases the whole run’s results and keeps Messages. For a running BigQuery job, you may be asked whether to cancel the job or leave it running.</p>
       <p>Closing a query releases its output. <CommandRef id="window.planHistory" context="workbench" /> keeps retained plan snapshots for this window even after their query closes. Save any XML you need before closing or reloading the window.</p>
     </>

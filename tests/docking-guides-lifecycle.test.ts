@@ -8,9 +8,14 @@ const cleanups: (() => void)[] = []
 beforeEach(() => vi.useFakeTimers())
 afterEach(() => { cleanups.splice(0).forEach(cleanup => cleanup()); vi.useRealTimers() })
 
-function fixture(sizes?: DropSizes) {
+function fixture(sizes?: DropSizes, workspace?: 'sql' | 'ssis') {
   const root = document.createElement('div'), element = document.createElement('div')
-  root.append(element); document.body.append(root)
+  const workspaceLayer = document.createElement('div')
+  if (workspace) {
+    workspaceLayer.className = 'workspace-layer'
+    workspaceLayer.dataset.workspace = workspace
+  }
+  root.append(element); workspaceLayer.append(root); document.body.append(workspaceLayer)
   const rect = { x: 0, y: 0, width: 800, height: 600 }
   root.getBoundingClientRect = element.getBoundingClientRect = () => DOMRect.fromRect(rect)
   const moveTo = vi.fn(), source = { id: 'query-1', api: { moveTo } } as unknown as IDockviewPanel
@@ -27,7 +32,7 @@ function fixture(sizes?: DropSizes) {
   }
   const failed = vi.fn(), popOut = vi.fn(() => false), ended = vi.fn()
   const guides = new DockingGuides(api as unknown as DockviewApi, root, failed, popOut, ended, undefined, undefined, sizes)
-  cleanups.push(() => { guides.dispose(); root.remove() })
+  cleanups.push(() => { guides.dispose(); workspaceLayer.remove() })
   const layer = document.querySelector<HTMLElement>('.docking-guides')!
   const preview = layer.querySelector<HTMLElement>('.docking-preview')!
   const pointer = (type: string, buttons = 1, clientX = 400, clientY = 300) => new PointerEvent(type, { bubbles: true, pointerId: 1, clientX, clientY, buttons })
@@ -43,7 +48,7 @@ function fixture(sizes?: DropSizes) {
     return preventDefault
   }
   const resolve = () => guides.resolve({ event: pointer('pointerup', 0), zones: new Set(['center']), x: 400, y: 276, width: 800, height: 576 } as PositionResolverArgs)
-  return { root, group, source, moveTo, guides, api, failed, popOut, ended, layer, preview, pointer, start, drop, overlay, resolve }
+  return { workspaceLayer, root, group, source, moveTo, guides, api, failed, popOut, ended, layer, preview, pointer, start, drop, overlay, resolve }
 }
 
 describe('docking guide drag cleanup', () => {
@@ -127,6 +132,33 @@ describe('docking guide drag cleanup', () => {
     end()
     vi.runAllTimers()
     expect(cancelled).toEqual([1])
+  })
+
+  it.each(['sql', 'ssis'] as const)('ends a held tab drag when switching away from %s (UI-659)', async workspace => {
+    const f = fixture(undefined, workspace)
+    const cancelled = vi.fn()
+    window.addEventListener('pointercancel', cancelled)
+    cleanups.push(() => window.removeEventListener('pointercancel', cancelled))
+    f.start()
+    expect(f.layer.hidden).toBe(false)
+    f.root.dispatchEvent(f.pointer('pointermove'))
+    f.workspaceLayer.dataset.workspaceHidden = 'true'
+    await vi.runAllTimersAsync()
+    expect(f.layer.hidden).toBe(true)
+    expect(f.preview.hidden).toBe(true)
+    expect(cancelled).toHaveBeenCalledWith(expect.objectContaining({ pointerId: 1 }))
+    expect(f.ended).toHaveBeenCalledOnce()
+    window.dispatchEvent(f.pointer('pointerup', 0))
+    expect(f.drop()).toHaveBeenCalledOnce()
+    await vi.runAllTimersAsync()
+    expect(f.moveTo).not.toHaveBeenCalled()
+    expect(f.api.addGroup).not.toHaveBeenCalled()
+    expect(f.popOut).not.toHaveBeenCalled()
+    delete f.workspaceLayer.dataset.workspaceHidden
+    await vi.runAllTimersAsync()
+    expect(f.resolve()).toBeNull()
+    f.start()
+    expect(f.layer.hidden).toBe(false)
   })
 
   it('does not let a previous release clear a new drag of the same tab', () => {

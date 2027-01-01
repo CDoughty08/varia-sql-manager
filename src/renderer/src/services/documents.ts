@@ -217,10 +217,12 @@ export function settingsDocumentOptions(values: () => SettingsValues): Required<
   return {
     modelOptions: () => {
       const current = values()
+      const tabSize = current['textEditor.sql.tabSize'], insertSpaces = current['textEditor.sql.tabs'] === 'spaces'
       return {
-        tabSize: current['textEditor.sql.tabSize'],
-        indentSize: current['textEditor.sql.indentSize'],
-        insertSpaces: current['textEditor.sql.tabs'] === 'spaces',
+        tabSize,
+        // Keep outdent and formatting aligned with the tab stops used by Monaco's Tab command.
+        indentSize: insertSpaces ? current['textEditor.sql.indentSize'] : tabSize,
+        insertSpaces,
         bracketColorizationOptions: { enabled: current['textEditor.monaco.bracketPairColorization'], independentColorPoolPerBracketType: false }
       }
     },

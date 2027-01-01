@@ -17,6 +17,7 @@ internal static class TextChecks
     public static async Task RunAsync(Action<bool, string> check)
     {
         await Goldens(check);
+        BigQueryInsertErrors(check);
         BinaryExportChunks(check);
         PageViews(check);
         await Estimates(check);
@@ -29,6 +30,36 @@ internal static class TextChecks
         XmlCells(check);
         Descriptors(check);
         Allocation(check);
+    }
+
+    private static void BigQueryInsertErrors(Action<bool, string> check)
+    {
+        foreach (var (type, value, cut) in new[]
+        {
+            ("ARRAY<INT64>", "[1]", true), ("JSON", "{}", true), ("STRUCT<x INT64…", "{}", false),
+            ("ARRAY<INT64>", "[\"0); SELECT 1\"]", false), ("ARRAY<STRING>; SELECT 1", "[]", false),
+            ("STRUCT<a INT64>", "{\"b\":1}", false), ("RANGE<UNKNOWN>", "[1, 2)", false)
+        })
+        {
+            var builder = new PageBuilder(1, [WireKind.Text]);
+            builder.BeginRow();
+            builder.AppendText(value, cut);
+            builder.CommitRow();
+            var page = PageView.Parse(builder.Seal(), 1);
+            var writer = new ResultTextWriter(new ChunkedBuffer(256), TextOptions.Copy(true, false, "sqlInsert", "bigquery"),
+                [new("ProblemColumn", type, "text")]);
+            var refused = false;
+            try
+            {
+                writer.Header([0]);
+                writer.Row(page, 0, [0]);
+            }
+            catch (RequestException error)
+            {
+                refused = error.Code == "INVALID_PARAMS" && error.Message.Contains("ProblemColumn", StringComparison.Ordinal);
+            }
+            check(refused, "a malformed or truncated BigQuery INSERT value names its column");
+        }
     }
 
     private static void BinaryExportChunks(Action<bool, string> check)

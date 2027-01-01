@@ -20,6 +20,7 @@ internal static class SsisPropertiesChecks
         await CheckClosedPackagePropertiesAndSaveModesAsync(check, json);
         await CheckProjectPropertiesRoundTripAndUnknownXmlAsync(check, json);
         await CheckProtectionLevelCascadeAndFailClosedAsync(check, json);
+        await CheckConnectionPasswordsAsync(check, json);
         await CheckSearchCacheIsolationAndBoundsAsync(check, json);
     }
 
@@ -665,6 +666,116 @@ internal static class SsisPropertiesChecks
         {
             TryDeleteDir(dir);
         }
+    }
+
+    private static async Task CheckConnectionPasswordsAsync(Action<bool, string> check, JsonSerializerOptions json)
+    {
+        var dir = CreateTempDir("connection-passwords");
+        try
+        {
+            using var dispatcher = new SsisStudioDispatcher();
+            async Task<T> Send<T>(string method, object args) =>
+                (T)await dispatcher.DispatchAsync(method, JsonSerializer.SerializeToElement(args, json), json, CancellationToken.None);
+            var project = await Send<SsisStudioCreateProjectResult>("ssisStudio.createProject", new SsisStudioCreateProjectArgs(
+                dir, "Scope", "Project", "SQLServer2022", "DontSaveSensitive", CleanGitMode: true, SolutionName: "Scope"));
+            var session = project.SolutionSessionId;
+            var key = project.ProjectGuid;
+            var root = Path.GetDirectoryName(project.ProjectPath)!;
+            const string package = "Package.dtsx";
+            var pkgPath = Path.Combine(root, package);
+            var conPath = Path.Combine(root, "Shared.conmgr");
+            const string pkgSecret = "fixture;local";
+            const string projectSecret = "fixture;shared";
+            const string passphrase = "fixture-project-key";
+            const string connection = "Provider=MSOLEDBSQL.1;Data Source=localhost;User ID=fixture;";
+            foreach (var (scope, name, secret) in new[] { ("package", "Local", pkgSecret), ("project", "Shared", projectSecret) })
+            {
+                dispatcher.State.SetSecret(session, key, "connectionPassword", "draft", "Password", secret);
+                await Send<SsisStudioSaveConnectionResult>("ssisStudio.saveConnection", new SsisStudioSaveConnectionArgs(
+                    session, dir, project.ProjectPath, key, scope, name, "OLEDB", false, false, connection, [],
+                    PackageRelativePath: scope == "package" ? package : null, SecretSlotOwnerId: "draft"));
+            }
+            check(!File.ReadAllText(pkgPath).Contains(pkgSecret) && !File.ReadAllText(conPath).Contains(projectSecret),
+                "DontSaveSensitive keeps both connection passwords in the session");
+            object Change(string protectionLevel, bool includeSessionPasswords = false, string? confirmedPasswordRemoval = null) => new
+            {
+                solutionSessionId = session, rootPath = dir, project.ProjectPath, projectKey = key, protectionLevel,
+                password = protectionLevel == "DontSaveSensitive" ? null : passphrase, cascadeProtectionLevel = true,
+                includeSessionPasswords, confirmedPasswordRemoval
+            };
+            static string? Password(ConnectionManagerDocument doc) =>
+                SsisConnectionSecretHelper.ExtractPassword(doc.ConnectionString, doc.RawObjectData);
+            var crypto = (SsisPasswordCryptoProvider)dispatcher.State.PasswordCrypto;
+            var shared = ConnectionManagerSerializer.Parse(File.ReadAllText(conPath));
+            shared.RawObjectData!.Element(SsisNamespaces.Dts + "ConnectionManager")!
+                .SetAttributeValue(SsisNamespaces.Dts + "Password", "fixture-old");
+            File.WriteAllText(conPath, ConnectionManagerSerializer.Write(shared), new UTF8Encoding(false));
+            await Send<SsisStudioSaveProjectPropertiesResult>("ssisStudio.saveProjectProperties", Change("EncryptSensitiveWithPassword", true));
+            var pkgXml = File.ReadAllText(pkgPath);
+            var conXml = File.ReadAllText(conPath);
+            check(!pkgXml.Contains(pkgSecret) && !conXml.Contains(projectSecret),
+                "Protection upgrade never writes either password in clear text");
+            check(Password(DtsxSerializer.Parse(crypto.DecryptPackageXml(pkgXml, passphrase)).ConnectionManagers.Single()) == pkgSecret
+                && Password(ConnectionManagerSerializer.Parse(crypto.DecryptConnectionManagerXml(conXml, passphrase))) == projectSecret,
+                "Opting in encrypts the saved session passwords in their respective package and project managers");
+
+            async Task<string?> Ask(string method, object args)
+            {
+                try { await Send<object>(method, args); }
+                catch (RequestException ex) when (ex.Code == "SSIS_PASSWORD_REMOVAL") { return ex.Message; }
+                return null;
+            }
+            const string save = "ssisStudio.saveProjectProperties";
+            var projectBefore = File.ReadAllText(project.ProjectPath);
+            var downgrade = await Ask(save, Change("DontSaveSensitive"));
+            check(downgrade is not null && downgrade.Contains("Local") && downgrade.Contains("Shared")
+                && !downgrade.Contains("fixture") && File.ReadAllText(project.ProjectPath) == projectBefore
+                && File.ReadAllText(pkgPath) == pkgXml && File.ReadAllText(conPath) == conXml,
+                "Downgrading asks about package and project passwords before writing any members");
+            await Send<SsisStudioSaveProjectPropertiesResult>(save, Change("DontSaveSensitive", confirmedPasswordRemoval: downgrade));
+            await Send<SsisStudioSaveProjectPropertiesResult>(save, Change("EncryptAllWithPassword"));
+            check(Password(DtsxSerializer.Parse(crypto.DecryptPackageXml(File.ReadAllText(pkgPath), passphrase)).ConnectionManagers.Single()) is null
+                && Password(ConnectionManagerSerializer.Parse(crypto.DecryptConnectionManagerXml(File.ReadAllText(conPath), passphrase))) is null,
+                "Leaving the option unchecked keeps both passwords out of the encrypted files");
+
+            // Adding a manager rewrites the entire standalone package, including extension XML.
+            var path = Path.Combine(dir, "Inline.dtsx");
+            var inline = new DtsxPackage { ObjectName = "Inline", ProtectionLevel = SsisProtectionLevel.DontSaveSensitive };
+            foreach (var name in new[] { "Source", "Destination" })
+                inline.ConnectionManagers.Add(new ConnectionManagerDocument
+                {
+                    ObjectName = name, CreationName = "OLEDB", DtsId = Guid.NewGuid().ToString("B"),
+                    ConnectionString = connection + "Pwd=fixture-inline;"
+                });
+            var extension = new ConnectionManagerDocument { ObjectName = "Extension", CreationName = "CUSTOM", DtsId = Guid.NewGuid().ToString("B") };
+            extension.UnknownElements.Add(new XElement(SsisNamespaces.Dts + "Password", "fixture-inline"));
+            inline.ConnectionManagers.Add(extension);
+            var text = DtsxSerializer.Write(inline, DtsxSaveMode.CleanGit, stripSensitive: false);
+            File.WriteAllText(path, text, new UTF8Encoding(false));
+            check(text.Contains("fixture-inline"), "The standalone fixture contains inline credentials");
+            object Add(string? confirmedPasswordRemoval = null) => new
+            {
+                solutionSessionId = session, rootPath = dir, projectPath = path, projectKey = key, isStandalone = true,
+                scope = "package", packageRelativePath = "Inline.dtsx", name = "Files", creationName = "FILE",
+                delayValidation = false, retainSameConnection = false, connectionString = "fixture", propertyExpressions = Array.Empty<object>(),
+                confirmedPasswordRemoval
+            };
+            var warning = await Ask("ssisStudio.saveConnection", Add());
+            check(warning is not null && warning.Contains("Source") && warning.Contains("Destination") && warning.Contains("Extension")
+                && !warning.Contains("fixture-inline") && File.ReadAllText(path) == text,
+                "A save names all affected connections without writing or revealing passwords before consent");
+            if (warning is null) return;
+            check(await Ask("ssisStudio.saveConnection", Add("Source")) == warning && File.ReadAllText(path) == text,
+                "A changed list of connection names requires fresh approval");
+            var deleting = await Ask("ssisStudio.deleteConnection", new SsisStudioDeleteConnectionArgs(
+                session, dir, path, key, "package", IsStandalone: true, DtsId: inline.ConnectionManagers[0].DtsId));
+            check(deleting is not null && deleting.Contains("Destination") && !deleting.Contains("Source") && File.ReadAllText(path) == text,
+                "Deleting a package connection first warns about any sibling passwords the rewrite would strip");
+            await Send<SsisStudioSaveConnectionResult>("ssisStudio.saveConnection", Add(warning));
+            check(!File.ReadAllText(path).Contains("fixture-inline") && DtsxSerializer.Parse(File.ReadAllText(path)).ConnectionManagers.Count == 4,
+                "Only after consent does the save strip inline passwords and add the new connection");
+        }
+        finally { TryDeleteDir(dir); }
     }
 
     private static async Task CheckProtectionLevelCascadeAndFailClosedAsync(

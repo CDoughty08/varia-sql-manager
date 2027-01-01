@@ -3,6 +3,7 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CommandService } from '../src/renderer/src/core/commands'
+import { windowCloseContribution } from '../src/renderer/src/contributions/shell'
 import { modalOpen } from '../src/renderer/src/core/modal'
 import { createFakeShortcutsService } from '../src/renderer/src/core/ShortcutsService.fake'
 import { ShortcutsProvider } from '../src/renderer/src/core/ShortcutsContext'
@@ -22,6 +23,7 @@ import type { ResolvedTheme, ThemePreference, ThemeSummary } from '../src/shared
 import { resolveBuiltin } from '../src/shared/theme/resolve'
 import { stylesheetRules } from './fixtures/css-rules'
 import { deferred } from './fixtures/documents'
+import { workbenchFixture } from './fixtures/workbench'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -417,6 +419,69 @@ describe('OptionsDialog & PropertyGrid fixes (H25, M18, M24, P13b)', () => {
   const treeItem = (id: string) => host.querySelector<HTMLElement>(`[role="treeitem"][data-page="${id}"]`)!
   const footerButton = (name: string) => [...host.querySelectorAll<HTMLButtonElement>('button')].find(item => item.textContent?.trim() === name)
 
+  it('asks before closing the main window with an Options draft and resumes shutdown only after Discard Changes', async () => {
+    const { settings, updateSettings } = await mountOptions('queryExecution.sqlServer.general')
+    const input = host.querySelector<HTMLInputElement>('input[data-setting="queryExecution.executionTimeout"]')!
+    await act(async () => { setInputValue(input, '15') })
+    const value = workbenchFixture()
+    const commands = new CommandService({ state: () => value.context.getState(), modalOpen: () => true })
+    const closeRegistration = windowCloseContribution({ ...value, settings, commands }, () => null)
+    const close = () => commands.execute('window.close', undefined, 'menu')
+    try {
+      let first!: Promise<boolean>, repeated!: Promise<boolean>
+      await act(async () => { first = close(); repeated = close() })
+      expect(value.api.closeWindow).not.toHaveBeenCalled()
+      expect(footerButton('Keep Editing')).toBeDefined()
+      await act(async () => { footerButton('Keep Editing')!.click() })
+      await Promise.all([first, repeated])
+      expect(value.api.closeWindowCancelled).toHaveBeenCalledTimes(1)
+      expect(settings.dialog.getSnapshot().open).toBe(true)
+      expect(input.value).toBe('15')
+      expect(value.api.closeWindow).not.toHaveBeenCalled()
+
+      // A normal Options close may already have put the same question on screen.
+      await act(async () => { footerButton('Cancel')!.click() })
+      let second!: Promise<boolean>
+      await act(async () => { second = close() })
+      expect(value.api.closeWindow).not.toHaveBeenCalled()
+      await act(async () => { footerButton('Discard Changes')!.click() })
+      await second
+      expect(settings.dialog.getSnapshot().open).toBe(false)
+      expect(updateSettings).not.toHaveBeenCalled()
+      expect(value.api.closeWindow).toHaveBeenCalledTimes(1)
+    } finally {
+      closeRegistration.dispose()
+      commands.dispose()
+      value.dispose()
+    }
+  })
+
+  it('cancels a pending main-window close on further edits, a save in progress or a dialog unmount', async () => {
+    const saved = deferred<void>()
+    const { settings } = await mountOptions('queryExecution.sqlServer.general', {
+      updateSettings: async () => { await saved.promise; return { ok: false, error: 'Disk full.' } }
+    })
+    expect(settings.pendingOptions).toBe(false)
+    const input = host.querySelector<HTMLInputElement>('input[data-setting="queryExecution.executionTimeout"]')!
+    await act(async () => { setInputValue(input, '15') })
+    let decision!: boolean | Promise<boolean>
+    await act(async () => { decision = settings.confirmOptionsClose() })
+    expect(footerButton('Keep Editing')).toBeDefined()
+    await act(async () => { setInputValue(input, '25') })
+    expect(await decision).toBe(false)
+    expect(footerButton('Keep Editing')).toBeUndefined()
+    expect(input.value).toBe('25')
+    await act(async () => { footerButton('Apply')!.click() })
+    expect(await settings.confirmOptionsClose()).toBe(false)
+    await act(async () => { saved.resolve() })
+    expect(host.textContent).toContain('Disk full.')
+    await act(async () => { decision = settings.confirmOptionsClose() })
+    expect(footerButton('Keep Editing')).toBeDefined()
+    await act(async () => { root.render(null) })
+    expect(await decision).toBe(false)
+    expect(settings.pendingOptions).toBe(false)
+  })
+
   it('keeps Options open on a malformed environment rule until the field is corrected', async () => {
     const { settings, updateSettings } = await mountOptions('queryExecution.safety')
     const key = 'queryExecution.safety.customEnvironmentRules'
@@ -548,6 +613,25 @@ describe('OptionsDialog & PropertyGrid fixes (H25, M18, M24, P13b)', () => {
     // The old mark does not come back while a new value is typed.
     await act(async () => { setInputValue(keep(), '9999') })
     expect(keep().getAttribute('aria-invalid')).toBeNull()
+  })
+
+  it('keeps Indent Size for spaces and explains why Keep tabs disables it (UI-657)', async () => {
+    await mountOptions('textEditor.transactSql.tabs', { initialValues: { 'textEditor.sql.tabSize': 8, 'textEditor.sql.indentSize': 3 } })
+    const indent = () => host.querySelector<HTMLInputElement>('[data-setting="textEditor.sql.indentSize"]')!
+    const choose = (label: string) => act(async () => {
+      Array.from(host.querySelectorAll<HTMLButtonElement>('[role="radio"]')).find(button => button.textContent === label)!.click()
+    })
+    expect(indent().disabled).toBe(true)
+    expect(indent().getAttribute('aria-description')).toContain('Keep tabs')
+    expect(indent().getAttribute('aria-description')).toContain('Tab Size')
+    await choose('Insert spaces')
+    expect(indent().disabled).toBe(false)
+    expect(indent().value).toBe('3')
+    await act(async () => { setInputValue(indent(), '5') })
+    await choose('Keep tabs')
+    expect(indent().disabled).toBe(true)
+    await choose('Insert spaces')
+    expect(indent().value).toBe('5')
   })
 
   it('draws the Object Explorer pages like the other forms: bare switches, and limits with their unit', async () => {
@@ -1298,6 +1382,41 @@ describe('OptionsDialog & PropertyGrid fixes (H25, M18, M24, P13b)', () => {
     const wrap = stylesheetRules().filter(rule => rule.selector === '.shortcuts-mouse-wrap').flatMap(rule => rule.declarations)
     // A scroller that is not positioned does not contain its rows' absolutely positioned hidden texts.
     expect(wrap).toEqual(expect.arrayContaining([expect.objectContaining({ property: 'position', value: 'relative' }), expect.objectContaining({ property: 'overflow-y', value: 'auto' })]))
+  })
+
+  it.each(['environment.fontsAndColors', 'textEditor.monacoAdvanced'])('renders operator text and the draft ligature setting in %s (UI-650)', async page => {
+    const theme = resolveBuiltin('dark')
+    const operator = { foreground: '#abcdef', fontStyle: 'italic bold' }
+    await mountOptions(page, { activeTheme: { ...theme, syntax: { ...theme.syntax, operator } } })
+    const surface = () => host.querySelector<HTMLElement>('.options-sql-preview-code, .monaco-preview-surface')!
+    const check = (setting: 'on' | 'off') => {
+      expect(surface().style.fontFeatureSettings).toBe('"liga" ' + setting + ', "calt" ' + setting)
+      const operators = Array.from(surface().querySelectorAll('.sql-op'), element => element.textContent)
+      expect(operators).toContain('AND')
+      expect(operators).toContain('>=')
+      if (page === 'textEditor.monacoAdvanced') expect(operators).toContain('<>')
+      expect(surface().querySelector('.sql-op.sql-kw')).toBeNull()
+      const style = host.querySelector<HTMLElement>('.options-sql-preview')!.style
+      expect(style.getPropertyValue('--sql-op')).toBe(operator.foreground)
+      expect(style.getPropertyValue('--sql-op-weight')).toBe('700')
+      expect(style.getPropertyValue('--sql-op-style')).toBe('italic')
+    }
+    check('off')
+    if (page === 'environment.fontsAndColors') {
+      await act(async () => { treeItem('textEditor').click() })
+      await act(async () => { treeItem('textEditor.monacoAdvanced').click() })
+    }
+    await act(async () => { host.querySelector<HTMLElement>('[data-setting="textEditor.monaco.fontLigatures"]')!.click() })
+    if (page === 'environment.fontsAndColors') await act(async () => { treeItem(page).click() })
+    check('on')
+  })
+
+  it('resets custom operator typography with the other forced-color preview tokens (UI-650)', () => {
+    const forced = stylesheetRules().filter(rule => rule.at.includes('@media (forced-colors: active)'))
+    const reset = forced.find(rule => rule.selector.includes('.sql-kw') && rule.selector.includes('.sql-op'))
+    expect(reset?.declarations).toEqual(expect.arrayContaining([
+      { property: 'font-style', value: 'normal' }, { property: 'font-weight', value: '400' }
+    ]))
   })
 
   it('uses editorFontFamily, platform lineHeight, and theme syntax fontStyle in the live SQL previews (UI-293)', async () => {
