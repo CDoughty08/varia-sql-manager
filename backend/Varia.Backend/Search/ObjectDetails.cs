@@ -172,6 +172,14 @@ internal sealed class ObjectDetails
     /// <summary>The text ids the details name (type names and schemas): names, which a text swap must keep.</summary>
     public IEnumerable<int> TextIds() => typeName.Concat(typeSchema.Where(id => id >= 0)).Concat(sql?.Collation.Where(id => id >= 0) ?? []);
 
+    // SQL details carry one optional text id. For a column it is the collation, for a synonym
+    // it is sys.synonyms.base_object_name. Older indexes have no detail row for a synonym.
+    public string? SynonymTarget(int at, IReadOnlyList<object?> texts)
+    {
+        var item = Array.BinarySearch(typedAt, at);
+        return item >= 0 && sql?.Collation[item] is >= 0 and var path ? (string?)texts[path] : null;
+    }
+
     public TypedDetail? Typed(int at, IReadOnlyList<object?> texts)
     {
         var item = Array.BinarySearch(typedAt, at);
@@ -244,6 +252,9 @@ internal sealed class ObjectDetails
         public void SetTyped(int at, ushort type, short maxLength, byte precision, byte scale, short ordinal, TypedFlags flags,
             SqlColumnFlags status = 0, byte? generated = null, int collation = -1) =>
             typed.Add((at, type, maxLength, precision, scale, ordinal, (byte)flags, status, generated ?? 0, collation));
+
+        public void SetSynonymTarget(int at, ushort nvarchar, int path) =>
+            typed.Add((at, nvarchar, 0, 0, 0, 0, 0, 0, 0, path));
 
         /// <summary>Starts the column list of the index or key at <paramref name="at"/> (with the table a foreign key references, or
         /// -1); its columns follow through <see cref="AddKeyColumn"/>. Answers the key's item, which a key sharing its columns names.</summary>

@@ -4,6 +4,7 @@ import { platforms } from '../src/shared/commands/keybindings'
 import type { ApiResult, DatabaseInfo } from '../src/shared/contracts'
 import { databaseItems, noDefaultDataset } from '../src/renderer/src/contributions/query'
 import { CommandHistory, historyKey } from '../src/renderer/src/quickinput/history'
+import { registerSsisCanvasController, type SsisCanvasCommandHandler } from '../src/renderer/src/ssis-studio/canvas/canvas-registry'
 import { QuickInputService, quickInputLimits, type QuickPickItem, type QuickPickOptions } from '../src/renderer/src/quickinput/QuickInputService'
 import { objectRow, seeAllObjects } from '../src/renderer/src/contributions/palette'
 import { quickSearchHits, quickSearchId } from '../src/renderer/src/search/ObjectSearchService'
@@ -527,6 +528,83 @@ function palette(options: Parameters<typeof workbenchFixture>[0] = {}) {
 }
 
 describe('command palette', () => {
+  it('requires a shown package for SSIS canvas commands and routes Execute and Stop to that package only (UI-658)', async () => {
+    const { key, view, workspace, ssisStudio, ssisDocuments, commands, quickInput } = palette()
+    workspace.switchTo('ssis')
+    vi.spyOn(ssisStudio.context, 'getSnapshot').mockReturnValue({ solutionOpen: true, trusted: true, hasDirty: false })
+    vi.spyOn(ssisStudio, 'activeProjectId').mockReturnValue('proj')
+    vi.spyOn(ssisStudio, 'projectById').mockReturnValue({ id: 'proj', state: 'loaded' } as ReturnType<typeof ssisStudio.projectById>)
+    // Another group's controller can still be mounted and running when Project.params has focus.
+    const otherStop = vi.fn()
+    cleanups.push(registerSsisCanvasController({ packageId: 'other', isRunning: () => true, stopExecution: otherStop } as unknown as SsisCanvasCommandHandler))
+    ssisDocuments.openProjectParams('proj', 'Project', 'sol')
+    await key('workbench.showCommands')
+    const item = (id: CommandId) => view().rows.find(row => row.item.id === id)?.item
+    const canvas = view().rows.filter(row => row.item.id.startsWith('ssisCanvas.'))
+    expect(canvas.length).toBeGreaterThanOrEqual(14)
+    for (const { item } of canvas) expect(item, item.id).toMatchObject({ disabled: true, disabledHint: 'Open a package first.' })
+    for (const id of ['ssisStudio.newPackage', 'ssisStudio.addExistingPackage'] as const) {
+      expect(item(id)).toBeDefined()
+      expect(item(id)?.disabled).toBeFalsy()
+    }
+    quickInput.hide('cancel')
+    expect(await key('ssisCanvas.stopExecution')).toBe(false)
+    expect(otherStop).not.toHaveBeenCalled()
+
+    let running = false
+    const runPackage = vi.fn(() => { running = true }), stopExecution = vi.fn(() => { running = false })
+    ssisDocuments.openPackage({ id: 'pkg', name: 'Load.dtsx' })
+    const unavailable = registerSsisCanvasController({
+      packageId: 'pkg', isReady: () => false, isRunning: () => running, runPackage, stopExecution
+    } as unknown as SsisCanvasCommandHandler)
+    try {
+      await key('workbench.showCommands')
+      expect(item('ssisCanvas.runPackage')).toMatchObject({ disabled: true, disabledHint: 'The package designer is unavailable.' })
+      quickInput.hide('cancel')
+      expect(await key('ssisCanvas.runPackage')).toBe(false)
+      expect(runPackage).not.toHaveBeenCalled()
+      running = true
+      expect(await key('ssisCanvas.stopExecution')).toBe(true)
+      expect(running).toBe(false)
+    } finally { unavailable() }
+    for (const packageId of ['pkg', 'df:pkg']) {
+      const unregister = registerSsisCanvasController({ packageId, isRunning: () => running, runPackage, stopExecution } as unknown as SsisCanvasCommandHandler)
+      try {
+        await key('workbench.showCommands')
+        expect(item('ssisCanvas.runPackage')?.disabled).toBeFalsy()
+        expect(item('ssisCanvas.stopExecution')).toMatchObject({ disabled: true, disabledHint: 'The active package is not running.' })
+        quickInput.hide('cancel')
+        expect(await key('ssisCanvas.runPackage')).toBe(true)
+        expect(running).toBe(true)
+        expect(commands.isEnabled('ssisCanvas.runPackage')).toBe(false)
+        expect(await key('ssisCanvas.stopExecution')).toBe(true)
+        expect(running).toBe(false)
+        expect(otherStop).not.toHaveBeenCalled()
+      } finally { unregister() }
+    }
+  })
+
+  it('names tab navigation and its disabled hints for the active workspace (UI-661)', async () => {
+    const { key, row, quickInput, workspace, ssisDocuments } = palette()
+    workspace.switchTo('ssis')
+    await key('workbench.showCommands')
+    expect(row('View: Go to Tab 1')?.item.disabledHint).toBe('Open a tab first.')
+    expect(row('View: Go to Last Tab')?.item.disabledHint).toBe('Open a tab first.')
+    quickInput.hide('cancel')
+    ssisDocuments.openProjectParams('proj', 'Project', 'sol')
+    await key('workbench.showCommands')
+    for (const title of ['Next Tab', 'Previous Tab', 'Move Tab Left', 'Move Tab Right']) {
+      expect(row('View: ' + title)?.item.disabledHint).toBe('Open a second tab first.')
+    }
+    expect(row('View: Go to Tab 1')?.item.disabled).toBeFalsy()
+    expect(row('View: Go to Tab 8')?.item.disabledHint).toBe('Open 8 tabs first.')
+    quickInput.hide('cancel')
+    workspace.switchTo('sql')
+    await key('workbench.showCommands')
+    expect(row('View: Go to Query 1')?.item.disabledHint).toBe('Open a query first.')
+    expect(row('View: Move Query Right')?.item.disabledHint).toBe('Open a second query first.')
+  })
+
   it('opens on F1 with every palette command, its key, and why it is unavailable', async () => {
     const { key, view, labels, row, context, quickInput } = palette()
     expect(context.getState().quickInputVisible).toBe(false)

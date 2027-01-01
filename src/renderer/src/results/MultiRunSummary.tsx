@@ -1,11 +1,12 @@
 import { memo, useCallback, useSyncExternalStore } from 'react'
 import { processedFact } from '../../../shared/bigquery/cost'
-import type { MultiQueryMode, MultiQueryTargetPhase, QueryMultiStatus } from '../../../shared/contracts'
+import type { MultiQueryMode, QueryMultiStatus } from '../../../shared/contracts'
 import type { IconId } from '../../../shared/icons'
 import { useTicker } from '../core/useTicker'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import EnvironmentTag from '../EnvironmentTag'
 import Icon from '../Icon'
+import { displayTargetPhase, successfulTargetCount, type MultiTargetDisplayPhase } from './multi-results-contract'
 import type { MultiTargetLiveState, TabResults } from './ResultsService'
 import { cancelingLabel, formatCount, formatDuration, formatElapsed, multiRowsText, plural } from './status'
 import { useCanceling } from './use-canceling'
@@ -45,7 +46,7 @@ export function multiOutcomeInfo(tab: Pick<TabResults, 'status' | 'closedFrom' |
 }
 
 /** Display label, semantic tone, and icon for a target's live or terminal execution phase. */
-export function targetPhaseInfo(phase: MultiQueryTargetPhase): { readonly label: string; readonly tone: MultiTone; readonly icon: IconId; readonly spin?: true } {
+export function targetPhaseInfo(phase: MultiTargetDisplayPhase): { readonly label: string; readonly tone: MultiTone; readonly icon: IconId; readonly spin?: true } {
   switch (phase) {
     case 'pending': return { label: 'Pending', tone: 'muted', icon: 'circle-outline' }
     case 'preflight': return { label: 'Pre-flight', tone: 'running', icon: 'loading', spin: true }
@@ -55,6 +56,7 @@ export function targetPhaseInfo(phase: MultiQueryTargetPhase): { readonly label:
     case 'rollingBack': return { label: 'Rolling back', tone: 'warn', icon: 'loading', spin: true }
     case 'committed': return { label: 'Committed', tone: 'ok', icon: 'pass' }
     case 'succeeded': return { label: 'Succeeded', tone: 'ok', icon: 'pass' }
+    case 'completedWithErrors': return { label: 'Completed with errors', tone: 'warn', icon: 'warning' }
     case 'rolledBack': return { label: 'Rolled back', tone: 'warn', icon: 'discard' }
     case 'commitInDoubt': return { label: 'Commit in doubt', tone: 'err', icon: 'error' }
     case 'failed': return { label: 'Failed', tone: 'err', icon: 'error' }
@@ -127,7 +129,7 @@ function MultiRunSummary({ tabId, tab, active = false, compact = false, onSelect
     : tab.multiSummary?.elapsedMs ?? Math.max(0, (tab.endedAt ?? tab.startedAt) - tab.startedAt)
   const elapsedText = tab.status === 'running' ? formatElapsed(elapsedMs) : formatDuration(elapsedMs)
   const bytesProcessed = aggregateBytesProcessed(multi.targets)
-  const succeededCount = multi.targets.filter(target => target.phase === 'committed' || target.phase === 'succeeded').length
+  const succeededCount = successfulTargetCount(multi.targets)
   const rolledBackPreview = hasRolledBackPreviewRows(tab)
   const hasCommittedOrInDoubt = multi.status === 'partialFailure'
     || multi.status === 'commitInDoubt'
@@ -207,7 +209,8 @@ function MultiRunSummary({ tabId, tab, active = false, compact = false, onSelect
 
     <div className="multi-summary-cards" role="list" aria-label="Server execution status">
       {multi.targets.map((target, index) => {
-        const phase = targetPhaseInfo(target.phase)
+        const displayPhase = displayTargetPhase(target)
+        const phase = targetPhaseInfo(displayPhase)
         const normalizedEnv = normalizeMultiEnvironment(target.environment)
         const setCount = setsByTarget.get(target.targetKey) ?? 0
         const canJumpLine = target.errorLine !== undefined && queries.sourceLine(tabId, tab.queryId, target.errorLine, target.provider) !== undefined
@@ -218,11 +221,11 @@ function MultiRunSummary({ tabId, tab, active = false, compact = false, onSelect
         if (target.elapsedMs > 0 || tab.status !== 'running') facts.push(formatDuration(target.elapsedMs))
         if (target.bytesProcessed !== undefined) facts.push(processedFact(target.bytesProcessed, prices))
 
-        return <article key={target.targetKey} className="multi-target-card" role="listitem" data-phase={target.phase} data-tone={phase.tone} data-target-key={target.targetKey}>
+        return <article key={target.targetKey} className="multi-target-card" role="listitem" data-phase={displayPhase} data-tone={phase.tone} data-target-key={target.targetKey}>
           <div className="multi-target-head">
             <span className="multi-target-dot" data-target-color={index % 6} aria-hidden="true" />
             <strong className="multi-target-label" title={target.label}>{target.label}</strong>
-            <span className="multi-phase-pill" data-phase={target.phase} data-tone={phase.tone}>
+            <span className="multi-phase-pill" data-phase={displayPhase} data-tone={phase.tone}>
               <Icon name={phase.icon} spin={phase.spin} />
               <span>{phase.label}</span>
             </span>

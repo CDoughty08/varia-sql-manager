@@ -100,6 +100,21 @@ internal static class ServerLogChecks
 
     private static async Task ReaderAsync(Action<bool, string> check)
     {
+        var filtered = new ServerLogReader(new([0], Text: "NoSuchLine"))
+        {
+            Reader = Fake([], [], (statement, _, _) => statement.Id == "serverErrorLog" ? AgentReader.NoResultSet(statement) : null)
+        };
+        var empty = await filtered.ReadAsync(null!, LiveSql.UncommittedPrologue, Due(), null, CancellationToken.None);
+        check(empty.Sampled && empty.Errors.Count == 0 && empty.Tables[0].Rows.Count == 0,
+            "ServerLog stays live when xp_readerrorlog returns no result set for a search");
+        var mixed = new ServerLogReader(new([0, 1]))
+        {
+            Reader = Fake([], [], (statement, archive, _) => statement.Id == "serverErrorLog" && archive == 1 ? AgentReader.NoResultSet(statement) : null)
+        };
+        var combined = await mixed.ReadAsync(null!, LiveSql.UncommittedPrologue, Due(), null, CancellationToken.None);
+        check(combined.Sampled && combined.Errors.Count == 0 && combined.Tables[0].Rows.Count == 4,
+            "ServerLog keeps Current when an empty archive returns no result set");
+
         var spec = LiveCatalog.Current.Probes[ServerLogReader.ReadProbe];
         var ran = new List<string>();
         var searches = new List<object?>();

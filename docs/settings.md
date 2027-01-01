@@ -245,8 +245,8 @@ Sections: **Tab**.
 
 | Section | Setting key | Label | Type and bounds | Default | Platforms | Applies | What it changes |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Tab | `textEditor.sql.tabSize` | Tab Size | Integer 1–60 | 4 | All | At once | The number of columns a tab character takes. |
-| Tab | `textEditor.sql.indentSize` | Indent Size | Integer 1–60 | 4 | All | At once | The number of columns Tab and automatic indentation indent by. |
+| Tab | `textEditor.sql.tabSize` | Tab Size | Integer 1–60 | 4 | All | At once | The number of columns between tab stops. With Keep tabs, Tab inserts a tab character and moves to the next stop. |
+| Tab | `textEditor.sql.indentSize` | Indent Size | Integer 1–60 | 4 | All | At once | The number of columns per indent with Insert spaces. Keep tabs uses Tab Size instead and remembers this value for Insert spaces. Grayed unless `textEditor.sql.tabs` is Insert spaces. |
 | Tab | `textEditor.sql.tabs` | Tab Characters | One of `spaces` (Insert spaces), `tabs` (Keep tabs) | Keep tabs | All | At once | Whether Tab and indentation insert spaces or tab characters. The indentation already in a query is not detected. |
 
 ### Text Editor › GoogleSQL › General

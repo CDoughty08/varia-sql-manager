@@ -19,7 +19,8 @@ is **hot**; one only on disk is **cold**.
 | Listing | SQL Server's catalog listing (`Extra`, `SqlListing`, up to 32 MiB per database) | Cold once written. Only a selective re-read uses it, after a fingerprint mismatch |
 
 - **SQL Server column and key metadata** lives in Children range 2. The optional `SqlMetadataFlag` in the
-  unit flags extends both saved layouts after the key-column arrays. Each typed entry adds a collation text id,
+  unit flags extends both saved layouts after the key-column arrays. Each typed entry adds a text id
+  (column collation or synonym target from `sys.synonyms.base_object_name`),
   column status and generation code. Each key or index adds a status byte. The loader checks and charges these arrays
   before exposing the [editor metadata](object-search.md#editor-metadata). A cache without this extension yields
   unknown values. A change to the SQL batch version forces a whole database read and changes the shared resource key.
@@ -1418,9 +1419,11 @@ With one writer, nothing in the store is shared between processes.
     binding's `Closing` and epoch, `suspensions`, and a reset count that `Reset` raises (it is also called outside
     `Suspend`, by `SqlService.ClearPoolsFor` for a restore or a freed database), so a close, refresh, reset or
     suspension during the wait answers STALE or BUSY, never TIMEOUT. The pre-pass only warms index tiers, which no
-    provider owns, so a provider switch meanwhile changes nothing it did. Synonyms need nothing more: completion and
-    hover list a synonym as an object of its own database and never resolve `base_object_name`
-    (`TsqlCompletionService.cs`), so a synonym into another database names no tier of it. In this order:
+    provider owns, so a provider switch meanwhile changes nothing it did. For column completion and hover, `ResolveSynonym` in
+    `TsqlCompletionService.cs` follows one indexed `base_object_name` to an unambiguous table, view or table-valued
+    function. The target can be in another database on the same server. If its names or children are cold, the
+    lookup records the missing tiers in `DiscoveredCold`. Both requests queue those loads after releasing the
+    document lock and index leases, so the current request does not wait for a newly discovered target. In this order:
     - the request registers its token in the document's pending set before it waits, under the service's `gate` and
       refused once `document.Closing` is set, and `CloseAsync`, `RefreshAsync`, `Dispose` and `Reset` cancel that set
       wherever they cancel `Active`. A newer completion doesn't cancel a waiting hover;

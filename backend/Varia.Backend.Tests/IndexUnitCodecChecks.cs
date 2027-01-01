@@ -135,7 +135,8 @@ internal static class IndexUnitCodecChecks
         ("a BigQuery dataset", IndexUnitKind.Dataset, world => Task.FromResult(Dataset(world, DatasetEntries()))),
         ("a BigQuery dataset read without columns", IndexUnitKind.Dataset, world => Task.FromResult(Dataset(world, DatasetEntries(), children: false))),
         ("a BigQuery dataset read without definitions", IndexUnitKind.Dataset, world => Task.FromResult(Dataset(world, DatasetEntries(), definitions: false))),
-        ("a BigQuery dataset read by the bulk path", IndexUnitKind.Dataset, world => Task.FromResult(Dataset(world, BulkEntries())))
+        ("a BigQuery dataset read by the bulk path", IndexUnitKind.Dataset, world => Task.FromResult(Dataset(world, BulkEntries()))),
+        ("a database with synonyms", IndexUnitKind.Database, world => TsqlCompletionChecks.ReadSalesWithArchiveAsync(world.Pool))
     ];
 
     // ---- Round trips ----
@@ -215,6 +216,11 @@ internal static class IndexUnitCodecChecks
                     && fileWorld.Pool.Stats == codecWorld.Pool.Stats && fromCodec.Value.Table.TextsTiered && IndexTiers.Problem(fromCodec.Value.Table, fromCodec.Value.Facts) is null,
                     $"{name} decoded {(children ? "whole" : "without children")} is the unit the file loads, charged the same ({codecWorld.Budget.Used} against {fileWorld.Budget.Used})"
                     + (fromFile.Value is null || fromCodec.Value is null ? $": {fromFile.Problem} {fromCodec.Problem}" : Difference(Dump(fromFile.Value), Dump(fromCodec.Value))));
+                for (var at = 0; at < table.NamesCount; at++)
+                    if (table.SynonymTarget(at) is { } target)
+                        check(fromFile.Value?.Table.SynonymTarget(at) == (children ? target : null)
+                            && fromCodec.Value?.Table.SynonymTarget(at) == (children ? target : null),
+                            "synonym targets survive both saved layouts only when children are loaded");
                 if (fromFile.Value is not null) fileWorld.Connection.Abandon(fromFile.Value);
                 if (fromCodec.Value is not null) codecWorld.Connection.Abandon(fromCodec.Value);
                 check(fileWorld.Empty && codecWorld.Empty, $"{name}'s file and codec loads give everything back");

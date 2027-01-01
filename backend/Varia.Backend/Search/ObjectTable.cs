@@ -203,7 +203,8 @@ internal sealed class ObjectTable
     }
 
     /// <summary>The type of the column, parameter or scalar function at <paramref name="at"/>, or null.</summary>
-    public TypedDetail? Typed(int at) => details?.Typed(at, texts);
+    public TypedDetail? Typed(int at) => Kind(at) == "synonym" ? null : details?.Typed(at, texts);
+    public string? SynonymTarget(int at) => Kind(at) == "synonym" ? details?.SynonymTarget(at, texts) : null;
 
     /// <summary>The columns of the index or key at <paramref name="at"/> (empty when it has none).</summary>
     public KeyColumn[] KeyColumns(int at) => details?.Keys(at) ?? [];

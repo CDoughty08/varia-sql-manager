@@ -361,6 +361,10 @@ describe('Hot Exit session.json v5 — multi-solution SSIS workspaces & tabs', (
     const handle = { canonicalRoot: root, kind: 'solution' as const }
     expect(await validateRestoredSsisDocument(handle, { kind: 'package', projectRelativePath: 'ProjA/ProjA.dtproj', relativePath: 'Main.dtsx' })).toBe(true)
     expect(await validateRestoredSsisDocument(handle, { kind: 'script', projectRelativePath: 'ProjA/ProjA.dtproj', relativePath: 'ProjA/Scripts/ST_1' })).toBe(true)
+    expect(await validateRestoredSsisDocument(handle, {
+      kind: 'script', projectRelativePath: 'ProjA/ProjA.dtproj', relativePath: 'ProjA/Scripts/ST_1',
+      scriptTarget: { packageRelativePath: '../Outside/Secret.dtsx', targetId: 'task' }
+    })).toBe(false)
     expect(await validateRestoredSsisDocument(handle, { kind: 'package', projectRelativePath: '../Outside/Bad.dtproj', relativePath: 'Secret.dtsx' })).toBe(false)
 
     // Symlink escape check (skip gracefully if unprivileged Windows refuses symlink creation)
@@ -578,6 +582,63 @@ describe('Hot Exit session.json v5 — multi-solution SSIS workspaces & tabs', (
     expect(toasts[0]).toContain('DeletedPkg.dtsx')
     expect(toasts[0]).toContain('Secret.dtsx')
     expect(toasts[0]).toContain('locked project')
+  })
+
+  it.each([
+    ['scriptTask', false], ['scriptComponent', false], ['scriptTask', true]
+  ] as const)('restores the current %s title and package actions for the same source only, standalone %s (UI-675)', async (kind, standalone) => {
+    const solutionId = randomUUID(), projectId = randomUUID(), packageId = randomUUID()
+    const sourcePath = 'Scripts/ST_01ad86cb', targetId = kind === 'scriptTask' ? '{TASK}' : 'Package\\Flow\\Transform'
+    const pkg = { id: packageId, name: 'Import.dtsx', relativePath: 'ETL/Import.dtsx' }
+    const project = { id: projectId, state: 'loaded', relativePath: 'P/P.dtproj', packages: [pkg] }
+    const solution = (standalone ? {
+      solutionId, kind: 'standalone', canonicalPath: '/work/ETL/Import.dtsx', standalonePackage: pkg, projects: new Map()
+    } : {
+      solutionId, kind: 'solution', canonicalPath: '/work/Example.sln',
+      projects: new Map([[projectId, { handle: { isExternal: false }, relativePath: project.relativePath, summary: project }]])
+    }) as unknown as OpenSolutionRecord
+    const handleId = standalone ? packageId : projectId
+    const saved = resolveSsisSessionWrite(new Map([[solutionId, solution]]), solutionId, {
+      keepAllSsisWorkspaces: true,
+      ssisDocuments: [{ kind: 'script', solutionId, projectId: handleId, scriptSessionId: 'session' }]
+    }, () => ({ projectId: handleId, packageId, targetId, sourcePath }))
+    const record = encodeSession({ documents: [], activeIndex: -1, ...saved }).record
+    const nextPackage = { ...pkg, id: randomUUID() }, nextProject = { ...project, id: randomUUID(), packages: [nextPackage] }
+    const currentProject = standalone ? {} : { projectId: nextProject.id }
+    const snapshot = {
+      ...emptySsisWorkspace('win32'), solutionId: randomUUID(), kind: solution.kind,
+      ...(standalone ? { standalonePackage: nextPackage } : { projects: [nextProject] })
+    } as unknown as SsisWorkspaceSnapshot
+    const restore = async (currentSource: string) => {
+      const openScript = vi.fn(async () => ({ id: 'script' } as never))
+      const inspectScriptTarget = vi.fn(async () => ({
+        kind, targetId, externalized: true, sourcePath: currentSource, displayName: 'Current Name'
+      } as never))
+      await restoreSsisSession({
+        ssisWorkspaces: [{ name: 'Example', kind: solution.kind, token: 'restored' }], ssisDocuments: record.ssisDocuments
+      }, {
+        ssisStudio: {
+          restoreSessionToken: async () => ({ status: 'restored', snapshot }),
+          inspectScriptTarget,
+          setRestoringWorkspaceName: vi.fn(), refreshSideLists: vi.fn(), setActiveSolution: vi.fn(),
+          refreshConnections: vi.fn(), getRestoreSeq: () => 1, bumpRestoreSeq: vi.fn()
+        },
+        ssisDocuments: {
+          openScript, markAutoOverviewSuppressed: vi.fn(), openOverview: vi.fn(), openPackage: vi.fn(),
+          openConnections: vi.fn(), openProjectParams: vi.fn(), openEnvMatrix: vi.fn(), setPinned: vi.fn(), activate: vi.fn()
+        }
+      })
+      expect(inspectScriptTarget).toHaveBeenCalledWith({ ...currentProject, packageId: nextPackage.id, targetId })
+      return openScript
+    }
+    expect(await restore(sourcePath)).toHaveBeenCalledWith({
+      solutionId: snapshot.solutionId, ...currentProject, packageId: nextPackage.id,
+      targetId, sourcePath, kind, scriptName: 'Current Name', packageName: nextPackage.name, activate: false
+    })
+    expect(await restore('Scripts/NewTask')).toHaveBeenCalledWith({
+      solutionId: snapshot.solutionId, ...currentProject, ...(standalone && { packageId: nextPackage.id }), sourcePath, activate: false
+    })
+    expect(JSON.stringify(record.ssisDocuments)).not.toContain(packageId)
   })
 
   it('delayed SsisStudioService.hydrate() and background onWorkspaceChanged preserve restoreSeq and do not abort group restore or wipe reopened solutions', async () => {

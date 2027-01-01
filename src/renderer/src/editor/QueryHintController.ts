@@ -1314,7 +1314,10 @@ export class QueryHintController implements Disposable {
     const current = binding && facts && facts === this.service.get(binding.model, slot) && facts.version === binding.model.getVersionId()
     const limited = current && facts.items.length > this.deps.settings.getSnapshot().values['textEditor.queryHints.maxItems']
     const reason = current ? facts.reasons[0] : undefined
-    const message = limited ? 'This analysis exceeds Maximum Items to Display in Query Hints options.' : reason && inspectionReason[reason]
+    const analysis = limited ? 'This analysis exceeds Maximum Items to Display in Query Hints options.' : reason && inspectionReason[reason]
+    const message = binding && this.deps.runs?.unverifiedSession(binding.id)
+      ? [analysis, 'After-run hints are unavailable because an earlier command may have changed this SQL session. Run the query in a new tab to start a fresh session.'].filter(Boolean).join(' ')
+      : analysis
     if (!view?.inspect()) {
       onMissing?.(slot.layoutLimited ? 'The query hint cache is full. Close another editor and try again.' : message)
       return false

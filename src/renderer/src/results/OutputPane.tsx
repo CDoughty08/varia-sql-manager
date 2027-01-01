@@ -1,6 +1,7 @@
 import { Fragment, memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type ComponentProps, type CSSProperties, type FocusEvent, type KeyboardEvent, type ReactNode, type RefObject } from 'react'
 import { dismissOutput, focusedOutputOwner, focusOutput, focusQuery } from '../contributions/output-focus'
 import { lostHint } from '../query-context'
+import { successfulTargetCount } from './multi-results-contract'
 import { hasBigQueryPlan, hasResultsView, plansOf } from './output-view'
 export { hasResultsView, outputViewOf } from './output-view'
 import BigQueryPlanViewer from '../bigquery/BigQueryPlanViewer'
@@ -62,7 +63,7 @@ function summaryStart(run: EndedRun): SummaryRoom {
   return roomOf(outcome, facts.slice(0, 1))
 }
 function multiCounts(run: EndedRun): string[] {
-  const targets = run.multi!.targets, okCount = targets.filter(target => target.phase === 'committed' || target.phase === 'succeeded').length
+  const targets = run.multi!.targets, okCount = successfulTargetCount(targets)
   return [`${formatCount(okCount)}/${formatCount(targets.length)} ${plural(targets.length, 'server')}`, multiRowsText(run)]
 }
 /** The room a run's summary asks for beside the results tools: that of the longest usual outcome and its rows, so no tool

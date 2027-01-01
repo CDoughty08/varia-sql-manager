@@ -615,6 +615,25 @@ describe('OptionsDialog & PropertyGrid fixes (H25, M18, M24, P13b)', () => {
     expect(keep().getAttribute('aria-invalid')).toBeNull()
   })
 
+  it('keeps Indent Size for spaces and explains why Keep tabs disables it (UI-657)', async () => {
+    await mountOptions('textEditor.transactSql.tabs', { initialValues: { 'textEditor.sql.tabSize': 8, 'textEditor.sql.indentSize': 3 } })
+    const indent = () => host.querySelector<HTMLInputElement>('[data-setting="textEditor.sql.indentSize"]')!
+    const choose = (label: string) => act(async () => {
+      Array.from(host.querySelectorAll<HTMLButtonElement>('[role="radio"]')).find(button => button.textContent === label)!.click()
+    })
+    expect(indent().disabled).toBe(true)
+    expect(indent().getAttribute('aria-description')).toContain('Keep tabs')
+    expect(indent().getAttribute('aria-description')).toContain('Tab Size')
+    await choose('Insert spaces')
+    expect(indent().disabled).toBe(false)
+    expect(indent().value).toBe('3')
+    await act(async () => { setInputValue(indent(), '5') })
+    await choose('Keep tabs')
+    expect(indent().disabled).toBe(true)
+    await choose('Insert spaces')
+    expect(indent().value).toBe('5')
+  })
+
   it('draws the Object Explorer pages like the other forms: bare switches, and limits with their unit', async () => {
     await mountOptions('objectExplorer.commands')
     const memory = host.querySelector<HTMLInputElement>('input[data-setting="objectExplorer.search.memoryLimitMiB"]')!
