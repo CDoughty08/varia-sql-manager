@@ -44,10 +44,11 @@ function setup() {
   let ids = 0
   const notify = vi.fn<(message: string) => void>()
   const databaseState = vi.fn<(connectionId: string, database: string, offline: boolean) => void>()
-  const dialogs = new ObjectDialogService({ api, connections, explorer, documents, files, notify, databaseState, newId: () => `id-${++ids}` })
+  const recheckSessions = vi.fn()
+  const dialogs = new ObjectDialogService({ api, connections, explorer, documents, files, notify, databaseState, recheckSessions, newId: () => `id-${++ids}` })
   cleanups.push(() => dialogs.dispose())
   const settle = () => new Promise(resolve => setImmediate(resolve))
-  return { dialogs, api, connections, explorer, documents, files, execute, settle, notify, databaseState, hold: (promise: Promise<ApiResult<ActionDescribeResult>>) => { held = promise } }
+  return { dialogs, api, connections, explorer, documents, files, execute, settle, notify, databaseState, recheckSessions, hold: (promise: Promise<ApiResult<ActionDescribeResult>>) => { held = promise } }
 }
 
 describe('ObjectDialogService', () => {
@@ -299,6 +300,19 @@ describe('ObjectDialogService: Take Offline and Bring Online', () => {
   const busy = state({ sessions: 2, withTransaction: 1, sessionList: [{ sessionId: 61, login: 'app', program: 'App', host: 'web1', openTransactions: 1 }, { sessionId: 62, openTransactions: 0 }] })
   const offline: ApiResult<ActionExecuteResult> = { ok: true, value: { steps: [{ status: 'done', title: 'Take database offline' }], messages: [], elapsedMs: 1 } }
 
+  it.each(['deleteObject', 'takeOffline', 'detachDatabase'] as const)('rechecks query sessions after %s closes connections, even on partial failure', async dialog => {
+    const { dialogs, api, settle, execute, recheckSessions } = setup()
+    api.describeObject.mockResolvedValueOnce(dialog === 'deleteObject' ? row({ type: 'Database', transactionTabs: ['from-master'] }) : busy)
+    dialogs.open(dialog, node(databaseRef))
+    await settle()
+    dialogs.updateDraft(dialog === 'deleteObject' ? { closeConnections: true } : { dropConnections: true })
+    const ok = dialogs.ok()
+    expect(api.executeObjectAction).toHaveBeenCalledTimes(1)
+    expect(recheckSessions).not.toHaveBeenCalled()
+    execute.resolve({ ok: true, value: { elapsedMs: 2, messages: [], steps: [{ title: 'Close existing connections', status: 'done' }], error: { code: 'SQL_ERROR', message: 'Failed.', retryable: false } } })
+    await ok
+    expect(recheckSessions).toHaveBeenCalledWith('server-a', 'AppData', dialog === 'deleteObject' ? ['from-master'] : undefined)
+  })
   it('disables OK while sessions are in the database and Drop All Active Connections is cleared, and sends the identity it read', async () => {
     const { dialogs, api, settle, execute, explorer, databaseState } = setup()
     api.describeObject.mockResolvedValueOnce(busy)

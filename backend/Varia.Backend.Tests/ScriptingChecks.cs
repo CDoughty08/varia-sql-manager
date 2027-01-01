@@ -325,11 +325,23 @@ internal static class ScriptingChecks
             ["includeIdentity"] = ["NoIdentities"], ["schemaQualifyForeignKeys"] = ["SchemaQualifyForeignKeysReferences"], ["scriptBindings"] = ["Bindings"],
             ["scriptCheckConstraints"] = ["DriChecks"], ["scriptDefaults"] = ["DriDefaults"], ["scriptFileGroups"] = ["NoFileGroup"], ["scriptForeignKeys"] = ["DriForeignKeys"],
             ["scriptFullTextIndexes"] = ["FullTextIndexes"], ["scriptIndexes"] = ["ClusteredIndexes", "ColumnStoreIndexes", "Indexes", "NonClusteredIndexes", "SpatialIndexes", "XmlIndexes"],
-            ["scriptPartitionSchemes"] = ["NoIndexPartitioningSchemes", "NoTablePartitioningSchemes"], ["scriptPrimaryKeys"] = ["DriPrimaryKey"], ["scriptStatistics"] = ["Statistics"],
-            ["scriptTriggers"] = ["Triggers"], ["scriptUniqueKeys"] = ["DriUniqueKeys"], ["scriptViewColumns"] = ["NoViewColumns"], ["includeDriSystemNames"] = ["DriIncludeSystemNames"],
+            ["scriptPartitionSchemes"] = ["NoIndexPartitioningSchemes", "NoTablePartitioningSchemes"], ["scriptPrimaryKeys"] = ["DriPrimaryKey", "Indexes"], ["scriptStatistics"] = ["Statistics"],
+            ["scriptTriggers"] = ["Triggers"], ["scriptUniqueKeys"] = ["DriUniqueKeys", "Indexes"], ["scriptViewColumns"] = ["NoViewColumns"], ["includeDriSystemNames"] = ["DriIncludeSystemNames"],
             // Off, the version rows apply: 2016 Standard instead of the server's 2022 Enterprise.
             ["matchSourceSettings"] = ["TargetDatabaseEngineEdition", "TargetServerVersion"]
         };
+        foreach (var indexes in new[] { false, true })
+        foreach (var primary in new[] { false, true })
+        foreach (var unique in new[] { false, true })
+        {
+            var keys = dto with { ScriptIndexes = indexes, ScriptPrimaryKeys = primary, ScriptUniqueKeys = unique };
+            var actual = SmoOptionsMapper.Map(keys, ScriptVerb.Create, Box2022, keys.IncludeHeaders).Options;
+            check(actual.DriPrimaryKey == primary && actual.DriUniqueKeys == unique
+                && (!actual.Indexes || (indexes && primary && unique))
+                && actual.ClusteredIndexes == indexes && actual.NonClusteredIndexes == indexes
+                && actual.XmlIndexes == indexes && actual.SpatialIndexes == indexes && actual.ColumnStoreIndexes == indexes,
+                $"Script indexes ({indexes}) preserves primary ({primary}) and unique ({unique}) key choices");
+        }
         var wrong = new List<string>();
         foreach (var property in typeof(ScriptingOptionsDto).GetProperties().Where(property => property.PropertyType == typeof(bool)))
         {

@@ -183,6 +183,33 @@ internal static partial class SsisConnectionSecretHelper
         }
     }
 
+    // Only values actually present in the file count. The editor's HasPassword flag also
+    // includes write-only session slots, which survive a DontSaveSensitive save.
+    public static IEnumerable<string> PasswordsOnDisk(string relativePath, IEnumerable<ConnectionManagerDocument> connections)
+    {
+        static bool HoldsValue(XElement element) =>
+            (ConnectionStringSanitizer.IsSensitivePropertyName(element.Name.LocalName) || IsSensitiveMarked(element))
+                && element.Value.Length != 0
+            || element.Attributes().Any(attr => !attr.IsNamespaceDeclaration && attr.Value.Length != 0
+                && (attr.Name == SsisNamespaces.Dts + "ConnectionString"
+                    ? ExtractAllSecrets(attr.Value).Count > 0 : ConnectionStringSanitizer.IsSensitivePropertyName(attr.Name.LocalName)));
+        foreach (var doc in connections)
+        {
+            if (ExtractAllSecrets(doc.ConnectionString).Count > 0 || doc.RawObjectData?.DescendantsAndSelf().Any(HoldsValue) == true
+                || doc.UnknownElements.Any(root => root.DescendantsAndSelf().Any(HoldsValue)))
+                yield return $"{relativePath} — {doc.ObjectName}";
+        }
+    }
+
+    public static void RequirePasswordRemovalConfirmation(IEnumerable<string> names, string? confirmed)
+    {
+        // Keep each name on its own line. Recheck the set after the dialog, under the same
+        // file locks as the write, before consuming a draft slot or changing any files.
+        var list = string.Join('\n', names.Select(name => name.Replace("\r", "\\r").Replace("\n", "\\n")));
+        if (list.Length == 0 || string.Equals(list, confirmed, StringComparison.Ordinal)) return;
+        throw new RequestException("SSIS_PASSWORD_REMOVAL", list);
+    }
+
     public static bool HasSensitiveCredentials(ConnectionManagerDocument doc, bool hasSecretSlot)
     {
         if (hasSecretSlot) return true;
@@ -1089,6 +1116,9 @@ internal sealed class SaveConnectionHandler(SsisStudioWorkspaceState state) : IS
             ? existingId
             : "{" + Guid.NewGuid().ToString("D").ToUpperInvariant() + "}";
         var encryptConmgrOnDisk = SsisConnectionProjectIo.CanEncryptOnDisk(state, project.ProtectionLevel, projectPassword2);
+        if (!encryptConmgrOnDisk && existingDoc is not null)
+            SsisConnectionSecretHelper.RequirePasswordRemovalConfirmation(
+                SsisConnectionSecretHelper.PasswordsOnDisk(oldRel!, [existingDoc]), args.ConfirmedPasswordRemoval);
         var effectivePassword = ResolveEffectivePassword(args, "project", dtsId, existingDoc, packageRelativePath: null);
 
         var updatedDoc = existingDoc ?? new ConnectionManagerDocument
@@ -1161,6 +1191,9 @@ internal sealed class SaveConnectionHandler(SsisStudioWorkspaceState state) : IS
         var dtsId = existing?.DtsId is { Length: > 0 } existingId
             ? existingId
             : "{" + Guid.NewGuid().ToString("D").ToUpperInvariant() + "}";
+        if (!encryptOnDisk)
+            SsisConnectionSecretHelper.RequirePasswordRemovalConfirmation(
+                SsisConnectionSecretHelper.PasswordsOnDisk(pkgRel, pkg.ConnectionManagers), args.ConfirmedPasswordRemoval);
         var effectivePassword = ResolveEffectivePassword(args, "package", dtsId, existing, pkgRel);
 
         var doc = existing ?? new ConnectionManagerDocument
@@ -1256,7 +1289,7 @@ internal sealed class DeleteConnectionHandler(SsisStudioWorkspaceState state) : 
             var password = string.IsNullOrEmpty(pw) ? null : pw;
             var (pkg, resolvedPkg) = SsisConnectionProjectIo.LoadPackage(state, canonicalRoot, args.ProjectPath, password);
             var pkgRel = Path.GetRelativePath(canonicalRoot, resolvedPkg).Replace('\\', '/');
-            var removed = RemoveFromPackage(pkg, args.DtsId, args.SolutionSessionId, args.ProjectKey, pkgRel);
+            var removed = RemoveFromPackage(pkg, args, pkgRel, password);
             if (removed) SsisConnectionProjectIo.SavePackage(state, resolvedPkg, pkg, pkg.ProtectionLevel, password);
             return new SsisStudioDeleteConnectionResult(removed);
         }
@@ -1276,7 +1309,7 @@ internal sealed class DeleteConnectionHandler(SsisStudioWorkspaceState state) : 
             var (_, canonicalProjectDir, _, projectPassword) = SsisConnectionProjectIo.LoadProject(
                 state, args.SolutionSessionId, args.RootPath, args.ProjectPath, args.ProjectKey);
             var (pkg, resolvedPkg) = SsisConnectionProjectIo.LoadPackage(state, canonicalProjectDir, pkgRel, projectPassword);
-            var removed = RemoveFromPackage(pkg, args.DtsId, args.SolutionSessionId, args.ProjectKey, pkgRel);
+            var removed = RemoveFromPackage(pkg, args, pkgRel, projectPassword);
             if (removed) SsisConnectionProjectIo.SavePackage(state, resolvedPkg, pkg, pkg.ProtectionLevel, projectPassword);
             return new SsisStudioDeleteConnectionResult(removed);
         }
@@ -1327,17 +1360,21 @@ internal sealed class DeleteConnectionHandler(SsisStudioWorkspaceState state) : 
         return new SsisStudioDeleteConnectionResult(true);
     }
 
-    private bool RemoveFromPackage(DtsxPackage pkg, string? dtsId, string sessionId, string projectKey, string pkgRel)
+    private bool RemoveFromPackage(DtsxPackage pkg, SsisStudioDeleteConnectionArgs args, string pkgRel, string? password)
     {
+        var dtsId = args.DtsId;
         var match = pkg.ConnectionManagers.FirstOrDefault(c =>
             !string.IsNullOrWhiteSpace(dtsId)
             && (string.Equals(c.DtsId, dtsId, StringComparison.OrdinalIgnoreCase)
                 || string.Equals(c.ObjectName, dtsId, StringComparison.OrdinalIgnoreCase)));
         if (match is null) return false;
+        if (!SsisConnectionProjectIo.CanEncryptOnDisk(state, pkg.ProtectionLevel, password))
+            SsisConnectionSecretHelper.RequirePasswordRemovalConfirmation(
+                SsisConnectionSecretHelper.PasswordsOnDisk(pkgRel, pkg.ConnectionManagers.Where(doc => doc != match)), args.ConfirmedPasswordRemoval);
         pkg.ConnectionManagers.Remove(match);
         var key = !string.IsNullOrWhiteSpace(match.DtsId) ? match.DtsId : match.ObjectName;
         var ownerId = SsisConnectionSecretHelper.SecretSlotOwnerId("package", key, pkgRel);
-        state.RemoveSecret(sessionId, projectKey, "connectionPassword", ownerId, "Password");
+        state.RemoveSecret(args.SolutionSessionId, args.ProjectKey, "connectionPassword", ownerId, "Password");
         return true;
     }
 }
@@ -1407,7 +1444,10 @@ internal sealed class MoveConnectionScopeHandler(SsisStudioWorkspaceState state)
             var newDtsId = !string.IsNullOrWhiteSpace(match.DtsId) ? match.DtsId : "{" + Guid.NewGuid().ToString("D").ToUpperInvariant() + "}";
             var newOwner = SsisConnectionSecretHelper.SecretSlotOwnerId("project", newDtsId);
             var encryptProjectOnDisk = SsisConnectionProjectIo.CanEncryptOnDisk(state, project.ProtectionLevel, projectPassword);
-            _ = SsisConnectionProjectIo.CanEncryptOnDisk(state, pkg.ProtectionLevel, projectPassword);
+            var encryptPackageOnDisk = SsisConnectionProjectIo.CanEncryptOnDisk(state, pkg.ProtectionLevel, projectPassword);
+            SsisConnectionSecretHelper.RequirePasswordRemovalConfirmation(
+                SsisConnectionSecretHelper.PasswordsOnDisk(srcPkgRel, pkg.ConnectionManagers.Where(
+                    doc => doc == match ? !encryptProjectOnDisk : !encryptPackageOnDisk)), args.ConfirmedPasswordRemoval);
             var sanitizedPromote = ConnectionStringSanitizer.StripSensitiveKeys(match.ConnectionString ?? string.Empty);
             if (state.TryGetSecret(args.SolutionSessionId, args.ProjectKey, "connectionPassword", oldOwner, "Password", out var staged)
                 && !string.IsNullOrEmpty(staged))
@@ -1457,6 +1497,10 @@ internal sealed class MoveConnectionScopeHandler(SsisStudioWorkspaceState state)
         var nextOwner = SsisConnectionSecretHelper.SecretSlotOwnerId("package", nextDtsId, dstPkgRel);
         var encryptDstPkgOnDisk = SsisConnectionProjectIo.CanEncryptOnDisk(state, dstPkg.ProtectionLevel, projectPassword);
         _ = SsisConnectionProjectIo.CanEncryptOnDisk(state, project.ProtectionLevel, projectPassword);
+        if (!encryptDstPkgOnDisk)
+            SsisConnectionSecretHelper.RequirePasswordRemovalConfirmation(
+                SsisConnectionSecretHelper.PasswordsOnDisk(dstPkgRel, dstPkg.ConnectionManagers)
+                    .Concat(SsisConnectionSecretHelper.PasswordsOnDisk(srcRel, [doc])), args.ConfirmedPasswordRemoval);
         var sanitizedDemote = ConnectionStringSanitizer.StripSensitiveKeys(doc.ConnectionString ?? string.Empty);
         if (state.TryGetSecret(args.SolutionSessionId, args.ProjectKey, "connectionPassword", prevOwner, "Password", out var prevSecret)
             && !string.IsNullOrEmpty(prevSecret))

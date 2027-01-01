@@ -5,6 +5,7 @@ import type { DatabaseInfo } from '../src/shared/contracts'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import QueryBar from '../src/renderer/src/QueryBar'
+import { DocumentConnection, DocumentHeader } from '../src/renderer/src/kit/DocumentFrame'
 import StandardToolbar from '../src/renderer/src/ShellToolbar'
 import { formatElapsed, lostHint, planButtonState, queryContextModel, toolbarMove, toolbarRescue, toolbarReturn, toolbarStop, type QueryContextInput } from '../src/renderer/src/query-context'
 import type { LiveConnection } from '../src/renderer/src/services/connections'
@@ -38,6 +39,45 @@ const input = (fields: Partial<QueryContextInput> = {}): QueryContextInput =>
   ({ connectionId: 'a', database: 'AppData', connections: [live('a'), live('b')], databases: databases('master', 'AppData'), query: true, running: false, busy: false, ...fields })
 
 describe('query context lists', () => {
+  it('distinguishes SQL logins, then their databases, on the current query and the other choices', () => {
+    const sql = (id: string, login: string, database: string) => live(id, { server: 'db.example', login, database })
+    const model = queryContextModel(input({ connections: [sql('a', 'reader', 'Sales'), sql('b', 'writer', 'Sales'), sql('c', 'reader', 'Ops')] }))
+    const labels = ['db.example (reader, Sales)', 'db.example (writer)', 'db.example (reader, Ops)']
+    expect(model.servers.slice(1).map(server => server.label)).toEqual(labels)
+    expect(model.servers.slice(1).map(server => server.shortLabel)).toEqual(labels)
+    expect(model.serverName).toBe(labels[0])
+    expect(model.serverValue).toBe('a')
+  })
+  it('keeps alias collisions distinct without letting a login reorder its label', () => {
+    const pair = ['reader\u202e', 'writer'].map((login, index) => live(index ? 'b' : 'a', { server: 'sql-01', displayName: 'Finance', login }))
+    const model = queryContextModel(input({ connections: pair }))
+    expect(model.servers[1]).toMatchObject({ shortLabel: 'Finance (reader⟨U+202E⟩)', label: 'Finance (sql-01) (reader⟨U+202E⟩)' })
+    expect(model.servers[2]).toMatchObject({ shortLabel: 'Finance (writer)', label: 'Finance (sql-01) (writer)' })
+  })
+  it('matches SQL hosts across case differences and aliases by their visible spelling', () => {
+    const sameHost = (first?: string, second?: string) => queryContextModel(input({ connections: [
+      live('a', { server: 'sql-01', login: 'reader', displayName: first }), live('b', { server: 'SQL-01', login: 'writer', displayName: second })
+    ] })).servers.slice(1).map(server => server.shortLabel)
+    expect(sameHost()).toEqual(['sql-01 (reader)', 'SQL-01 (writer)'])
+    expect(sameHost('Finance\u202e', 'Finance⟨U+202E⟩')).toEqual(['Finance⟨U+202E⟩ (reader)', 'Finance⟨U+202E⟩ (writer)'])
+  })
+  it('distinguishes BigQuery limits, locations and impersonated accounts without exposing credential paths', () => {
+    const bq = (id: string, maximumBytesBilled?: number, location = 'US', impersonateServiceAccount?: string) => live(id, {
+      server: 'analytics', providerId: 'bigquery', login: 'user@example.com',
+      options: { provider: 'bigquery', project: 'analytics', authentication: 'gcloud', maximumBytesBilled, location, impersonateServiceAccount, keyFile: 'private.json' }
+    })
+    const capped = bq('a', 2 ** 30)
+    const choices = (...connections: LiveConnection[]) => queryContextModel(input({ connections }))
+    const cap = choices(capped, bq('b'))
+    expect(cap.servers[1].shortLabel).toContain('1 GiB')
+    expect(cap.servers[2].label).toContain('Options')
+    expect(choices(capped).serverName).toContain('Maximum Bytes Billed: 1 GiB')
+    expect(choices(capped).servers[1].shortLabel).toBe('analytics')
+    expect(choices(capped, bq('b', 2 ** 30, 'EU')).servers[2].label).toContain('EU')
+    const account = choices(capped, bq('b', 2 ** 30, 'US', 'reader@example.com'))
+    expect(account.servers[2].label).toContain('reader@example.com')
+    expect(JSON.stringify(account.servers)).not.toContain('private.json')
+  })
   it('keeps the disconnecting query server as a disabled value and excludes other disconnecting choices', () => {
     const closing = (id: string) => live(id, { lifecycle: { state: 'disconnecting', attemptId: crypto.randomUUID(), handle: { id, generation: 1 } } })
     const cached = databases('AppData', 'LongerDatabaseName')
@@ -138,6 +178,25 @@ describe('query bar', () => {
     const renderBar = (tabId: string) => render(createElement(QueryBar, { tabId }))
     return { ...value, targets, registry, render, renderBar, editorStatus }
   }
+  it('shows the login belonging to the page even when a different connection is active', () => {
+    const { connections, documents, render } = fixture()
+    for (const login of ['reader', 'writer']) connections.add({ ...connectionInfo(login), server: 'sql-01', login }, { ...connectionOptions, server: 'sql-01', username: login })
+    const doc = documents.openCustom('tableProperties', 'Properties', 'reader', 'Orders')
+    documents.create('other.sql', 'SELECT 1', 'Orders', 'writer')
+    const html = render(createElement(DocumentConnection, {
+      documentId: doc.id, children: createElement(DocumentHeader, { id: 'properties', title: 'Orders', crumbs: [{ label: 'sql-01' }] })
+    }))
+    expect(html).toContain('sql-01 (reader)')
+    expect(html).not.toContain('writer')
+  })
+  it('keeps the selected BigQuery server and the alternate option explicit about billing', () => {
+    const { connections, documents, renderBar } = fixture()
+    for (const id of ['capped', 'default']) connections.add({ ...connectionInfo(id), providerId: 'bigquery', server: 'billing-project' },
+      { provider: 'bigquery', project: 'billing-project', authentication: 'gcloud', maximumBytesBilled: id === 'capped' ? 2 ** 30 : undefined })
+    const html = renderBar(documents.create('cost.sql', 'SELECT 1', 'sales', 'capped').id)
+    expect(html).toContain('title="Server: billing-project (1 GiB) · Maximum Bytes Billed: 1 GiB"')
+    expect(html).toContain('title="billing-project (Use Options) · Maximum Bytes Billed: Use Options"')
+  })
   it('shows a remembered disconnected target and its environment while preserving the unavailable database', () => {
     const { documents, registry, render, api } = fixture()
     const targetId = '00000000-0000-4000-8000-000000000001'

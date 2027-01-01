@@ -469,6 +469,7 @@ describe('guarded statement dispatch', () => {
     expect(record).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sqlText: select }))
     expect(f.evidence()).toBeUndefined()
     expect(f.service.executionContext(f.id)?.request).toMatchObject({ session: 'reuse', contextEpoch: epoch })
+    expect(f.service.unverifiedSession(f.id)).toBe(false)
   })
 
   it('does not assume a session after a guarded run without a matching proof', async () => {
@@ -926,6 +927,49 @@ describe.each(['sqlserver', 'bigquery'] as const)('owned %s CTE preview', provid
 })
 
 describe('exact run evidence', () => {
+  it.each(['failed', 'completedWithErrors'] as const)('UI-662 keeps only session continuity on a read-only SQL error (%s)', async status => {
+    const f = fixture()
+    if (status === 'completedWithErrors') {
+      await f.queries.execute(f.id)
+      expect(f.evidence()?.kind).toBe('select')
+    }
+    f.model.edit('SELECT invalidColumn FROM dbo.T')
+    f.api.execute.mockImplementationOnce(async req => ({ ok: true, value: f.reply(req, {
+      status, error: { code: 'SQL_ERROR', message: 'Unknown column', batchNumber: 1, iteration: 1 },
+      completedBatches: status === 'failed' ? 0 : 1, resultSets: [],
+      runProof: { queryId: req.queryId, session: req.runHints!.session, contextEpoch: epoch,
+        kind: 'session', start: 0, end: req.sql.length }
+    }) }))
+    await f.queries.execute(f.id)
+    expect(f.evidence()).toBeUndefined()
+    expect(f.service.executionContext(f.id)?.request).toMatchObject({ session: 'reuse', contextEpoch: epoch })
+    f.model.edit(select)
+    await f.queries.execute(f.id)
+    expect(f.api.execute.mock.calls.at(-1)![0].runHints).toMatchObject({ session: 'reuse', contextEpoch: epoch })
+    expect(f.evidence()).toMatchObject({ kind: 'select', elapsedMs: 95 })
+  })
+
+  it.each(['USE db', 'SET NOCOUNT ON', 'changed SPID', 'stale epoch', 'partial span', 'wrong error', 'result link'])(
+    'UI-662 declines missing or inconsistent session continuity (%s)', async change => {
+      const f = fixture()
+      await f.queries.execute(f.id)
+      f.model.edit(change.startsWith('USE') || change.startsWith('SET') ? change + '; SELECT 1/0' : 'SELECT 1/0')
+      f.api.execute.mockImplementationOnce(async req => ({ ok: true, value: f.reply(req, {
+        status: 'failed', error: { code: change === 'wrong error' ? 'CANCEL_UNCONFIRMED' : 'SQL_ERROR',
+          message: 'Query failed', batchNumber: 1, iteration: 1 },
+        completedBatches: 0, resultSets: [], spid: change === 'changed SPID' ? 91 : 42,
+        runProof: change.startsWith('USE') || change.startsWith('SET') ? undefined : {
+          queryId: req.queryId, session: req.runHints!.session, contextEpoch: change === 'stale epoch' ? crypto.randomUUID() : epoch,
+          kind: 'session', start: change === 'partial span' ? 1 : 0, end: req.sql.length,
+          ...change === 'result link' ? { resultId: 12 } : {}
+        }
+      }) }))
+      await f.queries.execute(f.id)
+      expect(f.evidence()).toBeUndefined()
+      expect(f.service.executionContext(f.id)).toBeUndefined()
+      expect(f.service.unverifiedSession(f.id)).toBe(true)
+    })
+
   const other = { ...set, resultId: 15, index: 1, rowsRead: 14, rowsStored: 14, truncated: undefined }
   const pair = select + '; ' + select + ';'
   const parts = [

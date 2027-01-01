@@ -10,6 +10,7 @@ import { SnapshotStore } from '../core/store'
 import { browserTimers, type Timers } from '../core/timers'
 import type { Disposable } from '../core/types'
 import type { ConnectionService, LiveConnection } from '../services/connections'
+import { connectionLabels } from '../connection-labels'
 import { isBigQueryConnection, isLiveConnection } from '../services/connection-availability'
 import { CustomDocumentTargets, type CustomDocumentTargetOptions } from '../services/custom-document-targets'
 import type { RevealPath, SeekOutcome } from '../explorer/ExplorerService'
@@ -508,6 +509,11 @@ interface Fanout {
 const emptyQuery: SearchQueryState = { text: '', caseSensitive: false, wholeWord: false, regex: false, fuzzy: false, ignoreDeclaration: true, scope: 'all', types: [] }
 /** A connected server Search Objects indexes: SQL Server's catalogs, or BigQuery's projects through its REST API. */
 const live = (connection: LiveConnection | undefined): connection is LiveConnection => isLiveConnection(connection)
+
+function serverOrder(servers: readonly LiveConnection[]): Fanout['order'] {
+  const labels = connectionLabels(servers)
+  return servers.map(({ id }) => ({ connectionId: id, label: labels.get(id)!.shortLabel }))
+}
 /** An index response with no hits, for a server none of a search's chosen types apply to (Models on a SQL Server). */
 const noHits = (index: ObjectIndexStatus | undefined): ObjectSearchResult => {
   const result = { hits: [], total: 0, partial: false, elapsedMs: 0, index: index ?? { state: 'none' as const, databases: 0, indexed: 0, objects: 0, modules: 0, cut: 0, skipped: [], definitions: true } }
@@ -1407,7 +1413,7 @@ export class ObjectSearchService extends SnapshotStore<ObjectSearchSnapshot> imp
     let settle = () => {}
     const done = new Promise<void>(resolve => { settle = resolve })
     const fanout: Fanout = {
-      requestId, asked, order: servers.map(connection => ({ connectionId: connection.id, label: connection.displayName || connection.server })),
+      requestId, asked, order: serverOrder(servers),
       requests: new Map(), answers: new Map(), previous: document.servers ?? [], done, settle
     }
     // Asking some servers again: every other server's answer to this query stands as it is.
@@ -1469,7 +1475,7 @@ export class ObjectSearchService extends SnapshotStore<ObjectSearchSnapshot> imp
     const before = new Map((same ? current.servers ?? [] : []).map(answer => [answer.connectionId, answer]))
     const servers = fanout.order.flatMap(({ connectionId, label }): ServerAnswer[] => {
       const answer = fanout.answers.get(connectionId)
-      if (answer !== undefined) return answer ? [answer] : []
+      if (answer !== undefined) return answer ? [answer.label === label ? answer : { ...answer, label }] : []
       const stale = before.get(connectionId)?.result
       return [{ connectionId, label, pending: true, ...stale ? { result: stale } : {} }]
     })
@@ -1670,8 +1676,7 @@ export class ObjectSearchService extends SnapshotStore<ObjectSearchSnapshot> imp
       // search running again on every server (servers connecting one by one would cost N²/2 requests).
       const inOrder = (connectionId: string) => fanout.order.some(server => server.connectionId === connectionId)
       if (!targets.every(inOrder)) {
-        fanout.order = this.o.connections.getSnapshot().filter(connection => live(connection) && (inOrder(connection.id) || targets.includes(connection.id)))
-          .map(connection => ({ connectionId: connection.id, label: connection.displayName || connection.server }))
+        fanout.order = serverOrder(this.o.connections.getSnapshot().filter(connection => live(connection) && (inOrder(connection.id) || targets.includes(connection.id))))
       }
       const superseded = targets.flatMap(connectionId => { const request = fanout.requests.get(connectionId); return request ? [request] : [] })
       if (superseded.length) void this.o.api.explorerCancel(superseded).catch(onUnexpectedError)
@@ -1793,7 +1798,22 @@ export class ObjectSearchService extends SnapshotStore<ObjectSearchSnapshot> imp
     for (const id of ids) if (!this.known.has(id) && this.o.settings.get('objectExplorer.search.indexOnConnect')) this.build(id)
     const joined = [...ids].filter(id => !this.known.has(id)), departed = [...this.known].some(id => !ids.has(id))
     this.known = ids
-    if (!joined.length && !departed) return
+    if (!joined.length && !departed) {
+      // A name, login or home database can change without a connection joining or leaving. Keep existing hits.
+      const labels = connectionLabels(connections.filter(live))
+      for (const document of Object.values(this.getSnapshot().documents)) {
+        if (!document.allServers) continue
+        const relabel = <T extends { connectionId: string; label: string }>(answer: T): T => {
+          const label = labels.get(answer.connectionId)?.shortLabel
+          return label && label !== answer.label ? { ...answer, label } : answer
+        }
+        const fanout = this.fanouts.get(document.id)
+        if (fanout) fanout.order = fanout.order.map(relabel)
+        const servers = document.servers?.map(relabel)
+        if (servers?.some((answer, index) => answer !== document.servers?.[index])) this.putDocument({ ...document, servers })
+      }
+      return
+    }
     // A server that connects joins every All servers search (with an index if it has none), asked on its own; one that leaves
     // drops out of it, and the search runs again to name it.
     const spanning = Object.values(this.getSnapshot().documents).filter(document => document.allServers)
