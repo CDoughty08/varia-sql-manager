@@ -42,6 +42,7 @@
 - **Keep tabs** uses **Tab Size** for indentation. Options disables **Indent Size** until you select **Insert spaces** and remembers your last value.
 - Options opens with its action buttons in reach even from a query window at the edge of a display. Dialog windows fit inside the usable area when opened or restored.
 - Closing the main window now asks before discarding unsaved changes in **Options**. **Keep Editing** cancels the close and keeps your changes.
+- Options flags a conflict in both **Text Editor › General** and **Shortcuts › Mouse** when **Add a Cursor With** and **Open Definition in Peek Tab** use the same click. Choose different modifiers before saving.
 - **Custom Rules by Environment Tag** now accepts mixed-case categories and the `productionLike` and `destructiveOnly` presets. Options flags an invalid rule, and a malformed saved rule leaves the tag’s usual query confirmations in place.
 - The **Fonts and Colors** and **Monaco Advanced** previews now use the query editor’s ligature setting and operator colors.
 - Changing **Auto-indent** now affects the next press of Enter in an open query without switching tabs.

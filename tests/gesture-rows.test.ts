@@ -46,9 +46,20 @@ describe('gesture rows', () => {
     expect([rename.kind, rename.options, rename.locked]).toEqual(['pointerCommand', [], expect.stringContaining('F2 renames')])
     expect(rows.find(row => row.id === 'documentTabs.newQuery')).toMatchObject({ scopeTitle: 'Document Tabs', kind: 'fixed', label: 'Double-click', keyboard: ['file.new'], problems: [] })
     expect(rows.find(row => row.id === 'messages.revealError')).toMatchObject({ scopeTitle: 'Query Messages', kind: 'fixed', label: 'Double-click', problems: [] })
-    // The linked editor setting shows only where the Mouse view passes its value, never in the All view's gesture rows.
+    // Both Mouse and All can include the linked cursor setting.
     expect(gestureRows(draft(), 'win32', '', { multiCursorModifier: 'alt' }).at(-1)).toMatchObject({ id: 'textEditor.multiCursorModifier', kind: 'linked', label: 'Alt+Click', source: 'setting', changed: false, page: 'textEditor.general' })
     expect(gestureRows(draft(), 'darwin', '', { multiCursorModifier: 'ctrlCmd' }).at(-1)).toMatchObject({ label: '⌘ Click', changed: true })
+  })
+  it('includes both cursor and definition rows in platform-specific conflict results (UI-655)', () => {
+    const linked = { multiCursorModifier: 'ctrlCmd' as const }
+    const onMac = gestureRows(draft(), 'darwin', '@conflicts', linked)
+    expect(ids(onMac)).toEqual(['editor.goToDefinition', 'textEditor.multiCursorModifier'])
+    expect(onMac[0].problems[0].message).toContain('⌘ Click')
+    expect(onMac[1].problems).toEqual(onMac[0].problems)
+    const alt = draft({ 'editor.goToDefinition': 'alt' })
+    expect(gestureRows(alt, 'win32', '@conflicts', linked)).toEqual([])
+    const linux = gestureRows(alt, 'linux', '@conflicts', { multiCursorModifier: 'alt' })
+    expect(linux.find(row => row.id === 'editor.goToDefinition')?.problems.map(problem => problem.code)).toEqual(['linuxAlt', 'clash'])
   })
   it("keep the fields the All view reads, with the stub's names", () => {
     const drop = gestureRows(draft({ 'explorer.dropServerName': 'alt' }), 'win32', '').find(row => row.id === 'explorer.dropServerName')!
