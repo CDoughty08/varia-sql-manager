@@ -54,6 +54,10 @@ tab, no Encrypt, TLS or SqlClient options and no Register server.
 Advanced shows the largest whole unit that fits exactly, or fractional MiB. For example, a limit of 12,845,056 bytes
 appears as 12.25 MiB. Hover over the amount to see the byte count. Saving without edits keeps that limit.
 
+When BigQuery connections share a name, Object Explorer and Query Server show differences in Maximum Bytes Billed,
+location and impersonated account. Hover over a connection to see its limit even when the name is unique.
+**Use Options** means the setting under Query Execution › BigQuery applies, which may allow queries of any size.
+
 **Test Connection** loads the datasets with the dialog's options (it proves sign-in and the project without creating a
 job); **Connect** opens the connection through main's connection owner like SQL Server's (receipts, reuse, the target's
 principal pin), with Labels & custom properties (name, colour, environment) and Auto reconnect as for SQL Server. Password fields
@@ -356,7 +360,10 @@ refused, or whose request never left the machine, holds nothing; nor does one cu
 - **Transactions.** The backend tracks the session's transaction from the statement types of its jobs, top-level and
   child: `BEGIN TRANSACTION` opens it, a successful `COMMIT` or `ROLLBACK` closes it, and a statement failing inside it
   makes it unknown (BigQuery names no reason, so message text is never read for this), as does a script whose children
-  could not all be listed or a finished job's statements could not all be read. `QueryResult` carries `{ tranCount, tranState, xactState, tranOpenedAt }` from `BigQueryTabSession.Transaction`, and `query.session.state` answers from this, with no request to BigQuery: open is
+  could not all be listed or a finished job's statements could not all be read. When the transaction state is unknown,
+  the query bar and status bar show **TXN (?)**. Open the indicator or command palette to commit or roll back
+  once the query stops. A Read-Only tab allows only a rollback.
+  `QueryResult` carries `{ tranCount, tranState, xactState, tranOpenedAt }` from `BigQueryTabSession.Transaction`, and `query.session.state` answers from this, with no request to BigQuery: open is
   `{ transactionCount: 1, checked: true }` (plus `xactState` when `inspectXactState: true`), unknown or a stopped job not yet DONE is `checked: false`, and a running query
   answers `SESSION_BUSY`. `query.transactionAction` runs `BigQuerySql.Commit` (`COMMIT TRANSACTION`) or `BigQuerySql.Rollback` (`ROLLBACK TRANSACTION`) serialized through `BigQueryTabSession.Queue` (guarded against `Active`, `HoldsJob`, and `Tail`, and rejecting nested `commitAll` with `INVALID_PARAMS`).
 - **Closing.** A locked Read-Only tab with an open or unchecked transaction offers Roll Back or Cancel.

@@ -513,7 +513,7 @@ export class SsisPropertiesStore extends SnapshotStore<SsisPropertiesSnapshot> i
    */
   async saveDraft(
     targetKey: string,
-    pwdOptions?: { readonly password: string; readonly rememberInVault: boolean }
+    pwdOptions?: { readonly password: string; readonly rememberInVault: boolean; readonly includeSessionPasswords?: boolean }
   ): Promise<boolean> {
     if (this.disposed || !this.host) return false
     const current = this.drafts.get(targetKey)
@@ -572,6 +572,7 @@ export class SsisPropertiesStore extends SnapshotStore<SsisPropertiesSnapshot> i
           ...(pwdOptions ? {
             password: pwdOptions.password,
             rememberInVault: pwdOptions.rememberInVault,
+            ...(pwdOptions.includeSessionPasswords ? { includeSessionPasswords: true } : {}),
             cascadeProtectionLevel: true
           } : {}),
           properties: next.properties

@@ -20,12 +20,58 @@ public static class ExtensionDiscoveryChecks
 {
     public static void Run(Action<bool, string> check)
     {
+        CheckExtensionWarmup(check);
         CheckDiscoveryFilteringSortingAndNoPathLeak(check);
         CheckIncludeBuiltInAndExplicitBandAndValidation(check);
         CheckBoundsCapAndTruncation(check);
         CheckPackageLoadFromXmlAndConnectionBaseService(check);
         CheckComInterfaceReflectorAndBadImageMessage(check);
         CheckComponentIconExtractionAndBudgets(check);
+    }
+
+    private class WarmupApplication
+    {
+        public int Reads;
+        public object TaskInfos => ++Reads;
+        public object ConnectionInfos => ++Reads;
+        public object PipelineComponentInfos => ++Reads;
+        public object ForEachEnumeratorInfos => ++Reads;
+        public object LogProviderInfos => ++Reads;
+    }
+
+    private sealed class AnotherRuntime : WarmupApplication { }
+
+    private sealed class RetryApplication
+    {
+        public int Attempts;
+        public int OtherReads;
+        public object TaskInfos => ++Attempts == 1 ? throw new InvalidOperationException() : Attempts;
+        public object ConnectionInfos => ++OtherReads;
+    }
+
+    private static void CheckExtensionWarmup(Action<bool, string> check)
+    {
+        var first = new WarmupApplication();
+        var next = new WarmupApplication();
+        var other = new AnotherRuntime();
+        ManagedDtsPackageLoader.WarmExtensionRegistries(first);
+        ManagedDtsPackageLoader.WarmExtensionRegistries(next);
+        ManagedDtsPackageLoader.WarmExtensionRegistries(other);
+        check(first.Reads == 5 && next.Reads == 0 && other.Reads == 5,
+            "Each runtime warms the extension catalog once across separate Application instances");
+
+        var retry = new RetryApplication();
+        ManagedDtsPackageLoader.WarmExtensionRegistries(retry);
+        ManagedDtsPackageLoader.WarmExtensionRegistries(retry);
+        ManagedDtsPackageLoader.WarmExtensionRegistries(retry);
+        check(retry.Attempts == 2 && retry.OtherReads == 1, "Only failed extension catalog reads are retried");
+
+        var assembly = BuildMockExtensionAssembly();
+        var application = assembly.GetType("Microsoft.SqlServer.Dts.Runtime.Application", throwOnError: true)!;
+        var before = MockCatalogStore.TaskInfoReads;
+        System.Threading.Tasks.Parallel.For(0, 4, _ => ManagedDtsPackageLoader.WarmExtensionRegistries(assembly));
+        ManagedDtsPackageLoader.WarmExtensionRegistries(Activator.CreateInstance(application));
+        check(MockCatalogStore.TaskInfoReads == before + 1, "Concurrent project loads and standalone packages share one warm-up");
     }
 
     private static void CheckDiscoveryFilteringSortingAndNoPathLeak(Action<bool, string> check)
@@ -678,7 +724,12 @@ public static class ExtensionDiscoveryChecks
             ConnectionInfos.Clear();
         }
 
-        public static List<MockTaskInfo> GetTaskInfos() => TaskInfos;
+        public static int TaskInfoReads;
+        public static List<MockTaskInfo> GetTaskInfos()
+        {
+            System.Threading.Interlocked.Increment(ref TaskInfoReads);
+            return TaskInfos;
+        }
         public static List<MockComponentInfo> GetComponentInfos() => ComponentInfos;
         public static List<MockConnectionInfo> GetConnectionInfos() => ConnectionInfos;
     }

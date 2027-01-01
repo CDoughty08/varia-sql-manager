@@ -1,6 +1,7 @@
 import { positionToDirection, type DockviewApi, type DockviewGroupPanel, type IDockviewPanel, type Position, type PositionResolver, type PositionResolverArgs } from 'dockview-react'
 import type { WindowRect, WindowRectsSnapshot } from '../../shared/contracts'
 import type { WorkspaceId } from '../../shared/workspace'
+import { watchCovered } from './core/windows'
 
 export interface Rect { x: number; y: number; width: number; height: number }
 export interface GuideCell extends Rect { position: Position; edge: boolean }
@@ -171,7 +172,9 @@ export class DockingGuides implements PositionResolver {
       this.pool.push({ position, edge, element })
     }
     this.layer.append(this.preview, this.compass); this.doc.body.append(this.layer)
-    this.disposables.push(api.onWillDragPanel(event => this.start(event.panel, event.nativeEvent)),
+    // The compass lives on document.body and Dockview still hears pointer events over the other workspace.
+    this.disposables.push(watchCovered(root, () => this.abandon()),
+      api.onWillDragPanel(event => this.start(event.panel, event.nativeEvent)),
       api.onWillDragGroup(event => this.start(event.group, event.nativeEvent)),
       api.onWillShowOverlay(event => {
         this.flushPendingMove()

@@ -159,7 +159,7 @@ export function QueryPickers({ tabId, onActivate }: { tabId?: string; onActivate
       value={model.serverValue} onChange={event => { if (tab) { onActivate?.(); void targets.changeConnection(tab.id, event.target.value || undefined, true) } }}>
       {model.servers.map(server => {
         const text = server.id === model.serverValue ? server.shortLabel : server.label
-        return <option key={server.id} value={server.id} disabled={server.disabled} title={text !== server.label ? server.label : undefined}>{text}</option>
+        return <option key={server.id} value={server.id} disabled={server.disabled} title={server.title ?? (text !== server.label ? server.label : undefined)}>{text}</option>
       })}
     </select>
     <span className="query-connection-divider" aria-hidden="true" /><Icon name="database" className="query-connection-icon" />

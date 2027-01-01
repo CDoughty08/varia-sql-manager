@@ -152,7 +152,8 @@ public static class SqlIdentifierQuoter
         return QuoteSingle(unquoted, useDoubleQuotes);
     }
 
-    private static string QuoteSingle(string segment, bool useDoubleQuotes) =>
+    // Catalog names are already single, unquoted segments. Preserve all literal characters.
+    internal static string QuoteSingle(string segment, bool useDoubleQuotes = false) =>
         useDoubleQuotes
             ? "\"" + segment.Replace("\"", "\"\"", StringComparison.Ordinal) + "\""
             : "[" + segment.Replace("]", "]]", StringComparison.Ordinal) + "]";

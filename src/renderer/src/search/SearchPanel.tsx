@@ -16,6 +16,7 @@ import { indexKeyResetText } from '../results/memory-details'
 import { useMenuTarget } from '../menus/useMenuTarget'
 import EnvironmentTag from '../EnvironmentTag'
 import { isBigQueryConnection, isLiveConnection } from '../services/connection-availability'
+import { connectionLabels } from '../connection-labels'
 import type { ProviderId } from '../../../shared/providers.ts'
 import { hitServer, serverGroups, serverHitKey, type IndexEntry, type SearchDocumentState, type SearchQueryState, type ServerGroup } from './ObjectSearchService'
 import { hitOpenTitle, isCopyKey, openHit, searchHitTarget } from './hit-actions'
@@ -202,6 +203,11 @@ export function stopForKey(count: number, at: number, key: string, page: (direct
   }
 }
 const count = (value: number, noun: string) => `${numbers.format(value)} ${noun}${value === 1 ? '' : 's'}`
+
+export function changedDatabaseSummary(changed: number, entry: IndexEntry | undefined): string {
+  const action = entry?.requestId ? `reading ${changed === 1 ? 'it' : 'them'} again…` : 'refresh the index to see all results'
+  return `${count(changed, 'database')} changed · ${action}`
+}
 const dragEnds = ['pointerup', 'pointercancel', 'lostpointercapture'] as const
 // Enter in the search box selects a hit but leaves focus in the box. Only the list may scroll to that selection.
 const withinHits = { block: 'nearest', container: 'nearest' } as const
@@ -613,7 +619,9 @@ export function allServersSummary(document: SearchDocumentState, indexes: Readon
   for (const group of groups) {
     const entry = indexes[group.connectionId]
     if (group.pending) parts.push(`${group.label} searching…`)
-    if (entry?.requestId) {
+    if (group.result?.changedDatabases && !group.pending) {
+      parts.push(`${group.label} · ${changedDatabaseSummary(group.result.changedDatabases, entry)}`)
+    } else if (entry?.requestId) {
       if (entry.phase === 'projects') parts.push(`${group.label} still discovering projects`)
       else if (entry.phase === 'estimate') parts.push(`${group.label} estimating bulk index`)
       else {
@@ -771,6 +779,8 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
   const singleIndexEntry = useServiceSelector(objectSearch, snapshot => spanning || !connectionId ? undefined : snapshot.indexes[connectionId])
   const allIndexes = useServiceSelector(objectSearch, snapshot => spanning ? snapshot.indexes : undefined)
   const connectionList = useServiceSnapshot(workbench.connections)
+  const liveServers = useMemo(() => connectionList.filter(isLiveConnection), [connectionList])
+  const labels = useMemo(() => connectionLabels(liveServers), [liveServers])
   // Only the tab has a details pane, so Object Explorer's band reads nothing of it.
   const detailsHidden = useServiceSelector(searchDetails, details => layout !== 'tab' || details.hidden)
   const detailsShare = useServiceSelector(searchDetails, details => layout === 'tab' ? details.size : undefined)
@@ -1258,13 +1268,10 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
     : state.error ? state.error
     : refused || result?.problem && !spanning ? result!.problem!
     : spanning && result && asked ? allServersSummary(state, indexes)
-    : result && asked ? `${count(result.total, 'result')}${result.total > result.hits.length ? `, showing ${numbers.format(result.hits.length)}` : ''}${state.coldScanning ? ` · scanning on disk (${numbers.format(state.coldUnitsDone ?? 0)} of ${numbers.format(state.coldUnitsTotal ?? 0)})…` : ''}${result.partial ? ' (the search stopped early; narrow it to see everything)' : ''} · ${numbers.format(result.elapsedMs)} ms`
+    : result && asked ? `${count(result.total, 'result')}${result.total > result.hits.length ? `, showing ${numbers.format(result.hits.length)}` : ''}${state.coldScanning ? ` · scanning on disk (${numbers.format(state.coldUnitsDone ?? 0)} of ${numbers.format(state.coldUnitsTotal ?? 0)})…` : ''}${result.changedDatabases ? ` · ${changedDatabaseSummary(result.changedDatabases, entry)}` : ''}${result.partial ? ' (the search stopped early; narrow it to see everything)' : ''} · ${numbers.format(result.elapsedMs)} ms`
     : ''
   const index = entry?.status ?? result?.index
-  const serverLabel = (connectionId: string) => {
-    const connection = workbench.connections.get(connectionId)
-    return connection ? connection.displayName || connection.server : state.servers?.find(answer => answer.connectionId === connectionId)?.label ?? connectionId
-  }
+  const serverLabel = (connectionId: string) => labels.get(connectionId)?.shortLabel ?? state.servers?.find(answer => answer.connectionId === connectionId)?.label ?? connectionId
   const indexText = spanning ? allIndexesSummary(Object.values(indexes), serverLabel) : indexSummary(entry, index)
   // In Object Explorer's band, progress and an incomplete index stay visible and a healthy index's detail is a click away; the
   // tab (All servers included, which is tab only) always shows the line, naming each server whose index leaves objects out.
@@ -1282,13 +1289,14 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
     ? `${count(result.total, 'result')} · ${indexedCount(result.index)}` : summary
   // Object Explorer's band searches the server of the tree's selection, which it names once there is another it could be. What is
   // wrong with the query is no server's.
-  const liveServers = pane ? connectionList.filter(isLiveConnection) : []
-  const searched = liveServers.length > 1 && (!refused || state.requestId || state.error) ? workbench.connections.get(state.connectionId) : undefined
+  const searched = pane && liveServers.length > 1 && (!refused || state.requestId || state.error) ? workbench.connections.get(state.connectionId) : undefined
   const briefName = (server: { readonly displayName?: string; readonly server: string }) => server.displayName || serverNameParts(server.server).name
   // Beside a server of the same short name it is the whole address: only the domain tells the two apart.
   const sharesName = searched && !searched.displayName && liveServers.some(server => server.server !== searched.server && briefName(server).toLowerCase() === briefName(searched).toLowerCase())
-  const searchedName = searched && (sharesName || searched.displayName ? { start: displayText(sharesName ? searched.server : searched.displayName!), end: '' } : nameEnds(displayText(briefName(searched))))
-  const searchedTitle = searched && [...new Set([searched.displayName || searched.server, searched.server])].map(displayText).join('\n')
+  const selected = searched && labels.get(searched.id)
+  const searchedName = searched && (sharesName || searched.displayName || selected && selected.shortLabel !== searched.server
+    ? { start: displayText(selected?.shortLabel ?? searched.server), end: '' } : nameEnds(displayText(briefName(searched))))
+  const searchedTitle = searched && [...new Set([selected?.shortLabel ?? searched.server, searched.server])].map(displayText).concat(selected?.detail ? [displayText(selected.detail)] : []).join('\n')
   // Object Explorer's band: a splitter under the hits sizes it; until it moves the band sizes by its content.
   const sized = pane && showHits && paneSize !== undefined
   const fitBand = () => {

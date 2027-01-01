@@ -152,6 +152,12 @@ export function liveQueryTransaction(query: QueryState | undefined, connection: 
   if (!connection || connection.lost || txn?.connectionId !== connection.id) return undefined
   return txn
 }
+/** BigQuery can lose certainty about a session transaction on a failed statement. SQL Server's
+ *  unknown zero count can simply mean no observer was available for an ordinary query. */
+export function hasActiveTransaction(txn: TransactionIndicatorState | undefined, provider?: ProviderId): txn is TransactionIndicatorState {
+  return !!txn && (txn.tranCount > 0 || txn.tranState === 'open' || txn.tranState === 'uncommittable'
+    || provider === 'bigquery' && txn.tranState === 'unknown')
+}
 /** A BigQuery tab's session info, only while the tab is on the live connection it was reported on. */
 export function liveBigQuerySession(query: QueryState | undefined, connection: { readonly id: string; readonly lost?: true } | undefined): BigQuerySessionInfo | undefined {
   const session = query?.bigQuerySession
@@ -969,15 +975,22 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     const snapshot = this.getSnapshot()
     for (const [tabId, state] of Object.entries(snapshot)) this.scheduleTxnWarning(tabId, state.transaction)
   }
-  /** Lazily reads `SELECT @@TRANCOUNT, XACT_STATE()` on an idle tab session when opening the TXN popover. */
-  async inspectTransaction(tabId: string): Promise<void> {
+  /** Lazily reads `SELECT @@TRANCOUNT, XACT_STATE()` on an idle tab session for the TXN popover or after closing database connections. */
+  async inspectTransaction(tabId: string, reason?: 'databaseAction'): Promise<void> {
+    const version = this.executionVersion(tabId), session = this.getSnapshot()[tabId]?.session
     const document = this.documents.get(tabId), connectionId = document?.connectionId
     if (!document || !connectionId || !this.connected(tabId) || this.isRunning(tabId)) return
     let response: ApiResult<import('../../../shared/contracts').SessionState>
     try { response = await this.api.querySessionState(tabId, { inspectXactState: true }) } catch { return }
     if (this.disposed || this.isRunning(tabId) || this.documents.get(tabId)?.connectionId !== connectionId || !this.connected(tabId)) return
+    // An earlier probe must never clear a session a newer execution just opened on the same connection.
+    if (version !== this.executionVersion(tabId) || session !== this.getSnapshot()[tabId]?.session) return
     if (!response.ok) {
       if (sessionGone.has(response.code)) this.sessionEnded(tabId)
+      if (reason === 'databaseAction' && session && (response.code === 'SESSION_LOST' || response.code === 'SESSION_CLOSED')) {
+        this.documents.update(tabId, { sessionNotice: 'lost' })
+        this.addSessionMessage(tabId, 'This SQL session was closed. Any open transaction was rolled back.')
+      }
       return
     }
     const state = this.getSnapshot()[tabId]

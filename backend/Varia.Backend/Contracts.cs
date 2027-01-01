@@ -668,7 +668,8 @@ internal sealed record ObjectSearchPatch(SearchHitKey Key, DefinitionMatch Defin
 internal sealed record ObjectSearchColdState(string SearchId, int UnitsDone, int UnitsTotal, bool Done);
 /// <summary>explorer.search.more: fetches the next bounded batch of cold hits and patches for a live search.</summary>
 internal sealed record ObjectSearchMoreArgs(string ConnectionId, string SearchId);
-internal sealed record ObjectSearchMoreResult(List<ObjectSearchHit> Hits, List<ObjectSearchPatch> Patches, int TotalAdded, bool Partial, bool Done, long ElapsedMs, int UnitsDone, int UnitsTotal);
+internal sealed record ObjectSearchMoreResult(List<ObjectSearchHit> Hits, List<ObjectSearchPatch> Patches, int TotalAdded, bool Partial, bool Done, long ElapsedMs, int UnitsDone, int UnitsTotal,
+    int? ChangedDatabases = null, long? StaleMark = null);
 /// <summary>explorer.search.close: cancels any slice in flight and releases a live cold search (control lane).</summary>
 internal sealed record ObjectSearchCloseArgs(string ConnectionId, string SearchId);
 internal sealed record ObjectSearchCloseResult(bool Closed);
@@ -1655,7 +1656,8 @@ internal sealed record QueryStorePlanDto(long PlanId, long QueryId, bool IsForce
 internal sealed record QueryStoreIntervalPointDto(long IntervalId, string StartTime, string EndTime, long PlanId, long Executions,
     double MetricValue, double AvgDurationMs, double AvgCpuMs, double AvgLogicalReads, double? AvgWaitTimeMs = null);
 internal sealed record QueryStoreDetailDto(long QueryId, int ObjectId, string? ObjectName, string SqlText, bool? SqlTruncated,
-    List<QueryStorePlanDto> Plans, List<QueryStoreIntervalPointDto> Intervals, bool? IntervalsTruncated = null, bool? PlansTruncated = null);
+    List<QueryStorePlanDto> Plans, List<QueryStoreIntervalPointDto> Intervals, bool? IntervalsTruncated = null, bool? PlansTruncated = null,
+    string? AsOf = null);
 internal sealed record QueryStorePlanXmlDto(long QueryId, long PlanId, string PlanXml, long XmlBytes);
 internal sealed record QueryStoreQueryResult(string Operation, string Database, long ElapsedMs,
     QueryStoreOptionsDto? Options = null, QueryStoreCapabilitiesDto? Capabilities = null, QueryStoreSummaryDto? Summary = null,
@@ -2452,7 +2454,8 @@ internal sealed record SsisStudioSaveConnectionArgs(
     string? Description = null,
     bool? ClearPassword = null,
     string? SecretSlotOwnerId = null,
-    string? BaseSha256 = null);
+    string? BaseSha256 = null,
+    string? ConfirmedPasswordRemoval = null);
 internal sealed record SsisStudioDeleteConnectionArgs(
     string SolutionSessionId,
     string RootPath,
@@ -2462,7 +2465,8 @@ internal sealed record SsisStudioDeleteConnectionArgs(
     bool? IsStandalone = null,
     string? PackageRelativePath = null,
     string? DtsId = null,
-    string? RelativePath = null);
+    string? RelativePath = null,
+    string? ConfirmedPasswordRemoval = null);
 internal sealed record SsisStudioMoveConnectionScopeArgs(
     string SolutionSessionId,
     string RootPath,
@@ -2473,7 +2477,8 @@ internal sealed record SsisStudioMoveConnectionScopeArgs(
     string? SourcePackageRelativePath = null,
     string? TargetPackageRelativePath = null,
     string? DtsId = null,
-    string? RelativePath = null);
+    string? RelativePath = null,
+    string? ConfirmedPasswordRemoval = null);
 internal sealed record SsisStudioTestConnectionDraftDto(
     string CreationName,
     string ConnectionString,
@@ -2685,7 +2690,9 @@ internal sealed record SsisStudioSaveProjectPropertiesArgs(
     string? ProtectionLevel = null,
     bool? CascadeProtectionLevel = null,
     string? Password = null,
-    Dictionary<string, string>? Properties = null);
+    Dictionary<string, string>? Properties = null,
+    bool? IncludeSessionPasswords = null,
+    string? ConfirmedPasswordRemoval = null);
 internal sealed record SsisStudioSaveProjectPropertiesResult(
     SsisStudioProjectPropertiesDto Properties,
     int CascadedPackages,

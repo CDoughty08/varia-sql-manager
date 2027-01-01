@@ -76,6 +76,10 @@ export interface DockShellProps<
   readonly hidesHeader: (group: { readonly location: string; readonly panels: readonly string[] }, panelTabs: boolean) => boolean
   readonly dockReference: <T extends { readonly id: string; readonly location: string }>(id: TPaneId, panels: readonly T[]) => T | undefined
   readonly loadLayouts: () => Promise<ApiResult<GenericLayoutLoad<TState>>>
+  /** Include workspace-specific state before the comparison with the last saved snapshot. */
+  readonly prepareLayoutState?: (state: TState) => TState
+  /** A successful user action, distinct from automatically restoring the last session. */
+  readonly onLayoutApplied?: (action: 'reset' | 'selected') => void
   readonly saveLayouts: (state: TState) => Promise<ApiResult<void>>
   readonly importLayout: () => Promise<ApiResult<TLayout | null>>
   readonly exportLayout: (layout: TLayout) => Promise<ApiResult<boolean>>

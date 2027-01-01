@@ -19,9 +19,11 @@ const floors: Record<string, string> = {
   'cross-spawn': '7.1.0',
   // GHSA-7c32-79xj-j3jp and the 7.x advisories: app-builder-lib's archives and Electron download. 8.x is promise-only, which
   // app-builder-lib awaits; node-gyp's streamed header download would not work, but nothing here builds native modules.
-  tar: '8.0.2',
+  tar: '8.2.3',
+  // GHSA-2xrw-5p2q-h55j: electron-builder's YAML parser.
+  'js-yaml': '4.3.3',
   // GHSA-37g9-w4hg-h9qr: happy-dom's WebSocket.
-  ws: '8.23.0',
+  ws: '8.23.4',
   // GHSA-4w7w-5xrc-9h26 and others: @electron/get's download path when electron installs.
   undici: '7.30.1'
 }

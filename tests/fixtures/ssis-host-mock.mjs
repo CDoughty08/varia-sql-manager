@@ -49,9 +49,9 @@ function handleRequest(id, envelope) {
         dpapiAvailable: true,
         staReady: true,
         bands: [
-          { band: '15.0', sqlVersion: '2019', installed: mode !== 'no-bands' && targetBand === '15.0' },
-          { band: '16.0', sqlVersion: '2022', installed: mode !== 'no-bands', assemblyVersion: '16.0.0.0' },
-          { band: '17.0', sqlVersion: '2025', installed: mode !== 'no-bands' && targetBand === '17.0' }
+          { band: '15.0', sqlVersion: '2019', installed: mode !== 'no-bands' && mode !== '17-only' && targetBand === '15.0' },
+          { band: '16.0', sqlVersion: '2022', installed: mode !== 'no-bands' && mode !== '17-only', assemblyVersion: '16.0.0.0' },
+          { band: '17.0', sqlVersion: '2025', installed: mode === '17-only' || (mode !== 'no-bands' && targetBand === '17.0') }
         ]
       })
       return

@@ -542,6 +542,7 @@ describe('Wave 2a: TargetService, connection-pruning & database-rename', () => {
       ]
     })
     const transactionState = vi.fn(async () => ({ transactions: 0 }))
+    const inspectTransaction = vi.fn(async () => {})
     const connections = new SnapshotStore([
       { id: uuid(10), server: 'srv-a', database: 'OldDb', serverVersion: '16.0', generation: 1, options: { server: 'srv-a', database: 'OldDb', authentication: 'sql' as const, trustServerCertificate: false } }
     ])
@@ -550,13 +551,15 @@ describe('Wave 2a: TargetService, connection-pruning & database-rename', () => {
       documents: f.documents,
       queries: {
         getSnapshot: () => ({ [doc.id]: { running: { queryId: 'q1', connectionId: uuid(10), connectionIds: [uuid(10), uuid(11)], multi: true, startedAt: 1 } } }),
-        transactionState
+        transactionState, inspectTransaction
       },
       connections: Object.assign(connections, { rehome }),
       targets: { changeDatabase: vi.fn() },
       properties: { databaseRenamed: vi.fn() }
     })
 
+    hooks.recheckSessions(uuid(10), 'OldDb')
+    expect(inspectTransaction).not.toHaveBeenCalled()
     const own = await hooks.tabs(uuid(10), 'OldDb')
     expect(own).toEqual({ count: 1, withTransactions: ['MultiRename.sql'] })
     expect(transactionState).not.toHaveBeenCalled()

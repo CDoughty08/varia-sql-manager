@@ -4,6 +4,7 @@
 // server's own name (another alias of one instance included), and those opened under the same server name, lost ones included.
 import type { DatabaseIdentity } from '../../../shared/actions/schema'
 import { isQueryDocument } from '../documents'
+import { onUnexpectedError } from '../core/errors'
 import type { ExternalStore } from '../core/types'
 import type { ConnectionService, LiveConnection } from '../services/connections'
 import type { DocumentService } from '../services/documents'
@@ -16,6 +17,8 @@ export const ownTabReads = 16
 /** Varia's query windows in a database: how many hold a session there, and the names of those with an open transaction. */
 export interface OwnTabs { readonly count: number; readonly withTransactions: readonly string[] }
 export interface DatabaseRenameHooks {
+  /** Recheck the actual sessions after a database action may have dropped connections, including a partial failure. */
+  recheckSessions(connectionId: string, database: string, connections?: readonly string[], transactionTabs?: readonly string[]): void
   /** The query windows with a session in the database, through any connection to the connection's server (`connections`: the describe's). */
   tabs(connectionId: string, database: string, connections?: readonly string[]): Promise<OwnTabs>
   /**
@@ -27,9 +30,10 @@ export interface DatabaseRenameHooks {
 }
 export interface DatabaseRenameHookOptions {
   readonly documents: Pick<DocumentService, 'getSnapshot'> & Partial<Pick<DocumentService, 'updateMultiTarget'>>
-  readonly queries: Pick<QueryService, 'getSnapshot' | 'transactionState'>
+  readonly queries: Pick<QueryService, 'getSnapshot' | 'transactionState' | 'inspectTransaction'>
   readonly connections: ExternalStore<readonly LiveConnection[]> & Pick<ConnectionService, 'rehome'>
   readonly targets: Pick<TargetService, 'changeDatabase'>
+  readonly followers?: readonly { databaseRenamed(connections: ReadonlySet<string>, database: string, newName: string): void }[]
   readonly properties: { databaseRenamed(connectionId: string, database: string, newName: string, connections?: readonly string[], identity?: DatabaseIdentity): void }
 }
 
@@ -58,6 +62,20 @@ export function databaseRenameHooks(options: DatabaseRenameHookOptions): Databas
     })
   }
   return {
+    recheckSessions(connectionId, database, connections = [], transactionTabs = []) {
+      const snapshot = options.queries.getSnapshot()
+      // Collect the tabs before a rename moves them. A multi-server run owns no persistent tab session.
+      const ids = sameServer(connectionId, connections)
+      const identified = new Set(transactionTabs)
+      for (const tab of options.documents.getSnapshot().documents) {
+        if (!isQueryDocument(tab) || !tab.connectionId) continue
+        const state = snapshot[tab.id]
+        // Delete also names sessions holding a cross-database transaction. The selector can differ from the last run.
+        if (!identified.has(tab.id) && (!ids.has(tab.connectionId) || (tab.database !== database && state?.summary?.database !== database))) continue
+        if (tab.multiMode || !state?.session || state.running || state.session.connectionId !== tab.connectionId) continue
+        void options.queries.inspectTransaction(tab.id, 'databaseAction').catch(onUnexpectedError)
+      }
+    },
     async tabs(connectionId, database, connections = []) {
       const queries = options.queries.getSnapshot(), ids = sameServer(connectionId, connections)
       const inDatabase = queriesIn(connectionId, database, connections)
@@ -94,6 +112,7 @@ export function databaseRenameHooks(options: DatabaseRenameHookOptions): Databas
       // New Query on the server node opens in the connection's home, which must not name a database that is gone.
       options.connections.rehome(ids, database, newName)
       options.properties.databaseRenamed(connectionId, database, newName, connections, identity)
+      for (const follower of options.followers ?? []) follower.databaseRenamed(ids, database, newName)
     }
   }
 }
