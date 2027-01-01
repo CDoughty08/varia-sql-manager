@@ -39,7 +39,7 @@ import {
   type SsisPathGuardDeps
 } from '../ssis-workspace-registry'
 import type { SsisWorkspaceTrustStore } from '../ssis-workspace-trust'
-import { computeScriptBuildMemoKey, hashScriptSourceTree, type ScriptBuildRunner } from './script-build-runner'
+import { computeScriptBuildMemoKey, hashScriptSourceTree, tierAReferenceNote, type ScriptBuildRunner } from './script-build-runner'
 import type { SsisStudioSessionService } from './session'
 import { asFailure } from './failure'
 
@@ -428,6 +428,7 @@ export class SsisDeployCoordinator {
       const targetServerVersion = version ?? 'SQLServer2022'
       for (const script of scripts) {
         const tier = script.tier === 'tierB' ? 'tierB' : 'tierA'
+        const allowInstalledFallback = kind === 'localWindows' && tier === 'tierA'
         const runtimeDeployment: SsisRuntimeDeploymentMode = script.runtimeDeployment === 'selfContained'
           ? 'selfContained'
           : 'frameworkDependent'
@@ -447,7 +448,8 @@ export class SsisDeployCoordinator {
           vstaProjectName: script.vstaProjectName,
           // Staged variable and pipeline wrappers depend on package metadata as well as the sidecar.
           bindingHash: JSON.stringify([script.bindingHash, inspected.fileSha256]),
-          targetServerVersion,
+          // An assembly built with local fallback references cannot enter a deployment or a remote run.
+          targetServerVersion: allowInstalledFallback ? `${targetServerVersion}/localWindows` : targetServerVersion,
           tier,
           runtimeDeployment
         })
@@ -593,6 +595,7 @@ export class SsisDeployCoordinator {
             stagingRoot: activeStagingRoot,
             sourcePath: script.sourcePath,
             targetServerVersion,
+            ...(allowInstalledFallback ? { allowInstalledFallback } : {}),
             ...packageContext,
             targetId: script.targetId,
             vstaProjectNameOverride: script.vstaProjectName,
@@ -623,7 +626,8 @@ export class SsisDeployCoordinator {
           if (!buildResult.ok) {
             throw makeCodedError(
               buildResult.code ?? 'BUILD_FAILED',
-              `Failed to build script '${script.displayName}' for package '${pkgFileName}': ${buildResult.error ?? 'build failed'}`
+              [`Failed to build script '${script.displayName}' for package '${pkgFileName}':`,
+                tierAReferenceNote(targetServerVersion, staged), buildResult.error ?? 'build failed'].filter(Boolean).join(' ')
             )
           }
 

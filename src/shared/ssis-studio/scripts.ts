@@ -334,6 +334,7 @@ export interface SsisStudioScriptMainMethods {
   }
   'ssisStudio.scripts.stageTierA': {
     params: {
+      readonly allowInstalledFallback?: boolean
       readonly rootPath: string
       readonly stagingRoot: string
       readonly sourcePath: string
@@ -447,6 +448,7 @@ export interface SsisStudioScriptMainMethods {
   }
   'ssisStudio.scripts.discoverRefs': {
     params: {
+      readonly allowInstalledFallback?: boolean
       readonly targetServerVersion?: SsisTargetServerVersion
       readonly configuredRefDir?: string
       readonly localRefCacheRoot?: string

@@ -12,6 +12,20 @@ import {
   type SsisScriptBuildResult,
   type SsisScriptTierBBuildRequest
 } from '../../shared/ssis-studio/scripts.ts'
+import type { SsisTargetServerVersion } from '../../shared/ssis-studio/contracts.ts'
+
+/** Linked scripts can request a default version without declaring one in the manifest. */
+export function tierAReferenceNote(target: SsisTargetServerVersion, staged: { readonly targetBand: string; readonly missingReferences: readonly string[] }): string | undefined {
+  const expected = target === 'SQLServer2019' ? '15.0' : target === 'SQLServer2025' ? '17.0' : '16.0'
+  const version = target.replace('SQLServer', 'SQL Server ')
+  const band = staged.targetBand || expected
+  const fallback = band !== expected
+    ? `SSIS ${expected} references for ${version} were unavailable. This local build uses SSIS ${band} references.`
+    : undefined
+  if (!staged.missingReferences?.length) return fallback
+  const missing = `SSIS ${band} is missing ${staged.missingReferences.join(', ')}. Install ${version} Integration Services or provide matching reference assemblies.`
+  return fallback ? `${fallback} ${missing}` : missing
+}
 
 export interface ScriptBuildCommandSpec {
   readonly command: string
