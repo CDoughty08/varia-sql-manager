@@ -27,6 +27,10 @@ of tab: only its language, its colours and its signature help differ.
   function's signatures. A `SAFE.` prefix shows the function it prefixes. Nothing shows inside a string or a comment, in
   a parenthesis no function name precedes, or in a document over 250,000 characters.
 
+Completion includes earlier script variables and temporary functions. Try typing `SELECT tot` after
+`DECLARE total INT64 DEFAULT 0;`. A pipe (`|>`) offers pipe operators. Later stages can use column aliases from
+earlier stages, and ORDER BY can use aliases from SELECT.
+
 Completion and hover come from the connection's Search Objects index, with the aliases and `WITH` names in scope
 ([language-services.md](language-services.md#completion-from-the-index)); a dry run marks errors as you pause typing
 ([bigquery.md](bigquery.md#cost)).
