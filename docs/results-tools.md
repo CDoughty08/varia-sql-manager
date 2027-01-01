@@ -600,7 +600,8 @@ fold in [narrow panes](#narrow-and-short-panes).
 - Arrow keys, Home and End move and select; each row is one Tab stop. No scroll bar wraps the grid; the Messages strip
   opens itself when both tab rows, the grid's minimum height (or a small finished result's) and the strip fit.
 - An overfull row scrolls sideways (wheel too), keeps the selection in view and fades the hiding edge.
-- In a short pane the two rows of tabs share one row and the counts move to the status line. In the shortest pane
+- In a short pane the two rows of tabs share one row. The selected result’s row and column counts stay beside
+  its view tabs as space allows. The run summary still shows the total for the whole query. In the shortest pane
   the tabs fold away. With two or more results, select the number beside **Results** to open **Go to Result…**.
   Choose a result to focus its grid or press Escape to return to the number. A comparison first leaves out the line
   that sums up selected cells to keep room for its toolbar and notices.

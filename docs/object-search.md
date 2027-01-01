@@ -44,6 +44,9 @@ Page Up, Page Down (to the last hit in view first, then a page on), Home and End
 hit in Object Explorer without taking focus. ↓ in the box selects the first hit, which shows its details. ↑ on the first hit, and Escape, return to the box. Beside the hits, behind a
 sash (below them when the tab is narrower than 760 px), is [the details pane](#the-details-pane).
 
+When SQL Server connections share a name, the server picker, page heading and **All servers** groups
+show the login and, if needed, the database. The query bar uses the same labels.
+
 **The header's Search** (View › Search…, Ctrl+Q on Windows) lists objects below the queries and commands it matches: names
 only, Fuzzy Match, every connected server, as you type (nothing without text), at most 50 hits per server with server
 and database. A command is listed when it has a word of what you typed, not when only its scattered letters match (F1
@@ -130,6 +133,8 @@ column-wise beside the entries, found by binary search on the entry):
   precision, scale and ordinal, with flags: nullable, identity, computed, has a default, output, read-only. Types are
   the database's own list (system, alias, CLR and table types) with their names pooled as names, so a type text such as
   `nvarchar(40)`, `decimal(18,2)`, `datetime2(7)`, `vector(3)` or an alias's own name is formatted on demand.
+- A synonym's base object name is pooled with the other detail texts. The editor can use the target's indexed
+  columns without querying the server as you type.
 - SQL Server columns retain the existing Quick Fix hidden and column-set flags. An additional status byte records
   whether those values were actually present, along with sparse storage, nullable metadata availability and
   generation availability. The index keeps the raw `generated_always_type` code and pools column collation names.

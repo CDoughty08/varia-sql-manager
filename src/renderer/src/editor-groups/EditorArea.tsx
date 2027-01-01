@@ -3,6 +3,7 @@ import type { DockviewGroupPanel, IDockviewPanelProps, IWatermarkPanelProps } fr
 import { editorGroupLimits, windowGroupId } from '../../../shared/editor-groups'
 import { isSsisDocumentKind } from '../../../shared/ssis/catalog.ts'
 import ActivityMonitor from '../activity/ActivityMonitor'
+import { DocumentConnection } from '../kit/DocumentFrame'
 import QueryStoreDocument from '../query-store/QueryStoreDocument'
 import PlanComparisonTab from '../query-store/PlanComparisonTab'
 import AgentOverview from '../agent/AgentOverview'
@@ -138,7 +139,7 @@ function DocumentPanel({ api }: { readonly api: IDockviewPanelProps['api'] }) {
   if (!visible) return null
   const id = api.id
   if (kind === 'planHistory') return <PlanHistoryDocument documentId={id} />
-  return <div className="document-view">
+  return <DocumentConnection documentId={id}><div className="document-view">
     {kind === 'tableDesigner' && <TableDesigner documentId={id} />}
     {kind === 'databaseProperties' && <DatabaseProperties documentId={id} />}
     {kind === 'tableProperties' && <TableProperties documentId={id} />}
@@ -175,7 +176,7 @@ function DocumentPanel({ api }: { readonly api: IDockviewPanelProps['api'] }) {
     {kind === 'agentLogViewer' && <LogFileViewer documentId={id} />}
     {kind === 'agentOverview' && <AgentOverview documentId={id} />}
     {kind === 'restoreDatabase' && <RestoreDatabase documentId={id} />}
-  </div>
+  </div></DocumentConnection>
 }
 
 function SqlNewQueryButton({ group, windowId }: { readonly group: DockviewGroupPanel; readonly windowId?: string }) {

@@ -244,6 +244,12 @@ export function isContainerKind(kind: SsisExecutableKind): boolean {
   return kind === 'Sequence' || kind === 'ForLoop' || kind === 'ForEachLoop'
 }
 
+// SSIS 17 persists the short name even when the task was created with STOCK:ExecuteProcessTask.
+function isExecuteProcess(name: string): boolean {
+  const type = name.split(',', 1)[0].trim().toLowerCase()
+  return type === 'microsoft.executeprocess' || type === 'microsoft.sqlserver.dts.tasks.executeprocess.executeprocess'
+}
+
 export function classifyExecutableKind(creationName: string, executableType?: string): SsisExecutableKind {
   const raw = `${creationName} ${executableType ?? ''}`.toLowerCase()
   if (raw.includes('pipeline') || raw.includes('dataflow')) return 'DataFlow'
@@ -255,7 +261,7 @@ export function classifyExecutableKind(creationName: string, executableType?: st
   if (raw.includes('filesystemtask')) return 'FileSystem'
   if (raw.includes('ftptask')) return 'Ftp'
   if (raw.includes('executepackagetask')) return 'ExecutePackage'
-  if (raw.includes('executeprocesstask')) return 'ExecuteProcess'
+  if (raw.includes('executeprocesstask') || isExecuteProcess(creationName) || isExecuteProcess(executableType ?? '')) return 'ExecuteProcess'
   if (raw.includes('sendmailtask')) return 'SendMail'
   if (raw.includes('webservicetask')) return 'WebService'
   if (raw.includes('expressiontask')) return 'ExpressionTask'

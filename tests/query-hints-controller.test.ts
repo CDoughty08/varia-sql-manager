@@ -128,6 +128,7 @@ function fixture(prefs: Partial<SettingsValues> = {}, revision = 1, sample: {
   const notify = vi.fn()
   const openRun = async (_id: string, _query: string, allowed: () => boolean, _index?: number) => allowed()
   const runs = {
+    unverifiedSession: vi.fn(() => false),
     evidence: () => run, optionsChanged: vi.fn(), invalidate: vi.fn(),
     openHistory: vi.fn(async (_tab: string, _queryId: string, allowed: () => boolean) => allowed()),
     executionContext: () => connectionId && { current: () => true, request: { session: 'initial', schema: false } },
@@ -521,6 +522,17 @@ describe('inspecting query hints in Monaco', () => {
     run()
     expect(reportWarning).toHaveBeenLastCalledWith('There are no visible hints to inspect. Try Show Query Hints Now or check Query Hints in Options.')
     expect(f.queryHints).toHaveBeenCalledOnce()
+  })
+
+  it('UI-662 explains why a changed SQL session prevents after-run hints alongside visible hints', async () => {
+    const { slot, controller, quickInput, runs } = fixture({
+      'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.cteReferences.mode': 'always'
+    }, 1, { text: cte, graph: cteGraph })
+    slot.setVisible(true)
+    await tick()
+    runs.unverifiedSession.mockReturnValue(true)
+    expect(controller.inspect(tab)).toBe(true)
+    expect(quickInput.getSnapshot().message?.text).toMatch(/after-run hints.*SQL session.*new tab/i)
   })
 
   it('explains an incomplete reference list without hiding a proven schema or exposing source text', async () => {

@@ -2,7 +2,7 @@
 
 SSIS Studio is a dedicated workspace inside Varia SQL Manager for authoring, scripting, packaging, deploying, and locally running SQL Server Integration Services (SSIS) solutions without Visual Studio or VSTA.
 
-- **Cross-platform authoring, packaging & `.NET` execution (Windows, Linux, macOS):** Open or create `.sln`, `.slnx`, `.dtproj`, and standalone `.dtsx` files (even packages containing Windows-only custom components open and save losslessly — never failing to load like SSDT), design Control Flow and Data Flow graphs on a GPU canvas, trace interactive Column Lineage and propagate downstream schema changes in one click, inspect target readiness in the **Portability Drawer** (`PORT000`–`PORT017`), run packages natively on Windows, macOS, Linux, or Docker via **`Varia.Ssis.Engine` / `Varia.Ssis.Runner` (`varia-ssis-run`)** with native Live Data Viewers and pure-IL `.varia-ssis-pkg.zip` plugin bundles, reuse Linked Shared Scripts and Cross-Project Blueprints from the Solution Library Toolbox, search across entire solutions, run offline Best-Practices Linting (`SSIS001`–`SSIS012`), compare packages with Git Diff, compare live `SSISDB` Environment Matrices across servers, edit `Project.params`, scoped variables, expressions, Connection Managers, and externalized C# scripts, build deterministic `.ispac` archives, and deploy to or import from `SSISDB`.
+- **Cross-platform authoring, packaging & `.NET` execution (Windows, Linux, macOS):** Open or create `.sln`, `.slnx`, `.dtproj`, and standalone `.dtsx` files (even packages containing Windows-only custom components open and save losslessly — never failing to load like SSDT), design Control Flow and Data Flow graphs on a GPU canvas, trace interactive Column Lineage and propagate downstream schema changes in one click, inspect target readiness in the **Portability Drawer** (`PORT000`–`PORT017`), run packages natively on Windows, macOS, Linux, or Docker via **`Varia.Ssis.Engine` / `Varia.Ssis.Runner` (`varia-ssis-run`)** with native Live Data Viewers and pure-IL `.varia-ssis-pkg.zip` plugin bundles, reuse Linked Shared Scripts and Cross-Project Blueprints from the Solution Library Toolbox, search across entire solutions, run offline Best-Practices Linting (`SSIS001`–`SSIS013`), compare packages with Git Diff, compare live `SSISDB` Environment Matrices across servers, edit `Project.params`, scoped variables, expressions, Connection Managers, and externalized C# scripts, build deterministic `.ispac` archives, and deploy to or import from `SSISDB`.
 - **Windows native execution, Opt-In Remote Windows Host & Hybrid Split:** On Windows with a local SQL Server Integration Services runtime (`15.0` / `16.0` / `17.0` for SQL Server 2019–2025), Varia's isolated `.NET Framework 4.8` x64 sidecar (`Varia.SsisHost`) provides full `ManagedDTS` metadata validation (`ReinitializeMetaData`), on-demand COM **Validate Package**, dynamic **Installed extensions** Toolbox discovery with runtime-extracted component icons, the Windows SSIS editor (`IDtsTaskUI` / `IDtsComponentUI`), local package execution with Pause-at-Start debugging, Live Data Viewers on `GridView`, and sub-50 ms Execution Performance Heat Maps & Parallel Container Gantt Timelines. On macOS, Linux, or SSIS-less Windows workstations, pair an opt-in Windows **`VariaRemoteHostService`** ([remote-ssis-host.md](remote-ssis-host.md)) over TLS 1.3 mTLS or an OS-`ssh` loopback tunnel to unlock 100% native Windows execution, Tier 1/2 remote custom extension editing, and **Task-Level Hybrid Split Execution**.
 
 Enable or hide the workspace switcher in **Tools › Options › SQL Server Integration Services › General** (**SSIS Studio** › **Enable SSIS Studio workspace**, `ssisStudio.enabled`, on by default).
@@ -66,6 +66,8 @@ Solution Explorer supports multi-project `.sln` and `.slnx` files with per-proje
 
 ### Unified Workbench Tabs, Outer Dock Layout & OS Popout Windows
 
+The Command Palette follows the active SSIS tab. On Project.params or any other tab without a package designer, canvas commands explain that you need to open a package. Switch to a package to run it, or stop it while it runs. A different package visible in another group does not receive those commands. Navigation and move commands use tab names and hints in SSIS Studio and query names and hints in SQL Workbench.
+
 SSIS Studio runs on the same two-layer dock and editor-group engine as SQL Workbench while keeping its layout (`ssis-layouts.json`) and documents strictly isolated:
 
 - **Outer tool panes & layout management:** `Solution Explorer`, `Variables`, `Find in Solution`, `Properties`, and `Column Lineage` live in SSIS Studio's outer dock shell with SSMS-style docking guides, `⋯` pane menus, **Save / Load / Reset Window Layout**, and OS popout windows — completely separated from the center document area so dragging a `.dtsx` or `.cs` tab can never trap it in Solution Explorer. With a new or reset layout, Properties waits on the Start Page until you open a solution, project or package, even if you restart first. It opens on the right at 332 px when the window is at least 860 px wide. If you close Properties or choose a saved layout, SSIS Studio keeps that choice.
@@ -83,7 +85,7 @@ Every newly opened solution, project, or standalone package starts in **Restrict
 | Open `.sln` / `.dtproj` / `.dtsx`, browse Solution Explorer | Allowed | Allowed |
 | View Control Flow, Data Flow, Column Lineage & Event Handlers | Allowed | Allowed |
 | View & edit XML properties, `Project.params`, variables & expressions | Allowed | Allowed |
-| Solution-Wide Search, Find All References & Offline Linter (`SSIS001`–`SSIS012`) | Allowed | Allowed |
+| Solution-Wide Search, Find All References & Offline Linter (`SSIS001`–`SSIS013`) | Allowed | Allowed |
 | Dynamic Portability Analysis (`PORT000`–`PORT017`), `PEReader` IL Scan & Tier A → B Diff Preview | Allowed | Allowed |
 | Git Diff (Offline Local File mode) | Allowed | Allowed |
 | Git Diff (Working Tree, Branch vs. Branch, GitHub/GHE PR Link) | Blocked | Allowed |
@@ -111,6 +113,9 @@ SSDT embeds volatile layout coordinates (`<DTS:DesignTimeProperties>`) and compi
 ---
 
 ## Visual Designers: Control Flow, Data Flow, Column Lineage & Event Handlers
+
+On the Control Flow canvas, double-click an Execute Process Task to open its properties. Packages saved by SSIS 17
+use `Microsoft.ExecuteProcess` for this task. Varia also recognizes the older `STOCK:ExecuteProcessTask` name.
 
 Opening a `.dtsx` package launches a hardware-accelerated PixiJS designer with three sub-tabs:
 
@@ -265,6 +270,9 @@ Search across every loaded, unlocked project in the solution without re-parsing 
 - **Identifying matches.** When several solutions are open, the group heading shows the solution name or alias,
   project and package. Matching aliases include a distinguishing folder label. Hover over a heading to see the
   solution's display path. Under **All Solutions**, project choices also show the solution they belong to.
+- **Execute SQL Task bindings.** Search under **Variables & Params** for a name such as `User::Total`.
+  Parameter and result bindings have separate entries. Open a match to select the task. **Find All References**
+  highlights the variable name where it appears and leaves lines without the name unmarked.
 - **Shortcuts & Quick Search integration:** Press **Ctrl+Shift+F** (**⌘⇧F** on macOS; `ssis.findInSolution`) to open the **SSIS Solution Search** dock, or **Shift+F12** (`ssis.findAllReferences`, also available in the canvas context menu) to trace declarations and usages of a variable, parameter, connection manager, SQL table, or task. On Windows, **Ctrl+Q** (**Quick Search**, `workbench.search`) includes live SSIS solution hits alongside commands while preserving **Ctrl+Q** quit on Linux.
 - **Categories & safety:** Filter by **All**, **SQL**, **Expressions**, **Variables & Params**, **Connections**, **Scripts**, or **Components** (icons in a narrow dock), with case-sensitive, whole-word, and `NonBacktracking` regex search (bounded to a 250 ms timeout, 2,000 files, and 500 matches). Sensitive parameter/variable values, `<property state="encrypted">`, `<EncryptedData>`, and secret connection-string keys (`Password`, `AccountKey`, `AccessToken`, `ClientSecret`, etc.) are never indexed or returned; locked encrypted projects are skipped.
 
@@ -308,7 +316,7 @@ Compare SSIS packages, `.dtproj` projects, `Project.params`, `.conmgr` connectio
 
 The package designer's **Problems** tab combines instant cross-platform static analysis with explicit Windows COM validation:
 
-- **Offline Best-Practices Linter (`SSIS001`–`SSIS012`):** Runs 100% offline with zero COM and stays available in **Restricted Mode**, with optional per-solution severity overrides (`error`, `warning`, `info`, `off`) in `.varia/linter.json` (`<= 32 KiB`):
+- **Offline Best-Practices Linter (`SSIS001`–`SSIS013`):** Runs 100% offline with zero COM and stays available in **Restricted Mode**, with optional per-solution severity overrides (`error`, `warning`, `info`, `off`) in `.varia/linter.json` (`<= 32 KiB`):
   - `SSIS001`: `SELECT *` in OLE DB / ADO.NET Source SQL
   - `SSIS002`: Missing `DelayValidation = True` on expression-driven Connection Managers or referencing tasks
   - `SSIS003`: `RetainSameConnection = True` shared across concurrent/parallel tasks
@@ -321,6 +329,9 @@ The package designer's **Problems** tab combines instant cross-platform static a
   - `SSIS010`: Tier A script declaring native/mixed-mode NuGet packages or local native `.dll` assets
   - `SSIS011`: `Lookup` with `FullCache` + `SELECT *` or unhandled `NoMatch` output
   - `SSIS012`: Disabled task or container remaining in package (Info)
+  - `SSIS013`: An Execute SQL Task parameter or result binding names a missing variable (Warning). Check the exact spelling, capitalization,
+    namespace and scope in the package, enclosing containers, event handler and task. This rule skips system
+    variables and project and package parameters.
 - **Explicit On-Demand Validate Package (Windows):** Click **Validate Package** in the Run Bar (never auto-run on open) to invoke `Executable.Validate(...)` inside `Varia.SsisHost` without executing any task. Project-deployment packages build a pure in-memory `.ispac` stream so `$Project::*` parameters and project `.conmgr` connections resolve cleanly without false positives. Click a linter or validation row with an arrow to go to what it is about: the task, the Data Flow component, the variable in the **Variables** pane, the package in **Properties**, or **Connection Managers**.
 
 ---
@@ -346,6 +357,10 @@ Both **Build & Deploy** and **Import from SSISDB / .ispac** open in resizable, m
 Unlike Visual Studio SSDT — which fails to load packages whenever a 3rd-party or Windows-only SSIS component assembly is missing — SSIS Studio opens, renders, diffs, lints, and saves **any** `.dtsx` package losslessly on Windows, macOS, and Linux, preserving unknown `<DTS:ObjectData>` payloads untouched. Every Windows-only task, driver, or extension is surfaced non-destructively in the **Portability Drawer** with concrete remediation options (switch to a paired remote Windows host, enable Hybrid Split, migrate a Tier A script to Tier B, or install a verified pure-IL plugin bundle).
 
 ### Dynamic Portability Analyzer (`PORT000`–`PORT017`) & Tier A → Tier B Roslyn Migration
+
+SSIS Studio saves the execution target with each solution, project or standalone package in the local
+`ssis-recent.json` list. Switching solutions or restarting Varia restores the saved target when it is
+available. Otherwise Varia uses **Auto** for that solution. Choose **Auto** to clear the saved choice.
 
 The Run Bar's unified **Target | Portability** split-pill pairs an execution target selector (`Auto`, `Local (.NET Cross-Platform)`, `Local Windows`, `Remote: <host>`, `Hybrid Split`) with a live Portability badge that opens the **Portability Drawer**. The badge and the drawer's overall pill and counts are for the selected target, so a finding that blocks only elsewhere (a Windows path on Linux, say) is a note here:
 
@@ -405,6 +420,8 @@ In Trusted Mode, the package designer's **Run Bar** drives unified execution acr
 - **Run scopes:** Run the full **Package**, a single selected **Container**, or a `Ctrl+Click` **Selected Subset** (disabled non-selected tasks in memory while preserving package variables and connection managers).
 - **Zero plaintext temp files:** Packages and unlocked credentials transfer in memory (`LoadFromXml` / `OpenProject(MemoryStream)`, using bounded zeroed chunked staging above 2 MiB).
 - In **Build & Execution Output**, pick **All**, **Errors**, **Warnings**, **Info** or **Row Counts** to filter events. Use the arrow keys to switch filters. In a narrow dock the same choices appear in a list.
+- The Windows host reads progress counters as row counts only for Data Flow tasks. Execute Process still reports its progress message and percentage.
+- Task badges and timeline spans use the final SSIS result, including a forced Success or Failure. The package has its own result. A package can succeed when a task is forced to fail, and a forced Success leaves the task's original errors in the output.
 - **Closing a running package tab** gives you three choices. **Stop and Close** stops that package before closing its tab. **Keep Running and Close** leaves the run, output and **Timeline** going. **Cancel** keeps the tab open. Solution Explorer marks packages that are starting, running or paused. Even with the tab closed, right-click the package or press **Shift+F10** on it and choose **Stop**. Stop a running package before you rename or delete it. **Close Solution** asks before stopping packages in that solution, including packages still starting. Choose **Cancel** to keep the solution open and let startup continue. Runs in other solutions continue either way.
 - **Live progress & row counts:** Streams task status badges, Grouped Output trees (with `[Remote: <host>]` origin badges during Remote/Hybrid runs), and batched Data Flow row counts onto the Control Flow and Data Flow canvases and the **Build & Execution Output** dock. Every runner logs when each task and container starts and finishes; the .NET runner adds one row-count line per path when a data flow ends. The output keeps 2,000 messages. Before that limit drops an error, a warning or the first or latest message of a task or container, it drops the other older messages, and a line at the top says how many were left out. The groups stay in the order their tasks and containers started. A group opens when its task or container first runs and closes when the run ends, unless it has an error or a warning or you opened or closed it yourself. The output follows new messages until you scroll up, and again once you scroll to the end. When a run opens the dock, the tasks you were looking at stay in view: the diagram pans, or zooms out where that is not enough, until the dock closes.
 - **Pause at Start:** Toggle **Pause at Start** before running to halt right before execution begins. Varia displays a banner with the name and PID of the process the package runs in, `Varia.SsisHost` (`net48`) or `Varia.Ssis.Runner` (`.NET`) (and, when applicable, the `.NET` Script Proxy PID), along with **Copy PID**, **Resume**, and **Stop** so you can attach JetBrains Rider, VS Code, or Visual Studio cleanly. The banner shows only while its package is in front, and is there again when you return.
@@ -442,7 +459,7 @@ Teams can adopt SSIS Studio alongside Visual Studio SSDT, `DTExec`, and `SSISDB`
 | Downstream Schema Propagation (In-Memory Plan + Single-Step Undo) | Full | Full | Full |
 | Linked Shared Scripts, Binding Contracts, Solution Library & Blueprints | Full | Full | Full |
 | Solution-Wide Search (`Ctrl+Shift+F`), Find All References (`Shift+F12`) & Quick Search | Full (`Ctrl+Q` included) | Full (`Ctrl+Shift+F`/`Shift+F12`) | Full (`⌘⇧F`/`⇧F12`) |
-| Offline Best-Practices Linter (`SSIS001`–`SSIS012`, `.varia/linter.json`) | Full | Full | Full |
+| Offline Best-Practices Linter (`SSIS001`–`SSIS013`, `.varia/linter.json`) | Full | Full | Full |
 | Git Diff (Working Tree, Branch vs. Branch, GitHub/GHE PR Link, Offline Local File) | Full | Full | Full |
 | Multi-Server Live `SSISDB` Environment Matrix & Typed T-SQL Sync | Full | Full (Kerberos for direct sync) | Full (Kerberos for direct sync) |
 | Historical `SSISDB` Performance Heat Map & Gantt Timeline Import | Full | Full | Full |

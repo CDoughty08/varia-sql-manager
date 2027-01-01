@@ -201,6 +201,16 @@ describe('Unified LogFileViewer (SQL Server, Agent, Job History & Express)', () 
     expect(details.textContent).toContain('Logon')
     expect(details.textContent).toContain('Error: 18456, Login failed.')
 
+    // The old selected row can outlive the grid until its next selection notification.
+    await act(async () => {
+      serverHandle.tables.set(`${serverErrorLogProbe}:0`, serverLogTableOf([]))
+      fixture.logViewer.setText(id, 'NoSuchLine')
+      await settled()
+    })
+    expect(host.textContent).toContain('No log rows match the filters')
+    expect(host.querySelector('[aria-label="SQL Server log row details"]')).toBeNull()
+    expect(serverHandle.disposed).toBe(false)
+
     // Confirming Recycle calls recycleServerErrorLog on target: { kind: 'server' } and notifies serverRecycled.
     await act(async () => {
       fixture.logViewer.askServerRecycle(id)

@@ -22,6 +22,7 @@ import type { Disposable, ExternalStore } from '../core/types'
 import type { ExplorerMenuNode, ObjectMenuNode } from '../menus/targets'
 import { serverNameParts, type ServerNameParts } from '../../../shared/server-name.ts'
 import type { LiveConnection } from '../services/connections'
+import { connectionLabels, type ConnectionLabel } from '../connection-labels'
 import { ExplorerLoader, type ExplorerLimitValues, type LoaderLimits, type LoadOutcome, type LoadPriority, type LoadTask } from './loader'
 import { emptyRows, flatten, rowIndex, rowKindOf, rowOwner, RowKind, siblingPlan, type NodeError, type NodeNote, type NodeTable, type TreeNode, type VisibleRows } from './tree-model'
 
@@ -1528,6 +1529,7 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
   private syncConnections(): void {
     if (this.disposed) return
     const list = this.connections.getSnapshot().filter(connection => connection.inExplorer !== false), ids = new Set(list.map(connection => connection.id))
+    const labels = connectionLabels(list)
     const targets = new Set(list.flatMap(connection => connection.targetId ? [connection.targetId] : []))
     const retained = new Map(this.roots.flatMap(id => { const root = this.nodes.get(id); return root?.targetId ? [[root.targetId, id] as const] : [] }))
     const selectedRoot = this.selected === undefined ? undefined : this.rootOf(this.nodes.get(rowOwner(this.selected)))
@@ -1545,7 +1547,7 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
       const available = connectionAvailable(connection)
       const existing = this.rootByConnection.get(connection.id) ?? (connection.targetId ? retained.get(connection.targetId) : undefined)
       if (existing === undefined) {
-        const id = this.addRoot(connection)
+        const id = this.addRoot(connection, labels.get(connection.id)!)
         roots.push(id)
         if (available) added.push(id)
         topologyChanged = true
@@ -1573,7 +1575,7 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
         added.push(root.id)
         topologyChanged = true
       }
-      this.updateRoot(root, connection)
+      this.updateRoot(root, connection, labels.get(connection.id)!)
       roots.push(existing)
     }
     this.roots = roots
@@ -2097,26 +2099,26 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
     return true
   }
 
-  private addRoot(connection: LiveConnection): number {
-    const node = this.createNode(0, connection.id, serverRef, 'server', undefined, 0, connection.displayName || connection.server, 'server')
+  private addRoot(connection: LiveConnection, name: ConnectionLabel): number {
+    const node = this.createNode(0, connection.id, serverRef, 'server', undefined, 0, name.shortLabel, 'server')
     node.targetId = connection.targetId
-    this.updateRoot(node, connection)
+    this.updateRoot(node, connection, name)
     node.hasChildren = connectionAvailable(connection)
     node.lost = !connectionAvailable(connection)
     node.lastUsed = ++this.clock
     this.rootByConnection.set(connection.id, node.id)
     return node.id
   }
-  private updateRoot(node: TreeNode, connection: LiveConnection): void {
+  private updateRoot(node: TreeNode, connection: LiveConnection, name: ConnectionLabel): void {
     node.targetId = connection.targetId ?? node.targetId
     node.connectionLifecycle = connection.lifecycle
-    const label = connection.displayName || connection.server
+    const label = name.shortLabel
     node.label = label
     node.lower = label.toLocaleLowerCase()
     node.sublabel = serverSublabel(connection)
     node.brief = serverBrief(connection)
-    node.serverName = ownServerName(connection)
-    const facts = [connection.displayName ? connection.server : '', connection.engineEdition !== undefined && (cloudEngineEditions as readonly number[]).includes(connection.engineEdition) ? 'Only databases can be browsed on this edition.' : '']
+    node.serverName = label === (connection.displayName || connection.server) ? ownServerName(connection) : { name: label }
+    const facts = [name.detail, connection.displayName ? connection.server : '', connection.engineEdition !== undefined && (cloudEngineEditions as readonly number[]).includes(connection.engineEdition) ? 'Only databases can be browsed on this edition.' : '']
     node.detail = facts.filter(Boolean).join(' · ') || undefined
     node.rev++
   }

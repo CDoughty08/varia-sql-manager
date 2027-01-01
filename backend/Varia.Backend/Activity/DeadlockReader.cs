@@ -612,9 +612,10 @@ internal sealed class DeadlockReader
             if (extracted.DeadlockXml.Length > DeadlockXmlParser.MaxXmlChars)
                 return new DeadlocksGetResult("tooLarge", deadlockId, watch.ElapsedMilliseconds, Note: "The deadlock XML exceeds the 4 MiB viewer limit.");
 
+            string displayXml;
             try
             {
-                _ = DeadlockXmlParser.ParseGraph(extracted.DeadlockXml);
+                _ = DeadlockXmlParser.ParseReport(extracted.DeadlockXml, out displayXml);
             }
             catch (RequestException error)
             {
@@ -622,9 +623,9 @@ internal sealed class DeadlockReader
                     Error: ActivityErrors.Create("SQL_ERROR", error.Message));
             }
 
-            var xmlBytes = Encoding.UTF8.GetByteCount(extracted.DeadlockXml);
+            var xmlBytes = Encoding.UTF8.GetByteCount(displayXml);
             return new DeadlocksGetResult("present", deadlockId, watch.ElapsedMilliseconds,
-                TimestampUtc: extracted.TimestampUtc, Source: "xel", Xml: extracted.DeadlockXml, XmlBytes: xmlBytes);
+                TimestampUtc: extracted.TimestampUtc, Source: "xel", Xml: displayXml, XmlBytes: xmlBytes);
         }
         catch (SqlException error) when (IsPermissionError(error))
         {
@@ -666,13 +667,14 @@ internal sealed class DeadlockReader
         string? fileName,
         long? fileOffset)
     {
-        foreach (var (timestamp, xml) in events)
+        foreach (var (timestamp, rawXml) in events)
         {
-            if (string.IsNullOrWhiteSpace(xml) || xml.Length > DeadlockXmlParser.MaxXmlChars) continue;
-            DeadlockGraphDto graph;
+            if (string.IsNullOrWhiteSpace(rawXml) || rawXml.Length > DeadlockXmlParser.MaxXmlChars) continue;
+            DeadlockGraphDto? graph;
+            string xml;
             try
             {
-                graph = DeadlockXmlParser.ParseGraph(xml);
+                graph = DeadlockXmlParser.ParseReport(rawXml, out xml);
             }
             catch (RequestException)
             {
@@ -680,21 +682,21 @@ internal sealed class DeadlockReader
             }
 
             var boundedOffset = fileOffset is >= 0 and <= DeadlockXmlParser.MaxSafeJsInteger ? fileOffset : null;
-            var hash = ShortHash(xml);
+            var hash = ShortHash(rawXml);
             var id = source == "xel" && boundedOffset is { } off
                 ? $"xel:{off.ToString(CultureInfo.InvariantCulture)}:{hash}"
                 : $"rb:{hash}";
-            var dedupeKey = $"{timestamp}|{CanonicalGraphHash(graph)}";
-            var victim = graph.Processes.FirstOrDefault(p => p.IsVictim);
-            var db = victim?.CurrentDbName ?? graph.Processes.FirstOrDefault(p => !string.IsNullOrEmpty(p.CurrentDbName))?.CurrentDbName;
+            var dedupeKey = graph is null ? $"{timestamp}|raw:{hash}" : $"{timestamp}|{CanonicalGraphHash(graph)}";
+            var victim = graph?.Processes.FirstOrDefault(p => p.IsVictim);
+            var db = victim?.CurrentDbName ?? graph?.Processes.FirstOrDefault(p => !string.IsNullOrEmpty(p.CurrentDbName))?.CurrentDbName;
             var safeFileName = ExtractSafeFileName(fileName);
             var entry = new DeadlockListEntryDto(
                 Id: id,
                 TimestampUtc: timestamp,
                 Source: source,
-                ProcessCount: graph.Processes.Count,
-                ResourceCount: graph.Resources.Count,
-                Summary: DeadlockXmlParser.SummarizeGraph(graph),
+                ProcessCount: graph?.Processes.Count ?? 0,
+                ResourceCount: graph?.Resources.Count ?? 0,
+                Summary: graph is null ? "This report could not be read. Choose Open XML to inspect it." : DeadlockXmlParser.SummarizeGraph(graph),
                 VictimSpid: victim?.Spid,
                 VictimLogin: victim?.LoginName,
                 VictimApp: victim?.ClientApp,

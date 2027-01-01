@@ -59,6 +59,7 @@ internal static class SqlReloadChecks
         first[1] = 3;
         check(SqlSync.From(first) is null && SqlSync.From([1, .. bytes.AsSpan(1)]) is null, "a version 1 sync state (before the hardened fingerprint) says nothing");
         check(SqlSync.Version >= 4 && SqlSync.From([3, .. bytes.AsSpan(1)]) is null, "a saved pre-extension column batch forces a whole read");
+        check(SqlSync.Version >= 5 && SqlSync.From([4, .. bytes.AsSpan(1)]) is null, "a saved batch without synonym targets forces a whole read");
         check(SqlSync.From([]) is null && SqlSync.From(foreign) is null && SqlSync.From(version) is null && SqlSync.From(flags) is null && SqlSync.From(bytes.AsSpan(0, SqlSync.Bytes - 1)) is null
             && SqlSync.From([.. bytes, 0]) is null, "an empty, foreign, newer, unknown-flagged or cut sync state says nothing (the database is read whole)");
         var other = sample with { Digest = [.. sample.Digest.Select(value => (byte)(value ^ 1))] };

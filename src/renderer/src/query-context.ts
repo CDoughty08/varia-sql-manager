@@ -4,6 +4,7 @@ import type { ConnectionTarget } from '../../shared/connection-targets'
 import { backendAdvice } from './explorer/connection-state'
 import { queryConnectionPresentation } from './query-connection'
 import { isLiveConnection } from './services/connection-availability'
+import { connectionLabels } from './connection-labels'
 
 /** Tooltip text with the command's key on this platform, such as "Open File… (Ctrl+O)". */
 export function withKey(text: string, label: { text: string } | undefined): string { return label ? `${text} (${label.text})` : text }
@@ -45,7 +46,7 @@ export interface QueryContextInput {
   /** A document task (saving, closing, ending sessions) is under way. */
   readonly busy: boolean
 }
-export interface ServerOption { readonly id: string; readonly label: string; readonly shortLabel: string; readonly disabled: boolean }
+export interface ServerOption { readonly id: string; readonly label: string; readonly shortLabel: string; readonly disabled: boolean; readonly title?: string }
 export interface QueryContextModel {
   readonly connection: LiveConnection | undefined
   /** The connection can run queries: it exists and was not lost with its backend. */
@@ -66,23 +67,22 @@ export interface QueryContextModel {
   readonly color?: string
 }
 
-export const serverLabel = (connection: Pick<LiveConnection, 'displayName' | 'server'>): string => connection.displayName ? `${connection.displayName} (${connection.server})` : connection.server
-export const serverShortLabel = (connection: Pick<LiveConnection, 'displayName' | 'server'>): string => connection.displayName || connection.server
-
 export function queryContextModel({ connectionId, targetId, target, lastServer, database, connections, databases, query, running, busy }: QueryContextInput): QueryContextModel {
   const connection = connectionId ? connections.find(value => value.id === connectionId) : undefined
   const presentation = queryConnectionPresentation({ targetId, lastServer }, connection, target)
   const live = isLiveConnection(connection) && !presentation.disconnected
   const serverValue = connection?.id ?? (presentation.server ? `remembered:${targetId ?? lastServer}` : '')
   const currentShortLabel = presentation.server ? `${presentation.displayName || presentation.server}${presentation.disconnected ? ' Disconnected' : ''}` : 'Disconnected'
-  const servers: ServerOption[] = [{ id: '', label: 'Disconnected', shortLabel: 'Disconnected', disabled: false }, ...connections.filter(value => isLiveConnection(value) || value === connection)
-    .map(value => ({
-      id: value.id,
-      label: value === connection ? presentation.label : serverLabel(value),
-      shortLabel: value === connection ? currentShortLabel : serverShortLabel(value),
-      disabled: value === connection ? !live : !isLiveConnection(value)
-    }))]
+  const visible = connections.filter(value => isLiveConnection(value) || value === connection)
+  const labels = connectionLabels(visible.filter(value => value !== connection || !presentation.disconnected).map(value =>
+    value === connection && presentation.server ? { ...value, server: presentation.server, displayName: presentation.displayName } : value))
+  const servers: ServerOption[] = [{ id: '', label: 'Disconnected', shortLabel: 'Disconnected', disabled: false }]
+  for (const value of visible) {
+    const { label, shortLabel, detail } = labels.get(value.id) ?? { label: presentation.label, shortLabel: currentShortLabel }
+    servers.push({ id: value.id, label, shortLabel, disabled: value === connection && !live, ...detail ? { title: `${label} · ${detail}` } : {} })
+  }
   if (!connection && presentation.server) servers.push({ id: serverValue, label: presentation.label, shortLabel: currentShortLabel, disabled: true })
+  const selected = servers.find(option => option.id === serverValue)
   // Keep the cached options in the disabled picker until the server label changes.
   const disconnecting = connection?.lifecycle?.state === 'disconnecting' && !presentation.disconnected
   const listed = live || disconnecting ? databases.map(value => value.name) : []
@@ -91,7 +91,7 @@ export function queryContextModel({ connectionId, targetId, target, lastServer, 
   return {
     connection, live, servers, serverDisabled: !query || running || busy,
     databases: datasets && database ? ['', ...choices] : choices, database, databaseDisabled: !query || !live || running || busy, datasets,
-    serverName: presentation.server ? presentation.label : undefined, serverValue, environment: presentation.environment, color: presentation.color
+    serverName: presentation.server ? selected?.title ?? selected?.label : undefined, serverValue, environment: presentation.environment, color: presentation.color
   }
 }
 

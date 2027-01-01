@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Reflection.PortableExecutable;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -17,7 +18,7 @@ public sealed record SsisLintContext(
 
 /// <summary>
 /// 100% offline, cross-platform, zero-COM SSIS Best-Practices static analyzer safe in Restricted (Untrusted) Mode.
-/// Implements 12 deterministic rules (<c>SSIS001</c>–<c>SSIS012</c>) with optional <c>.varia/linter.json</c>
+/// Implements 13 deterministic rules (<c>SSIS001</c>–<c>SSIS013</c>) with optional <c>.varia/linter.json</c>
 /// severity overrides (<c>error | warning | info | off</c>) and strict zero-secret-leakage guarantees.
 /// </summary>
 public static class SsisPackageLinter
@@ -53,6 +54,8 @@ public static class SsisPackageLinter
             "Lookup transforms with FullCache should avoid SELECT * and connect redirected No Match outputs."),
         new("SSIS012", "Disabled Task or Container Remaining in Package", LinterSeverity.Info,
             "Disabled Control Flow tasks or containers remain in the package."),
+        new("SSIS013", "Missing Execute SQL Task Variable", LinterSeverity.Warning,
+            "Parameter and result bindings should refer to variables visible to the Execute SQL Task."),
     ];
 
     private static readonly Dictionary<string, LinterRuleDescriptor> RulesByCode =
@@ -173,10 +176,11 @@ public static class SsisPackageLinter
 
         // Gather all executables with their container ancestry and surface.
         var allExecutables = new List<ExecutableEntry>();
-        CollectExecutables(package.Executables, parentDelayValidation: package.DelayValidation, surface: "controlFlow", depth: 0, allExecutables);
+        var packageVariables = VisibleVariables(ImmutableHashSet.Create<string>(StringComparer.Ordinal), package.Variables);
+        CollectExecutables(package.Executables, package.DelayValidation, "controlFlow", 0, allExecutables, packageVariables);
         foreach (var eh in package.EventHandlers)
         {
-            CollectExecutables(eh.Executables, parentDelayValidation: package.DelayValidation, surface: "eventHandlers", depth: 1, allExecutables);
+            CollectExecutables(eh.Executables, package.DelayValidation, "eventHandlers", 1, allExecutables, VisibleVariables(packageVariables, eh.Variables));
         }
 
         // SSIS001: SELECT * in OLE DB / ADO.NET Source SQL
@@ -263,6 +267,12 @@ public static class SsisPackageLinter
             CheckRule012DisabledExecutables(allExecutables, Emit);
         }
 
+        if (IsEnabled("SSIS013"))
+        {
+            rulesEvaluated++;
+            CheckRule013ExecuteSqlBindings(allExecutables, Emit);
+        }
+
         var errorCount = 0;
         var warningCount = 0;
         var infoCount = 0;
@@ -296,27 +306,67 @@ public static class SsisPackageLinter
     private sealed record ExecutableEntry(
         DtsxExecutable Executable,
         bool EffectiveDelayValidation,
-        string Surface);
+        string Surface,
+        ImmutableHashSet<string> Variables);
+
+    // Sharing the immutable parent set avoids copying every variable into each task or leaking a sibling's scope.
+    private static ImmutableHashSet<string> VisibleVariables(ImmutableHashSet<string> inherited, List<DtsxVariable> variables)
+    {
+        foreach (var variable in variables)
+        {
+            var ns = string.IsNullOrWhiteSpace(variable.Namespace) ? "User" : variable.Namespace;
+            inherited = inherited.Add(variable.ObjectName).Add($"{ns}::{variable.ObjectName}");
+            if (Guid.TryParse(variable.DtsId, out var id)) inherited = inherited.Add(id.ToString("B"));
+        }
+        return inherited;
+    }
+
+    private static void CheckRule013ExecuteSqlBindings(List<ExecutableEntry> executables, EmitDiagnostic emit)
+    {
+        foreach (var entry in executables)
+        {
+            var exec = entry.Executable;
+            if (exec.RawObjectData is not { } raw) continue;
+            foreach (var element in SsisInspectionXml.EnumerateNonSensitiveElements(raw))
+            {
+                if (!element.Name.LocalName.Equals("SqlTaskData", StringComparison.OrdinalIgnoreCase)) continue;
+                foreach (var (name, label) in SsisInspectionXml.ExecuteSqlBindings(element))
+                {
+                    var key = NormalizeVariableKey(name);
+                    // System variables and project/package parameters are supplied outside the user's variable scopes.
+                    if (key.StartsWith("System::", StringComparison.OrdinalIgnoreCase)
+                        || key.StartsWith("$Project::", StringComparison.OrdinalIgnoreCase)
+                        || key.StartsWith("$Package::", StringComparison.OrdinalIgnoreCase)
+                        || entry.Variables.Contains(key)
+                        || Guid.TryParse(key, out var id) && entry.Variables.Contains(id.ToString("B"))) continue;
+                    emit("SSIS013", $"{label} refers to variable '{name}', which is missing from this task's scope.",
+                        nodeId: ResolveExecNodeId(exec), refId: exec.RefId, objectName: exec.ObjectName, surface: entry.Surface);
+                }
+            }
+        }
+    }
 
     private static void CollectExecutables(
         IReadOnlyList<DtsxExecutable> executables,
         bool parentDelayValidation,
         string surface,
         int depth,
-        List<ExecutableEntry> target)
+        List<ExecutableEntry> target,
+        ImmutableHashSet<string> inherited)
     {
         if (depth > MaxWalkDepth) return;
         foreach (var exec in executables)
         {
             var effectiveDelay = parentDelayValidation || exec.DelayValidation;
-            target.Add(new ExecutableEntry(exec, effectiveDelay, surface));
+            var visible = VisibleVariables(inherited, exec.Variables);
+            target.Add(new ExecutableEntry(exec, effectiveDelay, surface, visible));
             if (exec.Executables.Count > 0)
             {
-                CollectExecutables(exec.Executables, effectiveDelay, surface, depth + 1, target);
+                CollectExecutables(exec.Executables, effectiveDelay, surface, depth + 1, target, visible);
             }
             foreach (var eh in exec.EventHandlers)
             {
-                CollectExecutables(eh.Executables, effectiveDelay, "eventHandlers", depth + 1, target);
+                CollectExecutables(eh.Executables, effectiveDelay, "eventHandlers", depth + 1, target, VisibleVariables(visible, eh.Variables));
             }
         }
     }

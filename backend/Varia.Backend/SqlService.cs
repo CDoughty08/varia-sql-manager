@@ -2588,10 +2588,12 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
                             database = session.Connection.Database;
                             spid = session.Spid;
                             login = session.Login;
-                            if (observedEpoch is not null && status == "completed" && completed == totalBatches && Raised() == 0
-                                && failure is null && spid is > 0 && database == args.Database)
+                            var successful = status == "completed" && completed == totalBatches && Raised() == 0 && failure is null;
+                            var sqlError = !args.NoSession && status is "failed" or "completedWithErrors"
+                                && failure is { Code: "SQL_ERROR", BatchNumber: > 0 };
+                            if (observedEpoch is not null && (successful || sqlError) && spid is > 0 && database == args.Database)
                             {
-                                observedStatement = await QueryRunEvidence.SqlAsync(args.Sql, batches, token);
+                                observedStatement = await QueryRunEvidence.SqlAsync(args.Sql, batches, token, failedSelectOnly: sqlError);
                                 if (observedStatement is not null) session.ObservedEpoch = observedEpoch;
                             }
                         }

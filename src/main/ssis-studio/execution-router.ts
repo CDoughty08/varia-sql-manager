@@ -302,7 +302,6 @@ export class SsisExecutionRouter {
   }
 
   async listTargets(options?: { readonly forceRefresh?: boolean }): Promise<SsisExecutionTargetsSnapshot> {
-    const resolved = this.resolveProvider()
     const targets: SsisExecutionTargetDescriptor[] = []
     for (const provider of this.providers.values()) {
       const capabilities = await this.getProviderCapabilities(provider, options)
@@ -314,14 +313,15 @@ export class SsisExecutionRouter {
         ...(provider.description ? { description: provider.description } : {}),
         available: provider.supported,
         ...(!provider.supported && provider.unavailableReason ? { unavailableReason: provider.unavailableReason } : {}),
-        ...(resolved?.targetId === provider.targetId ? { isDefault: true } : {}),
         capabilities
       })
     }
+    // A solution switch can change the selection while a provider is still returning capabilities.
+    const resolved = this.resolveProvider()
     return {
       selectedTargetId: this.selectedTarget,
       resolvedTargetId: resolved?.targetId ?? null,
-      targets
+      targets: targets.map(target => target.targetId === resolved?.targetId ? { ...target, isDefault: true } : target)
     }
   }
 
