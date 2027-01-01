@@ -2354,8 +2354,8 @@ export default function PackageDesignerTab({
   }, [model, portabilityTargetWatchKey, selectedTargetId, schedulePortabilityAnalyze])
 
   const handleSelectExecutionTarget = useCallback((targetId: string) => {
-    void ssisStudio.selectExecutionTarget(targetId).then(() => {
-      if (mountedRef.current) {
+    void ssisStudio.selectExecutionTarget(targetId, packageId).then(selected => {
+      if (selected && mountedRef.current) {
         const latestTargets = ssisStudio.getSnapshot().executionTargets
         lastPortabilityTargetRef.current = `${targetId}:${latestTargets?.resolvedTargetId ?? ''}`
         schedulePortabilityAnalyze(targetId, 0)
@@ -2365,7 +2365,7 @@ export default function PackageDesignerTab({
         setSaveError(err instanceof Error ? err.message : 'Could not switch SSIS execution target.')
       }
     })
-  }, [ssisStudio, schedulePortabilityAnalyze])
+  }, [ssisStudio, schedulePortabilityAnalyze, packageId])
 
   const handleRefreshExecutionTargets = useCallback(() => {
     void ssisStudio.refreshExecutionTargets(true).then(() => {

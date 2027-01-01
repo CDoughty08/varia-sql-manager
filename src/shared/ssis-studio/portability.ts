@@ -178,9 +178,9 @@ export interface SsisPortabilityAnalyzeInput {
   readonly requestId?: string
 }
 
-export interface SsisExecutionSelectTargetInput {
-  readonly targetId: string
-}
+export type SsisExecutionSelectTargetInput =
+  | { readonly targetId: string; readonly solutionId?: string }
+  | { readonly restoreSolutionId: string }
 
 export interface SsisTierBMigrationPreviewInput {
   readonly projectId: string
@@ -210,9 +210,13 @@ export const ssisPortabilityAnalyzeSchema = z.object({
   requestId: z.string().min(1).max(ssisPortabilityLimits.maxRequestIdChars).optional()
 }).strict()
 
-export const ssisExecutionSelectTargetSchema = z.object({
-  targetId: z.string().min(1).max(ssisPortabilityLimits.maxTargetIdChars)
-}).strict()
+export const ssisExecutionSelectTargetSchema = z.union([
+  z.object({
+    targetId: z.string().min(1).max(ssisPortabilityLimits.maxTargetIdChars),
+    solutionId: z.string().min(1).max(ssisPortabilityLimits.maxProjectIdChars).optional()
+  }).strict(),
+  z.object({ restoreSolutionId: z.string().min(1).max(ssisPortabilityLimits.maxProjectIdChars) }).strict()
+])
 
 export const ssisTierBMigrationPreviewSchema = z.object({
   projectId: z.string().min(1).max(ssisPortabilityLimits.maxProjectIdChars),

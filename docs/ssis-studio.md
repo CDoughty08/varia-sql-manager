@@ -343,6 +343,10 @@ Unlike Visual Studio SSDT — which fails to load packages whenever a 3rd-party 
 
 ### Dynamic Portability Analyzer (`PORT000`–`PORT017`) & Tier A → Tier B Roslyn Migration
 
+SSIS Studio saves the execution target with each solution, project or standalone package in the local
+`ssis-recent.json` list. Switching solutions or restarting Varia restores the saved target when it is
+available. Otherwise Varia uses **Auto** for that solution. Choose **Auto** to clear the saved choice.
+
 The Run Bar's unified **Target | Portability** split-pill pairs an execution target selector (`Auto`, `Local (.NET Cross-Platform)`, `Local Windows`, `Remote: <host>`, `Hybrid Split`) with a live Portability badge that opens the **Portability Drawer**. The badge and the drawer's overall pill and counts are for the selected target, so a finding that blocks only elsewhere (a Windows path on Linux, say) is a note here:
 
 - **Zero-execution `PEReader` IL classification:** `SsisPortabilityAnalyzer` and `IlPortabilityScanner` inspect `.dtsx`, `.dtproj`, `.conmgr`, `Project.params`, and compiled `net472` DLLs offline (< 50 ms, safe even in Restricted Mode) using `System.Reflection.Metadata.PEReader` without loading or executing any assembly. It acts strictly as a static portability classifier (not a security sandbox), flagging P/Invoke (`[DllImport]`), Windows-only APIs (`System.Windows.Forms`, `System.Drawing`, `Microsoft.Win32.Registry`, `System.Data.OleDb`, COM, WMI), and dynamic reflection escape hatches (`Type.GetType`, `Assembly.Load*`, `Reflection.Emit`, `Activator.CreateInstance`).

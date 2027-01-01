@@ -7,6 +7,7 @@ import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { IpcMainInvokeEvent } from 'electron'
+import { SsisRecentStore } from '../src/main/ssis-recent'
 import { SsisHostSupervisor, execRunResultSchema, type SsisHostSpawnSpec } from '../src/main/ssis-host'
 import {
   LocalCrossPlatformPreviewProvider,
@@ -226,6 +227,70 @@ describe('SsisExecutionRouter, LocalWindowsExecutionProvider & Execution/Validat
     }
     return stub
   }
+
+  it('restores the selected runtime per solution, falling back to Auto for unavailable targets (UI-674)', async () => {
+    const folder = await mkdtemp(join(tmpdir(), 'varia-exec-targets-'))
+    tempDirs.push(folder)
+    const start = async (windows: boolean) => {
+      const recent = new SsisRecentStore(join(folder, 'ssis-recent.json'))
+      const entries = ['A', 'B'].map(name => ({ solutionId: crypto.randomUUID(), path: join(folder, name + '.sln'), kind: 'solution' as const }))
+      for (const entry of entries) await recent.add({ path: entry.path, kind: 'sln' })
+      const router = new SsisExecutionRouter()
+      router.register(new LocalWindowsExecutionProvider(makeStubHost(windows), { platform: 'win32', arch: 'x64' }))
+      const dotnet = new LocalCrossPlatformPreviewProvider()
+      Object.defineProperty(dotnet, 'supported', { value: true })
+      router.register(dotnet)
+      const portability = new SsisPortabilityService({ router, recent, session: { getOpenSessionEntries: () => entries } as never })
+      const handlers = new Map<string, (event: IpcMainInvokeEvent, arg: unknown) => Promise<unknown>>()
+      registerSsisStudioPortabilityIpc({
+        ipcMain: { handle: (channel, listener) => { handlers.set(channel, listener as (e: IpcMainInvokeEvent, a: unknown) => Promise<unknown>) } },
+        trusted: () => true, portability
+      })
+      const select = handlers.get('varia:ssis-studio-select-execution-target')!
+      const workspaces = entries.map(({ solutionId, kind }) => ({ ...emptySsisWorkspace('win32'), kind, solutionId }))
+      const ssisStudio: Partial<SsisStudioApi> = {
+        getWorkspace: async () => ({ ok: true, value: { ...workspaces[0], activeSolutionId: entries[0].solutionId, workspaces } }),
+        listRecent: async () => ({ ok: true, value: [] }),
+        listVault: async () => ({ ok: true, value: { available: true, entries: [] } }),
+        listExecutionTargets: async () => ({ ok: true, value: await router.listTargets() }),
+        selectExecutionTarget: input => select({} as IpcMainInvokeEvent, input) as ReturnType<NonNullable<SsisStudioApi['selectExecutionTarget']>>,
+        onWorkspaceChanged: () => () => {},
+        onRecentChanged: () => () => {}
+      }
+      const service = new SsisStudioService({ platform: 'win32', ssisStudio: ssisStudio as SsisStudioApi, confirmClose: async () => ({ ok: true, value: 'discard' }) })
+      services.push(service)
+      await vi.waitFor(() => expect(service.getSnapshot().activeSolutionId).toBe(entries[0].solutionId))
+      return { service, recent, a: entries[0], b: entries[1], router }
+    }
+    const first = await start(true)
+    await first.recent.remove(first.recent.findByPath(first.a.path)!.id)
+    const changing = first.service.selectExecutionTarget(SSIS_TARGET_LOCAL_CP_ID)
+    first.service.setActiveSolution(first.b.solutionId)
+    first.service.setActiveSolution(first.a.solutionId)
+    expect(first.router.selectedTargetId).toBe(SSIS_TARGET_LOCAL_CP_ID)
+    await changing
+    await first.recent.updateMeta(first.recent.findByPath(first.a.path)!.id, { alias: 'Name change' })
+    first.service.setActiveSolution(first.b.solutionId)
+    await first.service.selectExecutionTarget(SSIS_TARGET_LOCAL_WINDOWS_ID)
+    first.service.dispose()
+
+    const second = await start(true)
+    await vi.waitFor(() => expect(second.service.getSnapshot().executionTargets?.selectedTargetId).toBe(SSIS_TARGET_LOCAL_CP_ID))
+    expect(second.router.resolveExecutableProvider()?.targetId).toBe(SSIS_TARGET_LOCAL_CP_ID)
+    second.service.setActiveSolution(second.b.solutionId)
+    await vi.waitFor(() => expect(second.service.getSnapshot().executionTargets?.selectedTargetId).toBe(SSIS_TARGET_LOCAL_WINDOWS_ID))
+    second.service.setActiveSolution(second.a.solutionId)
+    await second.service.selectExecutionTarget(SSIS_TARGET_AUTO_ID)
+    second.service.dispose()
+
+    const third = await start(false)
+    expect(third.service.getSnapshot().executionTargets?.selectedTargetId).toBe(SSIS_TARGET_AUTO_ID)
+    third.service.setActiveSolution(third.b.solutionId)
+    await vi.waitFor(() => expect(third.service.getSnapshot().executionTargets).toMatchObject({
+      selectedTargetId: SSIS_TARGET_AUTO_ID, resolvedTargetId: SSIS_TARGET_LOCAL_CP_ID
+    }))
+    expect(third.router.resolveExecutableProvider()?.targetId).toBe(SSIS_TARGET_LOCAL_CP_ID)
+  })
 
   it('resolves Local Windows in Auto mode on Windows, keeps 0 MB Standby until forceRefresh, and omits installedProviders (H2)', async () => {
     const host = makeStubHost(true)

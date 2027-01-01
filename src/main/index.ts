@@ -1639,7 +1639,8 @@ app.whenReady().then(async () => {
     remoteWinForms: ssisRemoteWinForms,
     outsideChanges
   })
-  void syncRemoteHostsToRouter(remoteHostRegistry, ssisExecutionRouter).catch(() => {})
+  // Register cached profiles before SSIS tabs restore their targets. This reads the local list without probing hosts.
+  const initialSsisTargets = syncRemoteHostsToRouter(remoteHostRegistry, ssisExecutionRouter).catch(() => {})
   const routedSsisHost = createRoutedSsisHostTransport(ssisExecutionRouter)
   ssisConnections = new SsisConnectionsService({
     session: ssisStudioSession,
@@ -1694,6 +1695,7 @@ app.whenReady().then(async () => {
   })
   const ssisPortability = new SsisPortabilityService({
     session: ssisStudioSession,
+    recent: ssisRecent,
     router: ssisExecutionRouter,
     trust: ssisTrust,
     scriptLang
@@ -1881,7 +1883,7 @@ app.whenReady().then(async () => {
   connectionOpen.backendState(backend.state)
   const library = connectionLibrary({ connections: connectionStore, savedPasswords, bigQuery: bigQueryStore })
   // Wait for profile migration and initial theme before any store reads migrated files or the window/menu is created.
-  await Promise.all([migrated, appearanceReady])
+  await Promise.all([migrated, appearanceReady, initialSsisTargets])
   // Resolve retention once outside both stores' serial locks so startup reads/takes never queue behind settings.json I/O.
   // AutoRecover's copies older than Keep AutoRecover information for go once settings resolve; with settings unreadable
   // or retention reset, nothing is deleted under a retention the user may have changed.
@@ -2659,6 +2661,7 @@ app.whenReady().then(async () => {
             kind: doc.kind,
             ...(doc.projectRelativePath !== undefined ? { projectRelativePath: doc.projectRelativePath } : {}),
             ...(doc.relativePath !== undefined ? { relativePath: doc.relativePath } : {}),
+            ...(doc.scriptTarget ? { scriptTarget: doc.scriptTarget } : {}),
             ...(doc.pinned ? { pinned: true } : {})
           })
         }
