@@ -354,6 +354,47 @@ describe('Cross-Workspace SQL Workbench Isolation Suite (Section 5.2)', () => {
     expect(f.context.getState(windows.workspaceOf(windows.main)).activeWorkspace).toBe('sql')
   })
 
+  it('reveals the main SQL workspace before activating a query from its popout', async () => {
+    const f = workbenchFixture({ platform: 'win32' })
+    cleanups.push(f.dispose)
+    const main = f.documents.create('Main.sql', 'SELECT 1', 'Sales')
+    const popped = f.documents.create('Popped.sql', 'SELECT 2', 'Sales')
+    vi.spyOn(f.editorGroups, 'windowOf').mockImplementation(id => id === popped.id ? 'query-popout' : undefined)
+    const sql = { state: { activeWorkspace: 'sql' } } as const
+    const activate = f.documents.activate.bind(f.documents)
+    const shown: string[] = []
+    vi.spyOn(f.documents, 'activate').mockImplementation(id => {
+      if (id === main.id) shown.push(f.workspace.active)
+      return activate(id)
+    })
+    for (const command of ['document.goToQuery1', 'document.next', 'document.previous', 'workbench.quickOpen'] as const) {
+      f.documents.activate(popped.id)
+      f.workspace.switchTo('ssis')
+      expect(await f.commands.execute(command, sql, 'keybinding'), command).toBe(true)
+      if (command === 'workbench.quickOpen') f.quickInput.accept()
+      expect(f.documents.getSnapshot().activeId, command).toBe(main.id)
+      expect(shown.at(-1), command).toBe('sql')
+    }
+    f.workspace.switchTo('ssis')
+    expect(await f.commands.execute('document.goToQuery2', sql, 'keybinding')).toBe(true)
+    expect(f.documents.getSnapshot().activeId).toBe(popped.id)
+    expect(f.workspace.active).toBe('ssis')
+  })
+
+  it('keeps SSIS visible when a Quick Open choice closed while the picker was open', async () => {
+    const f = workbenchFixture({ platform: 'win32' })
+    cleanups.push(f.dispose)
+    const main = f.documents.create('Main.sql', 'SELECT 1', 'Sales')
+    const popped = f.documents.create('Popped.sql', 'SELECT 2', 'Sales')
+    vi.spyOn(f.editorGroups, 'windowOf').mockImplementation(id => id === popped.id ? 'query-popout' : undefined)
+    f.workspace.switchTo('ssis')
+    expect(await f.commands.execute('workbench.quickOpen', { state: { activeWorkspace: 'sql' } }, 'keybinding')).toBe(true)
+    await f.documents.close(main.id)
+    f.quickInput.accept()
+    expect(f.workspace.active).toBe('ssis')
+    expect(f.documents.getSnapshot().activeId).toBe(popped.id)
+  })
+
   it('5. routes SQL shortcuts and context menus accurately in a focused SQL popout while Main Window displays SSIS Studio', () => {
     const f = workbenchFixture({ platform: 'win32', activeElement: () => windows.activeElement() })
     cleanups.push(f.dispose)

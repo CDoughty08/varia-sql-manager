@@ -80,26 +80,30 @@ export const nativeChordTimeout = 5000
 /** The one chord prefix a capture box takes in v1: Ctrl+K, or ⌘K on macOS (two-part chords are `mod+k X` in the editor). */
 export const captureChordPrefix = (platform: Platform): string => platform === 'darwin' ? 'meta+k' : 'ctrl+k'
 
+// The group commands are shared by the SQL and SSIS workspaces, even away from editor text.
+const groupChords: ReadonlySet<CommandId> = new Set(['editor.splitDown', 'editor.focusPreviousGroup', 'editor.focusNextGroup'])
+
 /**
  * The workbench's only key dispatcher: capture listeners on window, so it runs before Monaco and React. Open menus see
  * keys first, then menu access keys; otherwise it consumes a key only when a rule's `when` matches, even if the command
- * is then unavailable, and leaves every other key alone. Native rules (Monaco's) are never dispatched, except Select All's
+ * is then unavailable, and leaves every other key alone. Native rules normally belong to Monaco, except Select All
  * where the browser would select the whole window (`claimSelectAll`); after a native chord prefix in editor text
  * (Ctrl/⌘+K), the next key goes to Monaco if it comes within Monaco's chord timeout. That pass-through also delivers
- * Varia's own two-part chords (bridge keybindings), which Monaco dispatches to the catalogue. Monaco never sees a prefix
- * pressed over an open menu, so the second key of that chord is the service's own.
+ * Varia's own two-part chords (bridge keybindings), which Monaco dispatches to the catalogue. The workbench handles chords begun
+ * over menus and group commands begun outside editor text.
  */
 export class KeybindingService implements Disposable {
   private rules: readonly ResolvedRule[] = []
   private table: ReadonlyMap<string, readonly ResolvedRule[]> = new Map()
   private prefixes: ReadonlySet<string> = new Set()
+  private groupRules: readonly ResolvedRule[] = []
   private macKeyEquivalents: ReadonlySet<string> = new Set()
   private revision = 0
   private readonly listeners = new Set<() => void>()
   /** When a native chord prefix was pressed in editor text, while Monaco waits for the chord's second key. */
   private pendingNativePrefix?: number
-  /** A chord prefix pressed over an open menu, which it closed, and the document that menu's tab was for. */
-  private pendingMenuPrefix?: { readonly chord: string; readonly at: number; readonly tab?: string }
+  /** A prefix outside editor text, with the original target if the shortcut closed a tab menu. */
+  private pendingWorkbenchPrefix?: { readonly chord: string; readonly at: number; readonly menu: boolean; readonly tab?: string }
   private captureState?: CaptureState
   private controlHeld = false
   private controlPress = 0
@@ -125,6 +129,8 @@ export class KeybindingService implements Disposable {
     const primary = (id: CommandId) => rules.find(rule => rule.command === id && rule.chords.length === 1)
     this.rules = rules
     this.table = workbenchRules(rules)
+    // Effective rules retain the catalogue objects. A user chord for the same command is scoped to Query Editor.
+    this.groupRules = defaultRules(platform).filter(rule => groupChords.has(rule.command) && rule.chords.length === 2 && rules.includes(rule))
     this.prefixes = new Set(rules.filter(rule => rule.native && rule.chords.length > 1).map(rule => rule.chords[0]))
     // A macOS menu item's ⌘ accelerator is also a key equivalent, which Chromium offers the page first and then the menu,
     // where it would run the command where its key does not apply; consuming the key stops that.
@@ -200,9 +206,11 @@ export class KeybindingService implements Disposable {
     }
     const unclaimed = (event: Event) => this.claimSelectAll(event as KeyboardEvent)
     const keyUp = (event: Event) => this.handleKeyUp(event as KeyboardEvent)
-    const reset = () => { this.pendingNativePrefix = undefined; this.pendingMenuPrefix = undefined }
+    const reset = () => { this.pendingNativePrefix = undefined; this.pendingWorkbenchPrefix = undefined }
     // Monaco moves focus to its IME text area while it waits for a chord's second key; that is not leaving the editor.
-    const focusOut = (event: Event) => { if (!this.options.editorContains?.((event as FocusEvent).relatedTarget)) reset() }
+    const focusOut = (event: Event) => {
+      if (this.pendingWorkbenchPrefix?.menu === false || !this.options.editorContains?.((event as FocusEvent).relatedTarget)) reset()
+    }
     target.addEventListener('keydown', keyDown, true)
     target.addEventListener('keydown', unclaimed)
     target.addEventListener('keyup', keyUp, true)
@@ -234,20 +242,20 @@ export class KeybindingService implements Disposable {
       // Every press counts for a bare-Alt tap, even one the menus then consume (an Alt tap also leaves the menubar).
       menus?.noteKeyDown(event)
       const overMenu = !!menus?.ownsKeyboard(), tab = overMenu ? menus?.menuTab?.() : undefined
-      if (overMenu && menus?.handleKeyDown(event) === 'consumed') { this.pendingMenuPrefix = undefined; return }
-      if (event.isComposing || event.keyCode === 229) return
+      if (overMenu && menus?.handleKeyDown(event) === 'consumed') { this.pendingWorkbenchPrefix = undefined; return }
+      if (event.isComposing || event.keyCode === 229) { this.pendingWorkbenchPrefix = undefined; return }
       const chord = chordFromEvent(event, platform)
       // Monaco ends a chord on a dead key; modifier presses leave it waiting.
-      if (!chord) { if (event.key === 'Dead') this.pendingNativePrefix = this.pendingMenuPrefix = undefined; return }
+      if (!chord) { if (event.key === 'Dead') this.pendingNativePrefix = this.pendingWorkbenchPrefix = undefined; return }
       const now = this.options.now ?? Date.now, pending = this.pendingNativePrefix
       if (overMenu && this.prefixes.has(chord) && (tab !== undefined || this.options.editorHasTextFocus())) {
         event.preventDefault()
         event.stopPropagation()
         this.pendingNativePrefix = undefined
-        this.pendingMenuPrefix = { chord, at: now(), ...(tab === undefined ? {} : { tab }) }
+        this.pendingWorkbenchPrefix = { chord, at: now(), menu: true, ...(tab === undefined ? {} : { tab }) }
         return
       }
-      if (this.pendingMenuPrefix && this.finishMenuChord(this.pendingMenuPrefix, chord, event, now())) return
+      if (this.pendingWorkbenchPrefix && this.finishWorkbenchChord(this.pendingWorkbenchPrefix, chord, event, now())) return
       if (pending !== undefined) {
         this.pendingNativePrefix = undefined
         // Monaco owns the key after its chord prefix, until it stops waiting.
@@ -256,6 +264,12 @@ export class KeybindingService implements Disposable {
       if (this.prefixes.has(chord) && this.options.editorHasTextFocus()) { this.pendingNativePrefix = now(); return }
       if (menus?.handleAccessKey(chord, event)) return
       const found = this.match(chord)
+      if (!found?.rule && this.prefixes.has(chord) && !this.options.modalOpen() && this.groupRule(chord)) {
+        event.preventDefault()
+        event.stopPropagation()
+        this.pendingWorkbenchPrefix = { chord, at: now(), menu: false }
+        return
+      }
       if (!found) return
       const { rule, context, workspace } = found
       if (!rule) {
@@ -276,22 +290,26 @@ export class KeybindingService implements Disposable {
       : { ...baseArgs, state: { ...baseArgs?.state, activeWorkspace: workspace } }
     void this.options.commands.execute(command, args, 'keybinding')
   }
-  /**
-   * The key after a prefix pressed over a menu. Its command runs on the menu's tab when it is one of a tab's, else only in the
-   * query editor's text, as these chords do. False when the two make no chord there: the key is then an ordinary one.
-   */
-  private finishMenuChord(prefix: NonNullable<KeybindingService['pendingMenuPrefix']>, chord: string, event: KeyDownEvent, now: number): boolean {
+  private groupRule(first: string, second?: string, { context, workspace } = this.scope()): ResolvedRule | undefined {
+    const candidates = this.groupRules.filter(({ chords }) => chords[0] === first && (second === undefined || chords[1] === second))
+    return this.winningRule(candidates, workspace === context.activeWorkspace ? context : { ...context, activeWorkspace: workspace })
+  }
+  /** Return false for an unmatched or late second key so it keeps its ordinary binding. */
+  private finishWorkbenchChord(prefix: NonNullable<KeybindingService['pendingWorkbenchPrefix']>, chord: string, event: KeyDownEvent, now: number): boolean {
     // Ctrl+K still held down.
     if (event.repeat && chord === prefix.chord) { event.preventDefault(); event.stopPropagation(); return true }
-    this.pendingMenuPrefix = undefined
+    this.pendingWorkbenchPrefix = undefined
     if (now - prefix.at > nativeChordTimeout || this.options.modalOpen()) return false
     const { context, workspace } = this.scope()
-    const rule = this.rules.find(({ command, chords }) => chords.length === 2 && chords[0] === prefix.chord && chords[1] === chord
-      && commandAllowsWorkspace(command, workspace) && (context.editorTextFocus || prefix.tab !== undefined && actsOnTab(command)))
+    const rule = prefix.menu && context.editorTextFocus
+      ? this.rules.find(({ command, chords }) => chords.length === 2 && chords[0] === prefix.chord && chords[1] === chord
+        && commandAllowsWorkspace(command, workspace))
+      : this.groupRule(prefix.chord, chord, { context, workspace })
     if (!rule) return false
     event.preventDefault()
     event.stopPropagation()
-    this.run(rule.command, context, workspace, prefix.tab !== undefined && actsOnTab(rule.command) ? { tabId: prefix.tab } : undefined)
+    const args = prefix.tab !== undefined && actsOnTab(rule.command) ? { tabId: prefix.tab } : this.options.keyArgs?.(rule.command)
+    this.run(rule.command, context, workspace, args)
     return true
   }
   /** The workbench command `event` runs with the focus where it is now, if any. */

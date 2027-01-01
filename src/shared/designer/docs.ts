@@ -42,6 +42,8 @@ export function renderTableDesignerDocs(): string {
     'SSMS\'s Table Designer for a new table: Object Explorer › a database › Tables › right-click › New › Table… opens it as a',
     'document tab. Its types, properties, commands and limits are data in `src/shared/designer/catalog.ts`; the backend embeds',
     'the same data as `backend/Varia.Backend/Designer/designer-catalog.json` and re-validates every design before anything runs.',
+    'Renaming the database in Object Explorer updates the open designer and its caption. The columns and other edits',
+    'you have made stay in the draft. Save creates the table in the renamed database.',
     'SSMS 22 behaviour marked "not verified" could not be confirmed from Microsoft\'s documentation; Varia picks the closest',
     'documented behaviour.',
     '',

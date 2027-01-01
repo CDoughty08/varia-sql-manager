@@ -1757,12 +1757,26 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
   // This only chooses a reconnect candidate. Main still proves complete credentials/settings equivalence.
   function matchingTarget(value: ConnectionOptions): string | undefined {
     try {
-      const encoded = JSON.stringify(connectionTargetOptions(unlabelled(value)))
       const target = initialTarget(value)
       if (target && ['disconnected', 'lost'].includes(target.lifecycle.state)) return target.id
-      if (value.password) return
-      const saved = rememberedProfile(library.profiles, savedIds, value, selectedId)
-      if (!saved) return
+      const options = connectionTargetOptions(unlabelled(value))
+      const saved = value.password ? undefined : rememberedProfile(library.profiles, savedIds, value, selectedId)
+      if (!saved) {
+        // An unsaved SQL password has no credential reference to match after a restart. Only nominate one
+        // unambiguous target that still wants to reconnect. Main must verify the original login SID.
+        if (initialTargetId || options.authentication !== 'sql') return
+        const key = connectionKey(options)
+        const matches = connections.connectionTargets.getSnapshot().filter(({ options: other }) =>
+          other.provider !== 'bigquery' && other.server === options.server && connectionKey(other) === key)
+        if (matches.length !== 1) return
+        const [candidate] = matches
+        const aliases = library.profiles.filter(profile => entryKeys.get(profile.id) === key)
+        if (candidate.profileId ? matchingAlias(aliases, value, selectedId)?.id !== candidate.profileId : aliases.length > 1) return
+        if (candidate.inExplorer && candidate.resumeWanted && candidate.lifecycle.state === 'disconnected'
+          && candidate.lifecycle.reason !== 'identity-changed' && candidate.expectedPrincipal && !candidate.credential) return candidate.id
+        return
+      }
+      const encoded = JSON.stringify(options)
       const candidates = connections.connectionTargets.getSnapshot().filter(candidate => ['disconnected', 'lost'].includes(candidate.lifecycle.state)
         && candidate.credential?.profileId === saved.id && JSON.stringify(candidate.options) === encoded)
       if (candidates.length === 1) return candidates[0].id
