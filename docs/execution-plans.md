@@ -40,15 +40,16 @@ tooltip, which stay in place while the plan loads; a narrow pane scrolls it side
 
 - Drag or scroll to pan; pinch or Ctrl+scroll (⌘+scroll on macOS) to zoom, or use the toolbar's zoom
   group: out, the percentage (back to 100%), in and **Fit Batch**. Up/Down and Home/End select operators; Left/Right collapse or expand a branch, or move to the
-  parent or first child. **Fit Statement** and **Fit Batch** fit the view to the active
-  statement or the whole batch.
-- A plan opens fitted to its pane. Where the whole batch would be too small to name its operators, the selected statement opens
-  instead (or the next one with operators), clear of the minimap that shows the others; the batch comes back when the pane has
-  room for it. While a live query runs, the whole batch stays in view until you choose a statement. The plan is fitted
+  parent or first child. **Fit Batch** shows the whole batch at any zoom level.
+- A plan opens on the whole batch when it fits at a readable size. Otherwise it shows the selected statement
+  (or the next one with operators). If that statement still needs less than 60% zoom to fit, the view starts at its
+  root operator at 60%. **Fit Statement** uses the same rule. Use the minimap to explore the rest.
+  While a live query runs, the whole batch stays in view until you choose a statement. The plan is fitted
   again whenever the pane changes size or the graph does, as when you collapse inputs, until you pan or zoom. From then on
   a resize keeps the zoom and what is in the middle of the view. Fit Statement or Fit Batch turns the refitting back on. A fitted statement
   is found again when statements are added or removed around it; when it is gone, the whole batch is fitted.
-- The virtual outline lists every operator, including inputs hidden in the graph, and supplies the row-flow wording to
+- When zoomed out too far to see names, choose an operator in the outline, search results or ranking to zoom in on it.
+  The virtual outline lists every operator, including inputs hidden in the graph, and supplies the row-flow wording to
   assistive technology even when edge labels are hidden at low zoom. Its rows expose selection, position and expansion
   state.
 - The outline's ranking selector ranks available CPU, elapsed time, row-estimate discrepancy, or optimizer-estimated

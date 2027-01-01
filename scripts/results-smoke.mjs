@@ -7,6 +7,9 @@ import { electron, expect } from './fixtures/smoke.mjs'
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { basename, join, resolve } from 'node:path'
 import { shapes } from '../tests/fixtures/backend/shapes.mjs'
+import { fixturePlan } from '../tests/fixtures/plans/model.mjs'
+import { fitStatement } from '../src/renderer/src/plans/geometry.ts'
+import { layoutPlans } from '../src/renderer/src/plans/layout.ts'
 import { connectLive, liveColumns, liveRow, liveRowsSql } from './fixtures/live-rows.mjs'
 import { checkClientStatistics } from './fixtures/client-statistics.mjs'
 import { dragStrip, enlargeOutput, pinStackedResults, sizeResultStack, stripSize, stripValues, sizeOutput } from './fixtures/results-pane.mjs'
@@ -746,23 +749,41 @@ try {
   await expect(planViewer(page).getByRole('treeitem')).toHaveCount(2)
   await expect(planCanvas(page).locator('canvas')).toHaveCount(1)
   expect(await planParseCalls()).toBe(parsesBeforePlan + 1)
-  await planViewer(page).getByRole('button', { name: 'Fit Statement', exact: true }).click()
-  const operatorStats = page.getByRole('tooltip').filter({ hasText: 'Index Scan' })
-  await planCanvas(page).focus()
-  // A late canvas resize dismisses a pending tooltip. Re-enter the right-hand operator if that happens.
-  await expect(async () => {
-    const { width, height } = await planCanvas(page).boundingBox()
-    await planCanvas(page).hover({ position: { x: 8, y: 8 } })
-    await planCanvas(page).hover({ position: { x: width / 2 + Math.min(108, width / 4), y: height / 2 } })
-    await expect(operatorStats).toBeVisible({ timeout: 1200 })
-  }).toPass({ timeout: 5000 })
-  await expect(operatorStats).toContainText('Est. rows per execution')
-  await expect(operatorStats).toContainText('Actual rows · total')
-  await expect(operatorStats).toContainText('40 ms')
-  await expect(operatorStats).toContainText('PlanAffectingConvert')
-  await expect(planViewer(page).getByRole('complementary', { name: 'Plan properties' })).toContainText('Statement properties')
-  await page.keyboard.press('Escape')
-  await expect(operatorStats).toHaveCount(0)
+  // At 1024 px Fit Statement anchors the root at a readable scale. The Index Scan is then partly clipped.
+  // Hover the centre of its visible area at both the compact width and the desktop's normal width.
+  const planLayout = layoutPlans(fixturePlan.statements)
+  const scan = planLayout.nodes.find(node => fixturePlan.statements[node.statement].nodes[node.index].physicalOp === 'Index Scan')
+  const checkScanTooltip = async () => {
+    await planViewer(page).getByRole('button', { name: 'Fit Statement', exact: true }).click()
+    const operatorStats = page.getByRole('tooltip').filter({ hasText: 'Index Scan' })
+    const canvas = planCanvas(page)
+    await canvas.focus()
+    // A late canvas resize dismisses a pending tooltip. Re-enter the operator if that happens.
+    await expect(async () => {
+      const { width, height } = await canvas.boundingBox()
+      const camera = fitStatement(planLayout.statements[scan.statement], width, height)
+      const left = camera.x + scan.x * camera.scale, top = camera.y + scan.y * camera.scale
+      const right = Math.min(width, left + scan.width * camera.scale), bottom = Math.min(height, top + scan.height * camera.scale)
+      expect(right).toBeGreaterThan(Math.max(0, left))
+      expect(bottom).toBeGreaterThan(Math.max(0, top))
+      await canvas.hover({ position: { x: 8, y: 8 } })
+      await canvas.hover({ position: { x: (Math.max(0, left) + right) / 2, y: (Math.max(0, top) + bottom) / 2 } })
+      await expect(operatorStats).toBeVisible({ timeout: 1200 })
+    }).toPass({ timeout: 5000 })
+    await expect(operatorStats).toContainText('Est. rows per execution')
+    await expect(operatorStats).toContainText('Actual rows · total')
+    await expect(operatorStats).toContainText('40 ms')
+    await expect(operatorStats).toContainText('PlanAffectingConvert')
+    await expect(planViewer(page).getByRole('complementary', { name: 'Plan properties' })).toContainText('Statement properties')
+    await page.keyboard.press('Escape')
+    await expect(operatorStats).toHaveCount(0)
+  }
+  if (fullSize[0] > 1024) {
+    await resize(1024, 720)
+    await checkScanTooltip()
+    await resize(...fullSize)
+  }
+  await checkScanTooltip()
   await planViewer(page).getByRole('treeitem').filter({ hasText: 'Index Scan' }).click()
   await expect(planViewer(page).getByRole('complementary', { name: 'Plan properties' })).toContainText('PlanAffectingConvert')
   await planViewer(page).getByRole('searchbox', { name: 'Find Plan Operators' }).fill('Customers')
