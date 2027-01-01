@@ -146,8 +146,175 @@ export function updateGoogleSqlDocumentScan(previous: GoogleSqlDocumentScan, nex
   return scan
 }
 
+type LocalName = NonNullable<CompletionRead['localNames']>[number]
+interface Declaration { readonly item: LocalName; readonly start: number; end: number }
+const declarationsByScan = new WeakMap<GoogleSqlDocumentScan, Declaration[]>()
+
+/** Use the existing token boundaries so comments, quoted SQL and future statements never supply names.
+ * Index declarations once per scan. BEGIN ... END bounds a block's variables, not temporary functions. */
+function scriptNames(doc: GoogleSqlDocumentScan, before: number): LocalName[] {
+  if (!before) return []
+  let declarations = declarationsByScan.get(doc)
+  if (!declarations) {
+    declarations = []
+    const blocks: Declaration[][] = []
+    let from = 0
+    // An exception handler can start in the final, still unterminated statement.
+    for (let i = 0; i <= doc.semicolons.length; i++) {
+      const semi = doc.semicolons[i] ?? doc.tokens.length
+      const statementStart = from ? doc.tokens[from - 1].end : 0
+      let cursor = from
+      from = semi + 1
+      const take = (): Tok | undefined => {
+        while (cursor < semi) {
+          const token = doc.tokens[cursor++]
+          if (token.kind === 'whitespace' || token.kind === 'comment') continue
+          const text = doc.text.slice(token.start, token.end)
+          return { ...token, text, upper: token.kind === 'word' ? text.toUpperCase() : '' }
+        }
+        return undefined
+      }
+      // A block can start after a label or a branch header in the same statement.
+      const takeHead = (): Tok | undefined => {
+        let token = take()
+        while (isName(token)) {
+          const saved = cursor
+          if (isPunct(take(), ':')) { token = take(); continue }
+          cursor = saved
+          if (isWord(token, 'ELSE', 'LOOP', 'REPEAT')) { token = take(); continue }
+          const loop = isWord(token, 'WHILE', 'FOR')
+          if (!loop && !isWord(token, 'IF', 'ELSEIF', 'CASE', 'WHEN')) break
+          // Skip THEN inside a CASE expression in the condition.
+          let depth = 0
+          while ((token = take())) {
+            if (isPunct(token, '(') || isWord(token, 'CASE')) depth++
+            else if (isPunct(token, ')') || isWord(token, 'END')) depth--
+            else if (!depth && isWord(token, loop ? 'DO' : 'THEN')) break
+          }
+          token = take()
+        }
+        return token
+      }
+      let head = takeHead()
+      if (isWord(head, 'EXCEPTION') && isWord(take(), 'WHEN') && isWord(take(), 'ERROR') && isWord(take(), 'THEN')) {
+        // The handler shares the failed block's END but cannot see that block's variables.
+        const block = blocks.at(-1)
+        if (block) {
+          for (const local of block) local.end = statementStart
+          block.length = 0
+        }
+        head = takeHead()
+      }
+      if (semi === doc.tokens.length) break
+      if (isWord(head, 'END')) {
+        const control = take()
+        if (!isWord(control, 'IF', 'LOOP', 'WHILE', 'FOR') && !isWord(control, 'CASE', 'REPEAT')) {
+          for (const local of blocks.pop() ?? []) local.end = doc.tokens[semi].end
+        }
+        continue
+      }
+      while (isWord(head, 'BEGIN')) {
+        head = takeHead()
+        if (isWord(head, 'TRANSACTION')) break
+        blocks.push([])
+      }
+      const start = doc.tokens[semi].end
+      if (isWord(head, 'DECLARE')) {
+        do {
+          const token = take()
+          if (!isName(token)) break
+          const local: Declaration = { item: { name: partsOf(token).join('.'), kind: 'variable' }, start, end: Infinity }
+          declarations.push(local)
+          blocks.at(-1)?.push(local)
+        } while (isPunct(take(), ','))
+      } else if (isWord(head, 'CREATE')) {
+        let modifier = take()
+        if (isWord(modifier, 'OR') && isWord(take(), 'REPLACE')) modifier = take()
+        if (!isWord(modifier, 'TEMP', 'TEMPORARY') || !isWord(take(), 'FUNCTION')) continue
+        const token = take()
+        if (isName(token)) declarations.push({ item: { name: partsOf(token).join('.'), kind: 'function' }, start, end: Infinity })
+      }
+    }
+    declarationsByScan.set(doc, declarations)
+  }
+  const names: LocalName[] = []
+  for (const declaration of declarations) {
+    if (declaration.start > before) break
+    if (declaration.end > before) names.push(declaration.item)
+  }
+  return names
+}
+
+const pipeOperators = ['SELECT', 'EXTEND', 'SET', 'DROP', 'RENAME', 'AS', 'WHERE', 'AGGREGATE', 'DISTINCT',
+  'JOIN', 'CALL', 'ORDER BY', 'LIMIT', 'UNION', 'INTERSECT', 'EXCEPT', 'TABLESAMPLE', 'WITH', 'PIVOT', 'UNPIVOT', 'MATCH_RECOGNIZE']
+const pipeAt = (toks: readonly Tok[], at: number) =>
+  isPunct(toks[at], '|') && isPunct(toks[at + 1], '>') && toks[at].end === toks[at + 1].start
+
+/** Only a completed pipe stage contributes output names. An ordinary SELECT exposes its aliases to
+ * GROUP BY, HAVING and ORDER BY, never to WHERE or to a window's own ORDER BY. */
+function outputNames(statement: Statement, open: number, first: number): LocalName[] {
+  const { toks } = statement
+  const query = statement.ancestors(open).find(block => statement.isQuery(block) || isWord(toks[block + 1], 'FROM')) ?? -1
+  const names = new Map<string, string>()
+  const indices: number[] = []
+  const visible = new Set(['ORDER', 'GROUP', 'HAVING', 'QUALIFY'])
+  const collect = (complete: boolean) => {
+    const stage = indices.map(at => toks[at])
+    const op = stage[0]?.upper
+    if (op === 'DROP' && complete) {
+      for (const token of stage.slice(1)) if (isName(token)) names.delete(partsOf(token).join('.').toLowerCase())
+      return
+    }
+    const select = stage.findIndex(token => isWord(token, 'SELECT'))
+    const projection = select >= 0 || op === 'AGGREGATE'
+    if (!projection && op !== 'EXTEND' && op !== 'RENAME') return
+    if (!complete && (select < 0 || !stage.slice(select + 1).some(t => visible.has(t.upper)))) return
+    const output: string[] = []
+    let star = false
+    for (let i = Math.max(1, select + 1); i < stage.length; i++) {
+      const token = stage[i]
+      if (select >= 0 && selectEnd.has(token.upper)) break
+      if (isPunct(token, '*') && (i === select + 1 || isPunct(stage[i - 1], ',', '.') || isWord(stage[i - 1], 'DISTINCT'))) {
+        star = true
+        if (complete && isWord(stage[i + 1], 'EXCEPT') && isPunct(stage[i + 2], '(')) {
+          for (const at of statement.top(indices[i + 2])) {
+            const excluded = toks[at]
+            if (isName(excluded)) names.delete(partsOf(excluded).join('.').toLowerCase())
+          }
+        }
+      }
+      const alias = stage[i + 1]
+      if (isWord(token, 'AS') && isName(alias) && isAlias(alias)) {
+        output.push(partsOf(alias).join('.'))
+        if (op === 'RENAME' && isName(stage[i - 1])) names.delete(partsOf(stage[i - 1]).join('.').toLowerCase())
+      }
+      const previous = stage[i - 1]
+      if (!isAlias(token) || (alias && !isPunct(alias, ',') && !selectEnd.has(alias.upper))) continue
+      const named = isPunct(previous, ',', '.') || isWord(previous, 'SELECT', 'BY')
+      const implicit = i > Math.max(1, select + 1) && !isWord(previous, 'AS') && (valueEnds.has(previous.kind) || isPunct(previous, '('))
+      if ((complete && named) || implicit) output.push(partsOf(token).join('.'))
+    }
+    if (complete && projection && !star) names.clear()
+    for (const name of output) names.set(name.toLowerCase(), name)
+  }
+  for (const at of statement.top(query)) {
+    if (at >= first) break
+    if (pipeAt(toks, at)) { collect(true); indices.length = 0; continue }
+    if (pipeAt(toks, at - 1)) continue
+    const token = toks[at]
+    if (isWord(token, 'UNION', 'INTERSECT', 'EXCEPT') && !isPunct(toks[at + 1], '(')) {
+      indices.length = 0
+      names.clear()
+    }
+    indices.push(at)
+  }
+  collect(false)
+  return Array.from(names.values(), name => ({ name, kind: 'column' }))
+}
+
 /** The statement around `offset`: its significant tokens (no whitespace or comments), with each parenthesis's match and parent. */
 class Statement {
+  readonly document: GoogleSqlDocumentScan
   readonly toks: Tok[]
   /** Start character offset of this statement within `text` (0 or right after the preceding top-level `;`). */
   readonly startOffset: number
@@ -166,6 +333,7 @@ class Statement {
       : lastDocumentScan && lastDocumentScan.text === text
         ? lastDocumentScan
         : scanGoogleSqlDocument(text)
+    this.document = doc
     const scanned = doc.tokens
     const semiPos = lastSemicolonBefore(scanned, doc.semicolons, offset)
     const firstToken = semiPos >= 0 ? doc.semicolons[semiPos] + 1 : 0
@@ -417,9 +585,12 @@ class BlockReader {
   /** Skips a join's ON or USING condition (and anything else it does not read) to the next item. */
   private skipCondition(run: Run, at: number): number {
     const { toks } = this
+    let inPipe = false
     while (at < run.length) {
       const token = toks[run[at]]
-      if (isPunct(token, ',') || (token.kind === 'word' && (joinWords.has(token.upper) || fromEnd.has(token.upper) || token.upper === 'FROM'))) return at
+      // A comma in an EXTEND list does not introduce another FROM source.
+      if (pipeAt(toks, run[at])) inPipe = true
+      if ((!inPipe && isPunct(token, ',')) || (token.kind === 'word' && (joinWords.has(token.upper) || fromEnd.has(token.upper) || token.upper === 'FROM'))) return at
       at++
     }
     return at
@@ -1501,6 +1672,9 @@ export function readGoogleSqlCompletion(text: string, offset: number, preScanned
   if (!chain) return none(word)
   const parts = [...chain.parts, ...qualifier]
   const open = statement.parentAt(word.start)
+  if (!parts.length && pipeAt(toks, chain.first - 2)) {
+    return { site: { kind: 'keywords', keywords: pipeOperators }, scope: { sources: [], ctes: [] }, word }
+  }
   const place = placeOf(statement, chain.first, open)
   if (chain.usedDigitSegment && place !== 'object') return none(word)
   const scope = scopeAt(statement, open, offset)
@@ -1551,7 +1725,9 @@ export function readGoogleSqlCompletion(text: string, offset: number, preScanned
     }
   }
   word = withAheadFlags(text, offset, word)
-  return { site, scope, word, blocks: openBlocksAt(statement, word.start), ...qualifierStart !== undefined ? { qualifierStart } : {}, ...preferArray ? { preferArray } : {} }
+  const locals = site.kind === 'expression' || site.kind === 'unnestArg'
+    ? [...scriptNames(statement.document, statement.startOffset), ...outputNames(statement, open, chain.first)] : []
+  return { site, scope, word, ...locals.length ? { localNames: locals } : {}, blocks: openBlocksAt(statement, word.start), ...qualifierStart !== undefined ? { qualifierStart } : {}, ...preferArray ? { preferArray } : {} }
 }
 
 /** Words that end an ORDER BY at their level, after which ASC and DESC no longer follow. */

@@ -268,7 +268,8 @@ internal sealed class StageTierAScriptHandler(SsisStudioWorkspaceState state) : 
             ConfiguredRefDir: args.ConfiguredRefDir,
             LocalCacheRoot: args.LocalRefCacheRoot,
             AllowSyntheticStubs: false,
-            SearchLocalWindowsSql: true);
+            SearchLocalWindowsSql: true,
+            AllowInstalledFallback: args.AllowInstalledFallback);
 
         var staged = TierAProjectStager.Stage(new TierAStagingRequest(
             SolutionRoot: canonicalRoot,
@@ -398,7 +399,8 @@ internal sealed class DiscoverScriptRefsHandler : ISsisStudioHandler
             ConfiguredRefDir: args.ConfiguredRefDir,
             LocalCacheRoot: args.LocalRefCacheRoot,
             AllowSyntheticStubs: false,
-            SearchLocalWindowsSql: true);
+            SearchLocalWindowsSql: true,
+            AllowInstalledFallback: args.AllowInstalledFallback);
 
         SsisReferenceDiscoveryResult result;
         if ((args.ExtractToCache ?? false) && !string.IsNullOrWhiteSpace(args.LocalRefCacheRoot))

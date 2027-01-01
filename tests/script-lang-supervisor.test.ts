@@ -231,6 +231,7 @@ describe('SsisScriptEditorHost (Main script session, shared libs & Trust-gated T
     const registry = new SsisWorkspaceRegistry()
     const projectHandle = await registry.registerFromDialog('project', join(root, 'Demo.dtproj'))
     let trusted = false
+    let installed = true
     const supervisor = track(new ScriptLangSupervisor(mockSpec('ok')))
 
     const backendMock = {
@@ -242,9 +243,9 @@ describe('SsisScriptEditorHost (Main script session, shared libs & Trust-gated T
             nuGetConfigPath: join(params.stagingRoot as string, 'NuGet.config'),
             outputDir: join(params.stagingRoot as string, 'out'),
             vstaProjectName: 'ST_FetchCsv',
-            targetBand: '16.0',
-            referenceSourceKind: 'stub',
-            missingReferences: [],
+            targetBand: installed ? '17.0' : '16.0',
+            referenceSourceKind: installed ? 'windowsGac' : 'none',
+            missingReferences: installed ? [] : ['Microsoft.SqlServer.ScriptTask'],
             sharedLibraries: [],
             usesILRepack: false,
             warnings: []
@@ -270,7 +271,8 @@ describe('SsisScriptEditorHost (Main script session, shared libs & Trust-gated T
 
     const buildRunnerMock = {
       runTierABuild: vi.fn(async () => ({
-        ok: true,
+        ok: installed,
+        error: installed ? undefined : 'CS0234',
         buildId: '00000000-0000-4000-8000-000000000001',
         exitCode: 0,
         durationMs: 42,
@@ -336,5 +338,17 @@ describe('SsisScriptEditorHost (Main script session, shared libs & Trust-gated T
     expect(built.warnings).toHaveLength(1)
     expect(built.warnings[0].assemblyName).toBe('e_sqlite3.dll')
     expect(buildRunnerMock.runTierABuild).toHaveBeenCalledTimes(1)
+    expect(backendMock.request).toHaveBeenCalledWith('ssisStudio.scripts.stageTierA', expect.objectContaining({
+      targetServerVersion: 'SQLServer2022', allowInstalledFallback: true
+    }))
+    expect(built.referenceNote).toContain('SSIS 17.0')
+    expect(built.referenceNote).toContain('SSIS 16.0 references for SQL Server 2022 were unavailable')
+    expect(JSON.parse(await readFile(join(root, 'scripts', 'DailyLoad', 'FetchCsv', 'varia.script.json'), 'utf8')).targetServerVersion).toBe('SQLServer2022')
+
+    installed = false
+    const unavailable = await host.buildTierA({ sessionId: session.sessionId })
+    expect(unavailable).toMatchObject({ ok: false, error: 'CS0234' })
+    expect(unavailable.referenceNote).toContain('Microsoft.SqlServer.ScriptTask')
+    expect(unavailable.referenceNote).toContain('Install SQL Server 2022 Integration Services')
   })
 })

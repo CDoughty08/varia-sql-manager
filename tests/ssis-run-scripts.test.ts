@@ -136,6 +136,21 @@ function setup(standalone: boolean, tier: 'tierA' | 'tierB' = 'tierA', targetSer
 }
 
 describe('SSIS Run and Validate script builds', () => {
+  it('allows local Windows fallback without sharing those DLLs with an exact-target build', async () => {
+    const f = setup(false)
+    await f.run()
+    await f.validate()
+    expect(f.build).toHaveBeenCalledTimes(1)
+    f.provider.mockReturnValue({ kind: 'remoteWindows', targetId: 'remote' })
+    await f.run()
+    const stages = f.invokeBackend.mock.calls.filter(([method]) => method === 'ssisStudio.scripts.stageTierA')
+    expect(stages.map(([, params]) => params.allowInstalledFallback)).toEqual([true, undefined])
+    expect(f.build).toHaveBeenCalledTimes(2)
+    f.references.available = false
+    writeFileSync(f.source, 'broken')
+    await expect(f.validate()).rejects.toThrow(/Install SQL Server 2022 Integration Services.*CS1002/)
+  })
+
   it.each(['project', 'standalone'])('passes current compiled scripts to the %s snapshot and reuses unchanged builds', async kind => {
     const f = setup(kind === 'standalone')
     await f.run()

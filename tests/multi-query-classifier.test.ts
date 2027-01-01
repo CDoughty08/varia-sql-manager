@@ -1613,6 +1613,54 @@ describe('checkCrossEngineReadOnly & hasExecutableSql', () => {
     }
   })
 
+  it('accepts read-only BigQuery pipes, counting only a real pipe on the main FROM query', () => {
+    for (const sql of [
+      'FROM sales.orders |> SELECT id |> LIMIT 5',
+      '/* |> CALL */ (fRoM `sales.orders` |> /* keep */ WhErE id > 0 |> DISTINCT);',
+      '(FROM orders) |> LEFT OUTER JOIN customers USING (id) |> ORDER BY id',
+      'WITH c AS (FROM sales.orders |> LIMIT 9) FROM c |> AGGREGATE COUNT(*) AS n',
+      'DECLARE n INT64 DEFAULT 5; FROM (SELECT 1 AS id) |> LIMIT n;',
+      'FROM t |> EXTEND id + 1 AS x |> SET x = x + 1 |> RENAME x AS y |> DROP y, id',
+      "SELECT 1 | 2 AS bits, '|> CALL f()' AS text, 3 AS `|> EXPORT`",
+      'SELECT 1 AS id |> UNION ALL (FROM t |> SELECT id)'
+    ]) expect(checkCrossEngineReadOnly(sql, 'bigquery'), sql).toEqual([])
+  })
+
+  it.each([
+    'SELECT 1 AS id, 2 AS n |> RENAME id new_id, n AS num',
+    'SELECT 1 AS table, 2 AS id |> DROP table',
+    'SELECT 1 AS x |> FULL OUTER UNION ALL BY NAME (SELECT 2 AS y)',
+    'FROM t |> INNER INTERSECT DISTINCT CORRESPONDING BY (a, b) (SELECT a, b FROM u)',
+    'FROM t |> LEFT EXCEPT DISTINCT BY NAME (SELECT id FROM u)',
+    'FROM t |> OUTER UNION ALL BY NAME (SELECT id FROM u)'
+  ])('keeps valid column and set operators available in %s', sql => {
+    expect(checkCrossEngineReadOnly(sql, 'bigquery')).toEqual([])
+  })
+
+  it('checks every BigQuery pipe stage, including subqueries, WITH and DECLARE defaults', () => {
+    for (const sql of [
+      'FROM', '(FROM)', 'FROM (|> SELECT 1) |> LIMIT 1', 'FROM t', 'FROM |> SELECT id', 'FROM t /* |> SELECT id */', 'FROM (SELECT 1 |> LIMIT 1)',
+      'WITH c AS (FROM t |> SELECT id) FROM c', 'FROM t | /* split */ > SELECT id',
+      'FROM t |> SELECT id |> CALL p()', 'FROM t |> INSERT INTO t2', 'FROM t |> EXPORT DATA',
+      'FROM t |> future_op id', 'FROM t |> `SELECT` id', 'FROM t |>', 'FROM t |> LIMIT',
+      'FROM t |> DISTINCT | 1', 'FROM t |> SELECT | 1', 'FROM t |> DROP id | 1',
+      'FROM t |> SELECT |> LIMIT 1', 'FROM t |> ORDER id', 'FROM t |> LEFT OUTER t',
+      'FROM t |> RENAME id AS', 'FROM t |> RENAME a b, c', 'FROM t |> RENAME a b,',
+      'FROM t |> RIGHT UNION ALL (SELECT 1)', 'FROM t |> INNER OUTER JOIN u', 'FROM t |> OUTER CALL p()',
+      'FROM t |> DROP TABLE orders', 'FROM t |> DROP id,', 'FROM t |> RENAME id', 'FROM t |> SET @@dataset_id = "other"',
+      'SELECT 1 |> CALL f()', 'FROM t |> SELECT (FROM u |> CALL f())',
+      'WITH c AS (FROM t |> CALL p()) SELECT * FROM c',
+      'DECLARE n INT64 DEFAULT (FROM t |> CALL p()); SELECT n',
+      'FROM t |> SELECT id; DELETE FROM t WHERE TRUE'
+    ]) expect(checkCrossEngineReadOnly(sql, 'bigquery'), sql).not.toEqual([])
+  })
+
+  it('keeps literal values out of pipe operator diagnostics', () => {
+    const bad = checkCrossEngineReadOnly("FROM t |> 'private text'", 'bigquery')
+    expect(bad[0]?.keyword).toBe('|>')
+    expect(bad[0]?.message).not.toContain('private text')
+  })
+
   it('allows valid Cross-Engine BigQuery DECLARE* + SELECT scripts across all GoogleSQL types and DEFAULT expressions', () => {
     const allowedQueries = [
       // Single & multiple DECLAREs + SELECT / WITH / parenthesized SELECT / WITH ... (SELECT)
@@ -1657,8 +1705,8 @@ describe('checkCrossEngineReadOnly & hasExecutableSql', () => {
     // DECLARE-only scripts
     const declOnly = checkCrossEngineReadOnly('DECLARE x INT64 DEFAULT 1;', 'bigquery')
     expect(declOnly).toHaveLength(1)
-    expect(declOnly[0]!.message).toBe('Cross-Engine BigQuery requires a SELECT or WITH statement after DECLARE.')
-    expect(checkCrossEngineReadOnly('DECLARE x INT64 DEFAULT 1;\nDECLARE y INT64 DEFAULT 2;', 'bigquery')[0]?.message).toBe('Cross-Engine BigQuery requires a SELECT or WITH statement after DECLARE.')
+    expect(declOnly[0]!.message).toBe('Cross-Engine BigQuery requires a SELECT or read-only FROM pipe query after DECLARE.')
+    expect(checkCrossEngineReadOnly('DECLARE x INT64 DEFAULT 1;\nDECLARE y INT64 DEFAULT 2;', 'bigquery')[0]?.message).toBe('Cross-Engine BigQuery requires a SELECT or read-only FROM pipe query after DECLARE.')
 
     // Wrong statement order / multiple SELECTs + updated violation copy
     const selectThenDeclare = checkCrossEngineReadOnly('SELECT 1;\nDECLARE x INT64 DEFAULT 1;', 'bigquery')

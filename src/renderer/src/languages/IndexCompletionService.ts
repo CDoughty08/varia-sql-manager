@@ -386,7 +386,7 @@ export class IndexCompletionService extends SnapshotStore<Snapshot> implements D
         watchSuggestFocus(monaco, model)
         return {
           incomplete: suggestions.length > 0 || list.incomplete || anyLoading || !!jumpAnswer?.truncated || jumpAnswer?.state === 'loading' || building,
-          suggestions
+          suggestions: read.site.kind === 'keywords' ? suggestions.filter(item => item.kind === kinds.keyword) : suggestions
         }
       },
       resolveCompletionItem: async (item, token) => this.resolveSuggestion(item, token)

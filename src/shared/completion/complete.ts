@@ -160,6 +160,18 @@ export async function completeFromIndex(read: CompletionRead, dialect: Completio
     case 'expression':
     case 'joinCondition':
     case 'unnestArg': {
+      for (const local of read.localNames ?? []) {
+        const label = local.name
+        if (local.kind === 'function' && word.quoted) {
+          add({ label, kind: 'routine', insertText: insert(label), detail: 'Temporary function', sortText: sortText('routine', 0, label) })
+        } else if (local.kind === 'function') {
+          const name = insert(label)
+          add({ ...functionItem({ name, signatures: ['Temporary function'], summary: 'Temporary SQL function' }, name, word.parenAhead || word.quoted), label })
+        } else {
+          const kind = local.kind === 'variable' ? 'alias' : 'column'
+          add({ label, kind, insertText: insert(label), detail: local.kind === 'variable' ? 'Script variable' : 'Query output', sortText: sortText(kind, 0, label) })
+        }
+      }
       let resolver = new ScopeResolver(scope, dialect, lookup)
       await resolver.load()
       let loading = resolver.loading
