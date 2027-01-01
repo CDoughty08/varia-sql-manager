@@ -128,6 +128,8 @@ const sqlOnlyWorkspace: readonly WorkspaceId[] = ['sql']
 const ssisOnlyWorkspace: readonly WorkspaceId[] = ['ssis']
 const ssisCanvasKeys = 'ssisCanvasFocus && !textInputFocus'
 const ssisCanvasSurfaceKeys = 'ssisCanvasSurfaceFocus && !textInputFocus'
+const ssisCanvasReady = 'ssisStudioEnabled && ssisSolutionOpen && ssisPackageShown'
+const openPackageFirst = 'Open a package first.'
 const openFirst = 'Open a query first.'
 const tabKeys = 'documentTabFocus && !inputFocus'
 const noServer = 'No server is connected.'
@@ -2528,14 +2530,16 @@ export const commandCatalog = {
     providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
     title: 'Undo Canvas Change', category: 'Integration Services', icon: 'discard',
     keywords: ['ssis', 'canvas', 'undo', 'control', 'flow', 'data', 'flow'],
-    precondition: 'ssisStudioEnabled && ssisSolutionOpen',
+    precondition: ssisCanvasReady,
+    unavailableHint: openPackageFirst,
     keybindings: [{ key: 'mod+z', when: ssisCanvasKeys }]
   },
   'ssisCanvas.redo': {
     providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
     title: 'Redo Canvas Change', category: 'Integration Services', icon: 'redo',
     keywords: ['ssis', 'canvas', 'redo', 'control', 'flow', 'data', 'flow'],
-    precondition: 'ssisStudioEnabled && ssisSolutionOpen',
+    precondition: ssisCanvasReady,
+    unavailableHint: openPackageFirst,
     keybindings: [
       { win: 'ctrl+y', linux: 'ctrl+y', mac: 'mod+shift+z', when: ssisCanvasKeys },
       { win: 'ctrl+shift+z', linux: 'ctrl+shift+z', when: ssisCanvasKeys }
@@ -2545,7 +2549,8 @@ export const commandCatalog = {
     providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
     title: 'Save SSIS Package', category: 'Integration Services', icon: 'save',
     keywords: ['ssis', 'package', 'dtsx', 'save'],
-    precondition: 'ssisStudioEnabled && ssisSolutionOpen',
+    precondition: ssisCanvasReady,
+    unavailableHint: openPackageFirst,
     keybindings: [{ key: 'mod+s', when: 'ssisCanvasFocus' }]
   },
   'ssisCanvas.delete': {
@@ -2559,7 +2564,8 @@ export const commandCatalog = {
     providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
     title: 'Select All Canvas Executables', category: 'Integration Services',
     keywords: ['ssis', 'canvas', 'select', 'all'],
-    precondition: 'ssisStudioEnabled && ssisSolutionOpen',
+    precondition: ssisCanvasReady,
+    unavailableHint: openPackageFirst,
     keybindings: [{ key: 'mod+a', when: ssisCanvasKeys }],
     menus: [{ menu: 'ssisCanvas.context', group: '2_view', order: 3, title: 'Select All', mnemonic: 'a', when: "ssisCanvasTargetKind == 'canvas'" }]
   },
@@ -2567,7 +2573,8 @@ export const commandCatalog = {
     providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
     title: 'Zoom SSIS Canvas to Fit', category: 'Integration Services', icon: 'screen-full',
     keywords: ['ssis', 'canvas', 'zoom', 'fit'],
-    precondition: 'ssisStudioEnabled && ssisSolutionOpen',
+    precondition: ssisCanvasReady,
+    unavailableHint: openPackageFirst,
     keybindings: [{ key: 'mod+shift+0', when: ssisCanvasKeys }],
     menus: [{ menu: 'ssisCanvas.context', group: '2_view', order: 2, title: 'Zoom to Fit', mnemonic: 'z', when: "ssisCanvasTargetKind == 'canvas'" }]
   },
@@ -2587,21 +2594,24 @@ export const commandCatalog = {
     providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
     title: 'Reset SSIS Canvas Zoom to 100%', category: 'Integration Services',
     keywords: ['ssis', 'canvas', 'zoom', 'reset', 'actual'],
-    precondition: 'ssisStudioEnabled && ssisSolutionOpen',
+    precondition: ssisCanvasReady,
+    unavailableHint: openPackageFirst,
     keybindings: [{ key: 'mod+alt+0', when: ssisCanvasKeys }]
   },
   'ssisCanvas.runPackage': {
     providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
     title: 'Execute SSIS Package', category: 'Integration Services', icon: 'play',
     keywords: ['ssis', 'run', 'execute', 'start', 'debug', 'package'],
-    precondition: 'ssisStudioEnabled && ssisSolutionOpen',
+    precondition: ssisCanvasReady + ' && !ssisActivePackageRunning',
+    unavailableHint: 'The active package is already running.',
     keybindings: [{ key: 'f5', when: "activeWorkspace == 'ssis' && !textInputFocus" }]
   },
   'ssisCanvas.stopExecution': {
     providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
     title: 'Stop SSIS Package Execution', category: 'Integration Services', icon: 'debug-stop',
     keywords: ['ssis', 'stop', 'cancel', 'abort', 'execution', 'package'],
-    precondition: 'ssisStudioEnabled && ssisSolutionOpen',
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen && ssisActivePackageRunning',
+    unavailableHint: 'The active package is not running.',
     keybindings: [{ key: 'shift+f5', when: "activeWorkspace == 'ssis' && !textInputFocus" }]
   },
   'ssisCanvas.nudgeUp': {
@@ -2656,14 +2666,16 @@ export const commandCatalog = {
     providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
     title: 'Select Next Task or Component', category: 'Integration Services',
     keywords: ['ssis', 'canvas', 'select', 'next', 'task', 'component'],
-    precondition: 'ssisStudioEnabled && ssisSolutionOpen',
+    precondition: ssisCanvasReady,
+    unavailableHint: openPackageFirst,
     keybindings: [{ key: 'alt+down', when: ssisCanvasSurfaceKeys, allowRepeat: true }]
   },
   'ssisCanvas.selectPrevious': {
     providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
     title: 'Select Previous Task or Component', category: 'Integration Services',
     keywords: ['ssis', 'canvas', 'select', 'previous', 'task', 'component'],
-    precondition: 'ssisStudioEnabled && ssisSolutionOpen',
+    precondition: ssisCanvasReady,
+    unavailableHint: openPackageFirst,
     keybindings: [{ key: 'alt+up', when: ssisCanvasSurfaceKeys, allowRepeat: true }]
   },
   'ssisCanvas.rename': {
@@ -2707,7 +2719,8 @@ export const commandCatalog = {
     providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
     title: 'Auto-Arrange SSIS Canvas', category: 'Integration Services', icon: 'layout',
     keywords: ['ssis', 'canvas', 'arrange', 'align'],
-    precondition: 'ssisStudioEnabled && ssisSolutionOpen',
+    precondition: ssisCanvasReady,
+    unavailableHint: openPackageFirst,
     menus: [{ menu: 'ssisCanvas.context', group: '2_view', order: 1, title: 'Auto-Arrange', mnemonic: 'r', when: "ssisCanvasTargetKind == 'canvas'" }]
   },
   'ssisCanvas.constraintSuccess': {
@@ -2747,7 +2760,7 @@ export const commandCatalog = {
     providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
     title: 'Edit Script…', category: 'Integration Services', icon: 'ssis-script',
     keywords: ['ssis', 'script', 'csharp', 'code', 'edit', 'monaco', 'roslyn'],
-    precondition: 'ssisStudioEnabled && ssisSolutionOpen',
+    precondition: ssisCanvasReady,
     unavailableHint: 'Select a Script Task or Data Flow Script Component to edit its C# script.',
     keybindings: [{ key: 'f7', when: 'ssisCanvasFocus && !textInputFocus' }],
     menus: [{ menu: 'ssisCanvas.context', group: '0_editor', order: 1, title: 'Edit Script…', mnemonic: 's', when: "ssisCanvasTargetKind == 'task' && ssisCanvasTargetIsScript && !ssisCanvasMultiSelected" }]
@@ -2799,7 +2812,7 @@ export const commandCatalog = {
     providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
     title: 'Save Selection as SSIS Blueprint…', category: 'Integration Services', icon: 'layers',
     keywords: ['ssis', 'blueprint', 'template', 'reuse', 'export', 'library'],
-    precondition: 'ssisStudioEnabled && ssisSolutionOpen',
+    precondition: ssisCanvasReady,
     unavailableHint: 'Open an SSIS package and select tasks or components to save as a blueprint.',
     menus: [{ menu: 'ssisCanvas.context', group: '4_blueprints', order: 1, title: 'Save as Blueprint…', mnemonic: 'p', when: "ssisCanvasTargetKind == 'task' || ssisCanvasTargetKind == 'container'" }]
   },
@@ -2807,7 +2820,7 @@ export const commandCatalog = {
     providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
     title: 'Insert SSIS Blueprint…', category: 'Integration Services', icon: 'insert',
     keywords: ['ssis', 'blueprint', 'insert', 'template', 'library', 'reuse'],
-    precondition: 'ssisStudioEnabled && ssisSolutionOpen',
+    precondition: ssisCanvasReady,
     unavailableHint: 'Open an SSIS package canvas to insert a blueprint.',
     menus: [{ menu: 'ssisCanvas.context', group: '4_blueprints', order: 2, title: 'Insert Blueprint…', mnemonic: 'u', when: "ssisCanvasTargetKind == 'canvas' || ssisCanvasTargetKind == 'container'" }]
   },
@@ -2834,7 +2847,7 @@ export const commandCatalog = {
     providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
     title: 'Attach Data Viewer to Path', category: 'Integration Services', icon: 'eye',
     keywords: ['ssis', 'viewer', 'tap', 'inspect', 'rows', 'dataflow', 'path'],
-    precondition: 'ssisStudioEnabled && ssisSolutionOpen',
+    precondition: ssisCanvasReady,
     unavailableHint: 'Open an SSIS Data Flow and select a path to attach a live Data Viewer.',
     menus: [{ menu: 'ssisCanvas.context', group: '0_editor', order: 4, title: 'Attach Data Viewer', mnemonic: 'v', when: "ssisCanvasTargetKind == 'constraint' && ssisCanvasIsDataFlow" }]
   },

@@ -5,6 +5,7 @@ import type { IpcMain, IpcMainInvokeEvent } from 'electron'
 import type { ApiResult } from '../../shared/contracts'
 import { scriptLangLimits, type ScriptLangFileInput } from '../../shared/ssis-lang-host/methods'
 import {
+  SSIS_TARGET_AUTO_ID,
   ssisExecutionListTargetsSchema,
   ssisExecutionSelectTargetSchema,
   ssisPortabilityAnalyzeSchema,
@@ -19,6 +20,7 @@ import {
   type SsisTierBMigrationPreviewInput
 } from '../../shared/ssis-studio/portability.ts'
 import type { ScriptLangSupervisor } from '../ssis-lang-host'
+import type { SsisRecentStore } from '../ssis-recent'
 import { canonicalizeWorkspaceRoot, resolveContainedChild, resolveContainedPath } from '../ssis-workspace-registry'
 import type { SsisWorkspaceTrustStore } from '../ssis-workspace-trust'
 import type { SsisExecutionRouter } from './execution-router'
@@ -37,7 +39,8 @@ export interface SsisPortabilityServiceDeps {
   readonly session: Pick<
     SsisStudioSessionService,
     'resolvePackageTarget' | 'resolveConnectionProject' | 'invokeBackend'
-  > & Partial<Pick<SsisStudioSessionService, 'refreshProjectSummary'>>
+  > & Partial<Pick<SsisStudioSessionService, 'refreshProjectSummary' | 'getOpenSessionEntries'>>
+  readonly recent?: Pick<SsisRecentStore, 'executionTarget' | 'setExecutionTarget'>
   readonly router: SsisExecutionRouter
   readonly trust?: Pick<SsisWorkspaceTrustStore, 'isTrusted'>
   readonly scriptLang?: Pick<ScriptLangSupervisor, 'request'>
@@ -225,8 +228,30 @@ export class SsisPortabilityService {
     return this.deps.router.listTargets({ forceRefresh })
   }
 
-  selectTarget(targetId: string): Promise<SsisExecutionTargetsSnapshot> {
+  private solutionPath(solutionId: string): string {
+    const entry = this.deps.session.getOpenSessionEntries?.().find(item => item.solutionId === solutionId)
+    if (!entry) throw new Error('This solution is no longer open.')
+    return entry.path
+  }
+
+  restoreTarget(solutionId: string): Promise<SsisExecutionTargetsSnapshot> {
+    const saved = this.deps.recent?.executionTarget(this.solutionPath(solutionId))
+    const targetId = saved && this.deps.router.getProvider(saved)?.supported ? saved : SSIS_TARGET_AUTO_ID
     return this.deps.router.selectTarget(targetId)
+  }
+
+  async selectTarget(targetId: string, solutionId?: string): Promise<SsisExecutionTargetsSnapshot> {
+    const path = solutionId && this.solutionPath(solutionId)
+    const { router, recent } = this.deps
+    if (!path || !recent || (targetId !== SSIS_TARGET_AUTO_ID && !router.getProvider(targetId))) {
+      return router.selectTarget(targetId)
+    }
+    // Select synchronously in the router so an immediately following Run sees the new choice.
+    const [selected] = await Promise.all([
+      router.selectTarget(targetId),
+      recent.setExecutionTarget(path, targetId === SSIS_TARGET_AUTO_ID ? undefined : targetId)
+    ])
+    return selected
   }
 
   async analyzePackage(input: SsisPortabilityAnalyzeInput): Promise<SsisPortabilityReport> {
@@ -411,8 +436,10 @@ export function registerSsisStudioPortabilityIpc(deps: SsisStudioPortabilityIpcD
   }, 'Could not list SSIS execution targets.')
 
   register('varia:ssis-studio-select-execution-target', arg => {
-    const { targetId } = ssisExecutionSelectTargetSchema.parse(arg)
-    return portability.selectTarget(targetId)
+    const input = ssisExecutionSelectTargetSchema.parse(arg)
+    return 'restoreSolutionId' in input
+      ? portability.restoreTarget(input.restoreSolutionId)
+      : portability.selectTarget(input.targetId, input.solutionId)
   }, 'Could not select SSIS execution target.')
 
   register('varia:ssis-studio-portability-analyze', arg => {

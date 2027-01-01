@@ -217,11 +217,13 @@ internal static partial class DeadlockXmlParser
     {
         if (string.IsNullOrWhiteSpace(eventXml) || eventXml.Length > MaxXmlChars || DtdPattern().IsMatch(eventXml))
             return null;
+        string timestamp = "";
+        (int Line, int Column)? reportStart = null;
         try
         {
             using var sr = new StringReader(eventXml);
             using var reader = XmlReader.Create(sr, CreateSafeSettings(MaxXmlChars));
-            string timestamp = "";
+            var location = (IXmlLineInfo)reader;
             var elements = 0;
             while (reader.Read())
             {
@@ -250,6 +252,7 @@ internal static partial class DeadlockXmlParser
                 else if (string.Equals(local, "deadlock-list", StringComparison.OrdinalIgnoreCase)
                     || string.Equals(local, "deadlock", StringComparison.OrdinalIgnoreCase))
                 {
+                    reportStart = (location.LineNumber, location.LinePosition);
                     var inner = reader.ReadOuterXml();
                     if (!string.IsNullOrWhiteSpace(inner) && inner.Length <= MaxXmlChars)
                         return (timestamp, inner);
@@ -257,6 +260,7 @@ internal static partial class DeadlockXmlParser
                 else if (string.Equals(local, "value", StringComparison.OrdinalIgnoreCase))
                 {
                     if (reader.IsEmptyElement) continue;
+                    reportStart = (location.LineNumber, location.LinePosition);
                     var valueDepth = reader.Depth;
                     var textBuilder = new StringBuilder();
                     var exceededTextCap = false;
@@ -270,6 +274,7 @@ internal static partial class DeadlockXmlParser
                             if (string.Equals(reader.LocalName, "deadlock", StringComparison.OrdinalIgnoreCase)
                                 || string.Equals(reader.LocalName, "deadlock-list", StringComparison.OrdinalIgnoreCase))
                             {
+                                reportStart = (location.LineNumber, location.LinePosition);
                                 var inner = reader.ReadOuterXml();
                                 if (!string.IsNullOrWhiteSpace(inner) && inner.Length <= MaxXmlChars)
                                     return (timestamp, inner);
@@ -288,6 +293,7 @@ internal static partial class DeadlockXmlParser
                         }
                     }
 
+                    reportStart = null;
                     if (!exceededTextCap && textBuilder.Length > 0)
                     {
                         var text = textBuilder.ToString().Trim();
@@ -302,6 +308,11 @@ internal static partial class DeadlockXmlParser
                 }
             }
         }
+        catch (XmlException) when (reportStart.HasValue)
+        {
+            var (line, column) = reportStart.Value;
+            return RawReport(eventXml, line, column) is { } raw ? (timestamp, raw) : null;
+        }
         catch (Exception ex) when (ex is XmlException or RequestException)
         {
             return null;
@@ -309,8 +320,119 @@ internal static partial class DeadlockXmlParser
         return null;
     }
 
+    // Start at the graph or enclosing value that the strict reader selected, never an unrelated
+    // XE action. A malformed root attribute can fail before XmlReader reports the graph element.
+    private static string? RawReport(string source, int line, int column)
+    {
+        var start = 0;
+        for (var current = 1; current < line; current++)
+        {
+            var next = source.AsSpan(start).IndexOfAny('\r', '\n');
+            if (next < 0) return null;
+            start += next + 1;
+            if (source[start - 1] == '\r' && start < source.Length && source[start] == '\n') start++;
+        }
+        start += column - 2; // The reader points at the name, just after '<'.
+        if (start < 0 || start >= source.Length || source[start] != '<') return null;
+        if (source.AsSpan(start).StartsWith("<value", StringComparison.OrdinalIgnoreCase))
+        {
+            var end = FindOpeningTagEnd(source, start);
+            if (end < 0) return null;
+            start = end + 1;
+            while (start < source.Length && char.IsWhiteSpace(source[start])) start++;
+        }
+        var tag = DeadlockTagPattern().Match(source, start);
+        if (!tag.Success || tag.Index != start) return null;
+        var closing = source.AsSpan(start).StartsWith("<deadlock-list", StringComparison.OrdinalIgnoreCase) ? "</deadlock-list>" : "</deadlock>";
+        // An identifier, comment or SQL input buffer can itself contain a closing tag.
+        for (var at = start; at >= 0 && at < source.Length;)
+        {
+            var rest = source.AsSpan(at);
+            if (rest.StartsWith(closing, StringComparison.OrdinalIgnoreCase)) return source[start..(at + closing.Length)];
+            if (rest.StartsWith("</value>", StringComparison.OrdinalIgnoreCase)) return source[start..at].TrimEnd();
+            if (rest.StartsWith("</data>", StringComparison.OrdinalIgnoreCase) || rest.StartsWith("<action", StringComparison.OrdinalIgnoreCase)) return null;
+            var terminator = MarkupTerminator(rest);
+            var end = terminator is null ? FindOpeningTagEnd(source, at) : source.IndexOf(terminator, at + 2, StringComparison.Ordinal);
+            if (end < 0) return null;
+            if (at == start && source[end - 1] == '/') return source[start..(end + 1)];
+            at = source.IndexOf('<', end + (terminator?.Length ?? 1));
+        }
+        return null;
+    }
+
+    private static string? MarkupTerminator(ReadOnlySpan<char> text) =>
+        text.StartsWith("<![CDATA[") ? "]]>" : text.StartsWith("<!--") ? "-->" : text.StartsWith("<?") ? "?>" : null;
+
+    // Only server reports get this recovery. DTD, depth, size and element limit errors still propagate.
+    // Keep the original payload on failure so Open XML shows what the server actually sent.
+    internal static DeadlockGraphDto? ParseReport(string xml, out string displayXml)
+    {
+        displayXml = xml;
+        try
+        {
+            return ParseGraphCore(xml, report: true);
+        }
+        catch (XmlException)
+        {
+            if (EscapeAttributes(xml) is not { } repaired) return null;
+            try
+            {
+                var graph = ParseGraphCore(repaired, report: true);
+                displayXml = repaired;
+                return graph;
+            }
+            catch (XmlException)
+            {
+                return null;
+            }
+        }
+    }
+
+    [GeneratedRegex(@"\A&(?:amp|quot|apos|lt|gt|#[0-9]+|#x[0-9A-Fa-f]+);")]
+    private static partial Regex XmlReference();
+
+    private static string? EscapeAttributes(string xml)
+    {
+        var output = new StringBuilder();
+        var copied = 0;
+        var inTag = false;
+        var quote = '\0';
+        for (var i = 0; i < xml.Length; i++)
+        {
+            var c = xml[i];
+            if (!inTag)
+            {
+                if (c != '<') continue;
+                var terminator = MarkupTerminator(xml.AsSpan(i));
+                if (terminator is not null)
+                {
+                    var end = xml.IndexOf(terminator, i + 2, StringComparison.Ordinal);
+                    if (end < 0) return null;
+                    i = end + terminator.Length - 1;
+                }
+                else inTag = true;
+            }
+            else if (quote == '\0')
+            {
+                if (c is '"' or '\'') quote = c;
+                else if (c == '>') inTag = false;
+            }
+            else if (c == quote) quote = '\0';
+            else if (c == '<' || (c == '&' && !XmlReference().IsMatch(xml.AsSpan(i))))
+            {
+                var escaped = c == '<' ? "&lt;" : "&amp;";
+                if (output.Length + xml.Length - copied + escaped.Length - 1 > MaxXmlChars) return null;
+                output.Append(xml, copied, i - copied).Append(escaped);
+                copied = i + 1;
+            }
+        }
+        return copied == 0 ? null : output.Append(xml, copied, xml.Length - copied).ToString();
+    }
+
     /// <summary>Parses deadlock XML into a structured, bounded <see cref="DeadlockGraphDto"/>. Prohibits DTD/XXE.</summary>
-    public static DeadlockGraphDto ParseGraph(string xml)
+    public static DeadlockGraphDto ParseGraph(string xml) => ParseGraphCore(xml, report: false);
+
+    private static DeadlockGraphDto ParseGraphCore(string xml, bool report)
     {
         if (string.IsNullOrWhiteSpace(xml))
             throw new RequestException("INVALID_PARAMS", "The deadlock XML is empty.");
@@ -392,11 +514,7 @@ internal static partial class DeadlockXmlParser
             if (deadlockCount > 1)
                 AddInfoNotice($"This file contains {deadlockCount} deadlocks; showing the first.");
         }
-        catch (RequestException)
-        {
-            throw;
-        }
-        catch (XmlException)
+        catch (XmlException) when (!report)
         {
             throw new RequestException("INVALID_PARAMS", "The deadlock XML is malformed or contains prohibited declarations.");
         }

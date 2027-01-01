@@ -217,6 +217,8 @@ export interface RestoredSsisDocument {
   readonly kind: SsisSessionDocumentKind
   readonly projectRelativePath?: string
   readonly relativePath?: string
+  /** Only a lookup hint. Inspect the reopened package and check that the target still owns this source. */
+  readonly scriptTarget?: { readonly packageRelativePath: string; readonly targetId: string }
   readonly pinned?: boolean
 }
 

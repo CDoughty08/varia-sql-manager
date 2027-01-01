@@ -3,6 +3,7 @@
 // mounted grid. The selection is the service's focused entry, so it follows a group into its last view, survives a
 // stream, follows Find Next and moves on after a close. The grid itself is stubbed: this is the layout's part.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { readFileSync } from 'node:fs'
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import type { ResultColumn, VariaApi } from '../src/shared/contracts'
@@ -629,6 +630,32 @@ describe('the Tabs layout in a short pane', () => {
     // Comparisons have a single tab row and skip 'one'.
     expect(tabsFold(g.resultTabsHeight + need, 10, false)).toBeUndefined()
     expect(tabsFold(g.resultTabsHeight + need - 1, 10, false)).toBe('none')
+  })
+
+  it('keeps the selected result’s row and column counts visible when both tab strips share one row', () => {
+    const height = g.resultTabsHeight + g.headerHeight + 2 * g.rowHeight + scrollbarSize() + g.selectionSummaryHeight + g.stackBorder
+    const clientHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight')
+    Object.defineProperty(HTMLElement.prototype, 'clientHeight', { configurable: true, get(this: HTMLElement) { return this.classList.contains('rt-root') ? height : 0 } })
+    const style = document.createElement('style')
+    style.textContent = readFileSync('src/renderer/src/styles.css', 'utf8')
+    document.head.appendChild(style)
+    try {
+      const { results, draw, resultTabs, all } = fixture()
+      results.begin('t1', 'q2')
+      void results.finish('t1', 'q2', { summary: summaryOf([descriptor(11, { index: 0, ...rows }), descriptor(12, { index: 1, columns: descriptor(12).columns.slice(0, 1) })]) })
+      draw()
+      const facts = () => all('.rt-views .rt-facts')[0]
+      expect(all('.rt-root')[0].getAttribute('data-fold')).toBe('one')
+      expect(facts().textContent).toBe('10,000 rows · 2 columns')
+      expect(getComputedStyle(facts()).display).toBe('flex')
+      act(() => { resultTabs()[1].click() })
+      draw()
+      expect(facts().textContent).toBe('2 rows · 1 column')
+      expect(getComputedStyle(facts()).display).toBe('flex')
+    } finally {
+      style.remove()
+      if (clientHeight) Object.defineProperty(HTMLElement.prototype, 'clientHeight', clientHeight)
+    }
   })
 
   it('fold for a comparison\'s notices too, which leave its grid no row beside the tabs', () => {

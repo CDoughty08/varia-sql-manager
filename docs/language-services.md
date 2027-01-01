@@ -672,6 +672,12 @@ change the highlight style. Escape, **Clear Column Trace** or an edit clears a p
 - Because each list is requested again as you type, a list opened with **Ctrl+Space** shows *No suggestions* once
   nothing matches, instead of keeping the last matches.
 - A table created after the query's metadata was loaded is not suggested until **Refresh Local Cache** (below).
+- **Existing object names.** After `DROP`, `ALTER` or `CREATE OR ALTER`, suggestions for procedures, views,
+  functions and triggers match the requested kind. For example, `DROP PROCEDURE sales.` lists procedures in
+  `sales`. After `GRANT`, `DENY` or `REVOKE … ON`, the list includes grantable objects in the named schema.
+- **Procedure calls and types.** Type `@` at the start of an `EXEC` argument to list the procedure's remaining
+  parameters before variables and globals. A schema in a type position, such as `DECLARE @i sales.`, offers
+  indexed user-defined types, including alias types and table types.
 - **Columns, scope & script-local objects.** Columns rank ahead of general suggestions of equal match quality. In-process
   `ScriptDom` (`TsqlScopeReader`) resolves `FROM` / `JOIN` / `CROSS APPLY` / `OUTER APPLY` / `PIVOT` / `UNPIVOT` /
   `OPENJSON` / `UPDATE` / `DELETE` / `MERGE` / `INSERT` sources and aliases, CTEs (`WITH`), derived tables, `OUTPUT`
@@ -681,6 +687,8 @@ change the highlight style. Escape, **Clear Column Trace** or an edit clears a p
   collation case rules including case-sensitive and Turkish/Azeri dotted-I collations, plus `sys` and
   `INFORMATION_SCHEMA` resource objects). Aliased and multi-source unqualified columns carry their source qualifier
   (`t.[high]`, `b.[high]`; `hi` matches both), and `t.` returns only that source's columns.
+  For a synonym, columns come from its target when the index can identify one accessible table, view or
+  table-valued function on this server. Varia does not follow linked servers or chains of synonyms.
 - **FK-aware `JOIN … ON` & cross-DB fuzzy `FROM` jump.** Inside `JOIN … ON |`, `IndexLookup` foreign keys (outgoing,
   incoming, and multi-column composite FKs) suggest the join predicate (`o.[CustomerId] = c.[Id]`) ranked **#1** ahead of
   individual columns. Typing 2+ characters at an unqualified `FROM` / `JOIN` site performs a bounded cross-schema and
@@ -695,7 +703,9 @@ change the highlight style. Escape, **Clear Column Trace** or an edit clears a p
   and schema/object counts; hovering a **schema** shows object counts and sample objects; hovering a **table, view,
   procedure, function, synonym, or table type** shows columns with `PK`/`UK`/`FK`/`IDENTITY` markers, parameters/return
   type, and incoming/outgoing foreign keys; hovering an alias, column, `#temp` table, `@var`, CTE, `@@` global, or
-  built-in function shows its resolved schema, type, FK target, or signature.
+  built-in function shows its resolved schema, type, FK target, or signature. If a synonym points to another
+  database whose columns are on disk, the column hover names the database being loaded. Hover again to see
+  the column details.
 - **Lazy schema preview drawer.** Arrowing through completion suggestions lazily resolves a full schema preview in Monaco's details pane from the local Search Objects RAM index (~1 ms, zero extra SQL Server or BigQuery calls): BigQuery items show their path, discovery tier (`Billing`, `★ Starred`, `Discovered`), rows, size, partitioning/clustering, description, nested `STRUCT` field summaries, and top columns; SQL Server items enrich suggestions with columns, types, `PK`/`UK`/`FK`/`IDENTITY` markers, indexes, and incoming/outgoing foreign keys.
 - **Unified status bar IntelliSense popover.** Clicking the status bar's SQL IntelliSense chip opens a Calm Pro popover (dismissible with **Esc** or an outside click) summarizing index and provider health, the shared Search Objects memory budget bar, one-click **Refresh Cache** / **Refresh Local Cache** (`Ctrl+Shift+R`), **Build Index** / **Refresh Index** when unindexed or memory-capped (`CHILDREN_LEFT_OUT`), and **Settings**. On BigQuery tabs it breaks down the 3-wave index (billing, ★ starred, and discovered / memory-capped projects) and checks the health of each `FROM`/`JOIN` table in the active query; on SQL Server tabs it reports `ScriptDom + Index` for completion, hover, and error checking (`ScriptDom (syntax)` when disconnected or unindexed) and indexed database counts. The status beside the title describes the language service only; errors and warnings in the query show in their own row, in the error or warning color.
 - Function help and hover cards open above the line, or below it near the top of the editor so that they leave the query

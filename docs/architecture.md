@@ -1349,7 +1349,7 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     environments across all 13 legal `SSISDB` types, emit `DECLARE @v_N sql_variant = CAST(...)` T-SQL with sensitive
     `-- TODO` placeholders, and gate direct sync behind Workspace Trust, Error `27123` preflight, `SensitiveMethods`, and
     server-scoped `'ssis.envSync'` `LongRun`. `SsisPackageLinter` + `LinterConfig` (pre-read `<= 32 KiB`, `MaxDepth = 16`)
-    run 12 deterministic offline rules (`SSIS001`–`SSIS012`) safely in Restricted Mode; explicit on-demand
+    run 13 deterministic offline rules (`SSIS001`–`SSIS013`) safely in Restricted Mode; explicit on-demand
     `ValidateHandler` (`ssisHost.exec.validate`, `kind: 'package' | 'project'`) consumes in-memory `IspacBuilder` streams
     from `buildValidationProjectStream` (`SensitiveResponseMethods`) into a non-droppable `ValidationEventsCollector`.
   - **Semantic SSIS Git Diff & Execution Performance Telemetry.** `GitDiffRunner` (`src/main/ssis-studio/git-diff-runner.ts`)

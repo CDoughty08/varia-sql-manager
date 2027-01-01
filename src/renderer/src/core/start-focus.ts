@@ -60,8 +60,32 @@ export function firstFocus(view: Window | undefined, enter: () => void): Disposa
  * after New Query. A closed editor panel stays closed: focusing its document would open it again.
  */
 export function startFocus(shown: () => StartPlace): Disposable & { begin(): void } {
-  return firstFocus(windows.main, () => {
+  const view = windows.main
+  const enter = () => {
     const { groups, panes } = shown()
     if (panes.getSnapshot().editor) groups.focusMain()
-  })
+  }
+  let first = firstFocus(view, enter), disposed = false
+  // Moving a query out of main or restoring its separate window can take the focused
+  // element away after startup. Retry on return only when main has no control of its own.
+  const returned = () => {
+    const page = mainDocument()
+    if (!view || windows.active() !== view || !page?.hasFocus() || modalOpen()
+      || (page.activeElement && page.activeElement !== page.body)) return
+    first.dispose()
+    first = firstFocus(view, enter)
+    first.begin()
+  }
+  return {
+    begin() {
+      if (disposed) return
+      view?.addEventListener('focus', returned)
+      first.begin()
+    },
+    dispose() {
+      disposed = true
+      view?.removeEventListener('focus', returned)
+      first.dispose()
+    }
+  }
 }

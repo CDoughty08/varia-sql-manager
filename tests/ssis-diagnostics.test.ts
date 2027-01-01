@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-// Cross-platform contract & UI tests for PR 7G: Offline SSIS Best-Practices Linter (SSIS001-SSIS012)
+// Cross-platform contract & UI tests for PR 7G: Offline SSIS Best-Practices Linter (SSIS001-SSIS013)
 // and Explicit On-Demand "Validate Package" via Windows Varia.SsisHost.
 // Uses Node mock sidecars ONLY (never spawns Release .NET binaries), keeping the .NET-free docs CI lane green!
 import { createHash } from 'node:crypto'

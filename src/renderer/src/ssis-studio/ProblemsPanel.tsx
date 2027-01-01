@@ -1,4 +1,4 @@
-// Unified Calm Pro Problems Panel displaying offline Best-Practices Linter rules (SSIS001-SSIS012)
+// Unified Calm Pro Problems Panel displaying offline Best-Practices Linter rules (SSIS001-SSIS013)
 // alongside explicit on-demand live COM Validate Package diagnostics (PR 7G).
 // Zero inline <svg>, zero Unicode symbol/arrow glyphs (tests/icons.test.ts), zero raw DOM HTML sinks (tests/grid-lint.test.ts).
 import { useId, useMemo, useState } from 'react'

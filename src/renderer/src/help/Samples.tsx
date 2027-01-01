@@ -189,7 +189,7 @@ export function ssisStudioSampleSummary(mode: SsisStudioSampleMode): {
       canInspectAndLint: true,
       canBuildAndDeploy: false,
       scriptRuntime: 'Read-only Roslyn AdhocWorkspace (allowlisted refs only)',
-      guidance: 'In untrusted Git repositories you can browse XML, PixiJS Control/Data Flow and Column Lineage, run Solution Search, Offline Linter (SSIS001–SSIS012), expression evaluation and Roslyn diagnostics, and use Git Diff in Local File mode. The Working Tree, Branch vs Branch and PR Link modes require trust, as do script builds, Test Connection, Metadata Refresh, .ispac deploy, Validate Package and local execution.'
+      guidance: 'In untrusted Git repositories you can browse XML, PixiJS Control/Data Flow and Column Lineage, run Solution Search, Offline Linter (SSIS001–SSIS013), expression evaluation and Roslyn diagnostics, and use Git Diff in Local File mode. The Working Tree, Branch vs Branch and PR Link modes require trust, as do script builds, Test Connection, Metadata Refresh, .ispac deploy, Validate Package and local execution.'
     }
   }
   if (mode === 'trustedTierB') {

@@ -804,7 +804,8 @@ internal static class SearchChecks
     /// type or a parameter's direction): the rest is filled in (a nullable int column, index_id and parameter_id counting up, an int
     /// parameter). The key metadata sets are empty unless given.</summary>
     internal static DataTableReader Batch(bool children, object?[][] objects, object?[][] types, object?[][] named, object?[][] columns, object?[][] indexes, object?[][] stats, object?[][] parameters,
-        object?[][]? allTypes = null, object?[][]? indexColumns = null, object?[][]? keys = null, object?[][]? foreignKeys = null, bool? caseSensitive = null, bool dottedI = false, bool columnFlags = false)
+        object?[][]? allTypes = null, object?[][]? indexColumns = null, object?[][]? keys = null, object?[][]? foreignKeys = null, bool? caseSensitive = null, bool dottedI = false, bool columnFlags = false,
+        IReadOnlyDictionary<int, string>? synonyms = null)
     {
         var counted = 0;
         object?[] Column(object?[] row) => columnFlags
@@ -821,6 +822,13 @@ internal static class SearchChecks
             Rows([("id", typeof(int)), ("name", typeof(string)), ("modified", typeof(DateTime)), ("system", typeof(bool))]),
             Rows([("name", typeof(string)), ("modified", typeof(DateTime))], ["pg_orders", DateTime.UnixEpoch])
         };
+        if (synonyms is not null)
+        {
+            sets[0].Columns.Add("checksum", typeof(long));
+            sets[0].Columns.Add("base_object_name", typeof(string));
+            foreach (DataRow row in sets[0].Rows)
+                if (synonyms.TryGetValue((int)row[0], out var target)) row[10] = target;
+        }
         if (children)
         {
             sets.Add(Rows([("id", typeof(int)), ("schema", typeof(string)), ("name", typeof(string)), ("system", typeof(byte)), ("user", typeof(bool)), ("table", typeof(bool))], allTypes ?? SystemTypes));

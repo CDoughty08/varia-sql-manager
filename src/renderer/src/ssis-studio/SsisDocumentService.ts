@@ -232,7 +232,7 @@ export class SsisDocumentService extends SnapshotStore<SsisDocumentSnapshot> imp
       ...(input.initialSubTab ? { initialSubTab: input.initialSubTab } : {}),
       ...(input.navigationRequest ? { navigationRequest: input.navigationRequest } : {})
     }, input.activate ?? true)
-    if (input.activate !== false) this.followActivePackage()
+    if (input.activate !== false) this.activate(doc.id)
     return doc
   }
 
@@ -499,7 +499,7 @@ export class SsisDocumentService extends SnapshotStore<SsisDocumentSnapshot> imp
       this.deps.ssisStudio.closeSemanticDiff?.()
     }
 
-    this.followActivePackage()
+    if (snap.activeId === id && nextActive) this.activate(nextActive)
     return true
   }
 
