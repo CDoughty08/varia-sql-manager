@@ -184,7 +184,8 @@ internal sealed class ActivityResourceRows
         }
 
         var categoryRows = new List<LiveRow>(count);
-        for (var category = 0; category < count; category++)
+        // The interval is shared. Stable ordering keeps the catalog order for ties and before the first rate.
+        foreach (var category in Enumerable.Range(0, count).OrderByDescending(i => rated ? categoryWait[i] : 0))
         {
             if (!categorySeen[category]) continue;
             var id = seriesCategories[category];
@@ -236,7 +237,7 @@ internal sealed class ActivityResourceRows
     {
         const double Megabyte = 1024 * 1024;
         var cap = (int)catalog.Limit("files");
-        var rows = new List<LiveRow>(Math.Min(cap, io.Rows.Count));
+        var rows = new List<(LiveRow Row, double? Total)>(Math.Min(cap, io.Rows.Count));
         foreach (var raw in io.Rows.Take(cap))
         {
             var database = io.Int(raw, "database_id") ?? 0;
@@ -262,7 +263,8 @@ internal sealed class ActivityResourceRows
             files.Set(cells, "fileName", LiveCell.Of(io.Text(raw, "physical_name")));
             files.Set(cells, "readMbRate", ActivityRowWriter.Decimal(r[0] / Megabyte, 3));
             files.Set(cells, "writeMbRate", ActivityRowWriter.Decimal(r[1] / Megabyte, 3));
-            files.Set(cells, "totalMbRate", ActivityRowWriter.Decimal(r[0] is { } read && r[1] is { } written ? (read + written) / Megabyte : null, 3));
+            var total = (r[0] + r[1]) / Megabyte;
+            files.Set(cells, "totalMbRate", ActivityRowWriter.Decimal(total, 3));
             files.Set(cells, "readsRate", ActivityRowWriter.Decimal(r[2], 1));
             files.Set(cells, "writesRate", ActivityRowWriter.Decimal(r[3], 1));
             files.Set(cells, "readLatencyMs", ActivityRowWriter.Decimal(readLatency, 1));
@@ -274,10 +276,10 @@ internal sealed class ActivityResourceRows
             var live = new LiveRow(cells);
             facts[live] = new(typeId, tone is not null);
             latencies[live] = worst;
-            rows.Add(live);
+            rows.Add((live, total));
         }
         fileRates.EndSample();
-        return (rows, Math.Max(0, io.Rows.Count - cap));
+        return (rows.OrderByDescending(item => item.Total).Select(item => item.Row).ToList(), Math.Max(0, io.Rows.Count - cap));
     }
 
     /// <summary>A file's type id (for the chips) and caption, from sys.master_files' type_desc; null when its name is hidden.</summary>
