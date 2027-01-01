@@ -30,6 +30,8 @@
 - Entering or clearing a SQL Server login keeps the Connect form in place. The standard sign-in fields fit at the default window size, and larger text can still scroll.
 - Options opens with its action buttons in reach even from a query window at the edge of a display. Dialog windows fit inside the usable area when opened or restored.
 - **Custom Rules by Environment Tag** now accepts mixed-case categories and the `productionLike` and `destructiveOnly` presets. Options flags an invalid rule, and a malformed saved rule leaves the tag’s usual query confirmations in place.
+- The **Fonts and Colors** and **Monaco Advanced** previews now use the query editor’s ligature setting and operator colors.
+- Changing **Auto-indent** now affects the next press of Enter in an open query without switching tabs.
 - Find in Solution keeps same-named SSIS packages in separate groups and shows which solution owns each group when several solutions are open.
 - In SSIS Studio, the migration preview points to **Restricted Mode** on the status bar. Solution Explorer shows the warning button even when only one untrusted solution is open.
 - Find in Solution clears old matches when you open or close an SSIS solution. It keeps the search text so you can press Enter to search again.
