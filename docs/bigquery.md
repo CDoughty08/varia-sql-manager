@@ -837,6 +837,10 @@ Messages).
   (**Empty Bytes** for `BYTES`), or `NULL`; pressing either again takes it back. Auto-discovered parameters start **Unset** and must be given a value (or `NULL`/empty string/empty
   array) before running; the chip's tooltip says how many still are, and none is an error yet. If a value is missing or invalid, Execute opens the popover, marks the first field
   that blocks the selection, statement or full query being run in the error color, and scrolls to it. The other fields remain available for editing.
+  For `BYTES`, paste hex copied from the grid or enter Base64. A value starting with `0x` followed by pairs of hex
+  digits takes precedence over Base64. For example, `0xDEADBE` supplies three bytes. Enter `base64:0xDEADBE`
+  to supply six bytes instead. The field shows the byte count and encoding for each value, including each
+  `ARRAY<BYTES>` item. Dry runs and execution both send the bytes encoded as Base64.
   Mixing `@param` and `?` in the same query is blocked before any dry run or job is sent. Live
   background extraction pauses above 250,000 characters, while opening the popover or a blocked Execute extracts on
   demand. The popover shows up to 128 parameters at a time. If a selection needs a later parameter, the popover

@@ -43,6 +43,67 @@ function mountPopover(sql: string, tabId = 'tab-1') {
 }
 
 describe('ParameterPopover DOM focus, large-document on-demand open, empty array confirm, and 128-row cap', () => {
+  it('sends grid BYTES as hex and shows how to force ambiguous Base64 (UI-667)', async () => {
+    const sql = 'SELECT @b AS b'
+    const { params, root: r } = mountPopover(sql)
+    params.updateBinding('tab-1', 'named:b', { type: 'BYTES', value: '0xDEADBE' })
+    await act(async () => {
+      r.render(createElement(WorkbenchProvider, {
+        workbench: { bigQueryParameters: params } as never,
+        children: createElement(ParameterPopover, { tabId: 'tab-1' })
+      }))
+    })
+    await act(async () => { params.requestOpen('tab-1') })
+    const input = document.querySelector<HTMLInputElement>('input[aria-label="Value for @b"]')!
+    for (const exact of ['observe', true] as const) {
+      expect(params.buildForSql('tab-1', sql, undefined, exact)).toMatchObject({
+        ok: true, parameters: [{ name: 'b', type: 'BYTES', value: '3q2+' }]
+      })
+    }
+    expect(input.value).toBe('0xDEADBE')
+    const hint = () => document.getElementById(input.getAttribute('aria-describedby')!)?.textContent
+    expect(hint()).toContain('3 bytes, from hex')
+    expect(hint()).toContain('base64:')
+    await act(async () => { params.updateBinding('tab-1', 'named:b', { value: 'base64:0xDEADBE' }) })
+    expect(hint()).toContain('6 bytes, from Base64')
+    expect(params.buildForSql('tab-1', sql)).toMatchObject({ ok: true, parameters: [{ value: '0xDEADBE' }] })
+    await act(async () => { params.updateBinding('tab-1', 'named:b', { value: '0xA' }) })
+    expect(params.buildForSql('tab-1', sql)).toMatchObject({ ok: false, reason: 'invalid' })
+    expect(hint()).toMatch(/hex.*Base64/i)
+    // Apply the editor limit before conversion, even when the Base64 payload would fit.
+    await act(async () => { params.updateBinding('tab-1', 'named:b', { value: '0x' + 'ab'.repeat(32_768) }) })
+    expect(params.buildForSql('tab-1', sql)).toMatchObject({ ok: false, reason: 'invalid' })
+    expect(hint()).toContain('exceeds')
+    params.dispose()
+  })
+
+  it('encodes each BYTES array item once and preserves explicit empty and NULL values (UI-667)', async () => {
+    const sql = 'SELECT ?, ?, ?'
+    const { params, root: r } = mountPopover(sql)
+    const arrayValues = ['0x00ff', '0XAB', '0xD31003', '0xZZ', 'base64:0xAD', '  SGVs bG8=  ']
+    params.updateBinding('tab-1', 'pos:0', { type: 'BYTES', isArray: true, arrayValues })
+    params.updateBinding('tab-1', 'pos:1', { type: 'BYTES', set: true, value: '' })
+    params.updateBinding('tab-1', 'pos:2', { type: 'BYTES', isNull: true })
+    expect(params.buildForSql('tab-1', sql)).toMatchObject({ ok: true, parameters: [
+      { type: 'BYTES', arrayValues: ['AP8=', 'qw==', '0xAD', '0xZZ', '0xAD', 'SGVsbG8='] },
+      { type: 'BYTES', value: '' },
+      { type: 'BYTES', isNull: true }
+    ] })
+    await act(async () => {
+      r.render(createElement(WorkbenchProvider, {
+        workbench: { bigQueryParameters: params } as never,
+        children: createElement(ParameterPopover, { tabId: 'tab-1' })
+      }))
+    })
+    await act(async () => { params.requestOpen('tab-1') })
+    const hints = Array.from(document.querySelectorAll('.bigquery-params-array-item input'), input =>
+      document.getElementById(input.getAttribute('aria-describedby')!)?.textContent)
+    expect(hints[1]).toContain('1 byte, from hex')
+    expect(hints[3]).toContain('3 bytes, from Base64')
+    expect(hints[5]).toContain('5 bytes, from Base64')
+    params.dispose()
+  })
+
   it('opens on demand above 250K chars via requestOpen, renders @id, and focuses its value input', async () => {
     const sql260k = '/* ' + 'p'.repeat(260_000) + ' */\nSELECT * FROM ds.t WHERE id = @id'
     const { params, root: r } = mountPopover(sql260k, 'tab-260k')

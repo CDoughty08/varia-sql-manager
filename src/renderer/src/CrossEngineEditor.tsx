@@ -448,6 +448,7 @@ function CrossEngineEditorBody({
     runGuard()
     let timer: ReturnType<typeof setTimeout> | undefined
     const subscription = documents.onDidChangeContent(tabId, () => {
+      setSwitchError(undefined)
       if (timer) clearTimeout(timer)
       timer = setTimeout(() => {
         timer = undefined

@@ -60,6 +60,7 @@ Open a Cross-Engine tab from Object Explorer's context menu (**New Cross-Engine 
   ```
 
   Save, Save As, Hot Exit, AutoRecover, Reload, and Reopen Closed Query all persist this single `.sql` format. Split opens only when the two panes can reproduce the file exactly. Files with leading comments or blank lines, custom header spacing or reversed headers stay in File view. Trying to switch leaves the text, unsaved marker and Undo history intact. You can still execute both dialects in File view. In File mode, per-dialect IntelliSense, T-SQL diagnostics, SQL transforms (**Toggle Brackets**, **Move Commas**), and snippets pause while live read-only checks and BigQuery cost estimates remain active.
+  If a view switch fails, editing the query clears the notice. Fix a malformed header and try the switch again.
 - **Full-pane execution.** Cross-Engine Execute always runs both dialect panes (`Both dialects` scope pill) and refuses locally if either pane is empty. Any BigQuery target exceeding its cost threshold or returning an incomplete dry-run estimate opens a single aggregated multi-project BigQuery cost confirmation dialog; incomplete-estimate warnings prompt once per tab for the active BigQuery target set (surviving Split ↔ File toggles and resetting if targets or datasets change).
 - **Transact-SQL.** Each batch must include at least one `SELECT`. You can use `WITH` and top-level scalar
   `DECLARE @var …` statements. Table variables, cursors, `SET`, control flow, writes, schema changes and
