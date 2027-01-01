@@ -108,7 +108,7 @@ export const monacoAdvancedSettings = [
   {
     ...base, key: 'textEditor.monaco.fontLigatures', group: 'Display & typography', label: 'Enable font ligatures', type: 'boolean', default: false,
     keywords: ['ligatures', 'font', 'operators', 'cascadia'],
-    description: 'Combines multi-character SQL operators such as <=, >=, <> and != into single glyphs when the editor font supports them.'
+    description: 'Shows SQL operators such as >= and <> as single symbols in queries and both Options previews when the font supports them. The SQL text stays the same.'
   },
   {
     ...base, key: 'textEditor.monaco.mouseWheelZoom', group: 'Display & typography', label: 'Zoom font with wheel', type: 'boolean', default: true,
@@ -280,7 +280,7 @@ export const monacoAdvancedSettings = [
       { value: 'brackets', label: 'Brackets' }, { value: 'advanced', label: 'Advanced' }, { value: 'full', label: 'Full' }
     ],
     keywords: ['auto indent', 'indentation', 'paste', 'enter'],
-    description: 'Controls how Monaco adjusts indentation automatically as you type, paste, or move lines.'
+    description: 'Controls indentation as you type, paste, or move lines. Choose None to start a new line at column 1, even in a query that is already open.'
   },
   {
     ...base, key: 'textEditor.monaco.emptySelectionClipboard', group: 'Editing, auto-closing & Find', label: 'Copy/cut current line when nothing is selected', type: 'boolean', default: true,

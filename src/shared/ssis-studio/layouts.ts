@@ -1,4 +1,5 @@
 import {
+  boundedLayoutData,
   createLayoutStateParser,
   createWorkspaceLayoutSchema,
   maxLayoutFileBytes,
@@ -40,7 +41,10 @@ export const ssisRightDockMinViewport = 860
 export type SsisPopoutLayout = GenericPopoutLayout<SsisPopoutPaneId>
 export type SsisWorkspaceLayout = GenericWorkspaceLayout<SsisPopoutPaneId>
 export type SsisSavedLayout = GenericSavedLayout<SsisWorkspaceLayout>
-export type SsisLayoutState = GenericLayoutState<SsisWorkspaceLayout, 1>
+export interface SsisLayoutState extends GenericLayoutState<SsisWorkspaceLayout, 1> {
+  /** An automatic Start Page snapshot still owes the first workspace its Properties pane. */
+  readonly deferProperties?: true
+}
 export type SsisLayoutLoad = GenericLayoutLoad<SsisLayoutState>
 
 const { parseLayout } = createWorkspaceLayoutSchema({
@@ -65,7 +69,15 @@ const stateParser = createLayoutStateParser({
 })
 
 export const emptySsisLayoutState = (): SsisLayoutState => stateParser.emptyState()
-export const parseSsisLayoutState = (value: unknown): SsisLayoutState => stateParser.parseState(value)
+export function parseSsisLayoutState(value: unknown): SsisLayoutState {
+  // Only the last session can defer Properties. Named layouts and exported files always describe an explicit choice.
+  if (value && typeof value === 'object' && 'deferProperties' in value && value.deferProperties === true) {
+    boundedLayoutData(value, maxLayoutStateBytes)
+    const { deferProperties, ...state } = value
+    return { ...stateParser.parseState(state), deferProperties }
+  }
+  return stateParser.parseState(value)
+}
 export const ssisLayoutFile = (layout: SsisWorkspaceLayout) => stateParser.formatFile(layout)
 export const parseSsisLayoutFile = (value: unknown): SsisWorkspaceLayout => stateParser.parseFile(value)
 

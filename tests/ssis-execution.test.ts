@@ -225,6 +225,17 @@ describe('SSIS run page helpers', () => {
     // The whole seconds that passed, as the run itself is counted: a task never reads longer than its run.
     expect(timeline({ ...model(), tasks: model().tasks.map(task => ({ ...task, durationMs: 40_900 })) })[1]!.duration).toBe('00:00:40')
   })
+  it('shows task elapsed time from catalog events when executable statistics are absent', () => {
+    const task = { path: '\\Daily\\Load', name: 'Load', started: at(5), ended: at(45.9), runs: 1, failed: false }
+    const rows = timeline(model(42, { tasks: [
+      task, { ...task, failed: true }, { ...task, durationMs: 0 }, { ...task, runs: 2, durationMs: 12_500 },
+      { ...task, started: undefined }, { ...task, ended: undefined }, { ...task, ended: 'unknown' }, { ...task, ended: at(4) }
+    ] }))
+    expect(rows.map(row => row.duration)).toEqual(['00:00:40', '00:00:40', '00:00:00', '00:00:12', '', '', '', ''])
+    expect(rows[1].delta).toBe('failed')
+    const open = { ...model().overview, status: 2, ended: undefined, now: at(18) }
+    expect(timeline({ overview: open, tasks: [{ ...task, running: true, ended: undefined }] })[0].duration).toBe('00:00:13')
+  })
   it('send main only known distinct types, a bounded task, and a package\'s names', () => {
     const ok = { connectionId: uuid, requestId: uuid, executionId: 48213 }
     expect(ssisExecutionSchema.safeParse(ok).success).toBe(true)

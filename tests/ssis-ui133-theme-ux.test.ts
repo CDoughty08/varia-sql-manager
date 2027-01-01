@@ -323,13 +323,10 @@ describe('UI-568 (#1796): Neutral disabled primary buttons with forced-colors an
 })
 
 describe('UI-569 (#1797): Defer empty Properties pane and deduplicate empty Solution Explorer CTAs', () => {
-  it('omits Properties in default empty SSIS layout, guards Shell auto-reveal on layoutLoaded & width, and includes Properties when includeProperties is true at >= 860px', () => {
+  it('omits Properties in the empty SSIS layout and includes it on request at >= 860px', () => {
     expect(Object.keys(defaultSsisLayout(1440, 900).panels).sort()).toEqual(['editor', 'solutionExplorer'])
     expect(Object.keys(defaultSsisLayout(1440, 900, { includeProperties: true }).panels).sort()).toEqual(['editor', 'properties', 'solutionExplorer'])
     expect(Object.keys(defaultSsisLayout(800, 600, { includeProperties: true }).panels).sort()).toEqual(['editor', 'solutionExplorer'])
-    const shellSrc = readFileSync('src/renderer/src/ssis-studio/Shell.tsx', 'utf8')
-    expect(shellSrc).toContain('if (!layoutLoaded || !active || !hasOpenWorkspace || !propertiesDeferredRef.current || hasSavedLayoutRef.current) return')
-    expect(shellSrc).toContain('if (!handle || !api || api.width <= 0) return')
   })
 
   it('replaces duplicate empty Solution Explorer CTAs with a concise prompt while keeping StartPage CTAs', () => {

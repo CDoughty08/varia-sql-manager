@@ -228,12 +228,14 @@ export function operationsArgs(filters: SsisOperationsFilters): SsisOperationsAr
 }
 
 const sameSet = (left?: readonly number[], right?: readonly number[]) => (left?.length ?? 0) === (right?.length ?? 0) && (left ?? []).every(value => right!.includes(value))
-/** Whether a tile is pressed: the status filter is exactly its statuses. */
-export const tilePressed = (filters: SsisOperationsFilters, tile: OperationTile): boolean => sameSet(filters.statuses, tile.statuses)
-/** The filters with a tile pressed (its statuses, and its window when it counts one) or released (every status). */
+/** Counts cover every operation kind, even on All Executions or All Validations. */
+export const tilePressed = (filters: SsisOperationsFilters, tile: OperationTile): boolean =>
+  !filters.kinds?.length && sameSet(filters.statuses, tile.statuses) && (tile.lastHours === undefined || tile.lastHours === filters.windowHours)
+/** Apply the tile's scope while keeping the user's name filters and row limit. Press again for every status. */
 export function toggleTile(filters: SsisOperationsFilters, tile: OperationTile): SsisOperationsFilters {
   if (tilePressed(filters, tile)) return withoutStatuses(filters)
-  return { ...filters, statuses: [...tile.statuses], ...tile.lastHours ? { windowHours: tile.lastHours } : {} }
+  const { kinds: _kinds, ...rest } = filters
+  return { ...rest, statuses: [...tile.statuses], windowHours: tile.lastHours ?? filters.windowHours }
 }
 const withoutStatuses = ({ statuses: _statuses, ...rest }: SsisOperationsFilters): SsisOperationsFilters => rest
 const toggled = <T>(list: readonly T[] | undefined, value: T, all: readonly T[]): T[] | undefined => {
