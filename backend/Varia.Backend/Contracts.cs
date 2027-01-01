@@ -2743,7 +2743,8 @@ internal sealed record SsisStudioReadPackageXmlResult(
     string ProtectionLevel,
     bool CleanGitMode,
     string PackageXml,
-    string? FileSha256 = null);
+    string? FileSha256 = null,
+    bool RequiresIsolatedWindowsHost = false);
 internal sealed record SsisStudioApplyPackageXmlArgs(
     string RootPath,
     string PackagePath,
@@ -3278,7 +3279,8 @@ internal sealed record SsisStudioBuildValidationProjectStreamResult(
     string? StreamId,
     int? ChunkCount,
     int? ChunkBytes,
-    List<string> Warnings);
+    List<string> Warnings,
+    bool RequiresIsolatedWindowsHost);
 internal sealed record SsisStudioReadValidationStreamChunkArgs(
     string StreamId,
     int ChunkIndex,

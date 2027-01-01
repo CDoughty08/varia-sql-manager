@@ -20,6 +20,7 @@ import type { ISsisExecutionProvider } from './execution-router'
  * Kept structural so Vitest can inject mock supervisors without Electron or .NET.
  */
 export interface LocalWindowsHostLike {
+  createIsolatedExecutionHost?(): LocalWindowsHostLike | undefined
   readonly supported: boolean
   readonly state: SsisHostState
   readonly targetBand?: SsisHostTargetBand
@@ -120,6 +121,13 @@ export class LocalWindowsExecutionProvider implements ISsisExecutionProvider {
 
   get supported(): boolean {
     return this.host.supported
+  }
+
+  createIsolatedExecutionHost(): LocalWindowsExecutionProvider | undefined {
+    const isolated = this.host.createIsolatedExecutionHost?.()
+    return isolated && new LocalWindowsExecutionProvider(isolated, {
+      platform: this.platform, arch: this.arch, defaultBand: this.defaultBand
+    })
   }
 
   get unavailableReason(): string | undefined {
