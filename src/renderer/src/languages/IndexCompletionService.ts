@@ -21,6 +21,7 @@ import type { ConnectionService } from '../services/connections'
 import { isBigQueryConnection, isLiveConnection } from '../services/connection-availability'
 import type { DocumentService } from '../services/documents'
 import { definitionErrors } from './definition'
+import { appendDocumentWords, type WordContext } from './document-words'
 import { googleSqlLanguageId } from './googlesql'
 import { markExactCase, markListed, rankKeywordsFirst, watchSuggestFocus, type DialectNames, type NameSite } from './suggest-enter'
 
@@ -83,6 +84,7 @@ export interface IndexStateStore {
   syncStatus?(connectionId: string): void
 }
 export interface IndexCompletionOptions {
+  readonly wordBasedSuggestions?: WordContext['wordBasedSuggestions']
   /** Starts the connection's Search Objects index when it has none (and Options lets builds start on their own). */
   readonly ensureIndex: (connectionId: string) => void
   /** Refreshes the scopes a query tab reads and settles when the refresh completes. */
@@ -378,6 +380,9 @@ export class IndexCompletionService extends SnapshotStore<Snapshot> implements D
             : read.site.kind === 'expression' && read.site.selectItemEnd ? selectAliasSite : undefined
         const kinds = { keyword: monaco.languages.CompletionItemKind.Keyword, function: monaco.languages.CompletionItemKind.Function }
         const after = rankKeywordsFirst(suggestions, kinds, read.word.typed, { followers: site?.followers, names: googleSqlNames, before: text.slice(Math.max(0, read.word.start - 4000), read.word.start), blocks: read.blocks })
+        if (read.site.kind !== 'keywords') {
+          appendDocumentWords(monaco, suggestions, { model, position, text, documents, wordBasedSuggestions: options.wordBasedSuggestions })
+        }
         markListed(suggestions, googleSqlNames, {
           site,
           namesOnly: read.site.kind === 'object' || read.site.kind === 'member', typesOnly: read.site.kind === 'castType', quoted: read.word.quoted, keywordKind: kinds.keyword,

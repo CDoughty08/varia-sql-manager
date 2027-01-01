@@ -18,6 +18,7 @@ import { isLiveConnection } from '../services/connection-availability'
 import type { BackendStateService } from '../services/backend'
 import type { IndexStateStore } from './IndexCompletionService'
 import { definitionErrors } from './definition'
+import { appendDocumentWords, type WordContext } from './document-words'
 import { contextualKeywords, keywordLikeWords, reservedKeywords, systemTypeNames } from '../../../shared/sql/lexer'
 import { markListed, rankKeywordsFirst, watchSuggestFocus, type DialectNames } from './suggest-enter'
 
@@ -144,7 +145,8 @@ export class SqlLanguageService extends SnapshotStore<Snapshot> implements Dispo
   private waitingLookupInFlight = 0
   private peekHoversInFlight = 0
   constructor(monaco: typeof Monaco, private readonly api: LanguageApi,
-    private readonly documents: DocumentService, private readonly connections: ConnectionService, backend?: BackendStateService, indexState?: IndexStateStore) {
+    private readonly documents: DocumentService, private readonly connections: ConnectionService, backend?: BackendStateService, indexState?: IndexStateStore,
+    wordBasedSuggestions?: WordContext['wordBasedSuggestions']) {
     super({ checking: false, documentErrors: new Map(), activities: new Map() })
     if (indexState) this.bindIndexState(indexState)
     this.bindings.push(monaco.languages.registerCompletionItemProvider('sql', {
@@ -156,10 +158,11 @@ export class SqlLanguageService extends SnapshotStore<Snapshot> implements Dispo
         if (!this.getSnapshot().status && !await this.waitFor(this.readStatus(), token)) return { suggestions: [] }
         if (!this.current(capture, token) || !this.supports(capture, 'completion')) return { suggestions: [] }
         const resolveContext = this.sqlResolveContext(capture)
+        const words = { documents, model, position, text: capture.request.text, wordBasedSuggestions }
         // Every list is returned as incomplete so Monaco asks again as the word grows; a complete backend answer is then
         // re-ranked against the longer word here instead of going back to the backend (see `reuseCompletion`).
         const reused = context.triggerKind === 2 ? reuseCompletion(this.completionCache, capture) : undefined
-        if (reused) return { incomplete: true, suggestions: listSuggestions(monaco, model, position, reused.items, reused, resolveContext, this.resolveMeta) }
+        if (reused) return { incomplete: true, suggestions: listSuggestions(monaco, words, reused.items, reused, resolveContext, this.resolveMeta) }
         this.completionCache = undefined
         const pending = this.begin(`${capture.request.documentId}:completion`, token)
         if (!pending) return { suggestions: [], incomplete: true }
@@ -208,7 +211,7 @@ export class SqlLanguageService extends SnapshotStore<Snapshot> implements Dispo
             this.completionCache = { model, documentId: capture.request.documentId, key: capture.key, epoch: capture.epoch,
               text: capture.request.text, position: capture.request.position, items: result.value.items, flags: completionFlags(result.value) }
           }
-          return { incomplete: true, suggestions: listSuggestions(monaco, model, position, result.value.items, result.value, resolveContext, this.resolveMeta) }
+          return { incomplete: true, suggestions: listSuggestions(monaco, words, result.value.items, result.value, resolveContext, this.resolveMeta) }
         } catch (error) {
           if (this.current(capture, token)) this.failure(capture.request.documentId, message(error))
           return { suggestions: [] }
@@ -1397,13 +1400,13 @@ function sqlMetaForItem(
 /** A list's suggestions, marked for Enter (`suggest-enter.ts`) with the new-name site the backend read at the word, if any. */
 function listSuggestions(
   monaco: typeof Monaco,
-  model: Monaco.editor.ITextModel,
-  position: Monaco.Position,
+  words: WordContext,
   items: readonly LanguageCompletionItem[],
   { nameFollowers, namesOnly, typesOnly, statementMayStart, continuesQuery, caseOpen, mergeOpen, sortsFollow, keywordsOnly, lineKeywords }: CompletionFlags,
   resolveContext?: { readonly connectionId: string; readonly connectionKey: string; readonly backendEpoch: number; readonly database: string },
   resolveMeta?: WeakMap<Monaco.languages.CompletionItem, SqlResolveMeta>
 ): Monaco.languages.CompletionItem[] {
+  const { model, position } = words
   const suggestions = completionSuggestions(monaco, model, position, items, resolveContext, resolveMeta)
   const kinds = { keyword: monaco.languages.CompletionItemKind.Keyword, function: monaco.languages.CompletionItemKind.Function }
   // The text before the word reaches back over line breaks (clause keywords often start a line), within a bounded tail.
@@ -1412,6 +1415,7 @@ function listSuggestions(
   const from = model.getPositionAt(Math.max(0, wordOffset - rankTailCharacters))
   const before = model.getValueInRange({ startLineNumber: from.lineNumber, startColumn: from.column, endLineNumber: position.lineNumber, endColumn: word.startColumn })
   const after = rankKeywordsFirst(suggestions, kinds, word.word, { followers: nameFollowers, before, names: tsqlNames, statementMayStart, continuesQuery, lineKeywords, blocks: { caseOpen, mergeOpen, sortsFollow } })
+  appendDocumentWords(monaco, suggestions, words)
   markListed(suggestions, tsqlNames, {
     // Where a statement may start, its keywords are whole words there too (`FROM dbo.T⏎se` accepts SELECT).
     site: nameFollowers && { followers: statementMayStart ? [...nameFollowers, ...tsqlNames.statementStarters] : nameFollowers, reserved: reservedKeywords }, namesOnly: namesOnly === true, typesOnly: typesOnly === true, keywordKind: kinds.keyword,

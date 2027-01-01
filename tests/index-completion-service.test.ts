@@ -67,6 +67,7 @@ function createFixture(options: {
   refreshScopes?: (connectionId: string, scopes: readonly BigQueryIndexScope[]) => Promise<boolean>
   withSearch?: boolean
   jitHydrateEnabled?: () => boolean
+  wordBasedSuggestions?: () => 'off' | 'currentDocument' | 'matchingDocuments'
   starProject?: (connectionId: string, project: string) => Promise<boolean>
   reportError?: (message: string) => void
   sessionTempTables?: (documentId: string) => readonly string[]
@@ -95,7 +96,7 @@ function createFixture(options: {
     },
     languages: {
       CompletionItemKind: {
-        Keyword: 14, Function: 1, Module: 8, Class: 6, Interface: 7, Method: 2, Value: 12, Field: 4, Property: 9, Variable: 5, Reference: 17
+        Text: 0, Keyword: 14, Function: 1, Module: 8, Class: 6, Interface: 7, Method: 2, Value: 12, Field: 4, Property: 9, Variable: 5, Reference: 17
       },
       CompletionItemInsertTextRule: { InsertAsSnippet: 4 },
       registerCompletionItemProvider: (_id: string, provider: Monaco.languages.CompletionItemProvider) => {
@@ -207,6 +208,7 @@ function createFixture(options: {
           : {}),
       ...(objectSearch ? { indexState: objectSearch } : {}),
       ...(options.jitHydrateEnabled ? { jitHydrateEnabled: options.jitHydrateEnabled } : {}),
+      wordBasedSuggestions: options.wordBasedSuggestions,
       ...(options.starProject ? { starProject: options.starProject } : {}),
       ...(options.reportError ? { reportError: options.reportError } : {}),
       ...(options.sessionTempTables ? { sessionTempTables: options.sessionTempTables } : {})
@@ -255,6 +257,33 @@ function createFixture(options: {
 }
 
 describe('IndexCompletionService', () => {
+  it('mixes plain words into GoogleSQL completions and limits Open queries to the same language', async () => {
+    let mode: 'off' | 'currentDocument' | 'matchingDocuments' = 'off'
+    const wordBasedSuggestions = vi.fn(() => mode)
+    const f = createFixture({ wordBasedSuggestions })
+    f.documents.create('sql.sql', 'SELECT zebraSQL', 'master')
+    f.documents.create('other.sql', 'SELECT zebraGoogle', 'sales', bqConnId)
+    const tab = f.documents.create('query.sql', '', 'sales', bqConnId)
+    const complete = () => f.completeAt(tab.id, 'SELECT zebracrossing;\nSELECT zeb|')
+    expect(monacoOrder((await complete()).suggestions, 'zeb')).not.toContain('zebracrossing')
+    mode = 'currentDocument'
+    const current = await complete()
+    expect(monacoOrder(current.suggestions, 'zeb')).toContain('zebracrossing')
+    expect(current.suggestions.some(s => labelText(s.label) === 'zebraGoogle')).toBe(false)
+    expect(current.suggestions.some(s => s.kind === 14)).toBe(true)
+    mode = 'matchingDocuments'
+    const open = await complete()
+    expect(open.suggestions.filter(s => s.kind === 0).map(s => s.insertText)).toEqual(['zebracrossing', 'zebraGoogle'])
+    expect(open.suggestions.find(s => s.insertText === 'zebracrossing')?.range).toMatchObject({
+      insert: { startLineNumber: 2, endLineNumber: 2, startColumn: 8, endColumn: 11 }
+    })
+    wordBasedSuggestions.mockClear()
+    const operators = (await f.completeAt(tab.id, 'FROM dataset.extendedOrders |> ext|')).suggestions.map(item => labelText(item.label))
+    expect(operators).toContain('EXTEND')
+    expect(operators).not.toContain('extendedOrders')
+    expect(wordBasedSuggestions).not.toHaveBeenCalled()
+  })
+
   it('offers script names and pipe outputs in GoogleSQL and only pipe operators at the separator', async () => {
     const f = createFixture()
     const tab = f.documents.create('script.sql', '', 'sales', bqConnId)
