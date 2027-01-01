@@ -54,6 +54,8 @@
 - **Clone Environment** opens for sensitive variables named `constructor` or `toString`. If the environment editor stops, you can retry in that tab without reloading the workbench.
 - When **New Query** takes its target from Object Explorer, an unavailable selection opens a disconnected tab even if another server is connected.
 - **Dual-Dialect Split** keeps the query in File view when a switch would lose leading comments or change the file layout. The unsaved marker and Undo history stay intact.
+- **BigQuery BYTES parameters** accept hex copied from the grid, such as `0xDEADBE`. The field shows the byte count and encoding. Add `base64:` to read the same text as Base64.
+- Cross-Engine queries clear the notice about a failed switch to Split or File view as soon as you edit the query.
 - **Run Selection** keeps the original selection when you switch tabs during Connect. Editing the query or changing its target while connecting cancels the run.
 
 - Buttons, menu commands and field labels use consistent capitalization across the workbench, including Connect, SQL Server Agent and SSIS Studio. Checkboxes and notices use sentence case.

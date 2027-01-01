@@ -1,6 +1,7 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type FocusEvent, type PointerEvent } from 'react'
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type FocusEvent, type PointerEvent } from 'react'
 import {
   BIGQUERY_PARAMETER_SCALAR_TYPES,
+  parseBigQueryBytes,
   placeholderForParameterType,
   type BigQueryParameterScalarType
 } from '../../../shared/bigquery/parameters'
@@ -25,6 +26,11 @@ function revealParameter({ currentTarget, target }: FocusEvent<HTMLDivElement>) 
   const row = target.closest('.bigquery-params-row')?.getBoundingClientRect()
   const item = row && row.height <= view.height ? row : target.getBoundingClientRect()
   currentTarget.scrollTop += revealBy(item.top, item.bottom, view.top, view.bottom)
+}
+
+function byteHint(raw: string) {
+  const bytes = parseBigQueryBytes(raw)
+  return bytes ? `${bytes.count} ${bytes.count === 1 ? 'byte' : 'bytes'}, from ${bytes.encoding}. ` : ''
 }
 
 interface ParameterRowProps {
@@ -57,6 +63,7 @@ const ParameterRow = memo(function ParameterRow({
   onAddArrayItem
 }: ParameterRowProps) {
   const errorId = error ? `bq-param-err-${tabId}-${rowKey.replace(/[^a-zA-Z0-9_-]/g, '_')}` : undefined
+  const bytesId = binding.type === 'BYTES' && !binding.isNull ? `bq-param-bytes-${tabId}-${rowKey}` : undefined
   // Always there for a type that can be empty, so the field keeps its width and the button the focus.
   const canBeEmpty = binding.type === 'STRING' || binding.type === 'BYTES'
   const isEmpty = !unset && binding.value === ''
@@ -115,15 +122,15 @@ const ParameterRow = memo(function ParameterRow({
           <div className="bigquery-params-array">
             {binding.arrayValues.length > 0 && (
               <div className="bigquery-params-array-items">
-                {binding.arrayValues.map((item, idx) => (
-                  <div key={`${rowKey}-${idx}`} className="bigquery-params-array-item">
+                {binding.arrayValues.map((item, idx) => <Fragment key={`${rowKey}-${idx}`}>
+                  <div className="bigquery-params-array-item">
                     <input
                       type="text"
                       className="ui-field bigquery-params-input"
                       data-autofocus={isAutoFocusRow && idx === invalidItemIndex ? '' : undefined}
                       aria-label={`${label} item ${idx + 1}`}
                       aria-invalid={idx === invalidItemIndex || undefined}
-                      aria-describedby={idx === invalidItemIndex ? errorId : undefined}
+                      aria-describedby={idx === invalidItemIndex ? errorId : bytesId && `${bytesId}-${idx}`}
                       value={item}
                       placeholder={placeholderForParameterType(binding.type)}
                       onChange={e => {
@@ -144,7 +151,8 @@ const ParameterRow = memo(function ParameterRow({
                       <Icon name="close" />
                     </button>
                   </div>
-                ))}
+                  {bytesId && <small id={`${bytesId}-${idx}`}>{item && byteHint(item)}</small>}
+                </Fragment>)}
               </div>
             )}
             <div className="bigquery-params-array-add">
@@ -154,7 +162,7 @@ const ParameterRow = memo(function ParameterRow({
                 data-autofocus={isAutoFocusRow && focusAdd ? '' : undefined}
                 aria-label={`Add Item to ${label}`}
                 aria-invalid={error && focusAdd ? true : undefined}
-                aria-describedby={focusAdd ? errorId : undefined}
+                aria-describedby={(focusAdd ? errorId : undefined) ?? bytesId}
                 value={draft}
                 placeholder={`Add ${binding.type} item (${placeholderForParameterType(binding.type)})`}
                 onChange={e => onDraftChange(rowKey, e.target.value)}
@@ -218,7 +226,7 @@ const ParameterRow = memo(function ParameterRow({
             data-autofocus={isAutoFocusRow ? '' : undefined}
             aria-label={`Value for ${label}`}
             aria-invalid={error ? true : undefined}
-            aria-describedby={errorId}
+            aria-describedby={errorId ?? bytesId}
             value={binding.value}
             placeholder={unset ? `Required (${placeholderForParameterType(binding.type)})` : placeholderForParameterType(binding.type)}
             onChange={e => onUpdate(rowKey, { value: e.target.value })}
@@ -238,6 +246,10 @@ const ParameterRow = memo(function ParameterRow({
         </div>
       )}
 
+      {bytesId && <small id={bytesId}>
+        {binding.isArray ? draft && byteHint(draft) : !unset && byteHint(binding.value)}
+        Use <code>0x</code> for hex or <code>base64:</code> to force Base64.
+      </small>}
       {error && <div id={errorId} className="bigquery-params-row-error">{error}</div>}
     </div>
   )
