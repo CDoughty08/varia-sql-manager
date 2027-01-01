@@ -28,6 +28,7 @@ export default function QueryOutputGuide({ documentId }: GuideProps) {
     </>,
     release: <>
       <p>To keep a copy before you run the query again, choose <CommandRef id="output.saveResultsAs" context="resultsGrid" />. If Results is out of view when the save finishes, use <strong>Show results</strong> in the notification to return to that query while the original result is still available.</p>
+      <p>For a BigQuery result, select cells and use <CommandRef id="output.copyAsSqlInsert" context="resultsGrid" />. The statement keeps types such as JSON, arrays and structs. Check the destination table before running it. If a nested value is incomplete or unsupported, leave out the named column or convert it to a scalar in your query.</p>
       <p><CommandRef id="output.closeResult" context="resultsGrid" /> releases one result. Closing a table also closes its Pivot. <CommandRef id="output.closeResults" context="resultsGrid" /> releases the whole run’s results and keeps Messages. For a running BigQuery job, you may be asked whether to cancel the job or leave it running.</p>
       <p>Closing a query releases its output. <CommandRef id="window.planHistory" context="workbench" /> keeps retained plan snapshots for this window even after their query closes. Save any XML you need before closing or reloading the window.</p>
     </>

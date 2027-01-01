@@ -88,6 +88,9 @@ that can run on its own.
 
 Try `DECLARE @price decimal(12,2), @rate decimal(10,4)` followed by `SELECT @price * @rate AS total`.
 The inferred result is `decimal(23,6)`. A `SUM(@price)` in that query's place yields `decimal(38,2)`.
+For `@price`, both `ABS(@price)` and `COALESCE(@price, 0)` show `decimal(12,2)`. In `CASE` and `COALESCE`,
+an integer literal needs only its own digits alongside a decimal. An `int` variable needs ten integer places.
+Adding two `decimal(38,10)` values keeps ten fractional places.
 These are SQL Server's [precision and scale rules](https://learn.microsoft.com/en-us/sql/t-sql/data-types/precision-scale-and-length-transact-sql).
 A type describes the result shape. A calculation can still overflow or fail.
 

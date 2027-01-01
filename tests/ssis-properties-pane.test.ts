@@ -637,6 +637,9 @@ describe('SsisPropertiesPane & ProjectParamsTab integration', () => {
     const dialog = document.body.querySelector('[role="dialog"]') as HTMLElement
     expect(dialog).not.toBeNull()
     expect(dialog.textContent).toContain('Set Project Encryption Password')
+    const savePasswords = [...dialog.querySelectorAll('label')].find(label => label.textContent?.includes('connection passwords'))?.querySelector('input')
+    expect(savePasswords?.checked).toBe(false)
+    act(() => { savePasswords!.click() })
 
     // Client-side validation rejects NUL character before calling backend
     const pwdInputs = dialog.querySelectorAll('input[type="password"]')
@@ -660,6 +663,7 @@ describe('SsisPropertiesPane & ProjectParamsTab integration', () => {
       projectId: 'proj-1',
       protectionLevel: 'EncryptSensitiveWithPassword',
       cascadeProtectionLevel: true,
+      includeSessionPasswords: true,
       password: 'S3cretPass!'
     }))
     expect(document.body.querySelector('[role="dialog"]')).toBeNull()

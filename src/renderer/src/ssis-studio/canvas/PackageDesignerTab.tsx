@@ -4340,6 +4340,7 @@ export default function PackageDesignerTab({
           ssisStudio.openConnectionEditor({
             mode: 'create',
             projectId: connProjectId,
+            initialPackageId: packageId,
             initialScope: workspaceKind === 'standalone' ? 'package' : 'project'
           })
         }

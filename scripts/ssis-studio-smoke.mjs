@@ -577,13 +577,27 @@ try {
     version: 1, current: null, saved: [{ id: crypto.randomUUID(), name: 'Tools window', layout: auxiliaryLayout }]
   }))
 
-  application = await electron.launch(launchOptions)
-  page = await application.firstWindow()
-  page.setDefaultTimeout(15000)
-  page.on('pageerror', error => failures.push(error.message))
+  const launchAtSize = async () => {
+    application = await electron.launch(launchOptions)
+    page = await application.firstWindow()
+    page.setDefaultTimeout(15000)
+    page.on('pageerror', error => failures.push(error.message))
+    await expect(backendReady(page)).toHaveText('Ready', { timeout: 30000 })
+    await resizeContent(application, page, 1600, 1000)
+  }
+  // UI-616: Quit from the empty Start Page. Its automatically saved layout must still reveal Properties on first open.
+  await launchAtSize()
+  await page.getByRole('tablist', { name: 'Workspace Switcher' }).getByRole('tab', { name: 'SSIS Studio' }).click()
+  await expect(page.getByRole('main', { name: 'SSIS Studio Start Page' })).toBeVisible()
+  await expect(ssisPane(page, 'properties')).toBeHidden()
+  const exitedEmpty = new Promise(done => application.process().once('exit', done))
+  await application.evaluate(({ app }) => { setImmediate(() => app.quit()) })
+  await exitedEmpty
+  application = null
+  expect(JSON.parse(await readFile(join(profile, 'ssis-layouts.json'), 'utf8')).current).not.toBeNull()
 
-  await expect(backendReady(page)).toHaveText('Ready', { timeout: 30000 })
-  await resizeContent(application, page, 1600, 1000)
+  await launchAtSize()
+  await page.getByRole('tablist', { name: 'Workspace Switcher' }).getByRole('tab', { name: /SQL Workbench/ }).click()
   await expectEditorShown(page)
 
   // Mock Electron's native open dialog in main so opening our scaffolded multi-project .sln is deterministic.
@@ -636,9 +650,9 @@ try {
   await expect(ssisTab).toBeFocused()
   const startPage = page.getByRole('main', { name: 'SSIS Studio Start Page' })
   await expect(startPage).toBeVisible()
-  // On a display smaller than the window's first size, resizing the window gave the added width to Properties, not the editor.
+  // Reset here would mask a failed automatic reveal.
   const nativeLayout = id => application.evaluate(({ Menu }, id) => Menu.getApplicationMenu().getMenuItemById(id).click(), id)
-  await nativeLayout('layout.reset')
+  await expect(ssisPane(page, 'properties')).toBeHidden()
   await expect.poll(async () => (await ssisPane(page, 'editor').boundingBox()).width).toBeGreaterThan(800)
   await expect(startPage.getByRole('button', { name: /Open Solution \/ Project/ })).toBeVisible()
   await expect(startPage.getByRole('button', { name: /New SSIS Project/ })).toBeVisible()
@@ -671,6 +685,8 @@ try {
   await startPage.getByRole('button', { name: /Open Solution \/ Project/ }).click()
   const overview = page.getByRole('main', { name: 'SSIS Solution Overview' })
   await expect(overview).toBeVisible({ timeout: 20_000 })
+  await expect(ssisPane(page, 'properties')).toBeVisible()
+  expect((await ssisPane(page, 'properties').boundingBox()).x).toBeGreaterThan((await ssisPane(page, 'editor').boundingBox()).x)
   await expect(overview.getByRole('heading', { level: 1 })).toHaveText('ContosoEtl')
   // Restricted Mode by default + non-blocking locked encrypted project beside loaded Clean-Git project.
   // UI-559 (#1787 Option A): Trust Folder lives in Overview's Workspace trust tile and status bar, with no in-flow TrustBanner above Solution Explorer.
