@@ -50,6 +50,21 @@ export function tableModel(patch: Partial<TablePropertiesModel> = {}): TableProp
 const node = (object: ObjectRef = orders, connectionId = 'c1', id = 40): ExplorerMenuNode => ({ id, connectionId, ref: { type: 'object', object }, kind: 'table', label: `${object.schema}.${object.name}`, lost: false })
 const request = (model: TablePropertiesModel, draft: TableDraft) => tableRequest(orders, model, draft) as TableRequest
 
+it('keeps unsaved properties and applies them to the same table in the renamed database', async () => {
+  const { tableProperties, documents, id, state, executes, api, connectionId } = opened()
+  await settled()
+  tableProperties.updateDraft(id, { lockEscalation: 'DISABLE' })
+  tableProperties.databaseRenamed(new Set(['other']), 'AppData', 'Elsewhere')
+  expect(state().target.database).toBe('AppData')
+  tableProperties.databaseRenamed(new Set([connectionId]), 'AppData', 'Renamed')
+  expect(documents.get(id)).toMatchObject({ database: 'Renamed', dirty: true })
+  expect(state()).toMatchObject({ target: { database: 'Renamed' }, changed: true, draft: { lockEscalation: 'DISABLE' } })
+  expect(tableProperties.open(node({ ...orders, database: 'Renamed' }, connectionId))).toBe(id)
+  api.executeObjectAction.mockResolvedValueOnce(done)
+  expect(await tableProperties.apply(id)).toBe(true)
+  expect(executes()[0]).toMatchObject({ target: { database: 'Renamed', name: 'Orders' }, tableChanges: { lockEscalation: 'DISABLE' } })
+})
+
 describe('Table Properties draft', () => {
   it('changes only what differs, and each extended property once by name', () => {
     const model = tableModel(), start = initialTableDraft(model)
@@ -315,6 +330,22 @@ describe('Table Properties as a document', () => {
     expect(other).not.toBe(id)
     await settled()
     expect(api.describeObject.mock.calls.at(-1)?.[0]).toMatchObject({ connectionId: 'c3' })
+  })
+  it('discards a confirmation made for the old database name', async () => {
+    const { tableProperties, id, state, executes, api } = opened(tableModel({ changeTracking: { databaseEnabled: true, enabled: true, trackColumnsUpdated: true, primaryKey: true } }))
+    await settled()
+    tableProperties.updateDraft(id, { changeTracking: false })
+    let answer!: (value: ApiResult<'apply' | 'cancel'>) => void
+    api.confirmAction.mockImplementationOnce(() => new Promise(resolve => { answer = resolve }))
+    const applying = tableProperties.apply(id)
+    await settled()
+    expect(state().phase).toBe('confirming')
+    tableProperties.databaseRenamed(new Set(['c1']), 'AppData', 'Renamed')
+    expect(state().phase).toBe('ready')
+    answer({ ok: true, value: 'apply' })
+    expect(await applying).toBe(false)
+    expect(executes()).toEqual([])
+    expect(state()).toMatchObject({ changed: true, stale: false, target: { database: 'Renamed' } })
   })
   it('sends nothing when the server goes while the question is open, whatever the answer', async () => {
     const { tableProperties, id, state, executes, api, connections } = opened(tableModel({ changeTracking: { databaseEnabled: true, enabled: true, trackColumnsUpdated: true, primaryKey: true } }))
