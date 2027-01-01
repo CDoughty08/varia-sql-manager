@@ -98,7 +98,9 @@
 - In **Connect**, Favorites counts starred connections in folders and shows where to find them, even when the folders are collapsed.
 - In the OLE DB Destination editor, **Auto-Map by Name** skips inputs without a matching saved destination column, reports the count and stays disabled when you change the target in the open data flow.
 - **Refresh Metadata** asks you to save a new Data Flow or component before it reads the package. The form closes if you switch tasks or delete the selected component.
-- Repeat **Local Windows** runs in SSIS Studio start faster. Varia reuses the Windows host and its installed component list even when the project targets an SSIS version that isn’t installed.
+- Repeat **Local Windows** runs in SSIS Studio can reuse the Windows host and its installed component list for script-free packages, even when the project targets an SSIS version that isn’t installed.
+- After you edit a Script Task or Script Component, **Save and Run** on Local Windows now runs the current build and reports its result. This also applies when **Auto** selects Local Windows.
+- Changes a script makes to the Windows host’s environment, working directory, culture or web request settings no longer carry over to the next package run.
 - SSIS Studio remembers the execution target for each solution. If that runtime is unavailable when you reopen the solution, the target returns to **Auto**.
 - Reopened SSIS script tabs show their current task or component name and restore the settings, promotion and wrapper actions when the same script is still attached.
 - **Closing a running package tab** in SSIS Studio now asks whether to stop the package, keep it running or cancel. You can see which packages are running and stop them from Solution Explorer, even with their tabs closed.

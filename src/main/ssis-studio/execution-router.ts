@@ -9,6 +9,7 @@ import {
   type SsisExecutionTargetOs,
   type SsisExecutionTargetsSnapshot
 } from '../../shared/ssis-studio/portability.ts'
+import type { SsisHostExecutionTransport } from '../ssis-host/execution-client'
 import type { SsisHostRequestOptions } from '../ssis-host/supervisor'
 
 /**
@@ -32,6 +33,7 @@ export interface ISsisExecutionProvider {
   }): Promise<SsisExecutionTargetCapabilities>
 
   probe?(targetBand?: SsisHostTargetBand): Promise<SsisHostProbeResult>
+  createIsolatedExecutionHost?(): SsisHostExecutionTransport | undefined
 
   stageSnapshot?(
     bytes: Uint8Array,
@@ -355,6 +357,7 @@ export class SsisExecutionRouter {
  */
 export function createPinnedExecutionTransport(provider: ISsisExecutionProvider) {
   return {
+    createIsolatedExecutionHost: () => provider.createIsolatedExecutionHost?.(),
     get supported(): boolean {
       return provider.supported
     },

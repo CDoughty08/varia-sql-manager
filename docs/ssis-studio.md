@@ -413,7 +413,9 @@ For predominantly cross-platform packages containing one or more Windows-only **
 
 ## Local, Remote & Hybrid Execution Telemetry: Live Data Viewers, Heat Map & Gantt Timeline
 
-**Local Windows** uses the SSIS version targeted by the project when available, otherwise the newest installed version that Varia supports. Repeat runs on the same runtime reuse the Windows host and its installed component list. Restart Varia after installing a new SSIS component.
+**Local Windows** uses the SSIS version targeted by the project when available, otherwise the newest installed version that Varia supports. Repeat runs on the same runtime can reuse the Windows host and its installed component list. Restart Varia after installing a new SSIS component.
+
+When **Auto** selects **Local Windows** or you choose it directly, Varia starts a fresh Windows host for each run if the package or its project contains a Script Task or Script Component. **Save and Run** uses the current build, and changes a script makes to the host’s environment, working directory, culture or web request settings end with that process. Varia also starts a fresh host for Execute Package tasks and packages that only Windows can decrypt in full.
 
 In Trusted Mode, the package designer's **Run Bar** drives unified execution across **Local Windows** (`Varia.SsisHost`), **Local (.NET Cross-Platform)** (`Varia.Ssis.Runner`), **Remote Windows Host** (`VariaRemoteHostService`), and **Hybrid Split** behind one shared telemetry contract:
 

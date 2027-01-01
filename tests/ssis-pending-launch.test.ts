@@ -14,7 +14,7 @@ function gate() {
   return { entered, release, wait }
 }
 
-const xml = { packageName: 'Daily', packageXml: '<DTS:Executable />' }
+const xml = { packageName: 'Daily', packageXml: '<DTS:Executable />', requiresIsolatedWindowsHost: false }
 const start = { packageId: 'daily', scope: 'package' } as const
 const installed = { supported: true, bands: [{ installed: true, band: '16.0' }] }
 
@@ -62,6 +62,15 @@ function fixture(overrides: Partial<SsisExecutionServiceDeps['session']> = {}) {
 }
 
 describe('SSIS pending launch ownership', () => {
+  it('never sends an unclassified package to a shared host when isolation is unavailable', async () => {
+    const { service, host } = fixture({
+      invokeBackend: vi.fn().mockResolvedValue({ packageName: 'Daily', packageXml: xml.packageXml })
+    })
+    await expect(service.start(start)).resolves.toMatchObject({ supported: false, reason: 'host-unavailable' })
+    expect(host.probe).not.toHaveBeenCalled()
+    expect(host.runExecution).not.toHaveBeenCalled()
+  })
+
   it('shares one host stop when renderer stop, scoped teardown and reset overlap', async () => {
     const run = gate()
     const { service, host } = fixture()
