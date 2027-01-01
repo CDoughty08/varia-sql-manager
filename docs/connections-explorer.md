@@ -27,6 +27,10 @@ password in both versions, remove it in each one. Treat both copies as private w
   credentials or query text; a target a query references can stay hidden until explicitly reconnected.
 - Choose **Reconnect** to connect directly with the same account. If sign-in needs your input or the attempt fails,
   Varia opens the Connect dialog with the server details filled in.
+- After a restart, you can also use **Connect** for a SQL login whose password you did not save. Enter the same
+  server, login, initial database and connection settings. For a single matching server that was connected at close,
+  choose **Update Credentials and Reconnect**. Varia verifies the original account before reconnecting its query tabs.
+  Each keeps its own database. If several entries match, choose **Reconnect** on the one you want in Object Explorer.
 - Choose **Reconnect All** (command palette, Object Explorer toolbar/context menu, File menu, or the post-restart
   banner) to restore lost connections and those active when you last closed Varia, two at a time.
   Open pages of those servers (Activity Monitor, Query Store, Properties and the like) come back

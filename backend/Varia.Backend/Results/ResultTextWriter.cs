@@ -61,8 +61,9 @@ internal sealed record TextOptions(TextFormat Format, bool Headers, bool NullAsE
 /// <summary>The only formatter of Copy and Save Results As text. It reads stored pages through <see cref="PageView"/> and
 /// writes UTF-8 straight to the output: CSV quoting, TSV replacement and JSON escaping work on bytes, which is safe
 /// because every byte that needs attention is ASCII (and U+2028/U+2029, matched as their three bytes). Writes ask the
-/// output for at least one byte at a time, so any chunk size works and no value is ever copied whole.</summary>
-internal sealed class ResultTextWriter
+/// output for at least one byte at a time, so any chunk size works. BigQuery INSERT constructors parse one
+/// bounded array or struct cell at a time to recover its members and types.</summary>
+internal sealed partial class ResultTextWriter
 {
     public const string NoColumnName = "(No column name)";
     /// <summary>Source rows a transposed copy or save writes (they are its fields): those a transposed grid draws, a page's
@@ -86,6 +87,7 @@ internal sealed class ResultTextWriter
     private readonly IReadOnlyList<ResultColumn> columns;
     private readonly ValueKind[] kinds;
     private readonly bool[] temporals;
+    private readonly InsertType?[]? insertTypes;
     /// <summary>Each column's pair when it is a previous-value column (role old), else -1.</summary>
     private readonly int[] olds;
     private readonly byte[][]? keys;
@@ -112,6 +114,8 @@ internal sealed class ResultTextWriter
         this.options = options;
         this.columns = columns;
         kinds = [.. columns.Select(Kind)];
+        if (options is { Dialect: SqlDialect.BigQuery, Format: TextFormat.SqlInsert })
+            insertTypes = [.. columns.Select(InsertType.ForColumn)];
         temporals = [.. columns.Select(column => column.SortKind is ColumnTypes.Date or ColumnTypes.Time or ColumnTypes.DateTime or ColumnTypes.Timestamp)];
         olds = [.. columns.Select(column => column is { Role: "old", Of: { } of } ? of : -1)];
         if (options.Format == TextFormat.Json) keys = JsonKeys(columns);
@@ -630,7 +634,8 @@ internal sealed class ResultTextWriter
         if (page.IsTruncated(column, row)) TruncatedCells++;
         if (options.Format == TextFormat.SqlInsert)
         {
-            WriteSqlCell(output, page, row, column);
+            if (insertTypes?[column] is { } type) WriteBigQueryInsert(type, page.Span(column, row), column, page.IsTruncated(column, row));
+            else WriteSqlCell(output, page, row, column);
             return;
         }
         var value = page.Span(column, row);

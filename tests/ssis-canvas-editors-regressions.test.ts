@@ -9,8 +9,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { commandCatalog } from '../src/shared/commands/catalog'
 import { contextRecord } from '../src/shared/commands/context-keys'
 import type { SsisConnectionManagerView } from '../src/shared/ssis-studio/connections'
-import type { SsisDataFlowComponentDto, SsisDataFlowPathDto } from '../src/shared/ssis-studio/dataflow'
-import { parseExecuteSqlConfig } from '../src/shared/ssis-studio/editor-codecs'
+import type { SsisDataFlowComponentDto, SsisDataFlowInputDetailDto, SsisDataFlowPathDto } from '../src/shared/ssis-studio/dataflow'
+import { applyOleDbDestinationConfig, parseExecuteSqlConfig, parseOleDbDestinationConfig } from '../src/shared/ssis-studio/editor-codecs'
 import type { SsisCanvasLayoutDto, SsisExecutableDto, SsisPackageGraphDto, SsisPrecedenceConstraintDto } from '../src/shared/ssis-studio/graph'
 import { resolveBuiltin } from '../src/shared/theme/resolve'
 import { CommandService } from '../src/renderer/src/core/commands'
@@ -648,6 +648,90 @@ describe('UI-133: Flat File and OLE DB editors filter connections without wrong-
     expect(inputs.map(col => col.cachedName)).toEqual(['id', 'ID', 'Code'])
     expect(inputs.map(col => [col.lineageId, col.externalMetadataColumnId])).toEqual([
       ['col-0', 'ext-1'], ['col-1', 'ext-0'], ['col-5', 'ext-3']
+    ])
+  })
+
+  const autoMapDestination = (upstream: readonly [string, string][], input: SsisDataFlowInputDetailDto, count: number) => {
+    const component = makeDfComp('dest', 'Dest', 'Destination', 'OleDbDestination', { inputDetails: [input] })
+    const upstreamColumns = upstream.map(([lineageId, name]) => ({
+      name, lineageId, formattedType: 'DT_I4', componentId: 'src', componentName: 'Source',
+      originComponentId: 'src', originComponentName: 'Source', isErrorColumn: false, isRenamed: false, hasBrokenLineage: false
+    }))
+    const onApply = vi.fn()
+    const host = mount(createElement(OleDbEditor, { component, upstreamColumns, connections: [], onApply, onCancel: vi.fn() }))
+    const click = (name: string) => act(() => { [...host.querySelectorAll('button')].find(button => button.textContent?.includes(name))!.click() })
+    click('Column Mappings')
+    click('Auto-Map by Name')
+    expect(host.textContent).toContain(`Mapped ${count} of ${upstream.length}`)
+    click('Apply')
+    return (onApply.mock.lastCall![0] as SsisDataFlowComponentDto).inputDetails![0]!
+  }
+
+  it.each([false, true])('reserves the saved input reference even after a case-only rename (new column first: %s)', reverse => {
+    const existing = 'dest-in.Columns[id]'
+    const upstream: [string, string][] = [['A', 'ID'], ['B', 'id']]
+    if (reverse) upstream.reverse()
+    const input = autoMapDestination(upstream, {
+      id: 'dest-in', name: 'Input',
+      inputColumns: [{ id: existing, refId: existing, lineageId: 'A', cachedName: 'id', name: 'id', externalMetadataColumnId: 'ext-lower' }],
+      externalMetadataColumns: [{ id: 'ext-lower', name: 'id' }, { id: 'ext-upper', name: 'ID' }]
+    }, 2)
+    expect(input.inputColumns.find(col => col.lineageId === 'A')).toMatchObject({
+      id: existing, refId: existing, cachedName: 'ID', externalMetadataColumnId: 'ext-upper'
+    })
+    expect(input.inputColumns.find(col => col.lineageId === 'B')).toMatchObject({
+      id: 'dest-in.Columns[id_1]', refId: 'dest-in.Columns[id_1]', cachedName: 'id', externalMetadataColumnId: 'ext-lower'
+    })
+  })
+
+  it('skips destination references that alias another column ID ignoring case', () => {
+    const externalMetadataColumns = [
+      { name: 'ID', id: 'first', refId: 'dest-in.ExternalColumns[ID]' },
+      { name: 'id', id: 'second', refId: 'dest-in.ExternalColumns[id]' },
+      { name: 'Code', refId: 'other' }, { name: 'Unrelated', id: 'OTHER' },
+      { name: 'Safe', id: 'safe', refId: 'safe' }
+    ]
+    const input = autoMapDestination([['A', 'ID'], ['B', 'id'], ['C', 'Code'], ['D', 'Safe']], {
+      id: 'dest-in', name: 'Input', inputColumns: [], externalMetadataColumns
+    }, 1)
+    expect(input.inputColumns).toMatchObject([{ lineageId: 'D', externalMetadataColumnId: 'safe' }])
+    expect(input.externalMetadataColumns).toEqual(externalMetadataColumns)
+  })
+
+  it('keeps imported metadata and mapping IDs after zero matches, even with stale or case-only references', () => {
+    const externalMetadataColumns = [
+      { id: '1', refId: 'dest-in.ExternalColumns[ID]', name: 'ID', dataType: 'i4' },
+      { id: '2', refId: 'dest-in.ExternalColumns[Code]', name: 'First' },
+      { id: '3', refId: 'dest-in.ExternalColumns[code]', name: 'Second' }
+    ]
+    const ids = ['id', 'Code', 'code', 'CODE', 'Missing'].map(name => `dest-in.ExternalColumns[${name}]`)
+    const input = autoMapDestination([['A', 'Unrelated']], {
+      id: 'dest-in', name: 'Input', externalMetadataColumns,
+      inputColumns: ids.map((externalMetadataColumnId, i) => ({ name: 'Source' + i, lineageId: 'line-' + i, externalMetadataColumnId }))
+    }, 0)
+    expect(input.externalMetadataColumns).toEqual(externalMetadataColumns)
+    expect(input.inputColumns.map(col => col.externalMetadataColumnId)).toEqual(ids)
+    const component = makeDfComp('dest', 'Dest', 'Destination', 'OleDbDestination', { inputDetails: [input] })
+    const config = parseOleDbDestinationConfig(component)
+    expect(config.mappings.map(m => m.externalColumnName)).toEqual(['ID', 'First', 'Second', 'CODE', 'Missing'])
+
+    // A manually entered name has no external reference yet.
+    const manual = applyOleDbDestinationConfig(component, {
+      ...config, mappings: [{ ...config.mappings[0]!, externalColumnId: '', externalColumnName: 'Manual' }]
+    }).inputDetails![0]!
+    expect(manual.externalMetadataColumns.at(-1)).toMatchObject({ refId: 'dest-in.ExternalColumns[Manual]', name: 'Manual' })
+    expect(manual.inputColumns[0]?.externalMetadataColumnId).toBe('dest-in.ExternalColumns[Manual]')
+  })
+
+  it('allocates distinct input references before the saved column and between new columns', () => {
+    const existing = 'dest-in.Columns[id]'
+    const input = autoMapDestination([['B', 'ID'], ['A', 'id'], ['C', 'Cost'], ['D', 'cost']], {
+      id: 'dest-in', name: 'Input',
+      inputColumns: [{ id: existing, refId: existing, lineageId: 'A', cachedName: 'id', name: 'id', externalMetadataColumnId: 'ext-1' }],
+      externalMetadataColumns: ['ID', 'id', 'Cost', 'cost'].map((name, index) => ({ name, id: 'ext-' + index }))
+    }, 4)
+    expect(input.inputColumns.map(c => c.refId)).toEqual([
+      'dest-in.Columns[ID_1]', existing, 'dest-in.Columns[Cost]', 'dest-in.Columns[cost_1]'
     ])
   })
 

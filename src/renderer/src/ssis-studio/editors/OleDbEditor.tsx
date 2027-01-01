@@ -7,6 +7,7 @@ import type { SsisDataFlowColumnDto, SsisDataFlowComponentDto } from '../../../.
 import {
   applyOleDbDestinationConfig,
   applyOleDbSourceConfig,
+  destinationColumnReferences,
   isCanonicalLineageId,
   oleDbDestAccessModes,
   oleDbSourceAccessModes,
@@ -15,6 +16,7 @@ import {
   type DestinationColumnMapping,
   type OleDbDestAccessMode,
   type OleDbDestinationConfig,
+  type OleDbDestinationTarget,
   type OleDbSourceAccessMode,
   type OleDbSourceConfig
 } from '../../../../shared/ssis-studio/editor-codecs'
@@ -28,6 +30,7 @@ import { useItemState, useRegisterSsisEditorApply } from './editor-apply-context
 
 export interface OleDbEditorProps {
   readonly component: SsisDataFlowComponentDto
+  readonly destinationTarget?: OleDbDestinationTarget
   readonly upstreamColumns: readonly SsisDataFlowColumnDto[]
   readonly connections: readonly SsisConnectionManagerView[]
   readonly nameProblem?: SsisNameProblem
@@ -236,7 +239,7 @@ function uniqueColumns<T extends { readonly name: string }>(columns: readonly T[
   return names
 }
 
-function OleDbDestinationForm({ component, upstreamColumns, connections, nameProblem, onApply, onCancel, onDirtyChange }: OleDbEditorProps) {
+function OleDbDestinationForm({ component, destinationTarget, upstreamColumns, connections, nameProblem, onApply, onCancel, onDirtyChange }: OleDbEditorProps) {
   const [tab, setTab] = useState<'connection' | 'mappings'>('connection')
   const [config, setConfig] = useItemState<OleDbDestinationConfig>(() => parseOleDbDestinationConfig(component))
   const stored = useMemo(() => parseOleDbDestinationConfig(component), [component])
@@ -257,9 +260,10 @@ function OleDbDestinationForm({ component, upstreamColumns, connections, namePro
   const isFastLoadMode = config.accessMode === 'FastLoad' || config.accessMode === 'OpenRowsetFromVariableFastLoad'
   const isVariableMode = config.accessMode === 'OpenRowsetFromVariable' || config.accessMode === 'OpenRowsetFromVariableFastLoad'
 
-  const targetChanged = config.connectionManagerRef !== stored.connectionManagerRef
-    || config.accessMode !== stored.accessMode || config.openRowset !== stored.openRowset
-    || config.openRowsetVariable !== stored.openRowsetVariable || config.sqlCommand !== stored.sqlCommand
+  const target = destinationTarget ?? stored
+  const targetChanged = (config.connectionManagerRef || config.connectionManagerId) !== (target.connectionManagerRef || target.connectionManagerId)
+    || config.accessMode !== target.accessMode || config.openRowset !== target.openRowset
+    || config.openRowsetVariable !== target.openRowsetVariable || config.sqlCommand !== target.sqlCommand
   const [autoMapped, setAutoMapped] = useItemState<number | undefined>(() => undefined)
 
   const addMapping = () => {
@@ -281,17 +285,20 @@ function OleDbDestinationForm({ component, upstreamColumns, connections, namePro
     const targets = uniqueColumns(config.externalColumns, false)
     const foldedInputs = uniqueColumns(upstreamColumns, true)
     const foldedTargets = uniqueColumns(config.externalColumns, true)
+    const references = destinationColumnReferences(config.externalColumns)
     const mapped: DestinationColumnMapping[] = []
     for (const col of upstreamColumns) {
       if (!inputs.get(col.name)) continue
       const key = col.name.toLowerCase()
       const ext = targets.get(col.name) ?? (foldedInputs.get(key) ? foldedTargets.get(key) : undefined)
       if (!ext) continue
+      const externalColumnId = ext.refId || ext.id || ''
+      if (externalColumnId && references.unambiguous(externalColumnId) !== ext) continue
       mapped.push({
         id: `od-auto-${mapped.length}`,
         inputColumnLineageId: col.lineageId,
         inputColumnName: col.name,
-        externalColumnId: ext.refId ?? ext.id ?? '',
+        externalColumnId,
         externalColumnName: ext.name
       })
     }
@@ -475,7 +482,7 @@ function OleDbDestinationForm({ component, upstreamColumns, connections, namePro
             <strong>Input to destination column mappings</strong>
             <span role="status" className="ssis-ed-hint">
               {targetChanged
-                ? 'Refresh destination metadata after changing the target.'
+                ? 'The destination changed. Check the table and map columns manually.'
                 : autoMapped === undefined
                   ? 'Map inputs to saved destination columns.'
                   : `Mapped ${autoMapped} of ${upstreamColumns.length} inputs.${autoMapped ? '' : ' No mappings changed.'}`}

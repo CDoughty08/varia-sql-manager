@@ -450,6 +450,22 @@ export default function DataFlowView({
   const [refreshFlatFilePath, setRefreshFlatFilePath] = useState('')
   const [refreshBusy, setRefreshBusy] = useState(false)
 
+  // A form belongs to one saved task. Another task can reuse the same component id.
+  useLayoutEffect(() => {
+    setRefreshOpen(false)
+    setRefreshTargetCompId('')
+    setRefreshConnectionId('')
+    setRefreshBusy(false)
+  }, [packageGraph.packageId, resolvedTaskId, packageReloadSeq, loadRetrySeq])
+
+  // Never let the select display a fallback while the request still names a deleted component.
+  useLayoutEffect(() => {
+    if (refreshOpen && refreshTargetCompId && !model?.components.some(c => c.id === refreshTargetCompId)) {
+      setRefreshOpen(false)
+      setRefreshTargetCompId('')
+    }
+  }, [model, refreshOpen, refreshTargetCompId])
+
   // PR 7A: Downstream Schema Propagation state (strictly in-memory, single atomic DataFlowHistory Undo/Redo step)
   const [propagationPlan, setPropagationPlan] = useState<SsisSchemaPropagationPlanDto | null>(null)
   const [propagationDrawerOpen, setPropagationDrawerOpen] = useState(false)
@@ -1843,11 +1859,17 @@ export default function DataFlowView({
       kind: 'component',
       opening: nextOpening(last),
       component: comp,
+      destinationTarget: historyNow()?.identityOf(comp.id).destinationTarget,
       upstreamColumns: upstream,
       forceGeneric,
       current: () => {
-        const component = live(), state = historyNow()?.current
-        return component && state && { component, upstreamColumns: collectUpstreamColumns(state.components, state.paths, component.id) }
+        const component = live(), history = historyNow()
+        if (!component || !history) return undefined
+        return {
+          component,
+          destinationTarget: history.identityOf(component.id).destinationTarget,
+          upstreamColumns: collectUpstreamColumns(history.current.components, history.current.paths, component.id)
+        }
       },
       onFollow: () => {
         const item = live(), history = historyNow()
@@ -2191,12 +2213,16 @@ export default function DataFlowView({
 
   const handleRunMetadataRefresh = useCallback(() => changeShownDataFlow(async (targetHistory, targetGeneration) => {
     if (!resolvedTaskId || !refreshTargetCompId || !targetHistory?.hasSavedComponent(refreshTargetCompId)) return
-    const logicalRevBefore = targetHistory?.logicalRevision ?? 0
+    const identity = targetHistory.identityOf(refreshTargetCompId)
+    const prevComp = targetHistory.componentOf(identity)
+    // Deletion can free the id for another component. A late response belongs only to the
+    // unchanged object that requested it, including when propagation planning fails.
+    const stillCurrent = () => mountedRef.current && historyRef.current === targetHistory
+      && loadGenerationRef.current === targetGeneration && targetHistory.componentOf(identity) === prevComp
     setRefreshBusy(true)
     setRefreshNotice(null)
     setPropagationError('')
     try {
-      const prevComp = targetHistory?.current.components.find(c => c.id === refreshTargetCompId)
       const previousOutputColumns = captureComponentOutputSnapshot(prevComp)
 
       const result = await ssisStudio.refreshMetadata({
@@ -2209,7 +2235,7 @@ export default function DataFlowView({
         ...(refreshFlatFilePath.trim() ? { flatFilePath: refreshFlatFilePath.trim() } : {}),
         persistToDisk: false
       })
-      if (!mountedRef.current || historyRef.current !== targetHistory || loadGenerationRef.current !== targetGeneration) return
+      if (!stillCurrent()) return
       if (result.ok && result.dataFlow) {
         const refreshed = ofOpenTask(result.dataFlow)
         const refreshedComp = refreshed.components.find(
@@ -2218,7 +2244,7 @@ export default function DataFlowView({
         const refreshedCompId = refreshedComp?.id ?? (result.componentId || refreshTargetCompId)
 
         // P1-18: Re-read live `targetHistory.current` post-await so edits made while IPC was in flight are never overwritten!
-        const liveNow = targetHistory?.current
+        const liveNow = targetHistory.current
         let nextComponents = refreshed.components
         let nextPaths = refreshed.paths
         if (liveNow && refreshedComp) {
@@ -2228,7 +2254,7 @@ export default function DataFlowView({
 
         // Compute in-memory downstream schema propagation plan immediately (zero disk writes).
         // Preserve merged unsaved sibling edits even if planSchemaPropagation fails!
-        const planInputRev = targetHistory?.logicalRevision ?? logicalRevBefore
+        const planInputRev = targetHistory.logicalRevision
         let detectedPlan: SsisSchemaPropagationPlanDto | null = null
         let plannedGraph: SsisDataFlowGraphDto = {
           ...refreshed,
@@ -2244,23 +2270,25 @@ export default function DataFlowView({
             paths: toPathEdits(nextPaths),
             ...(previousOutputColumns.length > 0 ? { previousOutputColumns } : {})
           })
-          if (!mountedRef.current || historyRef.current !== targetHistory || loadGenerationRef.current !== targetGeneration) return
+          if (!stillCurrent()) return
           // Only adopt planRes.dataFlow if no concurrent logical edit occurred while planning; otherwise re-merge onto live current!
-          if ((targetHistory?.logicalRevision ?? 0) === planInputRev) {
+          if (targetHistory.logicalRevision === planInputRev) {
             plannedGraph = ofOpenTask(planRes.dataFlow)
             detectedPlan = planRes.plan.totalCount > 0 ? planRes.plan : null
-          } else if (targetHistory && refreshedComp) {
-            const latestLive = targetHistory.current
-            plannedGraph = {
-              ...ofOpenTask(planRes.dataFlow),
-              components: latestLive.components.map(c => (c.id === refreshedComp.id ? refreshedComp : c)),
-              paths: latestLive.paths
-            }
           }
         } catch {
-          // If propagation planning fails, still apply the merged refreshed component metadata cleanly.
+          // The refreshed metadata can still be applied without a propagation plan.
         }
 
+        if (!stillCurrent()) return
+        if (targetHistory.logicalRevision !== planInputRev && refreshedComp) {
+          const latest = targetHistory.current
+          plannedGraph = {
+            ...plannedGraph,
+            components: latest.components.map(c => c.id === refreshedComp.id ? refreshedComp : c),
+            paths: latest.paths
+          }
+        }
         commitMutation('logical', cur => applyPropagationSnapshotToModel(cur, plannedGraph), { preservePropagationPlan: true })
         propagationPrevColsRef.current = previousOutputColumns
         setPropagationPlan(detectedPlan)
@@ -2281,7 +2309,7 @@ export default function DataFlowView({
         })
       }
     } catch (error) {
-      if (!mountedRef.current || historyRef.current !== targetHistory || loadGenerationRef.current !== targetGeneration) return
+      if (!stillCurrent()) return
       setRefreshNotice({
         kind: 'err',
         text: error instanceof Error ? error.message : 'Metadata refresh failed.'
@@ -3824,6 +3852,7 @@ export default function DataFlowView({
             onChange={event => {
               const id = event.target.value
               setRefreshTargetCompId(id)
+              setRefreshFlatFilePath('')
               const comp = model?.components.find(c => c.id === id)
               setRefreshSqlCommand(comp?.sqlCommand ?? '')
               setRefreshTableName(comp?.openRowset ?? '')

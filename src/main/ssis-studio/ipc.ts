@@ -51,7 +51,7 @@ import type { SsisStudioSessionService, SsisTrustRequest } from './session'
 import type { ProviderId } from '../../shared/providers'
 import type { SsisHostMetadataClient } from '../ssis-host/metadata-client'
 import type { SsisWorkspaceTrustStore } from '../ssis-workspace-trust'
-import { registerSsisConnectionsIpc, type SsisConnectionsService } from './connections'
+import { registerSsisConnectionsIpc, type SsisConnectionsService, withPasswordRemovalConfirmation } from './connections'
 import { registerSsisStudioGraphIpc } from './graph'
 import { registerSsisStudioPackageFilesIpc, type SsisFileChangePrompts } from './package-files'
 import { registerSsisStudioWinFormsIpc, type SsisWinFormsService } from './winforms'
@@ -81,6 +81,7 @@ export interface SsisStudioIpcDeps {
    * alone; without it no folder can be trusted.
    */
   readonly confirmTrust?: (request: SsisTrustRequest) => Promise<boolean>
+  readonly confirmPasswordRemoval?: (names: string) => Promise<boolean>
   readonly connections?: SsisConnectionsService
   readonly winforms?: SsisWinFormsService
   readonly execution?: SsisExecutionService
@@ -360,7 +361,7 @@ export function registerSsisStudioIpc(deps: SsisStudioIpcDeps): { readonly deplo
 
   register('varia:ssis-studio-save-project-properties', async arg => {
     const input = ssisSaveProjectPropertiesSchema.parse(arg)
-    return session.saveProjectProperties(input)
+    return withPasswordRemovalConfirmation(deps.confirmPasswordRemoval, names => session.saveProjectProperties(input, names))
   }, 'Could not save SSIS project properties.')
 
   register('varia:ssis-studio-get-package-properties', async arg => {
@@ -586,7 +587,7 @@ export function registerSsisStudioIpc(deps: SsisStudioIpcDeps): { readonly deplo
   }, 'Could not promote script to shared script.')
 
   if (deps.connections) {
-    registerSsisConnectionsIpc({ register, connections: deps.connections })
+    registerSsisConnectionsIpc({ register, connections: deps.connections, confirmPasswordRemoval: deps.confirmPasswordRemoval })
   }
   registerSsisStudioGraphIpc(deps)
   registerSsisStudioPackageFilesIpc(deps)

@@ -2453,7 +2453,8 @@ internal sealed record SsisStudioSaveConnectionArgs(
     string? Description = null,
     bool? ClearPassword = null,
     string? SecretSlotOwnerId = null,
-    string? BaseSha256 = null);
+    string? BaseSha256 = null,
+    string? ConfirmedPasswordRemoval = null);
 internal sealed record SsisStudioDeleteConnectionArgs(
     string SolutionSessionId,
     string RootPath,
@@ -2463,7 +2464,8 @@ internal sealed record SsisStudioDeleteConnectionArgs(
     bool? IsStandalone = null,
     string? PackageRelativePath = null,
     string? DtsId = null,
-    string? RelativePath = null);
+    string? RelativePath = null,
+    string? ConfirmedPasswordRemoval = null);
 internal sealed record SsisStudioMoveConnectionScopeArgs(
     string SolutionSessionId,
     string RootPath,
@@ -2474,7 +2476,8 @@ internal sealed record SsisStudioMoveConnectionScopeArgs(
     string? SourcePackageRelativePath = null,
     string? TargetPackageRelativePath = null,
     string? DtsId = null,
-    string? RelativePath = null);
+    string? RelativePath = null,
+    string? ConfirmedPasswordRemoval = null);
 internal sealed record SsisStudioTestConnectionDraftDto(
     string CreationName,
     string ConnectionString,
@@ -2686,7 +2689,9 @@ internal sealed record SsisStudioSaveProjectPropertiesArgs(
     string? ProtectionLevel = null,
     bool? CascadeProtectionLevel = null,
     string? Password = null,
-    Dictionary<string, string>? Properties = null);
+    Dictionary<string, string>? Properties = null,
+    bool? IncludeSessionPasswords = null,
+    string? ConfirmedPasswordRemoval = null);
 internal sealed record SsisStudioSaveProjectPropertiesResult(
     SsisStudioProjectPropertiesDto Properties,
     int CascadedPackages,

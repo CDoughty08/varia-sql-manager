@@ -270,8 +270,10 @@ describe('SsisPackageOps Properties Multi-Solution Isolation & Vault Hygiene', (
       protectionLevel: 'EncryptSensitiveWithPassword',
       cascadeProtectionLevel: true,
       password: 'Password#1',
+      includeSessionPasswords: true,
       rememberInVault: true
     })
+    expect(requestBackend).toHaveBeenCalledWith('ssisStudio.saveProjectProperties', expect.objectContaining({ includeSessionPasswords: true }), undefined)
     expect(enabled.savedToVault).toBe(true)
     expect(enabled.staleVaultCleared).toBeUndefined()
     expect(vault.getSessionPassword('proj-1')).toBe('Password#1')
