@@ -172,7 +172,7 @@ export const requestSchemas = {
   }).strict().refine(params => !(params.dataset !== undefined && params.noDefaultDataset), 'A query cannot name both a dataset and no default dataset.'),
   'query.executeMulti': queryExecuteMultiSchema,
   'query.parse': queryParseRequestSchema,
-  'query.cancel': z.object({ queryId: z.uuid(), detach: z.literal(true).optional() }).strict(),
+  'query.cancel': z.object({ queryId: z.uuid(), detach: z.literal(true).optional(), closeId: z.uuid().optional() }).strict().refine(args => !args.detach || !args.closeId),
   // A BigQuery job by its reference (docs/bigquery.md, Re-attaching to jobs); C# checks the bounds again.
   'query.attach': queryAttachParamsSchema.refine(params => params.maxRows <= limits.maxRows && params.maxResultSets >= limits.maxResultSets.min && params.maxResultSets <= limits.maxResultSets.max, 'Row limits are out of range.'),
   // A tab holding a job gets a job answer (keepJob or cancelJob) only, never with a transaction.
