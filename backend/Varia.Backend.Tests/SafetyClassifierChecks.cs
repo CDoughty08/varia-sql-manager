@@ -25,6 +25,27 @@ internal static class SafetyClassifierChecks
 
     private static async Task TsqlClassificationAsync(Action<bool, string> check)
     {
+        foreach (var (sql, label) in new[]
+        {
+            ("CREATE TABLE dbo.t (id int)", "CREATE TABLE"),
+            ("UPDATE STATISTICS dbo.t", "UPDATE STATISTICS"),
+            ("BEGIN TRANSACTION", "BEGIN TRANSACTION"),
+            ("SET FIPS_FLAGGER 'ENTRY'", "SET FIPS_FLAGGER"),
+            ("BULK INSERT dbo.t FROM 'rows.csv'", "BULK INSERT"),
+            ("ALTER INDEX ix ON dbo.t REBUILD", "ALTER INDEX"),
+            ("ENABLE TRIGGER tr ON dbo.t", "ENABLE TRIGGER"),
+            ("DISABLE TRIGGER tr ON dbo.t", "DISABLE TRIGGER"),
+            ("CREATE XML SCHEMA COLLECTION x AS N'<x/>'", "CREATE XML SCHEMA COLLECTION"),
+            ("DROP FULLTEXT INDEX ON dbo.t", "DROP FULLTEXT INDEX")
+        })
+        {
+            var result = await StatementSafetyClassifier.ClassifyAsync(
+                new ClassifySafetyArgs(sql, Dialect: Providers.SqlServer), CancellationToken.None);
+            check(!result.HasSyntaxErrors && !result.ReadOnlySafe && result.Statements is [{ ReadOnlyAllowed: false } blocked]
+                && blocked.Kind == label && blocked.ReadOnlyReason == $"{label} is not allowed in Read-Only mode.",
+                $"Read-Only names {label} as SQL words without quoting user input");
+        }
+
         // Pure read-only + safe session SETs.
         var ro = await StatementSafetyClassifier.ClassifyAsync(
             new ClassifySafetyArgs(
