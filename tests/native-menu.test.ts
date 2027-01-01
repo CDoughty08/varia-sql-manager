@@ -3,6 +3,7 @@ import type { ContextMenuCommand, ContextMenuRequest } from '../src/shared/comma
 import { contextMenuRequestSchema } from '../src/shared/commands/menus'
 import type { ApiResult } from '../src/shared/contracts'
 import type { FocusAdapter } from '../src/renderer/src/core/focus'
+import { windows } from '../src/renderer/src/core/windows'
 import { MenuService } from '../src/renderer/src/menus/MenuService'
 import { NativeMenuPresenter, nativeChoiceWindow, nativeMenuRequest, type NativeMenuHandlers } from '../src/renderer/src/menus/native'
 import type { ResolvedMenuItem } from '../src/renderer/src/menus/resolve'
@@ -197,6 +198,7 @@ describe('menu service with native context menus', () => {
   })
   it('gives focus back to where it was before a right-click on a tab when nothing is chosen, and to the tab for a choice that comes after the close', async () => {
     const { main, menus, doc, one, two, field, event, fixture } = setup()
+    vi.spyOn(windows, 'activeDocument').mockReturnValue(doc as unknown as Document)
     doc.activeElement = field
     menus.openFromEvent(event(one.button))
     expect(doc.activeElement).toBe(one.button)
@@ -207,6 +209,8 @@ describe('menu service with native context menus', () => {
     fixture.commands.onWillExecute(() => focused.push(doc.activeElement))
     main.choose({ token: 1, id: 'document.pin' })
     expect(focused).toEqual([one.button])
+    await settle()
+    expect(doc.activeElement).toBe(field)
     // With the focus nowhere before, the document shown gets it.
     doc.activeElement = null
     menus.openFromEvent(event(one.button))
@@ -218,6 +222,17 @@ describe('menu service with native context menus', () => {
     menus.openFromEvent(event(one.button))
     menus.openFromEvent(event(two.button))
     main.requests[2].close()
+    await settle()
+    expect(doc.activeElement).toBe(two.button)
+  })
+  it('leaves a newer focus in place when the native selection arrives late', async () => {
+    const { main, menus, doc, one, two, field, event } = setup()
+    doc.activeElement = field
+    menus.openFromEvent(event(one.button))
+    main.requests[0].close()
+    await settle()
+    two.button.focus()
+    main.choose({ token: 1, id: 'document.pin' })
     await settle()
     expect(doc.activeElement).toBe(two.button)
   })

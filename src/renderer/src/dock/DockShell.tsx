@@ -564,6 +564,7 @@ function DockShellInner<
   async function persist(next = stateRef.current) {
     cancelTimer()
     if (!ready.current || persistBlocked.current) throw new Error('Window layouts cannot be saved this session. Restart Varia to retry.')
+    next = propsRef.current.prepareLayoutState?.(next) ?? next
     const text = JSON.stringify(next)
     // Main serializes writes. A pending detach can still replace the last completed layout after a return.
     if (!saving.current && text === lastPersisted.current) return
@@ -613,7 +614,7 @@ function DockShellInner<
     }, 250)
   }
 
-  function applyImmediate(validated: TLayout) {
+  function applyImmediate(validated: TLayout, action?: 'reset' | 'selected') {
     const api = apiRef.current!
     const previous = snapshot()
     const width = api.width, height = api.height
@@ -635,16 +636,22 @@ function DockShellInner<
       throw err
     } finally { restoring.current = false }
     popoutManager.syncWindows(validated.windows ?? [])
+    // A closed pane revealed after reset must use the default side and size too.
+    if (action === 'reset') {
+      returnLocations.current = {}
+      dockSizes.current = {}
+    }
     if (ready.current) { publishVisibility(api); focusRelaid(held) }
+    if (action) propsRef.current.onLayoutApplied?.(action)
     changed('panels')
   }
 
-  async function applyAsync(layout: TLayout): Promise<boolean> {
+  async function applyAsync(layout: TLayout, action: 'reset' | 'selected'): Promise<boolean> {
     const api = apiRef.current
     if (!api) return false
     const validated = propsRef.current.parseLayout(layout)
     if (!ready.current || !propsRef.current.beforeClose) {
-      applyImmediate(validated)
+      applyImmediate(validated, action)
       return true
     }
     if (applyInFlight.current) return false
@@ -658,7 +665,7 @@ function DockShellInner<
     ].filter(id => !targetOpen.has(id) && !confirmed.has(id))
     const initialDropped = openNotInTarget(new Set())
     if (initialDropped.length === 0) {
-      applyImmediate(validated)
+      applyImmediate(validated, action)
       return true
     }
     applyInFlight.current = true
@@ -671,7 +678,7 @@ function DockShellInner<
         for (const id of pending) confirmed.add(id)
         pending = openNotInTarget(confirmed)
       }
-      applyImmediate(validated)
+      applyImmediate(validated, action)
       return true
     } finally {
       applyInFlight.current = false
@@ -688,10 +695,10 @@ function DockShellInner<
     if (!api || !ready.current) return
     const next = propsRef.current.defaultLayout(api.width, api.height)
     if (!propsRef.current.beforeClose) {
-      try { applyImmediate(next) } catch (err) { reportLayoutError(errorText(err)) }
+      try { applyImmediate(next, 'reset') } catch (err) { reportLayoutError(errorText(err)) }
       return
     }
-    void applyAsync(next).catch(err => reportLayoutError(errorText(err)))
+    void applyAsync(next, 'reset').catch(err => reportLayoutError(errorText(err)))
   }
 
   useImperativeHandle(ref, () => ({
@@ -926,7 +933,7 @@ function DockShellInner<
       onLoad={async id => {
         const target = stateRef.current.saved.find(saved => saved.id === id)
         if (!target) return false
-        const applied = await applyAsync(target.layout)
+        const applied = await applyAsync(target.layout, 'selected')
         if (applied) await flush()
         return applied
       }}
@@ -945,7 +952,7 @@ function DockShellInner<
       onImport={async () => {
         const imported = unwrap(await propsRef.current.importLayout())
         if (!imported) return false
-        const applied = await applyAsync(imported)
+        const applied = await applyAsync(imported, 'selected')
         if (applied) await flush()
         return applied
       }}
@@ -953,7 +960,7 @@ function DockShellInner<
       onReset={async () => {
         const api = apiRef.current
         if (!api || !ready.current) return false
-        const applied = await applyAsync(propsRef.current.defaultLayout(api.width, api.height))
+        const applied = await applyAsync(propsRef.current.defaultLayout(api.width, api.height), 'reset')
         if (applied) await flush()
         return applied
       }}

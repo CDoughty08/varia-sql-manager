@@ -340,6 +340,7 @@ export default function SsisStudioModals({ liveConnections }: SsisStudioModalsPr
         isStandalone={isStandalone}
         standalonePackage={ownerSol.standalonePackage}
         initialScope={editor.initialScope}
+        initialPackageId={editor.initialPackageId}
         initialConnection={editor.connection}
         trusted={isStandalone ? ownerSol.trusted : editorProject.trusted}
         onSave={(input, pendingPassword) => ssisStudio.saveConnection(input, pendingPassword).then(() => {})}

@@ -44,6 +44,7 @@ function deferred<T>() {
 
 function mountSsisDockShell(options?: {
   strict?: boolean
+  deferProperties?: boolean
   beforeClose?: (id: SsisPaneId) => boolean | Promise<boolean>
   allowPopout?: boolean
   initialLayout?: SsisWorkspaceLayout | null
@@ -98,7 +99,7 @@ function mountSsisDockShell(options?: {
           columnLineage: createElement('div', { 'data-testid': 'lineage' }, 'Column Lineage')
         },
         emptyState: emptySsisLayoutState,
-        defaultLayout: (w, h) => defaultSsisLayout(w, h, { includeProperties: true }),
+        defaultLayout: (w, h) => defaultSsisLayout(w, h, { includeProperties: !options?.deferProperties }),
         parseLayout: parseSsisLayout,
         withoutHeaderState: withoutSsisHeaderState,
         mergeHiddenPopoutLayout: mergeHiddenSsisPopoutLayout,
@@ -108,7 +109,10 @@ function mountSsisDockShell(options?: {
         saveLayouts,
         importLayout: async () => ({ ok: true as const, value: null }),
         exportLayout: async () => ({ ok: true as const, value: false }),
-        panelDefaults: (id, api) => ({
+        panelDefaults: (id, api, previous) => options?.deferProperties && id === 'properties' ? {
+          minimumWidth: 260, minimumHeight: 100, initialWidth: 332,
+          position: { referencePanel: 'editor', direction: previous?.position === 'left' ? 'left' : 'right' }
+        } : ({
           minimumWidth: id === 'editor' ? 320 : 200,
           minimumHeight: id === 'editor' ? 180 : 160,
           initialWidth: id === 'solutionExplorer' ? 278 : undefined,
@@ -270,6 +274,22 @@ describe('DockShell shared outer dock', () => {
     cleanups.push(() => vi.unstubAllGlobals())
     return observed
   }
+
+  it('resets the former side and width of Properties before revealing it from the empty Start Page', async () => {
+    const { handleRef } = mountSsisDockShell({ deferProperties: true })
+    await flushMicrotasks()
+    const dock = handleRef.current!, api = dock.getApi()!
+    const properties = () => api.getPanel('properties')!.group
+    act(() => { api.layout(1440, 800); dock.reset(); dock.reveal('properties') })
+    placePanels(api)
+    act(() => { dock.dockAt('properties', 'left'); properties().api.setSize({ width: 400 }) })
+    expect(properties().api.width).toBe(400)
+    act(() => { dock.close('properties'); dock.reset() })
+    expect(dock.location('properties')).toBe('closed')
+    act(() => dock.reveal('properties'))
+    expect(properties().api.width).toBe(332)
+    expect(properties().element.getBoundingClientRect().left).toBeGreaterThan(api.getPanel('editor')!.group.element.getBoundingClientRect().left)
+  })
 
   it('fits its panels into a window narrower than their least widths, and saves and gives back the widths they had', async () => {
     const observed = observeDockResizes()

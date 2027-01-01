@@ -590,6 +590,11 @@ row only when it blocks someone, and a lead blocker waiting on a latch stays the
 
 ## Wait categories
 
+Waiting Tasks and Resource Waits count time while a task is still waiting. Each sample adds the elapsed time
+of current waits to the completed wait totals by type, then subtracts the preceding sample and signal time.
+When a wait ends, its time moves to the completed total so the chart does not count it again. Cumulative time
+and average duration use the server’s completed wait counters.
+
 Query Store's documented categories ([sys.query_store_wait_stats](https://learn.microsoft.com/en-us/sql/relational-databases/system-catalog-views/sys-query-store-wait-stats-transact-sql)),
 matched in this order: Varia's benign list (counted in Idle), Query Store's exceptions and exact names, then prefixes in
 the table's order. Anything else is Unknown, which is shown, never dropped, so every wait type counts. THREADPOOL

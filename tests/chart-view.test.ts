@@ -507,6 +507,20 @@ describe('ChartView', () => {
     const toned = (tone: string | null) => ({ columns: [{ name: 'Source' }, { name: 'Tone', role: 'tone' as const }], rows: [['Load', tone]] })
     expect(columnsWiden(columnsWiden([], toned(null)).widest, toned('warning')).grew).toBe(false)
   })
+  it('uses fixed timeline dates for axes and accessibility and the full interval for a keyboard reading', () => {
+    const ring = ringOf(3, 1, index => index + 1)
+    const formatAxis = (time: number) => time === ring.time(0) ? 'Dec 29' : 'Dec 30'
+    const { view, env, canvas, root } = chart({ ringValue: ring, labels: 'axes', window: {
+      spanMs: ring.lastTime! - ring.time(0), end: ring.lastTime!, formatAxis, formatSample: () => 'Dec 30 18:00–Dec 31 18:00'
+    } })
+    env.flush()
+    expect(canvas.context.texts.slice(3).map(t => t.text)).toEqual(['Dec 29', 'Dec 30'])
+    expect(canvas.getAttribute('aria-label')).toContain('from Dec 29 to Dec 30')
+    view.key({ key: 'ArrowLeft', altKey: false, ctrlKey: false, metaKey: false, shiftKey: false })
+    const status = root.children.find(node => (node as FakeElement).attributes?.get('role') === 'status') as FakeElement
+    expect(status.text).toContain('Dec 30 18:00–Dec 31 18:00')
+    view.dispose()
+  })
   it('labels expanded charts with values and times', () => {
     const ring = ringOf(30, 1, index => index)
     const live = chart({ ringValue: ring, labels: 'axes', scale: { unit: 'count' }, window: { spanMs: 900_000, end: 'live' } })

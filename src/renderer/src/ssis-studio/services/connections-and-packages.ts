@@ -217,8 +217,13 @@ export class SsisConnectionsAndPackagesController {
   }
 
   openConnectionEditor(state: SsisConnectionEditorState): void {
+    const { connectionEditor, activePackageId } = this.host.getSnapshot()
+    // A second New from another window must not replace an open draft or change its target.
+    if (state.mode === 'create' && connectionEditor?.mode === 'create' && connectionEditor.projectId === state.projectId) return
+    // A designer tray knows its package. Other launchers use the active package at the time of New.
+    const initialPackageId = state.initialPackageId ?? activePackageId
     this.host.workspace?.switchTo('ssis')
-    this.host.patch({ connectionEditor: state, error: '' })
+    this.host.patch({ connectionEditor: state.mode === 'create' && initialPackageId ? { ...state, initialPackageId } : state, error: '' })
   }
 
   closeConnectionEditor(): void {

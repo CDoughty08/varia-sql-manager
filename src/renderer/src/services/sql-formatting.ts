@@ -1020,9 +1020,11 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
     }
 
     if (!textChanged && !eolNeedsChange) {
+      const partial = opts.sourceLabel === 'varia.formatSelection' && formatted.report.conflicts.some(c => c.rule === 'partialStatementRange')
       const msg = fallbackSpans.length > 0
         ? `${skipped} — source left unchanged.`
-        : `Already formatted (${resolved.name}).`
+        : partial ? 'Select one or more complete statements, or use Format Statement at Caret.'
+          : `Already formatted (${resolved.name}).`
       if (fallbackSpans.length > 0) {
         this.showLineNotice(target, model, doc, fallbackSpans, { severity: 'warning', message: msg }, wholeDocument, opts.silentNoChange)
       } else if (!opts.silentNoChange) {

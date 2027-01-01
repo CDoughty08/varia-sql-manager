@@ -7,7 +7,7 @@ import { useTicker } from './core/useTicker'
 import { windows } from './core/windows'
 import { useServiceSelector, useServiceSnapshot, useWorkbench } from './core/WorkbenchContext'
 import { promptHolds } from './editor/actions'
-import { liveQuerySession, liveQueryTransaction, type TransactionIndicatorState } from './services/queries'
+import { hasActiveTransaction, liveQuerySession, liveQueryTransaction, type TransactionIndicatorState } from './services/queries'
 import { queryConnectionPresentation } from './query-connection'
 
 const keepFocus = (event: PointerEvent<HTMLButtonElement>) => { if (event.button === 0) event.preventDefault() }
@@ -70,8 +70,9 @@ export function OpenTransactionChip({
   const [copied, setCopied] = useState(false)
   const copyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
 
-  const active = !!transaction && (transaction.tranCount > 0 || transaction.tranState === 'open' || transaction.tranState === 'uncommittable')
-  const shouldTick = active && (open || transaction.tranState === 'open' || transaction.tranState === 'uncommittable') && transaction.tranOpenedAt !== undefined
+  const active = hasActiveTransaction(transaction, provider)
+  const openedAt = provider === 'bigquery' && transaction?.tranState === 'unknown' ? undefined : transaction?.tranOpenedAt
+  const shouldTick = active && (open || transaction.tranState === 'open' || transaction.tranState === 'uncommittable') && openedAt !== undefined
   const now = useTicker(shouldTick)
 
   const toolbarBusy = variant === 'toolbar' && busy
@@ -102,7 +103,7 @@ export function OpenTransactionChip({
   const unknown = transaction.tranState === 'unknown'
   const tone = uncommittable ? 'error' : 'warning'
   const icon = uncommittable ? 'error' : 'warning'
-  const elapsed = transaction.tranOpenedAt !== undefined ? formatElapsedMmSs(transaction.tranOpenedAt, now) : undefined
+  const elapsed = openedAt !== undefined ? formatElapsedMmSs(openedAt, now) : undefined
   const countText = transaction.tranCount > 0 ? ` (${transaction.tranCount})` : unknown ? ' (?)' : ''
   const title = uncommittable
     ? `Uncommittable transaction (${transaction.tranCount}) — roll back to clear`

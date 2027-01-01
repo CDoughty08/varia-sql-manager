@@ -140,13 +140,39 @@ internal static class SsisProjectProtectionCascade
         string canonicalProjectDir,
         SsisProtectionLevel nextProtectionLevel,
         string? readPassword,
-        string? writePassword)
+        string? writePassword,
+        SsisStudioSaveProjectPropertiesArgs? request = null)
     {
         var nextNeedsPassword = SsisProjectInspector.RequiresPassword(nextProtectionLevel);
         var stripSensitive = nextProtectionLevel is SsisProtectionLevel.DontSaveSensitive or SsisProtectionLevel.ServerStorage;
         var prepared = new List<(string Path, string Xml)>();
         var packageCount = 0;
         var connectionCount = 0;
+        var passwordsToRemove = new List<string>();
+
+        void PrepareConnection(ConnectionManagerDocument doc, string path, bool package)
+        {
+            if (stripSensitive)
+                passwordsToRemove.AddRange(SsisConnectionSecretHelper.PasswordsOnDisk(path, [doc]));
+            if (!nextNeedsPassword || request?.IncludeSessionPasswords != true) return;
+            var key = !string.IsNullOrWhiteSpace(doc.DtsId) ? doc.DtsId : package ? doc.ObjectName : path;
+            var owner = SsisConnectionSecretHelper.SecretSlotOwnerId(package ? "package" : "project", key, package ? path : null);
+            if (state.TryGetSecret(request.SolutionSessionId, request.ProjectKey, "connectionPassword", owner, "Password", out var staged)
+                && !string.IsNullOrEmpty(staged))
+            {
+                // Keep other inline credentials (such as ProxyPassword) for the encryption
+                // provider. Put Password first so a malformed trailing value cannot hide it.
+                static bool IsPassword(string key) =>
+                    key.Equals("Password", StringComparison.OrdinalIgnoreCase) || key.Equals("Pwd", StringComparison.OrdinalIgnoreCase);
+                var others = ConnectionStringSanitizer.SplitSegments(doc.ConnectionString ?? string.Empty)
+                    .Where(entry => !ConnectionStringSanitizer.TryParseSegment(entry, out var name, out _, out _)
+                        || !IsPassword(name));
+                doc.ConnectionString = SsisConnectionSecretHelper.MergePassword(string.Empty, staged) + string.Join(';', others);
+                // The provider processes XML attributes last. A stale attribute would replace the new password.
+                doc.RawObjectData?.Element(SsisNamespaces.Dts + "ConnectionManager")?.Attributes()
+                    .Where(attr => !attr.IsNamespaceDeclaration && IsPassword(attr.Name.LocalName)).Remove();
+            }
+        }
 
         foreach (var pkgEntry in project.Packages.Take(SsisStudioLimits.MaxPackagesPerProject))
         {
@@ -178,6 +204,7 @@ internal static class SsisProjectProtectionCascade
             }
 
             pkg.ProtectionLevel = nextProtectionLevel;
+            foreach (var connection in pkg.ConnectionManagers) PrepareConnection(connection, pkgRel, package: true);
             var pkgSaveMode = pkg.RawDesignTimeProperties is not null ? DtsxSaveMode.MixedTeam : DtsxSaveMode.CleanGit;
             var pkgXml = DtsxSerializer.Write(pkg, pkgSaveMode, stripSensitive: stripSensitive);
             if (nextNeedsPassword)
@@ -206,6 +233,7 @@ internal static class SsisProjectProtectionCascade
             }
 
             var conmgrDoc = SsisConnectionProjectIo.LoadConmgr(state, canonicalProjectDir, connRel, readPassword);
+            PrepareConnection(conmgrDoc, connRel, package: false);
             if (stripSensitive)
             {
                 SsisConnectionSecretHelper.StripSensitiveRawObjectData(conmgrDoc);
@@ -223,6 +251,7 @@ internal static class SsisProjectProtectionCascade
             connectionCount++;
         }
 
+        SsisConnectionSecretHelper.RequirePasswordRemovalConfirmation(passwordsToRemove, request?.ConfirmedPasswordRemoval);
         return new SsisPreparedMemberCascade(prepared, packageCount, connectionCount);
     }
 
@@ -512,6 +541,9 @@ internal sealed class SaveProjectPropertiesHandler(SsisStudioWorkspaceState stat
             var nextNeedsPassword = SsisProjectInspector.RequiresPassword(nextProtectionLevel);
             var isUserKeyMode = nextProtectionLevel is SsisProtectionLevel.EncryptSensitiveWithUserKey or SsisProtectionLevel.EncryptAllWithUserKey;
 
+            if (args.IncludeSessionPasswords == true && (!nextNeedsPassword || !protectionChanged))
+                throw new RequestException("INVALID_PARAMS", "Saving session passwords requires switching to password encryption.");
+
             if (isUserKeyMode && protectionChanged)
             {
                 throw new SsisCoreException(
@@ -649,7 +681,8 @@ internal sealed class SaveProjectPropertiesHandler(SsisStudioWorkspaceState stat
                     canonicalProjectDir,
                     nextProtectionLevel,
                     readPassword: cachedPassword,
-                    writePassword: writePassword);
+                    writePassword: writePassword,
+                    request: args);
                 writePlan.AddRange(cascade.Writes);
                 cascadedPackages = cascade.PackageCount;
                 cascadedConnections = cascade.ConnectionCount;
