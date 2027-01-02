@@ -16,6 +16,7 @@ internal static class TransactionLiveChecks
     public static async Task RunAsync(Action<bool, string> check, SqlService service, ConnectionInfo info, JsonSerializerOptions json)
     {
         await LoopCancellationLiveChecks.RunAsync(check, service, info, json, multi: false);
+        await SlowStopAsync(check, service, info, json);
         var store = service.Results;
         Task<object> Call(string method, object args) => service.DispatchAsync(method, JsonSerializer.SerializeToElement(args, json), json);
         async Task<QueryResult> Run(string sql, string sessionId, string database = "master", string? queryId = null) =>
@@ -299,6 +300,88 @@ internal static class TransactionLiveChecks
         {
             await Close(tab, null);
             await Close(holder, null);
+        }
+    }
+
+    // Hold a real SqlClient reader past the progress timer without depending on how quickly one SQL
+    // Server can roll back an indexed UPDATE. The preceding statement and transaction are on that tab.
+    private static async Task SlowStopAsync(Action<bool, string> check, SqlService service, ConnectionInfo info, JsonSerializerOptions json)
+    {
+        var tab = Guid.NewGuid().ToString();
+        Task<object> Call(string method, object args, RequestContext? context = null) =>
+            service.DispatchAsync(method, JsonSerializer.SerializeToElement(args, json), json, context);
+        async Task<QueryResult> Run(string sql) => (QueryResult)await Call("query.execute",
+            new QueryArgs(info.Id, tab, "master", sql, Guid.NewGuid().ToString(), 10, 20));
+        try
+        {
+            var permission = await Run("SELECT CONVERT(int, IS_SRVROLEMEMBER('sysadmin')) + HAS_PERMS_BY_NAME(NULL, NULL, 'ALTER ANY CONNECTION');");
+            var canKill = permission.Status == "completed" && LiveResultChecks.RowsOf(service.Results, permission.ResultSets[0])[0][0] is not (null or "0");
+            var setup = await Run("SET LOCK_TIMEOUT 12345; CREATE TABLE #keep(a int); INSERT #keep VALUES (1); BEGIN TRAN; UPDATE #keep SET a = 7;");
+            check(setup.Status == "completed" && setup.Spid > 0, "the slow-stop test starts an explicit transaction");
+            // Even the right SPID is insufficient when the physical connection GUID has changed.
+            await using (var observer = service.CreateConnection(info.Id, "master", stateful: true))
+            {
+                await service.OpenConnectionAsync(observer, CancellationToken.None);
+                await using var stale = SqlService.StopCommand(observer, SqlService.CloseBatchSql, setup.Spid!.Value, Guid.NewGuid());
+                stale.CommandTimeout = 10;
+                check(await stale.ExecuteScalarAsync() is 0, "Close Connection rejects a stale GUID on the same SPID");
+            }
+            foreach (var reason in canKill ? new[] { "cancelled", "timedOut", "close" } : new[] { "cancelled", "timedOut" })
+            {
+                var query = Guid.NewGuid().ToString();
+                var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                var progress = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
+                using var release = new ManualResetEventSlim();
+                using var context = new RequestContext(1, "query.execute", RequestLane.Query, 0, sendEvent: (_, body, droppable) =>
+                {
+                    var message = JsonSerializer.SerializeToElement(body, json);
+                    if (!droppable && message.GetProperty("type").GetString() == "query.stopping") progress.TrySetResult(message);
+                });
+                service.RowFault = () =>
+                {
+                    entered.TrySetResult();
+                    release.Wait(TimeSpan.FromSeconds(25));
+                    return null;
+                };
+                var pending = Task.Run(() => Call("query.execute", new QueryArgs(info.Id, tab, "master",
+                    "SELECT TOP (256) REPLICATE('x',512) AS payload FROM sys.all_objects; WAITFOR DELAY '00:00:20';",
+                    query, 10, reason == "timedOut" ? 2 : 0), context));
+                JsonElement offer;
+                try
+                {
+                    await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                    if (reason != "timedOut") await Call("query.cancel", new CancelArgs(query));
+                    offer = await progress.Task.WaitAsync(TimeSpan.FromSeconds(12));
+                    check(!pending.IsCompleted && offer.GetProperty("spid").GetInt32() == setup.Spid, reason + " waits for its original reader");
+                    if (reason == "close")
+                    {
+                        var accepted = await Call("query.cancel", new CancelArgs(query, CloseId: offer.GetProperty("closeId").GetString()));
+                        check(JsonSerializer.SerializeToElement(accepted, json).GetProperty("cancelled").GetBoolean(), "the active batch accepts a confirmed close");
+                    }
+                }
+                finally { service.RowFault = null; release.Set(); }
+                var result = (QueryResult)await pending.WaitAsync(TimeSpan.FromSeconds(15));
+                var closeId = offer.GetProperty("closeId").GetString();
+                var late = await Call("query.cancel", new CancelArgs(query, CloseId: closeId));
+                if (reason == "close")
+                {
+                    check(result.Spid is null && LiveResultChecks.Texts(result).Contains(SqlService.SessionDropped) &&
+                        !JsonSerializer.SerializeToElement(late, json).GetProperty("cancelled").GetBoolean(),
+                        "a confirmed close drops the session, names all lost state and retires its offer");
+                    continue;
+                }
+                var kept = await Run("SELECT @@TRANCOUNT, @@LOCK_TIMEOUT, a FROM #keep;");
+                check(result.Status == reason && result.Spid == setup.Spid && result.TranCount == 1 &&
+                    !JsonSerializer.SerializeToElement(late, json).GetProperty("cancelled").GetBoolean() &&
+                    kept.Status == "completed" && kept.Spid == setup.Spid && kept.ResultSets is [var rows] &&
+                    LiveResultChecks.RowsOf(service.Results, rows) is [["1", "12345", "7"]],
+                    reason + " past three seconds keeps transaction, earlier update, SET option and temporary table, and rejects a late Close Connection");
+            }
+        }
+        finally
+        {
+            await Call("query.session.close", new SessionArgs(tab, "rollback"));
+            service.Results.ReleaseSession(tab);
         }
     }
 }
