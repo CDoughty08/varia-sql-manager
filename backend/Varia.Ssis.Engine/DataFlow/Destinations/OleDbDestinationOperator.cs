@@ -160,7 +160,7 @@ internal sealed class StreamingPipelineDataReader : DbDataReader
     private readonly PipelineSchema _schema;
     private readonly IReadOnlyList<(string SourceColumn, string DestinationColumn, int InputOrdinal)> _mappings;
     private readonly int[] _inputOrdinals;
-    private readonly Type[]? _targetTypes;
+    private readonly OleDbDestinationColumn[]? _targets;
     private readonly CancellationToken _cancellationToken;
     private PipelineBatch? _currentBatch;
     private PipelineColumnBuffer[]? _currentCols;
@@ -174,10 +174,10 @@ internal sealed class StreamingPipelineDataReader : DbDataReader
         PipelineSchema schema,
         IReadOnlyList<(string SourceColumn, string DestinationColumn, int InputOrdinal)> mappings,
         CancellationToken cancellationToken = default,
-        Type[]? targetTypes = null)
+        OleDbDestinationColumn[]? targets = null)
     {
         _channelReader = channelReader;
-        _targetTypes = targetTypes;
+        _targets = targets;
         _schema = schema;
         _mappings = mappings;
         _cancellationToken = cancellationToken;
@@ -314,12 +314,9 @@ internal sealed class StreamingPipelineDataReader : DbDataReader
     public override Type GetFieldType(int ordinal)
     {
         var ord = _mappings[ordinal].InputOrdinal;
-        if (_targetTypes is not null && _schema[ord].DataType.IsDecimalLike
-            && (_targetTypes[ordinal] == typeof(double) || _targetTypes[ordinal] == typeof(float)))
-            return _targetTypes[ordinal];
-        return ord >= 0 && ord < _schema.Count
-            ? PipelineTypeConverter.ToClrType(_schema[ord].DataType)
-            : typeof(object);
+        if (ord < 0 || ord >= _schema.Count) return typeof(object);
+        var source = _schema[ord].DataType;
+        return _targets is null ? PipelineTypeConverter.ToClrType(source) : _targets[ordinal].FieldType(source);
     }
 
     public override string GetDataTypeName(int ordinal) => GetFieldType(ordinal).Name;
@@ -340,13 +337,7 @@ internal sealed class StreamingPipelineDataReader : DbDataReader
             return DBNull.Value;
         }
         var value = cols[ord].GetValueAsObject(_rowIndex);
-        // SqlDecimal is not IConvertible. Convert only approximate destinations, directly from
-        // all 38 digits, keeping exact numeric writes and the input buffer untouched.
-        if (value is SqlDecimal number && _targetTypes is not null)
-        {
-            if (_targetTypes[ordinal] == typeof(double)) return number.ToDouble();
-            if (_targetTypes[ordinal] == typeof(float)) return (float)number.ToDouble();
-        }
+        if (_targets is not null) return _targets[ordinal].ConvertValue(_schema[ord].DataType, value);
         return value ?? DBNull.Value;
     }
 
@@ -776,16 +767,20 @@ public sealed class OleDbDestinationOperator : IPipelineOperator
 
     // Read metadata in mapping order, including renamed columns and destinations with no cached external types.
     // The schema-only command uses the same session as bulk copy (including local temporary tables).
-    internal static async Task<Type[]?> NumericTargetTypesAsync(SqlConnection connection, PipelineSchema schema,
-        ResolvedBulkCopyConfig config, CancellationToken token)
+    internal static async Task<OleDbDestinationColumn[]> ReadTargetColumnsAsync(
+        SqlConnection connection, ResolvedBulkCopyConfig config, CancellationToken token)
     {
-        if (!config.ColumnMappings.Any(mapping => schema[mapping.InputOrdinal].DataType.IsDecimalLike)) return null;
+        if (config.ColumnMappings.Count == 0) return [];
         var columns = config.ColumnMappings.Select(mapping => SqlIdentifierQuoter.QuoteSingle(mapping.DestinationColumn));
         await using var command = connection.CreateCommand();
         command.CommandTimeout = config.BulkCopyTimeout >= 0 ? config.BulkCopyTimeout : 30;
         command.CommandText = $"SELECT TOP (0) {string.Join(", ", columns)} FROM {SqlIdentifierQuoter.QuoteMultipartTable(config.DestinationTableName)};";
         await using var reader = await command.ExecuteReaderAsync(CommandBehavior.SchemaOnly, token).ConfigureAwait(false);
-        return Enumerable.Range(0, reader.FieldCount).Select(reader.GetFieldType).ToArray();
+        var metadata = reader.GetSchemaTable();
+        if (metadata is null || metadata.Rows.Count != config.ColumnMappings.Count)
+            throw new SsisEngineException(SsisEngineErrorCodes.DataFlowFailed,
+                "Could not read the mapped OLE DB destination column types. Refresh the destination metadata.");
+        return metadata.Rows.Cast<DataRow>().Select(OleDbDestinationColumn.FromSchema).ToArray();
     }
 
     internal static List<(string SourceColumn, string DestinationColumn, int InputOrdinal)> BuildExplicitColumnMappings(
@@ -883,13 +878,15 @@ public sealed class OleDbDestinationOperator : IPipelineOperator
             var errColMap = errorOut is not null ? PipelineBatch.BuildColumnMap(input.Schema, errSchema) : null;
             PipelineBatch? errorBatch = errorOut is not null ? new PipelineBatch(errSchema, Math.Min(context.ComputeBatchCapacity(errSchema), 2_048)) : null;
 
+            var targets = conn is SqlConnection connection
+                ? await ReadTargetColumnsAsync(connection, config, cancellationToken).ConfigureAwait(false)
+                : null;
             if (useBulkCopy && conn is SqlConnection sqlConn)
             {
                 // P1-54 + P3: Stream ALL pipeline batches through ONE SqlBulkCopy.WriteToServerAsync
                 // with EnableStreaming=true and cached completed-task in-batch reads (preserving thread-safe
                 // TDS ATTENTION cancellation and atomicity).
-                var targetTypes = await NumericTargetTypesAsync(sqlConn, input.Schema, config, cancellationToken).ConfigureAwait(false);
-                await using var streamingReader = new StreamingPipelineDataReader(input.Reader, input.Schema, config.ColumnMappings, cancellationToken, targetTypes);
+                await using var streamingReader = new StreamingPipelineDataReader(input.Reader, input.Schema, config.ColumnMappings, cancellationToken, targets);
                 var bulkTimeout = config.BulkCopyTimeout >= 0 ? config.BulkCopyTimeout : 30;
                 if (config.BatchSize <= 0)
                 {
@@ -962,7 +959,7 @@ public sealed class OleDbDestinationOperator : IPipelineOperator
                         context.Component.Name,
                         usePositionalQuestionMark: false,
                         commandTimeout: config.BulkCopyTimeout,
-                        cancellationToken).ConfigureAwait(false);
+                        cancellationToken, targets).ConfigureAwait(false);
                     totalRows += inserted;
                     errorBatch = nextErrBatch;
                 }
@@ -1019,10 +1016,13 @@ public sealed class OleDbDestinationOperator : IPipelineOperator
         string componentName,
         bool usePositionalQuestionMark,
         int commandTimeout,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        OleDbDestinationColumn[]? targets = null)
     {
         var quotedTable = SqlIdentifierQuoter.QuoteMultipartTable(destinationTableName, useDoubleQuotes: usePositionalQuestionMark);
-        var colList = string.Join(", ", mappings.Select(m => SqlIdentifierQuoter.QuoteColumn(m.DestinationColumn, useDoubleQuotes: usePositionalQuestionMark)));
+        var colList = string.Join(", ", mappings.Select(m => targets is not null
+            ? SqlIdentifierQuoter.QuoteSingle(m.DestinationColumn)
+            : SqlIdentifierQuoter.QuoteColumn(m.DestinationColumn, useDoubleQuotes: usePositionalQuestionMark)));
 
         // M-10: When row-level error redirect/ignore is off, batch rows inside a single transaction and use
         // multi-row VALUES chunks (staying under SQL Server's 2,100 parameter / 1,000 row-constructor limits)
@@ -1071,6 +1071,12 @@ public sealed class OleDbDestinationOperator : IPipelineOperator
                                 var p = chunkCmd.CreateParameter();
                                 p.ParameterName = pName;
                                 var ord = mappings[c].InputOrdinal;
+                                if (targets is not null && ord >= 0 && ord < batch.Columns.Length)
+                                {
+                                    targets[c].Bind((SqlParameter)p, batch.Schema[ord].DataType, batch.Columns[ord].GetValueAsObject(row));
+                                    chunkCmd.Parameters.Add(p);
+                                    continue;
+                                }
                                 if (ord >= 0 && ord < batch.Schema.Count)
                                 {
                                     ConfigureParameterType(p, batch.Schema[ord].DataType);
@@ -1195,21 +1201,24 @@ public sealed class OleDbDestinationOperator : IPipelineOperator
         for (var r = 0; r < batch.RowCount; r++)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            for (var i = 0; i < mappings.Count; i++)
-            {
-                var ord = mappings[i].InputOrdinal;
-                if (ord < 0 || ord >= batch.Columns.Length || batch.Columns[ord].IsNull(r))
-                {
-                    parameters[i].Value = DBNull.Value;
-                }
-                else
-                {
-                    BindParameterValue(parameters[i], batch.Columns[ord].GetValueAsObject(r));
-                }
-            }
-
             try
             {
+                for (var i = 0; i < mappings.Count; i++)
+                {
+                    var ord = mappings[i].InputOrdinal;
+                    if (targets is not null && ord >= 0 && ord < batch.Columns.Length)
+                    {
+                        targets[i].Bind((SqlParameter)parameters[i], batch.Schema[ord].DataType, batch.Columns[ord].GetValueAsObject(r));
+                    }
+                    else if (ord < 0 || ord >= batch.Columns.Length || batch.Columns[ord].IsNull(r))
+                    {
+                        parameters[i].Value = DBNull.Value;
+                    }
+                    else
+                    {
+                        BindParameterValue(parameters[i], batch.Columns[ord].GetValueAsObject(r));
+                    }
+                }
                 await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
                 inserted++;
             }
