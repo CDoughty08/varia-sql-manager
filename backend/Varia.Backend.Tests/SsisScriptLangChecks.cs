@@ -32,6 +32,34 @@ static class SsisScriptLangChecks
         var health = engine.GetHealth();
         check(!health.AnalyzersEnabled, "ScriptLangHost reports AnalyzersEnabled == false");
         check(!string.IsNullOrWhiteSpace(health.RoslynVersion), "ScriptLangHost reports Roslyn version");
+        var provider = new DefaultScriptReferenceProvider();
+        var framework = provider.ResolveReferences(new("tierA", "net472", null, []));
+        var modern = provider.ResolveReferences(new("tierB", SdkRefsProvider.DefaultSdkTargetFramework, null, []));
+        check(framework.ReferenceNames.Contains("mscorlib.dll") && !framework.ReferenceNames.Contains("System.Private.CoreLib.dll")
+            && !modern.ReferenceNames.Contains("System.Windows.Forms.dll") && modern.ReferenceNames.Contains("System.Private.CoreLib.dll"),
+            "Only Tier A uses .NET Framework reference assemblies");
+        var sample = CSharpCompilation.Create("VstaTemplate",
+            [CSharpSyntaxTree.ParseText("""
+                using System.Configuration;
+                using System.Data.SqlClient;
+                using System.Data.OleDb;
+                using System.Net;
+                using System.Net.Mail;
+                using System.Windows.Forms;
+                public class ScriptMain {
+                    public void Main() {
+                        var settings = ConfigurationManager.AppSettings;
+                        var sql = new SqlConnection();
+                        var oledb = new OleDbConnection();
+                        var policy = ServicePointManager.SecurityProtocol;
+                        var web = new WebClient();
+                        var mail = new SmtpClient();
+                        MessageBox.Show(settings["name"]);
+                    }
+                }
+                """)], framework.References, new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+        check(!sample.GetDiagnostics().Any(d => d.Severity is DiagnosticSeverity.Error or DiagnosticSeverity.Warning),
+            "The Tier A editor accepts SQL clients, network APIs, Windows Forms and ConfigurationManager without modern .NET diagnostics");
 
         // 2. Open session with primary ScriptMain.cs, read-only DtsVariables.g.cs, and a solution-local shared C# library
         var sharedLibCode = """
@@ -915,10 +943,14 @@ static class SsisScriptLangChecks
             var realSub = Path.Combine(realParent, "nested");
             Directory.CreateDirectory(realSub);
 
-            var v1DllBytes = EmitNamedAssemblyBytes(
+            // Match the assemblies to the sessions consuming them. ManagedDTS uses mscorlib,
+            // while the Tier B SDK below references the modern runtime.
+            var refProvider = new DefaultScriptReferenceProvider();
+            var framework = refProvider.ResolveReferences(new("tierA", "net472", null, []));
+            var v1DllBytes = EmitNamedAssemblyBytes(framework.References,
                 "Microsoft.SqlServer.ManagedDTS",
                 "namespace Varia.TestDts; public static class DtsMarkerV1 { public static int Ping() => 1; }");
-            var v2DllBytes = EmitNamedAssemblyBytes(
+            var v2DllBytes = EmitNamedAssemblyBytes(framework.References,
                 "Microsoft.SqlServer.ManagedDTS",
                 "namespace Varia.TestDts; public static class DtsMarkerV2 { public static int Pong(int a, int b) => a + b; }");
 
@@ -967,7 +999,6 @@ static class SsisScriptLangChecks
                 "ScriptLangPathGuard accepts real non-symlink allowlisted reference path");
 
             // 18b. DefaultScriptReferenceProvider cache invalidates when DLL mtime/length changes and evicts on removal.
-            var refProvider = new DefaultScriptReferenceProvider();
             using var engine = new ScriptLangWorkspaceEngine(refProvider, defaultOperationTimeout: ScriptLangTestLimits.ColdCompile);
 
             // Discovery can race a removal, or return an installed DLL under a junction.
@@ -993,7 +1024,8 @@ static class SsisScriptLangChecks
                 Files: [new ScriptLangFileInput("ScriptMain.cs", "public sealed class U { public int Go() => Varia.TestDts.DtsMarkerV1.Ping(); }")],
                 AllowlistedReferencePaths: [dllPath]));
             var d1 = await engine.GetDiagnosticsAsync(new ScriptLangDiagnosticsRequest(s1.SessionId));
-            check(d1.Items.Count(d => d.Severity == "error") == 0, "External allowlisted reference V1 compiles cleanly");
+            check(d1.Items.Count(d => d.Severity == "error") == 0,
+                $"External allowlisted reference V1 compiles cleanly ({string.Join("; ", d1.Items.Select(d => $"{d.Id}: {d.Message}"))})");
             check(refProvider.CachedExternalReferenceCount == 1, "External reference is cached after first resolution");
             engine.CloseSession(new ScriptLangCloseSessionRequest(s1.SessionId));
 
@@ -1006,7 +1038,8 @@ static class SsisScriptLangChecks
                 Files: [new ScriptLangFileInput("ScriptMain.cs", "public sealed class U { public int Go() => Varia.TestDts.DtsMarkerV2.Pong(1, 2); }")],
                 AllowlistedReferencePaths: [dllPath]));
             var d2 = await engine.GetDiagnosticsAsync(new ScriptLangDiagnosticsRequest(s2.SessionId));
-            check(d2.Items.Count(d => d.Severity == "error") == 0, "Updated external reference V2 invalidates cache and compiles cleanly");
+            check(d2.Items.Count(d => d.Severity == "error") == 0,
+                $"Updated external reference V2 invalidates cache and compiles cleanly ({string.Join("; ", d2.Items.Select(d => $"{d.Id}: {d.Message}"))})");
             engine.CloseSession(new ScriptLangCloseSessionRequest(s2.SessionId));
 
             var sOldCheck = await engine.OpenSessionAsync(new ScriptLangOpenSessionRequest(
@@ -1014,7 +1047,8 @@ static class SsisScriptLangChecks
                 Files: [new ScriptLangFileInput("ScriptMain.cs", "public sealed class U { public int Go() => Varia.TestDts.DtsMarkerV1.Ping(); }")],
                 AllowlistedReferencePaths: [dllPath]));
             var dOldCheck = await engine.GetDiagnosticsAsync(new ScriptLangDiagnosticsRequest(sOldCheck.SessionId));
-            check(dOldCheck.Items.Any(d => d.Severity == "error"), "Stale V1 symbol is no longer visible after DLL cache invalidation");
+            check(dOldCheck.Items.Any(d => d.Severity == "error" && d.Id == "CS0234"
+                && d.Message.Contains("DtsMarkerV1", StringComparison.Ordinal)), "Stale V1 symbol is no longer visible after DLL cache invalidation");
             engine.CloseSession(new ScriptLangCloseSessionRequest(sOldCheck.SessionId));
 
             // Remove DLL on disk -> throws NotFound and evicts stale cache entry.
@@ -1037,10 +1071,11 @@ static class SsisScriptLangChecks
             var sdkDllPath = Path.Combine(sdkDir, SdkRefsProvider.SdkAssemblyFileName);
             var sdkXmlPath = Path.Combine(sdkDir, SdkRefsProvider.SdkXmlDocFileName);
 
-            var sdkV1Bytes = EmitNamedAssemblyBytes(
+            var modern = refProvider.ResolveReferences(new("tierB", SdkRefsProvider.DefaultSdkTargetFramework, null, []));
+            var sdkV1Bytes = EmitNamedAssemblyBytes(modern.References,
                 "Varia.Ssis.ScriptSdk",
                 "namespace Varia.Ssis.ScriptSdk; public static class SdkProbeV1 { public static int Run() => 1; }");
-            var sdkV2Bytes = EmitNamedAssemblyBytes(
+            var sdkV2Bytes = EmitNamedAssemblyBytes(modern.References,
                 "Varia.Ssis.ScriptSdk",
                 "namespace Varia.Ssis.ScriptSdk; public static class SdkProbeV2 { public static int Run(int x) => x; }");
 
@@ -1484,12 +1519,9 @@ static class SsisScriptLangChecks
         return paths;
     }
 
-    private static byte[] EmitNamedAssemblyBytes(string assemblyName, string source)
+    private static byte[] EmitNamedAssemblyBytes(IReadOnlyList<MetadataReference> bclRefs, string assemblyName, string source)
     {
         var tree = CSharpSyntaxTree.ParseText(source);
-        var bclRefs = new DefaultScriptReferenceProvider()
-            .ResolveReferences(new ScriptReferenceRequest("tierB", SdkRefsProvider.DefaultSdkTargetFramework, null, []))
-            .References;
         var compilation = CSharpCompilation.Create(
             assemblyName: assemblyName,
             syntaxTrees: [tree],

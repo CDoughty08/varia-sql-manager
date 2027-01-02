@@ -18,29 +18,50 @@
 - Multi-Server Query and Cross-Engine Query now show **Completed with errors** on the server card and tab when a later batch succeeds after an error. The success count excludes that server.
 - Windows SSIS runs show destination row counts under component names. Data Flow paths show confirmed totals from SSIS or a completed Data Viewer, including rows beyond its sample.
 - Activity Monitor counts ongoing waits in Waiting Tasks and Resource Waits. A long block now appears while it is happening, without a spike when the sessions resume.
+- Activity Monitor excludes background waits without a session and recognizes three more idle wait types.
+- Waiting Tasks and Resource Waits count a task once even when several sessions block it.
+- Recent Expensive Queries keeps its first list for a full refresh interval after opening or resuming.
 - SSIS Expression Editor and Local .NET now preserve numeric scale, round integer casts, compare text using the package locale and flag strings that exceed their cast length.
+- SSIS date and number casts now work in the Expression Editor and Local .NET. An out-of-range conversion in Derived Column follows the row’s error setting.
+- Fixed SSIS expressions that could send a package or a Conditional Split row down the wrong branch in Local .NET. The preview and run now agree with SSIS on Double rounding, DateTime and number casts, spaces in TRIM, and comparisons involving Single values.
 - Document headers keep the end of long server names visible as space narrows. Hover over the title to check the connection and subtitle before acting.
 - Query Server, Search Objects and page headings show the SQL Server login when connection names match. If the login also matches, they show the database.
+- Search Objects keeps the same index count after restart, including names and columns still on disk.
+- When SQL Server denies a dependency lookup, View Dependencies and Peek now identify the read that failed and the permissions to check.
 - Object Explorer and Query Server distinguish BigQuery connections by billing limit, location or impersonated account. Hover over a connection to check its Maximum Bytes Billed setting.
+- In narrow Object Explorer panes, server names and ports stay on the first line and logins appear below them. The footer keeps the server name readable too.
+- Query Targets, Compare With, Disconnect, the status bar and disconnected pages distinguish logins. Table Designer shows the server and database above the grid.
+- Cross-Engine targets, results and Job History tabs distinguish BigQuery connections with different billing limits.
+- A Table Designer tab now shows the disconnected mark until its server reconnects.
 - **Split Editor Down** and the shortcuts for moving focus between editor groups now work from Object Explorer and the SSIS package canvas.
 - After a crash, **Recover Selected** restores later edits in the matching query tab and keeps its file link. You can undo the replacement in one step. AutoRecover skips identical copies.
 - Recovered queries keep their connection when the target, server and database match. Otherwise, Connect offers the last server and database for review.
 - AutoRecover skips unchanged Table Designer and SQL Server Agent drafts and puts newer edits in the restored tab.
 - After a crash, restored files you saved reopen from disk and tabs you closed stay closed. A warning flags unsaved text based on an older file.
 - Data Viewer opens Save for long Data Flow path names by shortening the suggested export file name. The path label stays intact.
+- On Local .NET, Derived Column now keeps shortened text when you set truncation to **IgnoreFailure**, even when other errors stop the component.
 - SSIS can load Data Flows saved with package connections, including those chosen in Script Component. Varia also saves the column and error metadata SSIS needs for OLE DB sources, Derived Column and OLE DB destinations.
 - Renaming, promoting or demoting an SSIS connection manager now updates Data Flow references so SSIS can still load the affected packages.
+- SSIS Studio now supplies the native metadata for Lookup, Conditional Split, Flat File Source and Destination, and Aggregate. A new Aggregate counts all rows until you configure another operation.
 - SSIS can now load packages with **ADO.NET Source** or **ADO.NET Destination** added from the Data Flow Toolbox.
 - SSIS can load SMTP connections created or edited in Varia. HTTP connections keep the URL and user name in separate fields in both project and package files.
 - BigQuery connections show the exact saved **Maximum Bytes Billed** limit, including fractions of a MiB.
 - SQL Server IntelliSense now suggests the right kind of procedure, view, function or trigger for `DROP`, `ALTER` and `CREATE OR ALTER`, and lists grantable objects after `ON` in permission statements.
 - SQL Server IntelliSense lists unused `EXEC` parameters first, offers columns through synonyms with indexed targets, and suggests user-defined types after a schema name.
+- SQL Server IntelliSense now suggests the right object kind in more statements, including `DROP TABLE IF EXISTS`, `CREATE INDEX … ON` and `NEXT VALUE FOR`.
+- SQL Server column suggestions, hover, `EXEC` parameters and query hints now understand `database..object` when the schema is omitted.
+- Words from comments and open queries no longer displace SQL or GoogleSQL suggestions that start with the same text.
+- SQL Server suggests columns for indexes, keys, statistics, trigger code and `MERGE` insert lists. A table’s `WITH (` offers table hints.
+- **Expand \*** and `EXEC` now follow indexed SQL Server synonyms. Unqualified procedure calls prefer `dbo` when several schemas match.
+- Built-in SQL Server functions that return a table now appear after `FROM`, `JOIN` and `APPLY` and stay out of scalar expressions.
 - When a database action closes a SQL Server session, the query tab clears its session number and transaction indicator and explains the closure in Messages.
 - Recent Deadlocks now shows events for names containing `&` or `<`. If a report still cannot be read, you can inspect its XML.
 - Log File Viewer keeps reading SQL Server and Agent logs when a filter finds no matches. An empty archive no longer hides entries from other logs.
 - Log File Viewer shows **Filtering…** while it waits for SQL Server or Agent log entries that match a changed filter.
 - Deadlock graphs show the execution context ID (ECID) on cards and chips when parallel workers share a session ID.
-- Results sort SQL Server `_BIN2` text by code point. Filters and comparisons distinguish values that differ by a soft hyphen or a zero-width space.
+- Results honor SQL Server `_BIN2` when sorting, filtering and comparing text. Filters and comparisons distinguish values that differ by a soft hyphen or a zero-width space.
+- Binary sorts in Results and Column Profile use UTF-16 units for Unicode `_BIN2` text and the column’s code page for `varchar` under `_BIN` or `_BIN2`. Shorter values compare as if padded with spaces.
+- Results distinguishes `m2` from `m²` in `SQL_Latin1_General_CP1_CI_AS` varchar columns. On Windows, other ordinary SQL Server text uses Windows collation rules in sorting, selected-value filters, Compare and Column Profile. Compare explains when equality can differ and how to use **Exact text**.
 - The selected result’s row and column counts stay beside its view tabs when both rows of tabs share a line.
 - Search Objects checks the database and repeats your search when another connection with the same SQL Server login updates the saved index. Columns, indexes and statistics no longer disappear from the older connection’s results.
 - Connect points to **Server Name** before loading databases, testing, saving or connecting when a SQL Server name is missing.
@@ -59,7 +80,10 @@
 - **Edit Script…** and **F7** on a Script Task or Script Component now open its C# editor tab. If the script is already open, they bring its tab forward.
 - Script Tasks and Script Components show completion suggestions and hover details when their source is in a subfolder.
 - In SSIS Studio, **New Connection Manager** now selects the active package in the project when you choose **Package** scope and shows its name beside the scope.
+- Tier A scripts use .NET Framework 4.7.2 references in the editor. Build Script includes Windows Forms, System.Configuration and other common VSTA framework references.
 - Entering or clearing a SQL Server login keeps the Connect form in place. The standard sign-in fields fit at the default window size, and larger text can still scroll.
+- **Reconnect** puts the cursor in Password when the server and login are filled in and you only need to enter the password.
+- When **Reconnect All** is unavailable because servers need you to sign in, the command palette names those servers and explains how to reconnect.
 - **Keep tabs** uses **Tab Size** for indentation. Options disables **Indent Size** until you select **Insert spaces** and remembers your last value.
 - If settings.json becomes invalid while Varia is open, saving keeps your previous settings, preserves the damaged file and shows a warning.
 - Options explains how to retry a save when settings.json is read-only, another program holds it open or the disk is full.
@@ -73,6 +97,7 @@
 - The **Fonts and Colors** and **Monaco Advanced** previews now use the query editor’s ligature setting and operator colors.
 - Changing **Auto-indent** now affects the next press of Enter in an open query without switching tabs.
 - Find in Solution keeps same-named SSIS packages in separate groups and shows which solution owns each group when several solutions are open.
+- **Duplicate** gives a package its own local Script Task and Script Component files and project names. Deliberate Solution Library links stay shared.
 - In SSIS Studio, the migration preview points to **Restricted Mode** on the status bar. Solution Explorer shows the warning button even when only one untrusted solution is open.
 - Find in Solution clears old matches when you open or close an SSIS solution. It keeps the search text so you can press Enter to search again.
 - In SSIS Studio, console output from an Execute Process Task no longer interrupts a Windows run. Failed launches clear the old result. If the Windows host stops repeatedly, use **Restart Windows Host** on the Run Bar.
@@ -81,8 +106,14 @@
 - When a restored job draft differs from the server, the comparison now explains that Varia kept your edits from the last session. Only a refused save says “Not saved”.
 - On **Local Windows**, Execute Process progress no longer shows a row count. Data Flow row counts remain available in Build & Execution Output.
 - On **Local Windows**, a task or container forced to Failure now shows **Failed** in SSIS Studio even when the package succeeds.
+- **Local .NET** runs Tier A Script Tasks that call `Dts.Events.FireInformation`, `FireWarning` or `FireError`. Varia’s generated startup code no longer triggers a reflection warning.
 - The Variables pane saves user variables in SSIS packages with event handlers. Turn on **System:: vars** to see and change each handler's **Propagate** value as True or False.
 - Wide SQL Server execution plans open at the root with operator names visible. If you zoom out until names disappear, choosing an operator from the outline, search or ranking zooms in on it.
+- SQL Server plans that fit at 45% zoom or above open in full. **Fit Statement** shows the whole statement at any zoom.
+- **Compare Plans** opens wide plans at their root operators so the operator names are visible.
+- Statement warnings appear in the plan header and statement list. The graph and outline mark the root operator, and **Warnings only** includes it.
+- Live Query Statistics opens a single wide statement with its operator names visible while the query runs.
+- SQL Server **Statement properties** shows the query's CPU time, elapsed time and waits when the actual plan includes them.
 - Local .NET now runs Derived Column and Conditional Split expressions with bracketed function names and plain column names from Visual Studio.
 - New Query uses the dataset selected in Object Explorer, including when you select a table, if it belongs to the BigQuery billing project.
 - SQL Server query hints now show the decimal precision and scale of `ABS`, `CASE`, `COALESCE`, addition and subtraction more accurately. Inserting a matching decimal value no longer triggers a false **Precision risk** warning.
@@ -91,8 +122,14 @@
 - SSIS Studio saves Foreach File, ADO and Nodelist settings in the format SSIS expects. To repair a loop saved by an earlier version, open it, choose **Apply Changes** and save the package.
 - SSIS Studio now reads and saves the transaction isolation level that SSIS uses for tasks and containers.
 - Editing a Foreach variable mapping keeps Data Lake Storage Gen2 and other custom enumerators intact.
+- When SSIS packages are side by side, each Run Bar shows the target and portability results for its own solution.
+- **Find in Live Data Viewer** stays disabled in the Command Palette until a viewer grid is open.
 - Returning to the main window after moving or restoring a query window lets you type in the visible query again. In SSIS Studio, focus follows you from the Start Page to Overview and into the package canvas.
 - Environment Matrix now uses each server’s parameter sensitivity when creating an SSISDB variable. Masked values stay hidden, and Apply warns when a replacement will be public.
+- In SSIS **Compare With**, typing a number and pressing Enter selects that execution ID, even when a different run’s date or duration contains the number.
+- SSIS task times under a minute show tenths of a second. Tasks shorter than a tenth show milliseconds.
+- After scrolling an SSIS run page, moving the pointer over the same bar brings its run card back.
+- **Execute Package** shows the design default for optional environment-bound parameters when you leave the environment unselected.
 - In SSISDB **Add Variable**, turning **Sensitive** on and off keeps an unchanged Boolean choice. After editing the masked value, choose **True** or **False** again before creating a public variable.
 - SSIS Studio now saves **Encrypt Connection (TLS)** and **Trust Server Certificate** with the names SQL Server’s OLE DB driver reads. Reopen and save older OLE DB connection managers to apply their settings.
 - SSIS Studio names the connections that would lose saved passwords and asks before saving. When you enable project password encryption, you can include connection passwords entered this session.
@@ -117,6 +154,7 @@
 - SQL Server error checking no longer flags names changed earlier in a migration by `sp_rename`, `ALTER SCHEMA … TRANSFER` or dynamic SQL.
 - Connecting to a server or refreshing Object Explorer no longer tries to sign in to a missing or inaccessible SSISDB for background status updates.
 - After a restart, entering an unsaved SQL login password in **Connect** reconnects the matching server in Object Explorer and its query tabs without adding a second server.
+- SQL Server **Connect** also finds restored query tabs after **Disconnect and Keep Tabs**, a change in server name capitalization, a password saved later or duplicate server entries.
 - **Environment Matrix** removes a queued Create if another session created the variable. If your own Create succeeds and Bind fails, you can retry just the Bind even when you applied immediately after typing. Edits made while another server responds stay queued for review.
 - **Add Variable** and **Edit Value** require a fresh sensitive value after you leave the tab. To save a blank String, select **Use an empty string**.
 - Query Store plots plan samples at the start of each interval. A single interval shows its observed duration, multi-day charts include dates, and the tooltip gives the full interval.
@@ -146,6 +184,7 @@
 - **Closing a running package tab** in SSIS Studio now asks whether to stop the package, keep it running or cancel. You can see which packages are running and stop them from Solution Explorer, even with their tabs closed.
 - Local .NET follows a Conditional Split output’s error setting when its condition evaluates to NULL.
 - Local .NET can write numeric values to SQL Server float and real columns through OLE DB Destination Fast Load.
+- Local .NET now uses the SQL Server destination type when writing OLE DB values, including true bits, floating-point midpoints, currency and timestamps. It distinguishes saved column IDs that differ only by case, stops on ambiguous mappings and names the column for unsupported conversions.
 - **Close All But This stays in its editor group:** With the editor split, it closed the tabs of every group and of separate query windows. It now closes only the tabs beside the one you clicked, as Close to the Right does. Close All still closes everything.
 
 ### Fixes
@@ -184,6 +223,7 @@
 - **Activity Monitor moving when its server disconnected:** The server line now stays, with the message and Reconnect at its end, and nothing below it moves.
 - **Different controls for the same choice in Activity Monitor:** The views of Sessions and the rankings of Recent Expensive Queries now look and work like the choices in the other panes.
 - In Object Explorer, Rename and Delete work with control of the schema alone. Delete Object warns if it cannot list schema-bound dependents.
+- Renaming a database in Object Explorer now keeps filters and expanded folders, and updates Query Store and Compare With. Renaming a table keeps unsaved changes in Table Properties so you can apply them under the new name.
 - When you script a table, **Script primary keys** and **Script unique keys** now work independently of **Script indexes**.
 - **Buffer Pool page cut off:** Its text is now one short line that fits the pane.
 - **Resource names cut off in the deadlock Lock Matrix:** Long names now wrap.
@@ -197,6 +237,7 @@
 - Object Explorer keeps its connection count when you return from SSIS Studio and explains which servers Reconnect All skips. Search filters and the Jobs menu use consistent labels. BigQuery Properties and Search Objects both offer **Show CREATE Statement** before a billed read.
 - The Search options popover now has the same rounded corners as other popovers. Changed settings stand out in Properties, dialog facts have visible separators, and Peek has an even focus ring. Editing a Table Designer cell keeps the text in place with one focus ring.
 - GoogleSQL completion includes script variables, temporary functions and aliases in pipe queries and **ORDER BY**. After `|>` it offers pipe operators.
+- GoogleSQL completion follows projections, renames and aliases in pipes, including inside a common table expression. It stops suggesting input columns after a table function and suggests a `FOR` loop’s record within the loop.
 - SQL Server and BigQuery **Peek** tabs put the shortcut before the name and the item count after it, as in `[4] Columns 13`.
 - **Visible rows counted as hidden in a comparison:** With Changes only, rows that differ only by collation stay in view but were counted as hidden.
 - **Messages opening at the top after a run with errors:** The Messages tab now shows the first error the first time you open it after the run. After that it keeps your place.
@@ -548,6 +589,10 @@
 - **Empty SSIS properties drawn as a thick line in high contrast:** A read-only property without a value looked like a bar across the Properties pane. It is now just empty.
 - **A key pressed after closing a tab's menu could close the tab:** Right-clicking a tab left the keyboard on it, so Backspace or Delete closed it. If you choose nothing in the menu, or press a shortcut that is not for a tab, the keyboard now goes back to where it was, or to the document on screen if nothing had it. This also holds when you switch workspaces over the menu and come back.
 - **Two-key shortcuts did nothing over an open menu:** Ctrl+K Ctrl+\\, which a tab's menu shows for Split Down, now splits that tab while the menu is open. After Ctrl+K over a menu, the next shortcut is no longer lost.
+- A two-part Close or Pin shortcut started over a tab’s menu acts on that tab, even when Object Explorer had focus.
+- Closing another tab from its menu returns the keyboard to the editor or control you were using.
+- Clicking an SSIS Studio tab puts the keyboard in its canvas or script editor.
+- After you cancel a tab drag, you can type in the document again without clicking it first.
 - **The keyboard was lost when a panel closed, opened or moved:** Typing and F5 did nothing until you clicked. The keyboard now goes to a panel that is still open, or to the one you opened or moved, in SSIS Studio too. Resetting or loading a window layout keeps it as well.
 - **Variables and Column Lineage opened without the keyboard:** Opening one from the Window menu, or with its button, now puts the keyboard in it, as Properties does. It stays there when the panel turns to another package, when you delete a variable or save, and in Properties when the property you were in is not there for the next object.
 - **Opening a Data Flow from the Control Flow lost the keyboard:** Its canvas now has it, so keys work without a click first. It also has it when Column Lineage comes up over the panel you were in.

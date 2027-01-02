@@ -236,8 +236,7 @@ export class SsisPortabilityService {
 
   restoreTarget(solutionId: string): Promise<SsisExecutionTargetsSnapshot> {
     const saved = this.deps.recent?.executionTarget(this.solutionPath(solutionId))
-    const targetId = saved && this.deps.router.getProvider(saved)?.supported ? saved : SSIS_TARGET_AUTO_ID
-    return this.deps.router.selectTarget(targetId)
+    return this.deps.router.selectTarget(this.deps.router.restoredTargetId(saved))
   }
 
   async selectTarget(targetId: string, solutionId?: string): Promise<SsisExecutionTargetsSnapshot> {

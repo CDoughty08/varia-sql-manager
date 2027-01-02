@@ -370,6 +370,19 @@ describe('Object Explorer row visuals', () => {
     expect(render(node())).toContain('<bdi class="oe-label">dbo.Orders</bdi>')
     expect(renderToStaticMarkup(createElement(Label, { text: 'dbo.a\u202eorders' }))).toBe('<bdi class="oe-label">dbo.a⟨U+202E⟩orders</bdi>')
   })
+  it('uses only the server for ellipsis and keeps the login when the row changes state', () => {
+    for (const name of ['sql', '127.0.0.1,14517']) {
+      const brief = 'long_explorer_login', label = `${name} (${brief})`
+      const row = server({ label, serverName: { name }, brief, sqlIdentity: brief })
+      const html = render(row, { environment: 'Production' })
+      expect(html).toContain(`data-name="${label}"`)
+      expect(html).toContain(`aria-label="${label} `)
+      expect(html).toContain(`<span class="oe-sublabel">${brief}</span>`)
+      const top = html.split(`data-name="${label}">`)[1].split('</bdi>')[0]
+      expect(top.replace(/<[^>]*>/g, '')).toBe(name)
+      expect(render({ ...row, connectionLifecycle: { state: 'connecting', attemptId: '12345678-1234-4567-8123-123456789012' } })).toContain(`${brief} · Connecting…`)
+    }
+  })
   it('renders flush 2-line server bands with line 1 identity/ENV/dot and line 2 sublabel/chips/active glyph', () => {
     const chips = serverChips(2, [])
     const status: RowStatus = { chips, live: true, words: chips.map(chip => chip.words).join(', ') }

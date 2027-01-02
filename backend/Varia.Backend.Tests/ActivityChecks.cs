@@ -66,9 +66,12 @@ internal static class ActivityChecks
         check(wrong.Count == 0 && expected.Keys.All(name => Catalog.Classify(name).CountsAsWaiting),
             "wait types map to Query Store's categories, exceptions before patterns, and unknown types stay Unknown and count as waiting, as in TypeScript: " + string.Join(", ", wrong));
         var benign = Catalog.BenignWaits.ToList();
-        check(benign.Count == 47 && benign.All(name => Catalog.Classify(name) == new WaitClass("idle", true))
+        check(benign.Count == 50 && benign.All(name => Catalog.Classify(name) == new WaitClass("idle", true))
             && new[] { "CLR_AUTO_EVENT", "HADR_FILESTREAM_IOMGR_IOCOMPLETION", "BROKER_TO_FLUSH", "PREEMPTIVE_XE_GETTARGETSTATE", "SOS_WORK_DISPATCHER" }.All(name => Catalog.Classify(name).Benign),
             "Varia's benign waits count as Idle before any pattern can claim them");
+        string[] background = ["XTP_PREEMPTIVE_TASK", "PVS_PREALLOCATE", "POPULATE_LOCK_ORDINALS"];
+        check(background.All(name => benign.Contains(name) && !Catalog.Classify(name).CountsAsWaiting),
+            "In-Memory OLTP, persisted version store and lock ordinal background waits do not count as waiting tasks");
         // Query Store's own Idle waits accrue about 11 s per second on an idle server; counted, they would show 11 waiting tasks.
         string[] idle = ["LAZYWRITER_SLEEP", "SLEEP_TASK", "LOGMGR_QUEUE", "CHECKPOINT_QUEUE", "XE_TIMER_EVENT", "XE_DISPATCHER_WAIT", "SQLTRACE_INCREMENTAL_FLUSH_SLEEP", "REQUEST_FOR_DEADLOCK_SEARCH"];
         check(Catalog.BenignCategories.SequenceEqual(["idle"]) && idle.All(name => Catalog.Classify(name) == new WaitClass("idle", true) && !Catalog.Classify(name).CountsAsWaiting)

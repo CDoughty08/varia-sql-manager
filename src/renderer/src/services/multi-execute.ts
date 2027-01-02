@@ -6,6 +6,7 @@ import { filterFlaggedStatements, requiresTypedConfirmationTarget, resolveSafety
 import type { ProviderId } from '../../../shared/providers'
 import type { SettingKey, SettingValue } from '../../../shared/settings/catalog'
 import { isQueryDocument } from '../documents'
+import { connectionLabels } from '../connection-labels'
 import type { CostOptOut } from './bigquery-cost'
 import { disableIncompleteWarning, isIncompleteWarningEnabled, type CostPromptService, type MultiProjectCostEntry } from './bigquery-cost-prompt'
 import type { SafetyPromptService, SafetyTargetFlaggedGroup } from './safety-prompts'
@@ -251,7 +252,7 @@ function effectiveMultiTimeoutSeconds(targets: readonly ResolvedTarget[], defaul
 
 export interface MultiExecuteDeps {
   readonly documents: Pick<DocumentService, 'get' | 'getExecuteText' | 'getCrossEngineScripts' | 'getSnapshot'> & Partial<Pick<DocumentService, 'revision' | 'revealLine'>>
-  readonly connections: Pick<ConnectionService, 'get' | 'isLive'>
+  readonly connections: Pick<ConnectionService, 'get' | 'isLive'> & Partial<Pick<ConnectionService, 'getSnapshot'>>
   /** Optional remembered connection targets so disconnected enabled targets resolve their display name or host. */
   readonly targets?: { getSnapshot(): readonly ConnectionTarget[] }
   readonly queries: {
@@ -342,11 +343,12 @@ function resolveLiveTargets(
     drafts.push({ connection, targetKey, provider, baseLabel, environment, database, dataset, cap, costThresholdBytes, ownThresholdGiB, asks, emulator })
   }
 
+  const names = connectionLabels(deps.connections.getSnapshot?.() ?? drafts.map(draft => draft.connection))
   const labels = disambiguateMultiTargetLabels(drafts.map(draft => {
     const qualifier = draft.database ?? draft.dataset
     const login = draft.connection.login ?? (draft.connection.options.provider !== 'bigquery' ? draft.connection.options.username : undefined)
     return {
-      baseLabel: draft.baseLabel,
+      baseLabel: names.get(draft.connection.id)?.shortLabel ?? draft.baseLabel,
       ...qualifier ? { qualifier } : {},
       ...login ? { login } : {}
     }
@@ -453,14 +455,16 @@ export function findDisconnectedEnabledTargets(
   const document = deps.documents.get(tabId)
   if (!document || !isQueryDocument(document) || !document.multiMode) return []
   const remembered = deps.targets?.getSnapshot()
+  const labels = connectionLabels(deps.connections.getSnapshot?.() ?? [])
   const names: string[] = []
   for (const target of document.multiTargets ?? []) {
     if (!target.enabled) continue
     const live = !!target.connectionId && deps.connections.isLive(target.connectionId) && !!deps.connections.get(target.connectionId)
     if (live) continue
-    const conn = target.connectionId ? deps.connections.get(target.connectionId) : undefined
+    const conn = (target.connectionId ? deps.connections.get(target.connectionId) : undefined)
+      ?? (target.targetId ? deps.connections.get(target.targetId) : undefined)
     const saved = target.targetId && remembered ? remembered.find(item => item.id === target.targetId) : undefined
-    const raw = conn?.displayName
+    const raw = (conn && labels.get(conn.id)?.shortLabel) || conn?.displayName
       || conn?.server
       || saved?.details.displayName
       || (saved ? targetServerName(saved.options) : undefined)

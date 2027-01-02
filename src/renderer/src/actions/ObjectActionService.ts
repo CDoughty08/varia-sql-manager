@@ -298,6 +298,9 @@ export class ObjectActionService extends SnapshotStore<ObjectActionSnapshot> imp
     this.options.explorer.objectRenamed?.(node.connectionId, object, text)
     if (folder !== undefined) this.options.explorer.reconcile(folder, { select: { type: 'object', object: { ...object, name: text } } })
     if (object.kind === 'database' && object.name !== undefined) this.databaseRenamed(node.connectionId, object.name, text, plan?.facts, result.value.identity)
+    if (object.kind === 'table') {
+      try { this.options.databases?.tableRenamed?.(node.connectionId, object, text) } catch (failure) { onUnexpectedError(failure) }
+    }
     if (object.kind === 'agentJob' && node.jobId && object.name !== undefined) this.options.jobDocuments?.jobChanged(node.connectionId, node.jobId, object.name, text)
     if (error) { this.options.report.error(`${node.label} was renamed to ${newName}, but: ${error.message}`); return true }
     if (object.kind === 'login') {

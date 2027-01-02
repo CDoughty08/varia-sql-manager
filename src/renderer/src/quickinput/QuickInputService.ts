@@ -34,9 +34,10 @@ export interface QuickPickAnswerItem extends QuickPickItem { readonly ranges?: r
 /**
  * Rows a provider matched itself, for the filter as typed (a server's search): they follow the filtered items in the order
  * given, each run under its group, and are never filtered or ranked here. `busy` shows the progress bar while more are on
- * their way, and `message` shows when the picker has nothing else to say.
+ * their way, and `message` shows when the picker has nothing else to say. Set `replaceItems` to suppress fuzzy
+ * matches, including any that finish loading after the provider answers.
  */
-export interface QuickPickAnswer { readonly items: readonly QuickPickAnswerItem[]; readonly busy?: boolean; readonly message?: QuickInputMessage }
+export interface QuickPickAnswer { readonly items: readonly QuickPickAnswerItem[]; readonly busy?: boolean; readonly message?: QuickInputMessage; readonly replaceItems?: boolean }
 export type HideReason = 'accept' | 'cancel' | 'blur' | 'replace'
 export type QuickInputMove = 'next' | 'previous' | 'pageNext' | 'pagePrevious' | 'first' | 'last'
 export type ValueSelection = 'end' | 'afterPrefix' | 'all'
@@ -143,6 +144,7 @@ interface Session {
   /** The provider's own matches (`setAnswer`), shown after the filtered entries. */
   answered: readonly { readonly entry: Entry; readonly ranges: readonly MatchRange[] }[]
   answerBusy: boolean
+  replaceItems?: boolean
   /** The user moved the active row since the filter last changed. */
   moved: boolean
   answerMessage?: QuickInputMessage
@@ -308,6 +310,7 @@ export class QuickInputService extends SnapshotStore<QuickInputView> implements 
       return view ? [{ entry: { source, view }, ranges: (source.ranges ?? []).filter(([start, end]) => start >= 0 && start < end && end <= view.label.length) }] : []
     })
     session.answerBusy = !!answer.busy
+    session.replaceItems = answer.replaceItems
     session.answerMessage = answer.message
     this.applyFilter(session, keep)
     this.publishSession(session)
@@ -413,7 +416,10 @@ export class QuickInputService extends SnapshotStore<QuickInputView> implements 
     const groupOrder = new Map<string | undefined, number>()
     if (sort === 'grouped') for (const entry of session.entries) if (!groupOrder.has(entry.view.group)) groupOrder.set(entry.view.group, groupOrder.size)
     const byGroup = (a: { group?: string }, b: { group?: string }) => groupOrder.get(a.group)! - groupOrder.get(b.group)!
-    if (!query.words.length) {
+    if (session.replaceItems) {
+      session.matched = undefined
+      ordered = []
+    } else if (!query.words.length) {
       session.matched = undefined
       const recent = session.entries.filter(entry => entry.recentRank !== undefined).sort((a, b) => a.recentRank! - b.recentRank!)
       ordered = recent.length

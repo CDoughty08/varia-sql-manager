@@ -980,8 +980,9 @@ describe('QOL-12: Pinned Baselines & Cross-Tab Comparison', () => {
   it('defaults Exact text ON for cross-engine pairs across tabs and baselines (SQL Server vs BigQuery)', async () => {
     const f = makeFixture()
     // Tab 1: SQL Server, Tab 2: SQL Server, Tab 3: BigQuery (in-memory residence)
-    const [kSql1] = f.loadTab('t1', 'q1', [descriptor(1, { columns: [col('Id'), col('Name', 'nvarchar')], name: 'SqlA' })])
-    f.loadTab('t2', 'q2', [descriptor(2, { columns: [col('Id'), col('Name', 'nvarchar')], name: 'SqlB' })])
+    const ordinary = { ...col('Name', 'nvarchar'), collation: { lcid: 1033, sortId: 52, codePage: 1252, utf8: false, options: 25 } }
+    const [kSql1] = f.loadTab('t1', 'q1', [descriptor(1, { columns: [col('Id'), ordinary], name: 'SqlA' })])
+    f.loadTab('t2', 'q2', [descriptor(2, { columns: [col('Id'), ordinary], name: 'SqlB' })])
     const [kBq] = f.loadTab('t3', 'q3', [descriptor(3, { columns: [col('Id'), col('Name', 'STRING')], name: 'BqOrders', residence: 'memory', rowsAvailable: 10, rowsStored: 10 })])
 
     // Opening Compare on SQL Server tab 1 against BigQuery tab 3 when BigQuery is the picked target defaults exact = true
@@ -1037,7 +1038,7 @@ describe('QOL-12: Pinned Baselines & Cross-Tab Comparison', () => {
 
     // M1: ComparePopover renders .compare-cross-collation for cross-tab AND pinned-baseline SQL Server <-> BigQuery pairs
     // (both with Exact ON and when user toggles Exact OFF), and hides it for same-engine pairs.
-    const workbench = { results: f.results, compare: f.compare } as unknown as Workbench
+    const workbench = { results: f.results, compare: f.compare, platform: 'linux' } as unknown as Workbench
     const container = document.createElement('div')
     container.setAttribute('data-output-owner', 't1')
     document.body.append(container)
@@ -1064,6 +1065,11 @@ describe('QOL-12: Pinned Baselines & Cross-Tab Comparison', () => {
     act(() => { f.compare.pick('t1', sql2Target.id) })
     draw('t1')
     expect(dialog.querySelector('.compare-cross-collation')).toBeNull()
+    // UI-729: local ICU equality can also differ for two SQL Server inputs.
+    expect(dialog.querySelector('.compare-local-collation')?.textContent).toMatch(/ICU.*SQL Server.*Exact text/)
+    act(() => { f.compare.setExact('t1', true) })
+    draw('t1')
+    expect(dialog.querySelector('.compare-local-collation')).toBeNull()
 
     // Pinned BigQuery baseline vs SQL Server (t1): banner renders for both Exact ON and Exact OFF
     act(() => { f.compare.pick('t1', bqBaselineTarget.id); f.compare.setExact('t1', true) })

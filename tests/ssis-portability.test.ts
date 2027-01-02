@@ -235,7 +235,9 @@ describe('SsisExecutionRouter, LocalWindowsExecutionProvider & Execution/Validat
       const recent = new SsisRecentStore(join(folder, 'ssis-recent.json'))
       const entries = ['A', 'B'].map(name => ({ solutionId: crypto.randomUUID(), path: join(folder, name + '.sln'), kind: 'solution' as const }))
       for (const entry of entries) await recent.add({ path: entry.path, kind: 'sln' })
-      const router = new SsisExecutionRouter()
+      const router = new SsisExecutionRouter({
+        solutionSelections: () => entries.map(({ solutionId, path }) => ({ solutionId, targetId: recent.executionTarget(path) }))
+      })
       router.register(new LocalWindowsExecutionProvider(makeStubHost(windows), { platform: 'win32', arch: 'x64' }))
       const dotnet = new LocalCrossPlatformPreviewProvider()
       Object.defineProperty(dotnet, 'supported', { value: true })
@@ -248,7 +250,9 @@ describe('SsisExecutionRouter, LocalWindowsExecutionProvider & Execution/Validat
       })
       const select = handlers.get('varia:ssis-studio-select-execution-target')!
       const workspaces = entries.map(({ solutionId, kind }) => ({ ...emptySsisWorkspace('win32'), kind, solutionId }))
+      const analyzePortability = vi.fn<NonNullable<SsisStudioApi['analyzePortability']>>(async () => ({ ok: false as const, error: 'Offline' }))
       const ssisStudio: Partial<SsisStudioApi> = {
+        analyzePortability,
         getWorkspace: async () => ({ ok: true, value: { ...workspaces[0], activeSolutionId: entries[0].solutionId, workspaces } }),
         listRecent: async () => ({ ok: true, value: [] }),
         listVault: async () => ({ ok: true, value: { available: true, entries: [] } }),
@@ -260,7 +264,7 @@ describe('SsisExecutionRouter, LocalWindowsExecutionProvider & Execution/Validat
       const service = new SsisStudioService({ platform: 'win32', ssisStudio: ssisStudio as SsisStudioApi, confirmClose: async () => ({ ok: true, value: 'discard' }) })
       services.push(service)
       await vi.waitFor(() => expect(service.getSnapshot().activeSolutionId).toBe(entries[0].solutionId))
-      return { service, recent, a: entries[0], b: entries[1], router }
+      return { service, recent, a: entries[0], b: entries[1], router, analyzePortability }
     }
     const first = await start(true)
     await first.recent.remove(first.recent.findByPath(first.a.path)!.id)
@@ -277,10 +281,27 @@ describe('SsisExecutionRouter, LocalWindowsExecutionProvider & Execution/Validat
     const second = await start(true)
     await vi.waitFor(() => expect(second.service.getSnapshot().executionTargets?.selectedTargetId).toBe(SSIS_TARGET_LOCAL_CP_ID))
     expect(second.router.resolveExecutableProvider()?.targetId).toBe(SSIS_TARGET_LOCAL_CP_ID)
+    // UI-770: both bars have their persisted choice immediately, even before B first takes focus.
+    expect(second.service.getSnapshot().executionTargets?.solutionTargets).toEqual([
+      { solutionId: second.a.solutionId, selectedTargetId: SSIS_TARGET_LOCAL_CP_ID, resolvedTargetId: SSIS_TARGET_LOCAL_CP_ID },
+      { solutionId: second.b.solutionId, selectedTargetId: SSIS_TARGET_LOCAL_WINDOWS_ID, resolvedTargetId: SSIS_TARGET_LOCAL_WINDOWS_ID }
+    ])
+    second.service.openPackage({ id: 'pkg-a', name: 'A', solutionId: second.a.solutionId })
+    second.service.openPackage({ id: 'pkg-b', name: 'B', solutionId: second.b.solutionId })
     second.service.setActiveSolution(second.b.solutionId)
     await vi.waitFor(() => expect(second.service.getSnapshot().executionTargets?.selectedTargetId).toBe(SSIS_TARGET_LOCAL_WINDOWS_ID))
+    await second.service.analyzePortability('pkg-a')
+    await second.service.analyzePortability('pkg-b')
+    expect(second.analyzePortability.mock.calls).toEqual([
+      [{ packageId: 'pkg-a', targetId: SSIS_TARGET_LOCAL_CP_ID }],
+      [{ packageId: 'pkg-b', targetId: SSIS_TARGET_LOCAL_WINDOWS_ID }]
+    ])
+    second.analyzePortability.mockClear()
     second.service.setActiveSolution(second.a.solutionId)
+    await vi.waitFor(() => expect(second.service.getSnapshot().executionTargets?.selectedTargetId).toBe(SSIS_TARGET_LOCAL_CP_ID))
+    expect(second.analyzePortability).not.toHaveBeenCalled()
     await second.service.selectExecutionTarget(SSIS_TARGET_AUTO_ID)
+    expect(second.analyzePortability.mock.calls).toEqual([[{ packageId: 'pkg-a', targetId: SSIS_TARGET_AUTO_ID }]])
     second.service.dispose()
 
     const third = await start(false)
@@ -290,6 +311,9 @@ describe('SsisExecutionRouter, LocalWindowsExecutionProvider & Execution/Validat
       selectedTargetId: SSIS_TARGET_AUTO_ID, resolvedTargetId: SSIS_TARGET_LOCAL_CP_ID
     }))
     expect(third.router.resolveExecutableProvider()?.targetId).toBe(SSIS_TARGET_LOCAL_CP_ID)
+    expect(third.service.getSnapshot().executionTargets?.solutionTargets?.[1]).toEqual({
+      solutionId: third.b.solutionId, selectedTargetId: SSIS_TARGET_AUTO_ID, resolvedTargetId: SSIS_TARGET_LOCAL_CP_ID
+    })
   })
 
   it('resolves Local Windows in Auto mode on Windows, keeps 0 MB Standby until forceRefresh, and omits installedProviders (H2)', async () => {

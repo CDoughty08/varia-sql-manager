@@ -3,7 +3,7 @@ import type { CommandService } from '../core/commands'
 import type { CommandArgs, Disposable } from '../core/types'
 import { ssisCanvasOf, ssisExplorerOf } from '../menus/targets'
 import type { QuickInputService } from '../quickinput/QuickInputService'
-import { getSsisCanvasController, packageCanvas, triggerSsisDataViewerFind } from '../ssis-studio/canvas/canvas-registry'
+import { getSsisCanvasController, hasSsisDataViewerFindHandler, packageCanvas, triggerSsisDataViewerFind } from '../ssis-studio/canvas/canvas-registry'
 import type { SsisDocumentService } from '../ssis-studio/SsisDocumentService'
 import type { SsisStudioService } from '../ssis-studio/SsisStudioService'
 import { activePackageRun } from '../ssis-studio/explorer/solution-tree-model'
@@ -908,6 +908,7 @@ export function ssisStudioContribution({
       }
     }),
     commands.register('ssisDataViewer.find', {
+      when: hasSsisDataViewerFindHandler,
       run: () => {
         triggerSsisDataViewerFind()
       }

@@ -862,7 +862,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   const ssisLongRuns = ssisStudio.useLongRuns(longRuns)
   const disconnectPrompts = new DisconnectPromptService()
   const disconnectCoordinator = createDisconnectCoordinator({
-    connectionTargets, documents, queries, files, longRuns, api, prompts: disconnectPrompts, closeRunningJob: () => settings.get('queryExecution.bigQuery.closeRunningJob'),
+    connectionTargets, connections, documents, queries, files, longRuns, api, prompts: disconnectPrompts, closeRunningJob: () => settings.get('queryExecution.bigQuery.closeRunningJob'),
     detached: (targetId, handle) => targets.detached(targetId, handle),
     closeQueries: plan => files.closeDisconnectedQueries(plan, approved => documents.closeDisconnectedQueries(approved))
   })
@@ -1435,7 +1435,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   const shortcutsBinding = userShortcuts.bind({ keybindings, gestures: gesturesFor(platform) })
   if (!shortcuts) void userShortcuts.load()
   const menuState = new MenuStatePublisher({ commands, context, mainWorkspace: () => windows.workspaceOf(windows.main), commandArgs: (id, ws) => windowGroupArgs(id, ws, true), send: state => api.setMenuState(state) })
-  const databaseHooks = databaseRenameHooks({ documents, queries, connections, targets, properties, followers: [designers, tableProperties, objectSearch] })
+  const databaseHooks = databaseRenameHooks({ documents, queries, connections, targets, properties, followers: [designers, tableProperties, objectSearch, queryStore, objectDiff, explorer] })
   const actions = new ObjectActionService({
     api, explorer, documents, queries, connections, jobDocuments, selectTopCount: () => settings.get('objectExplorer.selectTopRows'),
     report: { error: message => commands.reportError(message), warning: message => commands.reportWarning(message), clear: message => commands.clearError(message), notice: message => notifications.notify({ severity: 'info', message, key: objectActionNoticeKey }) },

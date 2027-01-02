@@ -61,6 +61,9 @@ right-click (which selects the hit), or Shift+F10 or the context-menu key on the
 
 ### Searching on disk (cold search)
 
+The **Index** count includes names and children such as columns, even when they are still on disk after
+a restart. Loading them into memory leaves the count unchanged.
+
 When parts of an index have been evicted to the encrypted SQLite store (definitions, columns/children, or stub-only units past the names cap):
 
 - **Search Objects tabs** search hot memory first, drop all hot leases when the hot phase returns, and immediately stream hits from disk via `explorer.search.more` into an **On disk** group below the hot hits (with its own top-N cap equal to the hot cap, and per-server **On disk** subgroups with scroll anchoring under **All servers**).

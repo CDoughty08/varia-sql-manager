@@ -3,6 +3,10 @@ using System.Globalization;
 
 namespace Varia.Ssis.Core.Expressions;
 
+// SSIS can hold a 39th digit in a 128-bit literal coefficient. SqlDecimal
+// cannot represent it, but a direct text cast needs only the exact digits.
+internal sealed record SsisWideNumericNode(string Text, int Start, int Length) : SsisExprNode(Start, Length);
+
 public static class SsisExpressionParser
 {
     public static SsisExpressionParseResult Parse(string? input, SsisExpressionLimits? limits = null, bool allowAssignment = false,
@@ -369,8 +373,8 @@ public static class SsisExpressionParser
                     var colName = tok.Text.Length >= 2 && tok.Text.StartsWith('[') && tok.Text.EndsWith(']')
                         ? tok.Text[1..^1]
                         : tok.Text.TrimStart('[');
-                    // SSDT brackets function names in stored Data Flow expressions. [UPPER] by itself is still a column.
-                    if (isInputColumn is not null && Current.Text == "(")
+                    // [UPPER](...) is a function in any scope. [UPPER] alone remains a column.
+                    if (Current.Text == "(")
                         return ParseFunctionCall(tok with { Text = colName });
                     return ColumnReference(tok, colName);
 
@@ -658,18 +662,13 @@ public static class SsisExpressionParser
 
             if (upper.StartsWith("0X", StringComparison.Ordinal))
             {
-                var hexBody = upper[2..].TrimEnd('U', 'L');
-                var unsigned = upper.Contains('U');
-                var isLong = upper.Contains('L');
-                if (unsigned && ulong.TryParse(hexBody, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var ul))
+                // Hex literals are 32-bit only. A trailing F is a digit, L is not a valid suffix.
+                var unsigned = upper.EndsWith('U');
+                var hexBody = unsigned ? upper[2..^1] : upper[2..];
+                if (uint.TryParse(hexBody, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var bits))
                 {
-                    if (!isLong && ul <= uint.MaxValue) return new SsisLiteralNode(new SsisValue(SsisDataType.UI4, (uint)ul), tok.Start, tok.Length);
-                    return new SsisLiteralNode(new SsisValue(SsisDataType.UI8, ul), tok.Start, tok.Length);
-                }
-                if (long.TryParse(hexBody, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var hl))
-                {
-                    if (!isLong && hl >= int.MinValue && hl <= int.MaxValue) return new SsisLiteralNode(SsisValue.FromI4((int)hl), tok.Start, tok.Length);
-                    return new SsisLiteralNode(SsisValue.FromI8(hl), tok.Start, tok.Length);
+                    if (unsigned) return new SsisLiteralNode(new SsisValue(SsisDataType.UI4, bits), tok.Start, tok.Length);
+                    if (bits <= int.MaxValue) return new SsisLiteralNode(SsisValue.FromI4((int)bits), tok.Start, tok.Length);
                 }
                 diagnostics.Add(new SsisExpressionDiagnostic(
                     SsisExpressionDiagnosticCodes.ArithmeticOverflow,
@@ -679,27 +678,20 @@ public static class SsisExpressionParser
                 return new SsisErrorNode(tok.Start, tok.Length);
             }
 
-            if (upper.EndsWith('F'))
+            var floating = raw.Contains('.') || upper.Contains('E');
+            if (floating && upper.EndsWith('F'))
             {
                 if (float.TryParse(raw[..^1], NumberStyles.Float, CultureInfo.InvariantCulture, out var f) && float.IsFinite(f))
                     return new SsisLiteralNode(new SsisValue(SsisDataType.R4, f), tok.Start, tok.Length);
             }
-            else if (upper.EndsWith('D'))
+            else if (floating && upper.EndsWith('L'))
             {
                 if (double.TryParse(raw[..^1], NumberStyles.Float, CultureInfo.InvariantCulture, out var d) && double.IsFinite(d))
                     return new SsisLiteralNode(SsisValue.FromR8(d), tok.Start, tok.Length);
             }
-            else if (upper.EndsWith('M'))
+            else if (floating)
             {
-                var bodyM = raw[..^1];
-                if (decimal.TryParse(bodyM, NumberStyles.Number, CultureInfo.InvariantCulture, out var m))
-                    return new SsisLiteralNode(SsisValue.FromDecimal(m, ScaleOf(m)), tok.Start, tok.Length);
-                if (SsisValue.TryParseSqlDecimal(bodyM, out var sdm))
-                    return new SsisLiteralNode(SsisValue.FromSqlDecimal(sdm, Math.Clamp(PrecisionOf(bodyM), Math.Max(1, (int)sdm.Scale), 38), sdm.Scale), tok.Start, tok.Length);
-            }
-            else if (raw.Contains('.') || upper.Contains('E'))
-            {
-                // In SSIS, decimal literals like 0.00 or 12.34 evaluate as DT_NUMERIC/decimal unless scientific notation
+                // Scientific notation requires an explicit floating point suffix.
                 if (!upper.Contains('E'))
                 {
                     // decimal.TryParse silently rounds long fractions, even to zero.
@@ -715,18 +707,24 @@ public static class SsisExpressionParser
                         var precision = Math.Clamp(PrecisionOf(raw), Math.Max(1, scale), 38);
                         return new SsisLiteralNode(SsisValue.FromSqlDecimal(sd, precision, scale), tok.Start, tok.Length);
                     }
-                }
-                if (double.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out var dbl) && double.IsFinite(dbl))
-                {
-                    return new SsisLiteralNode(SsisValue.FromR8(dbl), tok.Start, tok.Length);
+                    if (PrecisionOf(raw) == 39 && raw.Length - raw.IndexOf('.') - 1 <= 38
+                        && UInt128.TryParse(raw.Replace(".", ""), NumberStyles.None, CultureInfo.InvariantCulture, out _))
+                        return new SsisWideNumericNode(raw.TrimStart('0'), tok.Start, tok.Length);
+                    if (PrecisionOf(raw) > 38)
+                    {
+                        diagnostics.Add(new SsisExpressionDiagnostic(SsisExpressionDiagnosticCodes.ArithmeticOverflow,
+                            SsisExpressionDiagnosticSeverity.Error,
+                            "This numeric literal exceeds the Local .NET limit. Check its precision and scale in Windows SSIS.",
+                            tok.Start, tok.Length));
+                        return new SsisErrorNode(tok.Start, tok.Length);
+                    }
                 }
             }
             else
             {
                 var body = upper.TrimEnd('U', 'L');
-                var unsigned = upper.Contains('U');
                 var isLong = upper.Contains('L');
-                if (unsigned)
+                if (upper[body.Length..] is "U" or "UL" or "LU")
                 {
                     if (ulong.TryParse(body, NumberStyles.Integer, CultureInfo.InvariantCulture, out var u) && (isLong || u <= uint.MaxValue))
                     {
@@ -734,7 +732,7 @@ public static class SsisExpressionParser
                         return new SsisLiteralNode(new SsisValue(SsisDataType.UI8, u), tok.Start, tok.Length);
                     }
                 }
-                else
+                else if (upper[body.Length..] is "" or "L")
                 {
                     if (!isLong && int.TryParse(body, NumberStyles.Integer, CultureInfo.InvariantCulture, out var i4))
                         return new SsisLiteralNode(SsisValue.FromI4(i4), tok.Start, tok.Length);

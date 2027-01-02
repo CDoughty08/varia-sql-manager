@@ -167,7 +167,7 @@ public readonly record struct SsisDataType(
         13 => R4,
         14 => R8,
         15 => Decimal(4),
-        16 => DbTimestamp,
+        16 => Date,
         18 => Wstr(4000),
         _ => Wstr(4000)
     };
@@ -203,7 +203,7 @@ public readonly record struct SsisDataType(
         4 => R4,
         5 => R8,
         6 => Cy,
-        7 => DbTimestamp,
+        7 => Date,
         8 => Wstr(4000),
         11 => Bool,
         13 => Unknown, // Object
@@ -261,11 +261,11 @@ public readonly record struct SsisDataType(
             case "DT_NUMERIC" or "NUMERIC": kind = SsisDataTypeKind.Numeric; return true;
             case "DT_STR": kind = SsisDataTypeKind.Str; return true;
             case "DT_WSTR" or "STRING": kind = SsisDataTypeKind.Wstr; return true;
-            case "DT_DATE": kind = SsisDataTypeKind.Date; return true;
+            case "DT_DATE" or "DATETIME": kind = SsisDataTypeKind.Date; return true;
             case "DT_DBDATE": kind = SsisDataTypeKind.DbDate; return true;
             case "DT_DBTIME": kind = SsisDataTypeKind.DbTime; return true;
             case "DT_DBTIME2": kind = SsisDataTypeKind.DbTime2; return true;
-            case "DT_DBTIMESTAMP" or "DATETIME": kind = SsisDataTypeKind.DbTimestamp; return true;
+            case "DT_DBTIMESTAMP": kind = SsisDataTypeKind.DbTimestamp; return true;
             case "DT_DBTIMESTAMP2": kind = SsisDataTypeKind.DbTimestamp2; return true;
             case "DT_DBTIMESTAMPOFFSET": kind = SsisDataTypeKind.DbTimestampOffset; return true;
             case "DT_FILETIME": kind = SsisDataTypeKind.FileTime; return true;
@@ -356,6 +356,10 @@ public readonly record struct SsisValue(SsisDataType DataType, object? RawValue)
         new(SsisDataType.Wstr(length ?? Math.Max(1, Math.Min(4000, v.Length))), v);
     public static SsisValue FromDateTime(DateTime v, SsisDataType? type = null) =>
         new(type ?? SsisDataType.DbTimestamp, v);
+
+    /// <summary>Shared by DT_STR and DT_WSTR casts in the evaluator and compiled Data Flow expressions.</summary>
+    public static string FormatFloatingPoint(double value, bool single) =>
+        SsisExpressionConversion.FormatFloat(value, single ? 8 : 17);
 
     public string FormatDisplay()
     {
@@ -460,7 +464,7 @@ public readonly record struct SsisValue(SsisDataType DataType, object? RawValue)
             case SsisDataTypeKind.Date or SsisDataTypeKind.DbDate or SsisDataTypeKind.DbTimestamp
                 or SsisDataTypeKind.DbTimestamp2 or SsisDataTypeKind.FileTime:
                 if (trimmed.Length == 0) { result = new SsisValue(dataType, new DateTime(1899, 12, 30)); return true; }
-                if (DateTime.TryParse(trimmed, CultureInfo.InvariantCulture, DateTimeStyles.AllowWhiteSpaces, out var dt))
+                if (SsisExpressionConversion.TryParseDate(trimmed, out var dt))
                 {
                     result = new SsisValue(dataType, dt);
                     return true;
@@ -468,7 +472,7 @@ public readonly record struct SsisValue(SsisDataType DataType, object? RawValue)
                 result = Null(dataType); return false;
             case SsisDataTypeKind.DbTimestampOffset:
                 if (trimmed.Length == 0) { result = new SsisValue(dataType, DateTimeOffset.UnixEpoch); return true; }
-                if (DateTimeOffset.TryParse(trimmed, CultureInfo.InvariantCulture, DateTimeStyles.AllowWhiteSpaces, out var dto))
+                if (DateTimeOffset.TryParse(trimmed, CultureInfo.InvariantCulture, DateTimeStyles.AllowWhiteSpaces | DateTimeStyles.AssumeUniversal, out var dto))
                 {
                     result = new SsisValue(dataType, dto);
                     return true;

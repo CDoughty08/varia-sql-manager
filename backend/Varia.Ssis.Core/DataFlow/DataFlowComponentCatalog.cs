@@ -47,6 +47,11 @@ public static class DataFlowComponentCatalog
         "SourceColumn",
     ];
 
+    // COUNT(*) has no source column. Native SSIS writes #{0:invalid} where earlier files used 0.
+    internal static bool IsCountAllPlaceholder(string kind, DtsxPipelineColumn column, string? source) =>
+        kind == "Aggregate" && source?.Trim() is "0" or "#{0:invalid}"
+        && GetElementPropertyValue(column.UnknownElements, "AggregationType")?.Trim() == "2";
+
     public static string? GetFirstSourceLineagePropertyValue(IReadOnlyList<XElement> unknownElements)
     {
         foreach (var propName in SourceLineagePropertyPriority)

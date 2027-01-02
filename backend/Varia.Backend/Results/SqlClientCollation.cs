@@ -73,9 +73,10 @@ internal static class SqlClientCollation
             var encoding = utf8 ? null : EncodingMember.Get!(meta) as Encoding;
             var options = (SqlCompareOptions)Options!.GetValue(collation)!;
             // SqlClient exposes legacy _BIN through SqlCompareOptions but omits the TDS fBinary2 bit.
-            if (((uint)Info!.GetValue(collation)! & 0x0200_0000u) != 0) options |= SqlCompareOptions.BinarySort2;
+            var bits = (uint)Info!.GetValue(collation)!;
+            if ((bits & 0x0200_0000u) != 0) options |= SqlCompareOptions.BinarySort2;
             var info = new ResultCollation((int)Lcid!.GetValue(collation)!, (byte)SortId!.GetValue(collation)!, utf8 ? 0 : (int)CodePageMember.Get!(meta)!,
-                utf8, (int)options);
+                utf8, (int)options) { Version = (int)(bits >> 28) };
             return new Column(info, encoding);
         }
         catch (Exception error) when (error is TargetInvocationException or InvalidCastException or ArgumentException or NullReferenceException or MemberAccessException)

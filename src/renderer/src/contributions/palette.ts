@@ -126,9 +126,9 @@ export function paletteContribution(workbench: PaletteWorkbench, history = new C
     }
     return ordered.map(document => {
       const connection = live.find(value => value.id === document.connectionId)
-      const presentation = queryConnectionPresentation(document, connection, workbench.targets?.getSnapshot().find(target => target.id === document.targetId))
+      const presentation = queryConnectionPresentation(document, connection, workbench.targets?.getSnapshot().find(target => target.id === document.targetId), live)
       const server = !isQueryDocument(document) && !connection && !presentation.server ? ''
-        : presentation.disconnected ? presentation.label : presentation.displayName || presentation.server || 'Disconnected'
+        : presentation.disconnected ? presentation.label : presentation.shortLabel || 'Disconnected'
       const peers = byName.get(document.name.toLowerCase()) ?? []
       const folder = peers.length > 1 && document.file?.path
         ? distinguishingFolder(document.file.path, peers.map(peer => peer.file?.path ?? '').filter(Boolean))

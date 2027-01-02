@@ -1,0 +1,7 @@
+<Project>
+  <!-- Shared by the Tier A project generator and the isolated Roslyn host. Keep the standard
+       and additional VSTA framework references available in both without loading project paths. -->
+  <ItemGroup>
+    <TierAFramework Include="Microsoft.CSharp;System;System.Core;System.Configuration;System.Data;System.Data.DataSetExtensions;System.Drawing;System.Net.Http;System.Numerics;System.Runtime.Serialization;System.Windows.Forms;System.Xml;System.Xml.Linq;Accessibility;Microsoft.VisualBasic;System.ComponentModel.DataAnnotations;System.Data.Linq;System.Data.OracleClient;System.DirectoryServices;System.DirectoryServices.AccountManagement;System.EnterpriseServices;System.IO.Compression;System.IO.Compression.FileSystem;System.Management;System.Messaging;System.Runtime.Remoting;System.Security;System.ServiceModel;System.ServiceProcess;System.Transactions;System.Web;System.Web.Extensions;System.Web.Services;WindowsBase" />
+  </ItemGroup>
+</Project>
