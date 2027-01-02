@@ -1294,6 +1294,8 @@ export default function SemanticDiffView({
         <div className="ssis-diff-title" title={context?.currentBranch ? `${gitDiffTitle}, on branch ${context.currentBranch}` : gitDiffTitle}>
           <Icon name="git-compare" />
           <strong>{gitDiffTitle}</strong>
+          {(mode === 'localFile' || mode === 'workingTree') && <span className="ssis-pill neutral"
+            title="Git Diff reads saved files. Save edits and refresh to update the list of changed files.">Saved files</span>}
           {context?.currentBranch && <span className="ssis-pill neutral ssis-diff-branch">{context.currentBranch}</span>}
           {diffResult?.hintsLoaded && <span className="ssis-pill info" title="Loaded .varia/component-hints.json (Layer 4)">Hints active</span>}
           {diffResult?.wasEncrypted && <span className="ssis-pill warn" title="Sensitive values redacted"><Icon name="lock" />Secrets redacted</span>}

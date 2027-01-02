@@ -107,6 +107,8 @@ export default function SsisStudioGuide({ documentId }: GuideProps) {
       <SsisAnalyzeTrioVisual />
     </>,
     deploy: <>
+      <p>Build, export, Pre-Deploy Diff and Deploy use saved files. Varia asks to save pending changes in the selected project first, including shared scripts it uses. Cancel to keep editing. After edits, Deploy builds a fresh archive.</p>
+      <p>Git Diff also reads saved files. In Working Tree, save and refresh to update the list. When comparing a workspace file in Working Tree or Local File, you can save changes before comparing. Picking two files from disk leaves drafts alone.</p>
       <p>Open <strong>Build &amp; Deploy</strong> to build a deterministic <code>.ispac</code> or Package Deployment export cleanly into <code>bin/</code>, review a redacted <strong>Pre-deploy diff</strong> against live <code>SSISDB</code>, stream straight to <code>SSISDB.catalog.deploy_project</code>, or unpack an existing server project with <strong>Import from SSISDB / .ispac</strong>.</p>
       <SsisDeployPipelineVisual />
     </>,
