@@ -142,6 +142,8 @@ export interface SessionDocumentWrite extends QueryPositions {
   readonly multiTargets?: readonly MultiTargetSessionEntry[]
   readonly crossView?: 'split' | 'file'
 }
+/** Compare the saved file's destination to the old checkpoint. Never install a new association from this data. */
+export type SessionQueryBinding = Pick<SessionDocumentWrite, 'provider' | 'targetId' | 'attachWanted' | 'database' | 'jobKey' | 'multiMode' | 'multiTargets'>
 /**
  * Opaque renderer → Main reference for an open SSIS Studio document tab.
  * Main resolves every UUID handle and `scriptSessionId` synchronously into validated relative paths;

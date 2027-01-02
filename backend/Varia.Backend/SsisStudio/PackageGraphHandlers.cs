@@ -433,7 +433,7 @@ internal static class PackageGraphMapper
                 .Select(pe => new SsisStudioPropertyExpressionDto(pe.Name, pe.Expression))
                 .ToList(),
             Executables: exec.Executables.Select(ToExecutableDto).ToList(),
-            PrecedenceConstraints: exec.PrecedenceConstraints.Select(ToConstraintDto).ToList(),
+            PrecedenceConstraints: ToConstraintDtos(exec.PrecedenceConstraints, exec.Executables),
             EventHandlers: exec.EventHandlers.Select(ToEventHandlerDto).ToList(),
             ObjectDataXml: objectDataXml,
             HasProtectedObjectData: hasProtectedObjectData,
@@ -441,7 +441,41 @@ internal static class PackageGraphMapper
             ForEachXml: forEachXml);
     }
 
-    public static SsisStudioPrecedenceConstraintDto ToConstraintDto(DtsxPrecedenceConstraint pc)
+    // SSIS takes the first incoming constraint in document order for each destination.
+    // Group legacy DTSIDs with the native refId while preserving the original XML endpoints.
+    private sealed class ConstraintJoins
+    {
+        private readonly Dictionary<string, string> _aliases = new(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, bool> _joins = new(StringComparer.OrdinalIgnoreCase);
+
+        public ConstraintJoins(IEnumerable<DtsxExecutable> siblings)
+        {
+            foreach (var exec in siblings)
+            {
+                var key = string.IsNullOrWhiteSpace(exec.RefId) ? exec.ObjectName : exec.RefId;
+                foreach (var alias in new[] { exec.RefId, exec.DtsId, exec.DtsId.Trim('{', '}'), exec.ObjectName })
+                    if (!string.IsNullOrWhiteSpace(alias)) _aliases.TryAdd(alias.Trim(), key);
+            }
+        }
+
+        public bool Get(string destination, bool logicalAnd)
+        {
+            var to = destination.Trim();
+            var key = _aliases.GetValueOrDefault(to, to);
+            _joins.TryAdd(key, logicalAnd);
+            return _joins[key];
+        }
+    }
+
+    public static List<SsisStudioPrecedenceConstraintDto> ToConstraintDtos(
+        IReadOnlyList<DtsxPrecedenceConstraint> constraints, IEnumerable<DtsxExecutable> siblings)
+    {
+        if (constraints.Count == 0) return [];
+        var joins = new ConstraintJoins(siblings);
+        return constraints.Select(pc => ToConstraintDto(pc, joins.Get(pc.To, pc.LogicalAnd == true))).ToList();
+    }
+
+    private static SsisStudioPrecedenceConstraintDto ToConstraintDto(DtsxPrecedenceConstraint pc, bool logicalAnd)
     {
         var id = !string.IsNullOrWhiteSpace(pc.DtsId)
             ? pc.DtsId
@@ -457,7 +491,7 @@ internal static class PackageGraphMapper
             Value: ConstraintValueToString(pc.Value),
             EvalOp: ConstraintEvalOpToString(pc.EvalOp),
             Expression: pc.Expression,
-            LogicalAnd: pc.LogicalAnd == true,
+            LogicalAnd: logicalAnd,
             Disabled: pc.Disabled);
     }
 
@@ -475,7 +509,7 @@ internal static class PackageGraphMapper
             EventId: eh.EventId,
             Disabled: eh.Disabled,
             Executables: eh.Executables.Select(ToExecutableDto).ToList(),
-            PrecedenceConstraints: eh.PrecedenceConstraints.Select(ToConstraintDto).ToList(),
+            PrecedenceConstraints: ToConstraintDtos(eh.PrecedenceConstraints, eh.Executables),
             DelayValidation: eh.DelayValidation,
             PropertyExpressions: eh.PropertyExpressions
                 .Select(pe => new SsisStudioPropertyExpressionDto(pe.Name, pe.Expression))
@@ -641,6 +675,7 @@ internal static class PackageGraphMapper
 
         var mergedConstraints = MergeConstraintList(
             incomingConstraints,
+            mergedExecs,
             parentRef,
             counts,
             claims,
@@ -856,6 +891,7 @@ internal static class PackageGraphMapper
 
             var nestedConstraints = MergeConstraintList(
                 dto.PrecedenceConstraints ?? [],
+                nestedExecs,
                 refId,
                 counts,
                 claims,
@@ -887,12 +923,15 @@ internal static class PackageGraphMapper
 
     private static List<DtsxPrecedenceConstraint> MergeConstraintList(
         List<SsisStudioPrecedenceConstraintDto> dtos,
+        List<DtsxExecutable> siblings,
         string parentRefId,
         GraphCounters counts,
         GraphClaims claims,
         Dictionary<string, DtsxPrecedenceConstraint> existingByDtsId,
         Dictionary<string, DtsxPrecedenceConstraint> existingByRefId)
     {
+        if (dtos.Count == 0) return [];
+        var joins = new ConstraintJoins(siblings);
         var result = new List<DtsxPrecedenceConstraint>(dtos.Count);
         for (var i = 0; i < dtos.Count; i++)
         {
@@ -952,8 +991,9 @@ internal static class PackageGraphMapper
             target.EvalOp = ConstraintEvalOpToInt(dto.EvalOp);
             target.Expression = string.IsNullOrWhiteSpace(dto.Expression) ? null : dto.Expression;
             // SSIS writes True for AND and omits LogicalAnd for OR. Keep an existing explicit False on unrelated edits.
-            if (target.LogicalAnd.GetValueOrDefault() != dto.LogicalAnd)
-                target.LogicalAnd = dto.LogicalAnd ? true : null;
+            var logicalAnd = joins.Get(dto.ToRefId, dto.LogicalAnd);
+            if (target.LogicalAnd.GetValueOrDefault() != logicalAnd)
+                target.LogicalAnd = logicalAnd ? true : null;
             target.Disabled = dto.Disabled;
 
             result.Add(target);
@@ -1051,6 +1091,7 @@ internal static class PackageGraphMapper
 
             var childConstraints = MergeConstraintList(
                 dto.PrecedenceConstraints ?? [],
+                childExecs,
                 refId,
                 counts,
                 claims,
@@ -1312,7 +1353,7 @@ internal sealed class LoadPackageGraphHandler(SsisStudioWorkspaceState state) : 
             ProtectionLevel: package.ProtectionLevel.ToString(),
             PackageProperties: PackageGraphMapper.ToPackagePropertiesDto(package),
             Executables: package.Executables.Select(PackageGraphMapper.ToExecutableDto).ToList(),
-            PrecedenceConstraints: package.PrecedenceConstraints.Select(PackageGraphMapper.ToConstraintDto).ToList(),
+            PrecedenceConstraints: PackageGraphMapper.ToConstraintDtos(package.PrecedenceConstraints, package.Executables),
             EventHandlers: package.EventHandlers.Select(PackageGraphMapper.ToEventHandlerDto).ToList(),
             Layout: PackageGraphMapper.ToLayoutDto(sidecar),
             FileSha256: fileSha256);
@@ -1419,6 +1460,7 @@ internal sealed class SavePackageGraphHandler(SsisStudioWorkspaceState state) : 
 
         // Preserve Mixed-Team <DTS:DesignTimeProperties> unless Clean-Git mode is explicitly requested.
         var saveMode = args.CleanGitMode == true ? DtsxSaveMode.CleanGit : DtsxSaveMode.MixedTeam;
+        SsisConnectionSecretHelper.RequirePackagePasswordRemovalConfirmation(canonicalRoot, resolvedPkg, package, args.ConfirmedPasswordRemoval);
         var xml = DtsxSerializer.Write(package, saveMode);
 
         if (SsisProjectInspector.RequiresPassword(package.ProtectionLevel))

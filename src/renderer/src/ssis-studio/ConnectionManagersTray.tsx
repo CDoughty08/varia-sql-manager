@@ -178,6 +178,8 @@ export default function ConnectionManagersTray({
           const result = testResults[conn.id]
           const pill = statusPill(result, testing)
           const primaryExpr = conn.propertyExpressions[0]
+          const owner = conn.scope === 'package' ? conn.packageName : undefined
+          const subtitle = (owner ? owner + ' · ' : '') + (conn.sanitizedConnectionString || connectionKindLabel(conn.kind))
           const customIconUrl = resolveExtensionConnectionIcon(iconIndex, conn)
 
           return <article
@@ -193,7 +195,8 @@ export default function ConnectionManagersTray({
               <button
                 type="button"
                 className="ssis-conn-tile-name"
-                title={`Edit ${conn.name} (${connectionKindLabel(conn.kind)})`}
+                title={`Edit ${conn.name} (${connectionKindLabel(conn.kind)})${owner ? ' · ' + owner : ''}`}
+                aria-label={owner ? `${conn.name} · ${owner}` : undefined}
                 onClick={event => {
                   event.stopPropagation()
                   onSelectConnection?.(conn)
@@ -213,8 +216,8 @@ export default function ConnectionManagersTray({
               </span>}
             </div>
 
-            <div className="ssis-conn-tile-sub" title={conn.sanitizedConnectionString || connectionKindLabel(conn.kind)}>
-              {conn.sanitizedConnectionString || connectionKindLabel(conn.kind)}
+            <div className="ssis-conn-tile-sub" title={subtitle}>
+              {subtitle}
             </div>
 
             <div className="ssis-conn-tile-foot">

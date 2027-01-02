@@ -168,6 +168,7 @@ export interface SsisStudioWinFormsMainMethods {
       readonly allowUserKeyForLocalHost?: boolean
       readonly allowUserKeyForRemoteApp?: boolean
       readonly baseSha256?: string
+      readonly confirmedPasswordRemoval?: string
     }
     result: {
       readonly saved: boolean

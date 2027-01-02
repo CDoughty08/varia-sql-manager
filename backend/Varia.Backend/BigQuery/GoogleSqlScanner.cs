@@ -389,6 +389,15 @@ internal static class GoogleSqlScanner
                         && (Word(arg, "UNION") || Word(arg, "INTERSECT") || Word(arg, "EXCEPT")) && SetOperand(arg + 1);
                 case "UNION" or "INTERSECT" or "EXCEPT": return SetOperand(arg);
                 case "AS": return Name(arg);
+                // In a pipe CALL takes a table-valued function. Standalone CALL is a procedure.
+                case "CALL":
+                    if (!Name(arg++)) return false;
+                    while (CharAt(arg, '.'))
+                    {
+                        if (!Name(arg + 1)) return false;
+                        arg += 2;
+                    }
+                    return Has(arg) && stmt[arg].Kind == StrictKind.OpenParen;
                 // Check the column transforms by shape: DROP table can name a column, DROP TABLE t cannot.
                 case "SET": return Name(arg) && CharAt(arg + 1, '=') && Operand(arg + 2);
                 case "DROP" or "RENAME":
@@ -2405,6 +2414,8 @@ internal static class GoogleSqlScanner
             if (stmt.Count == 0) continue;
             if (!IsAllowedReadOnlyBigQueryStatement(sql, stmt, allowDeclare, ref hasDeclare, out var line, out var reason))
                 return new(false, hasDeclare, line, reason);
+            if (BlockedReadOnlyPipe(sql, stmt) is { } blocked)
+                return new(false, hasDeclare, LineOf(sql, stmt[blocked].Start), BlockedPipeMessage);
         }
 
         return new(true, hasDeclare, 0, "");
@@ -2479,6 +2490,8 @@ internal static class GoogleSqlScanner
         if (current.Count > 0) statements.Add(current);
         return statements;
     }
+
+    const string BlockedPipeMessage = "Only read-only pipe operators are allowed in Read-Only mode.";
 
     static bool IsAllowedReadOnlyBigQueryStatement(
         string sql,
@@ -2893,6 +2906,10 @@ internal static class GoogleSqlScanner
 
         var wordTok = stmt[idx];
         var word = sql.Substring(wordTok.Start, wordTok.Length).ToUpperInvariant();
+
+        if (word is "SELECT" or "FROM" or "WITH" or "DECLARE" && BlockedReadOnlyPipe(sql, stmt) is not null)
+            return new("otherWrite", word, startLine, startCol, endLine, endCol, 1, TempOnly: false, ReadOnlyAllowed: false,
+                Summary: "Unverified pipe operator", ReadOnlyReason: BlockedPipeMessage);
 
         if (word is "SELECT" or "FROM")
         {

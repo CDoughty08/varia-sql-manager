@@ -48,7 +48,7 @@ export interface ConnectionManagerEditorProps {
 }
 
 function supportsPasswordForKind(kind: SsisConnectionKind): boolean {
-  return kind === 'oledb' || kind === 'adonet' || kind === 'http' || kind === 'smtp' || kind === 'custom'
+  return kind === 'oledb' || kind === 'adonet' || kind === 'custom'
 }
 
 /**
@@ -304,6 +304,10 @@ export default function ConnectionManagerEditor({
 
   const handleKindChange = (nextKind: SsisConnectionKind) => {
     setKind(nextKind)
+    if (!supportsPasswordForKind(nextKind)) {
+      setPasswordInput('')
+      setClearPassword(false)
+    }
     if (nextKind === 'custom') {
       setCustomCreationName(effectiveCreationName)
       setRawOverride(computedConnectionString)
@@ -436,6 +440,7 @@ export default function ConnectionManagerEditor({
         delayValidation,
         retainSameConnection,
         connectionString: computedConnectionString,
+        ...(kind === 'http' ? { httpServerUserName: userId.trim() } : {}),
         ...(clearPassword ? { clearPassword: true } : {}),
         ...(hasTypedPassword ? { secretSlotOwnerId: draftSlotId } : {}),
         propertyExpressions: expressions,
@@ -471,7 +476,7 @@ export default function ConnectionManagerEditor({
   }
 
   const showSqlFields = kind === 'oledb' || kind === 'adonet'
-  const showPasswordRow = supportsPasswordForKind(kind) && !(showSqlFields && integratedSecurity) && !(kind === 'smtp' && useWindowsAuth)
+  const showPasswordRow = supportsPasswordForKind(kind) && !(showSqlFields && integratedSecurity)
   const suggestedProps = ssisConnectionExpressionProperties[kind] ?? ['ConnectionString']
   const effectiveHasPassword = (!clearPassword && (hadStoredPassword || passwordInput.length > 0))
   const detectedKindLabel = connectionKindLabel(classifySsisConnectionKind(effectiveCreationName, computedConnectionString))
@@ -757,6 +762,7 @@ export default function ConnectionManagerEditor({
               <input
                 className="ui-field"
                 id="ssis-cm-http-user"
+                maxLength={512}
                 type="text"
                 value={userId}
                 disabled={saving}
@@ -794,6 +800,8 @@ export default function ConnectionManagerEditor({
             </label>
           </div>
         </div>}
+
+        {(kind === 'http' || kind === 'smtp') && <p>Use Visual Studio to configure credentials. Keep passwords and tokens out of the URL and server name.</p>}
 
         {kind === 'custom' && <div className="ssis-cm-section">
           <div className="ssis-cm-section-hdr">

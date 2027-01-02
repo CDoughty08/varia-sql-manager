@@ -201,7 +201,7 @@ const api: VariaApi = {
   execute: options => request('query.execute', options),
   executeMulti: options => request('query.executeMulti', options),
   parseQuery: params => request('query.parse', params),
-  cancel: (queryId, options) => request('query.cancel', { queryId, ...options?.detach ? { detach: true as const } : {} }),
+  cancel: (queryId, options) => request('query.cancel', { queryId, ...options?.detach ? { detach: true as const } : {}, ...options?.closeId !== undefined ? { closeId: options.closeId } : {} }),
   attach: params => request('query.attach', params),
   remoteQuery: params => request('results.remoteQuery', params),
   closeQuerySession: (sessionId, options) => request('query.session.close', {
@@ -272,6 +272,7 @@ const api: VariaApi = {
   keepSession: session => ipcRenderer.invoke('varia:session-write', session),
   takeSession: () => ipcRenderer.invoke('varia:session-take'),
   finishSessionRestore: generation => ipcRenderer.invoke('varia:session-restored', generation),
+  settleSessionDocument: update => ipcRenderer.invoke('varia:session-settle-document', update),
   dropJobRecords: jobKey => ipcRenderer.invoke('varia:job-records-drop', jobKey),
   keepJobsAtQuit: jobKeys => ipcRenderer.invoke('varia:quit-keep-jobs', jobKeys),
   cancelRestoredJobs: jobKeys => ipcRenderer.invoke('varia:jobs-cancel-restored', jobKeys),
