@@ -368,18 +368,23 @@ internal sealed partial class TsqlQueryHints
         path.Identifiers.Count == 1 && clause?.CommonTableExpressions.Any(cte =>
             Key(cte.ExpressionName.Value).Equals(Key(path.BaseIdentifier.Value), StringComparison.OrdinalIgnoreCase)) == true;
 
-    // Bind the SELECT against the old state first. Even skipped and unsupported INSERTs can write
-    // a local table through a qualified name, an updatable CTE or a secondary OUTPUT INTO target.
-    private void InvalidateWrites(InsertStatement statement)
+    private void InvalidateAssignments(IList<SetClause> clauses)
+    {
+        foreach (var clause in clauses)
+            if (clause is AssignmentSetClause { Variable: { } variable }) sourceFreeLocals.Remove(Key(variable.Name));
+    }
+
+    // Writes leave column types intact, but can change a temporary table's provenance even
+    // outside the focus range, through an alias, writable CTE or secondary OUTPUT INTO target.
+    private void InvalidateWrites(DataModificationSpecification write, WithCtesAndXmlNamespaces? ctes, bool mayAlias = false)
     {
         if (temps.Count == 0 || !lineage && !trace) return;
-        var insert = statement.InsertSpecification;
-        if (insert.OutputIntoClause?.IntoTable is NamedTableReference output) Retire(output.SchemaObject);
-        if (insert.Target is not NamedTableReference table) return;
+        if (write.OutputIntoClause?.IntoTable is NamedTableReference output) Retire(output.SchemaObject);
+        if (write.Target is not NamedTableReference table) return;
         var path = table.SchemaObject;
-        if (PossibleCteTarget(path, statement.WithCtesAndXmlNamespaces))
+        if (mayAlias && path.Identifiers.Count == 1 || PossibleCteTarget(path, ctes))
         {
-            // Resolving a writable CTE's physical target requires more than a SELECT projection.
+            // An alias or a writable CTE need not spell the physical target.
             foreach (var prior in temps.Values)
                 if (prior is not null) written.Add(prior.Id);
         }

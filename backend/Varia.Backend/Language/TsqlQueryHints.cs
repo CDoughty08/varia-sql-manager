@@ -180,7 +180,21 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
                     case InsertStatement { InsertSpecification.InsertSource: SelectInsertSource or ValuesInsertSource } insert:
                         if (InFocus(insert)) Insert(insert);
                         Review(insert, first);
-                        InvalidateWrites(insert);
+                        InvalidateWrites(insert.InsertSpecification, insert.WithCtesAndXmlNamespaces);
+                        break;
+                    case UpdateStatement update:
+                        InvalidateWrites(update.UpdateSpecification, update.WithCtesAndXmlNamespaces,
+                            update.UpdateSpecification.FromClause is not null);
+                        InvalidateAssignments(update.UpdateSpecification.SetClauses);
+                        break;
+                    case DeleteStatement delete:
+                        InvalidateWrites(delete.DeleteSpecification, delete.WithCtesAndXmlNamespaces,
+                            delete.DeleteSpecification.FromClause is not null);
+                        break;
+                    case MergeStatement merge:
+                        InvalidateWrites(merge.MergeSpecification, merge.WithCtesAndXmlNamespaces);
+                        foreach (var clause in merge.MergeSpecification.ActionClauses)
+                            if (clause.Action is UpdateMergeAction action) InvalidateAssignments(action.SetClauses);
                         break;
                     case ExecuteStatement execute when arguments || objects:
                         if (objects && InFocus(execute)) Procedure(execute);

@@ -61,6 +61,9 @@ internal static class TsqlDiagnosticChecks
             var unknownSchema = Analyze("SELECT * FROM MissingSchema.Orders;", lookup);
             check(HasCode(unknownSchema, "SQL2760") && Mentions(unknownSchema, "MissingSchema") && !HasCode(unknownSchema, "SQL208"),
                 "unknown schema on an explicitly schema-qualified table in a Ready database emits SQL2760");
+            check(Mentions(unknownSchema, "not found") && Mentions(unknownSchema, "permission")
+                && Mentions(unknownTable, "not found") && Mentions(unknownTable, "permission"),
+                "UI-753: a catalog miss allows for a schema or object hidden by this login's permissions");
 
             var unknownColQual = Analyze("SELECT o.MissingCol FROM dbo.Orders AS o;", lookup);
             check(HasCode(unknownColQual, "SQL207") && Mentions(unknownColQual, "MissingCol"),
@@ -149,6 +152,32 @@ internal static class TsqlDiagnosticChecks
                 """, lookup);
             check(scriptCreatedAndAltered.Items.Count == 0,
                 "script-created schemas/tables and ALTER TABLE additions in the same script produce zero false positives");
+
+            var schemaElements = Analyze("CREATE SCHEMA rv_s2 CREATE TABLE T9(q int);\nGO\nSELECT q FROM rv_s2.T9; " +
+                "SELECT wrong FROM rv_s2.T9; SELECT q FROM dbo.T9;", lookup);
+            check(schemaElements.Items.Count == 2 && HasCode(schemaElements, "SQL207") && Mentions(schemaElements, "wrong")
+                && HasCode(schemaElements, "SQL208") && Mentions(schemaElements, "dbo.T9"),
+                "UI-749: a CREATE SCHEMA table belongs to its enclosing schema and retains its known columns");
+            var schemaView = Analyze("CREATE SCHEMA rv_s2 CREATE VIEW V9 AS SELECT 1 AS q;\nGO\n" +
+                "SELECT q FROM rv_s2.V9; SELECT q FROM dbo.V9;", lookup);
+            check(schemaView.Items.Count == 1 && HasCode(schemaView, "SQL208") && Mentions(schemaView, "dbo.V9"),
+                "UI-749: an unqualified view created inside a schema belongs to that schema alone");
+            foreach (var dynamicSql in new[] { "EXEC('ALTER TABLE #t ADD dyn int');", "EXEC sys.sp_executesql N'ALTER TABLE #t ADD dyn int';" })
+            {
+                var changedTemp = Analyze("CREATE TABLE #t(a int); " + dynamicSql + "\nGO\nSELECT dyn FROM #t; " +
+                    "CREATE TABLE #later(b int); SELECT wrong FROM #later;", lookup);
+                check(changedTemp.Items.Count == 1 && Mentions(changedTemp, "wrong"),
+                    "UI-749: dynamic SQL retires earlier temp columns but leaves later declarations checkable");
+            }
+            var tempRead = Analyze("CREATE TABLE #t(a int); EXEC('SELECT 1'); SELECT wrong FROM #t;", lookup);
+            check(HasCode(tempRead, "SQL207"), "a literal dynamic SELECT preserves temp metadata");
+            var quoteMode = Analyze("SET QUOTED_IDENTIFIER OFF;\nGO\nSELECT \"it's a string\" AS a;\nGO\n" +
+                "SELECT \"also a string\" FROM dbo.Orders;\nGO\nSET QUOTED_IDENTIFIER ON;\nGO\nSELECT \"MissingCol\" FROM dbo.Orders;", lookup);
+            check(quoteMode.Items.Count == 1 && HasCode(quoteMode, "SQL207") && Mentions(quoteMode, "MissingCol")
+                && quoteMode.Items[0].Range.Start.Line == 8, "UI-749: QUOTED_IDENTIFIER follows parsed SET statements across GO, including a reset");
+            var blockMode = Analyze("BEGIN SET QUOTED_IDENTIFIER OFF; END;\nGO\nSELECT \"it's a string\" FROM dbo.Orders;\nGO\n" +
+                "CREATE PROCEDURE dbo.P9 AS BEGIN SET QUOTED_IDENTIFIER ON; END;\nGO\nSELECT \"still a string\" FROM dbo.Orders;", lookup);
+            check(blockMode.Items.Count == 0, "UI-749: a block changes quote mode across GO but a module definition does not");
 
             var migrationCase = 0;
             foreach (var (migration, query) in new[]

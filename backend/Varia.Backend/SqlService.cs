@@ -2020,6 +2020,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         var suppressedErrors = 0;
         // Every severity 11+ error so far: a batch raised one when this grew while it ran.
         var raised = 0;
+        var syntaxOnly = true;
         (int Batch, int Iteration)? firstError = null;
         // Errors InfoMessage delivered, so the exception that may carry them again does not repeat them in Messages.
         var delivered = new Queue<(int Number, byte State, int Line, string Message)>();
@@ -2053,15 +2054,16 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
                     delivered.Enqueue((error.Number, error.State, error.LineNumber, error.Message));
                     if (delivered.Count > 20) delivered.Dequeue();
                 }
-                Raise(Describe(error), SourceLine(error));
+                Raise(Describe(error), SourceLine(error), error);
             }
         };
-        void Raise(string text, int? line = null)
+        void Raise(string text, int? line = null, SqlError? error = null)
         {
             messages.Add(text, MessageKind.Error, line);
             lock (errors)
             {
                 raised++;
+                syntaxOnly &= IsSyntaxError(error);
                 if (errors.Count < 20) errors.Add(text); else suppressedErrors++;
             }
         }
@@ -2073,6 +2075,19 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         {
             lock (errors) return raised;
         }
+        static bool IsSyntaxError(SqlError? error) =>
+            error is { Class: 15, Number: 102 or 156, Procedure: null or "" };
+        bool RefusedSyntax()
+        {
+            if (totalBatches != 1 || sets.Count != 0 || tally.Discarded != 0 || recordsAffected >= 0) return false;
+            lock (errors)
+            {
+                if (!syntaxOnly) return false;
+                if (ended is null) return raised > 0;
+                var reported = ended.Errors.Cast<SqlError>().Where(item => item.Class > 10);
+                return reported.Any() && reported.All(IsSyntaxError);
+            }
+        }
         // A batch's exception ends only that batch while the session survives it: SQL Server closes the connection for
         // severity 20 and above, and a cancel or the deadline ends the whole script.
         bool Continues(SqlException error, SqlConnection connection) => !args.StopOnError && !token.IsCancellationRequested
@@ -2082,7 +2097,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         {
             foreach (SqlError item in error.Errors)
                 if (item.Class <= 10) { if (!IsContextChange(item)) messages.Add(item.Message, InformationalKind(item)); }
-                else if (!Delivered(item)) Raise(Describe(item), SourceLine(item));
+                else if (!Delivered(item)) Raise(Describe(item), SourceLine(item), item);
             if (!error.Errors.Cast<SqlError>().Any(item => item.Class > 10)) Raise(error.Message);
         }
         // The error that stopped execution comes first, then those SQL Server reported while the script continued.
@@ -2593,7 +2608,8 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
                                 && failure is { Code: "SQL_ERROR", BatchNumber: > 0 };
                             if (observedEpoch is not null && (successful || sqlError) && spid is > 0 && database == args.Database)
                             {
-                                observedStatement = await QueryRunEvidence.SqlAsync(args.Sql, batches, token, failedSelectOnly: sqlError);
+                                observedStatement = await QueryRunEvidence.SqlAsync(args.Sql, batches, token, failedSelectOnly: sqlError,
+                                    syntaxRejected: sqlError && RefusedSyntax());
                                 if (observedStatement is not null) session.ObservedEpoch = observedEpoch;
                             }
                         }

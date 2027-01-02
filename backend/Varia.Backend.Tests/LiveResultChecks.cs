@@ -52,12 +52,28 @@ internal static class LiveResultChecks
     {
         var store = service.Results;
         var session = Guid.NewGuid().ToString();
-        async Task<QueryResult> Run(string sql, RequestContext? context = null, string? sessionId = null, string? connectionId = null, int maxRows = 1000, int maxResultSets = 10) =>
+        async Task<QueryResult> Run(string sql, RequestContext? context = null, string? sessionId = null, string? connectionId = null,
+            int maxRows = 1000, int maxResultSets = 10, QueryRunHints? hints = null) =>
             (QueryResult)await service.DispatchAsync("query.execute", JsonSerializer.SerializeToElement(
-                new QueryArgs(connectionId ?? info.Id, sessionId ?? session, "master", sql, Guid.NewGuid().ToString(), maxRows, 60, MaxResultSets: maxResultSets), json), json, context);
+                new QueryArgs(connectionId ?? info.Id, sessionId ?? session, "master", sql, Guid.NewGuid().ToString(), maxRows, 60,
+                    MaxResultSets: maxResultSets, RunHints: hints), json), json, context);
         Task Close(string sessionId) => service.DispatchAsync("query.session.close", JsonSerializer.SerializeToElement(new SessionArgs(sessionId), json), json);
         try
         {
+            const string good = "SELECT 1 AS a, 2 AS b;";
+            var firstProof = (await Run(good, hints: new("initial", true))).RunProof;
+            var sameSession = new QueryRunHints("reuse", true, firstProof?.ContextEpoch);
+            foreach (var bad in new[] { "SELECT 1 AS a,, 2 AS b;", "DECLARE @n int; SELECT @n, missing;" })
+            {
+                var refused = await Run(bad, hints: sameSession);
+                var fixedRun = await Run(good, hints: sameSession);
+                check(refused.Error?.Code == "SQL_ERROR" && refused.RunProof is { Kind: "session", ResultId: null } continuity
+                    && continuity.ContextEpoch == firstProof?.ContextEpoch && fixedRun.RunProof is { Kind: "select", ResultId: > 0 },
+                    "UI-748: correcting a refused query restores after-run hints in the same SQL session");
+            }
+            var nestedError = await Run("EXEC('SELECT 1,,2')", hints: sameSession);
+            check(nestedError.Error?.Code == "SQL_ERROR" && nestedError.RunProof is null,
+                "UI-748: a syntax error inside EXEC cannot prove session continuity");
             var result = await Run("SELECT CAST(SERVERPROPERTY('ProductMajorVersion') AS int) AS major;");
             var major = int.Parse(RowsOf(store, result.ResultSets[0])[0][0]!);
             await TypeMatrix(check, store, major, sql => Run(sql));
@@ -250,7 +266,8 @@ internal static class LiveResultChecks
         finally { await service.DispatchAsync("connections.disconnect", JsonSerializer.SerializeToElement(new ConnectionArgs(info.Id), json), json); }
     }
 
-    private delegate Task<QueryResult> Runner(string sql, RequestContext? context = null, string? sessionId = null, string? connectionId = null, int maxRows = 1000, int maxResultSets = 10);
+    private delegate Task<QueryResult> Runner(string sql, RequestContext? context = null, string? sessionId = null, string? connectionId = null,
+        int maxRows = 1000, int maxResultSets = 10, QueryRunHints? hints = null);
 
     /// <summary>The results grid's backend: FOR XML and FOR JSON as one value, messages with kinds in SSMS's formats, Copy and
     /// Save Results As over stored pages, and the release points (only re-execution and results.close release).</summary>

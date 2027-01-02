@@ -38,12 +38,12 @@ internal static partial class QueryRunEvidence
     }
 
     internal static async Task<RunStatement?> SqlAsync(string sql, List<SqlBatch> batches, CancellationToken token,
-        bool failedSelectOnly = false)
+        bool failedSelectOnly = false, bool syntaxRejected = false)
     {
         if (batches.Count is < 1 or > MaxParts || sql.Length > ResultNames.MaxParseChars || token.IsCancellationRequested) return null;
         try
         {
-            return await ResultNames.OnParseThreadAsync(() => ParseBatches(sql, batches, token, failedSelectOnly), token).ConfigureAwait(false);
+            return await ResultNames.OnParseThreadAsync(() => ParseBatches(sql, batches, token, failedSelectOnly, syntaxRejected), token).ConfigureAwait(false);
         }
         catch (Exception) { return null; } // An optional parse can never change a completed execution.
     }

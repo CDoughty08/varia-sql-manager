@@ -1036,7 +1036,10 @@ server changes, or it is lost.
   database context has changed. BigQuery requires `estimateEpoch` from the approved dry run to match the
   current context. SQL Server rejects `estimateEpoch`.
   A SQL Server `SQL_ERROR` on an open, verified session can return `runProof` with `kind: "session"` when
-  the entire submission parses as read-only SELECTs. Its offsets span the full SQL. The renderer keeps
+  the entire submission parses as read-only SELECTs with optional literal or uninitialized scalar declarations.
+  An isolated malformed SELECT list also qualifies when SQL Server reports only top-level syntax errors
+  (102 or 156, severity 15), there are no results or affected rows, and a bounded local parse fails on
+  a single simple SELECT with no other commands. Its offsets span the full SQL. The renderer keeps
   the epoch for the next run without attaching results, timing, counts or history links to the failed run.
   A successful single statement can return `runProof` with the same `queryId` and `session`, a `contextEpoch`,
   `kind` (`select` or `dml`) and half-open UTF-16 offsets `start` and `end` into the submitted SQL. An exact
