@@ -16,7 +16,7 @@ import {
 } from '../src/shared/ssis-studio/editor-codecs'
 import type { SsisExecutableDto, SsisPrecedenceConstraintDto } from '../src/shared/ssis-studio/graph'
 import { applyExecutablePropertyChange } from '../src/shared/ssis-studio/properties'
-import { DataFlowHistory, renameDataFlowComponent, type DataFlowComponentIdentity, type DataFlowModelState } from '../src/renderer/src/ssis-studio/canvas/DataFlowGraph'
+import { DataFlowHistory, renameDataFlowComponent, withRefreshedColumns, type DataFlowComponentIdentity, type DataFlowModelState } from '../src/renderer/src/ssis-studio/canvas/DataFlowGraph'
 import { mergeComponentEdit, mergeConstraintEdit, mergeExecutableEdit, takeLinkedComponentProject, takeLinkedTaskProject } from '../src/renderer/src/ssis-studio/editors/editor-merge'
 
 const task = (more: Partial<SsisExecutableDto> = {}): SsisExecutableDto => ({
@@ -221,6 +221,18 @@ describe('a component across saves', () => {
     return comp && [comp.id, comp.name]
   }
 
+  it('does not redirect an unsaved exact mapping to a surviving folded match on refresh', () => {
+    const destination = (...names: string[]): SsisDataFlowComponentDto => ({
+      ...component('dest'), kind: 'OleDbDestination', role: 'Destination',
+      inputDetails: [{
+        id: 'in', name: 'Input', inputColumns: [{ name: 'Source', externalMetadataColumnId: 'ExternalColumns[id]' }],
+        externalMetadataColumns: names.map(name => ({ name, id: `ExternalColumns[${name}]` }))
+      }]
+    })
+    expect(() => withRefreshedColumns(destination('id', 'ID'), destination('ID'))).toThrow('mapped destination column')
+    expect(() => withRefreshedColumns(destination('ID'), destination('ID'))).not.toThrow()
+  })
+
   it('remembers the target that first supplied destination columns, without passing it to a replacement', () => {
     const destination = (table: string): SsisDataFlowComponentDto => ({
       ...component('dest'), kind: 'OleDbDestination', role: 'Destination', openRowset: table,
@@ -229,13 +241,23 @@ describe('a component across saves', () => {
     const history = new DataFlowHistory(model(destination('')))
     history.pushLogical(model(destination('First')))
     history.pushLogical(model(destination('Second')))
-    expect(history.identityOf('dest').destinationTarget?.openRowset).toBe('First')
+    expect(history.destinationTargetOf('dest')?.openRowset).toBe('First')
     history.pushLogical(model())
     history.pushLogical(model(destination('Replacement')))
-    expect(history.identityOf('dest').destinationTarget?.openRowset).toBe('Replacement')
+    expect(history.destinationTargetOf('dest')?.openRowset).toBe('Replacement')
     history.undo()
     history.undo()
-    expect(history.identityOf('dest').destinationTarget?.openRowset).toBe('First')
+    expect(history.destinationTargetOf('dest')?.openRowset).toBe('First')
+    history.pushLogical(model(destination('Second')), {
+      component: destination('Second'), tableName: ' Third ', sqlCommand: ''
+    })
+    expect(history.destinationTargetOf('dest')?.openRowset).toBe('Third')
+    save(history)
+    expect(history.destinationTargetOf('T\\dest')?.openRowset).toBe('Third')
+    history.undo()
+    expect(history.destinationTargetOf('T\\dest')?.openRowset).toBe('First')
+    history.redo()
+    expect(history.destinationTargetOf('T\\dest')?.openRowset).toBe('Third')
   })
 
   it('is followed through a new name, a save, its undo and a new name of the task', () => {

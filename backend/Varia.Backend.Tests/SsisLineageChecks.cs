@@ -575,6 +575,19 @@ internal static class SsisLineageChecks
             && (string?)write.Descendants("externalMetadataColumn").Single().Attribute("dataType") == "i4",
             "Manually mapped destination columns inherit the upstream type on both sides of the mapping");
 
+        var sink = task.DataFlow.Components[2];
+        // MergePipelineEdits already made the standard destination error port.
+        var errorPort = sink.Outputs.Single(o => o.IsErrorOut);
+        DataFlowPipelineEditor.ApplyRefreshedColumns(sink, [
+            new("", "total", "i4", null, null, null, null), new("", "Total", "numeric", null, 14, 2, null)]);
+        var sinkInput = sink.Inputs.Single();
+        check(sink.Outputs.Count == 1 && sink.Outputs[0] == errorPort
+            && sinkInput.InputColumns.Single().ExternalMetadataColumnId == external
+            && sinkInput.ExternalMetadataColumns[0].RefId != external
+            && sinkInput.ExternalMetadataColumns[1].RefId == external
+            && sinkInput.ExternalMetadataColumns[1].Precision == 14 && sinkInput.ExternalMetadataColumns[1].Scale == 2,
+            "UI-697: a case variant cannot steal the native destination mapping and refresh preserves the error port");
+
         var reopened = DtsxSerializer.Parse(saved).Executables.Single();
         DataFlowPipelineEditor.MergePipelineEdits(reopened, edits, paths);
         var adapter = reopened.DataFlow!.Components[0];
@@ -796,6 +809,63 @@ internal static class SsisLineageChecks
                 "102,Grace Hopper,2026-02-20,9876.25,false\n");
 
             using var dispatcher = new SsisStudioDispatcher();
+
+            // A SQL Workbench describe of a saved OLE DB destination must update the input only.
+            var sinkPath = Path.Combine(tempDir, "Sink.dtsx");
+            await File.WriteAllTextAsync(sinkPath, BuildRichPipelinePackageXml());
+            var warehouse = new List<DescribedSqlColumn>
+            {
+                new("CustomerName", "nvarchar", 200, 0, 0, false),
+                new("CustomerKey", "bigint", 8, 19, 0, false),
+                new("Region", "nvarchar", 120, 0, 0, false),
+                new("NewColumn", "int", 4, 10, 0, true)
+            };
+            var refresh = new SsisMetadataRefreshService(new SsisStudioWorkspaceState(),
+                liveConnectionDescriber: (_, _, _, _, _, _, _) => Task.FromResult(warehouse));
+            var sinkArgs = new SsisStudioRefreshMetadataArgs(tempDir, sinkPath, @"Package\DFT Load Customers",
+                Trusted: true, ComponentId: "5", ConnectionId: "workbench", TableName: "dbo.Customers", PersistToDisk: true);
+            var updated = await refresh.RefreshMetadataAsync(sinkArgs, CancellationToken.None);
+            var savedSink = await File.ReadAllTextAsync(sinkPath);
+            var destination = DtsxSerializer.Parse(savedSink).Executables.Single().DataFlow!.Components.Single(c => c.Id == "5");
+            var input = destination.Inputs.Single();
+            check(updated.Ok && updated.UpdatedColumnCount == 4 && destination.Outputs.Count == 0
+                && input.InputColumns.Select(c => c.ExternalMetadataColumnId).SequenceEqual(["5501", "5502", "5503"])
+                && input.ExternalMetadataColumns.Select(c => c.Name).SequenceEqual(warehouse.Select(c => c.Name))
+                && input.ExternalMetadataColumns[0].Id == "5502" && input.ExternalMetadataColumns[0].Length == 100
+                && input.ExternalMetadataColumns[1].Id == "5501" && input.ExternalMetadataColumns[1].DataType == "i8",
+                "UI-697: Workbench refresh saves destination columns with original numeric mappings and no new output");
+            var external = input.ExternalMetadataColumns[0];
+            external.RefId = "ExternalColumns[ID]";
+            input.InputColumns[1].ExternalMetadataColumnId = "ExternalColumns[id]";
+            var edits = input.ExternalMetadataColumns.Select(c => new DataFlowColumnEdit("", c.Name, c.DataType,
+                c.Length, c.Precision, c.Scale, c.CodePage)).ToList();
+            DataFlowPipelineEditor.ApplyRefreshedColumns(destination, edits);
+            check(input.ExternalMetadataColumns[0] == external && input.InputColumns[1].ExternalMetadataColumnId == "ExternalColumns[id]",
+                "UI-697: a unique case-insensitive reference still identifies the same saved external column");
+            input.ExternalMetadataColumns[1].RefId = "ExternalColumns[Id]";
+            try
+            {
+                DataFlowPipelineEditor.ApplyRefreshedColumns(destination, edits);
+                check(false, "UI-697: a folded mapping matching two target IDs must be refused");
+            }
+            catch (SsisCoreException ex)
+            {
+                check(ex.Code == SsisErrorCodes.InvalidFormat, "UI-697: ambiguous folded references are refused");
+            }
+            input.InputColumns[1].ExternalMetadataColumnId = external.RefId;
+            DataFlowPipelineEditor.ApplyRefreshedColumns(destination, edits);
+            check(input.ExternalMetadataColumns[0] == external, "UI-697: an exact mapping beats a folded collision");
+            warehouse.RemoveAt(0);
+            try
+            {
+                await refresh.RefreshMetadataAsync(sinkArgs, CancellationToken.None);
+                check(false, "UI-697: removing a mapped target must require an explicit remap");
+            }
+            catch (SsisCoreException ex)
+            {
+                check(ex.Code == SsisErrorCodes.InvalidFormat && await File.ReadAllTextAsync(sinkPath) == savedSink,
+                    "UI-697: a refresh leaving a dangling input mapping keeps the saved package intact");
+            }
 
             // 1. Workspace Trust refusal: MUST fail closed with SSIS_UNTRUSTED_WORKSPACE when trusted == false!
             try

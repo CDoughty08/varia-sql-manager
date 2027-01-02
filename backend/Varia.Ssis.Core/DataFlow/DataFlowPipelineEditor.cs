@@ -397,8 +397,8 @@ public static class DataFlowPipelineEditor
     }
 
     /// <summary>
-    /// Applies refreshed column metadata to a component's primary non-error output and external metadata columns,
-    /// preserving existing <c>lineageId</c>s for columns whose names match so downstream lineage stays intact!
+    /// Refreshes a destination's external input metadata, or a source's primary output and external metadata.
+    /// Preserve identities on name matches so existing mappings and downstream lineage remain valid.
     /// </summary>
     public static int ApplyRefreshedColumns(
         DtsxPipelineComponent component,
@@ -407,6 +407,9 @@ public static class DataFlowPipelineEditor
     {
         ArgumentNullException.ThrowIfNull(component);
         ArgumentNullException.ThrowIfNull(refreshedColumns);
+
+        if (DataFlowComponentCatalog.Classify(component).Role == DataFlowComponentRole.Destination)
+            return RefreshDestinationColumns(component, refreshedColumns);
 
         var primaryOutput = component.Outputs.FirstOrDefault(o => !o.IsErrorOut);
         if (primaryOutput is null)
@@ -445,12 +448,7 @@ public static class DataFlowPipelineEditor
                 ? extMatched.RefId
                 : DataFlowNativeMetadata.AllocateRef(references, $"{outRef}.ExternalColumns", colName);
             var extCol = extMatched ?? new DtsxPipelineColumn { RefId = extRefId, Id = extRefId, Name = colName };
-            extCol.Name = colName;
-            extCol.DataType = rc.DataType;
-            extCol.Length = rc.Length;
-            extCol.Precision = rc.Precision;
-            extCol.Scale = rc.Scale;
-            extCol.CodePage = rc.CodePage;
+            SetColumnMetadata(extCol, rc);
             updatedExtCols.Add(extCol);
 
             var colRefId = matched is not null && !string.IsNullOrWhiteSpace(matched.RefId)
@@ -461,13 +459,8 @@ public static class DataFlowPipelineEditor
                 : (!string.IsNullOrWhiteSpace(rc.LineageId) ? rc.LineageId : colRefId);
 
             var outCol = matched ?? new DtsxPipelineColumn { RefId = colRefId, Id = colRefId, Name = colName };
-            outCol.Name = colName;
+            SetColumnMetadata(outCol, rc);
             outCol.LineageId = lineageId;
-            outCol.DataType = rc.DataType;
-            outCol.Length = rc.Length;
-            outCol.Precision = rc.Precision;
-            outCol.Scale = rc.Scale;
-            outCol.CodePage = rc.CodePage;
             outCol.ExternalMetadataColumnId = extRefId;
             updatedOutputCols.Add(outCol);
         }
@@ -478,6 +471,68 @@ public static class DataFlowPipelineEditor
         primaryOutput.ExternalMetadataColumns.AddRange(updatedExtCols);
         DataFlowNativeMetadata.CompleteSource(component);
         return updatedOutputCols.Count;
+    }
+
+    private static void SetColumnMetadata(DtsxPipelineColumn column, DataFlowColumnEdit metadata)
+    {
+        column.Name = metadata.Name.Trim();
+        column.DataType = metadata.DataType;
+        column.Length = metadata.Length;
+        column.Precision = metadata.Precision;
+        column.Scale = metadata.Scale;
+        column.CodePage = metadata.CodePage;
+    }
+
+    private static int RefreshDestinationColumns(DtsxPipelineComponent component, IReadOnlyList<DataFlowColumnEdit> refreshed)
+    {
+        if (component.Inputs.Count != 1)
+            throw new SsisCoreException(SsisErrorCodes.InvalidFormat, "Refresh Metadata requires a destination with one input.");
+
+        var input = component.Inputs[0];
+        var existing = input.ExternalMetadataColumns;
+        var byName = existing.ToLookup(c => c.Name, StringComparer.OrdinalIgnoreCase);
+        var claimed = new HashSet<DtsxPipelineColumn>();
+        var requested = refreshed.Select(c => c.Name.Trim()).ToHashSet(StringComparer.Ordinal);
+        var references = existing.SelectMany(c => new[] { c.Id, c.RefId }).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var owner = $"{DataFlowComponentCatalog.ResolveInputKey(input)}.ExternalColumns";
+        var updates = new List<(DtsxPipelineColumn Column, DataFlowColumnEdit Metadata)>(refreshed.Count);
+        foreach (var metadata in refreshed)
+        {
+            var name = metadata.Name.Trim();
+            if (name.Length == 0) continue;
+            var column = DataFlowNativeMetadata.ClaimColumn(byName, name, claimed, requested);
+            if (column is null)
+            {
+                var id = DataFlowNativeMetadata.AllocateRef(references, owner, name);
+                column = new DtsxPipelineColumn { Id = id, RefId = id };
+            }
+            updates.Add((column, metadata));
+        }
+
+        // Input columns describe the upstream rows. Never overwrite them with the target's types,
+        // or orphan a mapping when a previously mapped target disappears.
+        var retained = updates.Select(u => u.Column).ToHashSet();
+        var byReference = existing.SelectMany(column => new[] { column.Id, column.RefId }
+            .Distinct(StringComparer.Ordinal).Select(id => (id, column))).ToLookup(pair => pair.id, StringComparer.OrdinalIgnoreCase);
+        foreach (var mapping in input.InputColumns)
+        {
+            if (mapping.ExternalMetadataColumnId is not { Length: > 0 } id || id == "0") continue;
+            // Resolve against the original set so removing a column can never silently
+            // rebind its exact mapping to another column whose ID differs only by case.
+            var candidates = byReference[id];
+            var exact = candidates.Where(pair => pair.id == id).Select(pair => pair.column).ToArray();
+            var matches = exact.Length > 0 ? exact : candidates.Select(pair => pair.column).Distinct().ToArray();
+            if (matches.Length != 1 || !retained.Contains(matches[0]))
+                throw new SsisCoreException(SsisErrorCodes.InvalidFormat,
+                    $"A mapped destination column is missing. Remove or change the mapping for '{mapping.CachedName ?? mapping.Name}', save the package and refresh again.");
+        }
+        existing.Clear();
+        foreach (var (column, metadata) in updates)
+        {
+            SetColumnMetadata(column, metadata);
+            existing.Add(column);
+        }
+        return updates.Count;
     }
 
     private static void ApplyOutputColumnUpdates(DtsxPipelineComponent component, IReadOnlyList<DataFlowColumnEdit> updates)

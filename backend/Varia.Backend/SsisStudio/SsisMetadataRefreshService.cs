@@ -1315,78 +1315,47 @@ internal sealed class SsisMetadataRefreshService
             : trimmed;
     }
 
-    internal static string? ExtractConnectionManagerNameFromRefId(string? refId)
-    {
-        if (string.IsNullOrWhiteSpace(refId)) return null;
-        var normalized = StripExternalSuffix(refId);
-        const string marker = "ConnectionManagers[";
-        var idx = normalized.LastIndexOf(marker, StringComparison.OrdinalIgnoreCase);
-        if (idx < 0) return null;
-        var start = idx + marker.Length;
-        var end = normalized.IndexOf(']', start);
-        if (end <= start) return null;
-        return normalized[start..end].Trim();
-    }
+    private static bool IsPackagePath(string? value) =>
+        value?.Trim().StartsWith("Package.ConnectionManagers[", StringComparison.OrdinalIgnoreCase) == true;
 
-    internal static bool IsExplicitProjectConnectionRef(DtsxComponentConnection? connRef)
-    {
-        if (connRef is null) return false;
-        if (!string.IsNullOrWhiteSpace(connRef.ConnectionManagerId)
-            && connRef.ConnectionManagerId.Trim().EndsWith(":external", StringComparison.OrdinalIgnoreCase))
-        {
-            return true;
-        }
-        if (!string.IsNullOrWhiteSpace(connRef.ConnectionManagerRefId))
-        {
-            var trimmed = connRef.ConnectionManagerRefId.Trim();
-            if (trimmed.StartsWith("Project.ConnectionManagers[", StringComparison.OrdinalIgnoreCase)
-                || trimmed.EndsWith(":external", StringComparison.OrdinalIgnoreCase))
-            {
-                return true;
-            }
-        }
-        return false;
-    }
+    private static bool IsProjectPath(string? value) =>
+        value?.Trim().StartsWith("Project.ConnectionManagers[", StringComparison.OrdinalIgnoreCase) == true;
+
+    internal static bool IsExplicitProjectConnectionRef(DtsxComponentConnection connRef) =>
+        IsProjectPath(connRef.ConnectionManagerId) || IsProjectPath(connRef.ConnectionManagerRefId)
+        || connRef.ConnectionManagerId?.Trim().EndsWith(":external", StringComparison.OrdinalIgnoreCase) == true
+        || connRef.ConnectionManagerRefId?.Trim().EndsWith(":external", StringComparison.OrdinalIgnoreCase) == true;
 
     internal static bool MatchesConnectionRef(ConnectionManagerDocument cm, DtsxComponentConnection connRef)
     {
-        // SSIS writes a scoped path in both pipeline attributes for a package manager.
-        if (connRef.ConnectionManagerId?.Trim() is { } id && id.StartsWith("Package.ConnectionManagers[", StringComparison.OrdinalIgnoreCase))
-            return id.Equals(string.IsNullOrWhiteSpace(cm.RefId) ? $"Package.ConnectionManagers[{cm.ObjectName}]" : cm.RefId,
-                StringComparison.OrdinalIgnoreCase);
-        if (!string.IsNullOrWhiteSpace(connRef.ConnectionManagerId) && !string.IsNullOrWhiteSpace(cm.DtsId))
+        var id = StripExternalSuffix(connRef.ConnectionManagerId ?? "");
+        var path = StripExternalSuffix(connRef.ConnectionManagerRefId ?? "");
+        var managerRef = StripExternalSuffix(cm.RefId ?? "");
+        // SSIS writes either a scoped path or a DTSID in connectionManagerID.
+        // A conflicting explicit GUID must never fall back to a display name.
+        if (Guid.TryParse(id, out var requestedId))
+            return Guid.TryParse(cm.DtsId, out var actualId) && requestedId == actualId;
+        if (IsPackagePath(id) || IsProjectPath(id))
         {
-            // When both explicit DTSIDs are present, treat GUID equality as authoritative — never let
-            // a same-named connection in another scope hijack a contradicting DTSID.
-            return StripExternalSuffix(cm.DtsId).Equals(
-                StripExternalSuffix(connRef.ConnectionManagerId),
-                StringComparison.OrdinalIgnoreCase);
+            if ((IsPackagePath(path) || IsProjectPath(path)) && !path.Equals(id, StringComparison.OrdinalIgnoreCase))
+                return false;
+            path = id;
+        }
+        else if (id.Length > 0)
+        {
+            // Older packages can carry opaque IDs rather than GUIDs.
+            return id.Equals(managerRef, StringComparison.OrdinalIgnoreCase)
+                || id.Equals(StripExternalSuffix(cm.DtsId), StringComparison.OrdinalIgnoreCase);
         }
 
-        if (!string.IsNullOrWhiteSpace(connRef.ConnectionManagerRefId))
-        {
-            var normRef = StripExternalSuffix(connRef.ConnectionManagerRefId);
-            if (!string.IsNullOrWhiteSpace(cm.RefId)
-                && StripExternalSuffix(cm.RefId).Equals(normRef, StringComparison.OrdinalIgnoreCase))
-            {
-                return true;
-            }
-
-            var parsedName = ExtractConnectionManagerNameFromRefId(normRef);
-            if (!string.IsNullOrWhiteSpace(parsedName))
-            {
-                return !string.IsNullOrWhiteSpace(cm.ObjectName)
-                    && cm.ObjectName.Equals(parsedName, StringComparison.OrdinalIgnoreCase);
-            }
-
-            if (!string.IsNullOrWhiteSpace(cm.ObjectName)
-                && cm.ObjectName.Equals(normRef, StringComparison.OrdinalIgnoreCase))
-            {
-                return true;
-            }
-        }
-
-        return false;
+        if (path.Length == 0) return false;
+        if (path.Equals(managerRef, StringComparison.OrdinalIgnoreCase)) return true;
+        // A standalone project .conmgr need not store its in-package reference path.
+        if (IsProjectPath(path))
+            return path.Equals($"Project.ConnectionManagers[{cm.ObjectName}]", StringComparison.OrdinalIgnoreCase);
+        if (IsPackagePath(path))
+            return managerRef.Length == 0 && path.Equals($"Package.ConnectionManagers[{cm.ObjectName}]", StringComparison.OrdinalIgnoreCase);
+        return path.Equals(cm.ObjectName, StringComparison.OrdinalIgnoreCase);
     }
 
     private (ConnectionManagerDocument Matched, bool IsProjectScoped, string? ProjectDir)? ResolveConnectionManager(
@@ -1396,7 +1365,10 @@ internal sealed class SsisMetadataRefreshService
         SsisStudioRefreshMetadataArgs args)
     {
         var connRef = component.Connections.FirstOrDefault();
+        if (connRef is null) return null;
         var explicitProjectRef = IsExplicitProjectConnectionRef(connRef);
+        var explicitPackageRef = IsPackagePath(connRef.ConnectionManagerId) || IsPackagePath(connRef.ConnectionManagerRefId);
+        if (explicitPackageRef && explicitProjectRef) return null;
         string? projectDir = null;
         string? resolvedDtproj = null;
         if (!string.IsNullOrWhiteSpace(args.ProjectPath))
@@ -1409,16 +1381,14 @@ internal sealed class SsisMetadataRefreshService
             }
         }
 
-        if (!explicitProjectRef && connRef is not null)
+        if (!explicitProjectRef)
         {
             var pkgMatch = package.ConnectionManagers.FirstOrDefault(cm => MatchesConnectionRef(cm, connRef));
             if (pkgMatch is not null)
             {
                 return (pkgMatch, false, projectDir);
             }
-            // A missing package binding must never fall through to a same-named project connection.
-            if (connRef.ConnectionManagerId?.Trim().StartsWith("Package.ConnectionManagers[", StringComparison.OrdinalIgnoreCase) == true)
-                return null;
+            if (explicitPackageRef) return null;
         }
 
         // Check project .conmgr files (decrypting .dtproj first when EncryptAllWithPassword / encrypted).
@@ -1443,7 +1413,7 @@ internal sealed class SsisMetadataRefreshService
                 try
                 {
                     var cmDoc = SsisConnectionProjectIo.LoadConmgr(state, projectDir, cmEntry.RelativePath, projPass);
-                    if (connRef is null || MatchesConnectionRef(cmDoc, connRef))
+                    if (MatchesConnectionRef(cmDoc, connRef))
                     {
                         return (cmDoc, true, projectDir);
                     }
