@@ -69,16 +69,17 @@ export interface QueryContextModel {
 
 export function queryContextModel({ connectionId, targetId, target, lastServer, database, connections, databases, query, running, busy }: QueryContextInput): QueryContextModel {
   const connection = connectionId ? connections.find(value => value.id === connectionId) : undefined
-  const presentation = queryConnectionPresentation({ targetId, lastServer }, connection, target)
+  const presentation = queryConnectionPresentation({ targetId, lastServer }, connection, target, connections)
   const live = isLiveConnection(connection) && !presentation.disconnected
   const serverValue = connection?.id ?? (presentation.server ? `remembered:${targetId ?? lastServer}` : '')
-  const currentShortLabel = presentation.server ? `${presentation.displayName || presentation.server}${presentation.disconnected ? ' Disconnected' : ''}` : 'Disconnected'
+  const currentShortLabel = presentation.server ? `${presentation.shortLabel}${presentation.disconnected ? ' Disconnected' : ''}` : 'Disconnected'
   const visible = connections.filter(value => isLiveConnection(value) || value === connection)
-  const labels = connectionLabels(visible.filter(value => value !== connection || !presentation.disconnected).map(value =>
+  const labels = connectionLabels(connections.map(value =>
     value === connection && presentation.server ? { ...value, server: presentation.server, displayName: presentation.displayName } : value))
   const servers: ServerOption[] = [{ id: '', label: 'Disconnected', shortLabel: 'Disconnected', disabled: false }]
   for (const value of visible) {
-    const { label, shortLabel, detail } = labels.get(value.id) ?? { label: presentation.label, shortLabel: currentShortLabel }
+    const { label, shortLabel, detail } = value === connection && presentation.disconnected
+      ? { label: presentation.label, shortLabel: currentShortLabel, detail: undefined } : labels.get(value.id)!
     servers.push({ id: value.id, label, shortLabel, disabled: value === connection && !live, ...detail ? { title: `${label} · ${detail}` } : {} })
   }
   if (!connection && presentation.server) servers.push({ id: serverValue, label: presentation.label, shortLabel: currentShortLabel, disabled: true })

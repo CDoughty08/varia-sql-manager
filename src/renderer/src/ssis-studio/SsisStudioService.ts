@@ -54,6 +54,7 @@ import { indexPackageExecutablesMeta, SsisExecutionEventReducer } from './servic
 import { getExpressionScope } from './services/expression-scope'
 import { PackageLinkLock } from './services/package-link-lock'
 import { confirmScriptSaves } from './services/script-saves'
+import { SsisProjectSaves } from './services/project-saves'
 import { SsisRemoteAndPluginsController } from './services/remote-and-plugins'
 import { SsisSearchAndLibrariesController } from './services/search-and-libraries'
 import {
@@ -104,6 +105,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
   private readonly diagDiffCtrl: SsisDiagnosticsAndDiffController
   private readonly remotePluginsCtrl: SsisRemoteAndPluginsController
   private readonly dirtyPanelsCtrl: SsisDirtyAndPanelsController
+  private readonly projectSaves: SsisProjectSaves
 
   readonly context: ExternalStore<SsisStudioContextState>
   readonly dirtyCloseGuard: SsisDirtyCloseGuard
@@ -200,6 +202,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       packageId => this.executionCtrl.packageRuns.confirmPackageRunClose(packageId)
     )
     this.dirtyCloseGuard = this.dirtyPanelsCtrl.dirtyCloseGuard
+    this.projectSaves = new SsisProjectSaves(host, this.dirtyCloseGuard)
 
     const rawGetSnapshot = this.getSnapshot
     this.execBatcher = new SsisExecutionEventBatcher(
@@ -371,6 +374,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       else rest.push(doc)
     }
     this.patch({ dirtyDocuments: editors.length === 0 ? rest : [...editors, ...rest] })
+    this.projectSaves.invalidateDirty()
     this.syncContextStore(undefined, undefined, this.dirtyMap.size > 0)
   }
 
@@ -444,7 +448,10 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     this.workspace?.switchTo('ssis')
     this.patch({ openVariablesRequest: { seq: (prev?.seq ?? 0) + 1, ...(projectId ? { projectId } : {}), packageId, packageName, ...(variable ? { variable } : {}) } })
   }
-  async cancelRequest(requestId: string): Promise<void> { if (this.api.ssisStudio) await this.api.ssisStudio.cancel([requestId]).catch(() => {}) }
+  async cancelRequest(requestId: string): Promise<void> {
+    this.projectSaves.cancel(requestId)
+    if (this.api.ssisStudio) await this.api.ssisStudio.cancel([requestId]).catch(() => {})
+  }
 
   // Delegations: Dirty & Panels
   registerDirtyDocument(doc: SsisDirtyDocument, onSave: () => Promise<boolean>, options?: RegisterDirtyDocumentOptions): Disposable { return this.dirtyPanelsCtrl.registerDirtyDocument(doc, onSave, options) }
@@ -596,13 +603,13 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
 
   // Delegations: Search, Libraries, Deploy & Import
   openDeployModal(projectId?: string, solutionId?: string) { this.searchLibCtrl.openDeployModal(projectId, solutionId) }
-  closeDeployModal() { this.searchLibCtrl.closeDeployModal() }
+  closeDeployModal() { this.projectSaves.clearBuilds(); this.searchLibCtrl.closeDeployModal() }
   openImportModal() { this.searchLibCtrl.openImportModal() }
   closeImportModal() { this.searchLibCtrl.closeImportModal() }
-  buildIspac(input: SsisBuildIspacInput) { return this.searchLibCtrl.buildIspac(input) }
+  buildIspac(input: SsisBuildIspacInput) { return this.projectSaves.build(input, () => this.searchLibCtrl.buildIspac(input)) }
   listCatalog(input: SsisListCatalogInput) { return this.searchLibCtrl.listCatalog(input) }
-  diffDeploy(input: SsisDiffDeployInput) { return this.searchLibCtrl.diffDeploy(input) }
-  deployProject(input: SsisDeployProjectInput) { return this.searchLibCtrl.deployProject(input) }
+  diffDeploy(input: SsisDiffDeployInput) { return this.projectSaves.project(input, 'compare', saved => this.searchLibCtrl.diffDeploy(saved)) }
+  deployProject(input: SsisDeployProjectInput) { return this.projectSaves.project(input, 'deploy', saved => this.searchLibCtrl.deployProject(saved)) }
   pickIspacFile() { return this.searchLibCtrl.pickIspacFile() }
   importProject(input: SsisImportProjectInput) { return this.searchLibCtrl.importProject(input) }
   openSearchDock(initial?: { readonly mode?: 'search' | 'references'; readonly query?: string; readonly symbolKind?: SsisSymbolKind; readonly categories?: readonly SsisSearchCategory[]; readonly solutionId?: string | null; readonly projectId?: string | null; readonly autoRun?: boolean }) { this.searchLibCtrl.openSearchDock(initial) }
@@ -657,7 +664,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
   listBranchDiffFiles(input: SsisDiffListBranchFilesInput) { return this.diagDiffCtrl.listBranchDiffFiles(input) }
   loadPrDiff(input: SsisDiffLoadPrInput) { return this.diagDiffCtrl.loadPrDiff(input) }
   pickDiffLocalFile() { return this.diagDiffCtrl.pickDiffLocalFile() }
-  computeSemanticDiff(input: SsisDiffCompareInput) { return this.diagDiffCtrl.computeSemanticDiff(input) }
+  computeSemanticDiff(input: SsisDiffCompareInput) { return this.projectSaves.git(input, () => this.diagDiffCtrl.computeSemanticDiff(input)) }
   loadEnvMatrix(input: SsisEnvMatrixLoadInput) { return this.diagDiffCtrl.loadEnvMatrix(input) }
   setEnvPreviewColumn(projectId: string, columnId: string) { this.diagDiffCtrl.setEnvPreviewColumn(projectId, columnId) }
   setProjectEnvPreview(projectId: string, preview: SsisProjectEnvPreview) { this.diagDiffCtrl.setProjectEnvPreview(projectId, preview) }

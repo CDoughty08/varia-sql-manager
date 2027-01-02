@@ -237,7 +237,8 @@ internal sealed class CompiledBatchExpression
         SsisUnaryNode un => TryCompileUnary(un, schema),
         SsisCastNode cast => TryCompileCast(cast, schema),
         SsisBinaryNode bin => TryCompileBinary(bin, schema),
-        SsisConditionalNode cond => TryCompileConditional(cond, schema),
+        // The shared evaluator resolves and converts both branch types, even when one is skipped.
+        SsisConditionalNode => null,
         SsisFunctionCallNode call => TryCompileFunction(call, schema),
         _ => null,
     };
@@ -269,6 +270,9 @@ internal sealed class CompiledBatchExpression
                 break;
             case SsisDataTypeKind.Cy or SsisDataTypeKind.Decimal or SsisDataTypeKind.Numeric:
                 fv = FastVal.FromDecimal(sv.RawValue is SqlDecimal sd ? sd : new SqlDecimal(Convert.ToDecimal(sv.RawValue, CultureInfo.InvariantCulture)), sv.DataType.Kind);
+                // A parsed Decimal literal can round differently after conversion to
+                // SqlDecimal. Keep the original representation in the shared evaluator.
+                if (sv.RawValue is decimal literal && (double)literal != fv.DecVal.ToDouble()) return null;
                 break;
             case SsisDataTypeKind.Str or SsisDataTypeKind.Wstr or SsisDataTypeKind.Text or SsisDataTypeKind.NText:
                 fv = FastVal.FromString(sv.RawValue as string ?? string.Empty, sv.DataType.Kind, sv.DataType.Length ?? 4000, sv.DataType.CodePage ?? 1252);
@@ -295,13 +299,9 @@ internal sealed class CompiledBatchExpression
         return kind switch
         {
             SsisDataTypeKind.Bool => (b, r) => { var c = b.Columns[ord]; return c.IsNull(r) ? FastVal.Null(kind) : FastVal.FromBool(c.BoolArray![r]); },
-            SsisDataTypeKind.I1 => (b, r) => { var c = b.Columns[ord]; return c.IsNull(r) ? FastVal.Null(kind) : FastVal.FromInt32(c.I1Array![r]); },
-            SsisDataTypeKind.I2 => (b, r) => { var c = b.Columns[ord]; return c.IsNull(r) ? FastVal.Null(kind) : FastVal.FromInt32(c.I2Array![r]); },
+            // Do not widen narrow or unsigned columns to I4/I8 and lose overflow checks.
             SsisDataTypeKind.I4 => (b, r) => { var c = b.Columns[ord]; return c.IsNull(r) ? FastVal.Null(kind) : FastVal.FromInt32(c.I4Array![r]); },
             SsisDataTypeKind.I8 => (b, r) => { var c = b.Columns[ord]; return c.IsNull(r) ? FastVal.Null(kind) : FastVal.FromInt64(c.I8Array![r]); },
-            SsisDataTypeKind.UI1 => (b, r) => { var c = b.Columns[ord]; return c.IsNull(r) ? FastVal.Null(kind) : FastVal.FromInt32(c.UI1Array![r]); },
-            SsisDataTypeKind.UI2 => (b, r) => { var c = b.Columns[ord]; return c.IsNull(r) ? FastVal.Null(kind) : FastVal.FromInt32(c.UI2Array![r]); },
-            SsisDataTypeKind.UI4 => (b, r) => { var c = b.Columns[ord]; return c.IsNull(r) ? FastVal.Null(kind) : FastVal.FromInt64(c.UI4Array![r]); },
             SsisDataTypeKind.R4 => (b, r) => { var c = b.Columns[ord]; return c.IsNull(r) ? FastVal.Null(kind) : FastVal.FromSingle(c.R4Array![r]); },
             SsisDataTypeKind.R8 => (b, r) => { var c = b.Columns[ord]; return c.IsNull(r) ? FastVal.Null(kind) : FastVal.FromDouble(c.R8Array![r]); },
             SsisDataTypeKind.Cy or SsisDataTypeKind.Decimal or SsisDataTypeKind.Numeric => (b, r) =>
@@ -462,8 +462,7 @@ internal sealed class CompiledBatchExpression
                     if (v.IsNull) return FastVal.Null(SsisDataTypeKind.Wstr);
                     var s = v.IsString ? (v.StrVal ?? string.Empty)
                         : v.IsInteger ? v.IntVal.ToString(CultureInfo.InvariantCulture)
-                        : v.Kind == SsisDataTypeKind.R4 ? ((float)v.DoubleVal).ToString(CultureInfo.InvariantCulture)
-                        : v.IsFloat ? v.DoubleVal.ToString(CultureInfo.InvariantCulture)
+                        : v.IsFloat ? SsisValue.FormatFloatingPoint(v.DoubleVal, v.Kind == SsisDataTypeKind.R4)
                         : null;
                     if (s is null || s.Length > maxLen) return FastVal.Error();
                     return FastVal.FromString(s, SsisDataTypeKind.Wstr, maxLen);
@@ -482,8 +481,7 @@ internal sealed class CompiledBatchExpression
                     if (v.IsNull) return FastVal.Null(SsisDataTypeKind.Str);
                     var s = v.IsString ? (v.StrVal ?? string.Empty)
                         : v.IsInteger ? v.IntVal.ToString(CultureInfo.InvariantCulture)
-                        : v.Kind == SsisDataTypeKind.R4 ? ((float)v.DoubleVal).ToString(CultureInfo.InvariantCulture)
-                        : v.IsFloat ? v.DoubleVal.ToString(CultureInfo.InvariantCulture)
+                        : v.IsFloat ? SsisValue.FormatFloatingPoint(v.DoubleVal, v.Kind == SsisDataTypeKind.R4)
                         : null;
                     if (s is null) return FastVal.Error();
                     var (res, _, _, trunc) = SsisCodePages.TruncateToCodePageBytes(s, enc, maxBytes);
@@ -504,36 +502,17 @@ internal sealed class CompiledBatchExpression
 
         switch (bin.Operator)
         {
-            case "&&":
+            case "&&" or "||":
                 return (b, r) =>
                 {
                     var l = left(b, r);
-                    if (l.IsError) return l;
-                    if (l.Kind != SsisDataTypeKind.Bool) return FastVal.Error();
-                    // SSIS 3-valued logic short-circuit: FALSE && anything == FALSE (only if RHS wouldn't be needed; check FALSE first)
-                    if (!l.IsNull && l.IntVal == 0) return FastVal.FromBool(false);
                     var rv = right(b, r);
-                    if (rv.IsError) return rv;
-                    if (rv.Kind != SsisDataTypeKind.Bool) return FastVal.Error();
-                    if (!rv.IsNull && rv.IntVal == 0) return FastVal.FromBool(false);
-                    if (l.IsNull || rv.IsNull) return FastVal.Null(SsisDataTypeKind.Bool);
-                    return FastVal.FromBool(true);
-                };
-
-            case "||":
-                return (b, r) =>
-                {
-                    var l = left(b, r);
-                    if (l.IsError) return l;
-                    if (l.Kind != SsisDataTypeKind.Bool) return FastVal.Error();
-                    // SSIS 3-valued logic short-circuit: TRUE || anything == TRUE
-                    if (!l.IsNull && l.IntVal != 0) return FastVal.FromBool(true);
-                    var rv = right(b, r);
-                    if (rv.IsError) return rv;
-                    if (rv.Kind != SsisDataTypeKind.Bool) return FastVal.Error();
-                    if (!rv.IsNull && rv.IntVal != 0) return FastVal.FromBool(true);
-                    if (l.IsNull || rv.IsNull) return FastVal.Null(SsisDataTypeKind.Bool);
-                    return FastVal.FromBool(false);
+                    if (l.IsError || rv.IsError || l.Kind != SsisDataTypeKind.Bool || rv.Kind != SsisDataTypeKind.Bool)
+                        return FastVal.Error();
+                    bool? x = l.IsNull ? null : l.IntVal != 0;
+                    bool? y = rv.IsNull ? null : rv.IntVal != 0;
+                    var value = bin.Operator == "&&" ? x & y : x | y;
+                    return value.HasValue ? FastVal.FromBool(value.Value) : FastVal.Null(SsisDataTypeKind.Bool);
                 };
 
             case "==" or "!=" or "<" or "<=" or ">" or ">=":
@@ -561,7 +540,10 @@ internal sealed class CompiledBatchExpression
                     if (l.IsInteger && rv.IsInteger) cmp = l.IntVal.CompareTo(rv.IntVal);
                     // Only the row scope has the package's System::LocaleID.
                     else if (bothString) return FastVal.Error();
-                    else if (bothNumeric && (l.IsFloat || rv.IsFloat)) cmp = l.AsDouble().CompareTo(rv.AsDouble());
+                    else if (bothNumeric && (l.Kind == SsisDataTypeKind.R8 || rv.Kind == SsisDataTypeKind.R8))
+                        cmp = l.AsDouble().CompareTo(rv.AsDouble());
+                    else if (bothNumeric && (l.IsFloat || rv.IsFloat))
+                        cmp = ((float)l.AsDouble()).CompareTo((float)rv.AsDouble());
                     else if (bothNumeric && (l.IsDecimal || rv.IsDecimal)) cmp = l.AsSqlDecimal().CompareTo(rv.AsSqlDecimal());
                     else if (bothBool) cmp = l.IntVal.CompareTo(rv.IntVal);
                     else cmp = l.AsDateTime().CompareTo(rv.AsDateTime());
@@ -613,6 +595,7 @@ internal sealed class CompiledBatchExpression
                     {
                         if (l.IsFloat || rv.IsFloat)
                         {
+                            if (l.Kind != SsisDataTypeKind.R8 && rv.Kind != SsisDataTypeKind.R8) return FastVal.Error();
                             var a = l.AsDouble();
                             var d = rv.AsDouble();
                             var res = op switch
@@ -652,24 +635,6 @@ internal sealed class CompiledBatchExpression
             default:
                 return null;
         }
-    }
-
-    private static Func<PipelineBatch, int, FastVal>? TryCompileConditional(SsisConditionalNode cond, PipelineSchema schema)
-    {
-        var c = TryCompileNode(cond.Condition, schema);
-        var t = TryCompileNode(cond.WhenTrue, schema);
-        var f = TryCompileNode(cond.WhenFalse, schema);
-        if (c is null || t is null || f is null) return null;
-
-        return (b, r) =>
-        {
-            var cv = c(b, r);
-            if (cv.IsError) return cv;
-            if (cv.Kind != SsisDataTypeKind.Bool) return FastVal.Error();
-            // On NULL condition, delegate to slow path so branch type compatibility & unified NULL type match SsisExpressionEvaluator.
-            if (cv.IsNull) return FastVal.Error();
-            return cv.IntVal != 0 ? t(b, r) : f(b, r);
-        };
     }
 
     private static Func<PipelineBatch, int, FastVal>? TryCompileFunction(SsisFunctionCallNode call, PipelineSchema schema)
@@ -725,7 +690,7 @@ internal sealed class CompiledBatchExpression
                     var v = a0(b, r);
                     if (v.IsError) return v;
                     if (!v.IsString) return FastVal.Error();
-                    return v.IsNull ? v : FastVal.FromString((v.StrVal ?? string.Empty).Trim(), v.Kind, v.MaxLen, v.CodePage);
+                    return v.IsNull ? v : FastVal.FromString((v.StrVal ?? string.Empty).Trim(' '), v.Kind, v.MaxLen, v.CodePage);
                 };
             }
 
@@ -738,7 +703,7 @@ internal sealed class CompiledBatchExpression
                     var v = a0(b, r);
                     if (v.IsError) return v;
                     if (!v.IsString) return FastVal.Error();
-                    return v.IsNull ? v : FastVal.FromString((v.StrVal ?? string.Empty).TrimStart(), v.Kind, v.MaxLen, v.CodePage);
+                    return v.IsNull ? v : FastVal.FromString((v.StrVal ?? string.Empty).TrimStart(' '), v.Kind, v.MaxLen, v.CodePage);
                 };
             }
 
@@ -751,7 +716,7 @@ internal sealed class CompiledBatchExpression
                     var v = a0(b, r);
                     if (v.IsError) return v;
                     if (!v.IsString) return FastVal.Error();
-                    return v.IsNull ? v : FastVal.FromString((v.StrVal ?? string.Empty).TrimEnd(), v.Kind, v.MaxLen, v.CodePage);
+                    return v.IsNull ? v : FastVal.FromString((v.StrVal ?? string.Empty).TrimEnd(' '), v.Kind, v.MaxLen, v.CodePage);
                 };
             }
 
@@ -798,45 +763,7 @@ internal sealed class CompiledBatchExpression
                 };
             }
 
-            case "DATEPART" when args.Count == 2 && args[0] is SsisLiteralNode { Value.RawValue: string partStr }:
-            {
-                var dtArg = TryCompileNode(args[1], schema);
-                if (dtArg is null) return null;
-                var part = partStr.Trim().ToLowerInvariant();
-                return part switch
-                {
-                    "year" or "yy" or "yyyy" => (b, r) => { var v = dtArg(b, r); return v.IsError ? v : !v.IsDateTime ? FastVal.Error() : v.IsNull ? FastVal.Null(SsisDataTypeKind.I4) : FastVal.FromInt32(v.AsDateTime().Year); },
-                    "month" or "mm" or "m" => (b, r) => { var v = dtArg(b, r); return v.IsError ? v : !v.IsDateTime ? FastVal.Error() : v.IsNull ? FastVal.Null(SsisDataTypeKind.I4) : FastVal.FromInt32(v.AsDateTime().Month); },
-                    "day" or "dd" or "d" => (b, r) => { var v = dtArg(b, r); return v.IsError ? v : !v.IsDateTime ? FastVal.Error() : v.IsNull ? FastVal.Null(SsisDataTypeKind.I4) : FastVal.FromInt32(v.AsDateTime().Day); },
-                    "hour" or "hh" => (b, r) => { var v = dtArg(b, r); return v.IsError ? v : !v.IsDateTime ? FastVal.Error() : v.IsNull ? FastVal.Null(SsisDataTypeKind.I4) : FastVal.FromInt32(v.AsDateTime().Hour); },
-                    "minute" or "mi" or "n" => (b, r) => { var v = dtArg(b, r); return v.IsError ? v : !v.IsDateTime ? FastVal.Error() : v.IsNull ? FastVal.Null(SsisDataTypeKind.I4) : FastVal.FromInt32(v.AsDateTime().Minute); },
-                    "second" or "ss" or "s" => (b, r) => { var v = dtArg(b, r); return v.IsError ? v : !v.IsDateTime ? FastVal.Error() : v.IsNull ? FastVal.Null(SsisDataTypeKind.I4) : FastVal.FromInt32(v.AsDateTime().Second); },
-                    "millisecond" or "ms" => (b, r) => { var v = dtArg(b, r); return v.IsError ? v : !v.IsDateTime ? FastVal.Error() : v.IsNull ? FastVal.Null(SsisDataTypeKind.I4) : FastVal.FromInt32(v.AsDateTime().Millisecond); },
-                    _ => null,
-                };
-            }
-
-            case "YEAR" when args.Count == 1:
-            {
-                var a0 = TryCompileNode(args[0], schema);
-                if (a0 is null) return null;
-                return (b, r) => { var v = a0(b, r); return v.IsError ? v : !v.IsDateTime ? FastVal.Error() : v.IsNull ? FastVal.Null(SsisDataTypeKind.I4) : FastVal.FromInt32(v.AsDateTime().Year); };
-            }
-
-            case "MONTH" when args.Count == 1:
-            {
-                var a0 = TryCompileNode(args[0], schema);
-                if (a0 is null) return null;
-                return (b, r) => { var v = a0(b, r); return v.IsError ? v : !v.IsDateTime ? FastVal.Error() : v.IsNull ? FastVal.Null(SsisDataTypeKind.I4) : FastVal.FromInt32(v.AsDateTime().Month); };
-            }
-
-            case "DAY" when args.Count == 1:
-            {
-                var a0 = TryCompileNode(args[0], schema);
-                if (a0 is null) return null;
-                return (b, r) => { var v = a0(b, r); return v.IsError ? v : !v.IsDateTime ? FastVal.Error() : v.IsNull ? FastVal.Null(SsisDataTypeKind.I4) : FastVal.FromInt32(v.AsDateTime().Day); };
-            }
-
+            // Date functions need the declared timestamp precision and SQL datetime tick rounding.
             default:
                 return null;
         }

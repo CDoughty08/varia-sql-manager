@@ -1844,15 +1844,29 @@ describe('Multi-target label disambiguation and default transaction timeout forw
     const outcome = await executeMultiTab(doc.id, h.deps)
     expect(outcome).toEqual({ status: 'executed', mode: 'fireAndForget', targetCount: 3 })
     expect(h.dialogRequests[0]!.targets.map(t => t.label)).toEqual([
-      'shared-sql (Sales, alice)',
-      'shared-sql (Reporting)',
-      'shared-sql (Sales, bob)'
+      'shared-sql (alice, Sales)',
+      'shared-sql (alice, Reporting)',
+      'shared-sql (bob)'
     ])
     expect(h.executeMultiCalls[0]!.request.targets?.map(t => t.label)).toEqual([
-      'shared-sql (Sales, alice)',
-      'shared-sql (Reporting)',
-      'shared-sql (Sales, bob)'
+      'shared-sql (alice, Sales)',
+      'shared-sql (alice, Reporting)',
+      'shared-sql (bob)'
     ])
+  })
+
+  it('keeps both billing caps distinct in the labels dispatched for result tabs', async () => {
+    const connections = [undefined, 10 * 2 ** 30].map((maximumBytesBilled, i) => bqConnection(i + 1, {
+      server: 'analytics', options: { provider: 'bigquery', project: 'analytics', authentication: 'gcloud', maximumBytesBilled }
+    }))
+    const h = createHarness({ connections,
+      dialogChoice: { mode: 'fireAndForget', sequential: false, preflightDryRun: false, stopOnError: false, autoCombine: true }
+    })
+    const doc = h.docs.documents.openMultiQuery({ mode: 'same', provider: 'bigquery', sql: 'SELECT 1',
+      targets: connections.map(item => ({ connectionId: item.id, targetId: item.targetId, provider: 'bigquery', database: 'analytics', enabled: true }))
+    })
+    await executeMultiTab(doc.id, h.deps)
+    expect(h.executeMultiCalls[0]?.request.targets?.map(t => t.label)).toEqual(['analytics (Use Options)', 'analytics (10 GiB)'])
   })
 
   it('forwards effective executionTimeoutSeconds to MultiExecuteDialogRequest', async () => {

@@ -1752,8 +1752,7 @@ public static partial class DataFlowSchemaPropagator
 
                 if (unresolvedRef is not null)
                 {
-                    // Skip synthetic CountAll rows whose AggregationColumnId is "0"
-                    if (unresolvedRef == "0") continue;
+                    if (DataFlowComponentCatalog.IsCountAllPlaceholder(node.Kind, outCol, srcProp)) continue;
                     removedColumnsByLineageId.TryGetValue(unresolvedRef, out var removedSnap);
                     addChange(new SchemaPropagationChange(
                         ChangeId: BuildChangeId(node.Key, "agg-missing", colId, SchemaPropagationChangeKinds.BreakingRemovedColumn),

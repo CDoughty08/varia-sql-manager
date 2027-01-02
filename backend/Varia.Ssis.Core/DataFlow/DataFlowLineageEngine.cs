@@ -722,7 +722,8 @@ public static class DataFlowLineageEngine
 
                         // Explicit lineage reference properties (Data Conversion, Aggregate, Merge Join, Sort, Copy Column, SourceColumn)
                         var srcPropRaw = DataFlowComponentCatalog.GetFirstSourceLineagePropertyValue(outCol.UnknownElements);
-                        if (!string.IsNullOrWhiteSpace(srcPropRaw))
+                        if (!string.IsNullOrWhiteSpace(srcPropRaw)
+                            && !DataFlowComponentCatalog.IsCountAllPlaceholder(compMeta.Kind, outCol, srcPropRaw))
                         {
                             var srcLid = NormalizeLineagePropertyRef(srcPropRaw);
                             if (allArrivingOnComp.TryGetValue(srcLid, out var upCol))

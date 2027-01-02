@@ -1024,12 +1024,14 @@ internal static class SsisCoreAuditChecks
         check(dtoEq.Diagnostics.Count == 0 && Equals(dtoEq.Value?.RawValue, true),
             "P1-53: DT_DBTIMESTAMPOFFSET compares timezone-adjusted instants (12:00+02:00 == 10:00+00:00)");
 
-        // 3. Native ulong bitwise ops for DT_UI8 with high bit set, and NULL(DT_UI8) | 1 preserves DT_UI8 (not DT_NUMERIC)
+        // 3. SSIS 17 preserves the high bit and typed NULL with unsigned operands, but rejects signed literals.
         var u64Bit = SsisExpressionEngine.Evaluate("@[User::HighU64] | (DT_UI8)2", ctx);
-        var u64NullBit = SsisExpressionEngine.Evaluate("NULL(DT_UI8) | 1", ctx);
+        var u64NullBit = SsisExpressionEngine.Evaluate("NULL(DT_UI8) | (DT_UI8)1", ctx);
         check(u64Bit.Diagnostics.Count == 0 && u64Bit.Value is { DataType.Kind: SsisDataTypeKind.UI8, RawValue: 0x8000_0000_0000_0003UL }
             && u64NullBit.Diagnostics.Count == 0 && u64NullBit.Value is { DataType.Kind: SsisDataTypeKind.UI8, IsNull: true },
-            "P1-53: DT_UI8 bitwise OR preserves high bit natively and NULL(DT_UI8) | 1 returns NULL(DT_UI8) rather than DT_NUMERIC");
+            "P1-53: DT_UI8 bitwise OR preserves the high bit and a typed NULL");
+        check(SsisExpressionEngine.Evaluate("NULL(DT_UI8) | 1", ctx).Diagnostics.Count > 0,
+            "SSIS rejects mixed signed and DT_UI8 bitwise operands even for NULL");
 
         // 4. ROUND with int.MinValue does not throw DivideByZeroException or OverflowException
         var roundMin = SsisExpressionEngine.Evaluate("ROUND(123.45, -2147483648L)", ctx);
@@ -1038,8 +1040,11 @@ internal static class SsisCoreAuditChecks
 
         // 5. DATEDIFF("wk", 0001-01-01, 0001-01-08) does not throw ArgumentOutOfRangeException
         var diffWk = SsisExpressionEngine.Evaluate("DATEDIFF(\"wk\", (DT_DBDATE)\"0001-01-01\", (DT_DBDATE)\"0001-01-08\")", ctx);
-        check(diffWk.Diagnostics.Count == 0 && Equals(diffWk.Value?.RawValue, 1),
-            "P1-53: DATEDIFF(\"wk\", 0001-01-01, 0001-01-08) avoids year-0001 underflow");
+        check(!diffWk.Valid && diffWk.Diagnostics.Any(d => d.Code == SsisExpressionDiagnosticCodes.ArithmeticOverflow),
+            "P1-53: DATEDIFF reports an out-of-range date without throwing on year 0001");
+        var firstWeek = SsisExpressionEngine.Evaluate("DATEDIFF(\"wk\", (DT_DBDATE)\"1753-01-01\", (DT_DBDATE)\"1753-01-08\")", ctx);
+        check(firstWeek.Valid && Equals(firstWeek.Value?.RawValue, 1),
+            "P1-53: DATEDIFF counts the first week of the SQL datetime range");
 
         // 6. DATEADD("qq", int.MaxValue, ...) returns structured overflow diagnostic (never unhandled OverflowException)
         var addOverflow = SsisExpressionEngine.Evaluate("DATEADD(\"qq\", 2147483647, (DT_DBTIMESTAMP)\"2026-01-01 00:00:00\")", ctx);

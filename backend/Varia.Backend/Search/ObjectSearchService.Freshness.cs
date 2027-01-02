@@ -1027,8 +1027,7 @@ internal sealed partial class ObjectSearchService
             // Cold Listing is loaded outside coordinator/total/SqlConnection in CheckOneAsync (no hold-and-wait).
             if (held.Extra.IsEmpty)
                 return held.DiskCopy == IndexDiskCopy.Saved && Store.Saves ? "load-listing" : "whole";
-            var entryCount = held.Table.Count > 0 ? held.Table.Count : held.Stub.Objects;
-            if (SqlListing.View(held.Extra, entryCount) is not { } listing) return "whole";
+            if (SqlListing.View(held.Extra, held.SearchableEntries) is not { } listing) return "whole";
             var rows = await ListingAsync(connection, database, perDatabase, selective.Token, addBytes =>
             {
                 var ok = lease is not null ? lease.TryChargeBudget(addBytes, 0, allowOutgrow: true) : budget.TryTake(addBytes, 0);

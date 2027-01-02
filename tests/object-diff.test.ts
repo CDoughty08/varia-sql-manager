@@ -398,6 +398,9 @@ describe('ObjectDiffService IndexLookup matching & Quick-Picker', () => {
     // Other connected server (sql-stage) ranks first; same-server different DB (SalesArchive) ranks second; source (prod/Sales) is excluded.
     expect(items[0]).toMatchObject({ connectionId: stage.id, serverLabel: 'sql-stage', environment: 'Staging', database: 'Sales', displayName: 'dbo.Orders' })
     expect(items[1]).toMatchObject({ connectionId: prod.id, serverLabel: 'sql-prod', database: 'SalesArchive', displayName: 'dbo.Orders' })
+    const sameServer = createHarness([{ ...prod, login: 'reader' }, { ...prod, id: stage.id, login: 'owner' }], { languageLookup, explorerSearch: undefined })
+    const matches = await sameServer.service.findSameObjectMatches(left)
+    expect(matches.items.map(item => item.serverLabel)).toEqual(['sql-prod (owner)', 'sql-prod (reader)'])
   })
 
   it('finds same-name BigQuery objects across projects via language.lookup jump mode and allows searching arbitrary objects', async () => {

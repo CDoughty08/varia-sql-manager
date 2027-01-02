@@ -928,7 +928,10 @@ public sealed class SsisExecutionRuntimeState : IAsyncDisposable
                     Convert.ToString(value, CultureInfo.InvariantCulture) ?? string.Empty,
                 SsisDataTypeKind.Date or SsisDataTypeKind.DbDate or SsisDataTypeKind.DbTimestamp
                     or SsisDataTypeKind.DbTimestamp2 or SsisDataTypeKind.FileTime =>
-                    value is DateTime dt ? dt : DateTime.Parse(Convert.ToString(value, CultureInfo.InvariantCulture)!, CultureInfo.InvariantCulture),
+                    value is DateTime dt ? dt :
+                    value is DateTimeOffset dto ? dto.UtcDateTime :
+                    SsisValue.TryParseDesignValue(Convert.ToString(value, CultureInfo.InvariantCulture), targetType, out var parsed)
+                        ? parsed.RawValue : throw new FormatException("Invalid SSIS date value."),
                 SsisDataTypeKind.Guid => value is Guid g ? g : Guid.Parse(Convert.ToString(value, CultureInfo.InvariantCulture)!),
                 _ => value,
             };
@@ -957,7 +960,7 @@ public sealed class SsisExecutionRuntimeState : IAsyncDisposable
         double => SsisDataType.R8,
         decimal => SsisDataType.Decimal(4),
         System.Data.SqlTypes.SqlDecimal sd => SsisDataType.Numeric(sd.Precision, sd.Scale),
-        DateTime => SsisDataType.DbTimestamp,
+        DateTime => SsisDataType.Date,
         Guid => SsisDataType.Guid,
         string => SsisDataType.Wstr(4000),
         _ => SsisDataType.Unknown,

@@ -268,6 +268,9 @@ describe('IndexCompletionService', () => {
     const complete = () => f.completeAt(tab.id, 'SELECT zebracrossing;\nSELECT zeb|')
     expect(monacoOrder((await complete()).suggestions, 'zeb')).not.toContain('zebracrossing')
     mode = 'currentDocument'
+    const keyword = await f.completeAt(tab.id, '-- Selected things\nsel|')
+    expect(monacoOrder(keyword.suggestions, 'sel')[0]).toBe('SELECT')
+    expect(keyword.suggestions.some(item => labelText(item.label) === 'Selected')).toBe(false)
     const current = await complete()
     expect(monacoOrder(current.suggestions, 'zeb')).toContain('zebracrossing')
     expect(current.suggestions.some(s => labelText(s.label) === 'zebraGoogle')).toBe(false)

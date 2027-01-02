@@ -5,6 +5,7 @@ import { targetServerName, type ConnectionTarget } from '../../shared/connection
 import { environmentPreset } from '../../shared/environments'
 import type { ProviderId } from '../../shared/providers'
 import type { MultiDocumentTarget, QueryTab } from './documents'
+import { connectionLabels } from './connection-labels'
 import { modalOpen } from './core/modal'
 import { requestFrame, watchCovered, watchModals, windows } from './core/windows'
 import { useServiceSnapshot, useWorkbench } from './core/WorkbenchContext'
@@ -92,6 +93,7 @@ export function resolveMultiTargets(
   connections: readonly LiveConnection[],
   rememberedTargets: readonly ConnectionTarget[]
 ): ResolvedTargetVisual[] {
+  const labels = connectionLabels(connections)
   return (tab.multiTargets ?? []).map(target => {
     const attached = target.connectionId
       ? connections.find(item => item.id === target.connectionId)
@@ -103,7 +105,7 @@ export function resolveMultiTargets(
     const live = isLiveConnection(attached)
     const host = (remembered ? targetServerName(remembered.options) : undefined) ?? matched?.server ?? target.lastServer
     const displayName = remembered?.details.displayName ?? matched?.displayName
-    const name = displayName || host || (target.provider === 'bigquery' ? 'BigQuery project' : 'SQL Server')
+    const name = (matched && labels.get(matched.id)?.shortLabel) || displayName || host || (target.provider === 'bigquery' ? 'BigQuery project' : 'SQL Server')
     const environment = remembered?.details.environment ?? matched?.options.environment
     const color = remembered?.details.color ?? matched?.color
     return { target, connection: attached, remembered, live, name, host, environment, color }
@@ -388,6 +390,7 @@ export default function MultiTargetPopover({ tabId, onActivate, onReconnectTarge
     const tabTargets = tab.multiTargets ?? []
     const matchedTargetIndices = new Set<number>()
     const result: PopoverRow[] = []
+    const labels = connectionLabels(connections)
 
     const eligibleLive = connections.filter(conn => {
       if (!isLiveConnection(conn)) return false
@@ -411,7 +414,7 @@ export default function MultiTargetPopover({ tabId, onActivate, onReconnectTarge
         connection: conn,
         target,
         targetIndex: targetIndex >= 0 ? targetIndex : undefined,
-        name: connectionDisplayName(conn),
+        name: labels.get(conn.id)?.shortLabel ?? connectionDisplayName(conn),
         host: conn.server,
         environment: conn.options.environment,
         color: conn.color,
@@ -428,7 +431,7 @@ export default function MultiTargetPopover({ tabId, onActivate, onReconnectTarge
         ?? (target.targetId ? connections.find(c => c.targetId === target.targetId) : undefined)
       const remembered = target.targetId ? rememberedTargets.find(item => item.id === target.targetId) : undefined
       const host = (remembered ? targetServerName(remembered.options) : undefined) ?? offlineConn?.server ?? target.lastServer
-      const name = remembered?.details.displayName ?? offlineConn?.displayName ?? host ?? (target.provider === 'bigquery' ? 'BigQuery project' : 'SQL Server')
+      const name = (offlineConn && labels.get(offlineConn.id)?.shortLabel) ?? remembered?.details.displayName ?? offlineConn?.displayName ?? host ?? (target.provider === 'bigquery' ? 'BigQuery project' : 'SQL Server')
       result.push({
         key: `offline:${index}:${target.targetId ?? target.lastServer ?? index}`,
         provider: target.provider,

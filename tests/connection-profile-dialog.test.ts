@@ -13,6 +13,7 @@ import type { ConnectionOptions, VariaApi } from '../src/shared/contracts'
 import { connectionDefaults, connectionKey } from '../src/shared/connections'
 import { connectionFolderLimits, connectionFolderMemberKey } from '../src/shared/connection-folders'
 import { connectionTargetOptions } from '../src/shared/connection-targets'
+import { ConnectionAuthenticationGuard } from '../src/main/connection-authentication'
 import { readyBackend, workbenchFixture } from './fixtures/workbench'
 import { deferred } from './fixtures/documents'
 import { acceptConnectionReceipt } from '../src/renderer/src/services/connection-receipts'
@@ -646,8 +647,8 @@ describe('Save and Test Connection', () => {
       details: { autoReconnect: 'inherit' as const }, expectedPrincipal: principal
     })
 
-    it('reconnects the single matching root and its attached tabs after a successful password retry', async () => {
-      const saved = sqlProfile(), target = restored()
+    it.each([true, false])('reconnects the matching root and its attached tabs after a successful password retry (resumeWanted %s)', async resumeWanted => {
+      const saved = sqlProfile(), target = { ...restored(), resumeWanted }
       let query = '', detached = ''
       const view = await mount(undefined, { profiles: [saved], beforeRender: workbench => {
         workbench.connectionTargets.restore({ version: 1, targets: [target] })
@@ -698,6 +699,46 @@ describe('Save and Test Connection', () => {
       expect(view.api.acceptConnectionRequest).not.toHaveBeenCalled()
     })
 
+    it.each(['typed', 'saved'] as const)('uses the original pinned server spelling and SID after a case-only edit (%s password)', async source => {
+      const target = restored(), saved = sqlProfile()
+      const prior = { ...target, options: { ...target.options, server: 'tcp:127.0.0.1,14522' } }
+      const profile = { ...saved, options: { ...saved.options, server: 'TCP:127.0.0.1,14522' } }
+      const workspace = { version: 1 as const, targets: [prior] }
+      const guard = new ConnectionAuthenticationGuard()
+      guard.restore(workspace)
+      const view = await mount(undefined, { profiles: [profile], savedPasswords: source === 'saved' ? [profile.id] : [],
+        beforeRender: workbench => { workbench.connectionTargets.restore(workspace) } })
+      await view.choose('Sql profile')
+      if (source === 'typed') await type(view, '#connect-password', 'typed')
+      await act(async () => view.button(source === 'typed' ? 'Update Credentials and Reconnect' : 'Connect').click())
+      const [sent, context] = view.api.connect.mock.calls[0]
+      expect(sent).toMatchObject({ server: prior.options.server })
+      expect(context).toMatchObject({ targetId: prior.id, credentialIntent: 'update-credentials', expectedPrincipal: principal })
+      expect(guard.prepare(sent, context)).toMatchObject({ targetId: prior.id, expectedPrincipal: principal })
+      expect(() => guard.prepare(profile.options, context)).toThrow('identity changed')
+      if (source === 'saved') expect(context).toMatchObject({ profileId: profile.id, remember: true })
+    })
+
+    it.each(['wanted', 'open tab', 'recent History', 'credential', 'last listed'] as const)('selects the best duplicate SQL root by %s', async priority => {
+      const saved = { ...sqlProfile(), lastConnected: '2026-11-01T12:00:00.000Z' }
+      const credential = { profileId: saved.id, revision: id(11) }
+      const first = { ...restored(), ...(priority === 'credential' ? { credential, resumeWanted: false } : {}),
+        ...(priority === 'recent History' ? { profileId: saved.id } : {}) }
+      const second = { ...restored(), id: id(51), resumeWanted: priority !== 'wanted' }
+      const view = await mount(undefined, { profiles: [saved], savedPasswords: priority === 'credential' ? [saved.id] : [], beforeRender: workbench => {
+        workbench.connectionTargets.restore({ version: 1, targets: [first, second] })
+        if (priority === 'wanted' || priority === 'open tab' || priority === 'credential')
+          workbench.documents.reopen({ name: 'query.sql', kind: 'sql', eol: 'lf', dirty: true, text: 'SELECT 1',
+            targetId: priority === 'open tab' ? first.id : second.id, attachWanted: true })
+      } })
+      await view.choose('Sql profile')
+      if (priority !== 'credential') await type(view, '#connect-password', 'typed')
+      await act(async () => view.button(priority === 'credential' ? 'Connect' : 'Update Credentials and Reconnect').click())
+      expect(view.api.connect.mock.calls[0][1]).toMatchObject({ targetId: priority === 'last listed' ? second.id : first.id, expectedPrincipal: principal })
+      if (priority === 'credential') expect(view.api.connect.mock.calls[0][1]?.credential).toEqual(credential)
+      expect(view.connectionTargets.getSnapshot()).toHaveLength(2)
+    })
+
     it('also sends the prior account for an explicitly submitted blank password', async () => {
       const target = restored(), view = await mount(undefined, { initial: sqlProfile().options, profiles: [], beforeRender: workbench => {
         workbench.connectionTargets.restore({ version: 1, targets: [target] })
@@ -707,11 +748,9 @@ describe('Save and Test Connection', () => {
     })
 
     it.each([
-      ['multiple roots', [restored(), { ...restored(), id: id(51) }]],
       ['another profile', [{ ...restored(), profileId: id(51) }]],
       ['a remembered credential', [{ ...restored(), credential: { profileId: id(51), revision: id(52) } }]],
       ['an unverified account', [{ ...restored(), expectedPrincipal: undefined }]],
-      ['an explicit disconnect', [{ ...restored(), resumeWanted: false }]],
       ['a hidden root', [{ ...restored(), inExplorer: false }]],
       ['another login', [{ ...restored(), options: { ...restored().options, username: 'writer' } }]],
       ['another database', [{ ...restored(), options: { ...restored().options, database: 'Sales' } }]],
@@ -1325,6 +1364,28 @@ describe('Save and Test Connection', () => {
     await act(async () => held.resolve(refused))
     expect(window.varia.discoverDatabases).toHaveBeenCalledTimes(1)
     expect(document.activeElement?.id).toBe('connect-password')
+  })
+
+  it('focuses the missing password on Reconnect, checking History before assuming it is missing', async () => {
+    const saved = sqlProfile(), initialTargetId = id(50)
+    const view = await mount(undefined, { initialTargetId, initial: saved.options, profiles: [saved] })
+    expect(document.activeElement?.id).toBe('connect-password')
+    await view.reopen(undefined, { initial: { ...saved.options, username: '' } })
+    expect(document.activeElement?.id).toBe('connect-server')
+    await view.reopen(undefined, { initial: { ...saved.options, server: '' } })
+    expect(document.activeElement?.id).toBe('connect-server')
+    const remembered = await mount(undefined, { initialTargetId, initial: saved.options, profiles: [saved], savedPasswords: [saved.id], holdLibrary: true })
+    expect(document.activeElement?.id).not.toBe('connect-password')
+    await remembered.releaseLibrary()
+    expect(document.activeElement?.id).toBe('connect-server')
+  })
+
+  it('keeps focus a person chose before Reconnect finished loading saved passwords', async () => {
+    const view = await mount(undefined, { initial: sqlProfile().options, initialTargetId: id(50), holdLibrary: true })
+    const login = view.host.querySelector<HTMLInputElement>('#connect-user')!
+    await act(async () => login.focus())
+    await view.releaseLibrary()
+    expect(document.activeElement).toBe(login)
   })
 
   it("opens on Password after a refused reconnect, and keeps the library's warning without the sentence the field shows", async () => {

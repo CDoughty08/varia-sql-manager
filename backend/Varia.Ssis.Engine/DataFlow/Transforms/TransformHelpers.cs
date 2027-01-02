@@ -30,8 +30,8 @@ internal sealed class RowExpressionScope
     public static SsisExpressionParseResult Parse(string expression, PipelineSchema inputSchema) =>
         SsisExpressionParser.Parse(expression, isInputColumn: inputSchema.HasUniqueColumnName);
 
-    public SsisExpressionEvaluationResult Evaluate(SsisExpressionParseResult compiled) =>
-        SsisExpressionEngine.EvaluateParsed(compiled, _ctx);
+    public SsisExpressionEvaluationResult Evaluate(SsisExpressionParseResult compiled, bool allowStringCastTruncation = false) =>
+        SsisExpressionEngine.EvaluateParsed(compiled, _ctx, allowStringCastTruncation: allowStringCastTruncation);
 
     private SsisExpressionVariableBinding? ResolveByName(string name)
     {

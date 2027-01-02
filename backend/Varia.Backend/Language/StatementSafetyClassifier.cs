@@ -359,6 +359,7 @@ internal static class StatementSafetyClassifier
             var safe = IsSafeSetCommand(setCmd);
             var labels = setCmd.Commands.Select(c => c switch
             {
+                GeneralSetCommand { CommandType: GeneralSetCommandType.ContextInfo } => "CONTEXT_INFO",
                 GeneralSetCommand g => g.CommandType.ToString().ToUpperInvariant(),
                 SetFipsFlaggerCommand => "FIPS_FLAGGER",
                 _ => "OPTION"
@@ -572,19 +573,29 @@ internal static class StatementSafetyClassifier
         {
             var target = FormatSchemaObject(alterDrop.SchemaObjectName);
             var isLocalTemp = IsLocalTempName(target);
-            return new ClassifiedStatement("destructiveDdl", "ALTER TABLE ... DROP", startLine, startCol, endLine, endCol, batchNumber,
+            var operation = alterDrop.AlterTableDropTableElements.FirstOrDefault()?.TableElementType switch
+            {
+                TableElementType.Column => "DROP COLUMN",
+                TableElementType.Constraint => "DROP CONSTRAINT",
+                TableElementType.Index => "DROP INDEX",
+                TableElementType.Period => "DROP PERIOD",
+                _ => "DROP"
+            };
+            var kind = $"ALTER TABLE {operation}";
+            return new ClassifiedStatement("destructiveDdl", kind, startLine, startCol, endLine, endCol, batchNumber,
                 TempOnly: isLocalTemp, ReadOnlyAllowed: false,
-                Summary: $"ALTER TABLE {target} DROP", TargetName: target,
-                ReadOnlyReason: "ALTER TABLE ... DROP is not allowed in Read-Only mode.");
+                Summary: $"ALTER TABLE {target} {operation}", TargetName: target,
+                ReadOnlyReason: $"{kind} is not allowed in Read-Only mode.");
         }
 
         if (stmt is AlterTableSwitchStatement alterSwitch)
         {
             var target = FormatSchemaObject(alterSwitch.SchemaObjectName);
-            return new ClassifiedStatement("destructiveDdl", "ALTER TABLE ... SWITCH", startLine, startCol, endLine, endCol, batchNumber,
+            var kind = alterSwitch.SourcePartitionNumber is null ? "ALTER TABLE SWITCH TO" : "ALTER TABLE SWITCH PARTITION";
+            return new ClassifiedStatement("destructiveDdl", kind, startLine, startCol, endLine, endCol, batchNumber,
                 TempOnly: false, ReadOnlyAllowed: false,
                 Summary: $"ALTER TABLE {target} SWITCH", TargetName: target,
-                ReadOnlyReason: "ALTER TABLE ... SWITCH is not allowed in Read-Only mode.");
+                ReadOnlyReason: $"{kind} is not allowed in Read-Only mode.");
         }
 
         if (stmt is AlterDatabaseStatement || stmt.GetType().Name.StartsWith("AlterDatabase", StringComparison.Ordinal))
@@ -935,8 +946,38 @@ internal static class StatementSafetyClassifier
 
     private static string FormatStatementType(TSqlFragment stmt)
     {
-        if (stmt is EnableDisableTriggerStatement trigger)
-            return trigger.TriggerEnforcement == TriggerEnforcement.Enable ? "ENABLE TRIGGER" : "DISABLE TRIGGER";
+        // Use parsed options so the label includes only SQL keywords, never names or literal values.
+        switch (stmt)
+        {
+            case EnableDisableTriggerStatement trigger:
+                return trigger.TriggerEnforcement == TriggerEnforcement.Enable ? "ENABLE TRIGGER" : "DISABLE TRIGGER";
+            case AlterTableAddTableElementStatement: return "ALTER TABLE ADD";
+            case AlterTableConstraintModificationStatement constraint:
+                return constraint.ConstraintEnforcement == ConstraintEnforcement.Check
+                    ? "ALTER TABLE CHECK CONSTRAINT" : "ALTER TABLE NOCHECK CONSTRAINT";
+            case AlterTableTriggerModificationStatement toggle:
+                return toggle.TriggerEnforcement == TriggerEnforcement.Enable
+                    ? "ALTER TABLE ENABLE TRIGGER" : "ALTER TABLE DISABLE TRIGGER";
+            case AlterLoginEnableDisableStatement login: return login.IsEnable ? "ALTER LOGIN ENABLE" : "ALTER LOGIN DISABLE";
+            case CreateColumnStoreIndexStatement index:
+                return index.Clustered switch
+                {
+                    true => "CREATE CLUSTERED COLUMNSTORE INDEX",
+                    false => "CREATE NONCLUSTERED COLUMNSTORE INDEX",
+                    null => "CREATE COLUMNSTORE INDEX"
+                };
+            case WaitForStatement wait:
+                return wait.WaitForOption switch
+                {
+                    WaitForOption.Delay => "WAITFOR DELAY",
+                    WaitForOption.Time => "WAITFOR TIME",
+                    _ => "WAITFOR"
+                };
+            case WriteTextStatement: return "WRITETEXT";
+            case ReadTextStatement: return "READTEXT";
+            case UpdateTextStatement: return "UPDATETEXT";
+            case SetIdentityInsertStatement: return "SET IDENTITY_INSERT";
+        }
         var name = stmt.GetType().Name;
         return StatementWords(name.EndsWith("Statement", StringComparison.Ordinal) ? name[..^"Statement".Length] : name);
     }
