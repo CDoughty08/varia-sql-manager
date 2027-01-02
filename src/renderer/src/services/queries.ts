@@ -989,7 +989,10 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     // An earlier probe must never clear a session a newer execution just opened on the same connection.
     if (version !== this.executionVersion(tabId) || session !== this.getSnapshot()[tabId]?.session) return
     if (!response.ok) {
-      if (sessionGone.has(response.code)) this.sessionEnded(tabId)
+      if (sessionGone.has(response.code)) {
+        if (reason !== 'databaseAction') this.addSessionMessage(tabId, response.error, 'error', true)
+        this.sessionEnded(tabId)
+      }
       if (reason === 'databaseAction' && session && (response.code === 'SESSION_LOST' || response.code === 'SESSION_CLOSED')) {
         this.documents.update(tabId, { sessionNotice: 'lost' })
         this.addSessionMessage(tabId, 'This SQL session was closed. Any open transaction was rolled back.')
@@ -1043,6 +1046,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     const current = this.getSnapshot()[tabId]
     const prevTxn = current?.transaction?.connectionId === connectionId ? current.transaction : undefined
     if (prevTxn?.actionInFlight) return undefined
+    const version = this.executionVersion(tabId)
     const pendingTxn: TransactionIndicatorState = prevTxn
       ? { ...prevTxn, actionInFlight: action, actionError: undefined }
       : { connectionId, tranCount: 0, tranState: 'unknown', xactState: 'unknown', actionInFlight: action }
@@ -1064,7 +1068,10 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     const after = this.getSnapshot()[tabId]
     if (!response.ok) {
       if (sessionGone.has(response.code)) {
-        this.sessionEnded(tabId)
+        // The chip disappears with the session. Keep the server's exact commit outcome in Messages,
+        // even when a newer execution has already replaced the session that failed.
+        this.addSessionMessage(tabId, response.error, 'error', true)
+        if (version === this.executionVersion(tabId) || after?.transaction === pendingTxn) this.sessionEnded(tabId)
         return response.error
       }
       if (after?.transaction) {
