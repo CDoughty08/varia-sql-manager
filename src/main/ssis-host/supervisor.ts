@@ -418,6 +418,8 @@ export class SsisHostSupervisor {
   private readonly fileExists: (path: string) => boolean
   private readonly listeners = new Set<(state: SsisHostState) => void>()
   private readonly retiring = new Set<Promise<void>>()
+  private readonly isolatedRuns = new Set<SsisHostSupervisor>()
+  private runOwner?: SsisHostSupervisor
 
   private connection: SsisHostConnection | undefined
   private activeBand: SsisHostTargetBand | undefined
@@ -446,8 +448,29 @@ export class SsisHostSupervisor {
     this.yieldTurn = deps.yieldTurn ?? (callback => { setImmediate(callback) })
     this.fileExists = deps.exists ?? existsSync
     this.snapshot = this.supported ? { status: 'standby' } : { status: 'unsupported', reason: 'windows-only' }
-    deps.power?.on('suspend', () => { this.suspended = true })
-    deps.power?.on('resume', () => { this.suspended = false; this.windowStart = this.clock.now() })
+    deps.power?.on('suspend', () => this.setSuspended(true))
+    deps.power?.on('resume', () => this.setSuspended(false))
+  }
+
+  private setSuspended(suspended: boolean): void {
+    this.suspended = suspended
+    if (!suspended) this.windowStart = this.clock.now()
+    for (const run of this.isolatedRuns) run.setSuspended(suspended)
+  }
+
+  /**
+   * ManagedDTS caches VSTA assemblies by project name for the lifetime of its process.
+   * A script can also mutate process-wide settings. Pin one disposable host to the run
+   * without restarting an editor or another run on the shared Windows host.
+   */
+  createIsolatedExecutionHost(): SsisHostSupervisor | undefined {
+    if (this.closing || this.crossPlatform || !this.supported || this.runOwner) return undefined
+    // Forward power events instead of registering permanent Electron listeners per run.
+    const run = new SsisHostSupervisor(this.spec, { ...this.deps, power: undefined })
+    run.runOwner = this
+    run.suspended = this.suspended
+    this.isolatedRuns.add(run)
+    return run
   }
 
   get supported(): boolean { return (this.crossPlatform || this.platform === 'win32') && this.spec !== undefined }
@@ -795,7 +818,7 @@ export class SsisHostSupervisor {
   async reset(): Promise<void> {
     if (!this.supported || this.closing) return
     const genBefore = this.generation
-    await this.retireActive('reload')
+    await Promise.all([this.retireActive('reload'), ...Array.from(this.isolatedRuns, run => run.stop())])
     if (!this.closing && !this.connection && this.generation === genBefore && this.snapshot.status !== 'failed') {
       this.setState({ status: 'standby' })
     }
@@ -803,7 +826,7 @@ export class SsisHostSupervisor {
 
   /** Permanently stops Varia.SsisHost (idempotent; safe to call when Standby/never spawned or on non-Windows). */
   stop(): Promise<void> {
-    return this.stopping ??= this.stopNow()
+    return this.stopping ??= this.stopNow().finally(() => this.runOwner?.isolatedRuns.delete(this))
   }
 
   private async stopNow(): Promise<void> {
@@ -815,7 +838,7 @@ export class SsisHostSupervisor {
     this.stopWatchdog()
     if (this.supported && this.snapshot.status !== 'stopped') this.setState({ status: 'stopped' })
     const error = new SsisHostError('HOST_UNAVAILABLE', ssisHostSentences.closing)
-    await Promise.all([previous?.close(undefined, error), ...this.retiring])
+    await Promise.all([previous?.close(undefined, error), ...this.retiring, ...Array.from(this.isolatedRuns, run => run.stop())])
   }
 
   private async retireActive(reason: string): Promise<void> {

@@ -35,6 +35,7 @@ export const ssisSaveConnectionSchema = z.object({
   delayValidation: z.boolean(),
   retainSameConnection: z.boolean(),
   connectionString: z.string().max(ssisConnectionLimits.maxConnectionStringChars),
+  httpServerUserName: z.string().max(512).optional(),
   clearPassword: z.boolean().optional(),
   secretSlotOwnerId: z.string().min(1).max(ssisStudioLimits.maxSecretSlotKeyChars).optional(),
   propertyExpressions: z.array(propertyExpressionSchema).max(ssisConnectionLimits.maxExpressionsPerConnection),
