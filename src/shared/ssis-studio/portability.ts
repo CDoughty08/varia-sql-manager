@@ -85,11 +85,16 @@ export interface SsisExecutionTargetDescriptor {
   readonly capabilities: SsisExecutionTargetCapabilities
 }
 
-export interface SsisExecutionTargetsSnapshot {
+export interface SsisExecutionTargetSelection {
   /** User selection (`'auto'` or a concrete provider `targetId`). */
   readonly selectedTargetId: string
   /** Concrete resolved `targetId` currently active (or `null` if no available provider). */
   readonly resolvedTargetId: string | null
+}
+
+export interface SsisExecutionTargetsSnapshot extends SsisExecutionTargetSelection {
+  /** All open owners share the capability list, but each Run Bar follows its own solution. */
+  readonly solutionTargets?: readonly (SsisExecutionTargetSelection & { readonly solutionId: string })[]
   readonly targets: readonly SsisExecutionTargetDescriptor[]
 }
 

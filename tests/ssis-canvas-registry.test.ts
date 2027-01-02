@@ -7,6 +7,7 @@ import { windows } from '../src/renderer/src/core/windows'
 import {
   activateSsisCanvasController,
   getSsisCanvasController,
+  hasSsisDataViewerFindHandler,
   registerSsisCanvasController,
   registerSsisDataViewerFindHandler,
   triggerSsisDataViewerFind,
@@ -100,6 +101,24 @@ describe('ssis-canvas-registry cross-realm focus, explicit packageId isolation, 
 
     expect(getSsisCanvasController('pkg-a')).toBe(pkgA)
     expect(getSsisCanvasController('pkg-nonexistent')).toBeUndefined()
+  })
+
+  it('does not offer Find for a hidden or detached viewer behind the solution overview (UI-771)', () => {
+    const panel = document.createElement('div')
+    const grid = document.createElement('div')
+    panel.append(grid)
+    document.body.append(panel)
+    const find = vi.fn()
+    cleanups.push(registerSsisDataViewerFindHandler(find, { packageId: 'pkg', element: grid }), () => panel.remove())
+    expect(hasSsisDataViewerFindHandler()).toBe(true)
+    panel.hidden = true
+    expect(hasSsisDataViewerFindHandler()).toBe(false)
+    triggerSsisDataViewerFind()
+    panel.hidden = false
+    triggerSsisDataViewerFind()
+    grid.remove()
+    expect(hasSsisDataViewerFindHandler()).toBe(false)
+    expect(find).toHaveBeenCalledTimes(1)
   })
 
   it('keys DataViewerFindHandler per (packageId, window) so popout and Main packages never clobber each other', async () => {
