@@ -141,6 +141,7 @@ function createFixture(options: {
           return {
             state: 'ready',
             path: [...request.path],
+            object: { name: 'orders', kind: 'bqTable', detailed: true },
             truncated: false,
             items: [
               { name: 'id', kind: 'bqColumn', type: 'INT64', nullable: false },
@@ -294,6 +295,30 @@ describe('IndexCompletionService', () => {
     const operators = await labels('FROM orders |> |')
     expect(operators).toContain('EXTEND')
     for (const name of ['orders', 'id', 'COUNT']) expect(operators).not.toContain(name)
+  })
+
+  it('uses only visible GoogleSQL stage outputs and loop records in the editor list', async () => {
+    const f = createFixture()
+    const tab = f.documents.create('pipe.sql', '', 'sales', bqConnId)
+    const labels = async (sql: string) => (await f.completeAt(tab.id, sql)).suggestions.map(item => labelText(item.label))
+    const pipe = 'FROM sales.orders |> '
+    const aggregate = await labels(pipe + 'AGGREGATE COUNT(*) AS cnt |> SELECT |')
+    expect(aggregate).toContain('cnt')
+    expect(aggregate).not.toContain('customer')
+    expect(aggregate).not.toContain('id')
+    const dropped = await labels(pipe + 'DROP id |> SELECT |')
+    expect(dropped).toContain('customer')
+    expect(dropped).not.toContain('id')
+    const projected = await labels(pipe + 'SELECT id AS k |> SELECT |')
+    expect(projected).toContain('k')
+    expect(projected).not.toContain('id')
+    const totals = await labels(pipe + 'CALL sales.order_totals() |> SELECT |')
+    expect(totals).not.toContain('customer')
+    expect(totals).not.toContain('id')
+    expect(await labels(pipe + 'SELECT i|d AS k |> DROP id')).toContain('id')
+    expect(await labels(pipe + 'AS zed |> SELECT zed.|')).toEqual(expect.arrayContaining(['id', 'customer']))
+    expect(await labels('WITH a AS (' + pipe + 'EXTEND id+1 AS nxt) SELECT nx| FROM a')).toContain('nxt')
+    expect(await labels('FOR rec IN (SELECT 1 AS n) DO SELECT re|')).toContain('rec')
   })
 
   it('emits structured CompletionItemLabel without label.detail (F5)', async () => {

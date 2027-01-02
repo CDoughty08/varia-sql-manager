@@ -272,7 +272,8 @@ public static partial class ExternalizedScriptStore
         string? role = null,
         IReadOnlyList<ScriptNuGetPackageRef>? initialPackages = null,
         IReadOnlyList<ScriptSharedLibraryRef>? initialSharedLibraries = null,
-        bool stripSourceBinaries = true)
+        bool stripSourceBinaries = true,
+        Action? beforePackageRewrite = null)
     {
         ArgumentNullException.ThrowIfNull(package);
         ArgumentException.ThrowIfNullOrWhiteSpace(targetId);
@@ -376,6 +377,12 @@ public static partial class ExternalizedScriptStore
         var created = false;
         var extracted = false;
         SsisScriptManifest effectiveManifest;
+
+        // Discover the need for a package rewrite before touching sources or the sidecar.
+        var stripped = stripSourceBinaries
+            && (isComponent ? ScriptComponentCodec.StripBinaries(comp!) : ScriptTaskProjectCodec.StripBinaries(exec!));
+        packageModified |= stripped;
+        if (packageModified) beforePackageRewrite?.Invoke();
 
         if (alreadyExternalized && existingManifest is not null)
         {
@@ -488,13 +495,6 @@ public static partial class ExternalizedScriptStore
             var manifestPath = SsisPathGuard.ResolveContainedPath(scriptDir, SsisScriptManifest.FileName);
             WriteUtf8Atomic(manifestPath, serializedManifest);
             written.Add(SsisScriptManifest.FileName);
-        }
-
-        var stripped = stripSourceBinaries
-            && (isComponent ? ScriptComponentCodec.StripBinaries(comp!) : ScriptTaskProjectCodec.StripBinaries(exec!));
-        if (stripped)
-        {
-            packageModified = true;
         }
 
         sidecar.Scripts[bindingKey] = new VariaScriptBinding(
@@ -782,7 +782,8 @@ public static partial class ExternalizedScriptStore
         string packagePath,
         DtsxPackage package,
         string targetId,
-        string sharedSourcePath)
+        string sharedSourcePath,
+        Action? beforePackageRewrite = null)
     {
         ArgumentNullException.ThrowIfNull(package);
         ArgumentException.ThrowIfNullOrWhiteSpace(targetId);
@@ -845,6 +846,7 @@ public static partial class ExternalizedScriptStore
             bindingKey = ResolveBindingKey(sidecar, targetId, task.DtsId, task.RefId, vstaProjectName);
         }
 
+        if (packageModified) beforePackageRewrite?.Invoke();
         sidecar.Scripts.TryGetValue(bindingKey, out var existingBinding);
         sidecar.Scripts[bindingKey] = new VariaScriptBinding(
             Kind: expectedKind,
@@ -882,7 +884,8 @@ public static partial class ExternalizedScriptStore
         DtsxPackage package,
         string targetId,
         string sharedName,
-        bool removeLocalFolder = false)
+        bool removeLocalFolder = false,
+        Action? beforePackageRewrite = null)
     {
         ArgumentNullException.ThrowIfNull(package);
         ArgumentException.ThrowIfNullOrWhiteSpace(targetId);
@@ -987,6 +990,7 @@ public static partial class ExternalizedScriptStore
         sharedManifest.SharedLibraries.AddRange(sourceManifest.SharedLibraries);
 
         var serializedSharedManifest = SsisScriptManifestSerializer.Write(sharedManifest);
+        if (packageModified) beforePackageRewrite?.Invoke();
 
         var copiedFiles = new List<string>();
         var createdNewDir = false;
@@ -1084,7 +1088,8 @@ public static partial class ExternalizedScriptStore
         string targetId,
         SsisTargetServerVersion targetServerVersion = SsisTargetServerVersion.SqlServer2022,
         string? explicitSourcePath = null,
-        bool stripSourceBinaries = true)
+        bool stripSourceBinaries = true,
+        Action? beforePackageRewrite = null)
     {
         ArgumentNullException.ThrowIfNull(package);
         ArgumentException.ThrowIfNullOrWhiteSpace(targetId);
@@ -1110,6 +1115,8 @@ public static partial class ExternalizedScriptStore
                 comp.Name);
 
             var scriptDir = ResolveScriptFolder(canonicalRoot, sourcePath);
+            var stripped = stripSourceBinaries && ScriptComponentCodec.StripBinaries(comp);
+            if (stripped) beforePackageRewrite?.Invoke();
             Directory.CreateDirectory(scriptDir);
 
             var (_, existingManifest) = ProbeExternalManifest(canonicalRoot, sourcePath);
@@ -1171,8 +1178,6 @@ public static partial class ExternalizedScriptStore
                 written.Add(SsisScriptManifest.FileName);
             }
 
-            var stripped = stripSourceBinaries && ScriptComponentCodec.StripBinaries(comp);
-
             sidecar.Scripts[bindingKey] = new VariaScriptBinding(
                 Kind: "scriptComponent",
                 TargetId: bindingKey,
@@ -1205,6 +1210,8 @@ public static partial class ExternalizedScriptStore
                 task.ObjectName);
 
             var scriptDir = ResolveScriptFolder(canonicalRoot, sourcePath);
+            var stripped = stripSourceBinaries && ScriptTaskProjectCodec.StripBinaries(task);
+            if (stripped) beforePackageRewrite?.Invoke();
             Directory.CreateDirectory(scriptDir);
 
             var (_, existingManifest) = ProbeExternalManifest(canonicalRoot, sourcePath);
@@ -1253,8 +1260,6 @@ public static partial class ExternalizedScriptStore
                 WriteUtf8Atomic(manifestPath, SsisScriptManifestSerializer.Write(manifest));
                 written.Add(SsisScriptManifest.FileName);
             }
-
-            var stripped = stripSourceBinaries && ScriptTaskProjectCodec.StripBinaries(task);
 
             sidecar.Scripts[bindingKey] = new VariaScriptBinding(
                 Kind: "scriptTask",

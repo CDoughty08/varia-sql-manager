@@ -130,6 +130,7 @@ export class DockingGuides implements PositionResolver {
   private pendingEnd?: ReturnType<typeof setTimeout>
   private dragToken = 0
   private pendingDropToken?: number
+  private pendingPanelId?: string
   private startPoint = { x: 0, y: 0 }
   private snapshot?: WindowRectsSnapshot
   private snapshotPromise?: Promise<WindowRectsSnapshot | undefined>
@@ -146,7 +147,7 @@ export class DockingGuides implements PositionResolver {
   constructor(private api: DockviewApi, private root: HTMLElement, private failed: (error: unknown) => void,
     /** Moves the dragged panels into a new window at a screen point; false when they cannot go (the query editor). */
     private popOut: (ids: string[], at: { x: number; y: number }) => boolean = () => false,
-    private dragEnded: () => void = () => {},
+    private dragEnded: (unmovedPanel?: string) => void = () => {},
     private readonly crossWindow?: CrossWindowDragHost,
     workspace?: WorkspaceId,
     private readonly sizes?: DropSizes) {
@@ -477,6 +478,7 @@ export class DockingGuides implements PositionResolver {
             const settle = this.sizes?.hold(sourceIds, hit.position)
             const group = hit.edge ? this.api.addGroup({ direction: positionToDirection(hit.position) }) : target
             source.api.moveTo({ group, position: hit.edge ? 'center' : hit.position })
+            this.dropped = true
             settle?.()
             return
           }
@@ -490,13 +492,14 @@ export class DockingGuides implements PositionResolver {
               const inFlight = this.snapshotPromise
               const useOsCursor = this.useOsCursor
               const startPoint = { ...this.startPoint }
-              this.resetLocal()
+              this.pendingPanelId = 'panels' in source ? undefined : source.id
+              this.resetLocal(true)
               this.pendingDropToken = token
               handoffCrossWindow = true
               void this.finishCrossWindowDrop(cross, token, sourceIds, activeId, point, startPoint, useOsCursor, snapNow, inFlight)
               return
             }
-            this.popOut(sourceIds, screen)
+            this.dropped = this.popOut(sourceIds, screen)
           }
         }
       } catch (error) { this.failed(error) }
@@ -541,7 +544,7 @@ export class DockingGuides implements PositionResolver {
         ? fresh.cursor
         : pointerDipFromClient(sourceRect, point.x, point.y)
       // Released on the source window's own OS title bar / frame: cancel cleanly instead of spawning a new window.
-      if (contains(sourceRect.bounds, dip.x, dip.y)) return
+      if (contains(sourceRect.bounds, dip.x, dip.y)) { this.endHandoff(true); return }
       const dest = findTargetWindow(snap.windows, sourceRect.name, dip.x, dip.y)
       if (dest) {
         const client = clientFromPointerDip(dest, dip.x, dip.y)
@@ -552,7 +555,7 @@ export class DockingGuides implements PositionResolver {
     } catch (error) {
       this.failed(error)
     } finally {
-      if (this.pendingDropToken === token) this.pendingDropToken = undefined
+      if (this.pendingDropToken === token) this.endHandoff(false)
     }
   }
   /** A popout tab dragged over the window at a client point: the compass (or empty-root preview) shows over the target under it. */
@@ -590,8 +593,10 @@ export class DockingGuides implements PositionResolver {
   }
   /** The popout tab's drag left the window, or ended elsewhere. */
   dragLeave() { if (this.external) this.cancel() }
-  private resetLocal(): void {
+  private resetLocal(handoff = false): void {
     const active = !!this.source || this.external
+    const unmoved = !this.disposed && !handoff && !this.dropped && this.source && !('panels' in this.source)
+      ? this.source.id : undefined
     const remote = this.remoteTarget
     this.remoteTarget = undefined
     this.cancelMoveFrame()
@@ -607,16 +612,23 @@ export class DockingGuides implements PositionResolver {
     this.mixedDpiInFlight = false
     this.mixedDpiPending = false
     this.source = null; this.target = null; this.hideCompass(); this.layer.hidden = true; this.preview.hidden = true
-    if (active) {
-      try { this.dragEnded() } catch (error) { this.failed(error) }
+    if (active && !handoff) {
+      try { this.dragEnded(unmoved) } catch (error) { this.failed(error) }
     }
     if (remote) {
       try { this.crossWindow?.dragLeaveWindow(remote) } catch (error) { this.failed(error) }
     }
   }
+  private endHandoff(cancelled: boolean): void {
+    if (this.pendingDropToken === undefined) return
+    const panel = !this.disposed && cancelled ? this.pendingPanelId : undefined
+    this.pendingDropToken = undefined
+    this.pendingPanelId = undefined
+    try { this.dragEnded(panel) } catch (error) { this.failed(error) }
+  }
   private cancel = () => {
     this.dragToken++
-    this.pendingDropToken = undefined
+    this.endHandoff(true)
     this.resetLocal()
   }
   dispose() {

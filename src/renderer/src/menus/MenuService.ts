@@ -617,6 +617,7 @@ export class MenuService implements Disposable {
   }
   private async runChosen(id: CommandId, args: CommandArgs | undefined, title?: string): Promise<boolean> {
     const revision = ++this.tabCommand
+    const input = windows.inputRevision
     let before = this.chosenTab
     this.chosenTab = undefined
     const { commands } = this.options
@@ -633,8 +634,9 @@ export class MenuService implements Disposable {
     } finally {
       if (before?.tab && revision === this.tabCommand && !this.ownsKeyboard() && !this.options.modalOpen()) {
         const { element } = before.tab, page = element.ownerDocument, active = page.activeElement
-        // Pin can replace the tab, leaving the page focused. A command or a later press may have taken focus elsewhere.
-        if (page === windows.activeDocument() && (!active || active === page.body || element.contains(active))) this.giveBack(before)
+        // Dockview may focus the newly shown tab when the menu's tab disappears.
+        if (page === windows.activeDocument() && (!active || active === page.body || element.contains(active)
+          || (input === windows.inputRevision && active.matches('.dv-tab[data-document-tab]')))) this.giveBack(before)
       }
     }
   }
@@ -668,7 +670,8 @@ export class MenuService implements Disposable {
       this.options.focus.restore(focus)
       if (!tab || this.options.modalOpen()) return
       const now = this.options.focus.capture()
-      if (now !== undefined && (now === focus || !tab.element.contains(now as Node))) return
+      if (now !== undefined && (now === focus || (!tab.element.contains(now as Node)
+        && !(isElement(now) && now.matches('.dv-tab[data-document-tab]'))))) return
       this.options.focusBeside?.(tab)
       // A document that takes the focus a frame later: the tab must not hold it meanwhile.
       if (isElement(now) && this.options.focus.capture() === now) now.blur()

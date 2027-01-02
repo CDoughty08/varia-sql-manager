@@ -1460,6 +1460,7 @@ internal sealed class SavePackageGraphHandler(SsisStudioWorkspaceState state) : 
 
         // Preserve Mixed-Team <DTS:DesignTimeProperties> unless Clean-Git mode is explicitly requested.
         var saveMode = args.CleanGitMode == true ? DtsxSaveMode.CleanGit : DtsxSaveMode.MixedTeam;
+        SsisConnectionSecretHelper.RequirePackagePasswordRemovalConfirmation(canonicalRoot, resolvedPkg, package, args.ConfirmedPasswordRemoval);
         var xml = DtsxSerializer.Write(package, saveMode);
 
         if (SsisProjectInspector.RequiresPassword(package.ProtectionLevel))

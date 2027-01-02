@@ -346,7 +346,7 @@ export function registerSsisStudioIpc(deps: SsisStudioIpcDeps): { readonly deplo
 
   register('varia:ssis-studio-save-package-variables', async arg => {
     const input = ssisSavePackageVariablesSchema.parse(arg)
-    return session.savePackageVariables(input)
+    return withPasswordRemovalConfirmation(deps.confirmPasswordRemoval, names => session.savePackageVariables(input, names))
   }, 'Could not save package variables.')
 
   register('varia:ssis-studio-evaluate-expression', async arg => {
@@ -371,7 +371,7 @@ export function registerSsisStudioIpc(deps: SsisStudioIpcDeps): { readonly deplo
 
   register('varia:ssis-studio-save-package-properties', async arg => {
     const input = ssisSavePackagePropertiesSchema.parse(arg)
-    return session.savePackageProperties(input)
+    return withPasswordRemovalConfirmation(deps.confirmPasswordRemoval, names => session.savePackageProperties(input, names))
   }, 'Could not save SSIS package properties.')
 
   register('varia:ssis-studio-cancel', arg => {
@@ -479,14 +479,15 @@ export function registerSsisStudioIpc(deps: SsisStudioIpcDeps): { readonly deplo
   register('varia:ssis-studio-scripts-detach', async arg => {
     const input = ssisScriptDetachSchema.parse(arg)
     const { rootPath, packagePath, targetServerVersion } = await resolvePackageContainedPath(input.projectId, input.packageId)
-    const detached = await session.invokeBackend('ssisStudio.scripts.detach', {
+    const detached = await withPasswordRemovalConfirmation(deps.confirmPasswordRemoval, confirmedPasswordRemoval => session.invokeBackend('ssisStudio.scripts.detach', {
+      ...(confirmedPasswordRemoval ? { confirmedPasswordRemoval } : {}),
       rootPath,
       packagePath,
       targetId: input.targetId,
       ...(targetServerVersion ? { targetServerVersion } : {}),
       ...(input.writeUpdatedPackage !== undefined ? { writeUpdatedPackage: input.writeUpdatedPackage } : {}),
       ...(input.cleanGitMode !== undefined ? { cleanGitMode: input.cleanGitMode } : {})
-    })
+    }))
     await session.refreshAfterScriptMutation(input.projectId).catch(() => {})
     return detached
   }, 'Could not detach linked shared script to a local copy.')
@@ -511,7 +512,8 @@ export function registerSsisStudioIpc(deps: SsisStudioIpcDeps): { readonly deplo
   register('varia:ssis-studio-scripts-ensure-externalized', async arg => {
     const input = ssisScriptEnsureExternalizedSchema.parse(arg)
     const resolved = session.resolveScriptPackageTarget(input.packageId, input.projectId)
-    const result = await session.invokeBackend('ssisStudio.scripts.ensureExternalized', {
+    const result = await withPasswordRemovalConfirmation(deps.confirmPasswordRemoval, confirmedPasswordRemoval => session.invokeBackend('ssisStudio.scripts.ensureExternalized', {
+      ...(confirmedPasswordRemoval ? { confirmedPasswordRemoval } : {}),
       rootPath: resolved.rootPath,
       packagePath: resolved.packagePath,
       targetId: input.targetId,
@@ -524,7 +526,7 @@ export function registerSsisStudioIpc(deps: SsisStudioIpcDeps): { readonly deplo
       ...(input.cleanGitMode !== undefined ? { cleanGitMode: input.cleanGitMode } : {}),
       ...(resolved.solutionSessionId ? { solutionSessionId: resolved.solutionSessionId } : {}),
       ...(resolved.projectKey ? { projectKey: resolved.projectKey } : {})
-    })
+    }))
     await session.refreshAfterScriptMutation(resolved.projectId).catch(() => {})
     return result
   }, 'Could not externalize SSIS script.')
@@ -532,7 +534,8 @@ export function registerSsisStudioIpc(deps: SsisStudioIpcDeps): { readonly deplo
   register('varia:ssis-studio-scripts-update-config', async arg => {
     const input = ssisScriptUpdateConfigSchema.parse(arg)
     const resolved = session.resolveScriptPackageTarget(input.packageId, input.projectId)
-    return session.invokeBackend('ssisStudio.scripts.updateConfig', {
+    return withPasswordRemovalConfirmation(deps.confirmPasswordRemoval, confirmedPasswordRemoval => session.invokeBackend('ssisStudio.scripts.updateConfig', {
+      ...(confirmedPasswordRemoval ? { confirmedPasswordRemoval } : {}),
       rootPath: resolved.rootPath,
       packagePath: resolved.packagePath,
       targetId: input.targetId,
@@ -543,7 +546,7 @@ export function registerSsisStudioIpc(deps: SsisStudioIpcDeps): { readonly deplo
       ...(input.cleanGitMode !== undefined ? { cleanGitMode: input.cleanGitMode } : {}),
       ...(resolved.solutionSessionId ? { solutionSessionId: resolved.solutionSessionId } : {}),
       ...(resolved.projectKey ? { projectKey: resolved.projectKey } : {})
-    })
+    }))
   }, 'Could not update script configuration.')
 
   register('varia:ssis-studio-scripts-sync-wrappers', async arg => {
@@ -561,7 +564,8 @@ export function registerSsisStudioIpc(deps: SsisStudioIpcDeps): { readonly deplo
   register('varia:ssis-studio-scripts-link-shared', async arg => {
     const input = ssisScriptLinkSharedSchema.parse(arg)
     const resolved = session.resolveScriptPackageTarget(input.packageId, input.projectId)
-    const result = await session.invokeBackend('ssisStudio.scripts.linkShared', {
+    const result = await withPasswordRemovalConfirmation(deps.confirmPasswordRemoval, confirmedPasswordRemoval => session.invokeBackend('ssisStudio.scripts.linkShared', {
+      ...(confirmedPasswordRemoval ? { confirmedPasswordRemoval } : {}),
       rootPath: resolved.rootPath,
       packagePath: resolved.packagePath,
       targetId: input.targetId,
@@ -569,7 +573,7 @@ export function registerSsisStudioIpc(deps: SsisStudioIpcDeps): { readonly deplo
       ...(input.cleanGitMode !== undefined ? { cleanGitMode: input.cleanGitMode } : {}),
       ...(resolved.solutionSessionId ? { solutionSessionId: resolved.solutionSessionId } : {}),
       ...(resolved.projectKey ? { projectKey: resolved.projectKey } : {})
-    })
+    }))
     await session.refreshAfterScriptMutation(resolved.projectId).catch(() => {})
     return result
   }, 'Could not link shared script.')
@@ -577,7 +581,8 @@ export function registerSsisStudioIpc(deps: SsisStudioIpcDeps): { readonly deplo
   register('varia:ssis-studio-scripts-promote-to-shared', async arg => {
     const input = ssisScriptPromoteToSharedSchema.parse(arg)
     const resolved = session.resolveScriptPackageTarget(input.packageId, input.projectId)
-    const result = await session.invokeBackend('ssisStudio.scripts.promoteToShared', {
+    const result = await withPasswordRemovalConfirmation(deps.confirmPasswordRemoval, confirmedPasswordRemoval => session.invokeBackend('ssisStudio.scripts.promoteToShared', {
+      ...(confirmedPasswordRemoval ? { confirmedPasswordRemoval } : {}),
       rootPath: resolved.rootPath,
       packagePath: resolved.packagePath,
       targetId: input.targetId,
@@ -586,7 +591,7 @@ export function registerSsisStudioIpc(deps: SsisStudioIpcDeps): { readonly deplo
       ...(input.cleanGitMode !== undefined ? { cleanGitMode: input.cleanGitMode } : {}),
       ...(resolved.solutionSessionId ? { solutionSessionId: resolved.solutionSessionId } : {}),
       ...(resolved.projectKey ? { projectKey: resolved.projectKey } : {})
-    })
+    }))
     await session.refreshAfterScriptMutation(resolved.projectId).catch(() => {})
     return result
   }, 'Could not promote script to shared script.')

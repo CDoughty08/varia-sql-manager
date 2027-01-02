@@ -32,7 +32,7 @@ import { SsisPackageRunGuard, type PendingLaunch } from './package-run-guard'
 import { requireSavedScripts } from './script-saves'
 import { promptLimits } from '../../../../shared/actions/prompts'
 import { isExecutionActive, unwrap, type SsisPackageExecutionState, type SsisServiceHost } from './types'
-import { activeWorkspacesFromSnapshot, projectByIdInWorkspaces } from './workspace-collection'
+import { activeWorkspacesFromSnapshot, packagesWithTargetChanges, portabilityTarget, projectByIdInWorkspaces } from './workspace-collection'
 
 export interface ExecutionScopeFilter {
   readonly projectId?: string
@@ -464,17 +464,9 @@ export class SsisExecutionController {
   }
 
   applyExecutionTargets(snapshot: SsisExecutionTargetsSnapshot): void {
-    const prev = this.host.getSnapshot().executionTargets
-    const prevResolved = prev?.resolvedTargetId ?? prev?.selectedTargetId
-    const nextResolved = snapshot.resolvedTargetId ?? snapshot.selectedTargetId
+    const changed = packagesWithTargetChanges(this.host.getSnapshot(), snapshot)
     this.host.patch({ executionTargets: snapshot })
-    if (prevResolved && nextResolved && prevResolved !== nextResolved) {
-      for (const pkg of this.host.getSnapshot().openPackages) {
-        if (this.host.getSnapshot().portabilityByPackage[pkg.id]) {
-          void this.analyzePortability(pkg.id, nextResolved)
-        }
-      }
-    }
+    for (const packageId of changed) void this.analyzePortability(packageId)
   }
 
   async refreshExecutionTargets(forceRefresh = false): Promise<SsisExecutionTargetsSnapshot | null> {
@@ -508,7 +500,7 @@ export class SsisExecutionController {
     const gen = (this.portabilityGenByPackage.get(packageId) ?? 0) + 1
     this.portabilityGenByPackage.set(packageId, gen)
     const cur = this.host.getSnapshot()
-    const effectiveTargetId = targetId ?? cur.executionTargets?.resolvedTargetId ?? cur.executionTargets?.selectedTargetId
+    const { requestedTargetId, effectiveTargetId } = portabilityTarget(cur, packageId, targetId)
     const prev = cur.portabilityByPackage[packageId]
     const prevMatchesTarget = !effectiveTargetId || prev?.report?.resolvedTargetId === effectiveTargetId
     this.host.patch({
@@ -523,7 +515,7 @@ export class SsisExecutionController {
       }
     })
     try {
-      const res = await fn({ packageId, ...(targetId ? { targetId } : {}) })
+      const res = await fn({ packageId, ...(requestedTargetId ? { targetId: requestedTargetId } : {}) })
       if (this.host.isDisposed() || this.portabilityGenByPackage.get(packageId) !== gen) return null
       if (!res.ok) {
         const latest = this.host.getSnapshot()

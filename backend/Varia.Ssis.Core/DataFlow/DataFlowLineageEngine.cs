@@ -312,7 +312,7 @@ public static class DataFlowLineageEngine
             foreach (var output in compMeta.Component.Outputs)
             {
                 var outKey = DataFlowComponentCatalog.ResolveOutputKey(output);
-                var extById = IndexExternalColumns(output.ExternalMetadataColumns);
+                var extById = new ExternalColumnIndex(output.ExternalMetadataColumns);
                 foreach (var col in output.OutputColumns)
                 {
                     if (string.IsNullOrWhiteSpace(col.LineageId))
@@ -330,16 +330,13 @@ public static class DataFlowLineageEngine
                     string? extName = null;
                     if (!string.IsNullOrWhiteSpace(col.ExternalMetadataColumnId))
                     {
-                        if (extById.TryGetValue(col.ExternalMetadataColumnId, out var extCol))
-                        {
-                            extName = extCol.Name;
-                        }
-                        else
+                        extName = extById.Resolve(col.ExternalMetadataColumnId, out var ambiguous)?.Name;
+                        if (extName is null)
                         {
                             diagnostics.Add(new DataFlowDiagnostic(
                                 Code: "MISSING_EXTERNAL_COLUMN",
                                 Severity: DataFlowDiagnosticSeverity.Warning,
-                                Message: $"Output column '{col.Name}' on '{compMeta.Component.Name}' references missing external metadata column '{col.ExternalMetadataColumnId}'.",
+                                Message: $"Output column '{col.Name}' on '{compMeta.Component.Name}' references {(ambiguous ? "ambiguous" : "missing")} external metadata column '{col.ExternalMetadataColumnId}'.",
                                 ComponentId: compMeta.Key,
                                 LineageId: lid,
                                 ColumnName: col.Name));
@@ -438,7 +435,7 @@ public static class DataFlowLineageEngine
                     if (!isFinalPass) continue;
 
                     // Validate declared <inputColumn> entries & collect hops (renames, in-place transforms, destinations, Union All mappings).
-                    var extById = IndexExternalColumns(input.ExternalMetadataColumns);
+                    var extById = new ExternalColumnIndex(input.ExternalMetadataColumns);
                     foreach (var inCol in input.InputColumns)
                     {
                         var lid = inCol.LineageId?.Trim() ?? string.Empty;
@@ -474,12 +471,13 @@ public static class DataFlowLineageEngine
                         DtsxPipelineColumn? extCol = null;
                         if (!string.IsNullOrWhiteSpace(inCol.ExternalMetadataColumnId))
                         {
-                            if (!extById.TryGetValue(inCol.ExternalMetadataColumnId, out extCol))
+                            extCol = extById.Resolve(inCol.ExternalMetadataColumnId, out var ambiguous);
+                            if (extCol is null)
                             {
                                 diagnostics.Add(new DataFlowDiagnostic(
                                     Code: "MISSING_EXTERNAL_COLUMN",
                                     Severity: DataFlowDiagnosticSeverity.Warning,
-                                    Message: $"Input column '{displayName}' on '{comp.Name}' maps to missing external column '{inCol.ExternalMetadataColumnId}'.",
+                                    Message: $"Input column '{displayName}' on '{comp.Name}' maps to {(ambiguous ? "ambiguous" : "missing")} external column '{inCol.ExternalMetadataColumnId}'.",
                                     ComponentId: compMeta.Key,
                                     LineageId: lid,
                                     ColumnName: displayName));
@@ -1976,17 +1974,6 @@ public static class DataFlowLineageEngine
         if (trimmed.StartsWith("#", StringComparison.Ordinal) && trimmed.Length > 1)
             return trimmed[1..].Trim();
         return trimmed;
-    }
-
-    private static Dictionary<string, DtsxPipelineColumn> IndexExternalColumns(List<DtsxPipelineColumn> externalCols)
-    {
-        var map = new Dictionary<string, DtsxPipelineColumn>(StringComparer.OrdinalIgnoreCase);
-        foreach (var col in externalCols)
-        {
-            if (!string.IsNullOrWhiteSpace(col.RefId)) map.TryAdd(col.RefId, col);
-            if (!string.IsNullOrWhiteSpace(col.Id)) map.TryAdd(col.Id, col);
-        }
-        return map;
     }
 
     private static string FormatAggregateType(string raw) => raw switch

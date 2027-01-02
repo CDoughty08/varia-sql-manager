@@ -2,12 +2,14 @@ import { promisify } from 'node:util'
 import { gzip } from 'node:zlib'
 import { ssisFileChangedCode, type SsisFileOverwriteAnswer, type SsisOutsideChange } from '../../shared/ssis-studio/package-files.ts'
 import type { SsisStudioSessionService } from './session'
+import { withPasswordRemovalConfirmation } from './connections'
 
 const gzipAsync = promisify(gzip)
 const GZIP_APPLY_THRESHOLD_BYTES = 1_500_000
 
 /** What a native editor needs when another program changed the package while its dialog was open. */
 export interface SsisOutsideChangeCheck {
+  readonly confirmPasswordRemoval?: (names: string) => Promise<boolean>
   /** Tools › Options: whether a save compares the file with the version the editor was given. */
   detect(): Promise<boolean>
   ask(packageId: string): Promise<SsisFileOverwriteAnswer>
@@ -58,7 +60,12 @@ export async function savePackageXml(
     let overwrote = false
     for (;;) {
       try {
-        const { executableCount, fileSha256 } = await deps.session.invokeBackend('ssisStudio.applyPackageXml', { ...params, ...(baseSha256 ? { baseSha256 } : {}) })
+        const { executableCount, fileSha256 } = await withPasswordRemovalConfirmation(deps.outsideChanges?.confirmPasswordRemoval, confirmedPasswordRemoval =>
+          deps.session.invokeBackend('ssisStudio.applyPackageXml', {
+            ...params,
+            ...(baseSha256 ? { baseSha256 } : {}),
+            ...(confirmedPasswordRemoval ? { confirmedPasswordRemoval } : {})
+          }))
         deps.session.updatePackageMetadata(target.packageId, { executableCount })
         return { executableCount, ...(overwrote ? { outsideChange: { answer: 'overwrite', ...(fileSha256 ? { fileSha256 } : {}) } } : {}) }
       } catch (error) {

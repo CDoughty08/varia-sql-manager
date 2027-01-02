@@ -330,6 +330,7 @@ export interface SsisStudioScriptMainMethods {
       readonly stripSourceBinaries?: boolean
       readonly writeUpdatedPackage?: boolean
       readonly cleanGitMode?: boolean
+      readonly confirmedPasswordRemoval?: string
     }
     result: {
       readonly sourcePath: string
@@ -382,6 +383,7 @@ export interface SsisStudioScriptMainMethods {
       readonly outputPackagePath?: string
       readonly targetId?: string
       readonly cleanGitMode?: boolean
+      readonly confirmedPasswordRemoval?: string
     }
     result: {
       readonly assemblyName: string
@@ -509,6 +511,7 @@ export interface SsisStudioScriptMainMethods {
       readonly targetServerVersion?: SsisTargetServerVersion
       readonly writeUpdatedPackage?: boolean
       readonly cleanGitMode?: boolean
+      readonly confirmedPasswordRemoval?: string
     }
     result: SsisScriptDetachView
   }
@@ -536,6 +539,7 @@ export interface SsisStudioScriptMainMethods {
       readonly cleanGitMode?: boolean
       readonly solutionSessionId?: string
       readonly projectKey?: string
+      readonly confirmedPasswordRemoval?: string
     }
     result: SsisScriptEnsureExternalizedView
   }
@@ -551,6 +555,7 @@ export interface SsisStudioScriptMainMethods {
       readonly cleanGitMode?: boolean
       readonly solutionSessionId?: string
       readonly projectKey?: string
+      readonly confirmedPasswordRemoval?: string
     }
     result: SsisScriptUpdateConfigView
   }
@@ -573,6 +578,7 @@ export interface SsisStudioScriptMainMethods {
       readonly cleanGitMode?: boolean
       readonly solutionSessionId?: string
       readonly projectKey?: string
+      readonly confirmedPasswordRemoval?: string
     }
     result: SsisScriptLinkSharedView
   }
@@ -586,6 +592,7 @@ export interface SsisStudioScriptMainMethods {
       readonly cleanGitMode?: boolean
       readonly solutionSessionId?: string
       readonly projectKey?: string
+      readonly confirmedPasswordRemoval?: string
     }
     result: SsisScriptPromoteToSharedView
   }

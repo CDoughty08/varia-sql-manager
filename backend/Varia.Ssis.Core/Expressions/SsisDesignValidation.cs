@@ -45,6 +45,9 @@ public static class SsisDesignValidation
 
     public static string? ValidateDesignValue(string? value, SsisDataType dataType)
     {
+        // The Variables grid can initialize an Object, but a text cell cannot supply an SSIS serialized object.
+        if (dataType.Kind == SsisDataTypeKind.Unknown && !string.IsNullOrEmpty(value))
+            return "Leave Design Value empty for an Object variable. Assign its value in a task.";
         if (SsisValue.TryParseDesignValue(value ?? string.Empty, dataType, out _))
             return null;
         return $"Value is not a valid {dataType.ToFriendlyName()} ({dataType.ToSsisString()}).";

@@ -1,6 +1,6 @@
 import type { ExplorerNode as WireNode, VariaApi } from '../../../shared/contracts'
 import { cloudEngineEditions, explorerLimits, filterProperties, folderFilterFor, folderSpecs, kindSpecs, nodeStatuses, parentKinds, serverEngineOf, systemFolderIds, type FolderId, type FilterProperty, type NodeKind, type NodeStatus, type ServerEngine } from '../../../shared/explorer/catalog.ts'
-import { displayText, insertTextFor, refKey, type DateFilter, type ExplorerFilter, type ExplorerNodeRef, type ExplorerTarget, type ObjectRef, type ParentRef } from '../../../shared/explorer/refs.ts'
+import { displayText, insertTextFor, refKey, renamedDatabaseKey, type DateFilter, type ExplorerFilter, type ExplorerNodeRef, type ExplorerTarget, type ObjectRef, type ParentRef } from '../../../shared/explorer/refs.ts'
 import { bigQueryDefaultDatasetFor, isBigQueryPropertyKind } from '../../../shared/bigquery/objects'
 import { bigQueryProjectSchema } from '../../../shared/connections'
 import { connectionFolderMemberKey, groupConnectionsByFolder, type ConnectionFoldersState, type GroupedConnections } from '../../../shared/connection-folders.ts'
@@ -1350,6 +1350,44 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
   objectRenamed(connectionId: string, oldRef: ObjectRef, newName: string): void {
     const serverKey = this.serverKeyFor(connectionId)
     if (serverKey && newName) this.pins?.renameObject?.(serverKey, oldRef, newName)
+  }
+  /** The new database row arrives through the ordinary folder reconcile. Restore its expansion as its pages arrive. */
+  databaseRenamed(connections: ReadonlySet<string>, database: string, newName: string): void {
+    const move = (key: string) => renamedDatabaseKey(key, database, newName)
+    for (const id of connections) {
+      const filters = this.filters.get(id)
+      if (!filters) continue
+      for (const [key, filter] of [...filters]) {
+        const next = move(key)
+        if (next === key) continue
+        filters.delete(key)
+        if (filters.has(next)) this.filterCount--
+        filters.set(next, filter)
+      }
+    }
+    for (const rootId of this.roots) {
+      const root = this.nodes.get(rootId)
+      if (!root?.targetId || !connections.has(root.connectionId)) continue
+      const keys = this.remembered.get(root.targetId)
+      if (keys) this.remembered.set(root.targetId, keys.map(move))
+    }
+    for (const [id, restore] of this.restoring) {
+      const top = this.nodes.get(id)
+      if (!top || !connections.has(top.connectionId)) continue
+      this.restoring.set(id, { ...restore, keys: new Set([...restore.keys].map(move)), select: restore.select && move(restore.select) })
+    }
+    for (const node of this.nodes.values()) {
+      if (node.kind !== 'database' || !connections.has(node.connectionId) || node.ref.type !== 'object'
+        || node.ref.object.name !== database || this.isUnderPinnedFolder(node) || !this.attached(node)) continue
+      if (node.expanded) {
+        const restore = this.restoring.get(node.parent) ?? { keys: new Set<string>(), parents: new Set<number>() }
+        restore.parents.add(node.parent)
+        for (const key of this.expandedKeys(node)) restore.keys.add(move(key))
+        this.restoring.set(node.parent, restore)
+      }
+      // The initiating folder is already reconciling with the new name selected. Other logins need their own refresh.
+      if (this.pendingSelect?.folder !== node.parent) this.reconcile(node.parent, { background: true })
+    }
   }
   /**
    * Shows a node that may not be loaded yet (Search Objects' Reveal): walks the first path down from the server, expanding

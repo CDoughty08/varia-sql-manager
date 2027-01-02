@@ -835,7 +835,9 @@ export const benignWaits: readonly { readonly name: string; readonly reason: str
   { name: 'PARALLEL_REDO_TRAN_LIST', reason: 'Parallel redo waiting on a secondary replica.' },
   { name: 'PARALLEL_REDO_WORKER_SYNC', reason: 'Parallel redo waiting on a secondary replica.' },
   { name: 'PARALLEL_REDO_WORKER_WAIT_WORK', reason: 'A parallel redo worker waiting for log to redo.' },
+  { name: 'POPULATE_LOCK_ORDINALS', reason: 'A background task waiting to populate lock ordinals.' },
   { name: 'PREEMPTIVE_XE_GETTARGETSTATE', reason: 'Extended Events reading a target\'s state.' },
+  { name: 'PVS_PREALLOCATE', reason: 'A persisted version store worker waiting to preallocate space.' },
   { name: 'PWAIT_ALL_COMPONENTS_INITIALIZED', reason: 'Startup waiting for its components.' },
   { name: 'PWAIT_DIRECTLOGCONSUMER_GETNEXT', reason: 'A log consumer waiting for log records.' },
   { name: 'PWAIT_EXTENSIBILITY_CLEANUP_TASK', reason: 'The external scripts cleanup task.' },
@@ -854,7 +856,8 @@ export const benignWaits: readonly { readonly name: string; readonly reason: str
   { name: 'WAIT_XTP_OFFLINE_CKPT_NEW_LOG', reason: 'The In-Memory OLTP offline checkpoint waiting for new log.' },
   { name: 'WAIT_XTP_RECOVERY', reason: 'In-Memory OLTP recovery of a database.' },
   { name: 'XE_DISPATCHER_JOIN', reason: 'An Extended Events dispatcher thread waiting.' },
-  { name: 'XE_LIVE_TARGET_TVF', reason: 'An Extended Events live target waiting for events.' }
+  { name: 'XE_LIVE_TARGET_TVF', reason: 'An Extended Events live target waiting for events.' },
+  { name: 'XTP_PREEMPTIVE_TASK', reason: 'An In-Memory OLTP background task waiting for work.' }
 ]
 /** Types that may stay Unknown in the live coverage check (AM3); none yet. */
 export const unknownAllowed: readonly string[] = []

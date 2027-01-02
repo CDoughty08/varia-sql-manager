@@ -85,7 +85,7 @@ import { prepareWorkbenchProfile, workbenchProfile } from './workbench-profile'
 import { JobRecordStore, noteJobConnection, profileDeleteJobs } from './job-records'
 import { cancelJobsResultSchema, jobKeySchema, jobLimits, jobsByProject, jobsWithoutTabRequestSchema, restoredJobs, type JobRecord, type RecordedJobsCancel } from '../shared/bigquery/jobs'
 import { connectionKey } from '../shared/connections'
-import { encodeReloadSession, legacyBigQueryExtraProjects, restoreSessionDocuments, SessionStore, sessionWriteSchema, type SessionInput, type SessionRecord, type SessionRecordDocument } from './session-store'
+import { encodeReloadSession, legacyBigQueryExtraProjects, restoreSessionDocuments, SessionStore, sessionQueryBindingSchema, sessionWriteSchema, type SessionInput, type SessionRecord, type SessionRecordDocument } from './session-store'
 import { sessionLimits, type ReloadPins, type RestoredDocument, type RestoredSession, type RestoredSsisDocument, type RestoredSsisWorkspace, type SessionWrite } from '../shared/files/session'
 import { remapEditorGroups, type EditorGroupsLayout } from '../shared/editor-groups'
 import { lossDetails } from '../shared/files/recovery'
@@ -1576,6 +1576,9 @@ app.whenReady().then(async () => {
     }
   })
   const ssisExecutionRouter = new SsisExecutionRouter({
+    solutionSelections: () => (ssisStudioSession?.getOpenSessionEntries() ?? []).map(({ solutionId, path }) => ({
+      solutionId, targetId: ssisRecent.executionTarget(path)
+    })),
     onTargetsChanged: snapshot => {
       ssisHostExtensions?.clearCache()
       if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('varia:ssis-studio-execution-targets-changed', snapshot)
@@ -1611,7 +1614,13 @@ app.whenReady().then(async () => {
     smokeProfile
   })
   const ssisFileChangePrompts = { overwrite: askSsisOverwrite, reload: askReload }
+  const confirmPasswordRemoval = async (names: string) => (await pageDialog((window, signal) => dialog.showMessageBox(window, {
+    type: 'warning', title: 'Remove Connection Passwords', message: 'Saving will remove passwords from these connections.',
+    detail: names + '\n\nThe selected protection level leaves passwords out of the saved files.',
+    buttons: ['Remove Passwords and Save', 'Cancel'], defaultId: 1, cancelId: 1, noLink: true, signal
+  }), { response: 1, checkboxChecked: false }, true)).response === 0
   const outsideChanges: SsisOutsideChangeCheck = {
+    confirmPasswordRemoval,
     detect: async () => (await settings.load().catch(() => ({ values: settings.current() }))).values['environment.documents.detectExternalChanges'],
     ask: packageId => confirmSsisFileOverwrite({ session: ssisStudioSession!, connections: ssisConnections, fileChangePrompts: ssisFileChangePrompts }, { packageId })
   }
@@ -1745,11 +1754,7 @@ app.whenReady().then(async () => {
     providerOfConnection: id => backend.providerOf(id),
     fileChangePrompts: ssisFileChangePrompts,
     confirmTrust: askTrustFolder,
-    confirmPasswordRemoval: async names => (await pageDialog((window, signal) => dialog.showMessageBox(window, {
-      type: 'warning', title: 'Remove Connection Passwords', message: 'Saving will remove passwords from these connections.',
-      detail: names + '\n\nThe selected protection level leaves passwords out of the saved files.',
-      buttons: ['Remove Passwords and Save', 'Cancel'], defaultId: 1, cancelId: 1, noLink: true, signal
-    }), { response: 1, checkboxChecked: false }, true)).response === 0
+    confirmPasswordRemoval
   })
   ssisDeployCoordinator = deployCoordinator
   registerSsisScriptLangIpc({ ipcMain, trusted, host: ssisScriptEditorHost })
@@ -2537,6 +2542,7 @@ app.whenReady().then(async () => {
     // A BigQuery copy brings its job key back, with the jobs main still has records of under it, to re-attach to.
     const jobs = record.jobKey ? await jobRecords.load().then(() => restoredJobs(jobRecords.forKeys([record.jobKey!])), () => []) : []
     return { text: record.text, name: record.name, kind: record.kind, eol: record.eol, ...file ? { file } : {}, ...record.provider ? { provider: record.provider } : {},
+      ...record.server ? { server: record.server } : {}, ...record.database ? { database: record.database } : {},
       ...record.jobKey ? { jobKey: record.jobKey } : {}, ...jobs.length ? { jobs } : {}, ...record.targetId ? { targetId: record.targetId } : {},
       ...record.target ? { target: record.target } : {},
       ...record.multiMode ? { multiMode: record.multiMode } : {}, ...record.multiTargets ? { multiTargets: record.multiTargets } : {},
@@ -2607,6 +2613,7 @@ app.whenReady().then(async () => {
       documents: record?.documents ?? [],
       activeIndex: record?.activeIndex ?? -1,
       reopen: document => reopenDocument(document, targets, restoreFiles),
+      changedOnDisk: fileId => restoreFiles.changedAtRestore(fileId),
       resumeReloaded: checkpoint.kind === 'reload'
         ? async (index, restored) => {
           const recoveryId = checkpoint.recoveryIds[index]
@@ -2752,6 +2759,13 @@ app.whenReady().then(async () => {
     if (sessionCheckpoint?.generation !== generation) return
     if (sessionCheckpoint.kind === 'disk') openSession.restored()
     sessionCheckpoint = undefined
+  })
+  handle('varia:session-settle-document', value => {
+    const { recoveryId, fileId, query } = z.object({
+      recoveryId: recoveryTakeSchema.shape.id, fileId: z.uuid().optional(), query: sessionQueryBindingSchema.optional()
+    }).strict().parse(value)
+    if (pageGeneration !== rendererGeneration || !recovery.reserved(recoveryId, pageGeneration)) return
+    return openSession.settleDocument(recoveryId, fileId ? files.get(fileId) : undefined, query)
   })
   // A tab's BigQuery job records go when no tab will re-attach to them: it closed, or its job was left running or cancelled.
   handle('varia:job-records-drop', value => { jobRecords.drop(jobKeySchema.parse(value)) })

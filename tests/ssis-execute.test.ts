@@ -80,6 +80,17 @@ describe('Execute Package script & parameter helpers', () => {
     expect(connectionManagers[1].properties.map(p => p.propertyName)).toEqual(['ConnectionString'])
   })
 
+  it('shows an optional environment binding’s design default without an environment', () => {
+    const bound = param({ name: 'BatchSize', valueSet: true, valueType: 'R', variable: 'Rows', designDefault: '5000', required: false })
+    const resolve = (parameter: SsisParameter) => resolveExecuteParameter(parameter, undefined, undefined, 'Finance', [])
+    expect(resolve(bound)).toMatchObject({ source: 'default', displayValue: '5000', sourceLabel: 'Design default (environment not chosen)', missingRequired: false })
+    expect(resolve({ ...bound, sensitive: true, designDefault: undefined })).toMatchObject({
+      source: 'default', masked: true, displayValue: '********', missingRequired: false
+    })
+    expect(resolve({ ...bound, required: true })).toMatchObject({ source: 'none', missingRequired: true })
+    expect(resolve({ ...bound, designDefault: undefined })).toMatchObject({ source: 'none', sourceLabel: 'No design default (environment not chosen)' })
+  })
+
   it('resolves overrides > environment > catalog > default > none and detects missing required parameters', () => {
     const model = sampleModel()
     // Without environment or overrides, both TargetEnv (env-bound required) and ApiKey (required) are missing.

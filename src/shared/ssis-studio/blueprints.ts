@@ -499,6 +499,7 @@ export interface SsisStudioBlueprintsMainMethods {
       readonly parameterBindingOverrides?: Readonly<Record<string, string>>
       readonly variableBindingOverrides?: Readonly<Record<string, string>>
       readonly inputColumnBindingOverrides?: Readonly<Record<string, SsisBlueprintInputColumnBindingInput>>
+      readonly confirmedPasswordRemoval?: string
     }
     result: SsisBlueprintReapplyResult
   }

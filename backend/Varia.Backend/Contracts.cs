@@ -1888,7 +1888,8 @@ internal sealed record SsisStudioScriptsExtractArgs(
     bool? WriteUpdatedPackage = null,
     bool? CleanGitMode = null,
     string? SolutionSessionId = null,
-    string? ProjectKey = null);
+    string? ProjectKey = null,
+    string? ConfirmedPasswordRemoval = null);
 internal sealed record SsisStudioScriptsExtractResult(
     string SourcePath,
     string VstaProjectName,
@@ -1941,7 +1942,8 @@ internal sealed record SsisStudioScriptsFinalizeTierAArgs(
     string? TargetId = null,
     bool? CleanGitMode = null,
     string? SolutionSessionId = null,
-    string? ProjectKey = null);
+    string? ProjectKey = null,
+    string? ConfirmedPasswordRemoval = null);
 internal sealed record SsisStudioScriptBuildWarningDto(
     string Code,
     string Kind,
@@ -2153,7 +2155,8 @@ internal sealed record SsisStudioScriptsDetachArgs(
     bool? WriteUpdatedPackage = null,
     bool? CleanGitMode = null,
     string? SolutionSessionId = null,
-    string? ProjectKey = null);
+    string? ProjectKey = null,
+    string? ConfirmedPasswordRemoval = null);
 
 internal sealed record SsisStudioScriptsDetachResult(
     string NewSourcePath,
@@ -2212,7 +2215,8 @@ internal sealed record SsisStudioScriptsEnsureExternalizedArgs(
     bool? StripSourceBinaries = null,
     bool? CleanGitMode = null,
     string? SolutionSessionId = null,
-    string? ProjectKey = null);
+    string? ProjectKey = null,
+    string? ConfirmedPasswordRemoval = null);
 
 internal sealed record SsisStudioScriptsEnsureExternalizedResult(
     string SourcePath,
@@ -2235,7 +2239,8 @@ internal sealed record SsisStudioScriptsUpdateConfigArgs(
     List<string>? ReadWriteVariables = null,
     bool? CleanGitMode = null,
     string? SolutionSessionId = null,
-    string? ProjectKey = null);
+    string? ProjectKey = null,
+    string? ConfirmedPasswordRemoval = null);
 
 internal sealed record SsisStudioScriptsUpdateConfigResult(
     string TargetId,
@@ -2265,7 +2270,8 @@ internal sealed record SsisStudioScriptsLinkSharedArgs(
     string SharedSourcePath,
     bool? CleanGitMode = null,
     string? SolutionSessionId = null,
-    string? ProjectKey = null);
+    string? ProjectKey = null,
+    string? ConfirmedPasswordRemoval = null);
 
 internal sealed record SsisStudioScriptsLinkSharedResult(
     string TargetId,
@@ -2282,7 +2288,8 @@ internal sealed record SsisStudioScriptsPromoteToSharedArgs(
     bool? RemoveLocalFolder = null,
     bool? CleanGitMode = null,
     string? SolutionSessionId = null,
-    string? ProjectKey = null);
+    string? ProjectKey = null,
+    string? ConfirmedPasswordRemoval = null);
 
 internal sealed record SsisStudioScriptsPromoteToSharedResult(
     string TargetId,
@@ -2358,7 +2365,8 @@ internal sealed record SsisStudioSavePackageVariablesArgs(
     string? ProjectPath,
     string? ProjectKey,
     List<SsisStudioVariableWriteDto> Variables,
-    string? BaseSha256 = null);
+    string? BaseSha256 = null,
+    string? ConfirmedPasswordRemoval = null);
 internal sealed record SsisStudioScopeDto(string Id, string Name, string Kind, string Path, string? ParentScopeId = null, string? DtsId = null);
 internal sealed record SsisStudioVariableDto(
     string Id,
@@ -2639,7 +2647,8 @@ internal sealed record SsisStudioSavePackageGraphArgs(
     string? SolutionSessionId = null,
     string? ProjectKey = null,
     SsisStudioPackagePropertiesDto? PackageProperties = null,
-    string? BaseSha256 = null);
+    string? BaseSha256 = null,
+    string? ConfirmedPasswordRemoval = null);
 internal sealed record SsisStudioSavePackageGraphResult(
     bool Saved,
     bool LayoutSaved,
@@ -2723,7 +2732,8 @@ internal sealed record SsisStudioSavePackagePropertiesArgs(
     bool? CleanGitMode = null,
     string? SolutionSessionId = null,
     string? ProjectKey = null,
-    string? BaseSha256 = null);
+    string? BaseSha256 = null,
+    string? ConfirmedPasswordRemoval = null);
 internal sealed record SsisStudioSavePackagePropertiesResult(
     bool Saved,
     string PackageName,
@@ -2758,7 +2768,8 @@ internal sealed record SsisStudioApplyPackageXmlArgs(
     bool? CleanGitMode = null,
     bool AllowUserKeyForLocalHost = false,
     bool AllowUserKeyForRemoteApp = false,
-    string? BaseSha256 = null);
+    string? BaseSha256 = null,
+    string? ConfirmedPasswordRemoval = null);
 internal sealed record SsisStudioApplyPackageXmlResult(
     bool Saved,
     int ExecutableCount,
@@ -2971,7 +2982,8 @@ internal sealed record SsisStudioSaveDataFlowArgs(
     bool? CleanGitMode = null,
     string? SolutionSessionId = null,
     string? ProjectKey = null,
-    string? BaseSha256 = null);
+    string? BaseSha256 = null,
+    string? ConfirmedPasswordRemoval = null);
 internal sealed record SsisStudioSaveDataFlowResult(
     bool Saved,
     bool LayoutSaved,
@@ -2995,7 +3007,8 @@ internal sealed record SsisStudioRefreshMetadataArgs(
     bool? FlatFileHasHeader = null,
     int? TimeoutSeconds = null,
     bool? PersistToDisk = null,
-    List<SsisStudioDataFlowColumnEditDto>? HostRefreshedColumns = null);
+    List<SsisStudioDataFlowColumnEditDto>? HostRefreshedColumns = null,
+    string? ConfirmedPasswordRemoval = null);
 internal sealed record SsisStudioRefreshMetadataResult(
     bool Ok,
     string Status,
@@ -3596,7 +3609,8 @@ internal sealed record SsisStudioBlueprintsReapplyArgs(
     Dictionary<string, SsisStudioBlueprintConnectionBindingDto>? ConnectionBindingOverrides = null,
     Dictionary<string, string>? ParameterBindingOverrides = null,
     Dictionary<string, string>? VariableBindingOverrides = null,
-    Dictionary<string, SsisStudioBlueprintInputColumnBindingDto>? InputColumnBindingOverrides = null);
+    Dictionary<string, SsisStudioBlueprintInputColumnBindingDto>? InputColumnBindingOverrides = null,
+    string? ConfirmedPasswordRemoval = null);
 internal sealed record SsisStudioBlueprintsReapplyResult(
     bool Applied,
     string InstanceId,
@@ -3679,7 +3693,8 @@ internal sealed record SsisStudioEnvMatrixRowDto(
     string? LocalDisplayValue,
     string? ReferencedVariableName,
     string? RemoteValueType,
-    List<SsisStudioEnvMatrixCellDto> Cells);
+    List<SsisStudioEnvMatrixCellDto> Cells,
+    string? DeployedDesignDefaultValue = null);
 internal sealed record SsisStudioEnvMatrixSummaryDto(
     int TotalParameterRows,
     int TotalOrphanRows,

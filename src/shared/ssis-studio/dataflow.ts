@@ -736,6 +736,7 @@ export interface SsisStudioDataFlowMainMethods {
       readonly taskLayout?: SsisCanvasLayoutDto
       readonly cleanGitMode?: boolean
       readonly baseSha256?: string
+      readonly confirmedPasswordRemoval?: string
     }
     result: {
       readonly saved: boolean
@@ -764,6 +765,7 @@ export interface SsisStudioDataFlowMainMethods {
       readonly timeoutSeconds?: number
       readonly persistToDisk?: boolean
       readonly hostRefreshedColumns?: readonly SsisDataFlowColumnEditDto[]
+      readonly confirmedPasswordRemoval?: string
     }
     result: BackendSsisRefreshMetadataResult
   }
