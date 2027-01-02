@@ -50,12 +50,18 @@ internal static partial class ActivitySql
         + "       SYSDATETIMEOFFSET() AS server_time, GETDATE() AS server_local_time\nFROM sys.dm_os_sys_info AS i;",
         ["ms_ticks", "sqlserver_start_time_ms_ticks", "sqlserver_start_time", "cpu_count", "scheduler_count", "monitor_spid", "server_time", "server_local_time"], [], ["clock"], NoLiterals);
 
+    // A task has one row per blocker. Keep independent parallel tasks, but count each
+    // waiting task only once and leave out background work that has no session.
+    private const string WaitingTasks =
+        "(SELECT wait_type, waiting_task_address, MAX(CONVERT(bigint, wait_duration_ms)) AS wait_duration_ms\n"
+        + " FROM sys.dm_os_waiting_tasks WHERE session_id IS NOT NULL GROUP BY wait_type, waiting_task_address)";
+
     // SQL Server credits a wait to wait_time_ms only when it ends. Aggregate before joining so a
     // wait type with many parallel tasks still contributes its completed time just once.
     private const string WaitSource =
         "FROM sys.dm_os_wait_stats AS w\n"
-        + "LEFT JOIN (SELECT wait_type, SUM(CONVERT(bigint, wait_duration_ms)) AS active_wait_ms\n"
-        + "           FROM sys.dm_os_waiting_tasks GROUP BY wait_type) AS a ON a.wait_type = w.wait_type\n";
+        + "LEFT JOIN (SELECT wait_type, SUM(wait_duration_ms) AS active_wait_ms\n"
+        + "           FROM " + WaitingTasks + " AS tasks GROUP BY wait_type) AS a ON a.wait_type = w.wait_type\n";
 
     // Object names carry an instance prefix (SQLServer:, MSSQL$NAME:) and are padded nchar(128), so they are matched with
     // a % on both sides: LIKE N'%:SQL Statistics' matches nothing.
@@ -239,7 +245,7 @@ internal static partial class ActivitySql
             ["wait_type", "waiting_tasks_count", "wait_time_ms", "max_wait_time_ms", "signal_wait_time_ms", "active_wait_ms"], [], ["waitCategories", "waitTypes", "wait.*", "wait.signal"], NoLiterals),
         new("activity.resources", "waiters",
             "SELECT w.wait_type, COUNT(*) AS waiters, SUM(w.wait_duration_ms) AS wait_ms, MAX(w.wait_duration_ms) AS max_wait_ms\n"
-            + "FROM sys.dm_os_waiting_tasks AS w GROUP BY w.wait_type;",
+            + "FROM " + WaitingTasks + " AS w GROUP BY w.wait_type;",
             ["wait_type", "waiters", "wait_ms", "max_wait_ms"], [], ["waitCategories", "waitTypes"], NoLiterals),
         // Names need VIEW ANY DEFINITION (or CREATE or ALTER ANY DATABASE); the LEFT JOINs then degrade to ids.
         new("activity.resources", "files",
