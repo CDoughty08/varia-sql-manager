@@ -488,9 +488,11 @@ export default function QueryBar({ tabId, onActivate }: { tabId?: string; onActi
   const canCancel = useCommandEnabled('query.cancel', commandArgs)
   // Reserved, but nothing is sent until its checks pass and its prompt is answered: Cancel stays, without the running color and time.
   const unsent = useUnsentRunWaiting(queryKey)
-  // Cancel was pressed: the button says so until the server has stopped the query, and takes no more presses. Not disabled,
-  // which would lose the keyboard focus.
+  // Keep keyboard focus on Cancel. The backend can offer a separate, confirmed close for a slow SQL cancellation.
   const canceling = useCanceling(queryKey)
+  const offer = useServiceSelector(queries, snapshot => snapshot[queryKey]?.running?.sqlStops?.find(stop => stop.closeId))
+  const closeId = canceling ? offer?.closeId : undefined
+  const closeTarget = useServiceSelector(queries, snapshot => snapshot[queryKey]?.multiTargets?.find(target => target.targetKey === offer?.targetKey)?.label)
   // The button is Cancel to a press and by name at once, but keeps Execute's face until something of the run is seen.
   const { shown, waiting } = useRunLook(queryKey)
   const timed = startedAt !== undefined && !waiting && !canceling
@@ -580,19 +582,24 @@ export default function QueryBar({ tabId, onActivate }: { tabId?: string; onActi
         className={`ui-button query-bar-action query-run ${shown ? 'cancel' : 'execute primary'}`}
         data-waiting={waiting && shown ? '' : undefined}
         data-selection={scope.selected && !shown ? '' : undefined}
-        aria-label={running ? canceling ? cancelingLabel : 'Cancel' : scope.label}
-        aria-disabled={running && canceling || undefined}
+        aria-label={closeId ? 'Close Connection' : running ? canceling ? cancelingLabel : 'Cancel' : scope.label}
+        aria-disabled={running && canceling && !closeId || undefined}
         aria-keyshortcuts={running ? canceling ? undefined : keys.cancel?.aria : keys.execute?.aria}
         disabled={running ? !canCancel && !canceling : !canExecute}
-        title={running
+        title={closeId ? `Close Connection · SQL Server session ${offer?.spid}${closeTarget ? ` on ${closeTarget}` : ''}. This ends the session and loses any open transaction, temporary tables and SET options.` : running
           ? canceling ? cancelingTitle : unsent ? withKey(`${unsent} · Cancel`, keys.cancel) : withKey('Cancel Executing Query', keys.cancel)
           : isMulti && !model.live
             ? multiUnreadyHint
             : model.connection?.lost ? lostHint(backendStatus) : withKey(scope.selected ? `${scope.label} · ${scope.detail}` : scope.label, keys.execute)}
         onPointerDown={keepFocus}
-        onClick={() => { beforeButtonExecute(); if (!(running && canceling)) void commands.execute(running ? 'query.cancel' : 'query.execute', commandArgs, 'toolbar') }}>
+        onClick={() => {
+          beforeButtonExecute()
+          if (closeId) void queries.closeStoppingConnection(queryKey, closeId)
+          else if (!(running && canceling)) void commands.execute(running ? 'query.cancel' : 'query.execute', commandArgs, 'toolbar')
+        }}>
         <span className="query-run-face">{shown
-          ? canceling ? <><Icon name="loading" spin /><span className="query-bar-label" data-long="">{cancelingLabel}</span></>
+          ? closeId ? <><Icon name="debug-disconnect" /><span className="query-bar-label" data-long="">Close Connection</span></>
+            : canceling ? <><Icon name="loading" spin /><span className="query-bar-label" data-long="">{cancelingLabel}</span></>
             : <><Icon name="debug-stop" /><span className="query-bar-label" data-long={timed ? '' : undefined}>Cancel</span>{timed && <QueryElapsed startedAt={startedAt} />}</>
           : <><Icon name="play" /><span className="query-bar-label">{scope.selected ? <>Run<span data-long=""> Selection</span></> : scope.label}</span>{keys.execute && <kbd aria-hidden="true">{keys.execute.text}</kbd>}</>}</span>
         <RunButtonRoom executeKey={keys.execute?.text} />

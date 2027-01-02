@@ -460,6 +460,7 @@ function SsisDocumentPanelView({ id, api }: { readonly id: string; readonly api:
   const shell = useContext(SsisShellActionsContext)!
   const { ssisDocuments, ssisEditorGroups, ssisPanes } = useWorkbench()
   const doc = useServiceSelector(ssisDocuments, s => s.documents.find(item => item.id === id))
+  const currentDocument = useServiceSelector(ssisDocuments, s => s.activeId === id)
   const editorVisible = useServiceSelector(ssisPanes, panes => panes.editor)
   const inPopout = useServiceSelector(ssisEditorGroups, snap => snap.groups.some(g => g.windowId !== null && g.documents.includes(id)))
   const [panelVisible, setPanelVisible] = useState(() => api.isVisible)
@@ -504,6 +505,7 @@ function SsisDocumentPanelView({ id, api }: { readonly id: string; readonly api:
       initialSubTab={doc.initialSubTab}
       navigationRequest={doc.navigationRequest}
       active={panelVisible && (shell.active || inPopout)}
+      currentDocument={currentDocument}
       sessionStore={ssisDocuments.packages}
     />}
     {doc.kind === 'script' && <SsisScriptPanel doc={doc} />}

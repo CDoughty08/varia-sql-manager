@@ -442,7 +442,7 @@ export function validateCustomAttributeKey(
       : targetKind === 'executable'
         ? [...standardExecutableAttributes, extraExecutableDisableEventHandlersSpec]
         : standardExecutableAttributes
-    if (managedSpecs.some(spec => normalizeAttrLocal(spec.key) === local)) {
+    if (local === 'isolationlevel' || managedSpecs.some(spec => normalizeAttrLocal(spec.key) === local)) {
       return `'${trimmed}' is already managed as a standard property.`
     }
   }

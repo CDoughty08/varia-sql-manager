@@ -509,7 +509,7 @@ internal sealed class InstantiateBlueprintHandler(SsisStudioWorkspaceState state
                 InstanceId: expanded.InstanceId,
                 InstanceRef: BlueprintDtoMapper.ToInstanceRefDto(expanded.InstanceRef),
                 AddedExecutables: expanded.AddedExecutables.Select(PackageGraphMapper.ToExecutableDto).ToList(),
-                AddedConstraints: expanded.AddedConstraints.Select(PackageGraphMapper.ToConstraintDto).ToList(),
+                AddedConstraints: PackageGraphMapper.ToConstraintDtos(expanded.AddedConstraints, expanded.AddedExecutables),
                 AddedLayoutNodes: BlueprintDtoMapper.ToLayoutNodesDto(expanded.AddedLayoutNodes),
                 DataFlow: null,
                 LinkedScriptTargetIds: expanded.AddedScriptBindings
