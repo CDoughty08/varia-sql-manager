@@ -980,25 +980,38 @@ static class SsisScriptCodecChecks
                 CreateSyntheticManagedPe(stageRes.VstaProjectName, new Version(1, 0, 0, 0), isILOnly: true, embeddedResourceNames: ["Varia.EmbeddedDeps.DemoDep.dll"]));
             File.WriteAllBytes(Path.Combine(stageRes.OutputDir, "e_sqlite3.dll"), [0x4D, 0x5A, 0x00, 0x00]);
 
+            var finalizeArgs = new SsisStudioScriptsFinalizeTierAArgs(
+                solRoot, stagingRoot, stageRes.OutputDir, "shared-scripts/FormatPayload", stageRes.VstaProjectName,
+                PackagePath: pkgRel, OutputPackagePath: "bin/ScriptGoldenSample.dtsx", TargetId: "{20000001-0000-0000-0000-000000000001}");
             var finalizeRes = (SsisStudioScriptsFinalizeTierAResult)await dispatcher.DispatchAsync(
-                "ssisStudio.scripts.finalizeTierA",
-                JsonSerializer.SerializeToElement(new SsisStudioScriptsFinalizeTierAArgs(
-                    solRoot,
-                    stagingRoot,
-                    stageRes.OutputDir,
-                    "shared-scripts/FormatPayload",
-                    stageRes.VstaProjectName,
-                    PackagePath: pkgRel,
-                    OutputPackagePath: "bin/ScriptGoldenSample.dtsx",
-                    TargetId: "{20000001-0000-0000-0000-000000000001}"), json),
-                json,
-                CancellationToken.None);
+                "ssisStudio.scripts.finalizeTierA", JsonSerializer.SerializeToElement(finalizeArgs, json), json, CancellationToken.None);
 
             check(finalizeRes.Injected
                 && finalizeRes.EmbeddedDependencies.SequenceEqual(["DemoDep.dll"])
                 && finalizeRes.Warnings.Any(w => w.AssemblyName == "e_sqlite3")
                 && File.Exists(Path.Combine(solRoot, "bin", "ScriptGoldenSample.dtsx")),
                 "ssisStudio.scripts.finalizeTierA inspects output via PEReader, reports native DLL warning, and injects binary into bin/*.dtsx");
+
+            // Keep the successful output for the Clean Git binary check below.
+            const string previousOutputPath = "bin/ExistingOutput.dtsx";
+            var existingOutput = Path.Combine(solRoot, previousOutputPath);
+            var outputPackage = new DtsxPackage { ObjectName = "Previous", ProtectionLevel = SsisProtectionLevel.DontSaveSensitive };
+            outputPackage.ConnectionManagers.Add(new ConnectionManagerDocument
+            {
+                ObjectName = "Previous source", CreationName = "OLEDB", DtsId = Guid.NewGuid().ToString("B"),
+                ConnectionString = "Provider=MSOLEDBSQL;Pwd=fixture-old;"
+            });
+            var outputXml = DtsxSerializer.Write(outputPackage, DtsxSaveMode.CleanGit, stripSensitive: false);
+            File.WriteAllText(existingOutput, outputXml);
+            string? warning = null;
+            try
+            {
+                await dispatcher.DispatchAsync("ssisStudio.scripts.finalizeTierA",
+                    JsonSerializer.SerializeToElement(finalizeArgs with { OutputPackagePath = previousOutputPath }, json), json, CancellationToken.None);
+            }
+            catch (RequestException ex) when (ex.Code == "SSIS_PASSWORD_REMOVAL") { warning = ex.Message; }
+            check(warning == $"{previousOutputPath} — Previous source" && File.ReadAllText(existingOutput) == outputXml,
+                "Replacing a separate script output checks the destination for saved passwords before writing");
 
             // Regression #3: outputDir outside stagingRoot is refused with SSIS_PATH_VIOLATION!
             var outputEscaped = false;

@@ -11,12 +11,14 @@ import {
   type SsisSavePackageLayoutResult
 } from '../../shared/ssis-studio/graph.ts'
 import type { SsisStudioSessionService } from './session'
+import { withPasswordRemovalConfirmation } from './connections'
 import { asFailure } from './failure'
 
 export interface SsisStudioGraphIpcDeps {
   readonly ipcMain: Pick<IpcMain, 'handle'>
   readonly trusted: (event: IpcMainInvokeEvent) => boolean
   readonly session: SsisStudioSessionService
+  readonly confirmPasswordRemoval?: (names: string) => Promise<boolean>
 }
 
 export interface SsisResolvedPackageTarget {
@@ -69,7 +71,8 @@ export async function loadSsisPackageGraph(
  */
 export async function saveSsisPackageGraph(
   session: SsisStudioSessionService,
-  input: SsisSavePackageGraphInput
+  input: SsisSavePackageGraphInput,
+  confirmedPasswordRemoval?: string
 ): Promise<SsisSavePackageGraphResult> {
   const target = session.resolvePackageTarget(input.packageId)
   const result = await session.invokeBackend('ssisStudio.savePackageGraph', {
@@ -83,6 +86,7 @@ export async function saveSsisPackageGraph(
     eventHandlers: input.eventHandlers,
     ...(input.layout ? { layout: input.layout } : {}),
     ...(input.cleanGitMode !== undefined ? { cleanGitMode: input.cleanGitMode } : {}),
+    ...(confirmedPasswordRemoval ? { confirmedPasswordRemoval } : {}),
     ...(input.baseSha256 ? { baseSha256: input.baseSha256 } : {})
   }, input.requestId)
 
@@ -137,7 +141,7 @@ export function registerSsisStudioGraphIpc(deps: SsisStudioGraphIpcDeps): void {
 
   register('varia:ssis-studio-save-package-graph', async arg => {
     const input = ssisSavePackageGraphSchema.parse(arg)
-    return saveSsisPackageGraph(session, input)
+    return withPasswordRemovalConfirmation(deps.confirmPasswordRemoval, names => saveSsisPackageGraph(session, input, names))
   }, 'Could not save SSIS package control flow.')
 
   register('varia:ssis-studio-save-package-layout', async arg => {

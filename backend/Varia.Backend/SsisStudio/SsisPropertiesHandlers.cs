@@ -829,6 +829,7 @@ internal sealed class SavePackagePropertiesHandler(SsisStudioWorkspaceState stat
         }
 
         var saveMode = args.CleanGitMode == true ? DtsxSaveMode.CleanGit : DtsxSaveMode.MixedTeam;
+        SsisConnectionSecretHelper.RequirePackagePasswordRemovalConfirmation(canonicalRoot, resolvedPkg, package, args.ConfirmedPasswordRemoval);
         var xml = DtsxSerializer.Write(package, saveMode);
 
         if (SsisProjectInspector.RequiresPassword(package.ProtectionLevel))

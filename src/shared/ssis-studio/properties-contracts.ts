@@ -166,6 +166,7 @@ export interface SsisStudioPropertiesMainMethods {
       readonly packageProperties: SsisPackagePropertiesDto
       readonly cleanGitMode?: boolean
       readonly baseSha256?: string
+      readonly confirmedPasswordRemoval?: string
     }
     result: SsisSavePackagePropertiesResult
   }

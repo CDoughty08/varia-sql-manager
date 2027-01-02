@@ -724,6 +724,7 @@ internal sealed class SaveDataFlowHandler(SsisStudioWorkspaceState state) : ISsi
         if (requiresPassword && string.IsNullOrEmpty(effectivePassword))
             throw new RequestException(SsisErrorCodes.InvalidPassword, "Password-protected package requires an unlocked project session before saving.");
 
+        SsisConnectionSecretHelper.RequirePackagePasswordRemovalConfirmation(canonicalRoot, resolvedPkg, package, args.ConfirmedPasswordRemoval);
         var xml = DtsxSerializer.Write(package, saveMode, stripSensitive: !requiresPassword);
         if (requiresPassword)
         {
@@ -1049,6 +1050,10 @@ internal sealed class SsisMetadataRefreshService
         var targetComp = LocateTargetComponent(task.DataFlow, args.ComponentId)
             ?? throw new RequestException("NOT_FOUND", "No Data Flow component was found to refresh metadata.");
 
+        // Ask before probing a data source. Recheck the reloaded file under its lock before writing.
+        if (args.PersistToDisk == true)
+            SsisConnectionSecretHelper.RequirePackagePasswordRemovalConfirmation(canonicalRoot, resolvedPkg, package, args.ConfirmedPasswordRemoval);
+
         var (compKind, _, _) = DataFlowComponentCatalog.Classify(targetComp);
         var engineUsed = "none";
         var updatedCount = 0;
@@ -1201,6 +1206,7 @@ internal sealed class SsisMetadataRefreshService
                 throw new RequestException(SsisErrorCodes.InvalidPassword, "Password-protected package requires an unlocked session.");
 
             var saveMode = package.RawDesignTimeProperties is not null ? DtsxSaveMode.MixedTeam : DtsxSaveMode.CleanGit;
+            SsisConnectionSecretHelper.RequirePackagePasswordRemovalConfirmation(canonicalRoot, resolvedPkg, package, args.ConfirmedPasswordRemoval);
             var xml = DtsxSerializer.Write(package, saveMode, stripSensitive: !requiresPassword);
             if (requiresPassword)
             {

@@ -402,6 +402,9 @@ internal sealed class ApplyPackageXmlHandler(SsisStudioWorkspaceState state) : I
         var cleanGit = args.CleanGitMode ?? !existingHasDesignTime;
         var saveMode = cleanGit ? DtsxSaveMode.CleanGit : DtsxSaveMode.MixedTeam;
 
+        // The native editor may have already omitted the passwords in the returned XML.
+        if (effectiveProtectionLevel is SsisProtectionLevel.DontSaveSensitive or SsisProtectionLevel.ServerStorage)
+            SsisConnectionSecretHelper.RequirePackagePasswordRemovalConfirmation(canonicalRoot, resolvedPkg, DtsxSerializer.Parse(existingCanonicalXml), args.ConfirmedPasswordRemoval);
         var canonicalXml = DtsxSerializer.Write(parsed, saveMode);
         if (SsisProjectInspector.RequiresPassword(effectiveProtectionLevel))
         {
