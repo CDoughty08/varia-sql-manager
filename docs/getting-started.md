@@ -9,6 +9,9 @@ applied window settings. Each shortcut names its lesson context: an editor short
 SQL editor, even while you are reading Help. A scoped override that shadows another shortcut suppresses the
 shadowed label. Unbound commands still show their menu or palette path.
 
+Select a setting in a guide or choose **Open This Options Page** to bring its control into view. A gesture
+link opens **Environment › Shortcuts › Mouse** at the corresponding gesture.
+
 The examples contain fictional data. Changing sample authentication, query selection, sorting or filtering makes
 no connection or SQL request. **Open Connect dialog** and **Open a blank query** are explicit entry points to the
 real application. Options links open the relevant page; changes apply through the normal Options workflow.

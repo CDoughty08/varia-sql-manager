@@ -709,6 +709,32 @@ describe('PR 3C-1 Inspector Router & Undo/Redo graph integration', () => {
     expect(serializeForEachLoopConfig(parsed)).toContain('EnumType="' + native + '"')
   })
 
+  it('does not invent ObjectData or strip expression attributes for a custom enumerator', () => {
+    const before = parseForEachLoopConfig('<DTS:ForEachEnumerator DTS:CreationName="Vendor.Custom"><Extension />'
+      + '<DTS:PropertyExpression DTS:Name="Folder" Custom="keep">@[User::Folder]</DTS:PropertyExpression></DTS:ForEachEnumerator>')
+    const saved = serializeForEachLoopConfig({ ...before, variableMappings: [{ id: 'map', valueIndex: 0, variableName: 'User::Item' }] })
+    expect(saved).not.toContain('DTS:ObjectData')
+    expect(saved).toContain('Custom="keep"')
+    expect(saved).toContain('<Extension')
+    expect(saved.indexOf('<Extension')).toBeLessThan(saved.indexOf('<DTS:PropertyExpression'))
+  })
+
+  it.each(['Microsoft.ForEachBlobFsFileEnumerator', 'Custom.ForEachFileEnumerator', 'Vendor.NodeList', 'Microsoft.ForEachADOSchemaRowsetEnumerator'])('keeps %s intact when adding a Foreach variable mapping', creationName => {
+    const xml = '<DTS:ForEachEnumerator DTS:CreationName="' + creationName + '" DTS:DTSID="{ENUM}">'
+      + '<DTS:ObjectData mode="original"><Gen2 Path="folder"><Config>keep</Config></Gen2></DTS:ObjectData></DTS:ForEachEnumerator>'
+    const before = parseForEachLoopConfig(xml)
+    expect(before.enumeratorKind).toBe('Custom')
+    const saved = serializeForEachLoopConfig({ ...before, variableMappings: [{ id: 'mapping', valueIndex: 0, variableName: 'User::Item' }] })
+    expect(saved).not.toContain('ForEachFileEnumeratorProperties')
+    expect(saved).toContain('mode="original"')
+    expect(saved).toContain('<Gen2 Path="folder">')
+    expect(saved).toContain('<Config>keep</Config>')
+    expect(parseForEachLoopConfig(saved)).toMatchObject({
+      creationName, enumeratorKind: 'Custom', enumeratorDtsId: '{ENUM}',
+      variableMappings: [{ variableName: 'User::Item', valueIndex: 0 }]
+    })
+  })
+
   it.each([
     ['User::XmlDoc', 'Variable'],
     ['&lt;Orders/&gt;', 'DirectInput']

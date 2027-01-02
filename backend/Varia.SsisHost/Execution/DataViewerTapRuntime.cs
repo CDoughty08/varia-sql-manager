@@ -409,6 +409,8 @@ public static class DataViewerTapRuntime
         // P1-38: Reuse compiled open delegates cached per bufferType (zero per-cell MethodInfo.Invoke / object[] boxing).
         var accessors = BufferAccessorsByType.GetOrAdd(buffer.GetType(), BuildBufferAccessors);
         var endOfRowset = accessors.EndOfRowset is not null && accessors.EndOfRowset(buffer);
+        if (accessors.NextRow is null && (!session.IsSamplingCapped || accessors.RowCount is null))
+            session.CompletedPathRows = null; // This runtime cannot measure all buffers.
 
         // O(1) fast path once sampling has hit the 50k-row or 32-MiB cap:
         // read RowCount directly when exposed by PipelineBuffer instead of looping NextRow().

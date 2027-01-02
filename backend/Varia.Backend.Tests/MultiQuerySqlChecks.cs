@@ -1257,7 +1257,7 @@ internal static class MultiQuerySqlChecks
             lateRun.Cancel();
             var allFailed = new[] { new MultiTargetOutcome("f1", Providers.SqlServer, "S1", "failed", 0, 1, 0, 1, [], Error: new("SQL_ERROR", "err")) };
             var allTimedOut = new[] { new MultiTargetOutcome("t1", Providers.SqlServer, "S1", "timedOut", 0, 1, 0, 1, [], Error: new("TIMEOUT", "to")) };
-            var uncertain = allFailed[0] with { Error = new("CANCEL_UNCONFIRMED", SqlBatchStop.Unconfirmed) };
+            var uncertain = allFailed[0] with { Error = new("CANCEL_UNCONFIRMED", "Unconfirmed cancellation.") };
             var stopped = allTimedOut[0] with { Status = "cancelled", Error = new("CANCELLED", "stopped") };
             check(MultiQueryCoordinator.ComputeOverallStatus("fireAndForget", [uncertain, stopped], lateRun) == "failed"
                 && MultiQueryCoordinator.ComputeOverallStatus("crossEngineReadOnly", [uncertain, allTimedOut[0]], lateRun) == "failed",
