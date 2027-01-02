@@ -508,6 +508,9 @@ static class SsisScriptProxyProtocolChecks
                 "Staged NuGet.config points first to staged sdk-feed/");
 
             var shimGlue = File.ReadAllText(Path.Combine(Path.GetDirectoryName(staged.ShimProjectFilePath)!, "src", "ComponentProxy.g.cs"));
+            check(!shimGlue.Contains("cm.CreationName", StringComparison.Ordinal)
+                && shimGlue.Contains("cm.ConnectionString", StringComparison.Ordinal),
+                "The Script Component proxy uses only connection properties exposed by IDTSConnectionManager100");
             var shimCsproj = File.ReadAllText(staged.ShimProjectFilePath);
             check(shimGlue.Contains("ResolveFromProxyPath(proxyDirectory, WorkerAssemblyFileName, VariaWorkerDigest.Sha256)")
                 && shimCsproj.Contains("SC_TransformNet11.Worker.dll"),
@@ -533,7 +536,8 @@ static class SsisScriptProxyProtocolChecks
                 "Generated ComponentProxy.g.cs enforces ReadWrite-only writes, COM VarEnum coercion, ReadWriteVariables read path, BLOB bounds, and deterministic worker disposal");
             check(File.Exists(shimBootstrapper)
                 && shimCsproj.Contains("VariaAssemblyResolveBootstrapper.g.cs")
-                && shimCsproj.Contains("VariaEmbedManagedDependencies"),
+                && shimCsproj.Contains("Varia.EmbeddedDeps.Varia.Ssis.ScriptProxyShim.dll")
+                && !shimCsproj.Contains("VARIA_LOCAL_WORKER"),
                 "Tier B shim .csproj embeds Varia.Ssis.ScriptProxyShim.dll via AssemblyResolve bootstrapper (zero GAC installs)");
 
             var entryPointCode = File.ReadAllText(Path.Combine(Path.GetDirectoryName(staged.WorkerProjectFilePath)!, "src", "ProxyEntryPoint.g.cs"));
@@ -1119,7 +1123,8 @@ static class SsisScriptProxyProtocolChecks
                     StagingRoot: stageRoot,
                     SourcePath: "scripts/PkgOffline/OfflineWorkerTask",
                     TargetServerVersion: SsisTargetServerVersion.SqlServer2022,
-                    BundledSdkDir: sdkDir));
+                    BundledSdkDir: sdkDir,
+                    BundleWorker: true));
 
                 var (restoreCode, restoreOut) = RunDotnet(
                     worker.StagingDir, nugetPackagesDir, "restore", worker.WorkerProjectFilePath,
@@ -1152,12 +1157,19 @@ static class SsisScriptProxyProtocolChecks
             // Exercise the shim's actual pre-compile target without requiring Windows SSIS references.
             var (hashCode, hashOut) = RunDotnet(
                 staged.StagingDir, nugetPackagesDir, "msbuild", staged.ShimProjectFilePath,
-                "-t:VariaCaptureWorkerHash", "-nologo", "-nodeReuse:false",
+                "-t:VariaCaptureWorkerHash", "-getItem:EmbeddedResource", "-getProperty:DefineConstants", "-nologo", "-nodeReuse:false",
                 "/p:ImportDirectoryBuildProps=false", "/p:ImportDirectoryBuildTargets=false", "/p:ImportDirectoryPackagesProps=false");
             var digestFile = Path.Combine(Path.GetDirectoryName(staged.ShimProjectFilePath)!, "src", "VariaWorkerDigest.g.cs");
             check(hashCode == 0 && File.Exists(digestFile)
                 && File.ReadAllText(digestFile).Contains($"const string Sha256 = \"{inspection.WorkerSha256Hex}\";", StringComparison.OrdinalIgnoreCase),
-                $"The shim build pins the exact SHA-256 of the freshly compiled worker (exit={hashCode}): {hashOut}");
+                $"The shim build pins the exact SHA-256 of the freshly compiled worker (exit={hashCode}): {hashOut[..Math.Min(600, hashOut.Length)]}");
+            check(hashOut.Contains("VARIA_LOCAL_WORKER", StringComparison.Ordinal)
+                && hashOut.Contains("Varia.EmbeddedDeps.Varia.Ssis.ScriptProxyShim.dll", StringComparison.Ordinal)
+                && hashOut.Contains("Varia.Worker.ST_OfflineWorkerTask.Worker.dll", StringComparison.Ordinal)
+                && hashOut.Contains("Varia.Worker.ST_OfflineWorkerTask.Worker.runtimeconfig.json", StringComparison.Ordinal)
+                && hashOut.Contains("Varia.Worker.ST_OfflineWorkerTask.Worker.deps.json", StringComparison.Ordinal)
+                && hashOut.Contains("Varia.Worker.Varia.Ssis.ScriptSdk.dll", StringComparison.Ordinal),
+                "MSBuild includes the worker, runtime files, SDK and private proxy support DLL in Local Windows and Hybrid Split shims");
         }
         finally
         {
@@ -1197,6 +1209,7 @@ static class SsisScriptProxyProtocolChecks
             return (-1, "dotnet command timed out after 120s");
         }
         var combined = (stdoutTask.GetAwaiter().GetResult() + "\n" + stderrTask.GetAwaiter().GetResult()).Trim();
+        if (proc.ExitCode == 0 && args.Contains("-getItem:EmbeddedResource")) return (0, combined);
         return (proc.ExitCode, combined.Length > 600 ? combined[..600] : combined);
     }
 

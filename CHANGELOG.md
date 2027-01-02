@@ -150,6 +150,7 @@
 - **Build Script** can use another installed SSIS version for a local Tier A build. **Build Output** identifies that version or names the missing installation. The project and deployment targets stay unchanged.
 - Local .NET runs Tier B Script Components even without a connected output. The portability badge now identifies Tier A Script Components as requiring Windows SSIS.
 - Selecting an SSISDB Operations tile clears the **Kind** filter so deployments, validations and executions can all appear in the list.
+- SSIS Studio saves Script Components with their native version. Tier B components build against the SSIS connection interface. Local Windows and Hybrid Split can run a default Tier B task or component without a separate worker installation.
 - The SSISDB task timeline shows elapsed time in **This run** when the catalog recorded start and end events without task statistics.
 - SQL Server scripts reopened from **Query History** start in the original database. If SQL Server reports a different final database, the details show it too.
 - In **Query History**, press Enter or double-click an entry to open it in a new tab. Press Delete to remove it from history.

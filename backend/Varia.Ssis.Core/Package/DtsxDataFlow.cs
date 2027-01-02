@@ -301,7 +301,14 @@ public sealed class DtsxDataFlowPipeline
         el.Add(new XAttribute("name", component.Name));
         if (component.Description is not null) el.Add(new XAttribute("description", component.Description));
         if (component.ContactInfo is not null) el.Add(new XAttribute("contactInfo", component.ContactInfo));
-        if (component.Version is not null) el.Add(new XAttribute("version", component.Version));
+        // ScriptComponentHost treats a missing version as a 2005 script requiring migration.
+        // This also repairs an existing Varia component in a run snapshot without editing its file.
+        var version = component.Version;
+        if (version is null && component.ComponentClassId.Equals("Microsoft.ManagedComponentHost", StringComparison.OrdinalIgnoreCase)
+            && component.Properties.Any(p => p.Name.Equals("UserComponentTypeName", StringComparison.OrdinalIgnoreCase)
+                && string.Equals(p.Value, "Microsoft.ScriptComponentHost", StringComparison.OrdinalIgnoreCase)))
+            version = "14";
+        if (version is not null) el.Add(new XAttribute("version", version));
         WriteUnknownAttributes(el, component.UnknownAttributes);
 
         if (component.Properties.Count > 0)

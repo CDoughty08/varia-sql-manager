@@ -227,6 +227,22 @@ internal static class SsisScriptProxyWindowsChecks
 
             // Mode 2: VARIA_SSIS_PROXY_CACHE DACL-protected atomic extraction.
             var cacheRoot = Path.Combine(tempRoot, "proxy-cache");
+            var proxy = typeof(SsisScriptProxyWindowsChecks).Assembly;
+            using (var payload = proxy.GetManifestResourceStream("Varia.Worker.Sample.Worker.dll")!)
+            using (var reader = new BinaryReader(payload))
+            {
+                var hash = ProxyDeliveryResolver.ComputeSha256Hex(reader.ReadBytes((int)payload.Length));
+                var worker = ProxyDeliveryResolver.ExtractEmbeddedWorker(proxy, "Sample.Worker.dll", hash, cacheRoot);
+                var companion = Path.Combine(worker.WorkerDirectory, "Sample.Worker.runtimeconfig.json");
+                check(!worker.FromCache && ProxyDeliveryResolver.ComputeFileSha256Hex(worker.WorkerAssemblyPath) == hash
+                    && File.Exists(companion), "Local Windows stages the worker and companions from proxy resources");
+                File.WriteAllText(companion, "changed");
+                var repaired = ProxyDeliveryResolver.ExtractEmbeddedWorker(proxy, "Sample.Worker.dll", hash, cacheRoot);
+                check(!repaired.FromCache && File.ReadAllText(companion) != "changed",
+                    "A modified local companion is replaced before starting the worker");
+                checkThrowsAny(() => ProxyDeliveryResolver.ExtractEmbeddedWorker(proxy, "Sample.Worker.dll", new string('0', 64), cacheRoot),
+                    "A different worker cannot stand in for the local build");
+            }
             var payloadFiles = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase)
             {
                 ["MyTask.Worker.dll"] = workerBytes,

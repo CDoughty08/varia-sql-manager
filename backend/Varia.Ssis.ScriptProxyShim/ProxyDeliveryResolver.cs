@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Reflection;
 using System.Security.AccessControl;
 using System.Security.Cryptography;
 using System.Security.Principal;
@@ -111,6 +112,37 @@ namespace Varia.Ssis.ScriptProxyShim
                 fullDir,
                 actualHash,
                 fromCache: true);
+        }
+
+        /// <summary>Reads the local build's worker files without loading them into the SSIS AppDomain.</summary>
+        public static ProxyDeliveryResult ExtractEmbeddedWorker(
+            Assembly proxy, string entryAssemblyFileName, string expectedEntrySha256Hex, string? cacheRootOverride = null)
+        {
+            const string prefix = "Varia.Worker.";
+            const int maxPayloadBytes = 32 * 1024 * 1024;
+            var files = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
+            long remaining = maxPayloadBytes;
+            foreach (var resource in proxy.GetManifestResourceNames())
+            {
+                if (!resource.StartsWith(prefix, StringComparison.Ordinal)) continue;
+                var name = resource.Substring(prefix.Length);
+                ValidateSafeFileName(name);
+                using (var stream = proxy.GetManifestResourceStream(resource)
+                    ?? throw new InvalidDataException("Missing Tier B worker resource."))
+                {
+                    if (files.Count >= 256 || stream.Length > remaining)
+                        throw new InvalidDataException("Tier B worker exceeds the local proxy resource limit.");
+                    remaining -= stream.Length;
+                    using (var reader = new BinaryReader(stream))
+                    {
+                        var bytes = reader.ReadBytes((int)stream.Length);
+                        if (bytes.Length != stream.Length) throw new EndOfStreamException("Incomplete Tier B worker resource.");
+                        files.Add(name, bytes);
+                    }
+                }
+            }
+
+            return ExtractToVerifiedCache(entryAssemblyFileName, files, expectedEntrySha256Hex, cacheRootOverride);
         }
 
         /// <summary>
