@@ -1124,7 +1124,7 @@ static class SsisScriptProxyProtocolChecks
                     SourcePath: "scripts/PkgOffline/OfflineWorkerTask",
                     TargetServerVersion: SsisTargetServerVersion.SqlServer2022,
                     BundledSdkDir: sdkDir,
-                    LocalWindows: true));
+                    BundleWorker: true));
 
                 var (restoreCode, restoreOut) = RunDotnet(
                     worker.StagingDir, nugetPackagesDir, "restore", worker.WorkerProjectFilePath,
@@ -1169,7 +1169,7 @@ static class SsisScriptProxyProtocolChecks
                 && hashOut.Contains("Varia.Worker.ST_OfflineWorkerTask.Worker.runtimeconfig.json", StringComparison.Ordinal)
                 && hashOut.Contains("Varia.Worker.ST_OfflineWorkerTask.Worker.deps.json", StringComparison.Ordinal)
                 && hashOut.Contains("Varia.Worker.Varia.Ssis.ScriptSdk.dll", StringComparison.Ordinal),
-                "MSBuild includes the worker, runtime files, SDK and private proxy support DLL in the Local Windows shim");
+                "MSBuild includes the worker, runtime files, SDK and private proxy support DLL in Local Windows and Hybrid Split shims");
         }
         finally
         {

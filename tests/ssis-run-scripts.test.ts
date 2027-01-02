@@ -69,6 +69,7 @@ function setup(standalone: boolean, tier: 'tierA' | 'tierB' = 'tierA', targetSer
       expect(params).toMatchObject({ packagePath, projectKey, solutionSessionId: target.solutionSessionId })
     }
     switch (method) {
+      case 'ssisStudio.portability.analyze': return { summary: { hybridEligible: true, hybridLeafNodeIds: ['windows-only'] } }
       case 'ssisStudio.scripts.inspect':
         return { scripts, fileSha256: createHash('sha256').update(readFileSync(packagePath)).digest('hex') }
       case 'ssisStudio.scripts.stageTierA':
@@ -274,7 +275,7 @@ describe('SSIS Run and Validate script builds', () => {
     await expect(f.validate()).rejects.toThrow(/proxy/i)
     const stages = f.invokeBackend.mock.calls.filter(([method]) => method === 'ssisStudio.scripts.stageTierB')
     expect(stages.map(([, params]) => params.allowUserKeyForLocalHost)).toEqual([undefined, true, true])
-    expect(stages.map(([, params]) => params.localWindows)).toEqual([undefined, true, true])
+    expect(stages.map(([, params]) => params.bundleWorker)).toEqual([undefined, true, true])
     expect(stages.map(([, params]) => params.allowInstalledFallback)).toEqual([undefined, true, true])
     expect(f.build).toHaveBeenCalledTimes(3)
     expect(f.materialize).toHaveBeenCalledTimes(1)
@@ -286,6 +287,45 @@ describe('SSIS Run and Validate script builds', () => {
     expect(f.build).toHaveBeenCalledTimes(4)
     expect(f.build).toHaveBeenLastCalledWith(expect.objectContaining({ buildShim: true }))
     expect(f.received).toEqual(['first', 'proxy', 'proxy'])
+  })
+
+  it.each(['project', 'standalone'])('isolates the %s Hybrid Split proxy from deployment, remote and fallback builds', async kind => {
+    const f = setup(kind === 'standalone', 'tierB')
+    f.references.available = true
+    f.provider.mockReturnValue({ kind: 'remoteWindows', targetId: 'remote' })
+    await f.run()
+    f.provider.mockReturnValue({ kind: 'hybridSplit', targetId: 'hybrid', remoteHostLabel: 'Windows' })
+    await f.run()
+    await f.validate()
+    f.provider.mockReturnValue({ kind: 'localWindows', targetId: 'win' })
+    await f.run()
+    if (kind === 'project') await f.buildProject()
+    const stages = f.invokeBackend.mock.calls.filter(([method]) => method === 'ssisStudio.scripts.stageTierB')
+    expect(stages.map(([, params]) => params.bundleWorker)).toEqual([undefined, true, true])
+    expect(stages.map(([, params]) => params.allowInstalledFallback)).toEqual([undefined, undefined, true])
+    expect(stages.map(([, params]) => params.allowUserKeyForLocalHost)).toEqual([undefined, undefined, true])
+    expect(f.build.mock.calls.map(([request]) => request.buildShim)).toEqual([true, true, true])
+    expect(f.received).toEqual(['proxy', 'proxy', 'proxy', 'proxy'])
+    const paths = f.materialize.mock.calls.map(([refs]) => refs[0].assemblyPath)
+    expect(new Set(paths).size).toBe(3)
+    expect(paths[2]).toBe(paths[1])
+    if (kind === 'project') {
+      const project = f.invokeBackend.mock.calls.find(([method]) => method === 'ssisStudio.buildIspac')![1]
+      expect((project.compiledScripts as SsisStudioCompiledScriptRef[])[0].assemblyPath).toBe(paths[0])
+    }
+  })
+
+  it('requires exact references and a framework-dependent worker before sending a Hybrid Split snapshot', async () => {
+    const f = setup(false, 'tierB')
+    f.provider.mockReturnValue({ kind: 'hybridSplit', targetId: 'hybrid', remoteHostLabel: 'Windows' })
+    await expect(f.run()).rejects.toThrow(/matching SSIS references/)
+    f.references.available = true
+    Object.assign(f.scripts[0], { runtimeDeployment: 'selfContained' })
+    await expect(f.run()).rejects.toThrow(/framework-dependent/)
+    await expect(f.validate()).rejects.toThrow(/framework-dependent/)
+    expect(f.build).not.toHaveBeenCalled()
+    expect(f.materialize).not.toHaveBeenCalled()
+    expect(f.received).toHaveLength(0)
   })
 
   it('runs the Tier B worker directly on Local .NET even with SSIS installed', async () => {

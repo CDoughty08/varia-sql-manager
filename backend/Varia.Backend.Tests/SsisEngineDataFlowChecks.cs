@@ -7,6 +7,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Security.AccessControl;
+using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Text;
 using System.Xml.Linq;
@@ -15,6 +16,7 @@ using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.Data.SqlClient;
 using Varia.Ssis.Core;
 using Varia.Ssis.Core.Expressions;
+using Varia.Ssis.Core.Scripts;
 using Varia.Ssis.Engine;
 using Varia.Ssis.Engine.Connections;
 using Varia.Ssis.Engine.ControlFlow;
@@ -1704,11 +1706,100 @@ internal static class SsisEngineDataFlowChecks
             check(alive.Length == 0,
                 "All 3 Tier B Script Component collectible ALCs (Source, Transform, Destination) unload cleanly (WeakReference.IsAlive == false); still alive: "
                 + (alive.Length == 0 ? "none" : string.Join(", ", alive)));
+
+            await CheckHybridScriptWorkersAsync(tempDir, check);
         }
         finally
         {
             try { Directory.Delete(tempDir, recursive: true); } catch { }
         }
+    }
+
+    private static async Task CheckHybridScriptWorkersAsync(string tempDir, Action<bool, string> check)
+    {
+        // Both hosts receive the Windows snapshot. Use a real managed resource and an inert
+        // proxy without any entry point so success requires selecting the embedded worker.
+        const string project = "HybridFixture";
+        var workerPath = Path.Combine(tempDir, project + ".Worker.dll");
+        CompileTierBDll(workerPath, project + ".Worker", """
+            using Varia.Ssis.ScriptSdk;
+            public sealed class LocalTask : VariaScriptTask
+            {
+                public override ScriptTaskResult Execute(SsisTaskContext context)
+                {
+                    context.Variables.Set("User::TaskRan", 1);
+                    return ScriptTaskResult.Success;
+                }
+            }
+            public sealed class LocalSource : VariaSourceComponent<SsisRow>
+            {
+                public override void CreateNewOutputRows(VariaOutputBuffer<SsisRow> outputBuffer, SsisComponentContext context)
+                {
+                    outputBuffer.AddRow()["Id"] = 42;
+                }
+            }
+            """);
+        var worker = File.ReadAllBytes(workerPath);
+        var proxyPath = Path.Combine(tempDir, project + ".dll");
+        CompileTierBDll(proxyPath, project, $$"""
+            namespace HybridFixture;
+            internal static class VariaWorkerDigest
+            {
+                internal const string Sha256 = "{{Convert.ToHexString(SHA256.HashData(worker))}}";
+            }
+            """,
+            new ResourceDescription("Varia.EmbeddedDeps.Varia.Ssis.ScriptProxyShim.dll", () => new MemoryStream([1]), true),
+            new ResourceDescription("Varia.Worker.Other.Worker.dll", () => new MemoryStream([2]), true),
+            new ResourceDescription("Varia.Worker.HybridFixture.Worker.dll", () => new MemoryStream(worker), true));
+        var proxy = new SsisScriptBinaryItem(project, File.ReadAllBytes(proxyPath));
+        var task = new DtsxExecutable
+        {
+            ObjectName = "HybridTask", CreationName = "Microsoft.ScriptTask",
+            DtsId = "{80000000-0000-0000-0000-000000000003}", RefId = @"Package\HybridTask",
+            RawObjectData = new XElement(SsisNamespaces.Dts + "ObjectData", ScriptTaskProjectCodec.ToElement(new ScriptTaskProject
+            {
+                ProjectName = project, BinaryItems = { proxy }, ProjectItems = { new("ScriptMain.cs", "// Compiled") },
+                ReadWriteVariables = { "User::TaskRan" },
+            })),
+        };
+        var source = new DtsxPipelineComponent
+        {
+            Id = "Src", RefId = "Src", Name = "Src", ComponentClassId = "Microsoft.ScriptComponent",
+            Outputs = { new DtsxComponentOutput { Id = "Src.Out", RefId = "Src.Out", Name = "Out", OutputColumns = { MakeCol("Id", "1", "i4") } } },
+        };
+        ScriptComponentCodec.Write(source, new ScriptComponentProject { VstaProjectName = project, BinaryItems = { proxy } }, includeBinaries: true);
+        var flow = MakeDataFlowTask("HybridFlow", new DtsxDataFlowPipeline
+        {
+            Components = { source, MakeRowCount("Cnt", "User::Count") },
+            Paths = { new DtsxPipelinePath { Id = "p1", StartId = "Src.Out", EndId = "Cnt.In" } },
+        });
+        var options = new SsisExecutionOptions { WorkspaceTrusted = true, HybridRemoteProxy = new LocalOnlyHybridProxy() };
+        var package = new DtsxPackage
+        {
+            ObjectName = "HybridWorkers", DtsId = "{80000000-0000-0000-0000-000000000001}",
+            Variables = { MakeVar("TaskRan", 3, "0"), MakeVar("Count", 3, "0") },
+            Executables = { task, flow },
+        };
+        var result = await new SsisEngineExecutor().ExecutePackageAsync(package, options);
+        check(result.Succeeded && Equals(result.FinalVariables["User::TaskRan"], 1) && Equals(result.FinalVariables["User::Count"], 1),
+            "Hybrid Split runs both a local Script Task and Script Component from one Windows-compatible binary per project");
+
+        IReadOnlyList<SsisScriptBinaryItem> items = [proxy];
+        check(ReferenceEquals(items, HybridScriptWorker.LocalItems(new SsisExecutionOptions { WorkspaceTrusted = true }, project, items))
+            && ReferenceEquals(items, HybridScriptWorker.LocalItems(new SsisExecutionOptions { WorkspaceTrusted = false, HybridRemoteProxy = new LocalOnlyHybridProxy() }, project, items))
+            && ReferenceEquals(items, HybridScriptWorker.LocalItems(options, "AnotherProject", items)),
+            "Only a trusted Hybrid Split run can select a worker from its own project's proxy");
+        bool Rejected()
+        {
+            try { HybridScriptWorker.LocalItems(options, project, items); return false; }
+            catch (SsisEngineException error) when (error.Code == SsisEngineErrorCodes.ScriptLoadError) { return true; }
+        }
+        var offset = proxy.Bytes.AsSpan().IndexOf(worker);
+        proxy.Bytes[offset] ^= 1;
+        check(Rejected(), "Hybrid Split rejects a worker that differs from the digest compiled into the proxy");
+        proxy.Bytes[offset] ^= 1;
+        System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(proxy.Bytes.AsSpan(offset - sizeof(int)), int.MaxValue);
+        check(Rejected(), "Hybrid Split rejects an oversized resource length before copying worker bytes");
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -3646,7 +3737,7 @@ internal static class SsisEngineDataFlowChecks
         };
     }
 
-    private static void CompileTierBDll(string outputDllPath, string assemblyName, string sourceCode)
+    private static void CompileTierBDll(string outputDllPath, string assemblyName, string sourceCode, params ResourceDescription[] resources)
     {
         var tree = CSharpSyntaxTree.ParseText(sourceCode);
         var refs = new List<MetadataReference>
@@ -3668,7 +3759,8 @@ internal static class SsisEngineDataFlowChecks
             refs,
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
 
-        var emit = compilation.Emit(outputDllPath);
+        using var output = File.Create(outputDllPath);
+        var emit = compilation.Emit(output, manifestResources: resources);
         if (!emit.Success)
         {
             throw new InvalidOperationException("Failed to compile Tier B test script: " + string.Join("; ", emit.Diagnostics));

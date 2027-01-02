@@ -65,9 +65,10 @@ internal static class ScriptComponentHostHelper
 
             if (project.BinaryItems.Count > 0)
             {
+                var binaries = HybridScriptWorker.LocalItems(context.TaskContext.RuntimeState.Options, project.VstaProjectName, project.BinaryItems);
                 SsisScriptBinaryItem? entryDll = null;
                 string? entrySafeName = null;
-                foreach (var item in project.BinaryItems)
+                foreach (var item in binaries)
                 {
                     var safeName = TierBScriptTaskRunner.SanitizeBinaryItemFileName(item.Name);
                     if (safeName.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)
@@ -86,7 +87,7 @@ internal static class ScriptComponentHostHelper
                     {
                         EncryptedSpillStore.CreateOwnerOnlyDirectory(tempDir);
 
-                        foreach (var item in project.BinaryItems)
+                        foreach (var item in binaries)
                         {
                             var safeName = TierBScriptTaskRunner.SanitizeBinaryItemFileName(item.Name);
                             if (safeName.Equals("Varia.Ssis.ScriptSdk.dll", StringComparison.OrdinalIgnoreCase))

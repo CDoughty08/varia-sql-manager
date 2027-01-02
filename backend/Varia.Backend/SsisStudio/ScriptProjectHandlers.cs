@@ -522,7 +522,7 @@ internal sealed class StageTierBScriptHandler(SsisStudioWorkspaceState state) : 
             RuntimeDeployment: requestedRuntimeDeployment,
             VstaProjectNameOverride: args.VstaProjectNameOverride,
             TargetServerVersionOverride: targetVersionOverride,
-            LocalWindows: args.LocalWindows));
+            BundleWorker: args.BundleWorker));
 
         return Task.FromResult<object>(new SsisStudioScriptsStageTierBResult(
             staged.StagingDir,

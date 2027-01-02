@@ -1997,7 +1997,7 @@ internal sealed record SsisStudioScriptsStageTierBArgs(
     string? ProjectKey = null,
     bool AllowUserKeyForLocalHost = false,
     bool AllowInstalledFallback = false,
-    bool LocalWindows = false);
+    bool BundleWorker = false);
 internal sealed record SsisStudioScriptsStageTierBResult(
     string StagingDir,
     string WorkerProjectFilePath,

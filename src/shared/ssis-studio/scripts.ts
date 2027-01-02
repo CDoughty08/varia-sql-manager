@@ -393,7 +393,7 @@ export interface SsisStudioScriptMainMethods {
       readonly sourcePath: string
       readonly bundledSdkDir: string
       readonly allowInstalledFallback?: boolean
-      readonly localWindows?: boolean
+      readonly bundleWorker?: boolean
       readonly targetServerVersion?: SsisTargetServerVersion
       readonly packagePath?: string
       readonly solutionSessionId?: string

@@ -31,7 +31,7 @@ public sealed record TierBStagingRequest(
     string? VstaProjectNameOverride = null,
     SsisTargetServerVersion? TargetServerVersionOverride = null,
     VariaScriptBinding? ScriptBinding = null,
-    bool LocalWindows = false);
+    bool BundleWorker = false);
 
 public sealed record TierBStagingResult(
     string StagingDir,
@@ -306,7 +306,7 @@ public static class TierBProjectStager
             refs.Resolved,
             Path.GetRelativePath(shimDir, Path.Combine(workerOutputDir, workerEntryFileName)),
             shimOutputDir,
-            bundleWorker: request.LocalWindows && !isSelfContained);
+            bundleWorker: request.BundleWorker && !isSelfContained);
         WriteUtf8(shimProjectPath, shimCsproj);
 
         return new TierBStagingResult(
@@ -2003,7 +2003,7 @@ public static class TierBProjectStager
         }
         root.Add(refGroup);
 
-        // Local Windows runs keep framework-dependent worker files in the proxy, never as
+        // Local Windows and Hybrid Split keep framework-dependent worker files in the proxy, never as
         // VSTA assemblies. Publish and the larger self-contained EXE use their configured path.
         if (bundleWorker)
         {

@@ -432,6 +432,10 @@ export class SsisDeployCoordinator {
         const runtimeDeployment: SsisRuntimeDeploymentMode = script.runtimeDeployment === 'selfContained'
           ? 'selfContained'
           : 'frameworkDependent'
+        const hybridWorker = tier === 'tierB' && kind === 'hybridSplit'
+        if (hybridWorker && runtimeDeployment === 'selfContained') {
+          throw makeCodedError('BUILD_FAILED', 'Hybrid Split requires a framework-dependent Tier B worker. Change the script deployment mode or run the package on Windows.')
+        }
         const { sourceContentHash, sharedLibsContentHash } = await hashScriptSourceTree(
           canonicalRoot,
           script.sourcePath,
@@ -448,8 +452,9 @@ export class SsisDeployCoordinator {
           vstaProjectName: script.vstaProjectName,
           // Staged variable and pipeline wrappers depend on package metadata as well as the sidecar.
           bindingHash: JSON.stringify([script.bindingHash, inspected.fileSha256]),
-          // Neither a worker-only build nor local fallback references belong in a deployment.
+          // The shared hybrid snapshot needs exact SSIS references and a bundled worker.
           targetServerVersion: allowInstalledFallback ? `${targetServerVersion}/localWindows`
+            : hybridWorker ? `${targetServerVersion}/hybridSplit`
             : tier === 'tierB' && kind === 'localCrossPlatform' ? `${targetServerVersion}/localDotNet` : targetServerVersion,
           tier,
           runtimeDeployment
@@ -497,7 +502,8 @@ export class SsisDeployCoordinator {
             sourcePath: script.sourcePath,
             bundledSdkDir: this.deps.bundledSdkDir,
             targetServerVersion,
-            ...(allowInstalledFallback ? { allowInstalledFallback, localWindows: true } : {}),
+            ...(allowInstalledFallback ? { allowInstalledFallback } : {}),
+            ...(allowInstalledFallback || hybridWorker ? { bundleWorker: true } : {}),
             ...packageContext,
             targetId: script.targetId,
             vstaProjectNameOverride: script.vstaProjectName,
@@ -507,6 +513,10 @@ export class SsisDeployCoordinator {
           }, requestId)
 
           const effectiveRuntime: SsisRuntimeDeploymentMode = staged.runtimeDeployment ?? runtimeDeployment
+          if (hybridWorker && effectiveRuntime !== runtimeDeployment) throw changed()
+          if (hybridWorker && staged.missingReferences.length > 0) {
+            throw makeCodedError('BUILD_FAILED', 'Hybrid Split requires a Windows SSIS proxy. Install the matching SSIS references and rebuild the script.')
+          }
           const buildShim = kind !== 'localCrossPlatform' && staged.missingReferences.length === 0
           const scriptBuildId = randomUUID()
           if (requestId && this.deps.session.isRequestCancelled?.(requestId)) {
