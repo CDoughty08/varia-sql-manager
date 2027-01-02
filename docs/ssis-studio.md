@@ -299,6 +299,10 @@ Open **Env Matrix** from a project card on the Start Page or from `Project.param
 
 ## Git Diff
 
+**Working Tree** and **Local File** read saved files. Save and refresh to include new edits in the
+changed-file list. When you compare an open package or project, Varia asks to save its pending edits.
+Comparing two files you picked from disk or two Git revisions leaves open drafts alone.
+
 Compare SSIS packages, `.dtproj` projects, `Project.params`, `.conmgr` connection managers, and externalized `.cs` scripts semantically without wading through raw XML noise, in a document tab of its own:
 
 - **Four comparison modes:**
@@ -338,6 +342,11 @@ The package designer's **Problems** tab combines instant cross-platform static a
 ---
 
 ## Build `.ispac`, Pre-Deploy Diff, `SSISDB` Deploy & Import
+
+Build, Package Deployment export, Pre-Deploy Diff and Deploy use the selected project's saved files.
+Varia names unsaved documents and asks to save them first, including shared scripts used by the project.
+Cancel leaves the drafts open and stops the operation. If saving fails, fix the problem and try again.
+After an edit, Pre-Deploy Diff reads the saved project again and Deploy builds a fresh archive.
 
 Both **Build & Deploy** and **Import from SSISDB / .ispac** open in resizable, maximizable OS dialog windows:
 

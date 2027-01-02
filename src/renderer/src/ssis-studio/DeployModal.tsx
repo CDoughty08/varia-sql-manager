@@ -477,7 +477,7 @@ export default function DeployModal({
         setExportResult(result)
       }
       setStatusMessage(mode === 'ispac'
-        ? `Built ${result.displayOutput} (${formatBytes(result.sizeBytes)}) without modifying source .dtsx files.`
+        ? `Built ${result.displayOutput} (${formatBytes(result.sizeBytes)}) from saved project files.`
         : `Exported ${result.packageNames.length} package(s) and ${result.displayDtsConfig ?? '.dtsConfig'} to ${result.displayOutput}.`)
     } catch (err) {
       if (!aliveRef.current) return
@@ -670,7 +670,8 @@ export default function DeployModal({
 
       <div className="connection-scroll ssis-modal-body">
         <p className="field-note" id="ssis-deploy-desc">
-          Build a deterministic OPC <code>.ispac</code> into <code>bin/</code> without modifying source <code>.dtsx</code> files, inspect Pre-Deploy Diff, or stream directly to <code>SSISDB.catalog.deploy_project</code>.
+          Build a deterministic <code>.ispac</code> in <code>bin/</code>, compare it with SSISDB or deploy it.
+          These actions use saved files. Varia asks before saving unsaved changes and rebuilds for deployment after edits.
         </p>
 
         {selectedProject && !selectedProject.trusted && <TrustBanner
