@@ -54,7 +54,8 @@ tab, no Encrypt, TLS or SqlClient options and no Register server.
 Advanced shows the largest whole unit that fits exactly, or fractional MiB. For example, a limit of 12,845,056 bytes
 appears as 12.25 MiB. Hover over the amount to see the byte count. Saving without edits keeps that limit.
 
-When BigQuery connections share a name, Object Explorer and Query Server show differences in Maximum Bytes Billed,
+When BigQuery connections share a name, Object Explorer, Query Server, Cross-Engine targets and results,
+and Job History tabs show differences in Maximum Bytes Billed,
 location and impersonated account. Hover over a connection to see its limit even when the name is unique.
 **Use Options** means the setting under Query Execution › BigQuery applies, which may allow queries of any size.
 

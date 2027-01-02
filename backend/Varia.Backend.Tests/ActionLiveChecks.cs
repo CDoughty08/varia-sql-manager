@@ -335,6 +335,16 @@ internal static class ActionLiveChecks
 
         var rename = await client.Rename(new ObjectRefDto("table", db, "dbo", "BeforeRename"), "AfterRename");
         var target = new ObjectRefDto("table", db, "dbo", "BeforeDelete");
+        var dependencies = await client.Call<DependenciesResult>("explorer.dependencies",
+            new DependenciesArgs(client.ConnectionId, Guid.NewGuid().ToString(), target, "usedBy"));
+        var peek = await client.Call<PeekDependenciesResult>("explorer.peekDependencies",
+            new PeekArgs(client.ConnectionId, Guid.NewGuid().ToString(), target));
+        check(dependencies.Error is { Code: "PERMISSION_DENIED", Retryable: true } denied
+            && denied.Message.Contains("dependencies for dbo.BeforeDelete", StringComparison.Ordinal)
+            && denied.Message.Contains("SELECT on sys.sql_expression_dependencies", StringComparison.Ordinal)
+            && denied.Message.Contains("VIEW DEFINITION on the database", StringComparison.Ordinal)
+            && peek.Error == denied,
+            $"View Dependencies and Peek explain the denied dependency read on an accessible table (tree: {dependencies.Error}, peek: {peek.Error})");
         var describe = await client.Describe(target);
         var script = await client.Script(new ActionArgs("delete", client.ConnectionId, Guid.NewGuid().ToString(), target, null, false, false));
         var delete = await client.Delete(target);

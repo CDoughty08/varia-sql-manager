@@ -1576,6 +1576,9 @@ app.whenReady().then(async () => {
     }
   })
   const ssisExecutionRouter = new SsisExecutionRouter({
+    solutionSelections: () => (ssisStudioSession?.getOpenSessionEntries() ?? []).map(({ solutionId, path }) => ({
+      solutionId, targetId: ssisRecent.executionTarget(path)
+    })),
     onTargetsChanged: snapshot => {
       ssisHostExtensions?.clearCache()
       if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('varia:ssis-studio-execution-targets-changed', snapshot)

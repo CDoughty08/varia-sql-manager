@@ -26,6 +26,7 @@ describe('activity monitor wait categories', () => {
   })
   it('puts benign waits in Idle before any pattern, and treats Query Store\'s own Idle waits as benign too', () => {
     for (const { name } of benignWaits) expect(label(name), name).toBe('Idle (benign)')
+    expect(['XTP_PREEMPTIVE_TASK', 'PVS_PREALLOCATE', 'POPULATE_LOCK_ORDINALS'].map(label)).toEqual(Array(3).fill('Idle (benign)'))
     // CLR%, HADR_%, BROKER_% and PREEMPTIVE_% would otherwise claim these.
     expect(['CLR_AUTO_EVENT', 'HADR_FILESTREAM_IOMGR_IOCOMPLETION', 'BROKER_TO_FLUSH', 'PREEMPTIVE_XE_GETTARGETSTATE', 'SOS_WORK_DISPATCHER'].map(label)).toEqual(Array(5).fill('Idle (benign)'))
     // Query Store's Idle names and SLEEP_% accrue about 11 s of wait per second on an idle server: benign, like the list.

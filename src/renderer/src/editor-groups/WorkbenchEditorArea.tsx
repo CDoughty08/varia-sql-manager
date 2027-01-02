@@ -92,11 +92,12 @@ function useTabPresentation() {
   return useMemo(() => tabEmphasisPresentation(read()), [settings, key])
 }
 
-// Dockview selects on press. Only a completed click on the same query tab, including its outer padding,
+// Dockview selects on press. Only a completed click on the same document tab, including its outer padding,
 // should give the editor the keyboard. Dropping a pointer drag back on its source can also fire click.
-function queryTabAt(target: EventTarget | null) {
+function documentTabAt(target: EventTarget | null, workspace: TabDocumentAdapter['workspace']) {
   if (!isElement(target) || target.closest('.tab-close, .tab-pin, .tab-rename')) return
-  return target.closest('.dv-tab')?.querySelector<HTMLElement>('[data-tab-id][data-query]')?.dataset.tabId
+  const selector = workspace === 'ssis' ? '[data-tab-id]' : '[data-tab-id][data-query]'
+  return target.closest('.dv-tab')?.querySelector<HTMLElement>(selector)?.dataset.tabId
 }
 
 /** Shared Dockview editor surface rendered inside Main Window (`windowId === undefined`) and every OS popout window. */
@@ -146,14 +147,14 @@ export function WorkbenchEditorPane({ controller, adapter, windowId, localStatus
   }, [controller, windowId])
   useEffect(() => {
     const api = apiRef.current
-    if (!api || !rootElement || adapter.workspace !== 'sql') return
+    if (!api || !rootElement) return
     let pressed: string | undefined
     const cancel = () => { pressed = undefined }
-    const down = (event: PointerEvent) => { pressed = event.button === 0 ? queryTabAt(event.target) : undefined }
+    const down = (event: PointerEvent) => { pressed = event.button === 0 ? documentTabAt(event.target, adapter.workspace) : undefined }
     const click = (event: MouseEvent) => {
       const id = pressed
       cancel()
-      if (id && event.button === 0 && event.detail > 0 && queryTabAt(event.target) === id && api.activePanel?.id === id) paneContext.focusShown()
+      if (id && event.button === 0 && event.detail > 0 && documentTabAt(event.target, adapter.workspace) === id && api.activePanel?.id === id) paneContext.focusShown()
     }
     const drag = api.onWillDragPanel(cancel)
     rootElement.addEventListener('pointerdown', down, true)

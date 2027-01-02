@@ -49,8 +49,10 @@ internal static class ActivitySourceChecks
     private static void Statements(Action<bool, string> check)
     {
         foreach (var sample in new[] { Statement("activity.overview", "waits"), Statement("activity.resources", "waitStats"), Statement("activity.resources", "waiters") })
-            check(!sample.Text.Contains("session_id", StringComparison.Ordinal),
-                sample.Id + " includes waiting tasks without an assigned session");
+            check(sample.Text.Contains("WHERE session_id IS NOT NULL", StringComparison.Ordinal)
+                && sample.Text.Contains("GROUP BY wait_type, waiting_task_address", StringComparison.Ordinal)
+                && sample.Text.Contains("MAX(CONVERT(bigint, wait_duration_ms))", StringComparison.Ordinal),
+                sample.Id + " excludes sessionless waits and takes each task's longest duration once");
         foreach (var waits in new[] { Statement("activity.overview", "waits"), Statement("activity.resources", "waitStats") })
             check(waits.Text.Contains("sys.dm_os_waiting_tasks", StringComparison.Ordinal)
                 && waits.Text.Contains("GROUP BY wait_type", StringComparison.Ordinal)

@@ -75,6 +75,7 @@ internal static class ActivitySourceLiveChecks
             Console.WriteLine("Activity Monitor source live checks skipped: the server is not one the monitor serves yet.");
             return;
         }
+        await WaitingTasksAsync(check, service, info, json);
         await SourceAsync(check, service, info, json);
         await StatementErrorsAsync(check, service, info, json);
         await ReconnectAsync(check, service, info, json);
@@ -94,6 +95,22 @@ internal static class ActivitySourceLiveChecks
             return new(result.Status, result.Error?.Message, [.. result.ResultSets.Select(set => LiveResultChecks.RowsOf(service.Results, set))]);
         }
         finally { if (session is null) await service.DispatchAsync("query.session.close", JsonSerializer.SerializeToElement(new SessionArgs(id), json), json); }
+    }
+
+    private static async Task WaitingTasksAsync(Action<bool, string> check, SqlService service, ConnectionInfo info, JsonSerializerOptions json)
+    {
+        // Five blockers, another task on the same session, and an unrelated background worker.
+        const string tasks = """
+            (SELECT * FROM (VALUES
+                (0x01, 55, 'LCK_M_X', 998), (0x01, 55, 'LCK_M_X', 999), (0x01, 55, 'LCK_M_X', 1000),
+                (0x01, 55, 'LCK_M_X', 997), (0x01, 55, 'LCK_M_X', 996), (0x02, 55, 'LCK_M_X', 250),
+                (0x03, NULL, 'FUTURE_BACKGROUND', 999999))
+                AS sample(waiting_task_address, session_id, wait_type, wait_duration_ms)) AS fixture
+            """;
+        var query = ActivitySql.Statements("activity.resources", new(17, "box", ServerState: true)).Single(s => s.Id == "waiters");
+        var result = await Sql(service, info, json, query.Text.Replace("sys.dm_os_waiting_tasks", tasks, StringComparison.Ordinal));
+        check(result.Sets is [[["LCK_M_X", "2", "1250", "1000"]]],
+            "Resource Waits counts two tasks on one session, regardless of blocker count or a sessionless worker");
     }
 
     private static async Task CloseSession(SqlService service, JsonSerializerOptions json, string session) =>

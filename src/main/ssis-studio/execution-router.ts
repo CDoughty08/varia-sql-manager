@@ -119,6 +119,7 @@ export interface ISsisExecutionProvider {
 
 export interface SsisExecutionRouterOptions {
   readonly initialSelectedTargetId?: string
+  readonly solutionSelections?: () => readonly { readonly solutionId: string; readonly targetId: string | undefined }[]
   readonly onTargetsChanged?: (snapshot: SsisExecutionTargetsSnapshot) => void
 }
 
@@ -218,15 +219,21 @@ export class SsisExecutionRouter {
   private readonly providers = new Map<string, ISsisExecutionProvider>()
   private readonly cachedCapabilities = new Map<string, SsisExecutionTargetCapabilities>()
   private selectedTarget: string
+  private readonly solutionSelections?: SsisExecutionRouterOptions['solutionSelections']
   private readonly onTargetsChanged?: (snapshot: SsisExecutionTargetsSnapshot) => void
 
   constructor(options: SsisExecutionRouterOptions = {}) {
     this.selectedTarget = options.initialSelectedTargetId || SSIS_TARGET_AUTO_ID
+    this.solutionSelections = options.solutionSelections
     this.onTargetsChanged = options.onTargetsChanged
   }
 
   get selectedTargetId(): string {
     return this.selectedTarget
+  }
+
+  restoredTargetId(saved: string | undefined): string {
+    return saved && this.providers.get(saved)?.supported ? saved : SSIS_TARGET_AUTO_ID
   }
 
   register(provider: ISsisExecutionProvider): void {
@@ -320,9 +327,14 @@ export class SsisExecutionRouter {
     }
     // A solution switch can change the selection while a provider is still returning capabilities.
     const resolved = this.resolveProvider()
+    const solutionTargets = this.solutionSelections?.().map(({ solutionId, targetId }) => {
+      const selectedTargetId = this.restoredTargetId(targetId)
+      return { solutionId, selectedTargetId, resolvedTargetId: this.resolveProvider(selectedTargetId)?.targetId ?? null }
+    })
     return {
       selectedTargetId: this.selectedTarget,
       resolvedTargetId: resolved?.targetId ?? null,
+      ...(solutionTargets ? { solutionTargets } : {}),
       targets: targets.map(target => target.targetId === resolved?.targetId ? { ...target, isDefault: true } : target)
     }
   }

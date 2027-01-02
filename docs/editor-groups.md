@@ -90,6 +90,9 @@ Monaco editor, and groups split side by side or stack inside the editor area.
   and unpinned shelves stay visible while at least one tab is open (closing the last tab reveals the workspace
   watermark cleanly), and each group is a region named "Editor group: " plus its shown document's name. Cross-workspace
   tab drags are isolated so SQL and SSIS tabs never drop into the opposite workspace.
+- **Tab focus.** Click an SSIS tab to work in the canvas or script editor. Cancel a tab drag to return to the
+  document. A two-part tab shortcut started over a tab menu applies to that tab. Closing another tab from its menu
+  returns the keyboard to the control you were using.
 - **Query tab clicks.** Clicking a query tab puts the caret back in its editor, even if it is already selected or in a
   separate window. Typing, Backspace and Delete edit the query. A pending prompt takes focus until you answer it.
   If you right-click another tab while editing, its menu commands act on that tab. When the command finishes or you

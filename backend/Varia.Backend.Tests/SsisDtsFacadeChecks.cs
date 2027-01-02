@@ -35,6 +35,7 @@ internal static class SsisDtsFacadeChecks
             CheckRfc8032Ed25519Vectors(check);
 
             var compileRefs = BuildNet472CompileReferenceAssemblies();
+            CheckTierAEventPortability(check, compileRefs);
             var customTaskDll = EmitNet472CustomTaskDll(compileRefs, Path.Combine(tempRoot, "Acme.CustomTask.dll"));
             var tierAScriptDll = EmitNet472TierAScriptDll(compileRefs, Path.Combine(tempRoot, "Acme.TierAScript.dll"));
             var pinvokeDll = EmitBadPInvokeDll(compileRefs, Path.Combine(tempRoot, "Bad.PInvoke.dll"));
@@ -286,6 +287,45 @@ internal static class SsisDtsFacadeChecks
         return (res.Outcome, res.LoadContextWeakRef);
     }
 
+    private static void CheckTierAEventPortability(Action<bool, string> check, Net472CompileRefs refs)
+    {
+        // Compile the actual initializer without executing it. It registers a process-wide assembly resolver.
+        var startup = TierAProjectStager.GenerateAssemblyResolveBootstrapper("ST_Events").Content;
+        string Script(string emit) => startup + $$"""
+            namespace ST_Events
+            {
+                public sealed class ScriptMain : Microsoft.SqlServer.Dts.Tasks.ScriptTask.VSTARTScriptObjectModelBase
+                {
+                    public void Main()
+                    {
+                        bool fireAgain = false;
+                        {{emit}}
+                    }
+                }
+            }
+            """;
+        IlPortabilityScanResult Scan(string code) => IlPortabilityScanner.ScanBytes(
+            CompileToBytes("ST_Events", code, [.. refs.BaseRefs, refs.ManagedDtsRef, refs.ScriptTaskRef]), "ST_Events");
+        var source = Script("Dts.Events.FireInformation(1, \"test\", \"started\", \"\", 0, ref fireAgain);");
+        var generated = Scan(source);
+        check(generated.IsCrossPlatformCompatible && !generated.HasDynamicReflectionWarnings
+            && generated.ReferencedDtsTypes.Contains("Microsoft.SqlServer.Dts.Tasks.ScriptTask.EventsObjectWrapper"),
+            "UI-740: a native-shaped Script Task with the Tier A resolver can report progress without a reflection warning");
+        var userLoad = Scan(source + """
+            public static class UserCode
+            {
+                public static Assembly Load(byte[] bytes) => Assembly.Load(bytes);
+            }
+            """);
+        check(userLoad.IsCrossPlatformCompatible && userLoad.HasDynamicReflectionWarnings
+            && userLoad.Findings.Any(f => f.Symbol == "System.Reflection.Assembly::Load"),
+            "UI-740: a user call sharing the generated resolver's Assembly.Load(byte[]) token still warns");
+        var unsupported = Scan(Script("Dts.Events.FireProgress(\"started\", 1, 1, 0, \"test\", ref fireAgain);"));
+        check(!unsupported.IsCrossPlatformCompatible && unsupported.Findings.Any(f => f.Kind == "unsupportedDtsApi"
+            && f.Symbol.EndsWith("EventsObjectWrapper::FireProgress", StringComparison.Ordinal)),
+            "UI-740: the new event type does not admit unsupported wrapper calls");
+    }
+
     private static async Task CheckTierAScriptFacadeExecutionAndUnloadAsync(
         Action<bool, string> check,
         string tempRoot,
@@ -341,8 +381,9 @@ internal static class SsisDtsFacadeChecks
             result.FinalVariables.TryGetValue("User::TierAResult", out var val) && Convert.ToInt32(val) == 42,
             $"Tier A Script Task mutated User::TierAResult = 42 via Dts.Variables (got '{val}')");
         check(
-            result.Events.Any(e => e.Message.Contains("TierA computed 42", StringComparison.Ordinal)),
-            "Tier A Script Task Dts.Events.FireInformation surfaced in execution telemetry");
+            result.Events.Any(e => e is { Level: "information", Source: "ScriptMain", Code: 10, Message: "TierA computed 42" })
+            && result.Events.Any(e => e is { Level: "warning", Source: "ScriptMain", Code: 11, Message: "TierA warning" }),
+            "Tier A Dts.Events forwards FireInformation (including fireAgain) and FireWarning through the ScriptTask shim");
 
         // Use the same extensionless BinaryItem key as the in-memory project built for Run Package.
         ExternalizedScriptStore.InjectCompiledScript(pkg, scriptExec.DtsId, [], File.ReadAllBytes(tierAScriptDll), scriptProject.ProjectName);
@@ -354,8 +395,9 @@ internal static class SsisDtsFacadeChecks
         var staged = DtsxSerializer.Parse(DtsxSerializer.Write(pkg));
         var failed = await executor.ExecutePackageAsync(staged, new SsisExecutionOptions { WorkspaceTrusted = true });
         check(!failed.Succeeded && failed.Events.Any(e => e.Message.Contains("TierA computed -42", StringComparison.Ordinal))
+            && failed.Events.Any(e => e is { Level: "error", Source: "ScriptMain", Code: 12, Message: "TierA error" })
             && failed.Events.Any(e => e.Message.Contains("Dts.TaskResult = Failure", StringComparison.Ordinal)),
-            $"A staged Script Task runs, reports FireInformation and fails the package on Dts.TaskResult = Failure: {failed.Message}");
+            $"A staged Script Task reports FireError and fails the package on Dts.TaskResult = Failure: {failed.Message}");
 
         var proxy = ScriptTaskProjectCodec.Read(staged.Executables.Single());
         proxy.BinaryItems.Add(new SsisScriptBinaryItem(proxy.ProjectName + ".Worker.exe", [1]));
@@ -1273,11 +1315,18 @@ internal static class SsisDtsFacadeChecks
                 public enum ScriptResults { Success = 0, Failure = 1, Completion = 2, Canceled = 3 }
                 [AttributeUsage(AttributeTargets.Class)]
                 public sealed class SSISScriptTaskEntryPointAttribute : Attribute { }
+                public sealed class EventsObjectWrapper
+                {
+                    public void FireInformation(int code, string source, string description, string? help, int context, ref bool fireAgain) => throw new NotImplementedException();
+                    public void FireWarning(int code, string source, string description, string? help, int context) => throw new NotImplementedException();
+                    public bool FireError(int code, string source, string description, string? help, int context) => throw new NotImplementedException();
+                    public void FireProgress(string text, int percent, int low, int high, string source, ref bool fireAgain) => throw new NotImplementedException();
+                }
                 public sealed class ScriptObjectModel
                 {
                     public Variables Variables => throw new NotImplementedException();
                     public Connections Connections => throw new NotImplementedException();
-                    public IDTSComponentEvents Events => throw new NotImplementedException();
+                    public EventsObjectWrapper Events => throw new NotImplementedException();
                     public int TaskResult { get; set; }
                 }
                 public abstract class VSTARTScriptObjectModelBase
@@ -1366,8 +1415,11 @@ internal static class SsisDtsFacadeChecks
                         var seed = Convert.ToInt32(Dts.Variables["User::SeedNum"].Value);
                         var doubled = seed * 2;
                         Dts.Variables["User::TierAResult"].Value = doubled;
-                        var fireAgain = true;
-                        Dts.Events.FireInformation(0, "ScriptMain", "TierA computed " + doubled, null, 0, ref fireAgain);
+                        var fireAgain = false;
+                        Dts.Events.FireInformation(10, "ScriptMain", "TierA computed " + doubled, null, 0, ref fireAgain);
+                        if (fireAgain) Dts.Events.FireWarning(11, "ScriptMain", "TierA warning", null, 0);
+                        if (seed < 0 && !Dts.Events.FireError(12, "ScriptMain", "TierA error", null, 0))
+                            throw new InvalidOperationException("Unexpected stop");
                         Dts.TaskResult = (int)(seed < 0 ? ScriptResults.Failure : ScriptResults.Success);
                     }
                 }
@@ -1474,6 +1526,8 @@ internal static class SsisDtsFacadeChecks
             "System.Runtime.dll",
             "System.Console.dll",
             "System.Collections.dll",
+            "System.Collections.Concurrent.dll",
+            "System.Threading.dll",
             "System.Xml.ReaderWriter.dll",
             "System.Xml.XmlDocument.dll",
             "System.Private.Xml.dll",

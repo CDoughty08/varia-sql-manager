@@ -1656,8 +1656,13 @@ view is an order of some or all of a result's base rows, read through the result
 - **Order.** Stable, as ORDER BY: NULL and unreadable cells lowest; exact numerics by value, real/float as doubles,
   uniqueidentifier in SQL Server's byte order, datetimeoffset by UTC instant, other date/time types by fixed-width text,
   binary bytewise, character columns by collation (non-Unicode `SQL_*` collations with string sort, Unicode and Windows
-  collations with word sort, legacy Unicode `_BIN` in SQL Server's legacy binary order, `_BIN2` by code points) ignoring
-  trailing spaces, other types by display text code points. `chars`/`bytes` order character, xml, json (and binary, for
+  collations with word sort, legacy Unicode `_BIN` in SQL Server's legacy binary order, Unicode `_BIN2` by UTF-16 units,
+  non-Unicode `_BIN` and `_BIN2` by code-page bytes). For `_BIN2` and non-Unicode `_BIN`, shorter text compares
+  as if padded with spaces.
+  Non-Unicode SQL sort order 52 uses code page 1252 dictionary weights. Other ordinary collations use
+  NLS on Windows and ICU elsewhere. The backend retains the TDS version locally to distinguish original
+  Latin weights from later versions for soft hyphens and squared units. Text comparisons ignore trailing spaces.
+  Other types sort by display text code points. `chars`/`bytes` order character, xml, json (and binary, for
   `bytes`) by cell length
   ([Cell lengths and row sizes](#cell-lengths-and-row-sizes)); other columns ignore the mode.
 - **Progress (`op.progress`).** `results.view`, `.profile`, `.distinct` (open), `.pivot` and `.diff` send droppable

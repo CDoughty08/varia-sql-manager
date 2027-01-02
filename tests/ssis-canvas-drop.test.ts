@@ -515,6 +515,15 @@ describe('dropping on the Data Flow canvas', () => {
   const empty = { components: [], paths: [], layout: { nodes: {}, annotations: [] }, tracesByLineageId: {}, diagnostics: [] } satisfies DataFlowModelState
   const source = addDataFlowComponentFromToolbox(empty, 'OleDbSource', { x: 40, y: 80 }, task).state
   const flow = addDataFlowComponentFromToolbox(source, 'OleDbDestination', { x: 460, y: 80 }, task).state
+  it('starts new native components with a default branch, a working count and no flat file destination output', () => {
+    const add = (kind: 'FlatFileDestination' | 'ConditionalSplit' | 'Aggregate') =>
+      toComponentEdits(addDataFlowComponentFromToolbox(empty, kind, { x: 20, y: 40 }, task).state.components)[0]!
+    expect(add('FlatFileDestination').outputDetails ?? []).toHaveLength(0)
+    expect(add('ConditionalSplit').outputDetails?.[0]?.properties).toMatchObject([{ name: 'IsDefaultOut', value: 'true' }])
+    expect(add('Aggregate').outputDetails?.[0]?.outputColumns).toMatchObject([{
+      name: 'RowCount', dataType: 'ui8', properties: [{ name: 'AggregationType', value: '2' }]
+    }])
+  })
   const scene = (state: DataFlowModelState) => buildDataFlowScene(state.components, state.paths, state.layout)
   const at = (state: DataFlowModelState, count = 2) => scene(state).components.slice(0, count).map(({ x, y }) => [x, y])
 

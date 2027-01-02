@@ -66,6 +66,18 @@ internal static class ExplorerErrors
         return new(code, Clip(message, MaxMessage), code is not ("NO_DB_ACCESS" or "NOT_FOUND" or "NOT_SUPPORTED"), code == "NOT_FOUND" ? "refreshParent" : null);
     }
 
+    /// <summary>Only dependency listings that consult the expression catalog need its database-wide permissions.
+    /// For example, following a synonym to its base object reads sys.synonyms instead.</summary>
+    public static ExplorerError DependencyRead(ExplorerError error, string subject, string statement)
+    {
+        if (error.Code != "PERMISSION_DENIED") return error;
+        var guidance = statement.Contains("sys.sql_expression_dependencies", StringComparison.Ordinal)
+            ? " Check SELECT on sys.sql_expression_dependencies and VIEW DEFINITION on the database."
+            : "";
+        const string prefix = "SQL Server denied access to the dependencies for ";
+        return error with { Message = prefix + Clip(subject, MaxMessage - prefix.Length - guidance.Length - 1) + "." + guidance };
+    }
+
     /// <summary>A pool connection that could not sign in with Kerberos (ConnectionFailures.OpenAsync): what to fix, such as kinit,
     /// after which Retry works.</summary>
     public static ExplorerError SignIn(RequestException error) => new(error.Code, Clip(error.Message, MaxMessage), error.Code != "AUTH_IDENTITY");

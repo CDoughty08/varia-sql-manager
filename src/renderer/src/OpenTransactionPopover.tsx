@@ -230,16 +230,15 @@ export default function ConnectedOpenTransactionChip({ tabId, placement, variant
 
   if (!doc || doc.multiMode) return null
   const connection = doc.connectionId ? allConnections.find(item => item.id === doc.connectionId) : undefined
-  const presentation = queryConnectionPresentation(doc, connection, rememberedTargets.find(target => target.id === doc.targetId))
+  const presentation = queryConnectionPresentation(doc, connection, rememberedTargets.find(target => target.id === doc.targetId), allConnections)
   const liveConn = presentation.disconnected ? undefined : connection
   const transaction = liveQueryTransaction(query, liveConn)
   const session = liveQuerySession(query, liveConn)
-  const serverLabel = connection?.displayName || connection?.server
 
   return <OpenTransactionChip
     transaction={transaction}
     provider={connection?.providerId ?? doc.provider}
-    serverLabel={serverLabel}
+    serverLabel={presentation.label}
     database={doc.database}
     spid={session?.spid}
     running={!!query?.running}

@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using Varia.Backend;
@@ -11,6 +12,9 @@ namespace Varia.Backend.Tests;
 /// limits, and pages built in view order.</summary>
 internal static class ViewChecks
 {
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+    private static extern int LCMapStringW(int lcid, uint flags, string source, int length, [Out] byte[]? key, int capacity);
+
     // Latin1_General_CI_AS (IgnoreCase, IgnoreKanaType, IgnoreWidth) and Latin1_General_BIN2.
     private static readonly ResultCollation CaseInsensitive = new(1033, 0, 1252, false, 1 | 8 | 16);
     private static readonly ResultCollation Bin2 = new(1033, 0, 1252, false, 16384);
@@ -455,8 +459,20 @@ internal static class ViewChecks
         // A sort key is asked for once; a buffer too short for it grows, and says by how much.
         var info = System.Globalization.CultureInfo.GetCultureInfo("en-US").CompareInfo;
         var text = string.Concat(Enumerable.Repeat("Straße № 12 ", 40));
-        var exact = new byte[info.GetSortKeyLength(text, System.Globalization.CompareOptions.IgnoreCase)];
-        info.GetSortKey(text, exact, System.Globalization.CompareOptions.IgnoreCase);
+        byte[] exact;
+        if (OperatingSystem.IsWindows())
+        {
+            // Query NLS by LCID independently of the production span and locale-name API.
+            const uint flags = 0x400 | 0x08000000 | 1; // Sort key, linguistic casing, ignore case.
+            exact = new byte[LCMapStringW(1033, flags, text, text.Length, null, 0)];
+            check(exact.Length > 0 && LCMapStringW(1033, flags, text, text.Length, exact, exact.Length) == exact.Length,
+                "Windows returns a complete sort key for the buffer growth reference");
+        }
+        else
+        {
+            exact = new byte[info.GetSortKeyLength(text, System.Globalization.CompareOptions.IgnoreCase)];
+            info.GetSortKey(text, exact, System.Globalization.CompareOptions.IgnoreCase);
+        }
         var buffer = new byte[8];
         var grew = 0;
         var written = ViewSorter.SortKey(info, System.Globalization.CompareOptions.IgnoreCase, text, ref buffer, bytes => grew += bytes);
@@ -540,10 +556,10 @@ internal static class ViewChecks
         check(Show(Order(set, (4, false, SortMode.Value))) == "2,1,4,3,0", "uniqueidentifier sorts in SQL Server's byte order (its last six bytes first)");
         check(Show(Order(set, (5, false, SortMode.Value))) == "4,1,2,0,3",
             "a case-insensitive collation sorts A and 'a  ' together (trailing spaces ignored) in row order, then b and B");
-        check(Show(Order(set, (6, false, SortMode.Value))) == "4,1,3,2,0", "a _BIN2 collation sorts by code point: capitals first");
+        check(Show(Order(set, (6, false, SortMode.Value))) == "4,1,3,2,0", "a _BIN2 collation sorts capitals first");
         // SQL_Latin1_General_CP1_CI_AS (SortId 52): varchar uses string sort (a-c < ab), nvarchar uses word sort (ab < a-c);
         // legacy Unicode _BIN compares trailing UTF-16 code units byte-by-byte in little-endian order, reversing a\u0100 vs a\u0001 against _BIN2.
-        var sqlCiAs = new ResultCollation(1033, 52, 1252, false, 1);
+        var sqlCiAs = new ResultCollation(1033, 52, 1252, false, 1 | 8 | 16);
         var legacyBin = new ResultCollation(1033, 0, 1252, false, 32768);
         var bin2 = new ResultCollation(1033, 0, 1252, false, 16384);
         string TextOrder(string dataType, ResultCollation collation, params string[] values)
@@ -564,6 +580,36 @@ internal static class ViewChecks
             && TextOrder("nvarchar(20)", legacyBin, "a\u0100", "a\u0001") == "0,1"
             && TextOrder("nvarchar(20)", bin2, "a\u0100", "a\u0001") == "1,0",
             "SQL_Latin1_General_CP1_CI_AS sorts varchar (a-c, ab) and nvarchar (ab, a-c) as SQL Server does, and legacy Unicode _BIN differs from _BIN2");
+        foreach (var binary in new[] { bin2, legacyBin })
+        {
+            check(TextOrder("varchar(20)", binary, "a", "£", "é", "Ž", "€", "™") == "0,4,3,5,1,2"
+                && TextOrder("char(10)", binary with { CodePage = 850 }, "a", "Ä", "ß", "é", "ü") == "0,4,3,1,2"
+                && TextOrder("varchar", binary with { CodePage = 1251 }, "А", "Ё", "Б") == "1,0,2"
+                && TextOrder("varchar", binary with { CodePage = 932 }, "亜", "ｱ", "あ") == "2,0,1",
+                "UI-728: non-Unicode binary sort follows the column code page (1252, 850, 1251, 932)");
+        }
+        check(TextOrder("nvarchar", bin2, "Ａ", "😀") == "1,0"
+            && TextOrder("varchar", bin2 with { CodePage = 0, Utf8 = true }, "Ａ", "😀") == "0,1",
+            "UI-728: binary UTF-16 unit order and UTF-8 byte order differ for supplementary text");
+        foreach (var type in new[] { "nvarchar", "varchar" })
+            check(TextOrder(type, bin2, "a", "a ", "a\t", "a  \t", "a !", "a!", "a \0", "a \t") == "2,6,7,3,0,1,4,5",
+                "UI-728: a shorter binary value compares as space-padded, even past interior spaces (" + type + ")");
+        string[] punctuation = ["_a", ",a", "!a", ".a", "\"a", "(a", "@a", "/a", "#a", "a"];
+        const string punctuationOrder = "2,4,8,5,1,3,7,6,0,9";
+        check(TextOrder("varchar", sqlCiAs, punctuation) == punctuationOrder,
+            "UI-729: SQL_Latin1_General_CP1_CI_AS varchar sorts punctuation in SQL Server order");
+        if (OperatingSystem.IsWindows())
+            check(TextOrder("nvarchar", sqlCiAs, punctuation) == punctuationOrder,
+                "UI-729: Windows nvarchar sorts punctuation in SQL Server order");
+        check(TextOrder("varchar", sqlCiAs, "a ", "a", "a\t") == "2,0,1",
+            "UI-729: SQL varchar pads with spaces, so a followed by a tab precedes a and its space-padded equal");
+        check(TextOrder("varchar", sqlCiAs, "ez", "éa") == "1,0",
+            "UI-729: SQL varchar compares the base letters of éa and ez before their accents");
+        check(TextOrder("varchar", sqlCiAs, "af", "æ", "ae") == "2,1,0"
+            && TextOrder("varchar", sqlCiAs, "st", "ß", "ss") == "2,1,0",
+            "UI-729: SQL varchar sorts æ between ae and af, and ß between ss and st");
+        check(TextOrder("varchar", sqlCiAs, "ab", "a\u00adb") == "1,0",
+            "UI-729: SQL varchar sorts a with an intervening soft hyphen before ab");
         check(Show(Order(set, (7, false, SortMode.Value))) == "2,3,1,4,0", "varbinary sorts byte by byte, a prefix first");
         check(Show(Order(set, (8, false, SortMode.Chars))) == "2,3,1,0,4" && Show(Order(set, (8, false, SortMode.Bytes))) == "2,3,1,0,4"
             && Show(Order(set, (8, false, SortMode.Value))) == "2,0,1,3,4",

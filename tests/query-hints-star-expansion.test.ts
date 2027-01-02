@@ -598,6 +598,21 @@ describe('passive stars and Quick Fix parity', () => {
       }
     })
 
+  it('expands the indexed target columns on a synonym path only when their visibility is known', async () => {
+    const [star] = findStarsInQuery('SELECT * FROM dbo.Clients', 'sqlserver')
+    const row = answer(['db', 'dbo', 'Clients'], ['id', 'internal', 'city'])
+    const object = { ...row.object!, kind: 'synonym' }
+    const items = row.items.map(item => item.name === 'internal' ? { ...item, detail: 'HIDDEN' } : item)
+    const lookup = vi.fn(async (requests: readonly LanguageLookupPath[]) => {
+      expect(requests).toMatchObject([{ path: row.path, details: true }])
+      return [{ ...row, object, items }]
+    })
+    const options = { dialect: 'sqlserver' as const, defaults: { database: 'db' }, lookup }
+    expect((await expandStarTarget(star, options)).replacement).toBe('id, city')
+    lookup.mockResolvedValueOnce([{ ...row, object: { ...object, starVisibilityKnown: undefined }, items }])
+    expect((await expandStarTarget(star, options)).replacement).toBeUndefined()
+  })
+
   it('does not mistake a SQL Server collation for a projection alias', async () => {
     for (const [tail, expected] of [
       [' FROM dbo.T t) d', undefined], [' AS n FROM dbo.T t) d', 'n'], [' FROM dbo.T t) d(n)', 'n']

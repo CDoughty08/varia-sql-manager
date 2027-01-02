@@ -825,7 +825,7 @@ describe('refined 2-line DocumentTab', () => {
 
   it('marks a page whose server is gone as it marks a query, on the line its name is on', async () => {
     const { connections, documents, mount } = fixture()
-    for (const kind of ['databaseProperties', 'tableProperties', 'newDatabase', 'restoreDatabase', 'activityMonitor'] as const) {
+    for (const kind of ['tableDesigner', 'databaseProperties', 'tableProperties', 'newDatabase', 'restoreDatabase', 'activityMonitor'] as const) {
       const server = `server-${kind}`
       connections.add(connectionInfo(server), connectionOptions)
       const page = documents.openCustom(kind, kind, server, 'AppData')

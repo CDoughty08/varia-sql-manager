@@ -312,7 +312,8 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
   - `TsqlQueryHints` uses guarded ScriptDom parsing to keep source spans and ordered projection slots. Resolve
     literals, explicit casts and batch-local declarations without a connection. Bind direct columns only against
     verified hot metadata. `TsqlQueryHintCatalog` groups lookups by database and bounds fallback work if the index
-    cannot admit a lookup array. After the grouped lookup, `TsqlQueryHintInference` evaluates supported
+    cannot admit a lookup array. For `database..object`, use the known home default schema or a unique
+    indexed `dbo` object under the same hot lease and visit limits. After the grouped lookup, `TsqlQueryHintInference` evaluates supported
     expressions with explicit limits on depth and work. Only conversion requests collect directional
     conversion facts. An unknown-width wildcard stops ordinal assignment for later columns.
   - Conversion hints use the binder's exact operand span. A write or set conversion needs a matching

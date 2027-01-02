@@ -20,6 +20,7 @@ import type { Disposable, ExternalStore } from '../core/types'
 import type { LiveGrid, LiveGridSnapshot, LiveGridState } from '../live/LiveGrid'
 import { documentOwner, type LiveHandle, type LiveService } from '../live/LiveService'
 import type { LiveConnection } from '../services/connections'
+import { connectionLabels } from '../connection-labels'
 import { CustomDocumentTargets, type CustomDocumentTargetOptions } from '../services/custom-document-targets'
 import type { MenuTarget } from '../menus/targets'
 import type { CustomDocumentProvider, DocumentService } from '../services/documents'
@@ -81,7 +82,7 @@ export type { JobHistoryContextState, JobHistoryKeys }
 
 export interface JobHistoryServiceOptions extends CustomDocumentTargetOptions {
   readonly api: Pick<VariaApi, 'bigQueryJob' | 'bigQueryCancelJob' | 'writeClipboardText'>
-  readonly documents: Pick<DocumentService, 'openCustom' | 'registerProvider' | 'get' | 'activate' | 'getSnapshot' | 'subscribe' | 'newQuery'>
+  readonly documents: Pick<DocumentService, 'openCustom' | 'registerProvider' | 'get' | 'activate' | 'getSnapshot' | 'subscribe' | 'newQuery' | 'update'>
   readonly notifications: Pick<NotificationService, 'notify'> & Partial<Pick<NotificationService, 'dismissByKey'>>
   readonly results: Pick<ResultsService, 'getSnapshot'>
   readonly output: Pick<QueryOutputService, 'get' | 'raise' | 'reveal'>
@@ -337,7 +338,7 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
       this.options.documents.activate(existing.id)
       return existing.id
     }
-    const label = connection.displayName || project
+    const label = connectionLabels(this.options.connections.getSnapshot()).get(connection.id)?.shortLabel ?? project
     // No database: the project is no dataset, so a new query opened from Job History falls back to the connection's default dataset.
     const document = this.options.documents.openCustom('bigQueryJobs', jobHistoryTabName(label), connection.id, '')
     this.targetBindings.bind(document.id, connection.id)
@@ -423,8 +424,17 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
   }
 
   private following(): void {
+    const connections = this.options.connections.getSnapshot()
+    const labels = connectionLabels(connections)
     for (const state of Object.values(this.getSnapshot().documents)) {
-      const connectionId = this.options.documents.get(state.id)?.connectionId
+      const document = this.options.documents.get(state.id)
+      const connectionId = document?.connectionId
+      const current = connections.find(item => connectionId ? item.id === connectionId : document?.targetId && item.targetId === document.targetId)
+      const label = current && labels.get(current.id)?.shortLabel
+      if (document && label && state.label !== label) {
+        this.patch(state.id, { label })
+        this.options.documents.update(state.id, { name: jobHistoryTabName(label) })
+      }
       if (connectionId !== state.connectionId) {
         const project = bigQueryProject(this.options.connections.getSnapshot().find(item => item.id === connectionId)) ?? state.project
         this.pressed.delete(state.id)

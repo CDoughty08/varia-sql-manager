@@ -372,6 +372,27 @@ describe('PR 3C-1 Data Flow component codecs & canonical XML', () => {
     expect(edited.outputDetails?.[1]).toEqual(comp.outputDetails?.[1])
   })
 
+  it('clears the unused Lookup binding when a join or replacement is removed from a shared input', () => {
+    const comp = baseComponent({
+      kind: 'Lookup', componentClassId: 'Microsoft.Lookup',
+      inputDetails: [{
+        id: 'in', name: 'Lookup Input', externalMetadataColumns: [],
+        inputColumns: [{ name: 'Amount', lineageId: 'amount', dataType: 'i4', usageType: 'readWrite', properties: [
+          { name: 'JoinToReferenceColumn', value: 'Key', dataType: 'System.String' },
+          { name: 'CopyFromReferenceColumn', value: 'Total', dataType: 'System.String' }
+        ] }]
+      }]
+    })
+    const original = parseLookupConfig(comp)
+    const onlyJoin = applyLookupConfig(comp, { ...original, outputs: [] })
+    const onlyCopy = applyLookupConfig(comp, { ...original, joins: [] })
+    const columns = (component: typeof comp) => component.inputDetails?.[0]?.inputColumns[0]?.properties
+    expect(columns(onlyJoin)).toContainEqual({ name: 'CopyFromReferenceColumn', value: '', dataType: 'System.Null' })
+    expect(columns(onlyCopy)).toContainEqual({ name: 'JoinToReferenceColumn', value: '', dataType: 'System.Null' })
+    expect(parseLookupConfig(onlyJoin).joins[0]?.lookupColumnName).toBe('Key')
+    expect(parseLookupConfig(onlyCopy).outputs[0]?.lookupColumnName).toBe('Total')
+  })
+
   it('round-trips Lookup (cache mode, connection type, SQL, no-match behavior, joins, add/replace outputs)', () => {
     const comp = baseComponent({
       kind: 'Lookup',

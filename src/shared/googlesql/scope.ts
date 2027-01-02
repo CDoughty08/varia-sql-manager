@@ -158,6 +158,7 @@ function scriptNames(doc: GoogleSqlDocumentScan, before: number): LocalName[] {
   if (!declarations) {
     declarations = []
     const blocks: Declaration[][] = []
+    const forLoops: (Declaration | undefined)[] = []
     let from = 0
     // An exception handler can start in the final, still unterminated statement.
     for (let i = 0; i <= doc.semicolons.length; i++) {
@@ -184,12 +185,23 @@ function scriptNames(doc: GoogleSqlDocumentScan, before: number): LocalName[] {
           if (isWord(token, 'ELSE', 'LOOP', 'REPEAT')) { token = take(); continue }
           const loop = isWord(token, 'WHILE', 'FOR')
           if (!loop && !isWord(token, 'IF', 'ELSEIF', 'CASE', 'WHEN')) break
+          const isFor = isWord(token, 'FOR')
+          const variable = isFor ? take() : undefined
+          const record = isName(variable) && isWord(take(), 'IN') ? partsOf(variable).join('.') : undefined
+          cursor = saved
           // Skip THEN inside a CASE expression in the condition.
           let depth = 0
           while ((token = take())) {
             if (isPunct(token, '(') || isWord(token, 'CASE')) depth++
             else if (isPunct(token, ')') || isWord(token, 'END')) depth--
             else if (!depth && isWord(token, loop ? 'DO' : 'THEN')) break
+          }
+          if (isFor && token) {
+            // DO and the first body query share a statement. Its input query cannot see the record.
+            const local: Declaration | undefined = record
+              ? { item: { name: record, kind: 'variable' }, start: token.end, end: Infinity } : undefined
+            if (local) declarations!.push(local)
+            forLoops.push(local)
           }
           token = take()
         }
@@ -205,18 +217,21 @@ function scriptNames(doc: GoogleSqlDocumentScan, before: number): LocalName[] {
         }
         head = takeHead()
       }
-      if (semi === doc.tokens.length) break
-      if (isWord(head, 'END')) {
-        const control = take()
-        if (!isWord(control, 'IF', 'LOOP', 'WHILE', 'FOR') && !isWord(control, 'CASE', 'REPEAT')) {
-          for (const local of blocks.pop() ?? []) local.end = doc.tokens[semi].end
-        }
-        continue
-      }
       while (isWord(head, 'BEGIN')) {
         head = takeHead()
         if (isWord(head, 'TRANSACTION')) break
         blocks.push([])
+      }
+      if (semi === doc.tokens.length) break
+      if (isWord(head, 'END')) {
+        const control = take()
+        if (isWord(control, 'FOR')) {
+          const local = forLoops.pop()
+          if (local) local.end = statementStart
+        } else if (!isWord(control, 'IF', 'LOOP', 'WHILE') && !isWord(control, 'CASE', 'REPEAT')) {
+          for (const local of blocks.pop() ?? []) local.end = doc.tokens[semi].end
+        }
+        continue
       }
       const start = doc.tokens[semi].end
       if (isWord(head, 'DECLARE')) {
@@ -250,65 +265,30 @@ const pipeOperators = ['SELECT', 'EXTEND', 'SET', 'DROP', 'RENAME', 'AS', 'WHERE
 const pipeAt = (toks: readonly Tok[], at: number) =>
   isPunct(toks[at], '|') && isPunct(toks[at + 1], '>') && toks[at].end === toks[at + 1].start
 
-/** Only a completed pipe stage contributes output names. An ordinary SELECT exposes its aliases to
- * GROUP BY, HAVING and ORDER BY, never to WHERE or to a window's own ORDER BY. */
+/** Ordinary SELECT aliases are visible in GROUP BY, HAVING, QUALIFY and ORDER BY, outside
+ * window clauses. Completed pipe stages already supply their columns through the scope. */
 function outputNames(statement: Statement, open: number, first: number): LocalName[] {
   const { toks } = statement
-  const query = statement.ancestors(open).find(block => statement.isQuery(block) || isWord(toks[block + 1], 'FROM')) ?? -1
-  const names = new Map<string, string>()
-  const indices: number[] = []
-  const visible = new Set(['ORDER', 'GROUP', 'HAVING', 'QUALIFY'])
-  const collect = (complete: boolean) => {
-    const stage = indices.map(at => toks[at])
-    const op = stage[0]?.upper
-    if (op === 'DROP' && complete) {
-      for (const token of stage.slice(1)) if (isName(token)) names.delete(partsOf(token).join('.').toLowerCase())
-      return
-    }
-    const select = stage.findIndex(token => isWord(token, 'SELECT'))
-    const projection = select >= 0 || op === 'AGGREGATE'
-    if (!projection && op !== 'EXTEND' && op !== 'RENAME') return
-    if (!complete && (select < 0 || !stage.slice(select + 1).some(t => visible.has(t.upper)))) return
-    const output: string[] = []
-    let star = false
-    for (let i = Math.max(1, select + 1); i < stage.length; i++) {
-      const token = stage[i]
-      if (select >= 0 && selectEnd.has(token.upper)) break
-      if (isPunct(token, '*') && (i === select + 1 || isPunct(stage[i - 1], ',', '.') || isWord(stage[i - 1], 'DISTINCT'))) {
-        star = true
-        if (complete && isWord(stage[i + 1], 'EXCEPT') && isPunct(stage[i + 2], '(')) {
-          for (const at of statement.top(indices[i + 2])) {
-            const excluded = toks[at]
-            if (isName(excluded)) names.delete(partsOf(excluded).join('.').toLowerCase())
-          }
-        }
-      }
-      const alias = stage[i + 1]
-      if (isWord(token, 'AS') && isName(alias) && isAlias(alias)) {
-        output.push(partsOf(alias).join('.'))
-        if (op === 'RENAME' && isName(stage[i - 1])) names.delete(partsOf(stage[i - 1]).join('.').toLowerCase())
-      }
-      const previous = stage[i - 1]
-      if (!isAlias(token) || (alias && !isPunct(alias, ',') && !selectEnd.has(alias.upper))) continue
-      const named = isPunct(previous, ',', '.') || isWord(previous, 'SELECT', 'BY')
-      const implicit = i > Math.max(1, select + 1) && !isWord(previous, 'AS') && (valueEnds.has(previous.kind) || isPunct(previous, '('))
-      if ((complete && named) || implicit) output.push(partsOf(token).join('.'))
-    }
-    if (complete && projection && !star) names.clear()
-    for (const name of output) names.set(name.toLowerCase(), name)
-  }
+  const query = statement.ancestors(open).find(block => statement.isQuery(block)) ?? -1
+  const stage: Tok[] = []
   for (const at of statement.top(query)) {
     if (at >= first) break
-    if (pipeAt(toks, at)) { collect(true); indices.length = 0; continue }
-    if (pipeAt(toks, at - 1)) continue
-    const token = toks[at]
-    if (isWord(token, 'UNION', 'INTERSECT', 'EXCEPT') && !isPunct(toks[at + 1], '(')) {
-      indices.length = 0
-      names.clear()
-    }
-    indices.push(at)
+    if (pipeAt(toks, at) || (isWord(toks[at], 'UNION', 'INTERSECT', 'EXCEPT') && !isPunct(toks[at + 1], '('))) {
+      stage.length = 0
+    } else if (!pipeAt(toks, at - 1)) stage.push(toks[at])
   }
-  collect(false)
+  const select = stage.findIndex(token => isWord(token, 'SELECT'))
+  if (select < 0 || !stage.slice(select + 1).some(t => isWord(t, 'ORDER', 'GROUP', 'HAVING', 'QUALIFY'))) return []
+  const names = new Map<string, string>()
+  for (let i = select + 2; i < stage.length; i++) {
+    const token = stage[i], previous = stage[i - 1], next = stage[i + 1]
+    if (selectEnd.has(token.upper)) break
+    if (!isAlias(token) || (next && !isPunct(next, ',') && !selectEnd.has(next.upper))) continue
+    if (isWord(previous, 'AS') || valueEnds.has(previous.kind) || isPunct(previous, '(')) {
+      const name = partsOf(token).join('.')
+      names.set(name.toLowerCase(), name)
+    }
+  }
   return Array.from(names.values(), name => ({ name, kind: 'column' }))
 }
 
@@ -450,10 +430,12 @@ class Statement {
     return this.children.get(open) ?? []
   }
 
-  /** Whether a block is a query: it starts with SELECT or WITH (or, for the statement, holds one at its top). */
+  /** A query starts with SELECT, WITH or a FROM-first pipeline. The statement is always a block. */
   isQuery(open: number): boolean {
     const first = this.toks[open + 1]
+    // While entering the date part, EXTRACT( FROM x) starts with its argument separator.
     return open < 0 || isWord(first, 'SELECT', 'WITH')
+      || (isWord(first, 'FROM') && !isWord(this.toks[open - 1], 'EXTRACT'))
   }
 
   /** The parentheses around `index`, innermost first. */
@@ -532,10 +514,87 @@ class BlockReader {
     this.depth++
     try {
       const { runs: [first], env } = this.body(open, outer)
-      const shape = first ? this.selectShape(first, env) : { columns: [], stars: [] }
+      const outputs = this.visibleSources(first, env)
+      const shape = outputs.length === 1 && outputs[0].kind === 'derived'
+        ? outputs[0].shape : { columns: [], stars: outputs }
       this.shapes.set(open, { outer, shape })
       return shape
     } finally { this.depth-- }
+  }
+
+  /** End a pipe operator at the next separator, or at the end of a nested query. While editing
+   * a projection, offer its inputs. Resolve inherited fields lazily, like a SELECT star. */
+  visibleSources(run: Run, env: ReadonlyMap<string, CteScope>, caret?: number): ScopeSource[] {
+    const { toks } = this
+    let sources: ScopeSource[] = []
+    let start = 0
+    for (let at = 0; at <= run.length; at++) {
+      const boundary = at === run.length || pipeAt(toks, run[at])
+      if (!boundary) continue
+      const complete = caret === undefined || (at < run.length && toks[run[at] + 1].end <= caret)
+      const stage = !start && at === run.length ? run : run.slice(start, at)
+      const op = toks[stage[0]]
+      if (!start) {
+        sources = this.sources(stage, env, caret).map(source => resolveCte(source, name => env.get(name)))
+        if (complete && stage.some(index => isWord(toks[index], 'SELECT'))) {
+          sources = [{ kind: 'derived', shape: this.selectShape(stage, sources) }]
+        }
+      } else if (isWord(op, 'JOIN', 'LEFT', 'RIGHT', 'FULL') || isWord(op, 'INNER', 'CROSS')) {
+        const join = stage.findIndex(index => isWord(toks[index], 'JOIN'))
+        const source = join >= 0 ? this.item(stage, join + 1, env).source : undefined
+        if (source) sources.push(resolveCte(source, name => env.get(name)))
+      } else if (complete && isWord(op, 'SELECT')) {
+        sources = [{ kind: 'derived', shape: this.selectShape(stage, sources) }]
+      } else if (complete && isWord(op, 'CALL')) {
+        // A table function can replace the entire row. The index exposes its signature only.
+        // The argument list is one item in this run, so a following range alias is still known.
+        const args = stage.findIndex(index => isPunct(toks[index], '('))
+        const alias = args > 0 ? this.aliasAt(stage, args + 1).alias : undefined
+        sources = alias ? [{ kind: 'derived', name: alias, shape: { columns: [], stars: [] } }] : []
+      } else if (complete && isWord(op, 'AGGREGATE')) {
+        const group = stage.findIndex(index => isWord(toks[index], 'GROUP'))
+        const by = isWord(toks[stage[group + 1]], 'AND') && isWord(toks[stage[group + 2]], 'ORDER') ? group + 3 : group + 1
+        const columns = [...this.selectShape(stage, [], 1, true).columns]
+        if (group >= 0 && isWord(toks[stage[by]], 'BY')) {
+          for (const column of this.selectShape(stage, [], by + 1, true).columns) columns.push(column)
+        }
+        sources = [{ kind: 'derived', shape: { columns, stars: [] } }]
+      } else if (complete && isWord(op, 'EXTEND')) {
+        sources.push({ kind: 'derived', shape: this.selectShape(stage, [], 1) })
+      } else if (complete && isWord(op, 'AS') && isName(toks[stage[1]])) {
+        const name = partsOf(toks[stage[1]]).join('.')
+        sources = sources.length === 1 && sources[0].kind !== 'derived'
+          ? [{ ...sources[0], name }] : [{ kind: 'derived', name, shape: { columns: [], stars: sources } }]
+      } else if (complete && isWord(op, 'DROP', 'RENAME')) {
+        const starNames = new Map<string, string | null>()
+        for (let i = 1; i < stage.length; i++) {
+          const column = toks[stage[i]]
+          if (!isName(column)) continue
+          const key = partsOf(column).join('.').toLowerCase()
+          if (isWord(op, 'DROP')) starNames.set(key, null)
+          else {
+            const next = isWord(toks[stage[i + 1]], 'AS') ? i + 2 : i + 1
+            if (isName(toks[stage[next]])) {
+              starNames.set(key, partsOf(toks[stage[next]]).join('.'))
+              i = next
+            }
+          }
+        }
+        // Preserve source qualifiers within the reader's limit. Group very wide inputs to keep
+        // an alternating sequence of EXTEND and DROP from building a quadratic source graph.
+        const columns = sources.length === 1 && isWord(op, 'RENAME')
+          ? [...starNames.values()].filter((value): value is string => value !== null) : []
+        sources = sources.length > readerLimits.depth
+          ? [{ kind: 'derived', shape: { columns: [], stars: sources, starNames } }]
+          : sources.map(source => ({
+            kind: 'derived', name: source.name, shape: { columns, stars: [source], starNames },
+            qualified: source.kind === 'derived' ? source.qualified ?? source : source
+          }))
+      }
+      if (!complete) break
+      start = at + 2
+    }
+    return sources
   }
 
   /** A segment's sources: the targets of DML, then its FROM (or MERGE's USING) items. An INSERT's target counts only for a caret
@@ -627,13 +686,20 @@ class BlockReader {
       if (isPunct(toks[run[at]], '(') && !target) return { next: at + 1 }
       source = { kind: 'object', name: parts.at(-1)!, parts, span: { start: token.start, end: toks[run[at - 1]].end } }
     } else return { next: at + 1 }
-    at = this.skipModifiers(run, at)
-    let alias: string | undefined
-    if (isWord(toks[run[at]], 'AS') && isAlias(toks[run[at + 1]])) { alias = partsOf(toks[run[at + 1]]).join('.'); at += 2 }
-    else if (isAlias(toks[run[at]]) && !(toks[run[at]].kind === 'word' && notAliases.has(toks[run[at]].upper))) { alias = partsOf(toks[run[at]]).join('.'); at++ }
-    at = this.skipModifiers(run, at)
+    const { alias, next } = this.aliasAt(run, this.skipModifiers(run, at))
     if (source && alias !== undefined) source = { ...source, name: alias }
-    return { source, next: at }
+    return { source, next: this.skipModifiers(run, next) }
+  }
+
+  private aliasAt(run: Run, at: number): { alias?: string; next: number } {
+    const token = this.toks[run[at]]
+    if (isWord(token, 'AS') && isAlias(this.toks[run[at + 1]])) {
+      return { alias: partsOf(this.toks[run[at + 1]]).join('.'), next: at + 2 }
+    }
+    if (isAlias(token) && !(token.kind === 'word' && notAliases.has(token.upper))) {
+      return { alias: partsOf(token).join('.'), next: at + 1 }
+    }
+    return { next: at }
   }
 
   /** Skips FOR SYSTEM_TIME AS OF <expression> (whose AS names nothing) and TABLESAMPLE <method> (…), before or after an alias. */
@@ -695,19 +761,20 @@ class BlockReader {
   }
 
   /** A segment's select list: named columns (aliases, a column reference's last part) and `*` or `alias.*`. */
-  selectShape(run: Run, env: ReadonlyMap<string, CteScope>): QueryShape {
+  selectShape(run: Run, sources: readonly ScopeSource[], start?: number, aggregate = false): QueryShape {
     const { toks } = this
-    const select = run.findIndex(index => isWord(toks[index], 'SELECT'))
-    if (select < 0) return { columns: [], stars: [] }
-    // WITH names visible in this block's lexical scope (outer + own WITH queries).
-    const sources = this.sources(run, env).map(source => resolveCte(source, name => env.get(name)))
-    let at = select + 1
+    let at = start ?? run.findIndex(index => isWord(toks[index], 'SELECT')) + 1
+    if (at === 0) return { columns: [], stars: [] }
     if (isWord(toks[run[at]], 'AS') && isWord(toks[run[at + 1]], 'STRUCT', 'VALUE')) at += 2
     if (isWord(toks[run[at]], 'DISTINCT', 'ALL')) at++
     const columns: string[] = [], stars: ScopeSource[] = []
     // Each source is a star's once, however many times `*` names it (SELECT *, *, t.*).
     const starred = new Set<ScopeSource>()
-    const star = (source: ScopeSource) => { if (!starred.has(source)) { starred.add(source); stars.push(source) } }
+    const star = (source: ScopeSource, starNames?: ReadonlyMap<string, null>) => {
+      if (starred.has(source)) return
+      starred.add(source)
+      stars.push(starNames ? { kind: 'derived', shape: { columns: [], stars: [source], starNames } } : source)
+    }
     let everyStarred = false
     // The sources by name (the first of each), built the first time an `alias.*` asks.
     let names: Map<string, ScopeSource> | undefined
@@ -721,16 +788,29 @@ class BlockReader {
     let item: Tok[] = []
     const finish = () => {
       if (!item.length) return
+      if (aggregate) {
+        if (isWord(item.at(-2), 'NULLS') && isWord(item.at(-1), 'FIRST', 'LAST')) item.length -= 2
+        if (isWord(item.at(-1), 'ASC', 'DESC')) item.pop()
+        if (!item.length) return
+      }
       const last = item.at(-1)!, before = item.at(-2)
       const starAt = item.findIndex(token => isPunct(token, '*'))
+      let except: Map<string, null> | undefined
+      if (starAt >= 0 && isWord(item[starAt + 1], 'EXCEPT') && isPunct(item[starAt + 2], '(')) {
+        except = new Map()
+        for (const index of this.statement.top(run[at - item.length + starAt + 2])) {
+          const excluded = toks[index]
+          if (isName(excluded)) except.set(partsOf(excluded).join('.').toLowerCase(), null)
+        }
+      }
       if (starAt === 0) {
-        if (!everyStarred) for (const source of sources) star(source)
+        if (!everyStarred) for (const source of sources) star(source, except)
         everyStarred = true
       }
       else if (starAt > 1 && isPunct(item[starAt - 1], '.')) {
         const chain = chainOf(item.slice(0, starAt - 1))
         const named = chain?.length === 1 ? byName().get(chain[0].toLowerCase()) : undefined
-        if (named) star(named)
+        if (named) star(named.kind === 'derived' ? named.qualified ?? named : named, except)
       } else if (isWord(before, 'AS') && isName(last)) columns.push(partsOf(last).join('.'))
       else {
         const chain = chainOf(item)
@@ -829,7 +909,7 @@ function scopeAt(statement: Statement, open: number, offset: number): QueryScope
   blocks.forEach((block, depth) => {
     const { runs: body, env } = bodies.get(block)!
     const run = depth === 0 ? body.find(segment => segment.length && end(segment) >= offset) ?? body.at(-1) : body.find(segment => segment.includes(blocks[depth - 1]))
-    if (run) for (const source of reader.sources(run, env, offset)) sources.push(resolveCte(source, name => env.get(name)))
+    if (run) for (const source of reader.visibleSources(run, env, offset)) sources.push(source)
   })
   return { sources, ctes: visible }
 }
@@ -1726,7 +1806,7 @@ export function readGoogleSqlCompletion(text: string, offset: number, preScanned
   }
   word = withAheadFlags(text, offset, word)
   const locals = site.kind === 'expression' || site.kind === 'unnestArg'
-    ? [...scriptNames(statement.document, statement.startOffset), ...outputNames(statement, open, chain.first)] : []
+    ? [...scriptNames(statement.document, offset), ...outputNames(statement, open, chain.first)] : []
   return { site, scope, word, ...locals.length ? { localNames: locals } : {}, blocks: openBlocksAt(statement, word.start), ...qualifierStart !== undefined ? { qualifierStart } : {}, ...preferArray ? { preferArray } : {} }
 }
 
