@@ -71,7 +71,9 @@ T-SQL **Script** drawer):
   save/load/delete **Presets ▾** (persisted atomically to `<userData>/ssis-execute-presets.json` with zero plaintext secrets — sensitive parameters and secret-bearing tokens across both parameter overrides including `CM.*` and property overrides are never written to disk, and missing secrets are highlighted inline before execution), toggle **32-bit Runtime** (`@use32bitruntime`), and choose whether to **Open live run monitor after starting**.
 - **Parameters** & **Connection Managers**: `CM.<Manager>.<Property>` parameters are grouped into a master-detail Connection
   Managers tab while regular project and package parameters stay searchable with an **Overridden Only** filter, sensitive value
-  masking, and per-row **Reset**.
+  masking, and per-row **Reset**. Without an environment, an optional parameter bound to a variable shows
+  its design default when available. A value you enter for this run takes precedence. Required parameters
+  still need a value or a working environment binding.
 - **Missing values**: while a required parameter or a preset's secret has no value, the header shows how many are missing.
   Choose it for the list, and choose a name to go to its field, whichever tab, filter or connection manager hides it. In a
   short document the whole page scrolls, so the table keeps room for a few rows.
@@ -329,7 +331,11 @@ navigation), and any run, failing callout, task timeline row, or comparison row 
 - **Compare Two Executions (`ssis.compareExecutions`):** Open from a package's **Run History** (toggle **Select 2 Runs**
   or `Shift+Click` two bars → **Compare Executions**, or **Compare With…**), from a Run Page (**Compare with Previous
   Succeeded** or **Compare With…**), from the Operations grid context menu (**Compare With…**), or from the Command
-  Palette (**Integration Services: Compare Executions…**). The comparison view displays:
+  Palette (**Integration Services: Compare Executions…**). Entering only digits selects the exact execution ID first,
+  even if the run is outside the recent history. Dates and durations are ignored for this search.
+  On the run page, task times under a minute include tenths of a second when needed. Tasks shorter than a tenth show
+  milliseconds. If scrolling hides a run card, move the pointer within the bar to show it again.
+  The comparison view displays:
   - **Summary:** Baseline and Target execution IDs, status pills, start times, durations and environments (and packages,
     when they differ), with what changed between them: the status first, then the total duration delta (e.g.,
     `+00:00:14 / +38%`; durations under ten seconds show tenths, and the delta is of the exact times). **Swap Sides**, **Copy Comparison Summary** (Markdown)
