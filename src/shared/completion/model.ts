@@ -12,20 +12,23 @@ export interface QueryShape {
   readonly columns: readonly string[]
   /** Sources whose columns a `*` (or `alias.*`) brings in. */
   readonly stars: readonly ScopeSource[]
+  /** Edits to inherited columns, keyed by lower-case root name. A null replacement removes the whole field. */
+  readonly starNames?: ReadonlyMap<string, string | null>
 }
 
 /**
  * A table-like source a statement reads, named by `name` in the statement (its alias, else its last name part).
  * - object: an indexed object by its written name parts, unquoted (`['my-proj', 'sales', 'orders']`).
  * - cte: a WITH name, resolved through the scope's `ctes`.
- * - derived: a subquery, with the columns its select list gives.
+ * - derived: a subquery, with the columns its select list gives. An optional qualified source keeps
+ *   an earlier alias bound to the original row even when a pipe changes the unqualified columns.
  * - unnest: the elements of an array column or field (`UNNEST(o.items) AS item`): `path` is the expression's written parts;
  *   a STRUCT element's fields are its columns.
  */
 export type ScopeSource =
   | { readonly kind: 'object'; readonly name: string; readonly parts: readonly string[]; readonly span?: TextSpan }
   | { readonly kind: 'cte'; readonly name: string; readonly cte: string; readonly shape?: QueryShape; readonly span?: TextSpan }
-  | { readonly kind: 'derived'; readonly name?: string; readonly shape: QueryShape }
+  | { readonly kind: 'derived'; readonly name?: string; readonly shape: QueryShape; readonly qualified?: ScopeSource }
   | { readonly kind: 'unnest'; readonly name?: string; readonly path: readonly string[] }
 
 /** A WITH name and the columns its query gives. */

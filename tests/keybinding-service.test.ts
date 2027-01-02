@@ -438,6 +438,12 @@ describe('keybinding dispatch', () => {
       return fixture
     }
     const backslash = () => key('Backslash', '\\', { ctrl: true })
+    it.each([['file.close', 'w'], ['document.pin', 'q']] as const)('targets the menu tab for the custom %s chord from Explorer', (command, second) => {
+      const custom = resolveShortcut({ command, key: 'ctrl+k ctrl+' + second, scope: 'queryEditor' }, 'win32')
+      const { press, execute } = overMenu('other', { values: { activePanel: 'explorer' }, rules: [custom, ...defaultRules('win32')] })
+      expect(press(letter(second, 'win32')).consumed).toBe(true)
+      expect(execute.mock.calls).toEqual([[command, { tabId: 'other' }, 'keybinding']])
+    })
     it('runs on the menu\'s tab when its command is one of a tab\'s, wherever the focus is', () => {
       for (const options of [undefined, { values: { activePanel: 'explorer' } } as const]) {
         const { press, execute } = overMenu('tab-1', options)

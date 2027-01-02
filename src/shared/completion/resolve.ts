@@ -42,7 +42,8 @@ export const sameName = (left: string, right: string): boolean => left === right
 
 /** A source by the name the statement calls it, nearest first. */
 export function sourceNamed(scope: QueryScope, name: string): ScopeSource | undefined {
-  return scope.sources.find(source => source.name !== undefined && sameName(source.name, name))
+  const found = scope.sources.find(source => source.name !== undefined && sameName(source.name, name))
+  return found?.kind === 'derived' ? found.qualified ?? found : found
 }
 
 /** The direct children of `parent` (a field path, empty for the top level) among full column paths. */
@@ -388,10 +389,17 @@ export class ScopeResolver {
       seenGiven.add(given)
       for (const column of given.columns) {
         if (column.pseudo) continue
-        const name = column.path.toLowerCase()
+        let inherited = column
+        if (shape.starNames) {
+          const root = column.path.split('.', 1)[0]
+          const replacement = shape.starNames.get(root.toLowerCase())
+          if (replacement === null) continue
+          if (replacement !== undefined) inherited = { ...column, path: replacement + column.path.slice(root.length) }
+        }
+        const name = inherited.path.toLowerCase()
         if (known.has(name)) continue
         known.add(name)
-        columns.push(column)
+        columns.push(inherited)
       }
     }
     return { columns, truncated, ...budget ? { budget: true as const } : {} }
@@ -411,7 +419,8 @@ export class ScopeResolver {
         else this.named.set(name, [source])
       }
     }
-    const named = this.named.get(parts[0].toLowerCase())?.find(source => source !== except)
+    const found = this.named.get(parts[0].toLowerCase())?.find(source => source !== except)
+    const named = found?.kind === 'derived' ? found.qualified ?? found : found
     if (named) return { source: named, path: parts.slice(1), columns: this.cachedColumns(named, 0) ?? await this.columns(named) }
     const headLower = parts[0].toLowerCase()
     const canCacheBare = this.unnesting <= 1 && this.depth <= 1

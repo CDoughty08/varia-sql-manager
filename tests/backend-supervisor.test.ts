@@ -827,6 +827,22 @@ describe('BackendSupervisor results', () => {
     await value.restart('manual')
     expect(await failure(value.request('results.close', { resultIds: [1] }, { generation: 1 }))).toMatchObject({ code: 'RESULT_UNAVAILABLE' })
   })
+  it('keeps a reported SQL cancellation alive past the lost-answer backstop and accepts its eventual answer', async () => {
+    const { value, last, advance } = simulated({ configure: backend => backend.held.add('query.execute') })
+    value.start()
+    await settle(8)
+    const events: QueryEvent[] = []
+    const script = value.request('query.execute', { ...query('tab-1'), timeoutSeconds: 2 }, { onEvent: event => { events.push(event) } })
+    await settle(8)
+    const request = last().requests.at(-1)!
+    const progress = { type: 'query.stopping', rollingBack: true, spid: 57, closeId: crypto.randomUUID() }
+    last().send(FrameKind.EVENT, request.id, 0, progress)
+    await advance(40_000)
+    expect(last().cancels).toEqual([])
+    expect(events).toEqual([progress])
+    last().respond(request)
+    await expect(script).resolves.toMatchObject({ status: 'completed' })
+  })
   it('fails a script whose summary or events are invalid, and stamps synthetic results', async () => {
     const { value, last } = simulated({ configure: backend => { backend.answer = false } })
     value.start()

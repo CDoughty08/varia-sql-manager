@@ -1142,6 +1142,10 @@ internal static class SsisCoreChecks
             ".dtsx DontSaveSensitive strips sensitive parameters, variables (including unmarked nested object secrets), DataFlow properties, ExtraObjectData, UnknownElements, and case-insensitive sensitive elements while preserving safe ManagedSerializable object payloads");
 
         // Verify in-place StripSensitive() matches write-time stripping.
+        var emptyObject = DtsxSerializer.Parse(strippedDtsx).Variables.Single(v => v.ObjectName == "UnmarkedEncryptedObjVar");
+        check(emptyObject.DataSubType == "ManagedSerializable"
+            && emptyObject.RawEncryptedElement?.Name == XName.Get("Envelope", "http://schemas.xmlsoap.org/soap/envelope/"),
+            "Stripping an unmarked encrypted Object leaves an empty native Object envelope");
         secPkg.StripSensitive();
         var afterInPlaceStrip = DtsxSerializer.Write(secPkg, DtsxSaveMode.CleanGit, stripSensitive: false);
         check(afterInPlaceStrip == strippedDtsx,

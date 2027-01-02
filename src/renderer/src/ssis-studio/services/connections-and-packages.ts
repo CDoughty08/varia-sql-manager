@@ -171,7 +171,7 @@ export class SsisConnectionsAndPackagesController {
       this.host.applyWorkspace(res.workspace)
       this.host.patch({
         selectedNodeKey: `pkg:${input.projectId}:${res.packageId}`,
-        notice: `Duplicated package as "${res.packageName}".`
+        notice: `Duplicated package as "${res.packageName}". Local scripts are independent. Solution Library links still share edits.`
       })
     })
   }

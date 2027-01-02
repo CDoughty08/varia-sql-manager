@@ -5,6 +5,7 @@ import { CommandRef, SettingRef } from '../References'
 export default function QueryOutputGuide({ documentId }: GuideProps) {
   return <GuidePage id="query-output" documentId={documentId} content={{
     find: <>
+      <p>Start a tab shortcut over a tab’s menu to act on that tab. If you close another tab from its menu or cancel a tab drag, you can continue typing in your query.</p>
       <p>Each query keeps its own results, messages and plans. Start in a query tab. New and restored tabs start with output hidden. Running a query opens its output, even if you switch tabs before it finishes.</p>
       <p>Use <CommandRef id="view.toggleResultsPane" context="queryEditor" /> to show or hide output for this query. Hiding keeps the rows. If you hide a running query’s output, ordinary completion opens it again without switching you away from your work.</p>
       <p>When hidden output has content, choose <strong>Output Hidden</strong> on the Query Bar. A dot marks new output and an error icon flags a problem. In a narrow editor, look for the icon alone.</p>
@@ -22,6 +23,7 @@ export default function QueryOutputGuide({ documentId }: GuideProps) {
     </>,
     views: <>
       <p>Try <CommandRef id="window.results" context="queryEditor" /> for rows or <CommandRef id="window.messages" context="queryEditor" /> for errors and completion details. If the requested view has no content, the current view or an empty hint appears instead.</p>
+      <p>If you open <strong>TXN</strong>, commit or roll back after a session ends, check the error in <strong>Messages</strong>. A completed query can still have an unconfirmed commit. Check the data before repeating the work.</p>
       <p>Only available views have tabs. An ordinary run starts on Messages and switches to Results as rows arrive. If Results is showing when you run the query again, it stays open instead, with its tools disabled until the first result arrives, and the run ends on Messages if it returns no result set. A view you choose while a query runs stays selected if that run has something to show there.</p>
       <p>For a single SQL Server target, use <CommandRef id="query.estimatePlan" context="queryEditor" /> to compile a plan without running the query. Or choose <CommandRef id="query.includeActualPlan" context="queryEditor" /> or <CommandRef id="query.includeLivePlan" context="queryEditor" /> before executing it.</p>
       <p><CommandRef id="window.plan" context="queryEditor" /> becomes available for a SQL Server estimate, a captured or live plan, a plan returned by the query, or any completed BigQuery query (which renders its Stage DAG, Slot Timeline, and stage steps on demand). BigQuery cost estimates appear beside Execute.</p>

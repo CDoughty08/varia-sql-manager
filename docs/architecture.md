@@ -182,7 +182,9 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
   a corrupt marker can be backed up and replaced atomically with the old steps complete. Append `editorOutput`
   only when those four steps are complete. An unreadable 0.9.0 file is quarantined. Logs carry only the step and an error code. A 0.9.0 workspace seal still verifies over the old `sqlServer` spelling (`connection-workspace-seal.ts`). Principals and targets carry `provider` (0.9.0's `sqlServer` reads as `sqlserver`); session
   files are version 5 and AutoRecover records version 3, each with `provider`, BigQuery's 1,024-character datasets and multi-target metadata (`docs/multi-server-query.md`).
-  Version 3 also holds the nonsecret connection target of a kept Agent document or Table Designer draft (docs/ipc.md, AutoRecover).
+  Version 3 also holds the nonsecret connection target of a kept Agent document or Table Designer draft and can
+  compare a single query's target UUID to the restored tab's association (docs/ipc.md, AutoRecover). SessionStore
+  updates the previous session on restored tab saves, reloads and closures using only main-reserved IDs.
 - **Targets.** `src/shared/connection-targets.ts`: target ID, saved-profile hint and backend handle are distinct. Persist
   only the strict nonsecret target/workspace shapes, never lifecycle, handles, operation epochs or main-only comparison
   keys. `ConnectionIdentityRegistry` (`src/main/connection-identity.ts`) compares only authenticated live handles by
@@ -521,7 +523,8 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
   `checkBigQueryReadOnly` and `GoogleSqlScanner.InspectReadOnlySelect` in sync. They allow one `SELECT` or
   read-only `FROM` pipe query, optionally preceded by `DECLARE` statements and `WITH`. A leading `FROM` requires
   a `|>` stage on the main query. Check operators at every depth, including in declaration defaults. Allow
-  `SET` and `DROP` only as pipe column transformations. Reject `CALL`, writes and unknown pipe operators.
+  `SET` and `DROP` only as pipe column transformations and `|> CALL` only for table functions. Reject standalone
+  `CALL`, writes and unknown pipe operators. Apply the same operator check to each statement on a Read-Only tab.
   The BigQuery dry run still requires `statementType == "SELECT"` or `"SCRIPT"` with a verified `DECLARE`
   prefix. Audit top-level and child jobs for `READ_ONLY_VIOLATION`. Exclude `EXPRESSION` children only
   when counting and processing results.
@@ -1194,7 +1197,10 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
   - **Saves never replace outside changes unasked.** Every load of a package or `.conmgr` returns the file's SHA-256, the
     editor keeps it with the state it adopted, and every save sends it back as `baseSha256`. The backend compares inside the
     file lock and refuses with `SSIS_FILE_CHANGED`; `SsisFileRevisions` (fed by `SsisAtomicFile`) lets editors that are only
-    behind Varia's own writes through. An editor takes over a newer version only together with the content read from it: a
+    behind Varia's own writes through. When a connection rename or scope change rewrites a package's Data Flow references,
+    `RequireReload` breaks that chain so saving a stale canvas cannot silently restore the old references. Project renames
+    and scope changes use `SsisProjectProtectionCascade` to lock and prepare the affected files together before writing.
+    An editor takes over a newer version only together with the content read from it: a
     canvas that keeps its own model over a shared-script link keeps its version too (`packageChangedOutside` tells it
     whether another program changed the file). In the renderer every such save goes through `saveUnlessChanged`; a new
     editor of a package adds its version to `SsisDocumentService.checkExternalChanges` and reloads on

@@ -635,7 +635,7 @@ export class TableDesignerService extends SnapshotStore<DesignerSnapshot> implem
     const primaryKey = decoded.primaryKey.map(index => rows[index]?.key).filter((key): key is number => key !== undefined)
     const live = liveConnectionOn(this.options.connections, this.options.targetIdOf, kept.targetId)
     const server = live ? live.server : decoded.server
-    const document = this.options.documents.openKeptCustom('tableDesigner', designerCaption(server, decoded.database, decoded.schema, decoded.name), decoded.database, kept.targetId)
+    const document = this.options.documents.openKeptCustom('tableDesigner', designerCaption(server, decoded.database, decoded.schema, decoded.name), decoded.database, kept.targetId, kept.replaceId)
     if (kept.targetId) this.targetBindings.bindTarget(document.id, kept.targetId)
     const state: DesignerState = {
       id: document.id,

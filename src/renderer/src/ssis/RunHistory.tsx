@@ -133,6 +133,7 @@ const Bar = memo(function Bar({ bar, stop, selected, canCompare, compareMode, co
     aria-label={`${bar.label}${slotSuffix}`} aria-pressed={pressed} aria-current={bar.current ? 'true' : undefined} aria-disabled={bar.current || !onActivate ? 'true' : undefined} aria-describedby={describedBy} data-selected={selected ? '' : undefined}
     data-compare-selected={compareSlot}
     data-warnings={bar.warnings ? '' : undefined} style={{ height: `max(${bar.outcome === 'failed' ? 8 : 3}px, ${(bar.height * 100).toFixed(2)}%)` }}
+    onMouseMove={describedBy ? undefined : event => onShow(bar.id, event.currentTarget)}
     onMouseEnter={event => onShow(bar.id, event.currentTarget)} onFocus={event => { onShow(bar.id, event.currentTarget); onFocusRun(bar.id) }} onClick={event => { if (!bar.current) onActivate?.(bar.id, event) }}>
     {/* Named as well as outlined, in the row over the plot, which no bar reaches: a fast failure against a median of minutes
         is a sliver, and the runs picked to compare are told apart by their number. */}

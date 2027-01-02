@@ -107,7 +107,8 @@ export default function PlanComparison({ initialInputs, active: selectedView = t
   linkedRef.current = linked
   /** Shows the other viewer what `side` shows. Only `side` stays fitted: a fitted statement is a place in its own plan. */
   const followCamera = (side: number, camera: PlanCamera) => {
-    const { x, y, scale } = camera, followed = { x, y, scale }
+    const { x, y, scale } = camera
+    const followed = { x, y: camera.fitted === 'opening' ? camera.linkedY ?? y : y, scale }
     camerasRef.current[side] = camera
     camerasRef.current[1 - side] = followed
     viewerRefs[1 - side].current?.restoreCamera(followed)
@@ -272,10 +273,12 @@ export default function PlanComparison({ initialInputs, active: selectedView = t
   }, [navigation, comparison, pair, operator, page, selected])
   /** What a linked comparison opens on: the chosen pair's statement in both plans, which are seldom at the same height in each. A
    *  pair without operators, as of SET or DECLARE, gives way to the next one with some. */
-  const openingTarget = () => {
+  const openingTarget = (side: number) => {
     const pairs = comparison?.pairs ?? [], shown = [...pairs.slice(pairIndex), ...pairs.slice(0, pairIndex)].find(pair => pair.operators.length)
     const areas = [shown?.left, shown?.right].flatMap((id, side) => (id && viewerRefs[side].current?.statementArea(id)) || [])
-    return areas.length ? union(areas) : undefined
+    const roots = areas.flatMap(area => area.root ?? [])
+    if (!areas.length) return undefined
+    return roots.length ? { ...union(areas), root: roots[side] ?? roots[0], linkedRoot: roots.length > 1 ? roots[1 - side] : undefined } : union(areas)
   }
   /** While the views are as they opened, shows the pair chosen now. The one that is fitted leads, unless its Statement SQL hides its graph. */
   const openAgain = () => {
@@ -379,7 +382,7 @@ export default function PlanComparison({ initialInputs, active: selectedView = t
         <PlanViewer key={run.id + side} controllerRef={viewerRefs[index]} sources={[run.inputs[index].source]} identity={run.id + ':' + side} scope={run.scopes[index]} visible={active} compact transient
           connectionId={sideConnectionId} database={sideDatabase}
           pairedView={sideViews[index]} prepared={comparison.prepared[index]} marks={marks[index]} navigation={{ selected: selected[index], camera: camerasRef.current[index], statement: linked ? (index === 0 ? pair?.left : pair?.right) ?? '' : undefined,
-            openingTarget: linked ? openingTarget : undefined, layoutChanged: openAgain,
+            openingTarget: linked ? () => openingTarget(index) : undefined, layoutChanged: openAgain,
             select: id => select(index, id), selectStatement: id => {
               lastSide.current = index
               const next = comparison.pairs.findIndex(pair => (index === 0 ? pair.left : pair.right) === id)

@@ -301,10 +301,11 @@ export class KeybindingService implements Disposable {
     this.pendingWorkbenchPrefix = undefined
     if (now - prefix.at > nativeChordTimeout || this.options.modalOpen()) return false
     const { context, workspace } = this.scope()
-    const rule = prefix.menu && context.editorTextFocus
-      ? this.rules.find(({ command, chords }) => chords.length === 2 && chords[0] === prefix.chord && chords[1] === chord
-        && commandAllowsWorkspace(command, workspace))
-      : this.groupRule(prefix.chord, chord, { context, workspace })
+    const menuRule = prefix.menu && this.rules.find(({ command, chords }) =>
+      chords.length === 2 && chords[0] === prefix.chord && chords[1] === chord
+      && (context.editorTextFocus || (prefix.tab !== undefined && actsOnTab(command)))
+      && commandAllowsWorkspace(command, workspace))
+    const rule = menuRule || this.groupRule(prefix.chord, chord, { context, workspace })
     if (!rule) return false
     event.preventDefault()
     event.stopPropagation()

@@ -54,7 +54,7 @@ import type { RecentFile } from './files/recent'
 import type { UpdateState } from './updates'
 import type { ProductDocument, ProductLink } from './product'
 import type { RecoveredDocument, RecoveryEntry, RecoveryWrite } from './files/recovery'
-import type { ReloadPins, RestoredSession, SessionWrite } from './files/session'
+import type { ReloadPins, RestoredSession, SessionQueryBinding, SessionWrite } from './files/session'
 import type { LiveEnd, LiveSubscribeParams, LiveUpdateParams, LiveUpdateResult } from './live/schema'
 import type {
   ActivityBufferPoolSnapshotRequest, ActivityBufferPoolSnapshotResult, ActivityDetailsRequest, ActivityDetailsResult, ActivityKillRequest, ActivityKillResult,
@@ -930,6 +930,8 @@ export interface ResultProgress { resultId: number; rowsRead: number; rowsStored
 /** Pushed while a script runs (EVENT frames, then the results port). The summary is authoritative once it arrives. */
 export type QueryEvent =
   | { type: 'session.opened'; spid: number; login?: string }
+  /** A SQL Server batch is waiting for cancellation, possibly after Execution Time-Out. CloseId expires with that batch. */
+  | { type: 'query.stopping'; rollingBack: boolean; closeId?: string; spid?: number; targetKey?: string }
   | { type: 'resultSet.opened'; descriptor: ResultDescriptor }
   | { type: 'resultSet.closed'; descriptor: ResultDescriptor }
   /** A BigQuery result switched between memory and windowed under a new revision (a misestimate, Load into memory). Essential. */
@@ -1310,7 +1312,7 @@ export interface RpcMethods {
   /** SQL Server syntax-only parse (`SET PARSEONLY ON`) on an isolated connection; cancel with query.cancel(requestId). */
   'query.parse': { params: QueryParseRequest; result: QueryParseResult }
   /** `detach` (BigQuery): Leave it running, so the request answers `detached` and its job holds the tab's session. */
-  'query.cancel': { params: { queryId: string; detach?: true }; result: { cancelled: boolean } }
+  'query.cancel': { params: { queryId: string; detach?: true; closeId?: string }; result: { cancelled: boolean } }
   /** Re-attaches a tab to a BigQuery job by its reference; its EVENTs and summary are a query's (docs/ipc.md). */
   'query.attach': { params: QueryAttachParams; result: QueryResult }
   /** A query over a windowed BigQuery result (Load into memory); its EVENTs and summary are a query's. */
@@ -1815,7 +1817,7 @@ export interface VariaApi {
   /** Syntax-only T-SQL parse (`SET PARSEONLY ON`) on an isolated SQL Server connection; cancel with cancel(requestId). */
   parseQuery(params: QueryParseRequest): Promise<ApiResult<QueryParseResult>>
   /** `detach` (BigQuery): Leave it running instead of cancelling, so the job carries on and holds the tab's session. */
-  cancel(queryId: string, options?: { detach?: true }): Promise<ApiResult<{ cancelled: boolean }>>
+  cancel(queryId: string, options?: { detach?: true; closeId?: string }): Promise<ApiResult<{ cancelled: boolean }>>
   /** query.attach: re-attaches a tab to a BigQuery job (docs/bigquery.md, Re-attaching to jobs); `cancel(queryId)` stops it. */
   attach(params: QueryAttachParams): Promise<ApiResult<QueryResult>>
   /** results.remoteQuery: Load into memory, a sort or filter, or a value list of a windowed BigQuery result this renderer owns; `cancel(queryId)` stops it. */
@@ -1897,6 +1899,8 @@ export interface VariaApi {
   /** The tabs the last close kept, opened again; files that are gone are named in `problems`. */
   takeSession(): Promise<ApiResult<RestoredSession>>
   finishSessionRestore(generation: number): Promise<ApiResult<void>>
+  /** A restored tab was saved/reloaded (registered file ID), or explicitly closed (no file). */
+  settleSessionDocument(update: { recoveryId: string; fileId?: string; query?: SessionQueryBinding }): Promise<ApiResult<void>>
   /** Drops the BigQuery job records kept under a tab's job key (docs/bigquery.md, Re-attaching to jobs): its tab closed, or
    *  its job was left running or cancelled, so no tab will re-attach to them. */
   dropJobRecords(jobKey: string): Promise<ApiResult<void>>

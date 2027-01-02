@@ -1,4 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { StaleCompare } from '../src/renderer/src/agent/JobDocument'
 import {
   agentJobChangeCount, agentJobCommandEntries, agentJobCompare, agentJobProblems, agentJobSavable, agentJobSave, agentJobSaveProblems, agentJobSaveSchema, agentJobTabName, agentJobText, type AgentJobSave,
   initialAgentJobDraft, pagerDuty, rebaseAgentJobDraft, uncategorizedCategory, type AgentJobDocumentModel, type AgentJobOperator, type AgentJobRecord
@@ -306,6 +309,9 @@ describe('the job document', () => {
     answers.push({ ok: true, value: { steps: [], messages: [], elapsedMs: 1, error: { code: 'STALE', message: 'Changed by someone else since it was opened. Reload to see the changes.', retryable: false } } })
     expect(await jobDocuments.save(id)).toBe(false)
     const stale = jobDocuments.get(id)!.stale!
+    const comparison = renderToStaticMarkup(createElement(StaleCompare, { state: jobDocuments.get(id)!, service: jobDocuments }))
+    expect(comparison).toContain('Not saved')
+    expect(comparison).toContain('The save checked')
     // The document says "Not saved" itself: the save before it is not still called saved beside that.
     expect(documentToast(notifications, id)).toBeUndefined()
     expect(stale.rows.map(row => [row.field, row.conflict])).toEqual([['description', true], ['category', false]])

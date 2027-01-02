@@ -180,6 +180,25 @@ internal static class PlanChecks
         check(statement.Diagnostics.MemoryGrant.Any(p => p.Name == "GrantWaitTime" && p.Value == "0")
             && sort.Diagnostics.Spills.Any(s => s.Kind == "SortSpillDetails" && s.Properties.Any(p => p.Name == "WritesToTempDb" && p.Value == "16")),
             "memory grants and spill detail attributes are retained");
+        var timing = Parse(Open + """
+            <StmtSimple><QueryPlan>
+              <WaitStats><Wait WaitType="CXPACKET" WaitTimeMs="57" WaitCount="4"/><Wait WaitType="SOS_SCHEDULER_YIELD" WaitTimeMs="0" WaitCount="1"/></WaitStats>
+              <QueryTimeStats CpuTime="307" ElapsedTime="94"/>
+              <RelOp NodeId="0"><QueryTimeStats CpuTime="1" ElapsedTime="1"/></RelOp>
+            </QueryPlan></StmtSimple>
+            <StmtSimple><QueryPlan><QueryTimeStats CpuTime="0" ElapsedTime="-1"/>
+              <WaitStats><Wait WaitType="PAGEIOLATCH_SH" WaitTimeMs="bad"/></WaitStats>
+            </QueryPlan></StmtSimple>
+            """ + Close);
+        check(timing.Statements[0].Diagnostics is { CpuMs: 307, ElapsedMs: 94, Waits: [
+                { WaitType: "CXPACKET", WaitTimeMs: 57, WaitCount: 4 }, { WaitType: "SOS_SCHEDULER_YIELD", WaitTimeMs: 0, WaitCount: 1 }] }
+            && timing.Statements[1].Diagnostics is { CpuMs: 0, ElapsedMs: null, Waits: [{ WaitType: "PAGEIOLATCH_SH", WaitTimeMs: null, WaitCount: null }] },
+            "statement times and waits retain actual zero, reject invalid values and stay with their statement");
+        var manyWaits = Parse(Open + "<StmtSimple><QueryPlan><WaitStats>"
+            + string.Concat(Enumerable.Repeat("<Wait WaitType='CXPACKET' WaitTimeMs='1' WaitCount='1'/>", 65))
+            + "</WaitStats></QueryPlan></StmtSimple>" + Close);
+        check(manyWaits.Statements[0].Diagnostics.Waits.Count == 64 && manyWaits.Notices.Count == 1,
+            "wait records share the bounded diagnostic lists and report truncation");
         check(statement.Diagnostics.MissingIndexes is [{ Impact: 72.4, Columns.Count: 3 }] && statement.Diagnostics.MissingIndexes[0].Columns.Select(c => c.Usage).SequenceEqual(["EQUALITY", "INEQUALITY", "INCLUDE"])
             && statement.Diagnostics.Warnings.Single().Properties.Any(p => p.Name == "Expression"), "missing-index usage and statement warning details survive outside RelOp");
         string Wrap(string body) => Open + "<StmtSimple><QueryPlan><RelOp NodeId=\"0\" PhysicalOp=\"Scan\">" + body + "</RelOp></QueryPlan></StmtSimple>" + Close;

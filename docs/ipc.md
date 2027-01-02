@@ -271,7 +271,7 @@ noted where it matters.
 | `query.execute` | invoke, events on the port | unary with EVENTs | query | none; backstop `timeoutSeconds + 30` s |
 | `query.executeMulti` | invoke, events on the port | unary with EVENTs | query | none; backstop `waves × timeoutSeconds + margin` s (0 when `timeoutSeconds` is 0; clamped to `2^31 - 1` ms), where `margin` is 120 s in `transaction` mode (covering 30 s pre-flight, 30 s prepare, 30 s commit, and 30 s guard) and 60 s otherwise, and `waves` is `targets.length` for `sequential`, `1` for `transaction` (all targets run in parallel, bounded by the 64-ephemeral-connection cap), and `ceil(targets.length / 8)` otherwise (`transaction` mode defaults `timeoutSeconds: 0` to a 300 s per-target safety timeout, and pre-flight has its own bounded 30 s timeout, capped by `timeoutSeconds` when shorter). Runs one SQL script across 1 – 32 homogeneous targets (`transaction` / `fireAndForget`) or paired `{ sqlserver, bigquery }` scripts (`crossEngineReadOnly`) |
 | `query.parse` | invoke | unary | query | 35 s; 30 s parse budget on an isolated non-pooled SQL Server connection under `SET PARSEONLY ON` (gate of 4, full answers `BUSY` at once); SQL Server only (`UNSUPPORTED_PROVIDER` on BigQuery); refuses SQLCMD directives and `SET PARSEONLY` before connecting; cancelled by `query.cancel(requestId)`; maps SQL error lines to the document/selection without touching the tab's session or open transactions |
-| `query.cancel` | invoke | unary | control | 10 s. `detach: true` (BigQuery) leaves the job running: the request answers status `detached` and the job holds the tab's session; SQL Server refuses it with `UNSUPPORTED_PROVIDER` |
+| `query.cancel` | invoke | unary | control | 10 s. `detach: true` (BigQuery) leaves the job running. SQL Server refuses detach with `UNSUPPORTED_PROVIDER`. An optional `closeId` instead selects a pending SQL cancellation for a confirmed **Close Connection** (see Stop below). |
 | `query.attach` | invoke, events on the port | unary with EVENTs | query | none; BigQuery only. Re-attaches a tab to a job by reference ([Re-attaching to jobs](bigquery.md#re-attaching-to-jobs)); optional `owned: true` marks an in-session recovery so Stop, timeout, or Leave running still emits `bigquery.jobSettled` for Today's Spend; events, summary, session map and stamping as `query.execute`'s; Stop is `query.cancel` |
 | `results.remoteQuery` | invoke, events on the port | unary with EVENTs | query | none; BigQuery only; Stop is `query.cancel` ([Remote results](#remote-results)) |
 | `query.session.close` | invoke | unary | control | 30 s, 60 s with `transaction: 'commit'` (a BigQuery close waits for a stopped job and ends the session within them); answered locally `{ closed: false }` for an ended generation or with no backend |
@@ -1103,8 +1103,17 @@ server changes, or it is lost.
 - **Stop.** For SQL Server batches, including multi-server targets, `SqlBatchWorker` runs synchronous `ExecuteReader`
   and `NextResult` on a dedicated thread so a loop before the next result set cannot block cancellation. Cancel,
   time-out and close request an attention off the control lane. During a stream of `PRINT` or `RAISERROR … WITH NOWAIT`
-  messages, `StatementStop` sends it from inside the next message. After three seconds without completion, Varia tries
-  to close only that batch's unpooled connection and reports `CANCEL_UNCONFIRMED`. Check the server before retrying.
+  messages, `StatementStop` sends it from inside the next message. The session stays reserved until the reader and
+  attention have finished, even when rolling back the statement takes longer than the execution time-out.
+  After three seconds a non-droppable `query.stopping` event carries `{ rollingBack, targetKey?, spid?, closeId? }`.
+  This disarms main's lost-answer timer for that execution. A separate connection checks `sys.dm_exec_requests`
+  against both the SPID and server connection GUID. A confirmed rollback updates the event and Messages.
+  Without visibility Varia keeps waiting. Observing never sends a command on the user's session.
+  **Close Connection** asks main to confirm the session and, for a multi-server query, its target. Keep Waiting
+  is the default. Only a matching `{ queryId, closeId }` can request a guarded `KILL` on a separate connection.
+  The backend expires the offer with the batch, verifies both identities in the same SQL batch as `KILL`,
+  and never reuses the session while a close is outstanding. SQL Server must allow the login to view and end
+  the session. Ending it loses any open transaction, temporary tables and SET options.
   A `query.cancel` reply acknowledges the request. The execution summary reports the outcome. A cancel that overtakes
   its `query.execute` is kept (≤ 256, one minute) and stops the query before any SQL. That reply says `cancelled: false`.
 
@@ -1198,10 +1207,11 @@ gets Cancel.
   name with their nesting.
 - Running queries are asked first, in a box of their own, **Cancel Query and Close** or **Keep Running** (default and
   Escape); transaction prompts follow only after Cancel Query and Close. Nothing is cancelled
-  until all prompts are answered. The renderer waits up to 15 s for a running query to stop and never commits it.
-  An unresolved multi-server run or an unconfirmed stop keeps the tab open for review. For a persistent SQL session
-  still running, `query.session.close` also requests cancellation and waits up to eight seconds for the run to
-  release its connection. SQL Server can still be undoing changes afterwards. (A request mixing both lists the
+  until all prompts are answered. The renderer never commits an executing query. On confirmed SQL tab close or quit
+  it can hand an acknowledged cancellation to the backend, including SQL-only multi-server runs.
+  `query.session.close` removes the session immediately and requests cancellation. Its active reader disposes
+  the unpooled connection on exit. SQL Server can still be undoing changes afterwards. Strict disconnects and
+  other operations wait up to 15 s. An unconfirmed stop keeps the tab open for review. (A request mixing both lists the
   running queries under "Still executing" and defaults to Cancel.) A run still in its checks or prompts has sent nothing, so
   it is stopped without this box and its session is read like an idle one's; if it is sent before the answers are in, the
   questions start again and count it as running. Then `query.session.close` runs with the chosen
@@ -2908,7 +2918,7 @@ Error details carry only a kind, an offset and a code: never bytes, SQL or serve
 | Long object actions | 1 per Varia connection, 2 in all, waited ≤ 30 s, then `BUSY`; a closing generation waits 10 s plus the action's cleanup budget plus 5 s | backend and main |
 | Pending requests in main | 256 per generation plus 32 for control-lane methods; 32 MiB queued for stdin | main |
 | Connection environment | `environment` option: absent (None) or 1 – 32 characters after trimming, no control, format, line or paragraph separator characters; stored in `mssql-connections.json` (Set Connection Environment, `varia:connections-environment`, takes the same label and the live connection's options and changes only that entry's label), never in the connection string | zod (main) and backend |
-| Session prompts | 1,024 queries, names ≤ 512 characters, 10 listed by name; 15 s for cancelled queries to stop | zod and renderer |
+| Session prompts | 1,024 queries, names ≤ 512 characters, 10 listed by name. Up to 15 s for cancellations requiring completion before disconnect | zod and renderer |
 | Files main opens | 32 at a time (Open, command line, second instance, macOS open-file, drop); paths ≤ 4,096 characters; errors ≤ 600 characters; change checks 2 at a time (counting those past their 2 s), none again for a file whose last has not settled | zod and main |
 | Recent Files | 50 entries in `recent-files.json` (≤ 256 KiB); 1 – 24 shown; names ≤ 260 characters; menu paths ≤ 60 | zod and main |
 | AutoRecover | 64 records and 256 MiB in `WorkbenchAutoRecover/`, 32 MiB each, read or written; text ≤ the kind's limit (5,000,000 characters for a query, 4,194,304 for a value, 8,388,608 for a plan); names ≤ 512, servers ≤ 256, databases ≤ 128 (BigQuery datasets ≤ 1,024), paths ≤ 4,096 characters; 256 ids a discard; every 1 – 60 minutes, kept 1 – 90 days; a kept draft's `target` as a session's targets | zod, renderer and main |
@@ -3149,7 +3159,9 @@ and reports that block skipped.
   itself); a page may write only new or owned records and is
   offered the others, which taking moves to it once: a record is handed over only while it is offered, so it never backs
   two tabs. A disk session can resume its own copy without a prompt when main verifies the tab's text, name, file,
-  kind, line ending, provider, job key and multi-server targets. A different copy stays with the earlier generation until
+  kind, line ending, provider, job key and targets. A single query can keep a target UUID alongside its server and
+  database. Taking the copy returns all three. Only a matching, already associated tab can retain that target.
+  Multi-server copies keep hints only. A different copy stays with the earlier generation until
   the user recovers or discards it. Reload Window retains reservations main verified for the departing page.
   Writes stop while AutoRecover is off and once a close is approved; an approved close deletes the page's
   records first. Invalid records are quarantined and never offered; records, quarantined records and interrupted writes
@@ -3165,8 +3177,13 @@ and reports that block skipped.
   reconnect intent and credential reference; never results, live connections, session ids, passwords, tokens or connection
   strings, never logged), kept as `previous.json` until the next run closes; an invalid file is quarantined. A close with hot exit off keeps only
   pinned tabs, or deletes both files when there are no pins. Startup and Reload Window hold their checkpoint until a
-  renderer has reopened the tabs and acknowledges it with `varia:session-restored`. A text tab can keep a unique
+  renderer has reopened the tabs and acknowledges it with `varia:session-restored`. Each text or kept custom tab can keep a unique
   lower-case UUID (`recoveryId`) across starts. Main reports its `recoveryState` as `new`, `current` or `pending`.
+  `varia:session-settle-document` accepts that page's reserved `recoveryId` and an optional registered `fileId`.
+  With a file, main replaces the old buffer in `previous.json` with a clean file reference after Save or Reload.
+  A query supplies its current provider and destination for comparison only. If the bindings differ, main drops
+  the saved association and clears any old multi-server targets. Without a file, it removes the closed tab or
+  now-clean custom draft and remaps the remaining groups and active index.
 - **Secrets.** Passwords exist only inside REQUEST bodies on the private pipe: never in arguments, environment,
   `BackendState`, the fake backend's call log, traces or stderr. Lost connections keep their options without the
   password. A remembered password is Electron `safeStorage` ciphertext in `mssql-saved-passwords.json`, bound to its server,

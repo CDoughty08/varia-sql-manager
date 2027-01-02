@@ -4,9 +4,9 @@ using System.Text;
 namespace Varia.Ssis.Core;
 
 /// <summary>
-/// Tells a package or connection manager file that another program changed from one Varia wrote itself. Every atomic
-/// write links the hash it replaced to the hash it wrote, so an editor still holding an earlier version of that chain
-/// is only behind Varia's own saves, while any other content on disk came from outside. Holds hashes, never content.
+/// Tracks package and connection manager versions an open editor can safely save over. Every atomic write links
+/// the hash it replaced to the hash it wrote. An outside change or a Varia edit that invalidates an older snapshot
+/// breaks the chain. Holds hashes, never content.
 /// </summary>
 public static class SsisFileRevisions
 {
@@ -50,6 +50,12 @@ public static class SsisFileRevisions
 
     internal static bool Tracks(string path) =>
         path.EndsWith(".dtsx", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".conmgr", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>After rebinding a connection, an older Data Flow snapshot could restore the obsolete bindings.</summary>
+    public static void RequireReload(string path)
+    {
+        lock (Gate) OwnWrites.Remove(Path.GetFullPath(path));
+    }
 
     internal static void RecordWrite(string path, string? replaced, string written)
     {

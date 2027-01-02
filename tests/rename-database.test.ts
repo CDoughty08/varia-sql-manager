@@ -110,6 +110,76 @@ describe('Rename of a database (D3c)', () => {
     expect(queries.getSnapshot()[tabs.first.id]?.session?.spid).toBe(77)
     expect(documents.get(tabs.first.id)?.sessionNotice).toBeUndefined()
   })
+  it('moves Query Store to the renamed database and ignores a late read for its old name', async () => {
+    const { actions, api, node, documents, queryStore } = await setup()
+    const old = deferred<Awaited<ReturnType<typeof api.queryStoreQuery>>>()
+    api.queryStoreQuery.mockReturnValueOnce(old.promise)
+    const id = queryStore.open('server-a2', 'AppData', 'overview')
+    queryStore.setSearchText(id, 'Orders')
+    const other = queryStore.open('server-b', 'AppData', 'overview')
+    const requestId = api.queryStoreQuery.mock.calls[0][0].requestId
+    api.queryStoreQuery.mockClear()
+    await actions.commitRename(node(), 'Sales')
+    expect(api.cancelQueryStore).toHaveBeenCalledWith([requestId])
+    expect(api.queryStoreQuery.mock.calls.map(([request]) => [request.connectionId, request.database])).toEqual([['server-a2', 'Sales']])
+    old.resolve({ ok: false, code: 'SQL_ERROR', error: 'Database AppData is no longer available' })
+    await old.promise
+    expect(queryStore.getSnapshot().documents[id]).toMatchObject({ database: 'Sales', searchText: 'Orders', view: 'overview', loadingOverview: false })
+    expect(queryStore.getSnapshot().documents[id].overviewError).toBeUndefined()
+    expect(documents.get(id)).toMatchObject({ database: 'Sales', name: expect.stringContaining('Sales') })
+    expect(documents.get(other)?.database).toBe('AppData')
+    expect(queryStore.open('server-a2', 'Sales', 'overview')).toBe(id)
+  })
+  it('moves either Compare With side by server and database, keeping the tab bound to the left one', async () => {
+    const { actions, api, node, documents, objectDiff } = await setup()
+    const side = (connectionId: string) => ({
+      connectionId, serverLabel: connectionId, provider: 'sqlserver' as const, database: 'AppData',
+      ref: { kind: 'table' as const, database: 'AppData', schema: 'dbo', name: 'Orders' }, displayName: 'dbo.Orders'
+    })
+    const left = objectDiff.openDiff(side('server-a2'), side('server-b'))
+    const right = objectDiff.openDiff(side('server-b'), side('server-a'))
+    await vi.waitFor(() => expect(objectDiff.getSnapshot().views[right].status).toBe('ready'))
+    api.scriptObjects.mockClear()
+    await actions.commitRename(node(), 'Sales')
+    const moved = { target: { database: 'Sales', ref: { database: 'Sales' } } }
+    const stayed = { target: { database: 'AppData', ref: { database: 'AppData' } } }
+    expect(objectDiff.getSnapshot().views[left]).toMatchObject({ left: moved, right: stayed })
+    expect(objectDiff.getSnapshot().views[right]).toMatchObject({ left: stayed, right: moved })
+    expect(documents.get(left)?.database).toBe('Sales')
+    expect(documents.get(right)?.database).toBe('AppData')
+    await vi.waitFor(() => expect(api.scriptObjects.mock.calls.map(([r]) => [r.connectionId, r.targets[0].database])).toEqual([
+      ['server-a2', 'Sales'], ['server-b', 'AppData'], ['server-b', 'AppData'], ['server-a', 'Sales']
+    ]))
+  })
+  it('restores the expanded database and its descendants, moving only their own filter keys', async () => {
+    const { actions, api, node, explorer, appData, find } = await setup()
+    explorer.expand(appData)
+    const filter = { name: { op: 'contains' as const, value: 'Orders' } }
+    explorer.setFilter(await find('Tables'), filter)
+    explorer.expand(await find('dbo.Orders'))
+    await find('Columns')
+    const newName = 'Sales [2027]'
+    api.explorerChildren.mockClear()
+    api.explorerChildren.mockImplementation(async params => {
+      const answer = explorerAnswer(params)
+      const nodes = answer.nodes.map(item => {
+        if (item.ref.type !== 'object') return item
+        const object = item.ref.object
+        if (object.kind === 'database') return { ...item, label: newName, ref: { ...item.ref, object: { ...object, name: newName } } }
+        if (object.kind === 'table') return { ...item, ref: { ...item.ref, object: { ...object, database: newName } } }
+        return item
+      })
+      return { ok: true, value: { ...answer, nodes } }
+    })
+    await actions.commitRename(node(), newName)
+    expect(explorer.node(await find(newName))?.expanded).toBe(true)
+    const tables = await find('Tables')
+    expect(explorer.node(tables)).toMatchObject({ expanded: true, filtered: true, ref: { owner: { name: newName } } })
+    expect(explorer.filter(tables)).toEqual(filter)
+    expect(explorer.node(await find('dbo.Orders'))?.expanded).toBe(true)
+    expect(explorer.node(await find('Columns'))?.ref).toMatchObject({ owner: { database: newName } })
+    expect(api.explorerChildren).toHaveBeenCalledWith(expect.objectContaining({ filter, node: { type: 'folder', owner: { kind: 'database', name: newName }, folder: 'tables' } }))
+  })
   it('moves scoped searches across logins and reissues the search only for the renamed database', async () => {
     const { actions, api, node, objectSearch } = await setup()
     const here = objectSearch.open('server-a2', 'Orders', false, 'AppData')!

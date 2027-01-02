@@ -20,7 +20,7 @@ default. While off, pinned tabs still reopen, and a close asks about unsaved cha
   ([disconnected queries](editor-groups.md)).
 - View › Reload Window keeps the same tabs a close would (all eligible text tabs with restore on, only pinned ones with
   it off), using the text as the page unloads, edits made during a pending reload included. Queries reopen disconnected
-  before eligible targets reconnect.
+  before eligible targets reconnect. Varia asks about [unsaved changes in Options](popout-windows.md) before reloading.
 - While SSIS Studio reopens saved solutions and tabs, you can work in SQL Workbench. Closing Varia or choosing
   **Reload Window** waits for SSIS Studio to finish before saving the tabs, pins and editor groups again.
   Script tabs opened from a task or component keep the package's relative path and the target identifier.
@@ -130,13 +130,22 @@ zod schemas on request and file, invalid files quarantined.
 - **Take and keep.** The next start takes the file and renames it `previous.json`, kept until that run closes. A new
   session replaces both; a close with nothing to reopen deletes both.
 - **Crashes.** A run that crashes after restoring leaves `previous.json`, which the next process's first page reopens,
-  while AutoRecover offers later changes in its Recover dialog. A text tab keeps its own AutoRecover ID across starts.
-  An identical copy stays out of the dialog. **Recover Selected** puts later edits in the matching tab, keeping the file
-  link and letting you undo the replacement in one step. The query reopens disconnected with the recovered engine
-  and target hints. Cross-Engine queries use File view so Undo covers both panes. New edits after postponing get a separate
+  while AutoRecover offers later changes in its Recover dialog. Queries, Table Designer drafts and SQL Server Agent
+  drafts keep their own AutoRecover IDs across starts. Identical copies stay out of the dialog. **Recover Selected**
+  puts later edits in the matching tab. If you've edited a restored design or Agent draft since restarting, save or
+  close it before recovering the earlier copy. Queries keep their file link and let you undo the replacement in one step.
+  A query keeps its existing connection only when the target ID, provider, server and database all match. Otherwise
+  it shows the recovered server and database while disconnected. F5 offers those details in Connect for your review.
+  Cross-Engine queries use File view so Undo covers both panes. New edits after postponing get a separate
   backup. A copy without a matching tab opens separately. A renderer crash after the restore is the same: Reload
   reopens `previous.json` (the only copy of the restored text until a close keeps the tabs or AutoRecover's interval
   comes round).
+- **Saved and closed tabs.** Saving or reloading a restored file replaces the previous session's unsaved text
+  with a link to the file. A file saved for a different target reopens disconnected after a crash. Saving a
+  restored Table Designer or Agent draft removes the old draft from that session. Closing a restored tab
+  removes it too, including when you choose **Don't Save**.
+  If the file changed on disk while the session still has unsaved text, Varia keeps the edits and warns you on
+  restore. Compare them before saving, or reload the file to use the version on disk.
 - **Reloads.** Within one process a reload otherwise reopens only a session written since (macOS: closing the window and
   opening a new one). A close that kept the session and was then cancelled (an edit while writing, a failed close) moves
   its file to `previous.json`, so a reload does not reopen tabs closed since while the next start still has it.

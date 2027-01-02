@@ -65,6 +65,28 @@ it('keeps unsaved properties and applies them to the same table in the renamed d
   expect(executes()[0]).toMatchObject({ target: { database: 'Renamed', name: 'Orders' }, tableChanges: { lockEscalation: 'DISABLE' } })
 })
 
+it('keeps the unsaved draft and identity through a table rename from Object Explorer', async () => {
+  const { actions, tableProperties, documents, id, state, executes, api, connectionId } = opened()
+  await settled()
+  tableProperties.updateDraft(id, { lockEscalation: 'DISABLE' })
+  await actions.commitRename(node({ ...orders, schema: 'Other' }, connectionId), 'Elsewhere')
+  expect(state().target).toEqual(orders)
+  await actions.commitRename(node(orders, connectionId), 'Invoices')
+  const renamed = { ...orders, name: 'Invoices' }
+  expect(state()).toMatchObject({
+    target: renamed, label: 'Sales.Invoices', model: { general: { name: 'Invoices' } },
+    changed: true, draft: { lockEscalation: 'DISABLE' }
+  })
+  expect(documents.get(id)).toMatchObject({ database: 'AppData', name: expect.stringContaining('Sales.Invoices'), dirty: true })
+  expect(tableProperties.open(node(renamed, connectionId))).toBe(id)
+  api.executeObjectAction.mockResolvedValueOnce(done)
+  expect(await tableProperties.apply(id)).toBe(true)
+  expect(executes().at(-1)).toMatchObject({
+    action: 'tableProperties', target: renamed, identity: { id: 901, created: tableModel().general.created },
+    tableChanges: { lockEscalation: 'DISABLE' }
+  })
+})
+
 describe('Table Properties draft', () => {
   it('changes only what differs, and each extended property once by name', () => {
     const model = tableModel(), start = initialTableDraft(model)

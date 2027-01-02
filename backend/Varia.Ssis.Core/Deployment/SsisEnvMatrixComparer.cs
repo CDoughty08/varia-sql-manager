@@ -244,7 +244,8 @@ public sealed record SsisEnvMatrixRow(
     string? LocalDisplayValue,
     string? ReferencedVariableName,
     string? RemoteValueType,
-    IReadOnlyList<SsisEnvMatrixCell> Cells);
+    IReadOnlyList<SsisEnvMatrixCell> Cells,
+    string? DeployedDesignDefaultValue = null);
 
 public sealed record SsisEnvMatrixSummary(
     int TotalParameterRows,
@@ -476,6 +477,10 @@ public static class SsisEnvMatrixComparer
 
             var displayObjectName = local?.ObjectName ?? remote?.ObjectName ?? paramKey.ObjectName;
             var rowId = $"{paramKey.ObjectType.ToString(CultureInfo.InvariantCulture)}:{displayObjectName}:{paramKey.ParameterName}";
+            // A deployed connection manager can have a design default without a local package parameter.
+            // Do not turn an embedded credential or a masked default into editable text or a script literal.
+            var deployedDefault = sensitive || usedBySensitive || maskAllValues ? null : remote?.DesignDefaultValue;
+            if (ConnectionStringSanitizer.LooksLikeConnectionStringWithSecret(deployedDefault)) deployedDefault = null;
             rows.Add(new SsisEnvMatrixRow(
                 RowId: rowId,
                 RowKind: "parameter",
@@ -491,7 +496,8 @@ public static class SsisEnvMatrixComparer
                 LocalDisplayValue: localDisplay,
                 ReferencedVariableName: isBoundRef ? remote!.ReferencedVariableName : null,
                 RemoteValueType: remote?.ValueType,
-                Cells: cells));
+                Cells: cells,
+                DeployedDesignDefaultValue: deployedDefault));
         }
 
         // Collect orphan environment variables present in any selected environment that match no parameter.

@@ -26,8 +26,11 @@ Monaco editor, and groups split side by side or stack inside the editor area.
   question. While Varia checks the query's safety or estimates its cost, and while a safety, Run Mode or cost question
   waits, nothing runs yet: Cancel is neutral and shows no time, and the query's tab says **Checking the query** or what
   it waits for instead of **Executing**. After you press Cancel, the button and the output's status line say
-  **Canceling…** until the server has stopped the query; more presses do nothing, and **Query › Cancel Executing Query**
-  is unavailable. The tab keeps its spinner and says it in its tooltip. The query window's status bar says it too when it is on (**Show query window status bar**, off by
+  **Canceling…**. **Query › Cancel Executing Query** stays unavailable while cancellation is pending.
+  After three seconds the Query Bar can offer **Close Connection** for one SQL Server session. Waiting
+  keeps the session available after normal rollback. Closing it sends `KILL` after confirmation and
+  loses the open transaction, temporary tables and SET options. SQL Server can still take time to roll back.
+  The tab keeps its spinner. The query window's status bar shows cancellation or confirmed rollback when it is on (**Show query window status bar**, off by
   default), and so does the window's status bar for a query on several servers. If the server found
   nothing to stop, Cancel comes back. One unified **Plan ▾** menu holds **Include Actual Plan**, **Include Live
   Plan** and **Display Estimated Plan**, with distinct icons and active trigger labels (`Plan`, `Actual Plan`, `Live
@@ -83,6 +86,9 @@ Monaco editor, and groups split side by side or stack inside the editor area.
   and unpinned shelves stay visible while at least one tab is open (closing the last tab reveals the workspace
   watermark cleanly), and each group is a region named "Editor group: " plus its shown document's name. Cross-workspace
   tab drags are isolated so SQL and SSIS tabs never drop into the opposite workspace.
+- **Tab focus.** Click an SSIS tab to work in the canvas or script editor. Cancel a tab drag to return to the
+  document. A two-part tab shortcut started over a tab menu applies to that tab. Closing another tab from its menu
+  returns the keyboard to the control you were using.
 - **Query tab clicks.** Clicking a query tab puts the caret back in its editor, even if it is already selected or in a
   separate window. Typing, Backspace and Delete edit the query. A pending prompt takes focus until you answer it.
   If you right-click another tab while editing, its menu commands act on that tab. When the command finishes or you

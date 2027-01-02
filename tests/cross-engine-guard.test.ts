@@ -186,7 +186,8 @@ describe('Cross-Engine read-only guard evaluation', () => {
     expect(split.bqViolations).toEqual([])
     const file = (sql: string) => evaluateCrossEngineGuard({ crossView: 'file', primaryText: serializeCrossEngineSql('SELECT 1', sql) })
     expect(file(query).bqViolations).toEqual([])
-    expect(file(query + '\n|>\n  CALL p()').bqViolations[0]).toMatchObject({ line: 6, keyword: 'CALL', dialect: 'bigquery' })
+    expect(file(query + '\n|>\n  CALL p()').bqViolations).toEqual([])
+    expect(file(query + '\n|> CALL p() |>\n  INSERT INTO t').bqViolations[0]).toMatchObject({ line: 6, keyword: 'INSERT', dialect: 'bigquery' })
   })
 
   it('allows clean SELECT and WITH queries in both dialects and flags DML/DDL/multi-statement violations with exact lines', () => {

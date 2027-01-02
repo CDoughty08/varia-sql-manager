@@ -897,6 +897,13 @@ index ([object-search.md](object-search.md#bigquery)) in the backend's memory th
   the objects the scope names; `complete.ts` and `hover.ts` build the items. A dialect gives quoting, clause-specific
   keywords, how a written name becomes an index path, keywords and functions. GoogleSQL's are
   `src/shared/googlesql/scope.ts` (the reader) and `dialect.ts`.
+- **GoogleSQL pipes and loop variables.** Completion uses the inputs while editing a pipe stage. After
+  `|>`, a completed `SELECT` or `AGGREGATE` supplies its projections and grouping keys. `EXTEND` adds
+  names, `RENAME` and `DROP` update unqualified fields while the input alias still names its original
+  row, and `AS` replaces earlier aliases with a name for the resulting rows. After a table function
+  (`|> CALL`), the index has no output columns to offer. Completion keeps an explicit result alias
+  and can use names added by later stages. The same rules apply inside a FROM-first subquery or CTE.
+  A `FOR` record is available from `DO` through the body of its own loop, including the first statement.
 - **Objects and cross-project jump.** After `FROM`, `JOIN`, a comma in `FROM` (after a join condition too), `CALL`, `UPDATE`, `INTO`, `TABLE`, `MERGE` and `USING`: the statement's
   `WITH` names, the default dataset's objects, the billing project's datasets and all indexed projects ranked
   **Billing → ★ Starred → Recently Queried → Discovered** (with clear tier descriptions including `Names only · memory cap`

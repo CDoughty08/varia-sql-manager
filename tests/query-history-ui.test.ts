@@ -783,6 +783,59 @@ describe('QueryHistoryPanel and QueryHistoryService', () => {
     }
   })
 
+  it('opens the focused history entry with Enter or double-click and deletes it once with Delete', async () => {
+    const fixture = workbenchFixture()
+    cleanups.push(fixture.dispose)
+    await fixture.settings.update({ 'environment.queryHistory.enabled': true })
+    const fake = createFakeHistoryApi('encrypted')
+    Object.assign(fixture.api, { queryHistory: fake.api })
+    fixture.api.push(readyBackend())
+    for (const sqlText of ['SELECT 1', 'SELECT 2']) {
+      await fake.api.record({ sqlText, dialect: 'sqlserver', server: 'localhost', database: 'master', status: 'succeeded', durationMs: 5 })
+    }
+    const { container } = await mountPanel(fixture)
+    const options = () => [...container.querySelectorAll<HTMLElement>('[data-qh-option]')]
+    await vi.waitFor(() => expect(options()).toHaveLength(2))
+    const open = vi.spyOn(fixture.queryHistory, 'openInNewTab').mockResolvedValue(true)
+    const row = options()[1]!, id = row.dataset.qhOption
+    const press = (key: string, extra: KeyboardEventInit = {}) => row.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, ...extra }))
+    await act(async () => {
+      row.focus()
+      press(' ')
+      press('Enter', { repeat: true })
+      press('Delete', { ctrlKey: true })
+      press('Delete', { repeat: true })
+    })
+    expect(open).not.toHaveBeenCalled()
+    expect(options()).toHaveLength(2)
+    expect(row.getAttribute('aria-selected')).toBe('true')
+    await act(async () => {
+      press('Enter')
+      row.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+    })
+    expect(open.mock.calls).toEqual([[id], [id]])
+    await act(async () => { press('Delete') })
+    await vi.waitFor(() => expect(options()).toHaveLength(1))
+    expect(options()[0]!.dataset.qhOption).not.toBe(id)
+    await vi.waitFor(() => expect(document.activeElement).toBe(options()[0]))
+
+    // A late response must not pull focus back from another control.
+    let finish!: (id: string | undefined) => void
+    const delayed = new Promise<string | undefined>(resolve => { finish = resolve })
+    const pending = vi.spyOn(fixture.queryHistory, 'deleteEntry').mockReturnValueOnce(delayed)
+    const other = container.querySelector<HTMLButtonElement>('header button:not(:disabled)')!
+    await act(async () => {
+      options()[0]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true }))
+      other.focus()
+      finish(options()[0]!.dataset.qhOption)
+      await delayed
+      const view = other.ownerDocument.defaultView
+      if (view?.requestAnimationFrame) await new Promise(resolve => view.requestAnimationFrame(resolve))
+    })
+    expect(pending).toHaveBeenCalledOnce()
+    expect(document.activeElement).toBe(other)
+  })
+
   it('supports Pause/Resume Recording, Pin, Delete, Clear History, Open in New Tab, Insert at Caret, Copy SQL, and Diff', async () => {
     const fixture = workbenchFixture()
     cleanups.push(fixture.dispose)

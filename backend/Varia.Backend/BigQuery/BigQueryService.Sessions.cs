@@ -104,15 +104,15 @@ internal sealed class BigQueryTabSession(string tabId, BigQueryConnection connec
     public BigQueryTransaction Transaction
     {
         get => (BigQueryTransaction)Volatile.Read(ref transaction);
-        set
-        {
-            Volatile.Write(ref transaction, (int)value);
-            InvalidateHints();
-            if (value == BigQueryTransaction.Open)
-                Interlocked.CompareExchange(ref tranOpenedAt, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), 0);
-            else if (value == BigQueryTransaction.None)
-                Volatile.Write(ref tranOpenedAt, 0);
-        }
+        set => ObserveTransaction(value, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+    }
+    // An ordinary statement can report Open again. Only a successful BEGIN can take Unknown back to Open.
+    internal void ObserveTransaction(BigQueryTransaction value, long now)
+    {
+        if (value == BigQueryTransaction.None) Volatile.Write(ref tranOpenedAt, 0);
+        else if (value == BigQueryTransaction.Open && Transaction != BigQueryTransaction.Open) Volatile.Write(ref tranOpenedAt, now);
+        Volatile.Write(ref transaction, (int)value);
+        InvalidateHints();
     }
     public long? TranOpenedAt => Volatile.Read(ref tranOpenedAt) is > 0 and var ms ? ms : null;
     public BigQueryTail? Tail { get => Volatile.Read(ref tail); set { Volatile.Write(ref tail, value); InvalidateHints(); } }
