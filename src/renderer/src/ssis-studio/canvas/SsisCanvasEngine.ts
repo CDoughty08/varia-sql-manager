@@ -2003,6 +2003,9 @@ export class SsisCanvasEngine {
     for (const key of candidates) {
       if (!key) continue
       const found = map[key] ?? map[key.toLowerCase()]
+      // Several tasks can have the same path or component names. A saved
+      // path ID identifies the specific edge even when a name alias matches.
+      if (found?.pathId && found.pathId !== edge.id && found.pathId !== edge.path.id && found.pathId !== edge.path.refId) continue
       if (found) return found
     }
     return undefined

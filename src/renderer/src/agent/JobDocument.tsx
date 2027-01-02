@@ -34,7 +34,7 @@ import ReloadQuestion from './ReloadQuestion'
 import DocumentState, { keptNotice, unreadNotice, useDocumentLive } from './DocumentState'
 import CreateSeveral, { SeveralBanner, SeveralState } from './CreateSeveral'
 import JobCopyChanges, { CopyCompare } from './JobCopyChanges'
-import { jobCopySection, jobDocumentText, jobLastRun, jobLastRunDuration, type JobDocumentService, type JobDocumentState } from './JobDocumentService'
+import { jobCopySection, jobLastRun, jobLastRunDuration, type JobDocumentService, type JobDocumentState } from './JobDocumentService'
 import JobHistory, { jobHistoryCopy, liveEndKey, noLiveStore } from './JobHistory'
 import JobSchedules from './JobSchedules'
 import JobSteps from './JobSteps'
@@ -291,13 +291,13 @@ function StartPanel({ state, service }: { readonly state: JobDocumentState; read
   </div>
 }
 
-/** A STALE refusal's compare: what each side changed since the document opened, conflicts first with a choice each. */
-function StaleCompare({ state, service }: { readonly state: JobDocumentState; readonly service: JobDocumentService }) {
+/** A changed job's comparison: what each side changed since the document opened, conflicts first with a choice each. */
+export function StaleCompare({ state, service }: { readonly state: JobDocumentState; readonly service: JobDocumentService }) {
   const stale = state.stale!
   const conflicts = stale.rows.some(row => row.conflict)
   return <div className="agent-job-stale" role="alert">
-    <p><Icon name="warning" />{stale.explorerChange ? jobDocumentText.changed : agentJobText.stale(state.changes)}</p>
-    <p className="field-note">{!stale.explorerChange && agentJobText.staleHint} {conflicts ? agentJobText.staleConflict : agentJobText.staleNoConflict}</p>
+    <p><Icon name="warning" />{stale.notice ?? agentJobText.stale(state.changes)}</p>
+    <p className="field-note">{!stale.notice && agentJobText.staleHint} {conflicts ? agentJobText.staleConflict : agentJobText.staleNoConflict}</p>
     <table className="agent-table" aria-label="What changed since you opened the job">
       <thead><tr><th scope="col">Field</th><th scope="col">On the server now</th><th scope="col">Yours</th></tr></thead>
       <tbody>{stale.rows.map(row => {

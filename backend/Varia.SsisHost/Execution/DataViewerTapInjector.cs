@@ -73,7 +73,7 @@ internal sealed class TapInjectionResult
 /// strictly BEFORE LoadFromXml / Project.OpenProject so zero OnInputPathDetached callbacks fire and every
 /// downstream component preserves 100% of its column mappings and IsSorted metadata.
 /// </summary>
-internal static class DataViewerTapInjector
+internal static partial class DataViewerTapInjector
 {
     private const string DtsNamespace = "www.microsoft.com/SqlServer/Dts";
     private const int MaxDepth = 64;

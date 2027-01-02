@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { URI } from 'monaco-editor/base/common/uri.js'
 import { realpathSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, rm, symlink, truncate, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -44,7 +45,7 @@ function createFakeMonaco() {
     KeyCode: { F12: 70, KeyS: 49 },
     KeyMod: { CtrlCmd: 2048 },
     CompletionItemKind: { Method: 0, Property: 9, Field: 3, Constant: 14, Event: 10, Variable: 4, Module: 8, Interface: 7, Enum: 15, Struct: 6, Class: 5, Keyword: 17, Text: 18 },
-    Uri: { parse: (s: string) => ({ toString: () => s }) },
+    Uri: URI,
     editor: {
       getModel: (uri: { toString(): string }) => models.get(uri.toString()) ?? null,
       createModel: (value: string, _lang: string, uri: { toString(): string }) => {
@@ -469,6 +470,17 @@ describe('ScriptEditorTab', () => {
         await fake.getCompletionProvider()!.provideCompletionItems(mainModel, { lineNumber: 2, column: 52 }, { triggerCharacter: '.' })
       })
       expect(callOrder.slice(0, 2)).toEqual(['update:ScriptMain.cs', 'complete:ScriptMain.cs'])
+      expect(mainModel.uri.toString()).not.toMatch(/%2f/i)
+      const position = { lineNumber: 2, column: 42 }
+      await fake.getHoverProvider()!.provideHover(mainModel, position)
+      expect(callOrder).toContain('hover:ScriptMain.cs')
+
+      // Even reusing an identical URI must not give a stale model access to this session.
+      const stale = { ...mainModel }
+      const before = [...callOrder]
+      expect(await fake.getCompletionProvider()!.provideCompletionItems(stale, position, {})).toEqual({ suggestions: [] })
+      expect(await fake.getHoverProvider()!.provideHover(stale, position)).toBeNull()
+      expect(callOrder).toEqual(before)
 
       // 2. Editing ScriptMain.cs and immediately editing + saving TaxCalculator.cs within 180 ms
       //    must NOT cancel ScriptMain.cs's pending debounce timer.

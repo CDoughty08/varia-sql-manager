@@ -262,6 +262,7 @@ export interface SsisStudioExpressionMainMethods {
       readonly projectKey?: string
       readonly variables: readonly SsisVariableSaveItem[]
       readonly baseSha256?: string
+      readonly confirmedPasswordRemoval?: string
     }
     result: SsisPackageVariablesSnapshot
   }

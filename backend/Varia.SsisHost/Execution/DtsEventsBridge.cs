@@ -185,9 +185,11 @@ internal sealed class DtsEventsBridge : IDynamicMethodBridge
     public const int MaxSpans = 2_000;
     public const int MaxNodeStats = 2_000;
 
+    private const long MaxExactRows = 9_007_199_254_740_991L; // Renderer Number.MAX_SAFE_INTEGER
+    private const long RowsWrittenCode = 0x4004300B; // DTS_I_ROWS_WRITTEN
     private static readonly Regex WroteRowsRegex = new(
-        @"(?:""(?<comp>[^""]+)""\s+wrote\s+(?<rows>[\d,]+)\s+rows?|(?<comp>[^""\r\n:]+?)\s+wrote\s+(?<rows>[\d,]+)\s+rows?)",
-        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        @"^\s*""(?<comp>[^""\r\n]+)""\s+wrote\s+(?<rows>[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)\s+rows?\.?\s*$",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
     private static readonly Regex DebuggerWaitPidRegex = new(
         @"""debuggerWait""[\s\S]*?""pid""\s*:\s*(?<pid>\d+)",
@@ -255,6 +257,8 @@ internal sealed class DtsEventsBridge : IDynamicMethodBridge
     private readonly ConcurrentDictionary<string, bool> failedNodes = new(StringComparer.OrdinalIgnoreCase);
     /// <summary>The nodes with a reason in the log as an error, so that Varia's own lines about the failure are not further errors.</summary>
     private readonly ConcurrentDictionary<string, bool> reportedNodes = new(StringComparer.OrdinalIgnoreCase);
+    private readonly PipelinePaths paths;
+    private readonly ConcurrentDictionary<string, long> completedTapRows = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, long> cumulativePipelineRows = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, ConcurrentDictionary<string, long>> taskPathRows = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> suppressedTapComponents = new(StringComparer.OrdinalIgnoreCase);
@@ -276,13 +280,15 @@ internal sealed class DtsEventsBridge : IDynamicMethodBridge
         Func<bool> isCancelled,
         Action<int>? onScriptProxyPid = null,
         long? runStartTicks = null,
-        int maxSpans = MaxSpans)
+        int maxSpans = MaxSpans,
+        PipelinePaths? paths = null)
     {
         this.batcher = batcher ?? throw new ArgumentNullException(nameof(batcher));
         this.isCancelled = isCancelled ?? throw new ArgumentNullException(nameof(isCancelled));
         this.onScriptProxyPid = onScriptProxyPid;
         this.runStartTicks = runStartTicks ?? Stopwatch.GetTimestamp();
         this.maxSpans = Math.Max(1, Math.Min(MaxSpans, maxSpans));
+        this.paths = paths ?? new PipelinePaths();
     }
 
     /// <summary>
@@ -308,6 +314,18 @@ internal sealed class DtsEventsBridge : IDynamicMethodBridge
             if (!string.IsNullOrWhiteSpace(tap.TapComponentName))
                 downstreamPathAliases["src:" + tap.TapComponentName.Trim()] = tap;
         }
+    }
+
+    // A tap counts buffers even after sampling stops. It reports only at end of rowset,
+    // and TotalRowsSeen already includes previous loop iterations.
+    public void ReportCompletedTap(InjectedTapRecord tap, long totalRowsSeen)
+    {
+        if (isCancelled() || totalRowsSeen < 0) return;
+        completedTapRows[tap.OriginalPathId] = totalRowsSeen;
+        RecordTaskPathRows(tap.TaskId, null, null, tap.OriginalPathId, totalRowsSeen);
+        batcher.EnqueueRowCount(tap.OriginalPathId, tap.OriginalPathName, tap.SourceComponentName, tap.DestComponentName, totalRowsSeen, active: false);
+        batcher.EnqueueLog("rows", tap.DestComponentName ?? tap.OriginalPathName,
+            $"{tap.SourceComponentName ?? "Source"} to {tap.DestComponentName ?? "Destination"}: {totalRowsSeen:N0} rows", rows: totalRowsSeen);
     }
 
     public int ErrorCount => Volatile.Read(ref errorCount);
@@ -768,7 +786,7 @@ internal sealed class DtsEventsBridge : IDynamicMethodBridge
 
     private void HandleInformation(object?[] args)
     {
-        PreserveFireAgain(args);
+        if (args.Length is 8 or 3) args[args.Length - 1] = true;
 
         // Standard: OnInformation(string source, int informationCode, string subComponent, string description, string helpFile, int helpContext, string idofInterfaceWithError, ref bool fireAgain)
         // Mock: OnInformation(string source, string description, ref bool fireAgain)
@@ -795,32 +813,32 @@ internal sealed class DtsEventsBridge : IDynamicMethodBridge
         // Check for Tier B .NET Script Proxy --wait-for-debugger announcement.
         TryDetectScriptProxyPid(description);
 
-        // Check for SSIS Data Flow row count messages ("Component \"...\" wrote 142800 rows.").
-        long? parsedRows = null;
-        var rowMatch = WroteRowsRegex.Match(description);
-        if (rowMatch.Success)
+        // Only the pipeline's final component report supplies a total. Arbitrary
+        // script messages containing "wrote ... rows" are ordinary log text.
+        var match = code == RowsWrittenCode ? WroteRowsRegex.Match(description) : null;
+        if (match is { Success: true } && long.TryParse(match.Groups["rows"].Value.Replace(",", string.Empty),
+                NumberStyles.None, CultureInfo.InvariantCulture, out var rows) && rows <= MaxExactRows)
         {
-            var rawRows = rowMatch.Groups["rows"].Value.Replace(",", string.Empty);
-            if (long.TryParse(rawRows, NumberStyles.Integer, CultureInfo.InvariantCulture, out var rows))
+            var component = match.Groups["comp"].Value;
+            if (suppressedTapComponents.Contains(component)) return;
+            var (id, refId, name) = ExtractExecutableIdentity(args[0]);
+            var path = paths.ToDestination(id, refId, name, component);
+            var key = "info:" + (id ?? refId ?? name) + ":" + component;
+            var total = cumulativePipelineRows.AddOrUpdate(key, rows, (_, prior) => Math.Min(MaxExactRows + 1, prior + rows));
+            if (total > MaxExactRows)
             {
-                var comp = rowMatch.Groups["comp"].Value.Trim();
-                // Suppress synthetic VariaTap_N component row-count info messages so canvas badges stay clean.
-                if (suppressedTapComponents.Contains(comp))
-                    return;
-                parsedRows = rows;
-                var (srcId, srcRefId, srcTaskName) = ExtractExecutableIdentity(args.Length > 0 ? args[0] : null);
-                RecordTaskPathRows(srcId, srcRefId, srcTaskName, "info:" + comp, rows);
-                batcher.EnqueueRowCount(
-                    pathId: null,
-                    pathName: comp,
-                    sourceName: comp,
-                    destName: null,
-                    rows: rows,
-                    active: true);
+                batcher.EnqueueLog("rows", component, description, code, rows);
+                return;
             }
+            RecordTaskPathRows(id, refId, name, key, total);
+            if (path is not null && path.CanShowDestinationTotal(rows)
+                && (!completedTapRows.TryGetValue(path.Id, out var observed) || observed < total))
+                batcher.EnqueueRowCount(path.Id, path.Name, path.Source, component, total, active: false);
+            batcher.EnqueueLog("rows", component, description, code, rows);
+            return;
         }
 
-        batcher.EnqueueLog(parsedRows.HasValue ? "rows" : "info", sourceName, description, code, parsedRows);
+        batcher.EnqueueLog("info", sourceName, description, code);
     }
 
     private void HandleProgress(object?[] args)
@@ -856,15 +874,30 @@ internal sealed class DtsEventsBridge : IDynamicMethodBridge
 
         TryDetectScriptProxyPid(eventText);
 
-        if (string.Equals(eventName, "OnPipelineRowsSent", StringComparison.OrdinalIgnoreCase) && eventArgs is not null && eventArgs.Length >= 5)
+        if (string.Equals(eventName, "OnPipelineRowsSent", StringComparison.OrdinalIgnoreCase))
         {
-            // SSIS OnPipelineRowsSent fires once per buffer with that buffer's rowsSent (not cumulative):
+            if (args.Length == 6) args[5] = true;
+            if (eventArgs is null) return;
+            if (eventArgs.Length == 8)
+            {
+                // SSIS 17: path object, path ID, path name, component ID, component
+                // name, input ID, input name, rows. Some hosts send just the first
+                // buffer. It can contradict a total but can never establish one.
+                if (eventArgs[2] is string nativePath && eventArgs[4] is string component
+                    && eventArgs[6] is string input && TryToInt64(eventArgs[7]) is long count && count > 0)
+                {
+                    var (id, refId, name) = ExtractExecutableIdentity(args[0]);
+                    paths.ToDestination(id, refId, name, component)?.ObserveBuffer(nativePath, input, count);
+                }
+                return;
+            }
+            // Existing seven-field adapters explicitly report every buffer:
             // [pathID, pathName, sourceID, sourceName, destID, destName, rowsSent].
+            if (eventArgs.Length != 7 || TryToInt64(eventArgs[6]) is not long bufferRows || bufferRows < 0) return;
             var pathId = eventArgs[0]?.ToString();
             var pathName = eventArgs.Length > 1 ? eventArgs[1]?.ToString() : null;
             var srcName = eventArgs.Length > 3 ? eventArgs[3]?.ToString() : null;
-            var dstName = eventArgs.Length > 5 ? eventArgs[5]?.ToString() : null;
-            var bufferRows = Math.Max(0L, TryToInt64(eventArgs[eventArgs.Length - 1]) ?? 0L);
+            var dstName = eventArgs[5]?.ToString();
 
             // Suppress duplicate upstream Source -> VariaTap_N hop.
             if ((!string.IsNullOrWhiteSpace(dstName) && suppressedTapComponents.Contains(dstName!.Trim()))

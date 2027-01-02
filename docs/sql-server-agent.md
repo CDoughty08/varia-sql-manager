@@ -472,10 +472,12 @@ One tab per job ("Job Properties - Nightly"; `agentJob`, docs/object-actions.md)
 double-click or Properties), Job Activity Monitor, Ctrl+Q's object search and the palette's SQL Server Agent: Open Job…
 (the job selected in Job Activity Monitor or Object Explorer, else a pick of the server's jobs).
 
-When you rename, enable or disable a job in Object Explorer, its open Job Properties tab on that connection
-reads the job again. If you have unsaved edits, the tab shows what changed on the server alongside your
+Job Properties reads a job again when you rename, enable or disable it in Object Explorer or change it in
+Job Activity Monitor on the same connection. This includes changes to category, owner and schedules,
+and enabling or disabling a job during maintenance. If you have unsaved edits, the tab shows what changed on the server alongside your
 draft. Choose **Reload and keep my changes** to keep editing, or **Discard mine and reload** to use the
-saved job. Starting a job uses the version on the server.
+saved job. If a job changed on the server while Varia was closed, the comparison identifies the edits
+kept from your previous session. Starting a job uses the version on the server.
 
 The header shows breadcrumbs, the live status from `agent.jobs.watched` (running and its step, or idle with the last
 outcome), Start with a step menu (Start once at step, which leaves the job's start step alone), Stop while it runs, a

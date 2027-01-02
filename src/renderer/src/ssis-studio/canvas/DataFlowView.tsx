@@ -91,6 +91,7 @@ import {
   followLineageId,
   refIdRenamer,
   withRenamedReferences,
+  withRefreshedColumns,
   renameDataFlowComponent,
   findSavedComponent,
   rekeyedIds,
@@ -99,6 +100,7 @@ import {
   toComponentEdits,
   toPathEdits,
   type DataFlowModelState,
+  type MetadataRefresh,
   type DataFlowScene,
   type ComponentIdRekey
 } from './DataFlowGraph'
@@ -1416,7 +1418,7 @@ export default function DataFlowView({
   const commitMutation = useCallback((
     kind: 'logical' | 'layout',
     transform: (cur: DataFlowModelState) => DataFlowModelState,
-    options?: { readonly preservePropagationPlan?: boolean; readonly targetTaskId?: string }
+    options?: { readonly preservePropagationPlan?: boolean; readonly targetTaskId?: string; readonly refresh?: MetadataRefresh }
   ) => {
     if (refuseEdit()) return
     const activeTaskId = currentSessionTaskIdRef.current
@@ -1433,7 +1435,7 @@ export default function DataFlowView({
         return
       }
       if (kind === 'logical') {
-        targetSess.history.pushLogical(next)
+        targetSess.history.pushLogical(next, options?.refresh)
         if (!options?.preservePropagationPlan) {
           targetSess.propagationPlan = null
           targetSess.propagationPrevCols = []
@@ -1466,7 +1468,7 @@ export default function DataFlowView({
       return
     }
     if (kind === 'logical') {
-      hist.pushLogical(next)
+      hist.pushLogical(next, options?.refresh)
       // P1-18: Invalidate stale propagationPlan on logical edits and keep traces/diagnostics in sync.
       if (!options?.preservePropagationPlan) {
         setPropagationPlan(null)
@@ -1860,7 +1862,7 @@ export default function DataFlowView({
       kind: 'component',
       opening: nextOpening(last),
       component: comp,
-      destinationTarget: historyNow()?.identityOf(comp.id).destinationTarget,
+      destinationTarget: historyNow()?.destinationTargetOf(comp.id),
       upstreamColumns: upstream,
       forceGeneric,
       current: () => {
@@ -1868,7 +1870,7 @@ export default function DataFlowView({
         if (!component || !history) return undefined
         return {
           component,
-          destinationTarget: history.identityOf(component.id).destinationTarget,
+          destinationTarget: history.destinationTargetOf(component.id),
           upstreamColumns: collectUpstreamColumns(history.current.components, history.current.paths, component.id)
         }
       },
@@ -2216,6 +2218,7 @@ export default function DataFlowView({
     if (!resolvedTaskId || !refreshTargetCompId || !targetHistory?.hasSavedComponent(refreshTargetCompId)) return
     const identity = targetHistory.identityOf(refreshTargetCompId)
     const prevComp = targetHistory.componentOf(identity)
+    if (!prevComp) return
     // Deletion can free the id for another component. A late response belongs only to the
     // unchanged object that requested it, including when propagation planning fails.
     const stillCurrent = () => mountedRef.current && historyRef.current === targetHistory
@@ -2239,36 +2242,23 @@ export default function DataFlowView({
       if (!stillCurrent()) return
       if (result.ok && result.dataFlow) {
         const refreshed = ofOpenTask(result.dataFlow)
-        const refreshedComp = refreshed.components.find(
-          c => c.id === result.componentId || c.id === refreshTargetCompId
-        )
-        const refreshedCompId = refreshedComp?.id ?? (result.componentId || refreshTargetCompId)
-
-        // P1-18: Re-read live `targetHistory.current` post-await so edits made while IPC was in flight are never overwritten!
+        const refreshedComp = refreshed.components.find(c => c.id === prevComp.id)
+        if (!refreshedComp) throw new Error('The refreshed component is no longer in this Data Flow. Save the package and refresh again.')
+        const merged = withRefreshedColumns(prevComp, refreshedComp)
         const liveNow = targetHistory.current
-        let nextComponents = refreshed.components
-        let nextPaths = refreshed.paths
-        if (liveNow && refreshedComp) {
-          nextComponents = liveNow.components.map(c => (c.id === refreshedComp.id ? refreshedComp : c))
-          nextPaths = liveNow.paths
-        }
+        const nextComponents = liveNow.components.map(c => c.id === prevComp.id ? merged : c)
 
-        // Compute in-memory downstream schema propagation plan immediately (zero disk writes).
-        // Preserve merged unsaved sibling edits even if planSchemaPropagation fails!
+        // Plan against the current query, mappings and other components, including any unsaved renames.
         const planInputRev = targetHistory.logicalRevision
         let detectedPlan: SsisSchemaPropagationPlanDto | null = null
-        let plannedGraph: SsisDataFlowGraphDto = {
-          ...refreshed,
-          components: nextComponents,
-          paths: nextPaths
-        }
+        let plannedGraph: SsisDataFlowGraphDto | undefined
         try {
           const planRes = await ssisStudio.planSchemaPropagation({
             packageId: packageGraph.packageId,
             taskId: resolvedTaskId,
-            refreshedComponentId: refreshedCompId,
+            refreshedComponentId: merged.refId || merged.id,
             components: toComponentEdits(nextComponents),
-            paths: toPathEdits(nextPaths),
+            paths: toPathEdits(liveNow.paths),
             ...(previousOutputColumns.length > 0 ? { previousOutputColumns } : {})
           })
           if (!stillCurrent()) return
@@ -2282,15 +2272,14 @@ export default function DataFlowView({
         }
 
         if (!stillCurrent()) return
-        if (targetHistory.logicalRevision !== planInputRev && refreshedComp) {
-          const latest = targetHistory.current
-          plannedGraph = {
-            ...plannedGraph,
-            components: latest.components.map(c => c.id === refreshedComp.id ? refreshedComp : c),
-            paths: latest.paths
-          }
-        }
-        commitMutation('logical', cur => applyPropagationSnapshotToModel(cur, plannedGraph), { preservePropagationPlan: true })
+        commitMutation('logical', cur => {
+          if (!plannedGraph) return replaceDataFlowComponent(cur, merged)
+          const next = applyPropagationSnapshotToModel(cur, plannedGraph)
+          return { ...next, components: next.components.map(c => c.id === merged.id ? merged : c) }
+        }, {
+          preservePropagationPlan: true,
+          refresh: { component: refreshedComp, tableName: refreshTableName, sqlCommand: refreshSqlCommand }
+        })
         propagationPrevColsRef.current = previousOutputColumns
         setPropagationPlan(detectedPlan)
         if (detectedPlan && detectedPlan.totalCount > 0) {

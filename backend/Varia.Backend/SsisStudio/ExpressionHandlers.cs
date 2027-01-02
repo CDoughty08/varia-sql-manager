@@ -1183,6 +1183,7 @@ internal sealed class SavePackageVariablesHandler(SsisStudioWorkspaceState state
                 throw new SsisCoreException(SsisCryptoErrorCodes.UnsupportedProtectionLevel, "Password encryption provider is unavailable; refusing to write unencrypted package.");
         }
 
+        SsisConnectionSecretHelper.RequirePackagePasswordRemovalConfirmation(canonicalRoot, resolvedPkg, package, args.ConfirmedPasswordRemoval);
         var scopes = SsisStudioExpressionHelpers.CollectScopes(package);
         var scopesById = scopes.ToDictionary(s => s.Id, StringComparer.OrdinalIgnoreCase);
 

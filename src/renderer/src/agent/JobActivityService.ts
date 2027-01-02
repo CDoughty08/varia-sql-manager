@@ -6,7 +6,7 @@
 // schedule (AG-3b) first ask for a login or a shared schedule in a form under the list, then go the same way. Failures are values
 // in the snapshot; nothing throws into React.
 import type { ApiResult, VariaApi } from '../../../shared/contracts'
-import type { ActionExecuteResult } from '../../../shared/actions/schema'
+import type { ActionExecuteRequest, ActionExecuteResult } from '../../../shared/actions/schema'
 import type { AgentSchedulesModel } from '../../../shared/actions/agent-schedule'
 import { agentBulkText, attachPlan, ownerPlan, ownerUnavailable, type BulkJobPlan } from '../../../shared/agent/bulk'
 import { categoryPlan, categoryUnavailable, jobCategoriesDescribe, jobCategoryText, type AgentJobCategory } from '../../../shared/agent/categories'
@@ -200,6 +200,7 @@ export interface JobActivityServiceOptions extends CustomDocumentTargetOptions {
   readonly focus?: (id: string) => void
   /** A Change category run that changed at least one job (or found it already there): its connection's listed categories are read again. */
   readonly categoriesChanged?: (connectionId: string) => void
+  readonly jobChanged?: (connectionId: string, jobId: string, name: string) => void
   /** Persisted Maintenance "Suspend & Restore" Snapshots store. */
   readonly suspendSnapshots?: SuspendSnapshotService
   /** Bounded wait for a fresh `agent.jobs.list` sample triggered before Maintenance Suspend (default 5_000 ms). */
@@ -792,8 +793,19 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
       if (verb === 'startJob') return starts!.send(index, requestId)
       const target = { kind: 'agentJob' as const, name: job.name }
       const agentIdentity = { jobId: job.id }
-      return bulkLine(verb, await this.options.api.executeObjectAction({ action: verb, connectionId, requestId, target, agentIdentity }))
+      return bulkLine(verb, await this.executeJobAction(job, { action: verb, connectionId, requestId, target, agentIdentity }))
     }, starts)
+  }
+
+  /** Notify even if the monitor closed while a write was in flight, but never follow a replacement connection.
+   *  Plans that were already satisfied do not send a request. Starting and stopping affect only live status. */
+  private async executeJobAction(job: SelectedJob, request: ActionExecuteRequest): Promise<ApiResult<ActionExecuteResult>> {
+    const binding = agentBinding(this.options.connections, request.connectionId)
+    const result = await this.options.api.executeObjectAction(request)
+    if (request.action !== 'stopJob' && result.ok && !result.value.error && !this.disposed && binding?.current()) {
+      this.options.jobChanged?.(request.connectionId, job.id, request.target.name ?? job.name)
+    }
+    return result
   }
 
   /** The jobs one after another, each sent by `send` (or decided by it without a request) as its own result line; Stop, closing the
@@ -966,7 +978,7 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
     }
     if (form.verb === 'changeOwner') {
       const owner = form.owner.trim()
-      await this.runLines(id, form.verb, connectionId, form.jobs, job => run(ownerPlan(job, owner), jobOwner => this.options.api.executeObjectAction({
+      await this.runLines(id, form.verb, connectionId, form.jobs, job => run(ownerPlan(job, owner), jobOwner => this.executeJobAction(job, {
         action: 'changeJobOwner', connectionId, requestId: this.newId(), target: { kind: 'agentJob', name: job.name }, agentIdentity: { jobId: job.id }, jobOwner
       }), agentBulkText.ownerDone(owner)))
       return
@@ -975,7 +987,7 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
       const category = form.category
       let changed = false
       await this.runLines(id, form.verb, connectionId, form.jobs, async job => {
-        const outcome = await run(categoryPlan(job, category), jobCategory => this.options.api.executeObjectAction({
+        const outcome = await run(categoryPlan(job, category), jobCategory => this.executeJobAction(job, {
           action: 'changeJobCategory', connectionId, requestId: this.newId(), target: { kind: 'agentJob', name: job.name }, agentIdentity: { jobId: job.id }, jobCategory
         }), jobCategoryText.done(category))
         if (outcome.state === 'done' && outcome.message === jobCategoryText.done(category)) changed = true
@@ -987,7 +999,7 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
       return
     }
     const record = form.model!.schedules.find(item => item.id === form.picked)!
-    await this.runLines(id, form.verb, connectionId, form.jobs, job => run(attachPlan(job.id, record, form.model?.jobs, form.model?.links), agentSchedule => this.options.api.executeObjectAction({
+    await this.runLines(id, form.verb, connectionId, form.jobs, job => run(attachPlan(job.id, record, form.model?.jobs, form.model?.links), agentSchedule => this.executeJobAction(job, {
       action: 'agentSchedule', connectionId, requestId: this.newId(), target: { kind: 'agent' }, agentSchedule
     }), agentBulkText.scheduleDone(record.name)))
   }
@@ -1339,7 +1351,7 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
         return { state: 'done', message: 'Already disabled' }
       }
       try {
-        const result = await this.options.api.executeObjectAction({
+        const result = await this.executeJobAction(job, {
           action: 'disable',
           connectionId,
           requestId: this.newId(),
@@ -1442,7 +1454,7 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
       bulk = await this.runLines(id, 'enable', connectionId, jobs, async job => {
         attemptedIds.add(job.id.toLowerCase())
         try {
-          const result = await this.options.api.executeObjectAction({
+          const result = await this.executeJobAction(job, {
             action: 'enable',
             connectionId,
             requestId: this.newId(),

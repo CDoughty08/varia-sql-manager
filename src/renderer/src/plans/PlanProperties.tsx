@@ -163,11 +163,13 @@ export function PlanProperties({ statement, node, cost, batchCostShare, liveRunn
     })
   }
 
+  const hasQueryStats = data?.cpuMs != null || data?.elapsedMs != null || !!data?.waits?.length
   const statementFacts = statement && <>
     <details><Summary>Statement SQL</Summary><p className="plan-statement-text">{statement.text.trim() ? statement.text : 'SQL text unavailable'}</p></details>
     <Facts values={[
       ...statement.batchLabel ? [['Position', statement.batchLabel] as const] : [],
-      ['Plan data', statement.captureLabel ?? (statement.partial ? liveRunning ? 'Live (partial)' : 'Partial live snapshot' : statement.nodes.some(n => [n.actualRows, n.cpuMs, n.elapsedMs, n.executions].some(value => value !== null) || n.diagnostics?.threads.length) ? 'Actual' : 'Estimated')],
+      ['Plan data', statement.captureLabel ?? (statement.partial ? liveRunning ? 'Live (partial)' : 'Partial live snapshot' : hasQueryStats || statement.nodes.some(n => [n.actualRows, n.cpuMs, n.elapsedMs, n.executions].some(value => value !== null) || n.diagnostics?.threads.length) ? 'Actual' : 'Estimated')],
+      ...hasQueryStats ? [['Query CPU (ms)', amount(data?.cpuMs)], ['Query elapsed (ms)', amount(data?.elapsedMs)]] as const : [],
       ['Statement estimated cost', amount(statement.estimatedCost)],
       ['Statement batch cost share · optimizer estimate', formatCostPercent(batchCostShare)],
       ['Degree of parallelism', amount(data?.degreeOfParallelism)]
@@ -175,6 +177,11 @@ export function PlanProperties({ statement, node, cost, batchCostShare, liveRunn
     <p className="plan-diagnostic-note">Costs are optimizer estimates, including in actual plans. Operator times may overlap and include child work; do not add them to obtain query time.</p>
     {statement.warnings.map((warning, index) => <p className="plan-warning" key={index}>{warning}</p>)}
     <Details title="Statement warning details" items={data?.warnings} shortened={statement.detailsShortened} />
+    {!!data?.waits?.length && <details><Summary>Waits ({data.waits.length})</Summary>
+      {data.waits.map((wait, index) => <div key={index} className="plan-diagnostic-detail"><strong>{wait.waitType || 'Unavailable'}</strong>
+        <Facts values={[['Wait time (ms)', amount(wait.waitTimeMs)], ['Wait count', amount(wait.waitCount)]]} />
+      </div>)}
+    </details>}
     <details><Summary>Parameters ({data?.parameters.length ?? 0})</Summary>{data?.parameters.length ? data.parameters.map((parameter, index) => <div key={index} className="plan-diagnostic-detail"><strong>{parameter.name || 'Unavailable'}</strong><Facts values={[
       ['Data type', parameter.dataType], ['Compiled value', parameter.compiledValue === '' ? '(empty)' : parameter.compiledValue ?? 'Unavailable'], ['Runtime value', parameter.runtimeValue === '' ? '(empty)' : parameter.runtimeValue ?? 'Unavailable']
     ]} /></div>) : <p>{data ? emptyList(statement.detailsShortened) : 'Parameter values unavailable in this view.'}</p>}</details>

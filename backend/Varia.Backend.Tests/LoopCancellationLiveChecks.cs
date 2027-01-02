@@ -1,4 +1,6 @@
 using System.Text.Json;
+using Varia.Backend.MultiQuery;
+using Varia.Backend.Results;
 
 namespace Varia.Backend.Tests;
 
@@ -19,6 +21,51 @@ internal static class LoopCancellationLiveChecks
         await probe.ExecuteNonQueryAsync();
         try
         {
+            async Task<bool> UpdateVisibleAsync()
+            {
+                probe.CommandText = $"""
+                    DECLARE @until datetime2 = DATEADD(second, 10, SYSUTCDATETIME());
+                    WHILE SYSUTCDATETIME() < @until AND NOT EXISTS (SELECT 1 FROM {table} WITH (READUNCOMMITTED) WHERE n > 0)
+                        WAITFOR DELAY '00:00:00.010';
+                    SELECT n FROM {table} WITH (READUNCOMMITTED);
+                    """;
+                return await probe.ExecuteScalarAsync() is > 0;
+            }
+
+            if (multi)
+            {
+                var id = Guid.NewGuid().ToString();
+                var target = new MultiQueryTargetArgs("wait", info.Id, "local", Database: "master");
+                var sql = $"UPDATE {table} SET n = 1; WAITFOR DELAY '00:00:15';";
+                var executing = Call("query.executeMulti", new QueryMultiArgs(id, session, "transaction", [target], 100, 30, Sql: sql));
+                check(await UpdateVisibleAsync(), "Coordinated Transaction reaches the uncommitted UPDATE before Stop");
+                await Call("query.cancel", new CancelArgs(id));
+                var result = (QueryMultiResult)await executing.WaitAsync(TimeSpan.FromSeconds(30));
+                probe.CommandText = $"SELECT n FROM {table} WITH (READCOMMITTEDLOCK);";
+                check(result.Status == "cancelled" && result.Targets is [{ Status: "cancelled", Error.Code: "CANCELLED" }]
+                    && await probe.ExecuteScalarAsync() is 0 && service.ActiveEphemeralSqlConnections == 0,
+                    "Stop during a coordinated UPDATE and WAITFOR reports cancellation and rolls back the change: "
+                        + result.Status + " " + result.Targets.FirstOrDefault()?.Error?.Message);
+
+                // A second target on the same physical server is forbidden. Give the real target the
+                // coordinator's peer-failure signal directly: Phase 1 canceled, no user Stop or timeout.
+                using var abort = new CancellationTokenSource();
+                using var events = new QueryEventSink(null);
+                var context = new MultiTargetContext(Guid.NewGuid().ToString(), session, "transaction", false, target,
+                    Providers.SqlServer, sql, 1, 1, 100, 10, 30, false, false, null, null, null, null,
+                    new MultiQueryQuota(10, SqlService.MaxSummaryDescriptorBytes), () => false, service.Results.BeginQuery(session),
+                    new QueryMessages(events.Message), events, IsUserCancelled: () => false, IsTimedOut: () => false);
+                var phase = new SqlServerMultiRunner(service).ExecutePhase1Async(context, abort.Token);
+                check(await UpdateVisibleAsync(), "Coordinated Transaction reaches the uncommitted UPDATE before peer failure");
+                abort.Cancel();
+                var peer = await phase.WaitAsync(TimeSpan.FromSeconds(30));
+                if (peer.Phase2 is not null) await peer.Phase2.DisposeAsync();
+                probe.CommandText = $"SELECT n FROM {table} WITH (READCOMMITTEDLOCK);";
+                check(peer.Result.Outcome is { Status: "rolledBack", Error: null }
+                    && await probe.ExecuteScalarAsync() is 0 && service.ActiveEphemeralSqlConnections == 0,
+                    "peer failure during a coordinated UPDATE and WAITFOR reports rollback and releases the lock: " + peer.Result.Outcome.Status);
+            }
+
             foreach (var loop in new[] { "SET", "UPDATE" })
             foreach (var stop in new[] { "cancel", "timeout", "close" })
             {
@@ -39,13 +86,7 @@ internal static class LoopCancellationLiveChecks
                 var pending = Call(method, multi
                     ? new QueryMultiArgs(query, session, "fireAndForget", [new("loop", info.Id, "local", Database: "master")], 100, timeout, Sql: sql)
                     : new QueryArgs(info.Id, session, "master", sql, query, 100, timeout));
-                probe.CommandText = $"""
-                    DECLARE @until datetime2 = DATEADD(second, 10, SYSUTCDATETIME());
-                    WHILE SYSUTCDATETIME() < @until AND NOT EXISTS (SELECT 1 FROM {table} WITH (READUNCOMMITTED) WHERE n > 0)
-                        WAITFOR DELAY '00:00:00.010';
-                    SELECT n FROM {table} WITH (READUNCOMMITTED);
-                    """;
-                check(await probe.ExecuteScalarAsync() is > 0, name + " reaches the loop");
+                check(await UpdateVisibleAsync(), name + " reaches the loop");
                 if (stop == "cancel") await Call("query.cancel", new CancelArgs(query));
                 if (stop == "close")
                 {

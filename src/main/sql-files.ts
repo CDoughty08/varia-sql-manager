@@ -282,6 +282,12 @@ export class SqlFileStore {
   }
   get(fileId: string): SqlFile { return this.registered(fileId).file }
 
+  /** The restore read already hashed the bytes. Keep the old baseline for Save's overwrite check. */
+  changedAtRestore(fileId: string): boolean {
+    const baseline = this.files.get(fileId)?.baseSha256, stamp = this.stamps.get(fileId)
+    return !!baseline && !!stamp && stamp.sha256 !== baseline
+  }
+
   /** The disk version underlying the editor buffer. Change checks can observe new bytes without accepting them. */
   sessionFile(fileId: string): { path: string; fileSha256?: string } | undefined {
     const entry = this.files.get(fileId)

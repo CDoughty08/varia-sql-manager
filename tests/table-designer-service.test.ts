@@ -757,7 +757,11 @@ describe('table designer', () => {
 
     // Passes both main's sessionWriteSchema and recoveryWriteSchema.
     const workspace = f1.connectionTargets.exportWorkspace()
-    const session = keptSession(f1.documents, cid => f1.connections.get(cid)?.server, { connectionTargets: f1.connectionTargets })
+    const session = keptSession(f1.documents, cid => f1.connections.get(cid)?.server, {
+      connectionTargets: f1.connectionTargets, recoveryId: tab => f1.recovery.sessionId(tab)
+    })
+    const recoveryId = session.session.documents.find(doc => doc.kind === 'tableDesigner')!.recoveryId!
+    expect(recoveryId).toBeTruthy()
     expect(session.kept.has(id)).toBe(true)
     expect(sessionWriteSchema.safeParse(session.session).success).toBe(true)
     expect(recoveryWriteSchema.safeParse({
@@ -768,7 +772,7 @@ describe('table designer', () => {
     // AutoRecover flush writes the dirty designer draft.
     await f1.recovery.flush()
     expect(f1.api.writeRecovery).toHaveBeenCalledWith(expect.objectContaining({
-      kind: 'tableDesigner', targetId, database: 'AppData', text: keptJson
+      id: recoveryId, kind: 'tableDesigner', targetId, database: 'AppData', text: keptJson
     }))
 
     // Restore into a fresh workbench: opens disconnected, editable locally, dirty, with restore notice.
@@ -778,7 +782,7 @@ describe('table designer', () => {
     const takeSession = vi.fn(async (): Promise<{ ok: true; value: RestoredSession }> => ({
       ok: true,
       value: {
-        documents: session.session.documents.map(doc => ({ ...doc, text: doc.text ?? '' })),
+        documents: session.session.documents.map(doc => ({ ...doc, text: doc.text ?? '', recoveryState: 'pending' as const })),
         activeIndex: session.session.activeIndex,
         workspace,
         problems: []
@@ -786,7 +790,8 @@ describe('table designer', () => {
     }))
     const opened = await restoreSession({
       api: { hotExit: true, takeSession, finishSessionRestore: vi.fn(async () => ({ ok: true as const, value: undefined })) },
-      documents: f2.documents, files: f2.files, connectionTargets: f2.connectionTargets
+      documents: f2.documents, files: f2.files, connectionTargets: f2.connectionTargets,
+      resumeRecovery: (tab, copy, status) => f2.recovery.resumeSession(tab, copy, status)
     })
     expect(opened).toBe(1)
     const restoredDoc = f2.documents.getSnapshot().documents[0]!
@@ -802,6 +807,20 @@ describe('table designer', () => {
       { name: 'Total', typeText: 'decimal(18, 2)', allowNulls: true }
     ])
     expect(restoredState.primaryKey).toEqual([restoredState.rows[0]!.key])
+    // A newer crash copy is not overwritten by the earlier session's timer. Replace
+    // the model in place, including the mounted editor, instead of adding another tab.
+    f2.documents.setPinned(restoredDoc.id, true)
+    f2.api.recoveryState.offered = [{ id: recoveryId, name: restoredDoc.name, kind: 'tableDesigner',
+      savedAt: '2026-11-22T10:00:00.000Z', characters: keptJson!.length }]
+    f2.api.texts.set(recoveryId, { text: keptJson!.replace('OrderId', 'InvoiceId'), eol: 'lf', targetId })
+    await f2.recovery.flush()
+    expect(f2.api.writeRecovery).not.toHaveBeenCalled()
+    await f2.recovery.recover([recoveryId])
+    expect(f2.documents.getSnapshot().documents).toHaveLength(1)
+    expect(f2.documents.get(restoredDoc.id)).toMatchObject({ pinned: true, targetId, dirty: true, draftGeneration: 1 })
+    expect(f2.designers.get(restoredDoc.id)?.rows[0].name).toBe('InvoiceId')
+    expect(f2.recovery.copyId(restoredDoc.id)).toBe(recoveryId)
+    f2.designers.setCell(restoredDoc.id, 0, 'name', 'OrderId')
     expect(f2.designers.canEdit(restoredDoc.id)).toBe(true)
     expect(f2.designers.canSubmit(restoredDoc.id)).toBe(false)
     expect(f2.designers.attachesOnReconnect(restoredDoc.id)).toBe(true)

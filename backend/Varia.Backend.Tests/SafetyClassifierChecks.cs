@@ -361,6 +361,25 @@ internal static class SafetyClassifierChecks
 
     private static void BigQueryReadOnlyScriptInspection(Action<bool, string> check)
     {
+        foreach (var query in new[]
+        {
+            "SELECT 1 AS n; FROM sales.orders |> INSERT INTO sales.orders",
+            "WITH t AS (FROM sales.orders |> DELETE) SELECT * FROM t",
+            "DECLARE n INT64 DEFAULT (SELECT 1 |> WRITE t); SELECT n",
+            "SELECT (FROM x |> EXPORT DATA)", "(FROM t |> CALL ds.f() |> DROP TABLE t)",
+            "SELECT 1 |> unknown_op x", "FROM t |> CALL ds.f() |> INSERT INTO t"
+        })
+        {
+            check(!GoogleSqlScanner.InspectReadOnlyScript(query, allowDeclare: true).Allowed
+                && !GoogleSqlScanner.ClassifySafety(query, allowDeclareInReadOnly: true).ReadOnlySafe,
+                $"BigQuery Read-Only inspection and classification reject unsafe pipe in {query}");
+        }
+        const string safe = "SELECT '|> INSERT'; /* |> WRITE */ FROM t |> CALL ds.f() |> SET x = 1 |> DROP y";
+        check(GoogleSqlScanner.InspectReadOnlyScript(safe).Allowed && GoogleSqlScanner.ClassifySafety(safe).ReadOnlySafe,
+            "BigQuery Read-Only allows table functions and column transformations and ignores pipe text in literals and comments");
+        var refusal = GoogleSqlScanner.InspectReadOnlyScript("SELECT 1;\nFROM t\n|> 'hidden value'");
+        check(!refusal.Allowed && refusal.Line == 3 && !refusal.Message.Contains("hidden value", StringComparison.Ordinal),
+            "BigQuery Read-Only locates invalid operators without echoing literals");
         check(GoogleSqlScanner.InspectReadOnlyScript("SELECT 1; WITH c AS (SELECT 2) SELECT * FROM c; FROM ds.t |> SELECT x;").Allowed,
             "bigquery InspectReadOnlyScript allows SELECT, WITH...SELECT, FROM |> pipe, and multi-SELECT scripts");
         check(!GoogleSqlScanner.InspectReadOnlyScript("DECLARE x INT64 DEFAULT 1; SELECT x;", allowDeclare: false).Allowed,
@@ -532,6 +551,19 @@ internal static class SafetyClassifierChecks
                 Authentication: "gcloud",
                 Credential: new BigQueryCredentialMaterial("metadata")), WireJson),
             WireJson);
+
+        var beforePipe = fake.Seen.Count;
+        var blockedPipe = false;
+        try
+        {
+            var result = (QueryResult)await bqService.DispatchAsync("query.execute",
+                JsonSerializer.SerializeToElement(new QueryArgs(ConnectionId: connInfo.Id, SessionId: Guid.NewGuid().ToString("D"),
+                    Database: null, Sql: "SELECT 1 AS n; FROM sales.orders |> INSERT INTO sales.orders",
+                    QueryId: Guid.NewGuid().ToString("D"), MaxRows: 100, TimeoutSeconds: 30, NoSession: true, ReadOnly: true), WireJson), WireJson);
+            blockedPipe = result.Error?.Code == "READ_ONLY_VIOLATION";
+        }
+        catch (RequestException ex) when (ex.Code == "READ_ONLY_VIOLATION") { blockedPipe = true; }
+        check(blockedPipe && fake.Seen.Count == beforePipe, "Read-Only refuses a later pipe write before any BigQuery request");
 
         // dryRun reporting DELETE rejects even if SQL text looked like SELECT.
         var threwBqDryRun = false;
