@@ -324,21 +324,33 @@ export class TablePropertiesService extends SnapshotStore<TablePropertiesSnapsho
     const state = this.get(id)
     return !!state && this.live(id) && (state.phase === 'ready' || state.phase === 'loadFailed') && !state.changed
   }
-  /** Keep the draft and table identity, but discard previews produced for the previous database name. */
   databaseRenamed(connections: ReadonlySet<string>, database: string, newName: string): void {
+    this.retarget(connections, database, newName)
+  }
+
+  tableRenamed(connections: ReadonlySet<string>, table: ObjectRef, newName: string): void {
+    if (table.database !== undefined) this.retarget(connections, table.database, newName, table)
+  }
+
+  /** Keep the draft and table identity, but discard previews and confirmations for the previous name. */
+  private retarget(connections: ReadonlySet<string>, database: string, newName: string, table?: ObjectRef): void {
     for (const state of Object.values(this.getSnapshot().documents)) {
       const { id } = state, connectionId = this.connectionOf(id)
       if (!connectionId || !connections.has(connectionId) || state.target.database !== database) continue
+      if (table && (state.target.schema !== table.schema || state.target.name !== table.name)) continue
+      const target = table ? { ...state.target, name: newName } : { ...state.target, database: newName }
+      const label = scriptObjectLabel(target)
       this.clearPreviewTimer(id)
       const preview = this.previews.get(id)
       if (preview) { this.previews.delete(id); this.previewFlights.delete(id); this.cancel([preview]) }
       this.patch(id, {
         // An outstanding confirmation describes the previous target. Leave the edits ready for a fresh Apply.
         ...state.phase === 'confirming' ? { phase: 'ready' as const } : {},
-        target: { ...state.target, database: newName }, revision: state.revision + 1,
+        target, label, revision: state.revision + 1,
+        ...table && state.model ? { model: { ...state.model, general: { ...state.model.general, name: newName } } } : {},
         script: { state: 'idle', message: noScriptNotice }, scriptRevision: undefined, scriptDatabase: undefined
       })
-      this.options.documents.update(id, { database: newName })
+      this.options.documents.update(id, { database: target.database, name: dialogTitle('tableProperties', label) })
       this.resetLazyTabs(id, this.live(id))
       const request = this.requests.get(id)
       if (request?.kind === 'describe' && this.live(id)) {

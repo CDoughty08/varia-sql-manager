@@ -108,6 +108,18 @@ export function refKey(connectionId: string, ref: ExplorerNodeRef): string {
   return JSON.stringify(project === undefined ? ssis : [...key, ssisFolder ?? null, ssisProject ?? null, project, dataset ?? null, table ?? null])
 }
 
+/** Repoint a saved filter or expansion key, including keys whose rows have since been unloaded. */
+export function renamedDatabaseKey(key: string, database: string, newName: string): string {
+  let fields: unknown
+  try { fields = JSON.parse(key) } catch { return key }
+  if (!Array.isArray(fields)) return key
+  // A database owns its name in slot 5. A table, schema or other descendant names its database in slot 3.
+  const slot = fields[2] === 'database' ? 5 : 3
+  if (fields[slot] !== database) return key
+  fields[slot] = newName
+  return JSON.stringify(fields)
+}
+
 /**
  * What dragging the node into a query or Copy Name inserts: `[name]`, `[schema].[name]`, a parameter's `@name`, BigQuery's
  * backtick-quoted `` `project.dataset.table` `` (a column's quoted field path), or nothing.

@@ -186,6 +186,7 @@
 - **Activity Monitor moving when its server disconnected:** The server line now stays, with the message and Reconnect at its end, and nothing below it moves.
 - **Different controls for the same choice in Activity Monitor:** The views of Sessions and the rankings of Recent Expensive Queries now look and work like the choices in the other panes.
 - In Object Explorer, Rename and Delete work with control of the schema alone. Delete Object warns if it cannot list schema-bound dependents.
+- Renaming a database in Object Explorer now keeps filters and expanded folders, and updates Query Store and Compare With. Renaming a table keeps unsaved changes in Table Properties so you can apply them under the new name.
 - When you script a table, **Script primary keys** and **Script unique keys** now work independently of **Script indexes**.
 - **Buffer Pool page cut off:** Its text is now one short line that fits the pane.
 - **Resource names cut off in the deadlock Lock Matrix:** Long names now wrap.
