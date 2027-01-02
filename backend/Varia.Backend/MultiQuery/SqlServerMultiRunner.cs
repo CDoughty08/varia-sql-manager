@@ -32,7 +32,13 @@ internal sealed class SqlServerMultiRunner(
     internal const string BeginTransactionLegacySql = "SET XACT_ABORT ON; BEGIN TRANSACTION; SELECT @@TRANCOUNT;";
     internal const string ProbeTransactionWithIdSql = "SELECT XACT_STATE(), @@TRANCOUNT, CURRENT_TRANSACTION_ID();";
     internal const string ProbeTransactionLegacySql = "SELECT XACT_STATE(), @@TRANCOUNT;";
-    internal const string ProbeFailedBatchWithIdSql = "SELECT XACT_STATE(), @@TRANCOUNT, CURRENT_TRANSACTION_ID(), CASE WHEN (@@OPTIONS & 16384) <> 0 THEN 1 ELSE 0 END;";
+    // After an attention there may be no user transaction. Take the state before asking for an ID,
+    // and never use the probe's own autocommit transaction to identify the interrupted batch.
+    internal const string ProbeFailedBatchWithIdSql = """
+        DECLARE @depth int = @@TRANCOUNT, @state smallint = XACT_STATE(), @id bigint;
+        IF @depth > 0 SET @id = CURRENT_TRANSACTION_ID();
+        SELECT @state, @depth, @id, CASE WHEN (@@OPTIONS & 16384) <> 0 THEN 1 ELSE 0 END;
+        """;
     internal const string ProbeFailedBatchLegacySql = "SELECT XACT_STATE(), @@TRANCOUNT, CASE WHEN (@@OPTIONS & 16384) <> 0 THEN 1 ELSE 0 END;";
     internal const string StatisticsOffSql = "SET STATISTICS XML OFF; SET STATISTICS PROFILE OFF;";
     internal const string RollbackTransactionSql = "IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;";
@@ -1316,6 +1322,20 @@ internal sealed class SqlServerMultiRunner(
         || SqlService.IsSessionLost(error, connection.State)
         || error is IOException or ObjectDisposedException;
 
+    internal static (TransactionProbeResult Probe, bool XactAbortOn) ReadFailedBatchProbe(DbDataReader reader, bool supportsTxId)
+    {
+        var columns = supportsTxId ? 4 : 3;
+        if (reader.FieldCount != columns || reader.GetFieldType(0) != typeof(short) || reader.GetFieldType(1) != typeof(int)
+            || (supportsTxId && reader.GetFieldType(2) != typeof(long)) || reader.GetFieldType(columns - 1) != typeof(int)
+            || reader.IsDBNull(0) || reader.IsDBNull(1) || reader.IsDBNull(columns - 1))
+            return (new TransactionProbeResult(false), false);
+        var depth = reader.GetInt32(1);
+        if (depth < 0 || (supportsTxId && depth > 0 && reader.IsDBNull(2)))
+            return (new TransactionProbeResult(false), false);
+        long? txId = supportsTxId && depth > 0 ? reader.GetInt64(2) : null;
+        return (new TransactionProbeResult(true, reader.GetInt16(0), depth, txId), reader.GetInt32(columns - 1) != 0);
+    }
+
     private static async Task<(TransactionProbeResult Probe, bool XactAbortOn, bool SessionLost)> ProbeFailedBatchAsync(
         SqlConnection connection,
         SqlInfoMessageEventHandler onInfo,
@@ -1337,17 +1357,8 @@ internal sealed class SqlServerMultiRunner(
             if (!await reader.ReadAsync(CancellationToken.None).ConfigureAwait(false))
                 return (new TransactionProbeResult(false), true, connection.State != ConnectionState.Open);
             probeCts.Token.ThrowIfCancellationRequested();
-            var expectedCols = supportsTxId ? 4 : 3;
-            if (reader.FieldCount != expectedCols || reader.GetFieldType(0) != typeof(short) || reader.GetFieldType(1) != typeof(int)
-                || (supportsTxId && reader.GetFieldType(2) != typeof(long)) || reader.GetFieldType(expectedCols - 1) != typeof(int))
-                return (new TransactionProbeResult(false), true, connection.State != ConnectionState.Open);
-            if (reader.IsDBNull(0) || reader.IsDBNull(1) || (supportsTxId && reader.IsDBNull(2)) || reader.IsDBNull(expectedCols - 1))
-                return (new TransactionProbeResult(false), true, connection.State != ConnectionState.Open);
-            var xactState = reader.GetInt16(0);
-            var tranCount = reader.GetInt32(1);
-            long? txId = supportsTxId ? reader.GetInt64(2) : null;
-            var xactAbortOn = reader.GetInt32(expectedCols - 1) != 0;
-            return (new TransactionProbeResult(true, xactState, tranCount, txId), xactAbortOn, false);
+            var (probe, xactAbortOn) = ReadFailedBatchProbe(reader, supportsTxId);
+            return (probe, xactAbortOn, !probe.Valid && connection.State != ConnectionState.Open);
         }
         catch (Exception error) when (error is SqlException or InvalidOperationException or OperationCanceledException or ObjectDisposedException or IOException)
         {

@@ -518,6 +518,18 @@ internal static class MultiQuerySqlChecks
             "Azure SQL Managed Instance (Major 12, EngineEdition 8) uses CURRENT_TRANSACTION_ID()");
 
         // 8. Transaction probe schema & SHOWPLAN / NOEXEC guard (must never throw InvalidCastException).
+        await using (var rows = new FakeProbeReader([typeof(short), typeof(int), typeof(long), typeof(int)],
+            [[(short)0, 0, null, 1], [(short)1, 1, null, 1], [(short)1, 1, 42L, 0]]))
+        {
+            check(rows.Read() && SqlServerMultiRunner.ReadFailedBatchProbe(rows, true) is
+                ({ Valid: true, XactState: 0, TranCount: 0, TransactionId: null }, true),
+                "a rolled-back transaction needs no ID to preserve the observed XACT_ABORT option");
+            check(rows.Read() && !SqlServerMultiRunner.ReadFailedBatchProbe(rows, true).Probe.Valid,
+                "an open transaction still requires an ID");
+            check(rows.Read() && SqlServerMultiRunner.ReadFailedBatchProbe(rows, true) is
+                ({ Valid: true, TransactionId: 42 }, false), "the probe preserves the live ID and XACT_ABORT OFF");
+        }
+
         await using (var ok3 = new FakeProbeReader([typeof(short), typeof(int), typeof(long)], [[(short)1, 1, 987654321L]]))
         {
             var probe = await SqlServerMultiRunner.ReadTransactionProbeAsync(ok3, expectTransactionId: true, CancellationToken.None);

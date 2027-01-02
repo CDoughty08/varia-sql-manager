@@ -44,7 +44,8 @@ internal static class LoopCancellationLiveChecks
                 probe.CommandText = $"SELECT n FROM {table} WITH (READCOMMITTEDLOCK);";
                 check(result.Status == "cancelled" && result.Targets is [{ Status: "cancelled", Error.Code: "CANCELLED" }]
                     && await probe.ExecuteScalarAsync() is 0 && service.ActiveEphemeralSqlConnections == 0,
-                    "Stop during a coordinated UPDATE and WAITFOR reports cancellation and rolls back the change: " + result.Status);
+                    "Stop during a coordinated UPDATE and WAITFOR reports cancellation and rolls back the change: "
+                        + result.Status + " " + result.Targets.FirstOrDefault()?.Error?.Message);
 
                 // A second target on the same physical server is forbidden. Give the real target the
                 // coordinator's peer-failure signal directly: Phase 1 canceled, no user Stop or timeout.
