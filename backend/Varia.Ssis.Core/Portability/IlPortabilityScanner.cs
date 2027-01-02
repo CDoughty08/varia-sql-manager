@@ -1,5 +1,7 @@
+using System.Buffers.Binary;
 using System.Reflection;
 using System.Reflection.Metadata;
+using System.Reflection.Metadata.Ecma335;
 using System.Reflection.PortableExecutable;
 using System.Runtime.InteropServices;
 
@@ -20,6 +22,7 @@ public static class IlPortabilityScanner
 {
     public const int MaxInspectBytes = 32 * 1024 * 1024;
     public const int MaxFindings = 256;
+    private const string ScriptEventsType = "Microsoft.SqlServer.Dts.Tasks.ScriptTask.EventsObjectWrapper";
 
     private static readonly string[] ForbiddenWindowsNamespacePrefixes =
     [
@@ -95,6 +98,7 @@ public static class IlPortabilityScanner
         "Microsoft.SqlServer.Dts.Tasks.ScriptTask.SSISScriptTaskEntryPointAttribute",
         "Microsoft.SqlServer.Dts.Tasks.ScriptTask.VSTARTScriptObjectModelBase",
         "Microsoft.SqlServer.Dts.Tasks.ScriptTask.ScriptObjectModel",
+        ScriptEventsType,
         "Microsoft.SqlServer.Dts.Tasks.ScriptTask.ScriptResults",
     };
 
@@ -300,9 +304,11 @@ public static class IlPortabilityScanner
             }
 
             // 1b. Inspect TypeDefinitions for [ComImport] COM CoClasses / embedded PIAs (TypeAttributes.Import).
+            var checkResolver = false;
             foreach (var handle in reader.TypeDefinitions)
             {
                 var typeDef = reader.GetTypeDefinition(handle);
+                if (reader.StringComparer.Equals(typeDef.Name, "VariaAssemblyResolveBootstrapper")) checkResolver = true;
                 if ((typeDef.Attributes & TypeAttributes.Import) == 0)
                 {
                     continue;
@@ -359,7 +365,7 @@ public static class IlPortabilityScanner
                 }
             }
 
-            // 3. Inspect MemberReferences for COM activation and dynamic reflection methods.
+            // 3. Inspect member references, including the limited Script Task event surface.
             foreach (var handle in reader.MemberReferences)
             {
                 var member = reader.GetMemberReference(handle);
@@ -372,7 +378,12 @@ public static class IlPortabilityScanner
                 var memberName = reader.GetString(member.Name);
                 var fullMember = $"{parentFullName}::{memberName}";
 
-                if (ForbiddenComMarshalMethods.Contains(fullMember))
+                if (parentFullName == ScriptEventsType && memberName is not ("FireInformation" or "FireWarning" or "FireError"))
+                {
+                    AddFinding("unsupportedDtsApi", "blocker", fullMember,
+                        $"Local .NET supports Dts.Events.FireInformation, FireWarning and FireError. It cannot run '{fullMember}'.");
+                }
+                else if (ForbiddenComMarshalMethods.Contains(fullMember))
                 {
                     AddFinding(
                         "windowsApi",
@@ -382,6 +393,11 @@ public static class IlPortabilityScanner
                 }
                 else if (DynamicReflectionMethods.Contains(fullMember))
                 {
+                    if (checkResolver && fullMember == "System.Reflection.Assembly::Load")
+                    {
+                        checkResolver = false;
+                        if (UsedOnlyByTierAResolver(peReader, reader, handle)) continue;
+                    }
                     AddFinding(
                         "dynamicReflection",
                         "warning",
@@ -406,6 +422,44 @@ public static class IlPortabilityScanner
                 ScannedBytes: peBytes.Length,
                 Error: msg);
         }
+    }
+
+    // TierAProjectStager emits Assembly.Load(byte[]) for embedded resources. The compiler can share that
+    // MemberRef with user code. Keep the warning if the token occurs anywhere outside the generated method,
+    // including a delegate reference. A coincidental byte match also conservatively keeps the warning.
+    private static bool UsedOnlyByTierAResolver(PEReader pe, MetadataReader reader, MemberReferenceHandle handle)
+    {
+        Span<byte> token = stackalloc byte[4];
+        BinaryPrimitives.WriteInt32LittleEndian(token, MetadataTokens.GetToken(handle));
+        var found = false;
+        var remaining = MaxInspectBytes;
+        foreach (var methodHandle in reader.MethodDefinitions)
+        {
+            var method = reader.GetMethodDefinition(methodHandle);
+            if (method.RelativeVirtualAddress == 0) continue;
+            if ((method.ImplAttributes & MethodImplAttributes.CodeTypeMask) != MethodImplAttributes.IL) return false;
+            var body = pe.GetMethodBody(method.RelativeVirtualAddress);
+            // Overlapping method bodies in a malformed image must not turn this into an unbounded scan.
+            if (body.Size > remaining) return false;
+            remaining -= body.Size;
+            var il = body.GetILContent().AsSpan();
+            var offset = il.IndexOf(token);
+            if (offset < 0) continue;
+            if (found || offset == 0 || il[offset - 1] != (byte)ILOpCode.Call
+                || il[(offset + token.Length)..].IndexOf(token) >= 0
+                || !reader.StringComparer.Equals(method.Name, "LoadEmbeddedAssembly")
+                || (method.Attributes & (MethodAttributes.MemberAccessMask | MethodAttributes.Static))
+                    != (MethodAttributes.Private | MethodAttributes.Static))
+                return false;
+            var owner = reader.GetTypeDefinition(method.GetDeclaringType());
+            if (!reader.StringComparer.Equals(owner.Name, "VariaAssemblyResolveBootstrapper")
+                || (owner.Attributes & (TypeAttributes.Abstract | TypeAttributes.Sealed)) != (TypeAttributes.Abstract | TypeAttributes.Sealed)
+                || !owner.GetFields().Any(h => reader.StringComparer.Equals(reader.GetFieldDefinition(h).Name, "ResourcePrefix"))
+                || !owner.GetMethods().Any(h => reader.StringComparer.Equals(reader.GetMethodDefinition(h).Name, "EnsureInstalled")))
+                return false;
+            found = true;
+        }
+        return found;
     }
 
     private static bool IsForbiddenWindowsType(string fullName)
