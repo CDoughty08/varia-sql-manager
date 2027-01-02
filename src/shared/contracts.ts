@@ -1501,7 +1501,10 @@ export type BackendMethod = keyof BackendMethods
  *  trusted. `exception` comes only with BACKEND_ERROR: the unexpected exception's types and HRESULTs (at most 512
  *  characters), for Copy details. `row` (from 1) and `field` say which row of an SSIS Studio save was refused, and what
  *  of it. Never the connection string, the password, or an exception's message. */
-export interface ErrorDetails { number?: number; state?: number; class?: number; server?: string; reason?: ErrorReason; exception?: string; row?: number; field?: RefusedField }
+export interface ErrorDetails {
+  number?: number; state?: number; class?: number; server?: string; reason?: ErrorReason; exception?: string; row?: number; field?: RefusedField
+  scriptDiagnostics?: readonly import('./ssis-studio/diagnostics').SsisDiagnosticItem[]
+}
 /** Backend failures carry a code (docs/ipc.md); the message is always a complete sentence to show as is.
  *  `passwordForgotten`: SQL Server rejected the remembered password main filled in, so main forgot it. */
 export type ApiResult<T> = { ok: true; value: T } | { ok: false; error: string; code?: ErrorCode; details?: ErrorDetails; passwordForgotten?: true; credentialRejected?: true; connectionFailure?: ConnectionFailureReason }
@@ -2174,6 +2177,7 @@ export interface SsisStudioApi {
   updateScriptBindings?(input: SsisScriptUpdateBindingsInput): Promise<ApiResult<SsisScriptUpdateBindingsView>>
   detachSharedScript?(input: SsisScriptDetachInput): Promise<ApiResult<SsisScriptDetachView>>
   inspectScriptTarget?(input: SsisScriptInspectTargetInput): Promise<ApiResult<SsisScriptInspectTargetView>>
+  executionScriptSources?(input: { readonly packageId: string }): Promise<ApiResult<readonly string[]>>
   ensureScriptExternalized?(input: SsisScriptEnsureExternalizedInput): Promise<ApiResult<SsisScriptEnsureExternalizedView>>
   updateScriptConfig?(input: SsisScriptUpdateConfigInput): Promise<ApiResult<SsisScriptUpdateConfigView>>
   syncScriptWrappers?(input: SsisScriptSyncWrappersInput): Promise<ApiResult<SsisScriptSyncWrappersView>>

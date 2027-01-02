@@ -424,6 +424,7 @@ internal sealed class BuildValidationProjectStreamHandler(
             CleanGitStripDesignTime: true,
             AllowUserKeyForLocalHost: args.AllowUserKeyForLocalHost,
             CompiledScripts: SsisDeployService.LoadCompiledScriptInputs(canonicalRoot, args.CompiledScripts),
+            ExecutionPackageName: args.CompiledScripts is null ? null : Path.GetFileName(resolvedPackage),
             ScriptTarget: args.CompiledScripts is null ? null
                 : args.ForLocalDotNet ? ScriptExecutionTarget.LocalDotNet : ScriptExecutionTarget.Windows);
 

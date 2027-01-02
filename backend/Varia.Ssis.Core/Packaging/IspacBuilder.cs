@@ -84,7 +84,8 @@ public static class IspacBuilder
             crypto ?? SsisPasswordCryptoProvider.LargePackageInstance,
             request.AllowUserKeyForLocalHost,
             request.ScriptTarget,
-            resolveConnectionString);
+            resolveConnectionString,
+            request.ExecutionPackageName);
 
         WriteDeterministicOpcArchive(
             outputStream,
@@ -274,7 +275,8 @@ public static class IspacBuilder
         ISsisPasswordCrypto passwordCrypto,
         bool allowUserKeyForLocalHost = false,
         ScriptExecutionTarget? scriptTarget = null,
-        ExecutionConnectionStringResolver? resolveConnectionString = null)
+        ExecutionConnectionStringResolver? resolveConnectionString = null,
+        string? executionPackageName = null)
     {
         var canonicalRoot = SsisPathGuard.CanonicalizeRoot(solutionRoot);
         var resolvedProjectPath = SsisPathGuard.ResolveContainedPath(canonicalRoot, projectPath);
@@ -404,7 +406,27 @@ public static class IspacBuilder
         var packageModels = new Dictionary<string, DtsxPackage>(StringComparer.OrdinalIgnoreCase);
         var scriptsByPackage = BuildScriptLookup(compiledScripts);
 
-        foreach (var pkgEntry in project.Packages)
+        // Build and deployment still include every package. For Run/Validate, follow the actual
+        // snapshot's calls so a changed child cannot slip through without script validation.
+        var pending = new Queue<SsisProjectPackageEntry>();
+        var remaining = project.Packages.ToDictionary(p => Path.GetFileName(p.RelativePath.Replace('\\', '/')), StringComparer.OrdinalIgnoreCase);
+        void Include(string[]? names)
+        {
+            if (names is null)
+            {
+                foreach (var entry in remaining.Values) pending.Enqueue(entry);
+                remaining.Clear();
+            }
+            else
+            {
+                foreach (var name in names)
+                    if (remaining.Remove(name, out var entry)) pending.Enqueue(entry);
+            }
+        }
+        Include(executionPackageName is null ? null : [executionPackageName]);
+        if (executionPackageName is not null && pending.Count == 0)
+            throw new SsisCoreException(SsisErrorCodes.InvalidFormat, "The selected package is no longer in the project.");
+        while (pending.TryDequeue(out var pkgEntry))
         {
             var pkgFull = SsisPathGuard.ResolveContainedPath(projectDir, pkgEntry.RelativePath);
             if (!File.Exists(pkgFull))
@@ -426,6 +448,7 @@ public static class IspacBuilder
             if (preservePkgDpapi && IsRootEncryptedData(pkgXDoc))
             {
                 var preservedAllXml = SsisXml.WriteCanonical(pkgXDoc);
+                Include(null); // This package may call any other project member.
                 if (!packages.TryAdd(pkgFileName, preservedAllXml))
                 {
                     throw new SsisCoreException(IspacLimits.DuplicateEntryErrorCode, $"Duplicate package entry '{pkgFileName}' in project '{project.Name}'.");
@@ -434,6 +457,7 @@ public static class IspacBuilder
             }
 
             var pkg = DtsxSerializer.ParseDocument(pkgXDoc);
+            if (remaining.Count > 0) Include(ProjectCalls(pkg));
 
             // Inspect package scripts for Tier B prerequisites & externalized scripts.
             var inspectedScripts = ExternalizedScriptStore.InspectPackageScripts(canonicalRoot, pkgFull, pkg);
@@ -887,6 +911,39 @@ public static class IspacBuilder
         }
 
         return SsisXml.WriteCanonical(SsisXml.CreateCanonicalDocument(root));
+    }
+
+    /// <summary>Direct project references in all containers and event handlers. A dynamic
+    /// package choice can reach any package in the project, represented by null.</summary>
+    public static string[]? ProjectCalls(DtsxPackage package)
+    {
+        var calls = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var tasks = new Stack<DtsxExecutable>(package.Executables);
+        foreach (var handler in package.EventHandlers)
+            foreach (var child in handler.Executables) tasks.Push(child);
+        while (tasks.TryPop(out var task))
+        {
+            foreach (var child in task.Executables) tasks.Push(child);
+            foreach (var handler in task.EventHandlers)
+                foreach (var child in handler.Executables) tasks.Push(child);
+            if (SsisExecutableKinds.Classify(task.CreationName, task.ExecutableType) != "ExecutePackage") continue;
+            var settings = task.RawObjectData?.DescendantsAndSelf()
+                .FirstOrDefault(e => e.Name.LocalName.Equals("ExecutePackageTask", StringComparison.OrdinalIgnoreCase));
+            string? Read(string name) =>
+                (settings?.Elements().FirstOrDefault(e => e.Name.LocalName.Equals(name, StringComparison.OrdinalIgnoreCase))?.Value
+                ?? settings?.Attributes().FirstOrDefault(a => a.Name.LocalName.Equals(name, StringComparison.OrdinalIgnoreCase))?.Value)?.Trim();
+            bool Dynamic(string name) => task.PropertyExpressions.Any(p => p.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+            if (Dynamic("UseProjectReference")) return null;
+            var useProject = Read("UseProjectReference");
+            // Native Execute Package Tasks use an external connection unless project mode is enabled.
+            if (settings is not null && (string.IsNullOrEmpty(useProject) || useProject == "0"
+                || string.Equals(useProject, "False", StringComparison.OrdinalIgnoreCase))) continue;
+            if (Dynamic("PackageName")) return null;
+            var name = Read("PackageName");
+            if (string.IsNullOrEmpty(name)) return null;
+            calls.Add(Path.GetFileName(name.Replace('\\', '/')));
+        }
+        return [.. calls];
     }
 
     // Run and Validate must inspect the actual snapshot. An old embedded DLL is not a fallback

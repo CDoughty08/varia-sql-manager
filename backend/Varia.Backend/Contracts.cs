@@ -1875,7 +1875,8 @@ internal sealed record SsisStudioPackageScriptDto(
     string? RuntimeDeployment = null,
     string? ProxyDeliveryMode = null,
     string? TargetServerVersion = null);
-internal sealed record SsisStudioScriptsInspectResult(string PackageName, List<SsisStudioPackageScriptDto> Scripts, string? FileSha256 = null);
+internal sealed record SsisStudioScriptsInspectResult(
+    string PackageName, List<SsisStudioPackageScriptDto> Scripts, string? FileSha256 = null, string[]? ProjectCalls = null);
 
 internal sealed record SsisStudioScriptsExtractArgs(
     string RootPath,

@@ -800,6 +800,76 @@ SELECT OrderId, 'SELECT * FROM fake' AS Note FROM dbo.Orders</property>
         check(!original.PackageXml.Contains("BinaryItem", StringComparison.Ordinal), "Script-free editor reads still allow an unfinished Script Task");
     }
 
+    private static async Task CheckExecutionPackagesAsync(Action<bool, string> check, JsonSerializerOptions json,
+        SsisStudioDispatcher dispatcher, string root, string projectTemplate)
+    {
+        var dir = Path.Combine(root, "ProjectCalls");
+        Directory.CreateDirectory(dir);
+        var projectPath = Path.Combine(dir, "Calls.dtproj");
+        var packagePath = Path.Combine(dir, "Main.dtsx");
+        File.WriteAllText(projectPath, File.ReadAllText(projectTemplate).Replace("</SSIS:Packages>", """
+            <SSIS:Package SSIS:Name="Child.dtsx" SSIS:EntryPoint="0" />
+            <SSIS:Package SSIS:Name="Leaf.dtsx" SSIS:EntryPoint="0" />
+            <SSIS:Package SSIS:Name="Unrelated.dtsx" SSIS:EntryPoint="0" />
+            </SSIS:Packages>
+            """, StringComparison.Ordinal));
+        static string Call(string name, string extra = "") => $"""
+            <DTS:Executable DTS:CreationName="Microsoft.ExecutePackageTask" DTS:ObjectName="Call">
+              {extra}
+              <DTS:ObjectData><ExecutePackageTask UseProjectReference="True" PackageName="{name}"/></DTS:ObjectData>
+            </DTS:Executable>
+            """;
+        void Save(string name, string body) => File.WriteAllText(Path.Combine(dir, name + ".dtsx"), $"""
+            <DTS:Executable xmlns:DTS="www.microsoft.com/SqlServer/Dts" DTS:ObjectName="{name}" DTS:ProtectionLevel="0">
+              <DTS:Executables>{body}</DTS:Executables>
+            </DTS:Executable>
+            """);
+        Save("Main", Call("CHILD.dtsx") + """
+            <DTS:Executable DTS:CreationName="Microsoft.ExecutePackageTask" DTS:ObjectName="External">
+              <DTS:ObjectData><ExecutePackageTask><Connection>FileCM</Connection></ExecutePackageTask></DTS:ObjectData>
+            </DTS:Executable>
+            """);
+        Save("Child", $"""
+            <DTS:Executable DTS:CreationName="STOCK:SEQUENCE" DTS:ObjectName="Container">
+              <DTS:EventHandlers><DTS:EventHandler DTS:EventName="OnError">
+                <DTS:Executables>{Call("Leaf.dtsx")}</DTS:Executables>
+              </DTS:EventHandler></DTS:EventHandlers>
+            </DTS:Executable>
+            """);
+        Save("Leaf", Call("Main.dtsx")); // discovery terminates on a cycle
+        Save("Unrelated", """
+            <DTS:Executable DTS:ExecutableType="Microsoft.ScriptTask" DTS:ObjectName="Broken" DTS:DTSID="{A8233E90-4455-411B-B234-8A65792900DF}">
+              <DTS:ObjectData><ScriptProject Name="ST_broken" Language="CSharp"/></DTS:ObjectData>
+            </DTS:Executable>
+            """);
+        var inspect = (SsisStudioScriptsInspectResult)await dispatcher.DispatchAsync("ssisStudio.scripts.inspect",
+            JsonSerializer.SerializeToElement(new { rootPath = root, packagePath }, json), json, CancellationToken.None);
+        check(inspect.ProjectCalls is ["CHILD.dtsx"], "Script inspection includes project calls from packages with no scripts");
+        async Task<ZipArchive> Snapshot(bool forLocalDotNet)
+        {
+            var args = JsonSerializer.SerializeToElement(new { rootPath = root, packagePath, projectPath, forLocalDotNet,
+                compiledScripts = Array.Empty<SsisStudioCompiledScriptRefDto>() }, json);
+            var result = (SsisStudioBuildValidationProjectStreamResult)await dispatcher.DispatchAsync(
+                "ssisStudio.diagnostics.buildValidationProjectStream", args, json, CancellationToken.None);
+            return new ZipArchive(new MemoryStream(Convert.FromBase64String(result.IspacBase64!)), ZipArchiveMode.Read);
+        }
+        foreach (var local in new[] { false, true })
+        {
+            using var zip = await Snapshot(local);
+            check(zip.GetEntry("Main.dtsx") is not null && zip.GetEntry("Child.dtsx") is not null
+                && zip.GetEntry("Leaf.dtsx") is not null && zip.GetEntry("Unrelated.dtsx") is null,
+                $"Execution snapshot follows transitive calls in event handlers, excluding a broken sibling (Local .NET: {local})");
+        }
+        foreach (var call in new[] { Call("Unrelated.dtsx"), Call("Main.dtsx", """<DTS:PropertyExpression DTS:Name="PackageName">@[User::Chosen]</DTS:PropertyExpression>""") })
+        {
+            Save("Leaf", call);
+            var refused = false;
+            try { using var zip = await Snapshot(true); }
+            catch (RequestException e) when (e.Message.Contains("Broken", StringComparison.Ordinal)) { refused = true; }
+            check(refused, "An explicitly called or dynamically reachable package still requires the correct compiled script");
+        }
+    }
+
     private static async Task CheckBackendDiagnosticsHandlersAsync(Action<bool, string> check, JsonSerializerOptions json)
     {
         var tempRoot = Path.Combine(Path.GetTempPath(), "varia-diag-rpc-" + Guid.NewGuid().ToString("N"));
@@ -884,6 +954,7 @@ SELECT OrderId, 'SELECT * FROM fake' AS Note FROM dbo.Orders</property>
 
             await CheckRunScriptsAsync(check, json, dispatcher, tempRoot, dtprojPath, pkgPath);
             await CheckRunConnectionPasswordsAsync(check, json, dispatcher, tempRoot, sessionId);
+            await CheckExecutionPackagesAsync(check, json, dispatcher, tempRoot, dtprojPath);
 
             // 2. Test bounded chunked-read sibling by padding a package past the minimum 64 KiB inline threshold.
             var paddedPkg = Path.Combine(projDir, "Main.dtsx");

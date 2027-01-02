@@ -32,6 +32,8 @@
 - SSIS Studio opens **Properties** on the right with your first solution or package, even if you restarted from the Start Page. It respects your saved layout.
 - Renaming a database in Object Explorer keeps Table Designer and Table Properties edits attached to the new name and updates the database filter in Search Objects.
 - SSIS Studio now uses the SQL Server password you entered for a connection or saved in an encrypted project when you run or validate a package.
+- SSIS Studio now builds scripts for the selected package and the packages it calls. An unrelated script error no longer blocks **Run** or **Validate**.
+- When a script fails to compile before **Run** or **Validate**, **Output** and **Problems** show the compiler errors with links to the reported source lines.
 - In SSIS Studio, **Find All References** highlights the variable name and leaves unrelated task text unmarked.
 - **Find in Solution** finds variables in Execute SQL Task parameter and result bindings. **Problems** identifies bindings that refer to a missing variable.
 - Connect now identifies an invalid BigQuery project ID in the footer and button hints before asking for a missing credential.

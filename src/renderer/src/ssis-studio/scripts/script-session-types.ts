@@ -56,6 +56,7 @@ export interface DurableScriptSession {
   readonly debounceTimers: Map<string, ReturnType<typeof setTimeout>>
   readonly fileOpChains: Map<string, Promise<void>>
   activeFileKey: string
+  pendingLocation?: { readonly line: number; readonly column: number }
   diagnostics: readonly ScriptLangDiagnosticItem[]
   diagnosticsTruncated: boolean
   diagnosticsLoading: boolean

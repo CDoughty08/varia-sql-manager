@@ -161,6 +161,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
         this.execReducer.packageNodeMetaByPackage.set(pkgId, indexPackageExecutablesMeta(loaded.executables, pkgMeta))
       },
       markValidationStale: pkgId => this.diagDiffCtrl.markValidationStale(pkgId),
+      setBuildDiagnostics: (pkgId, items) => this.diagDiffCtrl.setBuildDiagnostics(pkgId, items),
       openPackage: pkg => this.dirtyPanelsCtrl.openPackage(pkg),
       projectById: id => this.projectById(id),
       solutionById: id => this.solutionById(id),
@@ -578,7 +579,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
   scrubDataViewers(packageId: string, viewerId?: string) { this.executionCtrl.scrubDataViewers(packageId, viewerId) }
   dataViewersClosed(packageId: string) { return this.executionCtrl.dataViewersClosed(packageId) }
   exportDataViewer(input: SsisDataViewerExportInput) { return this.executionCtrl.exportDataViewer(input) }
-  clearExecutionOutput(packageId: string) { this.executionCtrl.clearExecutionOutput(packageId) }
+  clearExecutionOutput(packageId: string) { this.diagDiffCtrl.clearExecutionOutput(packageId) }
   listPerfRuns(input: SsisPerfListRunsInput) { return this.executionCtrl.listPerfRuns(input) }
   loadPerfRun(input: SsisPerfLoadRunInput, meta?: { readonly serverLabel?: string }) { return this.executionCtrl.loadPerfRun(input, meta) }
   setHeatMapEnabled(packageId: string, enabled: boolean) { this.executionCtrl.setHeatMapEnabled(packageId, enabled) }

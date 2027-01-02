@@ -234,7 +234,11 @@ export class SsisExecutionController {
     const closings = this.viewerClosings.get(input.packageId)
     const pendingToken = this.reducer.rememberPendingStart(input.packageId, requestedAtMs)
     try {
-      requireSavedScripts(this.host.getSnapshot(), input.packageId)
+      this.host.setBuildDiagnostics(input.packageId)
+      if (this.host.getSnapshot().dirtyDocuments?.some(doc => doc.id.startsWith('ssis-script:'))) {
+        await requireSavedScripts(this.host, input.packageId)
+        if (state.cancelled || this.host.isDisposed()) return { supported: false, reason: 'host-unavailable', message: 'Package startup was canceled.' }
+      }
       const reply = await ssis.startExecution(effectiveInput)
       if (state.cancelled) {
         if (reply.ok && reply.value.supported) {
@@ -247,6 +251,7 @@ export class SsisExecutionController {
         }
         return { supported: false, reason: 'host-unavailable', message: 'Package startup was canceled.' }
       }
+      if (!reply.ok && reply.details?.scriptDiagnostics) this.host.setBuildDiagnostics(input.packageId, reply.details.scriptDiagnostics)
       const result = unwrap(reply)
       if (this.host.isDisposed()) return result
       if (result.supported) {
@@ -410,17 +415,6 @@ export class SsisExecutionController {
     const ssis = this.host.api.ssisStudio
     if (!ssis?.exportDataViewer) throw new Error('Data Viewer export is unavailable in this session.')
     return unwrap(await ssis.exportDataViewer(input))
-  }
-
-  clearExecutionOutput(packageId: string): void {
-    const current = this.host.getSnapshot().executionsByPackage[packageId]
-    if (!current) return
-    this.host.patch({
-      executionsByPackage: {
-        ...this.host.getSnapshot().executionsByPackage,
-        [packageId]: { ...current, logs: [], errorCount: 0, warningCount: 0, droppedCount: 0, trimmedCount: 0 }
-      }
-    })
   }
 
   async listPerfRuns(input: SsisPerfListRunsInput): Promise<SsisPerfListRunsView> {

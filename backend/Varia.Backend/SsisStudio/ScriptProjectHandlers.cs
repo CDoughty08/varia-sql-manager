@@ -63,7 +63,7 @@ internal sealed class InspectPackageScriptsHandler(SsisStudioWorkspaceState stat
             .ToList();
 
         return Task.FromResult<object>(new SsisStudioScriptsInspectResult(package.ObjectName, dtos,
-            dtos.Count > 0 ? SsisFileRevisions.HashFile(resolvedPkg) : null));
+            dtos.Count > 0 ? SsisFileRevisions.HashFile(resolvedPkg) : null, IspacBuilder.ProjectCalls(package)));
     }
 
     internal static DtsxPackage? LoadForBuild(SsisStudioWorkspaceState state, string root, string path,
