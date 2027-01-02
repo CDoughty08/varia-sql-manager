@@ -13,8 +13,8 @@ public sealed class ScriptDestinationOperator : IPipelineOperator
 {
     public async Task<long> ExecuteAsync(PipelineOperatorContext context, CancellationToken cancellationToken)
     {
-        var input = context.GetPrimaryInput();
-        if (input is null) return 0;
+        var input = context.GetPrimaryInput() ?? throw new SsisEngineException(
+            SsisEngineErrorCodes.DataFlowFailed, $"Script Destination '{context.Component.Name}' needs a connected input.");
 
         string? tempDir = null;
         var eventSink = new BufferedSsisEventSink();

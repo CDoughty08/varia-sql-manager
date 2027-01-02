@@ -41,10 +41,10 @@ export class SettingsConflictError extends Error {
   }
   get response(): SettingsConflict { return { ok: false, code: 'STALE', error: this.message, conflicts: this.keys } }
 }
-export interface SettingsState { readonly revision: number; readonly values: SettingsValues }
-/** What a load answers; `warning` reports a file that was reset or salvaged. */
-export type SettingsLoad = SettingsState & { readonly warning?: string }
-export const settingsStateSchema = z.object({ revision: z.number().int().min(0), values: settingsValuesSchema }).strict() as unknown as z.ZodType<SettingsState>
+/** A load or a change event can report a file that was reset or salvaged. */
+export interface SettingsState { readonly revision: number; readonly values: SettingsValues; readonly warning?: string }
+export type SettingsLoad = SettingsState
+export const settingsStateSchema = z.object({ revision: z.number().int().min(0), values: settingsValuesSchema, warning: z.string().max(2048).optional() }).strict() as unknown as z.ZodType<SettingsState>
 
 /** A value a newer version stored under a key this one does not know: kept verbatim so a downgrade never deletes it. */
 export type UnknownSettingValue = boolean | number | string

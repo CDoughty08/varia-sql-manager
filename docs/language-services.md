@@ -1029,6 +1029,8 @@ Formats directly over the lossless `GoogleSqlParser` CST and Doc-IR (inline on t
   The preview toolbar keeps the sample selector, Formatted and Diff views, Report, Copy and Apply together. The number next to
   the Report icon counts issues. Point to a rule or focus it to read its description below the preview. In a narrow window,
   scroll down from the rules to the preview.
+  **Extends** omits profiles that already inherit from this one, even through another profile. If the selected base
+  would create a cycle, the editor keeps the previous base and explains why.
   Profile edits save in order, including changes to separate fields of the same rule. **Per-Keyword Casing Overrides**
   accepts up to 64 comma-separated pairs like `in=Upper, as=lower`. The keyword and casing are case-insensitive.
   The feedback strip names skipped entries. If none are valid, the list stays unchanged. Clear the field to remove the list.

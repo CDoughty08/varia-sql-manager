@@ -61,12 +61,16 @@ export interface SsisHostExecutionTransport {
    * so mid-run target switches never reroute control, cancel, abortStage, or fallback restart to another provider.
    */
   resolveExecutionTransport?(targetId?: string): SsisHostExecutionTransport | undefined
+  /** A run-owned transport, never shared with another run, metadata request or editor. */
+  createIsolatedExecutionHost?(): SsisHostExecutionTransport | undefined
   cancel(generation: number, id: number, reason: CancelReason): void
   restart?(): Promise<void>
   stop(): Promise<void>
 }
 
 export interface HostExecutionStartParams {
+  /** Main-only decision based on the prepared package or project snapshot. */
+  readonly isolateWindowsHost?: boolean
   /** Main-only ownership check for launches still awaiting a host probe or staging. */
   readonly isCurrent?: () => boolean
   readonly trusted: boolean
@@ -345,8 +349,8 @@ export class SsisHostExecutionClient {
     }
 
     const rawHost = this.deps.host
-    const host = rawHost?.resolveExecutionTransport ? rawHost.resolveExecutionTransport(params.targetId) : rawHost
-    if (!host || !host.supported) {
+    const sharedHost = rawHost?.resolveExecutionTransport ? rawHost.resolveExecutionTransport(params.targetId) : rawHost
+    if (!sharedHost || !sharedHost.supported) {
       return {
         supported: false,
         reason: 'windows-only',
@@ -358,6 +362,15 @@ export class SsisHostExecutionClient {
       throw new Error(`Package "${params.packageName}" is already running locally. Stop the active run first.`)
     }
 
+    const host = params.isolateWindowsHost ? sharedHost.createIsolatedExecutionHost?.() : sharedHost
+    if (!host) {
+      return {
+        supported: false,
+        reason: 'host-unavailable',
+        message: 'This package needs a fresh Windows SSIS host. The selected target cannot start one.'
+      }
+    }
+    let launched = false
     const epoch = this.resetEpoch
     const startToken = Symbol('start')
     // Reserve synchronously before awaiting host.probe so concurrent start() calls for the same package cannot race.
@@ -444,6 +457,7 @@ export class SsisHostExecutionClient {
       this.activeByPackageId.set(params.packageId, entry)
 
       // Launch execution in the background so `start()` returns immediately and events stream live over IPC.
+      launched = true
       void this.driveRun(host, entry, params, effectiveBand, pauseAtStart, epoch, resolveDone)
 
       return {
@@ -459,6 +473,7 @@ export class SsisHostExecutionClient {
       if (this.startingPackages.get(params.packageId) === startToken) {
         this.startingPackages.delete(params.packageId)
       }
+      if (!launched && params.isolateWindowsHost) await host.stop().catch(() => {})
     }
   }
 
@@ -727,6 +742,7 @@ export class SsisHostExecutionClient {
       if (this.activeByPackageId.get(entry.snapshot.packageId) === entry) {
         this.activeByPackageId.delete(entry.snapshot.packageId)
       }
+      if (params.isolateWindowsHost) await host.stop().catch(() => {})
       resolveDone()
     }
   }
