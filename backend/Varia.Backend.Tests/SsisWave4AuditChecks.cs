@@ -1315,7 +1315,7 @@ internal static class SsisWave4AuditChecks
                 });
 
             // 2. Package-scoped session password resolves cleanly for SQL component.
-            var sqlRes = await svc.RefreshMetadataAsync(new SsisStudioRefreshMetadataArgs(
+            var sqlArgs = new SsisStudioRefreshMetadataArgs(
                 RootPath: root,
                 PackagePath: "EncMetaProj/Load.dtsx",
                 TaskId: dfTaskId,
@@ -1323,9 +1323,23 @@ internal static class SsisWave4AuditChecks
                 ComponentId: "CompSql",
                 ProjectPath: "EncMetaProj/EncMetaProj.dtproj",
                 SolutionSessionId: sessionId,
-                ProjectKey: proj.ProjectGuid), CancellationToken.None);
+                ProjectKey: proj.ProjectGuid);
+            var sqlRes = await svc.RefreshMetadataAsync(sqlArgs, CancellationToken.None);
             check(sqlRes.Ok && capturedConnStr is not null && capturedConnStr.Contains("PkgScopedPass!55", StringComparison.Ordinal),
                 "H-40(2): RefreshMetadataAsync resolves package-scoped session password for SQL connection manager");
+
+            // Native pipeline bindings can put a scoped path in both attributes instead of a DTSID.
+            var sqlBinding = dfTask.DataFlow.Components[0].Connections.Single();
+            foreach (var id in new[] { "Package.ConnectionManagers[PkgSql]", null })
+            {
+                sqlBinding.ConnectionManagerId = id;
+                File.WriteAllText(pkgPath, DtsxSerializer.Write(pkg, DtsxSaveMode.CleanGit), Utf8NoBom);
+                capturedConnStr = null;
+                var byPath = await svc.RefreshMetadataAsync(sqlArgs, CancellationToken.None);
+                check(byPath.Ok && byPath.UpdatedColumnCount == 1
+                    && capturedConnStr?.Contains("PkgScopedPass!55", StringComparison.Ordinal) == true,
+                    $"UI-693: Auto refresh uses the package manager and its staged password (scoped ID = {id is not null})");
+            }
 
             // 3. Project-scoped Flat File .conmgr inside EncryptAllWithPassword .dtproj resolves cleanly,
             //    even when a same-named package connection manager exists!
@@ -1338,17 +1352,33 @@ internal static class SsisWave4AuditChecks
                 ConnectionString = "EncMetaProj/nonexistent-wrong-pkg-file.csv",
             });
             File.WriteAllText(pkgPath, DtsxSerializer.Write(pkg, DtsxSaveMode.CleanGit), Utf8NoBom);
-            var flatRes = await svc.RefreshMetadataAsync(new SsisStudioRefreshMetadataArgs(
-                RootPath: root,
-                PackagePath: "EncMetaProj/Load.dtsx",
-                TaskId: dfTaskId,
-                Trusted: true,
-                ComponentId: "CompFlat",
-                ProjectPath: "EncMetaProj/EncMetaProj.dtproj",
-                SolutionSessionId: sessionId,
-                ProjectKey: proj.ProjectGuid), CancellationToken.None);
+            var flatArgs = sqlArgs with { ComponentId = "CompFlat" };
+            var flatRes = await svc.RefreshMetadataAsync(flatArgs, CancellationToken.None);
             check(flatRes.Ok && flatRes.Engine == "flatfile" && flatRes.UpdatedColumnCount == 2,
                 "H-40(3): RefreshMetadataAsync prefers project .conmgr for Project.ConnectionManagers[X]:external even when same-named package connection exists");
+
+            var flatBinding = dfTask.DataFlow.Components[1].Connections.Single();
+            flatBinding.ConnectionManagerId = "Project.ConnectionManagers[OrdersCsv]";
+            flatBinding.ConnectionManagerRefId = null;
+            File.WriteAllText(pkgPath, DtsxSerializer.Write(pkg, DtsxSaveMode.CleanGit), Utf8NoBom);
+            var byProjectPath = await svc.RefreshMetadataAsync(flatArgs, CancellationToken.None);
+            check(byProjectPath.Ok && byProjectPath.UpdatedColumnCount == 2,
+                "UI-693: a project path in connectionManagerID alone bypasses the same-named package manager");
+
+            pkg.ConnectionManagers.RemoveAt(1);
+            flatBinding.ConnectionManagerId = null;
+            flatBinding.ConnectionManagerRefId = "Package.ConnectionManagers[OrdersCsv]";
+            File.WriteAllText(pkgPath, DtsxSerializer.Write(pkg, DtsxSaveMode.CleanGit), Utf8NoBom);
+            try
+            {
+                await svc.RefreshMetadataAsync(flatArgs, CancellationToken.None);
+                check(false, "UI-693: missing package binding must not fall through to a project manager");
+            }
+            catch (RequestException ex)
+            {
+                check(ex.Code == "INVALID_PARAMS" && ex.Message.Contains("Flat File path", StringComparison.Ordinal),
+                    "UI-693: the stale package reference is refused before reading a project file");
+            }
         }
         finally
         {

@@ -120,11 +120,12 @@ describe('the session and AutoRecover records for SQL Server Agent documents', (
     expect(sessionWriteSchema.safeParse({ documents: [{ ...agent, text: 'x'.repeat(keptAgentLimits.stateChars + 1) }], activeIndex: 0, workspace }).success).toBe(false)
     expect(sessionWriteSchema.safeParse({ documents: [{ ...agent, kind: 'databaseProperties' }], activeIndex: 0, workspace }).success).toBe(false)
   })
-  it('keeps an Agent document\'s AutoRecover copy with its target, and a target on no query\'s copy', () => {
+  it('keeps an Agent target registration while a single query can only keep the target ID', () => {
     const copy = { id: uuid(9), name: 'New Job', kind: 'agentJob', eol: 'lf', targetId, text: '{}' }
     expect(recoveryWriteSchema.safeParse(copy).success).toBe(true)
     expect(recoveryWriteSchema.safeParse({ ...copy, fileId: uuid(3) }).success).toBe(false)
-    expect(recoveryWriteSchema.safeParse({ ...copy, kind: 'sql' }).success).toBe(false)
+    expect(recoveryWriteSchema.safeParse({ ...copy, kind: 'sql' }).success).toBe(true)
+    expect(recoveryWriteSchema.safeParse({ ...copy, kind: 'xml' }).success).toBe(false)
     expect(recoveryWriteSchema.safeParse({ ...copy, text: 'x'.repeat(keptAgentLimits.stateChars + 1) }).success).toBe(false)
   })
 })
@@ -158,6 +159,46 @@ describe('hot exit for SQL Server Agent documents', () => {
     expect(f.documents.closeRefusal(id)).toBeTruthy()
     finish()
     await saving
+  })
+  it('recovers the newer Agent job into its restored tab and keeps its ID for subsequent edits', async () => {
+    const { state, name } = await keptJob()
+    const f = bench(), copy = uuid(88)
+    const doc = f.documents.reopenKept('agentJob', { name, state, targetId })
+    f.recovery.resumeSession(doc.id, copy, 'pending')
+    f.api.recoveryState.offered = [{ id: copy, name, kind: 'agentJob', savedAt: '2026-11-22T10:00:00.000Z', characters: state.length }]
+    f.api.texts.set(copy, { text: state.replace('"description":"Mine"', '"description":"Later"'), targetId })
+    await f.recovery.recover([copy])
+    expect(f.documents.getSnapshot().documents).toHaveLength(1)
+    expect(f.jobDocuments.get(doc.id)?.draft?.description).toBe('Later')
+    await f.recovery.flush()
+    expect(f.api.written.get(copy)?.text).toContain('"description":"Later"')
+  })
+  it('keeps edits after postponing a job recovery and retires the old session when the draft becomes clean', async () => {
+    const { state, name } = await keptJob()
+    const f = bench(), copy = uuid(88)
+    f.accept(uuid(60))
+    const doc = f.documents.reopenKept('agentJob', { name, state, targetId })
+    await settled()
+    f.recovery.resumeSession(doc.id, copy, 'pending')
+    f.api.recoveryState.offered = [{ id: copy, name, kind: 'agentJob', savedAt: '2026-11-22T10:00:00.000Z', characters: state.length }]
+    await f.recovery.flush()
+    expect(f.api.writeRecovery).not.toHaveBeenCalled()
+    f.jobDocuments.updateDraft(doc.id, { description: 'After restart' })
+    await f.recovery.flush()
+    const fresh = f.recovery.copyId(doc.id)!
+    expect(fresh).not.toBe(copy)
+    expect(f.api.written.get(fresh)?.text).toContain('"description":"After restart"')
+    await f.recovery.recover([copy])
+    expect(f.api.takeRecovery).not.toHaveBeenCalled()
+    expect(f.jobDocuments.get(doc.id)?.draft?.description).toBe('After restart')
+    await f.recovery.discard([copy])
+    expect(f.api.written.has(fresh)).toBe(false)
+    expect(f.api.written.get(copy)?.text).toContain('"description":"After restart"')
+    expect(f.api.settleSessionDocument).not.toHaveBeenCalled()
+    f.jobDocuments.updateDraft(doc.id, { description: 'Loads the warehouse' })
+    await f.recovery.flush()
+    expect(f.api.settleSessionDocument.mock.calls).toEqual([[{ recoveryId: copy }]])
+    expect(f.api.written.has(copy)).toBe(false)
   })
   it('reopens a kept job disconnected with the draft, and reads it again on the automatic reconnect with the draft on top', async () => {
     const { state, name } = await keptJob()

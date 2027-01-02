@@ -24,6 +24,9 @@
 - Object Explorer and Query Server distinguish BigQuery connections by billing limit, location or impersonated account. Hover over a connection to check its Maximum Bytes Billed setting.
 - **Split Editor Down** and the shortcuts for moving focus between editor groups now work from Object Explorer and the SSIS package canvas.
 - After a crash, **Recover Selected** restores later edits in the matching query tab and keeps its file link. You can undo the replacement in one step. AutoRecover skips identical copies.
+- Recovered queries keep their connection when the target, server and database match. Otherwise, Connect offers the last server and database for review.
+- AutoRecover skips unchanged Table Designer and SQL Server Agent drafts and puts newer edits in the restored tab.
+- After a crash, restored files you saved reopen from disk and tabs you closed stay closed. A warning flags unsaved text based on an older file.
 - Data Viewer opens Save for long Data Flow path names by shortening the suggested export file name. The path label stays intact.
 - SSIS can load Data Flows saved with package connections, including those chosen in Script Component. Varia also saves the column and error metadata SSIS needs for OLE DB sources, Derived Column and OLE DB destinations.
 - Renaming, promoting or demoting an SSIS connection manager now updates Data Flow references so SSIS can still load the affected packages.
@@ -52,6 +55,7 @@
 - BigQuery tabs now warn about idle transactions even when **TXN (?)** means the transaction may still be open.
 - A new BigQuery transaction starts with a fresh age and idle warning interval after an uncertain one.
 - **Edit Script…** and **F7** on a Script Task or Script Component now open its C# editor tab. If the script is already open, they bring its tab forward.
+- Script Tasks and Script Components show completion suggestions and hover details when their source is in a subfolder.
 - In SSIS Studio, **New Connection Manager** now selects the active package in the project when you choose **Package** scope and shows its name beside the scope.
 - Entering or clearing a SQL Server login keeps the Connect form in place. The standard sign-in fields fit at the default window size, and larger text can still scroll.
 - **Keep tabs** uses **Tab Size** for indentation. Options disables **Indent Size** until you select **Insert spaces** and remembers your last value.
@@ -127,6 +131,9 @@
 - In the OLE DB Destination editor, **Auto-Map by Name** skips inputs without a matching saved destination column, reports the count and stays disabled when you change the target in the open data flow.
 - The SSIS Lookup editor shows the saved **No-Match Behavior**. Applying changes keeps this setting on **Lookup Match Output** so SSIS can load the package.
 - **Refresh Metadata** asks you to save a new Data Flow or component before it reads the package. The form closes if you switch tasks or delete the selected component.
+- **Refresh Metadata** can find package and project connections by their SSIS reference paths as well as their IDs.
+- Refreshing an OLE DB Destination updates the input’s external columns without adding an output or breaking existing mappings.
+- Refreshing a Data Flow source keeps the query and other edits you applied before saving the package.
 - Repeat **Local Windows** runs in SSIS Studio can reuse the Windows host and its installed component list for script-free packages, even when the project targets an SSIS version that isn’t installed.
 - After you edit a Script Task or Script Component, **Save and Run** on Local Windows now runs the current build and reports its result. This also applies when **Auto** selects Local Windows.
 - Changes a script makes to the Windows host’s environment, working directory, culture or web request settings no longer carry over to the next package run.
