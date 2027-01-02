@@ -11,6 +11,8 @@
 - Multi-Server Query and Cross-Engine Query now show **Completed with errors** on the server card and tab when a later batch succeeds after an error. The success count excludes that server.
 - Activity Monitor counts ongoing waits in Waiting Tasks and Resource Waits. A long block now appears while it is happening, without a spike when the sessions resume.
 - SSIS Expression Editor and Local .NET now preserve numeric scale, round integer casts, compare text using the package locale and flag strings that exceed their cast length.
+- SSIS date and number casts now work in the Expression Editor and Local .NET. An out-of-range conversion in Derived Column follows the row’s error setting.
+- Fixed SSIS expressions that could send a package or a Conditional Split row down the wrong branch in Local .NET. The preview and run now agree with SSIS on Double rounding, DateTime and number casts, spaces in TRIM, and comparisons involving Single values.
 - Document headers keep the end of long server names visible as space narrows. Hover over the title to check the connection and subtitle before acting.
 - Query Server, Search Objects and page headings show the SQL Server login when connection names match. If the login also matches, they show the database.
 - Object Explorer and Query Server distinguish BigQuery connections by billing limit, location or impersonated account. Hover over a connection to check its Maximum Bytes Billed setting.

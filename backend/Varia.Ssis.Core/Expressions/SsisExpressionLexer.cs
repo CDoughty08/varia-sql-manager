@@ -330,11 +330,11 @@ public static class SsisExpressionLexer
                             pos = expStart;
                         }
                     }
-                    if (!sawDot)
+                    if (!sawDot && !input.AsSpan(start, pos - start).ContainsAny('e', 'E'))
                     {
                         ConsumeIntegerSuffix(input, ref pos);
                     }
-                    else if (pos < len && (input[pos] == 'f' || input[pos] == 'F' || input[pos] == 'd' || input[pos] == 'D' || input[pos] == 'm' || input[pos] == 'M'))
+                    else if (pos < len && input[pos] is 'f' or 'F' or 'l' or 'L')
                     {
                         pos++;
                     }

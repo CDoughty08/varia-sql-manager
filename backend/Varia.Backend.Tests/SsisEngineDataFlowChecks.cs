@@ -5053,6 +5053,9 @@ internal static class SsisEngineDataFlowChecks
         var input = new PipelineSchema([
             new PipelineColumnDef(0, "Number", "1", 1, SsisDataType.Numeric(25, 10)),
             new PipelineColumnDef(1, "Factor", "2", 2, SsisDataType.I4),
+            new PipelineColumnDef(2, "Amount", "3", 3, SsisDataType.R4),
+            new PipelineColumnDef(3, "Double", "4", 4, SsisDataType.R8),
+            new PipelineColumnDef(4, "Small", "5", 5, SsisDataType.UI1),
         ]);
         var path = Path.Combine(AppContext.BaseDirectory, "Fixtures", "SsisExpressions.json");
         var cases = System.Text.Json.JsonSerializer.Deserialize<string?[][]>(File.ReadAllText(path))!
@@ -5061,6 +5064,11 @@ internal static class SsisEngineDataFlowChecks
         cases.Add(("(DT_WSTR,30)(#{1} * #{2})", "2.2469135780"));
         cases.Add(("(DT_WSTR,30)(#{1} / #{2})", ".561728394500000000000"));
         cases.Add(("(DT_I4)(#{1} + 0.5)", "2"));
+        cases.Add(("(DT_WSTR,10)(#{3} == 3.7)", "True"));
+        cases.Add(("(DT_WSTR,30)#{4}", "1.1000000000000001"));
+        cases.Add(("(DT_WSTR,10)(#{5} + #{5})", null));
+        // An invalid date conversion must obey IgnoreFailure and leave the other columns available.
+        cases.Add(("(DT_WSTR,100)((DT_DATE)99999999)", null));
         var component = new DtsxPipelineComponent
         {
             Id = "Derived", Name = "Derived", ComponentClassId = "Microsoft.DerivedColumn",
@@ -5084,6 +5092,9 @@ internal static class SsisEngineDataFlowChecks
         var row = batch.AllocateRow();
         batch.Columns[0].SetSqlDecimal(row, SqlDecimal.Parse("1.1234567890"));
         batch.Columns[1].SetInt32(row, 2);
+        batch.Columns[2].SetSingle(row, 3.7f);
+        batch.Columns[3].SetDouble(row, 1.1);
+        batch.Columns[4].SetByte(row, 200);
         batch.CommitRowEstimatedBytes(row);
         batch.EndOfRowset = true;
         await source.WriteBatchAsync(batch, CancellationToken.None);
@@ -5394,7 +5405,7 @@ internal static class SsisEngineDataFlowChecks
                 && capturedOrderHints is [{ ColumnName: "Id", Order: SortOrder.Ascending }, { ColumnName: "Amount", Order: SortOrder.Descending }],
                 $"P2+P3: 12,000-row 192 KiB CSV preserves exact numeric sum ({observedSum} == {expectedSum}), UPPER(TRIM()), and canonical ORDER(...) hints (ok={res2.Succeeded}, upper={upperMatch}, hints={capturedOrderHints?.Count ?? 0})");
 
-            // 8. CompiledBatchExpression edge-case parity (3-valued logic, short-circuit, string vs numeric, -int.MinValue, explicit cast truncation, DT_CY overflow, SUBSTRING bounds).
+            // 8. CompiledBatchExpression edge-case parity (3-valued logic, operand errors, string vs numeric, -int.MinValue, explicit cast truncation, DT_CY overflow, SUBSTRING bounds).
             {
                 var exprSchema = new PipelineSchema([
                     new PipelineColumnDef(0, "Num", "1", 1, SsisDataType.I4),
@@ -5435,14 +5446,14 @@ internal static class SsisEngineDataFlowChecks
 
                 check(vOr.Kind == SsisDataTypeKind.Bool && !vOr.IsNull && vOr.IntVal != 0
                     && vAnd.Kind == SsisDataTypeKind.Bool && !vAnd.IsNull && vAnd.IntVal == 0
-                    && vShort.Kind == SsisDataTypeKind.Bool && !vShort.IsNull && vShort.IntVal == 0
+                    && vShort.IsError // A divide-by-zero on the other side still fails in SSIS.
                     && vStrNum.IsError
                     && vNegMin.IsError
                     && vCast.IsError && !castWrote && !castTrunc
                     && rawWrote && rawTrunc && dstWstr.GetString(0) == "hel"
                     && cCyCast is null && !cyOvWrote
                     && vSubOv.IsError,
-                    $"Cycle1: CompiledBatchExpression 3-valued logic, short-circuit, strict typing, -int.MinValue, cast overflow vs destination truncation, DT_CY/SUBSTRING bounds (or={vOr.Kind}/{vOr.IntVal}, and={vAnd.Kind}/{vAnd.IntVal}, short={vShort.Kind}/{vShort.IntVal}, strNumErr={vStrNum.IsError}, negMinErr={vNegMin.IsError}, castErr={vCast.IsError}, destination='{dstWstr.GetString(0)}'/trunc={rawTrunc}, cyDef={cCyCast is null}/ov={cyOvWrote}, subErr={vSubOv.IsError})");
+                    $"Cycle1: CompiledBatchExpression 3-valued logic, operand errors, strict typing, -int.MinValue, cast overflow vs destination truncation, DT_CY/SUBSTRING bounds (or={vOr.Kind}/{vOr.IntVal}, and={vAnd.Kind}/{vAnd.IntVal}, short={vShort.Kind}/{vShort.IntVal}, strNumErr={vStrNum.IsError}, negMinErr={vNegMin.IsError}, castErr={vCast.IsError}, destination='{dstWstr.GetString(0)}'/trunc={rawTrunc}, cyDef={cCyCast is null}/ov={cyOvWrote}, subErr={vSubOv.IsError})");
             }
 
             // 9. ConditionalSplit zero-copy passthrough emits exactly one EndOfRowset batch.
