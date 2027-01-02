@@ -9,6 +9,7 @@
 
 - SSIS Studio asks to save unsaved scripts before Run or Validate, builds changed scripts and stops if a compiled script is missing. A Script Task can no longer appear successful just because its code was left out of the run.
 - SSIS Studio preserves AND and OR precedence constraints when you save a package. Control Flow, package comparison and Local .NET now interpret those constraints the same way as SSIS.
+- Changing Logical AND or OR on a precedence constraint updates every path into the same task in one undo step. New paths inherit that choice.
 - Cancel and Execution Time-Out now stop T-SQL loops that run before the first result set, including in Multi-Server Query. If SQL Server does not confirm the stop, Varia warns you to check the session before retrying.
 - Cancel and Execution Time-Out now wait for SQL Server to roll back a statement without discarding the query’s session, open transaction or earlier work. Varia reports slow rollbacks and offers **Close Connection** with a warning. You can close the query or quit while rollback continues.
 - **Cross-Engine SELECT** now accepts read-only BigQuery pipe queries such as `FROM sales.orders |> SELECT id |> LIMIT 5`.
