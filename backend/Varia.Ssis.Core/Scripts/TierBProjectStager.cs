@@ -30,7 +30,8 @@ public sealed record TierBStagingRequest(
     RuntimeDeploymentMode? RuntimeDeployment = null,
     string? VstaProjectNameOverride = null,
     SsisTargetServerVersion? TargetServerVersionOverride = null,
-    VariaScriptBinding? ScriptBinding = null);
+    VariaScriptBinding? ScriptBinding = null,
+    bool LocalWindows = false);
 
 public sealed record TierBStagingResult(
     string StagingDir,
@@ -304,7 +305,8 @@ public static class TierBProjectStager
             shimDllPath,
             refs.Resolved,
             Path.GetRelativePath(shimDir, Path.Combine(workerOutputDir, workerEntryFileName)),
-            shimOutputDir);
+            shimOutputDir,
+            bundleWorker: request.LocalWindows && !isSelfContained);
         WriteUtf8(shimProjectPath, shimCsproj);
 
         return new TierBStagingResult(
@@ -377,12 +379,11 @@ public static class TierBProjectStager
             if (File.Exists(candidateShim))
             {
                 var shimInfo = new FileInfo(candidateShim);
-                if (shimInfo.Length <= SsisScriptLimits.MaxBinaryBytes)
-                {
-                    shimBytes = File.ReadAllBytes(candidateShim);
-                    VerifyManagedPeHeader(shimBytes, safeName + ".dll");
-                    shimPath = candidateShim;
-                }
+                if (shimInfo.Length > SsisScriptLimits.MaxBinaryBytes)
+                    throw new SsisCoreException(SsisErrorCodes.ScriptFormatError, "The compiled SSIS proxy exceeds the 32 MiB script assembly limit.");
+                shimBytes = File.ReadAllBytes(candidateShim);
+                VerifyManagedPeHeader(shimBytes, safeName + ".dll");
+                shimPath = candidateShim;
             }
         }
 
@@ -603,11 +604,16 @@ public static class TierBProjectStager
                         {
                             return fromEnv;
                         }
+            #if VARIA_LOCAL_WORKER
+                        return ProxyDeliveryResolver.ExtractEmbeddedWorker(typeof(ScriptMain).Assembly,
+                            WorkerAssemblyFileName, VariaWorkerDigest.Sha256).WorkerDirectory;
+            #else
                         if (PreferProxyPathDelivery)
                         {
                             throw new InvalidOperationException("Configure SSIS parameter '" + ProxyPathParameterName + "' or environment variable VARIA_SSIS_PROXY_PATH.");
                         }
                         return ProxyDeliveryResolver.ResolveCacheRoot();
+            #endif
                     }
 
                     private string TryReadSsisProxyPathParameter()
@@ -973,14 +979,12 @@ public static class TierBProjectStager
                         {
                             if (rc == null) continue;
                             var connStr = string.Empty;
-                            var creationName = string.Empty;
                             try
                             {
                                 var cm = rc.ConnectionManager;
                                 if (cm != null)
                                 {
                                     connStr = cm.ConnectionString ?? string.Empty;
-                                    creationName = cm.CreationName ?? string.Empty;
                                 }
                             }
                             catch
@@ -990,7 +994,8 @@ public static class TierBProjectStager
                             {
                                 Name = rc.Name ?? string.Empty,
                                 ConnectionString = connStr,
-                                CreationName = creationName,
+                                // IDTSConnectionManager100 does not expose the package manager's CreationName.
+                                CreationName = string.Empty,
                             });
                         }
                         return list;
@@ -1355,11 +1360,16 @@ public static class TierBProjectStager
                         {
                             return fromEnv;
                         }
+            #if VARIA_LOCAL_WORKER
+                        return ProxyDeliveryResolver.ExtractEmbeddedWorker(typeof(ScriptMain).Assembly,
+                            ComponentProxyBridge.WorkerAssemblyFileName, VariaWorkerDigest.Sha256).WorkerDirectory;
+            #else
                         if (ComponentProxyBridge.PreferProxyPathDelivery)
                         {
                             throw new InvalidOperationException("Configure SSIS parameter '" + ComponentProxyBridge.ProxyPathParameterName + "' or environment variable VARIA_SSIS_PROXY_PATH.");
                         }
                         return ProxyDeliveryResolver.ResolveCacheRoot();
+            #endif
                     }
 
                     private string TryReadSsisProxyPathParameter()
@@ -1941,7 +1951,8 @@ public static class TierBProjectStager
         string shimDllPath,
         IReadOnlyList<SsisReferenceAssemblyInfo> ssisRefs,
         string workerEntryRelativePath,
-        string outputDir)
+        string outputDir,
+        bool bundleWorker)
     {
         var propGroup = new XElement(
             "PropertyGroup",
@@ -1992,6 +2003,19 @@ public static class TierBProjectStager
         }
         root.Add(refGroup);
 
+        // Local Windows runs keep framework-dependent worker files in the proxy, never as
+        // VSTA assemblies. Publish and the larger self-contained EXE use their configured path.
+        if (bundleWorker)
+        {
+            propGroup.Add(new XElement("DefineConstants", "$(DefineConstants);VARIA_LOCAL_WORKER"));
+            var workerDir = Path.GetDirectoryName(workerEntryRelativePath)!;
+            root.Add(new XElement("ItemGroup",
+                new XElement("EmbeddedResource",
+                    new XAttribute("Include", $"{workerDir}/*.dll;{workerDir}/*.runtimeconfig.json;{workerDir}/*.deps.json"),
+                    new XElement("WithCulture", "false"),
+                    new XElement("LogicalName", "Varia.Worker.%(Filename)%(Extension)"))));
+        }
+
         // The worker is built (or published as a single EXE) before the shim. Pin that exact
         // output so a same-named, stale Worker in ProxyPath cannot run after a rebuild.
         const string digestFile = "src/VariaWorkerDigest.g.cs";
@@ -2014,21 +2038,11 @@ public static class TierBProjectStager
                 new XAttribute("Lines", $"namespace {WrapperGenerator.SanitizeNamespace(assemblyName)} {{ internal static class VariaWorkerDigest {{ internal const string Sha256 = \"$(_VariaWorkerSha256)\"%3B }} }}")),
             new XElement("ItemGroup", new XElement("Compile", new XAttribute("Include", digestFile)))));
 
-        // Embed Varia.Ssis.ScriptProxyShim.dll directly into the compiled net472 shim assembly so SSIS
-        // (DTExec, Varia.SsisHost, SSISDB) resolves it in-memory via VariaAssemblyResolveBootstrapper without GAC installs.
-        var embedTarget = new XElement(
-            "Target",
-            new XAttribute("Name", "VariaEmbedManagedDependencies"),
-            new XAttribute("AfterTargets", "ResolveReferences"),
-            new XAttribute("BeforeTargets", "CoreCompile"),
-            new XElement(
-                "ItemGroup",
-                new XElement(
-                    "EmbeddedResource",
-                    new XAttribute("Include", "@(ReferenceCopyLocalPaths)"),
-                    new XAttribute("Condition", "'%(ReferenceCopyLocalPaths.Extension)' == '.dll' and '%(ReferenceCopyLocalPaths.DestinationSubDirectory)' == '' and !$([System.String]::Copy('%(ReferenceCopyLocalPaths.Filename)').StartsWith('Microsoft.SqlServer.'))"),
-                    new XElement("LogicalName", TierAProjectStager.EmbeddedResourcePrefix + "%(ReferenceCopyLocalPaths.Filename).dll"))));
-        root.Add(embedTarget);
+        // Declare the one private .NET Framework dependency before MSBuild prepares resources.
+        root.Add(new XElement("ItemGroup",
+            new XElement("EmbeddedResource", new XAttribute("Include", shimDllPath),
+                new XElement("WithCulture", "false"),
+                new XElement("LogicalName", TierAProjectStager.EmbeddedResourcePrefix + ProxyShimFileName))));
 
         return SsisXml.WriteCanonical(SsisXml.CreateCanonicalDocument(root));
     }

@@ -75,6 +75,7 @@
 - The SSIS script editor uses the same SSIS references as **Build Script** for Tier A tasks and components. With the matching references installed, valid starter scripts and generated wrappers open without false errors and `Dts.` offers completions.
 - **Build Script** can use another installed SSIS version for a local Tier A build. **Build Output** identifies that version or names the missing installation. The project and deployment targets stay unchanged.
 - Selecting an SSISDB Operations tile clears the **Kind** filter so deployments, validations and executions can all appear in the list.
+- SSIS Studio saves Script Components with their native version. Tier B components build against the SSIS connection interface, and Local Windows can run a default Tier B task or component without a separate worker installation.
 - The SSISDB task timeline shows elapsed time in **This run** when the catalog recorded start and end events without task statistics.
 - SQL Server scripts reopened from **Query History** start in the original database. If SQL Server reports a different final database, the details show it too.
 - **Query History** checks the original connection and account before reopening SQL. Connections with the same display name can no longer redirect a query to a different server.

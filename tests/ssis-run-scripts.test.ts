@@ -84,6 +84,7 @@ function setup(standalone: boolean, tier: 'tierA' | 'tierB' = 'tierA', targetSer
       }
       case 'ssisStudio.scripts.finalizeTierA': return { assemblyName: params.vstaProjectName }
       case 'ssisStudio.scripts.finalizeTierB': return { workerAssemblyName, shimCompiled: Boolean(params.shimOutputDir) }
+      case 'ssisStudio.buildIspac': return { stagedBinDirectory: dir }
       case 'ssisStudio.readPackageXml':
         expect(params).toMatchObject({ packagePath, projectKey, solutionSessionId: target.solutionSessionId, useConnectionPasswords: true })
         return { packageName, packageXml: materialize(params.compiledScripts as SsisStudioCompiledScriptRef[]).toString() }
@@ -130,6 +131,7 @@ function setup(standalone: boolean, tier: 'tierA' | 'tierB' = 'tierA', targetSer
   const run = () => execution.start({ packageId: target.packageId, scope: 'package' })
   const validate = () => diagnostics.validatePackage({ packageId: target.packageId, requestId: 'validation' })
   return {
+    buildProject: () => coordinator.buildIspac({ projectId: 'etl' }),
     run, validate, provider, build, source, root, materialize, received, invokeBackend, compileScripts, target, trust,
     requests, cancelBuild, references, scripts, onStage, resolvePackageTarget, send
   }
@@ -272,6 +274,8 @@ describe('SSIS Run and Validate script builds', () => {
     await expect(f.validate()).rejects.toThrow(/proxy/i)
     const stages = f.invokeBackend.mock.calls.filter(([method]) => method === 'ssisStudio.scripts.stageTierB')
     expect(stages.map(([, params]) => params.allowUserKeyForLocalHost)).toEqual([undefined, true, true])
+    expect(stages.map(([, params]) => params.localWindows)).toEqual([undefined, true, true])
+    expect(stages.map(([, params]) => params.allowInstalledFallback)).toEqual([undefined, true, true])
     expect(f.build).toHaveBeenCalledTimes(3)
     expect(f.materialize).toHaveBeenCalledTimes(1)
     expect(f.received).toEqual(['first'])
@@ -282,6 +286,26 @@ describe('SSIS Run and Validate script builds', () => {
     expect(f.build).toHaveBeenCalledTimes(4)
     expect(f.build).toHaveBeenLastCalledWith(expect.objectContaining({ buildShim: true }))
     expect(f.received).toEqual(['first', 'proxy', 'proxy'])
+  })
+
+  it('runs the Tier B worker directly on Local .NET even with SSIS installed', async () => {
+    const f = setup(false, 'tierB')
+    f.references.available = true
+    f.provider.mockReturnValue({ kind: 'localCrossPlatform', targetId: 'dotnet' })
+    await f.run()
+    await f.validate()
+    expect(f.build).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ buildShim: false }))
+    expect(f.received).toEqual(['first', 'first'])
+    await f.buildProject()
+    expect(f.build).toHaveBeenCalledTimes(2)
+    expect(f.build).toHaveBeenLastCalledWith(expect.objectContaining({ buildShim: true }))
+    const project = f.invokeBackend.mock.calls.find(([method]) => method === 'ssisStudio.buildIspac')![1]
+    expect(f.materialize(project.compiledScripts as SsisStudioCompiledScriptRef[]).toString()).toBe('proxy')
+    f.provider.mockReturnValue({ kind: 'localWindows', targetId: 'win' })
+    await f.run()
+    expect(f.build).toHaveBeenCalledTimes(3)
+    expect(f.build).toHaveBeenLastCalledWith(expect.objectContaining({ buildShim: true }))
+    expect(f.received.at(-1)).toBe('proxy')
   })
 
   it('checks trust and validation cancellation before inspecting sources or starting a build', async () => {

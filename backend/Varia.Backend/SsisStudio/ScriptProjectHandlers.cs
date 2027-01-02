@@ -498,7 +498,8 @@ internal sealed class StageTierBScriptHandler(SsisStudioWorkspaceState state) : 
             ConfiguredRefDir: args.ConfiguredRefDir,
             LocalCacheRoot: args.LocalRefCacheRoot,
             AllowSyntheticStubs: false,
-            SearchLocalWindowsSql: true);
+            SearchLocalWindowsSql: true,
+            AllowInstalledFallback: args.AllowInstalledFallback);
 
         RuntimeDeploymentMode? requestedRuntimeDeployment = args.RuntimeDeployment is not null
             ? SsisScriptManifestSerializer.ParseRuntimeDeploymentMode(args.RuntimeDeployment)
@@ -520,7 +521,8 @@ internal sealed class StageTierBScriptHandler(SsisStudioWorkspaceState state) : 
             BatchSize: args.BatchSize ?? TierBProjectStager.DefaultBatchSize,
             RuntimeDeployment: requestedRuntimeDeployment,
             VstaProjectNameOverride: args.VstaProjectNameOverride,
-            TargetServerVersionOverride: targetVersionOverride));
+            TargetServerVersionOverride: targetVersionOverride,
+            LocalWindows: args.LocalWindows));
 
         return Task.FromResult<object>(new SsisStudioScriptsStageTierBResult(
             staged.StagingDir,
