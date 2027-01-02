@@ -418,6 +418,12 @@ Pair a Windows workstation or server running the standalone `Varia.SsisRemoteHos
 
 ### Clean-Room `ManagedDTS` Facade & Cross-Platform Plugin Bundles (`.varia-ssis-pkg.zip`)
 
+Tier A Script Tasks on **Local .NET** can report information, warnings and errors through
+`Dts.Events.FireInformation`, `FireWarning` and `FireError`. The execution log shows each event's level,
+source and message. Set `Dts.TaskResult` to indicate success or failure. Other `Dts.Events` calls require a
+Windows SSIS host. The portability scan ignores the `Assembly.Load` call in Varia's generated startup code
+when it is the only caller. Calls from script code still trigger a reflection warning.
+
 Run unmodified pure-IL `.NET Framework 4.7.2` custom Control Flow tasks and pure-IL Tier A C# scripts on Windows, macOS, and Linux without GAC installs or WiX `.msi` installers:
 
 - **6 isolated `TypeForwardedTo` shims (`dts-facade/`):** `Varia.Ssis.Engine.DtsFacade` ships clean-room `ManagedDTS` / `PipelineHost` / `ScriptTask` / `TxScript` types behind 6 exact-name shim DLLs (`Microsoft.SqlServer.ManagedDTS.dll`, `Microsoft.SqlServer.PipelineHost.dll`, `Microsoft.SqlServer.DTSPipelineWrap.dll`, `Microsoft.SqlServer.DTSRuntimeWrap.dll`, `Microsoft.SqlServer.ScriptTask.dll`, `Microsoft.SqlServer.TxScript.dll`) kept strictly in a private `dts-facade/` subfolder and loaded inside a collectible `PluginAlc` that delegates `Varia.Ssis.Engine.DtsFacade` to `AssemblyLoadContext.Default`.

@@ -79,6 +79,7 @@
 - When a restored job draft differs from the server, the comparison now explains that Varia kept your edits from the last session. Only a refused save says “Not saved”.
 - On **Local Windows**, Execute Process progress no longer shows a row count. Data Flow row counts remain available in Build & Execution Output.
 - On **Local Windows**, a task or container forced to Failure now shows **Failed** in SSIS Studio even when the package succeeds.
+- **Local .NET** runs Tier A Script Tasks that call `Dts.Events.FireInformation`, `FireWarning` or `FireError`. Varia’s generated startup code no longer triggers a reflection warning.
 - The Variables pane saves user variables in SSIS packages with event handlers. Turn on **System:: vars** to see and change each handler's **Propagate** value as True or False.
 - Wide SQL Server execution plans open at the root with operator names visible. If you zoom out until names disappear, choosing an operator from the outline, search or ranking zooms in on it.
 - SQL Server plans that fit at 45% zoom or above open in full. **Fit Statement** shows the whole statement at any zoom.

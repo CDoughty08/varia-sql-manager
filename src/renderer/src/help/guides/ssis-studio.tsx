@@ -61,6 +61,7 @@ export default function SsisStudioGuide({ documentId }: GuideProps) {
       <SsisToolboxAndSchemaVisual />
     </>,
     reuse: <>
+      <p>On <strong>Local .NET</strong>, a Tier A Script Task can write to the execution log with <code>Dts.Events.FireInformation</code>, <code>FireWarning</code> and <code>FireError</code>. Set <code>Dts.TaskResult</code> to tell the package whether the task succeeded or failed. Use a Windows SSIS host for other <code>Dts.Events</code> calls.</p>
       <p>When a script tab reopens, Varia checks whether the original Script Task or Script Component still uses that source. If so, the tab shows its current name and provides its package actions.</p>
       <p>For a Data Flow with a Tier A Script Component, choose a Windows SSIS host. <strong>Local .NET</strong> requires a compiled Tier B component. Its script runs even when no output is connected, so a transformation can finish its work in <code>PostExecute</code>.</p>
       <p>In a Tier A Script Task, type <code>Dts.</code> to see available members. If the target SSIS runtime is missing, the editor, <strong>Build Script</strong> and Local Windows runs can use the newest one installed on this computer. Check <strong>Build Output</strong> for the version used or the one to install. Reopen the script after installing references. Use matching references for deployment.</p>
