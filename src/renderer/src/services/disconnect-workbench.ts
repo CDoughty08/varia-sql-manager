@@ -4,6 +4,8 @@ import type { CloseRunningJob } from '../../../shared/sessions'
 import { isQueryDocument, type QueryDocument } from '../documents'
 import type { DisconnectPromptService } from '../disconnect/DisconnectPromptService'
 import type { ConnectionTargetService } from './connection-targets'
+import type { ConnectionService } from './connections'
+import { connectionLabels } from '../connection-labels'
 import { DisconnectCoordinator } from './disconnect'
 import type { DocumentService } from './documents'
 import type { FileService, PreparedQueryClose } from './files'
@@ -12,6 +14,7 @@ import type { QueryService } from './queries'
 
 export interface DisconnectWorkbenchOptions {
   readonly connectionTargets: ConnectionTargetService
+  readonly connections?: Pick<ConnectionService, 'getSnapshot'>
   readonly documents: Pick<DocumentService, 'getSnapshot' | 'revision' | 'runTask' | 'connectionBusy' | 'endSession'>
   readonly queries: Pick<QueryService, 'getSnapshot' | 'isRunning' | 'prepareSessions' | 'cancelPreparedSessions' | 'sessionNote'> & Partial<Pick<QueryService, 'isGated' | 'runsJob' | 'failedAborts' | 'executionVersion'>>
   readonly files: Pick<FileService, 'prepareQueryClose' | 'validateQueryClose'>
@@ -31,6 +34,7 @@ export function createDisconnectCoordinator(options: DisconnectWorkbenchOptions)
   const { connectionTargets, documents, queries, files, longRuns, prompts, api } = options
   return new DisconnectCoordinator({
     targets: connectionTargets,
+    connectionName: id => connectionLabels(options.connections?.getSnapshot() ?? []).get(id)?.shortLabel,
     documents: () => {
       const querySnapshot = queries.getSnapshot()
       return documents.getSnapshot().documents.map(document => {

@@ -2116,8 +2116,13 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
     node.label = label
     node.lower = label.toLocaleLowerCase()
     node.sublabel = serverSublabel(connection)
-    node.brief = serverBrief(connection)
-    node.serverName = label === (connection.displayName || connection.server) ? ownServerName(connection) : { name: label }
+    node.sqlIdentity = name.sqlIdentity
+    const own = name.sharedAlias ? serverNameParts(connection.server) : ownServerName(connection)
+    node.brief = name.sqlIdentity
+      ? [name.sqlIdentity, own ? own.domain : connection.server, name.sharedAlias && connection.displayName].filter(Boolean).join(' · ')
+      : serverBrief(connection)
+    node.serverName = name.sqlIdentity ? own ?? { name: connection.displayName || connection.server }
+      : label === (connection.displayName || connection.server) ? own : { name: label }
     const facts = [name.detail, connection.displayName ? connection.server : '', connection.engineEdition !== undefined && (cloudEngineEditions as readonly number[]).includes(connection.engineEdition) ? 'Only databases can be browsed on this edition.' : '']
     node.detail = facts.filter(Boolean).join(' · ') || undefined
     node.rev++

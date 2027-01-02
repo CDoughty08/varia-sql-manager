@@ -36,6 +36,14 @@ function fixture() {
 }
 
 describe('server disconnect coordinator', () => {
+  it('names the exact login from the active handle in the disconnect prompt', async () => {
+    const f = fixture()
+    const connectionName = vi.fn(() => 'same-server (alex)')
+    f.host.confirm.mockResolvedValue('cancel')
+    await new DisconnectCoordinator({ ...f.host, connectionName }).disconnect(id(1))
+    expect(connectionName).toHaveBeenCalledWith(f.handle.id)
+    expect(f.host.confirm.mock.calls[0]![0].servers[0]!.name).toBe('same-server (alex)')
+  })
   it('reviews every choice before mutation, disconnects before local close and preserves custom drafts', async () => {
     const f = fixture(), result = await f.coordinator.disconnect(id(1))
     expect(result).toEqual({ status: 'disconnected', closed: ['query-1', 'query-2'], removed: false })

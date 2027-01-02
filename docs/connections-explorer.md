@@ -6,6 +6,11 @@ Explorer's recovery rows offer **Retry** after a failed load, **Continue loading
 
 When you narrow Object Explorer, the panel menu stays beside the title and the toolbar moves to its own row.
 
+If connections share a name, check the server, login or database in **Query Targets**, **Compare With** and
+the disconnect question. The query status bar and page headings use the same labels. Table Designer shows
+the server, database and schema above the grid. When you disconnect and keep the designer open, its tab marks
+the lost connection until you reconnect.
+
 ## Switching between Varia versions
 
 On first launch, 0.12 copies your saved connections, encrypted SQL passwords, settings, open queries, BigQuery job
@@ -28,14 +33,19 @@ password in both versions, remove it in each one. Treat both copies as private w
 - Choose **Reconnect** to connect directly with the same account. If sign-in needs your input or the attempt fails,
   Varia opens the Connect dialog with the server details filled in.
 - After a restart, you can also use **Connect** for a SQL login whose password you did not save. Enter the same
-  server, login, initial database and connection settings. For a single matching server that was connected at close,
-  choose **Update Credentials and Reconnect**. Varia verifies the original account before reconnecting its query tabs.
-  Each keeps its own database. If several entries match, choose **Reconnect** on the one you want in Object Explorer.
+  server, login, initial database and connection settings. Server names match regardless of letter case. Choose
+  **Update Credentials and Reconnect** after typing the password, or **Connect** if you saved it later. Either can
+  reconnect a server you disconnected with **Keep Tabs**. Varia verifies the original account before attaching
+  the query tabs. Each keeps its own database. A query disconnected individually stays disconnected.
+  For duplicate entries, Connect prefers the matching saved credential, then a server marked to reconnect, one
+  with open tabs and a more recently used History entry. To choose a specific server, use **Reconnect** on it.
 - Choose **Reconnect All** (command palette, Object Explorer toolbar/context menu, File menu, or the post-restart
   banner) to restore lost connections and those active when you last closed Varia, two at a time.
   Open pages of those servers (Activity Monitor, Query Store, Properties and the like) come back
   with them, as after **Reconnect**; comparisons of two objects or two jobs, and SSIS candidate tabs, need opening again. Servers that were explicitly disconnected, stopped, removed, or require interactive
-  sign-in are skipped and wait for an explicit **Reconnect**.
+  sign-in are skipped and wait for an explicit **Reconnect**. If no server can reconnect automatically, the command
+  palette names up to three that need sign-in. Choose **Reconnect** on one of them. When only your password is
+  missing, Connect puts the cursor in **Password**.
 - A server scrolled out of view keeps its full context menu on its pinned shortcut above or below the tree, and in **More
   servers**. Commands act on the server right-clicked, not the selected row or active query. Only server roots are
   pinned, not databases.

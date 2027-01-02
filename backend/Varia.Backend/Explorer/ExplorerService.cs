@@ -206,7 +206,7 @@ internal sealed partial class ExplorerService : IDisposable
         // One more dependency than the card lists tells it there were more.
         return RunPeekAsync(args.ConnectionId, args.RequestId, args.Target, profile, PeekSql.Dependencies(spec.Kind, new SqlRender(profile.Band), args.Target.Parent?.Kind), max + 1,
             async (_, _, reader, ct) => await PeekSql.ReadDependenciesAsync(reader, max, ct),
-            error => new PeekDependenciesResult([], [], 0, Error: error), (result, elapsed) => result with { ElapsedMs = elapsed }, "the dependencies", token);
+            error => new PeekDependenciesResult([], [], 0, Error: error), (result, elapsed) => result with { ElapsedMs = elapsed }, "the dependencies", token, dependencies: true);
     }
 
     /// <summary>explorer.dependencies: one level of View Dependencies' tree, one of the Dependencies tab's listings
@@ -219,7 +219,7 @@ internal sealed partial class ExplorerService : IDisposable
         // One more object than a level lists tells the tree there were more.
         return RunPeekAsync(args.ConnectionId, args.RequestId, args.Target, profile, PeekSql.Level(spec.Kind, new SqlRender(profile.Band), args.Target.Parent?.Kind, args.Direction == "usedBy"), max + 1,
             async (_, _, reader, ct) => await PeekSql.ReadLevelAsync(reader, max, ct),
-            error => new DependenciesResult([], 0, Error: error), (result, elapsed) => result with { ElapsedMs = elapsed }, "the dependencies", token);
+            error => new DependenciesResult([], 0, Error: error), (result, elapsed) => result with { ElapsedMs = elapsed }, "the dependencies", token, dependencies: true);
     }
 
     /// <summary>explorer.peekDefinition: a page of a module's text after explorer.peek's first (<see cref="PeekSql.DefinitionPage"/>),
@@ -247,7 +247,7 @@ internal sealed partial class ExplorerService : IDisposable
     /// row; a null from it, like a missing object, is NOT_FOUND.</summary>
     private async Task<T> RunPeekAsync<T>(string connectionId, string requestId, ObjectRefDto target, ExplorerProfile profile, string statement, int take,
         Func<SqlCommand, Values, SqlDataReader, CancellationToken, Task<T?>> read, Func<ExplorerError, T> failed, Func<T, long, T> timed, string what, CancellationToken token,
-        int? offset = null)
+        int? offset = null, bool dependencies = false)
         where T : class
     {
         var watch = Stopwatch.StartNew();
@@ -266,7 +266,8 @@ internal sealed partial class ExplorerService : IDisposable
             var subject = target.Parent is { } owner ? owner.Schema + "." + owner.Name + "." + target.Name : target.Schema is null ? target.Name ?? target.Kind : target.Schema + "." + target.Name;
             var result = await RunAsync(connectionId, server ? null : target.Database, subject, profile, server ? QueryScope.Server : QueryScope.Database, statement, values,
                 async (command, reader) => (await ParentExistsAsync(reader, source.Token) ? await read(command, values, reader, source.Token) : null) ?? failed(NotFound(target)),
-                failed, source.Token, lane, () => source.CancelAfter(budget));
+                dependencies ? error => failed(ExplorerErrors.DependencyRead(error, subject, statement)) : failed,
+                source.Token, lane, () => source.CancelAfter(budget));
             return timed(result, watch.ElapsedMilliseconds);
         }
         catch (Exception error) when (error is OperationCanceledException or SqlException && source.IsCancellationRequested && !token.IsCancellationRequested)

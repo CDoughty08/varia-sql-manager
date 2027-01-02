@@ -433,7 +433,10 @@ with its instance and port but without its domain. Short of room, a server's own
 where the nodes of a cluster differ, stays ("PROD-SQLCLUST… -WEST-01"). The second line starts with what the first leaves
 out, the address of a named connection or the domain, then the version and login; the tooltip and the accessible name have
 the full name. Connect's list of connections cuts names the same way. While a server is disconnected, its state takes the
-place of the version and login ("corp.contoso.com · Disconnected").
+place of the version and login ("corp.contoso.com · Disconnected"). When several connections share a SQL Server
+name and address, the second line starts with the login and, when needed, the database. This stays visible on
+disconnected rows. The server name keeps its own line and its place in the footer. If these connections also share
+a custom name with other servers, the address comes first and the custom name moves below it.
 
 Servers scrolled out of view stay as bands at the top and bottom edges. Each band keeps its server's indentation
 within a connection folder. A band is filled only when its server is selected.
@@ -694,6 +697,11 @@ run as the card does; closing it releases them.
 | `tableType` | General | Schema, Created, Last modified, Memory optimized |
 
 ## View Dependencies
+
+A login can open or rename a table and still lack permission to read its dependencies. If SQL Server denies
+the read in View Dependencies or Peek, ask your database administrator to check
+[SELECT on `sys.sql_expression_dependencies` and VIEW DEFINITION on the database](https://learn.microsoft.com/en-us/sql/relational-databases/system-catalog-views/sys-sql-expression-dependencies-transact-sql?view=sql-server-2016#permissions).
+Retry after access changes.
 
 SSMS's View Dependencies, on the context menu of the kinds whose Peek has a Dependencies tab, opens the Object Dependencies
 dialog. Its two choices list the objects that depend on the object, or the objects it depends on, as a tree whose root is the

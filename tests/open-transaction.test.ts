@@ -3,7 +3,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
-import { OpenTransactionChip, formatElapsedMmSs } from '../src/renderer/src/OpenTransactionPopover'
+import ConnectedOpenTransactionChip, { OpenTransactionChip, formatElapsedMmSs } from '../src/renderer/src/OpenTransactionPopover'
+import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import { CommandService } from '../src/renderer/src/core/commands'
 import { computeContextKeys } from '../src/renderer/src/core/contextkeys'
 import { queryContribution } from '../src/renderer/src/contributions/query'
@@ -488,6 +489,35 @@ describe('OpenTransactionChip & OpenTransactionPopover UI', () => {
     act(() => { copyBtn.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
     expect(document.body.querySelector('.state-chip-popover.query-txn-popover')).toBeNull()
     expect(document.activeElement).toBe(trigger)
+  })
+
+  it.each(['sqlserver', 'bigquery'] as const)('identifies the selected %s connection in transaction details when aliases and hosts coincide', async provider => {
+    const bigQuery = provider === 'bigquery'
+    const connection = (id: string, login: string, cap: number) => ({
+      id, targetId: 'target-' + id, providerId: provider, displayName: 'Warehouse',
+      server: bigQuery ? 'analytics' : 'sql01', database: 'sales', login: bigQuery ? 'etl' : login,
+      options: bigQuery ? { provider, maximumBytesBilled: cap * 2 ** 30 } : { provider, username: login }
+    })
+    const active = connection('b', 'writer', 2)
+    const transaction = { connectionId: active.id, tranCount: bigQuery ? 0 : 1, tranState: bigQuery ? 'unknown' : 'open', xactState: 'unknown' }
+    const inspectTransaction = vi.fn()
+    const snapshot = (value: unknown) => ({ getSnapshot: () => value, subscribe: () => () => {} })
+    const workbench = {
+      connections: snapshot([connection('a', 'reader', 1), active]), targets: snapshot([]),
+      documents: snapshot({ documents: [{ id: 'query', connectionId: active.id, targetId: active.targetId, database: active.database }] }),
+      queries: { ...snapshot({ query: { transaction } }), inspectTransaction }
+    }
+    const { host } = mountChip(createElement(WorkbenchProvider, {
+      workbench: workbench as never,
+      children: createElement(ConnectedOpenTransactionChip, { tabId: 'query', placement: 'above', variant: 'status' })
+    }))
+    await act(async () => { host.querySelector('button')!.click() })
+    const popup = document.body.querySelector('.query-txn-popover')!
+    const label = [...popup.querySelectorAll('dt')].find(item => item.textContent === (bigQuery ? 'Project' : 'Server'))?.nextElementSibling
+    const expected = bigQuery ? 'Warehouse (analytics) (2 GiB)' : 'Warehouse (sql01) (writer)'
+    expect(label?.textContent).toBe(expected)
+    expect(label?.getAttribute('title')).toBe(expected)
+    expect(inspectTransaction).toHaveBeenCalledWith('query')
   })
 
   it('keeps focus in the query through a press, gives it back after a key press ends the transaction, and to the button when that fails', async () => {

@@ -8,6 +8,7 @@ import { isSearchOnlyKind, objectSearchLimits, searchKindFilters, type ObjectSea
 import type { IconId } from '../../../shared/icons'
 import { jumpLookupLimits, languageLookupLimits, type LanguageLookupItem } from '../../../shared/language-lookup'
 import type { ProviderId } from '../../../shared/providers'
+import { connectionLabels } from '../connection-labels'
 import { scriptMenuState } from '../../../shared/scripting/catalog'
 import { defaultScriptingOptions, type ScriptingOptions } from '../../../shared/scripting/options'
 import { onUnexpectedError } from '../core/errors'
@@ -319,6 +320,7 @@ export class ObjectDiffService extends SnapshotStore<ObjectDiffSnapshot> impleme
    */
   async findSameObjectMatches(left: DiffObjectTarget, signal?: AbortSignal): Promise<{ readonly items: readonly DiffObjectTarget[]; readonly unindexedServers: number }> {
     const live = this.o.connections.live().filter(conn => (isBigQueryConnection(conn) ? 'bigquery' : 'sqlserver') === left.provider)
+    const labels = connectionLabels(this.o.connections.getSnapshot())
     const leftKey = diffTargetKey(left)
     const found = new Map<string, DiffObjectTarget>()
     let unindexedServers = 0
@@ -327,7 +329,7 @@ export class ObjectDiffService extends SnapshotStore<ObjectDiffSnapshot> impleme
       if (!candidate) return
       const key = diffTargetKey(candidate)
       if (key === leftKey || found.has(key)) return
-      found.set(key, candidate)
+      found.set(key, { ...candidate, serverLabel: labels.get(candidate.connectionId)?.shortLabel ?? candidate.serverLabel })
     }
 
     const name = left.ref.name?.trim()
@@ -462,13 +464,14 @@ export class ObjectDiffService extends SnapshotStore<ObjectDiffSnapshot> impleme
     const trimmed = query.trim()
     if (!trimmed) return []
     const live = this.o.connections.live()
+    const labels = connectionLabels(this.o.connections.getSnapshot())
     const leftKey = diffTargetKey(left)
     const found = new Map<string, DiffObjectTarget>()
     const add = (candidate: DiffObjectTarget | undefined) => {
       if (!candidate) return
       const key = diffTargetKey(candidate)
       if (key === leftKey || found.has(key)) return
-      found.set(key, candidate)
+      found.set(key, { ...candidate, serverLabel: labels.get(candidate.connectionId)?.shortLabel ?? candidate.serverLabel })
     }
 
     await Promise.all(live.map(async connection => {
@@ -526,7 +529,8 @@ export class ObjectDiffService extends SnapshotStore<ObjectDiffSnapshot> impleme
       return
     }
     const connection = this.o.connections.get(sourceNode.connectionId)
-    const left = connection ? diffTargetFromNode(sourceNode, connection) : undefined
+    const initial = connection ? diffTargetFromNode(sourceNode, connection) : undefined
+    const left = initial && connection ? this.rebindTarget(initial, connection) : undefined
     if (!left) {
       this.o.notifications?.notify({ severity: 'warning', message: 'This object cannot be compared.' })
       return
@@ -862,11 +866,12 @@ export class ObjectDiffService extends SnapshotStore<ObjectDiffSnapshot> impleme
   }
 
   private rebindTarget(target: DiffObjectTarget, connection: LiveConnection): DiffObjectTarget {
-    if (connection.id === target.connectionId) return target
+    const serverLabel = connectionLabels(this.o.connections.getSnapshot()).get(connection.id)?.shortLabel ?? serverLabelOf(connection)
+    if (connection.id === target.connectionId && serverLabel === target.serverLabel) return target
     return {
       ...target,
       connectionId: connection.id,
-      serverLabel: serverLabelOf(connection),
+      serverLabel,
       ...(connection.environment ? { environment: connection.environment } : {})
     }
   }

@@ -42,6 +42,7 @@ export type DisconnectResult =
 
 /** One workbench owns this host, including popouts. It adapts durable target IDs to transport/session APIs. */
 export interface DisconnectHost {
+  connectionName?(connectionId: string): string | undefined
   readonly targets: Pick<ConnectionTargetService, 'get' | 'operation' | 'subscribe' | 'beginDisconnect' | 'completeDisconnect' | 'failDisconnect' | 'removeFromExplorer' | 'cancelConnect'>
   documents(): readonly DisconnectDocument[]
   busy(): boolean
@@ -218,7 +219,7 @@ export class DisconnectCoordinator {
     const { host } = this, results = new Map<string, DisconnectResult>()
     const leaving = targetIds.flatMap(id => {
       const target = host.targets.get(id)
-      return target?.lifecycle.state === 'connected' ? [new Leaving(host, id, target.details.displayName ?? targetServerName(target.options), target.lifecycle.handle)] : []
+      return target?.lifecycle.state === 'connected' ? [new Leaving(host, id, host.connectionName?.(target.lifecycle.handle.id) ?? target.details.displayName ?? targetServerName(target.options), target.lifecycle.handle)] : []
     })
     const online = new Set(leaving.map(item => item.targetId))
     noReturn.at(() => { for (const id of targetIds) if (!online.has(id)) results.set(id, this.leaveOffline(id, mode)) })
