@@ -639,14 +639,34 @@ function parseDeadlockXmlInternal(xml: string, allowUnwrap: boolean, requestedIn
   }
 }
 
+export type LabeledProcess = DeadlockProcess & { readonly title: string }
+
+/** Keep graph order and process IDs intact. A parallel query has one session but multiple execution contexts. */
+export function labelProcesses(processes: readonly DeadlockProcess[]): readonly LabeledProcess[] {
+  const counts = new Map<number, number>()
+  for (const { spid } of processes) {
+    if (spid !== undefined) counts.set(spid, (counts.get(spid) ?? 0) + 1)
+  }
+  return processes.map(process => {
+    const { spid, ecid, id } = process
+    let title = id
+    if (spid !== undefined) {
+      title = `SPID ${spid}`
+      if (counts.get(spid)! > 1) title += ecid === undefined ? ` (${id})` : ` (ECID ${ecid})`
+    }
+    return { ...process, title }
+  })
+}
+
 /** Concise one-line summary for list rows or tooltips. */
 export function summarizeDeadlockGraph(graph: DeadlockGraph): string {
-  const victims = graph.processes.filter(p => p.isVictim)
-  const survivors = graph.processes.filter(p => !p.isVictim)
-  const spidOf = (p: DeadlockProcess) => p.spid !== undefined ? `SPID ${p.spid}` : p.id
+  const processes = labelProcesses(graph.processes)
+  const victims = processes.filter(p => p.isVictim)
+  const survivors = processes.filter(p => !p.isVictim)
+  const spidOf = (p: LabeledProcess) => p.title
   const head = victims.length > 0
     ? `${victims.map(spidOf).join(', ')} (victim)` + (survivors.length ? ` vs ${survivors.slice(0, 3).map(spidOf).join(', ')}` : '')
-    : graph.processes.slice(0, 4).map(spidOf).join(' vs ') || 'Deadlock'
+    : processes.slice(0, 4).map(spidOf).join(' vs ') || 'Deadlock'
   const firstRes = graph.resources[0]
   return firstRes ? `${head} · ${firstRes.displayName}` : head
 }
@@ -656,14 +676,15 @@ export function formatDeadlockSummary(graph: DeadlockGraph, timestampUtc?: strin
   const lines: string[] = []
   lines.push('# Deadlock Graph Summary')
   if (timestampUtc) lines.push(`Timestamp (UTC): ${timestampUtc}`)
-  const victims = graph.processes.filter(p => p.isVictim)
-  lines.push(`Processes: ${graph.processes.length} · Resources: ${graph.resources.length} · Victims: ${victims.map(v => v.spid !== undefined ? `SPID ${v.spid}` : v.id).join(', ') || 'None'}`)
+  const processes = labelProcesses(graph.processes)
+  const victims = processes.filter(p => p.isVictim)
+  lines.push(`Processes: ${processes.length} · Resources: ${graph.resources.length} · Victims: ${victims.map(v => v.title).join(', ') || 'None'}`)
   lines.push('')
   lines.push('## Processes')
-  const procById = new Map(graph.processes.map(p => [p.id, p]))
+  const procById = new Map(processes.map(p => [p.id, p]))
   const resById = new Map(graph.resources.map(r => [r.id, r]))
-  for (const p of graph.processes) {
-    const label = p.spid !== undefined ? `SPID ${p.spid}` : p.id
+  for (const p of processes) {
+    const label = p.title
     const tag = p.isVictim ? ' [VICTIM]' : ''
     const meta = [
       p.loginName && `Login: ${p.loginName}`,
@@ -681,7 +702,7 @@ export function formatDeadlockSummary(graph: DeadlockGraph, timestampUtc?: strin
   for (const edge of graph.edges) {
     const p = procById.get(edge.processId)
     const r = resById.get(edge.resourceId)
-    const pLabel = p?.spid !== undefined ? `SPID ${p.spid}${p.isVictim ? ' [VICTIM]' : ''}` : edge.processId
+    const pLabel = p ? `${p.title}${p.isVictim ? ' [VICTIM]' : ''}` : edge.processId
     const rLabel = r?.displayName ?? edge.resourceId
     const role = edge.kind === 'owner' ? 'OWNS' : 'WAITS'
     lines.push(`- ${pLabel} ${role} (${edge.mode}${edge.requestType ? ` / ${edge.requestType}` : ''}) on ${rLabel}`)

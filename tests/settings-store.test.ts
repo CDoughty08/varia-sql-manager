@@ -104,10 +104,12 @@ describe('settings file', () => {
     expect(salvageWarning(['textEditor.sql.tabSize', 'textEditor.sql.indentSize', 'textEditor.sql.tabs', 'queryExecution.executionTimeout', 'textEditor.sql.wordWrap']))
       .toBe('Some settings had values this version does not support (Tab Size, Indent Size, Tab Characters and 2 more) and were reset to their defaults; the original file was kept.')
   })
-  it('rejects invalid custom rules on save and repairs older files without dropping other tags', async () => {
+  it.each([
+    'QA=allWrites; Production=destructiveDdl,typo; Staging=ProductionLike; Prod=off',
+    'QA=allWrites; Production=destructiveDdl; Staging=ProductionLike; Prod=off; production=off'
+  ])('rejects invalid custom rules on save and repairs older files without dropping other tags (%s)', async old => {
     const key = 'queryExecution.safety.customEnvironmentRules'
     const settings = store()
-    const old = 'QA=allWrites; Production=destructiveDdl,typo; Staging=ProductionLike; Prod=off'
     await writeFile(path(), file({ [key]: old }))
     const loaded = await settings.load({ showsWarning: true })
     expect(loaded.warning).toContain('invalid environment rules')

@@ -152,6 +152,7 @@ export const isExecutionActive = (exec: Pick<SsisPackageExecutionState, 'status'
   exec?.status === 'running' || exec?.status === 'paused' || exec?.status === 'starting'
 
 export interface SsisPackageDiagnosticsState {
+  readonly buildFailure?: { readonly items: readonly SsisDiagnosticItem[]; readonly timestamp: string; readonly outputCleared?: boolean }
   readonly packageId: string
   readonly linterDiagnostics: readonly SsisDiagnosticItem[]
   readonly validationDiagnostics: readonly SsisDiagnosticItem[]
@@ -374,6 +375,7 @@ export interface SsisServiceHost {
   releaseLocalLongRun(runId: string): void
   indexPackageExecutablesMeta(packageId: string, loaded: { readonly executables: readonly import('../../../../shared/ssis-studio/graph').SsisExecutableDto[]; readonly dtsId?: string; readonly refId?: string; readonly packageName?: string }): void
   markValidationStale(packageId: string): void
+  setBuildDiagnostics(packageId: string, items?: readonly SsisDiagnosticItem[]): void
   openPackage(pkg: SsisOpenPackageRef): void
   projectById(projectId: string): SsisProjectSummary | undefined
   solutionById(solutionId?: string): SsisWorkspaceSnapshot | undefined

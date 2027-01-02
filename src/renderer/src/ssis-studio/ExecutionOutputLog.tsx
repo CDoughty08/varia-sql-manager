@@ -33,6 +33,7 @@ export type OutputGroupStatus = 'running' | 'succeeded' | 'failed' | 'cancelled'
 
 export type ExecutionOutputLogEntry = SsisExecutionLogEntry & {
   readonly nodeId?: string
+  readonly openScript?: () => void
 }
 
 export interface ExecutionOutputKnownNode {
@@ -1183,7 +1184,7 @@ export default function ExecutionOutputLog({
                           >
                             {formatHostOriginBadge(entry.hostOrigin)}
                           </span>}
-                          {entry.message}
+                          {entry.openScript && <><button type="button" className="link-button" onClick={entry.openScript}>Go to line</button>{' '}</>}{entry.message}
                           {logEntryRows(entry) && <span className="ssis-exec-log-rows">{logEntryRows(entry)}</span>}
                         </span>
                         <button
@@ -1247,7 +1248,7 @@ export default function ExecutionOutputLog({
                   >
                     {formatHostOriginBadge(entry.hostOrigin)}
                   </span>}
-                  {entry.message}
+                  {entry.openScript && <><button type="button" className="link-button" onClick={entry.openScript}>Go to line</button>{' '}</>}{entry.message}
                   {logEntryRows(entry) && <span className="ssis-exec-log-rows">{logEntryRows(entry)}</span>}
                 </span>
                 <button

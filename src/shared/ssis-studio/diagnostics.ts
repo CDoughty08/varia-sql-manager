@@ -2,11 +2,12 @@
 // and Explicit On-Demand "Validate Package" via Windows Varia.SsisHost.
 import { z } from 'zod'
 import type { SsisStudioCompiledScriptRef } from './deploy.ts'
+import type { SsisScriptOpenInput } from './script-lang.ts'
 
 export const ssisDiagnosticSeverities = ['error', 'warning', 'info'] as const
 export type SsisDiagnosticSeverity = typeof ssisDiagnosticSeverities[number]
 
-export const ssisDiagnosticSources = ['linter', 'validate'] as const
+export const ssisDiagnosticSources = ['linter', 'validate', 'build'] as const
 export type SsisDiagnosticSource = typeof ssisDiagnosticSources[number]
 
 export const ssisDiagnosticSurfaces = ['controlFlow', 'dataFlow', 'eventHandlers', 'connections', 'variables', 'package', 'scripts'] as const
@@ -36,6 +37,13 @@ export interface SsisDiagnosticItem {
   readonly ruleTitle?: string
   readonly subComponent?: string
   readonly errorCode?: number
+  /** The source belongs to a script session, never an arbitrary compiler-supplied file path. */
+  readonly scriptLocation?: {
+    readonly script: SsisScriptOpenInput
+    readonly file: string
+    readonly line: number
+    readonly column: number
+  }
 }
 
 export interface MergedSsisDiagnostic {

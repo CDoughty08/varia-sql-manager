@@ -1,3 +1,4 @@
+import { labelProcesses, type LabeledProcess } from '../../../shared/deadlocks/parser'
 import type { DeadlockEdge, DeadlockGraph } from '../../../shared/deadlocks/schema'
 import { union, type Rect } from '../plans/geometry'
 
@@ -24,6 +25,7 @@ export interface DeadlockLayoutEdge {
 }
 
 export interface DeadlockLayout {
+  readonly processes: readonly LabeledProcess[]
   readonly nodes: readonly DeadlockLayoutNode[]
   readonly edges: readonly DeadlockLayoutEdge[]
   readonly bounds: Rect
@@ -234,5 +236,5 @@ export function layoutDeadlockGraph(graph: DeadlockGraph): DeadlockLayout {
     width: rawBounds.width + 48,
     height: rawBounds.height + 48
   }
-  return { nodes, edges, bounds }
+  return { processes: labelProcesses(graph.processes), nodes, edges, bounds }
 }

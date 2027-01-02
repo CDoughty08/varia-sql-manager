@@ -591,10 +591,10 @@ describe('PR 7G — RunBar Validate Package & ProblemsPanel UI', () => {
     act(() => { (rows[0] as HTMLButtonElement).click() })
     expect(onJump).toHaveBeenCalledWith(sampleValidate[0])
 
-    // Narrow toolbars replace the segments with lists. Both use the same counts, with room for both sources at their limits.
+    // Narrow toolbars replace the segments with lists. Leave room for all three sources at their limits.
     for (const [label, options, widest] of [
-      ['Problem Severity', ['All 3', 'Errors 1', 'Warnings 1', 'Info 1'], 'Warnings 4000'],
-      ['Problem Source', ['All Sources', 'Linter 2', 'Validate 1'], 'Validate 2000']
+      ['Problem Severity', ['All 3', 'Errors 1', 'Warnings 1', 'Info 1'], 'Warnings 6000'],
+      ['Problem Source', ['All Sources', 'Linter 2', 'Validate 1', 'Build 0'], 'Validate 6000']
     ] as const) {
       const list = el.querySelector<HTMLSelectElement>(`select[aria-label="${label}"]`)!
       expect([...list.options].map(option => option.textContent)).toEqual(options)

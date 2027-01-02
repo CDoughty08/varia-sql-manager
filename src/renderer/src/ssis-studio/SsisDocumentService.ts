@@ -268,6 +268,19 @@ export class SsisDocumentService extends SnapshotStore<SsisDocumentSnapshot> imp
   /** Consumes a one-shot auto-Overview suppression mark for `solutionKey`. */
   consumeAutoOverviewSuppressed(solutionKey: string): boolean { return solutionKey ? this.suppressedAutoOverviewKeys.delete(solutionKey) : false }
 
+  async openScriptDiagnostic(location: NonNullable<import('../../../shared/ssis-studio/diagnostics').SsisDiagnosticItem['scriptLocation']>, solutionId?: string): Promise<void> {
+    const doc = await this.openScript({ ...location.script, solutionId })
+    const session = doc?.scriptKey && this.scripts.get(doc.scriptKey)
+    if (!session) return
+    const matches = [...session.fileByKey].filter(([, file]) => file.relativePath === location.file)
+    if (matches.length !== 1) {
+      throw new Error(`Could not identify ${location.file} in this script. Check the compiler message and open the source file.`)
+    }
+    session.activeFileKey = matches[0]![0]
+    session.pendingLocation = { line: location.line, column: location.column }
+    this.scripts.notify(session.key)
+  }
+
   async openScript(
     input: SsisScriptOpenInput & { readonly solutionId?: string; readonly activate?: boolean }
   ): Promise<SsisDocument | undefined> {

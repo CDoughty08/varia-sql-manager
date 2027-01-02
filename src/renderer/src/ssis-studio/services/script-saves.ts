@@ -6,8 +6,20 @@ import {
   solutionForPackage, solutionForProject, solutionKeyOf
 } from './workspace-collection'
 
-/** Run and Validate build the project, including scripts linked from another project in the solution. */
-export function scriptInputs(snapshot: SsisStudioSnapshot, packageId: string, selectedProjectId?: string) {
+/** Resolve the same source folders (including shared libraries) as Main's execution build. */
+async function executionSources(host: SsisServiceHost, packageId: string) {
+  const api = host.api.ssisStudio
+  if (!api?.executionScriptSources) return undefined
+  const paths = unwrap(await api.executionScriptSources({ packageId }))
+  const key = (path: string) => (host.api.platform === 'win32' ? path.toLowerCase() : path).replace(/\\/g, '/')
+  const roots = paths.map(path => key(path) + '/')
+  return (path: string) => roots.some(root => key(path).startsWith(root))
+}
+
+/** Build and deployment use the whole project. Run and Validate can limit saves to the package's script sources. */
+export function scriptInputs(
+  snapshot: SsisStudioSnapshot, packageId: string, selectedProjectId?: string, matches?: (path: string) => boolean
+) {
   const workspaces = activeWorkspacesFromSnapshot(snapshot)
   const solution = selectedProjectId ? solutionForProject(workspaces, selectedProjectId) : solutionForPackage(workspaces, packageId)
   const solutionId = solution && solutionKeyOf(solution)
@@ -18,6 +30,9 @@ export function scriptInputs(snapshot: SsisStudioSnapshot, packageId: string, se
   const shared = sharedScriptsForSolution(snapshot, solutionId)
   const files = (snapshot.dirtyDocuments ?? []).filter(doc => {
     if (!doc.id.startsWith('ssis-script:') || !doc.projectId) return false
+    if (matches && doc.scriptFile) {
+      return (handles.has(doc.projectId) || peers.has(doc.projectId)) && matches(doc.scriptFile.path)
+    }
     if (handles.has(doc.projectId)) return true
     if (!peers.has(doc.projectId) || !doc.scriptFile) return false
     const path = doc.scriptFile.path.toLowerCase()
@@ -31,9 +46,9 @@ export function scriptInputs(snapshot: SsisStudioSnapshot, packageId: string, se
 const changed = 'Script files changed while preparing the package. Review the changes and try again.'
 
 /** The canvas may still have been saving the package after the user answered the script question. */
-export function requireSavedScripts(snapshot: SsisStudioSnapshot, packageId: string): void {
-  if (!snapshot.dirtyDocuments?.some(doc => doc.id.startsWith('ssis-script:'))) return
-  if (scriptInputs(snapshot, packageId).files.length) throw new Error(changed)
+export async function requireSavedScripts(host: SsisServiceHost, packageId: string): Promise<void> {
+  const matches = await executionSources(host, packageId)
+  if (scriptInputs(host.getSnapshot(), packageId, undefined, matches).files.length) throw new Error(changed)
 }
 
 /** Never authorize competing writes to the same script. Include only bounded display names in the native prompt. */
@@ -53,7 +68,10 @@ export function saveInputNames(host: SsisServiceHost, files: readonly SsisDirtyD
 export async function confirmScriptSaves(
   host: SsisServiceHost, packageId: string, action: 'run' | 'validate', current: () => boolean
 ): Promise<boolean> {
-  const { files, projectId, solutionId } = scriptInputs(host.getSnapshot(), packageId)
+  const matches = await executionSources(host, packageId)
+  if (host.isDisposed() || !current()) return false
+  const readInputs = () => scriptInputs(host.getSnapshot(), packageId, undefined, matches)
+  const { files, projectId, solutionId } = readInputs()
   if (!files.length) return true
   if (!host.api.confirmAction) throw new Error('Save the unsaved script files before continuing.')
   const names = saveInputNames(host, files)
@@ -62,7 +80,7 @@ export async function confirmScriptSaves(
   const approved = new Set(files)
   for (const doc of files) {
     if (host.isDisposed() || !current()) return false
-    const live = scriptInputs(host.getSnapshot(), packageId)
+    const live = readInputs()
     if (live.projectId !== projectId || live.solutionId !== solutionId || live.files.length !== approved.size
       || live.files.some(file => !approved.has(file))) throw new Error(changed)
     const entry = host.dirtyMap.get(doc.id)
@@ -75,7 +93,7 @@ export async function confirmScriptSaves(
     approved.delete(doc)
   }
   if (host.isDisposed() || !current()) return false
-  const final = scriptInputs(host.getSnapshot(), packageId)
+  const final = readInputs()
   if (final.projectId !== projectId || final.solutionId !== solutionId || final.files.length) throw new Error(changed)
   return true
 }

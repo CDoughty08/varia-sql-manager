@@ -175,6 +175,7 @@ describe('deadlock graph layout geometry', () => {
     if (!parsed.ok) return
     const layout = layoutDeadlockGraph(parsed.graph)
     expect(layout.nodes).toHaveLength(4)
+    expect(layout.processes.map(p => p.title)).toEqual(['SPID 54', 'SPID 61'])
     expect(layout.edges).toHaveLength(4)
     expect(layout.bounds.width).toBeGreaterThan(500)
     expect(layout.bounds.height).toBeGreaterThan(200)
@@ -387,6 +388,33 @@ describe('DeadlockViewer UI rendering', () => {
 
     await act(async () => { root.unmount() })
     fixture.dispose()
+  })
+
+  it('distinguishes parallel workers on chips, cards, the lock matrix and the copied summary', async () => {
+    const parsed = parseDeadlockXml(sampleDeadlockXml.replace('spid="61" ecid="0"', 'spid="54" ecid="2"'))
+    if (!parsed.ok) throw new Error('The parallel sample did not parse.')
+    const titles = ['SPID 54 (ECID 0)', 'SPID 54 (ECID 2)']
+    expect(layoutDeadlockGraph(parsed.graph).processes.map(p => p.title)).toEqual(titles)
+    expect(summarizeDeadlockGraph(parsed.graph)).toContain(titles.join(' (victim) vs '))
+    const summary = formatDeadlockSummary(parsed.graph)
+    for (const title of titles) expect(summary.split('## Lock Matrix')[1]).toContain(title)
+    ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+    const fixture = workbenchFixture(), container = document.createElement('div'), root = createRoot(container)
+    document.body.append(container)
+    try {
+      await act(async () => root.render(createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench,
+        children: createElement(DeadlockViewer, { graph: parsed.graph }) })))
+      const labels = (selector: string) => [...container.querySelectorAll(selector)].map(el => el.textContent)
+      expect(labels('.deadlock-node-chip-label').slice(0, 2)).toEqual(titles)
+      await vi.waitFor(() => expect(labels('.deadlock-fallback-card strong').slice(0, 2)).toEqual(titles))
+      const matrix = [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(tab => tab.textContent?.includes('Lock Matrix'))!
+      await act(async () => { matrix.click() })
+      for (const title of titles) expect(container.querySelector('.deadlock-inspector-body')?.textContent).toContain(title)
+    } finally {
+      await act(async () => root.unmount())
+      container.remove()
+      fixture.dispose()
+    }
   })
 
   it('keeps its notices behind a chip in the toolbar', async () => {

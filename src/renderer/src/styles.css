@@ -1933,6 +1933,7 @@ button.ui-button.query-bar-action[aria-pressed="true"], button.ui-button.query-b
 .state-chip-trigger.query-txn-chip:hover { filter: brightness(1.06); }
 .state-chip-trigger.query-txn-chip[aria-expanded="true"] { background: var(--varia-statusPill-warningBackground); color: var(--varia-statusPill-warningForeground); outline: 1px solid var(--varia-focusBorder); outline-offset: -1px; }
 .state-chip-trigger.query-txn-chip[data-state="uncommittable"], .state-chip-trigger.query-txn-chip[data-state="uncommittable"][aria-expanded="true"] { background: var(--varia-statusPill-criticalBackground); color: var(--varia-statusPill-criticalForeground); border-color: var(--varia-notificationsError-border); }
+.state-chip-trigger.query-txn-chip[data-tone="info"] { background: var(--varia-statusPill-neutralBackground); color: var(--varia-statusPill-neutralForeground); border-color: var(--varia-panel-border); }
 .state-chip-trigger.query-txn-chip.query-txn-status-chip { height: 18px; padding: 0 var(--varia-space-1); }
 .query-status-segments > .query-txn-status-chip { margin-right: var(--varia-space-2); }
 /* Wide enough for Commit, Commit All, Roll Back and Copy ROLLBACK on one row. */
@@ -8406,6 +8407,7 @@ button.fleet-server-chip[data-issue], .fleet-server-chip[data-issue]:hover:not(:
 .lfv-tools > .activity-filter-box { flex: 1 1 76px; min-width: 72px; max-width: 240px; margin-left: 0; }
 .lfv-step { width: 80px; }
 .lfv-grid { border: 0; flex: 1 1 88px; min-height: 88px; }
+.lfv-filtering { position: absolute; z-index: 4; top: var(--varia-space-2); right: var(--varia-space-3); pointer-events: none; }
 .lfv-main > .lfv-note { padding: var(--varia-space-1) var(--varia-space-3); border-top: 1px solid var(--varia-panel-border); }
 /* Removed last runs: one warning line under the filters, wrapping on narrow panes; the action keeps its size at the line's end. */
 .lfv-removed { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-1) var(--varia-space-2); padding: var(--varia-space-1) var(--varia-space-3); border-bottom: 1px solid var(--varia-panel-border); background: var(--varia-banner-warningBackground); color: var(--varia-banner-warningForeground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }

@@ -1677,6 +1677,14 @@ export default function ScriptEditorTab({
     editor.updateOptions({ readOnly: activeFile.readOnly })
   }, [activeFile, activeStore, record.key, record.models])
 
+  // Apply a compiler location after restoring the model's saved view, including on first mount.
+  const pendingLocation = record.pendingLocation
+  useEffect(() => {
+    if (!pendingLocation || !activeFile || !editorRef.current || record.pendingLocation !== pendingLocation) return
+    record.pendingLocation = undefined
+    jumpToLocation(activeFile.projectId, activeFile.relativePath, pendingLocation.line, pendingLocation.column)
+  }, [pendingLocation, activeFile, record, jumpToLocation])
+
   const activeIsDirty = activeFile ? dirtyKeys.has(scriptFileKey(activeFile.projectId, activeFile.relativePath)) : false
 
   return <section

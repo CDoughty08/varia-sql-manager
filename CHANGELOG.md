@@ -61,11 +61,16 @@
 - **Expand \*** and `EXEC` now follow indexed SQL Server synonyms. Unqualified procedure calls prefer `dbo` when several schemas match.
 - Built-in SQL Server functions that return a table now appear after `FROM`, `JOIN` and `APPLY` and stay out of scalar expressions.
 - When a database action closes a SQL Server session, the query tab clears its session number and transaction indicator and explains the closure in Messages.
+- Restore Database now checks for closed query sessions after **Close existing connections**, even if the restore fails or stops.
+- A quiet **TXN (?)** indicator lets you check a SQL Server transaction when your login cannot read its status automatically.
+- BigQuery’s **TXN (?)** menu now offers **End Session** if BigQuery refuses to commit or roll back because the transaction already ended.
 - Recent Deadlocks now shows events for names containing `&` or `<`. If a report still cannot be read, you can inspect its XML.
 - Log File Viewer keeps reading SQL Server and Agent logs when a filter finds no matches. An empty archive no longer hides entries from other logs.
+- Log File Viewer shows **Filtering…** while it waits for SQL Server or Agent log entries that match a changed filter.
+- Deadlock graphs show the execution context ID (ECID) on cards and chips when parallel workers share a session ID.
 - Results honor SQL Server `_BIN2` when sorting, filtering and comparing text. Filters and comparisons distinguish values that differ by a soft hyphen or a zero-width space.
 - Binary sorts in Results and Column Profile use UTF-16 units for Unicode `_BIN2` text and the column’s code page for `varchar` under `_BIN` or `_BIN2`. Shorter values compare as if padded with spaces.
-- Results distinguishes `m2` from `m²` in `SQL_Latin1_General_CP1_CI_AS` varchar columns. On Windows, other ordinary SQL Server text uses Windows collation rules in sorting, selected-value filters, Compare and Column Profile. Compare explains when equality can differ and how to use **Exact text**.
+- Results distinguish `m2` from `m²` in `SQL_Latin1_General_CP1_CI_AS` varchar columns. On Windows, other ordinary SQL Server text uses Windows collation rules in sorting, selected-value filters, Compare and Column Profile. Compare explains when equality can differ and how to use **Exact text**.
 - The selected result’s row and column counts stay beside its view tabs when both rows of tabs share a line.
 - Search Objects checks the database and repeats your search when another connection with the same SQL Server login updates the saved index. Columns, indexes and statistics no longer disappear from the older connection’s results.
 - Connect points to **Server Name** before loading databases, testing, saving or connecting when a SQL Server name is missing.
@@ -74,6 +79,8 @@
 - With SSIS packages side by side, switching tabs now updates **Properties** to the active package's selection unless you pinned the pane.
 - Renaming a database in Object Explorer keeps Table Designer and Table Properties edits attached to the new name and updates the database filter in Search Objects.
 - SSIS Studio now uses the SQL Server password you entered for a connection or saved in an encrypted project when you run or validate a package.
+- SSIS Studio now builds scripts for the selected package and the packages it calls. An unrelated script error no longer blocks **Run** or **Validate**.
+- When a script fails to compile before **Run** or **Validate**, **Output** and **Problems** show the compiler errors with links to the reported source lines.
 - In SSIS Studio, **Find All References** highlights the variable name and leaves unrelated task text unmarked.
 - SSIS can load packages after you add an **Object** variable. Saving other variables preserves existing serialized objects.
 - **Find in Solution** finds variables in Execute SQL Task parameter and result bindings. **Problems** identifies bindings that refer to a missing variable.
@@ -98,6 +105,7 @@
 - **SQL Formatting** prevents circular profile inheritance. Choosing an invalid base keeps the previous selection and leaves the workbench open.
 - Options flags a conflict in both **Text Editor › General** and **Shortcuts › Mouse** when **Add a Cursor With** and **Open Definition in Peek Tab** use the same click. Choose different modifiers before saving.
 - **Custom Rules by Environment Tag** now accepts mixed-case categories and the `productionLike` and `destructiveOnly` presets. Options flags an invalid rule, and a malformed saved rule leaves the tag’s usual query confirmations in place.
+- Options flags repeated environment tags, including aliases such as **Production** and **Prod**. A duplicate in saved rules leaves the usual confirmations for that tag in place.
 - The **Fonts and Colors** and **Monaco Advanced** previews now use the query editor’s ligature setting and operator colors.
 - Changing **Auto-indent** now affects the next press of Enter in an open query without switching tabs.
 - Find in Solution keeps same-named SSIS packages in separate groups and shows which solution owns each group when several solutions are open.

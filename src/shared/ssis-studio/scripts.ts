@@ -312,7 +312,13 @@ export interface SsisStudioScriptMainMethods {
       readonly projectKey?: string
       readonly allowUserKeyForLocalHost?: boolean
     }
-    result: { readonly packageName: string; readonly scripts: readonly SsisPackageScriptView[]; readonly fileSha256?: string | null }
+    result: {
+      readonly packageName: string
+      readonly scripts: readonly SsisPackageScriptView[]
+      readonly fileSha256?: string | null
+      /** Direct Execute Package project references. Unknown/dynamic targets require the whole project. */
+      readonly projectCalls?: readonly string[] | null
+    }
   }
   'ssisStudio.scripts.extract': {
     params: {

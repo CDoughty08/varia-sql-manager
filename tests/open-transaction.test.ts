@@ -467,7 +467,7 @@ describe('OpenTransactionChip & OpenTransactionPopover UI', () => {
     }
   })
 
-  it('renders nothing for a missing transaction or unknown SQL Server state with tranCount 0, and formats elapsed MM:SS', () => {
+  it('renders nothing for a missing transaction or unknown SQL Server state without a live SPID, and formats elapsed MM:SS', () => {
     expect(formatElapsedMmSs(10_000, 75_000)).toBe('01:05')
     expect(formatElapsedMmSs(0, 3_661_000)).toBe('1:01:01')
     const { host: emptyHost } = mountChip(createElement(OpenTransactionChip, {

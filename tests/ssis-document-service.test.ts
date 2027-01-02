@@ -339,6 +339,19 @@ describe('PR 3 — SsisDocumentService', () => {
     }
   })
 
+  it('opens a child script at a compiler location, only in its own session files', async () => {
+    const { docs, apiMock } = createHarness()
+    const script = { projectId: 'proj-1', packageId: 'pkg-2', sourcePath: 'Scripts/Child', scriptName: 'Child' }
+    await docs.openScriptDiagnostic({ script, file: 'ScriptMain.cs', line: 13, column: 7 }, 'sol-1')
+    const doc = docs.getSnapshot().documents.find(item => item.kind === 'script')!
+    const session = docs.scripts.get(doc.scriptKey!)!
+    expect(session.fileByKey.get(session.activeFileKey)?.relativePath).toBe('ScriptMain.cs')
+    expect(session.pendingLocation).toEqual({ line: 13, column: 7 })
+    await expect(docs.openScriptDiagnostic({ script, file: '../Bad.cs', line: 4, column: 2 })).rejects.toThrow('Could not identify')
+    expect(apiMock.openScript).toHaveBeenCalledTimes(1)
+    expect(session.pendingLocation).toEqual({ line: 13, column: 7 })
+  })
+
   it('manages ordered documents across all 7 kinds, pinning, reordering, and close-successor delegation', async () => {
     const { docs } = createHarness()
 

@@ -125,7 +125,8 @@ public sealed record IspacBuildRequest(
     IReadOnlyList<IspacCompiledScriptInput>? CompiledScripts = null,
     bool CleanGitStripDesignTime = true,
     bool AllowUserKeyForLocalHost = false,
-    ScriptExecutionTarget? ScriptTarget = null);
+    ScriptExecutionTarget? ScriptTarget = null,
+    string? ExecutionPackageName = null);
 
 public sealed record IspacTierBDiagnostic(
     string PackageName,

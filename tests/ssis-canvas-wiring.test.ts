@@ -125,7 +125,7 @@ const schemaPlan = {
 }
 const connections = [['Child.dtsx', 'file'], ['Mail', 'smtp']].map(([name, kind]) => ({ id: name, dtsId: `{${name}}`, name, kind, scope: 'package', packageId, propertyExpressions: [] }))
 
-async function mountDesigner(designer: 'Control Flow' | 'Data Flow', graph = nightly, items = 2, more: { readonly snapshot?: object; readonly studio?: object; readonly openScript?: () => Promise<unknown>; readonly sessions?: PackageDesignerSessionStore; readonly view?: object; readonly variables?: object; readonly workbench?: object; /** Also mounts the Properties pane, beside the designer. */ readonly pane?: boolean; readonly bind?: (publish: (change: object) => void) => void } = {}) {
+async function mountDesigner(designer: 'Control Flow' | 'Data Flow', graph = nightly, items = 2, more: { readonly snapshot?: object; readonly studio?: object; readonly openScriptDiagnostic?: () => Promise<unknown>; readonly openScript?: () => Promise<unknown>; readonly sessions?: PackageDesignerSessionStore; readonly view?: object; readonly variables?: object; readonly workbench?: object; /** Also mounts the Properties pane, beside the designer. */ readonly pane?: boolean; readonly bind?: (publish: (change: object) => void) => void } = {}) {
   let width = 1000
   const height = 700, resized = new Set<() => void>()
   vi.stubGlobal('ResizeObserver', class {
@@ -162,7 +162,7 @@ async function mountDesigner(designer: 'Control Flow' | 'Data Flow', graph = nig
     keybindings: { subscribe, getRevision: () => 0, lookup: () => undefined, lookupWorkbench: () => undefined },
     platform: 'win32', commands: { execute: vi.fn() }, notifications: { notify: vi.fn(), dismissByKey: vi.fn(), dropActions: vi.fn() }, theme: constant({ active: { type: 'dark', colors: new Proxy({}, { get: () => '#888888' }) } }),
     connections: constant([]), settings: constant({ values: {} }), gestures: { ...constant({}), onGesture: subscribe, matches: () => false }, menuTargets: { register: (element: Element, provider: (element: Element, from: Element) => MenuTarget | null) => { menus.set(element, provider) } },
-    ssisPanes: { ...constant({}), location: () => 'grid' }, ssisEditorGroups: constant({ groups: [] }), panes: { location: () => 'grid' }, menus: { menuFor: constant(null) }, ssisDocuments: { ...constant({ documents: [] }), openScript: more.openScript, properties, columnLineage, packages: more.sessions, variables: { get: () => more.variables } },
+    ssisPanes: { ...constant({}), location: () => 'grid' }, ssisEditorGroups: constant({ groups: [] }), panes: { location: () => 'grid' }, menus: { menuFor: constant(null) }, ssisDocuments: { ...constant({ documents: [] }), openScript: more.openScript, openScriptDiagnostic: more.openScriptDiagnostic, properties, columnLineage, packages: more.sessions, variables: { get: () => more.variables } },
     ssisStudio: new Proxy(studio, { get: (target, key) => key in target ? target[key as string] : vi.fn().mockResolvedValue(undefined) }), ...more.workbench
   } as unknown as Workbench
   const host = document.body.appendChild(document.createElement('div')), root = createRoot(host)
@@ -237,6 +237,43 @@ const showsMiddle = (engine: FakeEngine, id: string) => { const { mid } = engine
 const meets = (a: Rect, b: Rect) => a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height
 
 describe('a row of the Problems panel', () => {
+  it('shows a compiler error in Output and Problems with links to the same child script line', async () => {
+    const scriptLocation = { file: 'ScriptMain.cs', line: 13, column: 7, script: {
+      projectId: 'proj', packageId: 'child', targetId: 'audit', sourcePath: 'scripts/Audit'
+    } }
+    const openScriptDiagnostic = vi.fn().mockResolvedValue(undefined)
+    const buildFailure = { timestamp: '2026-01-01T00:00:00Z', items: [{
+      code: 'CS1002', severity: 'error', source: 'build', message: 'ScriptMain.cs(13,7) Semicolon expected.',
+      objectName: 'Child.dtsx · Audit', scriptLocation
+    }] }
+    const diagnostics = { packageId, buildFailure, linterDiagnostics: [], validationDiagnostics: [], validationStatus: 'idle' }
+    const { host, changeStudio, button } = await mountDesigner('Control Flow', nightly, 2, {
+      openScriptDiagnostic, snapshot: {
+        diagnosticsByPackage: { [packageId]: diagnostics },
+        executionsByPackage: { [packageId]: {
+          runId: 'old', packageId, packageName: 'Nightly', status: 'succeeded', scope: 'package', startedAtMs: 1,
+          nodeStatuses: {}, pathRowCounts: {}, skippedExecutableIds: [], errorCount: 0, warningCount: 0,
+          droppedCount: 2, trimmedCount: 3, logs: [{ seq: 0, timestamp: buildFailure.timestamp, level: 'info', message: 'Previous output' }]
+        } }
+      }
+    })
+    await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Build & Execution Output"]')!.click() })
+    const output = host.querySelector('.ssis-exec-log-row')!
+    expect(output.textContent).toContain('CS1002 ScriptMain.cs(13,7) Semicolon expected.')
+    expect(host.textContent).not.toMatch(/Previous output|messages left out|queue throttled/)
+    await act(async () => { output.querySelector<HTMLButtonElement>('button.link-button')!.click() })
+    expect(button('Clear Execution Output').disabled).toBe(false)
+    changeStudio({ diagnosticsByPackage: { [packageId]: { ...diagnostics, buildFailure: { ...buildFailure, outputCleared: true } } } })
+    expect(button('Clear Execution Output').disabled).toBe(true)
+    expect(host.querySelector('.ssis-exec-log-row')).toBeNull()
+    await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Problems"]')!.click() })
+    const row = host.querySelector<HTMLButtonElement>('[aria-label="Package diagnostics"] button')!
+    expect(row.textContent).toContain('CS1002')
+    expect(row.textContent).toContain('ScriptMain.cs(13,7)')
+    await act(async () => { row.click() })
+    expect(openScriptDiagnostic.mock.calls.map(([location]) => location)).toEqual([scriptLocation, scriptLocation])
+  })
+
   it('opens the variable, the package or the event handler it is about', async () => {
     const mail = task('m', 'Send Mail', 'SendMail')
     const graph = { ...nightly, eventHandlers: [{ id: 'h', refId: 'Package.EventHandlers[OnWarning]', dtsId: '{h}', eventName: 'OnWarning', disabled: false, executables: [mail], precedenceConstraints: [] }] } as unknown as SsisPackageGraphDto
