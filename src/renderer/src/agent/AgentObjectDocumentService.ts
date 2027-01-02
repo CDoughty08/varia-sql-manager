@@ -545,7 +545,7 @@ export abstract class AgentObjectDocumentService<Model, Draft, Field extends str
     const live = liveConnectionOn(this.options.connections, this.options.targetIdOf, kept.targetId)
     const server = live ? (live.displayName || live.server) : value.server
     const login = live ? live.login : value.login
-    const document = this.options.documents.openKeptCustom(this.kind, this.tabName(value.target), kept.database ?? (this.kind === 'agentProxy' ? 'msdb' : 'master'), kept.targetId)
+    const document = this.options.documents.openKeptCustom(this.kind, this.tabName(value.target), kept.database ?? (this.kind === 'agentProxy' ? 'msdb' : 'master'), kept.targetId, kept.replaceId)
     if (kept.targetId) this.targetBindings.bindTarget(document.id, kept.targetId)
     this.put({
       id: document.id, target: value.target, server, ...login ? { login } : {}, phase: 'ready', model, draft, secrets: emptySecretFacts, secretEpoch: 0,

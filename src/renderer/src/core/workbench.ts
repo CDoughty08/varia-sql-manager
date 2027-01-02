@@ -808,8 +808,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   const recentFiles = new RecentFilesService(api)
   const recovery = new RecoveryService({
     api, documents, queries, files, settings, warn: message => commands.reportWarning(message),
-    server: id => { const connection = connections.get(id); return connection ? connection.displayName || connection.server : undefined },
-    multiServer: id => connections.get(id)?.server,
+    server: id => connections.get(id)?.server,
     ...recoveryTargetBindings(connectionTargets),
     restoredJobs: (tabId, jobs) => queries.restoreJobs(tabId, jobs)
   })

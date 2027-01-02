@@ -78,6 +78,7 @@ function DocumentPanel({ api }: { readonly api: IDockviewPanelProps['api'] }) {
   const { documents } = useWorkbench()
   const kind = useServiceSelector(documents, snapshot => documentKind(snapshot.documents.find(document => document.id === api.id)))
   const multiMode = useServiceSelector(documents, snapshot => snapshot.documents.find(document => document.id === api.id)?.multiMode)
+  const draftGeneration = useServiceSelector(documents, snapshot => snapshot.documents.find(document => document.id === api.id)?.draftGeneration)
   const [visible, setVisible] = useState(api.isVisible)
   const [group, setGroup] = useState(api.group.id)
   // The group whose editor holds this document by now: a plan or deadlock view sets up that editor once it is there.
@@ -139,7 +140,7 @@ function DocumentPanel({ api }: { readonly api: IDockviewPanelProps['api'] }) {
   if (!visible) return null
   const id = api.id
   if (kind === 'planHistory') return <PlanHistoryDocument documentId={id} />
-  return <DocumentConnection documentId={id}><div className="document-view">
+  return <DocumentConnection key={draftGeneration} documentId={id}><div className="document-view">
     {kind === 'tableDesigner' && <TableDesigner documentId={id} />}
     {kind === 'databaseProperties' && <DatabaseProperties documentId={id} />}
     {kind === 'tableProperties' && <TableProperties documentId={id} />}

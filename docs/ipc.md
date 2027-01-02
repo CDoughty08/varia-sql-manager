@@ -3159,7 +3159,9 @@ and reports that block skipped.
   itself); a page may write only new or owned records and is
   offered the others, which taking moves to it once: a record is handed over only while it is offered, so it never backs
   two tabs. A disk session can resume its own copy without a prompt when main verifies the tab's text, name, file,
-  kind, line ending, provider, job key and multi-server targets. A different copy stays with the earlier generation until
+  kind, line ending, provider, job key and targets. A single query can keep a target UUID alongside its server and
+  database. Taking the copy returns all three. Only a matching, already associated tab can retain that target.
+  Multi-server copies keep hints only. A different copy stays with the earlier generation until
   the user recovers or discards it. Reload Window retains reservations main verified for the departing page.
   Writes stop while AutoRecover is off and once a close is approved; an approved close deletes the page's
   records first. Invalid records are quarantined and never offered; records, quarantined records and interrupted writes
@@ -3175,8 +3177,13 @@ and reports that block skipped.
   reconnect intent and credential reference; never results, live connections, session ids, passwords, tokens or connection
   strings, never logged), kept as `previous.json` until the next run closes; an invalid file is quarantined. A close with hot exit off keeps only
   pinned tabs, or deletes both files when there are no pins. Startup and Reload Window hold their checkpoint until a
-  renderer has reopened the tabs and acknowledges it with `varia:session-restored`. A text tab can keep a unique
+  renderer has reopened the tabs and acknowledges it with `varia:session-restored`. Each text or kept custom tab can keep a unique
   lower-case UUID (`recoveryId`) across starts. Main reports its `recoveryState` as `new`, `current` or `pending`.
+  `varia:session-settle-document` accepts that page's reserved `recoveryId` and an optional registered `fileId`.
+  With a file, main replaces the old buffer in `previous.json` with a clean file reference after Save or Reload.
+  A query supplies its current provider and destination for comparison only. If the bindings differ, main drops
+  the saved association and clears any old multi-server targets. Without a file, it removes the closed tab or
+  now-clean custom draft and remaps the remaining groups and active index.
 - **Secrets.** Passwords exist only inside REQUEST bodies on the private pipe: never in arguments, environment,
   `BackendState`, the fake backend's call log, traces or stderr. Lost connections keep their options without the
   password. A remembered password is Electron `safeStorage` ciphertext in `mssql-saved-passwords.json`, bound to its server,

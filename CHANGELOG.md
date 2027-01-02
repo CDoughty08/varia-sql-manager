@@ -24,6 +24,9 @@
 - Object Explorer and Query Server distinguish BigQuery connections by billing limit, location or impersonated account. Hover over a connection to check its Maximum Bytes Billed setting.
 - **Split Editor Down** and the shortcuts for moving focus between editor groups now work from Object Explorer and the SSIS package canvas.
 - After a crash, **Recover Selected** restores later edits in the matching query tab and keeps its file link. You can undo the replacement in one step. AutoRecover skips identical copies.
+- Recovered queries keep their connection when the target, server and database match. Otherwise, Connect offers the last server and database for review.
+- AutoRecover skips unchanged Table Designer and SQL Server Agent drafts and puts newer edits in the restored tab.
+- After a crash, restored files you saved reopen from disk and tabs you closed stay closed. A warning flags unsaved text based on an older file.
 - Data Viewer opens Save for long Data Flow path names by shortening the suggested export file name. The path label stays intact.
 - SSIS can load Data Flows saved with package connections, including those chosen in Script Component. Varia also saves the column and error metadata SSIS needs for OLE DB sources, Derived Column and OLE DB destinations.
 - Renaming, promoting or demoting an SSIS connection manager now updates Data Flow references so SSIS can still load the affected packages.
