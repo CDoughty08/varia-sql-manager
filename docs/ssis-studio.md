@@ -184,7 +184,7 @@ The docked **Properties** pane inspects and edits properties across projects, pa
   choose **Save** or **Don't Save** to open the tab. **Cancel** leaves it closed.
 - **Project `ProtectionLevel` cascade:** Upgrading a project's `ProtectionLevel` to a password-encrypted mode (`EncryptSensitiveWithPassword` or `EncryptAllWithPassword`) prompts for a write-only password (with optional OS Vault storage) and cascades the protection change consistently across member packages, connection managers, and `Project.params`.
 - Select **Encrypt and save connection passwords entered this session** to write those passwords into the project's encrypted `.conmgr` and `.dtsx` files. Leave it unchecked to keep them in memory only. The vault option remembers the project password separately.
-- With `DontSaveSensitive` or `ServerStorage`, saving a connection rewrites its file and can remove passwords from other connections in the same package. Varia lists the affected connections before saving or switching to either protection level. **Cancel** leaves the files unchanged.
+- With `DontSaveSensitive` or `ServerStorage`, saving a connection or rewriting a package can remove passwords from every connection in that file. Even changing a task's description can do this. Before a save or protection level change removes stored passwords, Varia lists the affected connections. Choose **Remove Passwords and Save** to continue or **Cancel** to leave the files unchanged. A layout-only save leaves the package XML untouched.
 
 ### Packages changed outside Varia
 
