@@ -343,16 +343,37 @@ public static class ConnectionStringSanitizer
         return hasSecretKey && (!requireMultipleOrSemicolon || keyValueCount >= 2 || value.Contains(';', StringComparison.Ordinal));
     }
 
+    // A URL is not a semicolon-delimited SQL connection string. Keep query
+    // delimiters and path parameters intact, and reject embedded credentials.
+    public static bool IsPublicHttpUrl(string value)
+    {
+        if (!Uri.TryCreate(value, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https")
+            || uri.UserInfo.Length != 0 || uri.Host.Length == 0)
+            return false;
+
+        foreach (var part in value.Split('?', '&', ';', '#'))
+        {
+            var equals = part.IndexOf('=');
+            if (equals <= 0) continue;
+            var key = Uri.UnescapeDataString(part[..equals]).Trim();
+            if (IsSensitiveConnectionKey(key) || key.Equals("sig", StringComparison.OrdinalIgnoreCase)
+                || key.Equals("signature", StringComparison.OrdinalIgnoreCase))
+                return false;
+        }
+        return true;
+    }
+
     /// <summary>
     /// Removes sensitive credential keys from a semicolon-delimited SSIS connection string while preserving
     /// non-sensitive entries, quoting, and ordering.
     /// </summary>
     public static string StripSensitiveKeys(string connectionString)
     {
-        if (string.IsNullOrEmpty(connectionString))
-        {
-            return connectionString;
-        }
+        if (string.IsNullOrEmpty(connectionString)) return connectionString;
+        var url = connectionString.Trim();
+        if (url.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
+            || url.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+            return IsPublicHttpUrl(url) ? url : string.Empty;
 
         var kept = new List<string>();
         foreach (var entry in SplitSegments(connectionString))
@@ -502,6 +523,8 @@ public sealed class ConnectionManagerDocument
     public bool DelayValidation { get; set; }
     public bool RetainSameConnection { get; set; }
     public string? ConnectionString { get; set; }
+    // SSIS stores HTTP credentials separately from the plain URL.
+    public string? HttpServerUserName { get; set; }
     public List<SsisPropertyExpression> PropertyExpressions { get; init; } = [];
     public XElement? RawObjectData { get; set; }
     public Dictionary<XName, string> UnknownAttributes { get; init; } = [];
@@ -531,7 +554,8 @@ public sealed class ConnectionManagerDocument
         // Strip ConnectionString attribute and any sensitive attributes on nested elements.
         foreach (var descendant in element.DescendantsAndSelf())
         {
-            var connStrAttr = descendant.Attribute(SsisNamespaces.Dts + "ConnectionString");
+            var connStrAttr = descendant.Attribute(SsisNamespaces.Dts + "ConnectionString")
+                ?? descendant.Attribute("ConnectionString");
             if (connStrAttr is not null)
             {
                 connStrAttr.Value = ConnectionStringSanitizer.StripSensitiveKeys(connStrAttr.Value);
@@ -663,11 +687,24 @@ public static class ConnectionManagerSerializer
             {
                 var cloned = new XElement(child);
                 conn.RawObjectData = cloned;
+                if (conn.CreationName.Equals("SMTP", StringComparison.OrdinalIgnoreCase)
+                    && cloned.Element("SmtpConnectionManager") is { } smtp)
+                {
+                    conn.ConnectionString = smtp.Attribute("ConnectionString")?.Value;
+                    continue;
+                }
+
                 var inner = cloned.Element(SsisNamespaces.Dts + "ConnectionManager");
                 if (inner is not null)
                 {
                     conn.ConnectionString = inner.Attribute(SsisNamespaces.Dts + "ConnectionString")?.Value;
                     conn.RetainSameConnection = ParseBool(inner.Attribute(SsisNamespaces.Dts + "RetainSameConnection")?.Value);
+                    if (conn.CreationName.Equals("HTTP", StringComparison.OrdinalIgnoreCase)
+                        && inner.Element(SsisNamespaces.Dts + "HttpConnection") is { } http)
+                    {
+                        conn.ConnectionString ??= http.Attribute(SsisNamespaces.Dts + "ServerURL")?.Value;
+                        conn.HttpServerUserName = http.Attribute(SsisNamespaces.Dts + "ServerUserName")?.Value;
+                    }
                 }
             }
             else
@@ -720,56 +757,51 @@ public static class ConnectionManagerSerializer
                 expr.Expression));
         }
 
-        XElement? objectData;
-        if (document.RawObjectData is not null)
-        {
-            objectData = new XElement(document.RawObjectData);
-            var inner = objectData.Element(SsisNamespaces.Dts + "ConnectionManager");
-            if (inner is not null)
-            {
-                if (document.ConnectionString is not null)
-                {
-                    inner.SetAttributeValue(
-                        SsisNamespaces.Dts + "ConnectionString",
-                        stripSensitive
-                            ? ConnectionStringSanitizer.StripSensitiveKeys(document.ConnectionString)
-                            : document.ConnectionString);
-                }
-                else
-                {
-                    inner.Attribute(SsisNamespaces.Dts + "ConnectionString")?.Remove();
-                }
+        var dts = SsisNamespaces.Dts;
+        var objectData = document.RawObjectData is null ? null : new XElement(document.RawObjectData);
+        var connectionString = document.ConnectionString;
+        if (stripSensitive && connectionString is not null)
+            connectionString = ConnectionStringSanitizer.StripSensitiveKeys(connectionString);
+        if (objectData is null && (connectionString is not null || document.RetainSameConnection))
+            objectData = new XElement(dts + "ObjectData", new XElement(dts + "ConnectionManager"));
 
-                if (document.RetainSameConnection)
-                {
-                    inner.SetAttributeValue(SsisNamespaces.Dts + "RetainSameConnection", "True");
-                }
-                else
-                {
-                    inner.Attribute(SsisNamespaces.Dts + "RetainSameConnection")?.Remove();
-                }
-            }
-        }
-        else if (document.ConnectionString is not null || document.RetainSameConnection)
+        if (objectData is not null)
         {
-            var inner = new XElement(SsisNamespaces.Dts + "ConnectionManager");
-            if (document.RetainSameConnection)
+            var inner = objectData.Element(dts + "ConnectionManager");
+            if (document.CreationName.Equals("SMTP", StringComparison.OrdinalIgnoreCase))
             {
-                inner.Add(new XAttribute(SsisNamespaces.Dts + "RetainSameConnection", "True"));
+                // SMTP uses neither the generic ConnectionManager element nor its
+                // namespace. Repair older Varia files and preserve native options.
+                var smtp = objectData.Element("SmtpConnectionManager") ?? inner;
+                if (smtp is not null)
+                {
+                    smtp.Name = "SmtpConnectionManager";
+                    smtp.SetAttributeValue(dts + "ConnectionString", null);
+                    smtp.SetAttributeValue(dts + "RetainSameConnection", null);
+                    smtp.SetAttributeValue("ConnectionString", connectionString);
+                }
             }
-            if (document.ConnectionString is not null)
+            else if (inner is not null)
             {
-                inner.Add(new XAttribute(
-                    SsisNamespaces.Dts + "ConnectionString",
-                    stripSensitive
-                        ? ConnectionStringSanitizer.StripSensitiveKeys(document.ConnectionString)
-                        : document.ConnectionString));
+                inner.SetAttributeValue(dts + "ConnectionString", connectionString);
+                inner.SetAttributeValue(dts + "RetainSameConnection", document.RetainSameConnection ? "True" : null);
+                if (document.CreationName.Equals("HTTP", StringComparison.OrdinalIgnoreCase) && connectionString is not null)
+                {
+                    var http = inner.Element(dts + "HttpConnection");
+                    if (http is null)
+                    {
+                        http = new XElement(dts + "HttpConnection");
+                        inner.Add(http);
+                    }
+                    http.SetAttributeValue(dts + "ServerURL", connectionString);
+                    var name = document.HttpServerUserName;
+                    if (name is not null && name != http.Attribute(dts + "ServerUserName")?.Value)
+                    {
+                        http.SetAttributeValue(dts + "ServerUserName", name.Length == 0 ? null : name);
+                        http.SetAttributeValue(dts + "UseServerCredentials", name.Length == 0 ? "False" : "True");
+                    }
+                }
             }
-            objectData = new XElement(SsisNamespaces.Dts + "ObjectData", inner);
-        }
-        else
-        {
-            objectData = null;
         }
 
         if (objectData is not null)

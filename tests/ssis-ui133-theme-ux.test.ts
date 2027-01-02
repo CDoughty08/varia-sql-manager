@@ -199,7 +199,7 @@ describe('UI-559 (#1787): Zero-shift trust controls in Overview card and no in-f
   it('removes both in-flow TrustBanners from EnvMatrixTab while keeping trust guard on Apply Ready', () => {
     const src = readFileSync('src/renderer/src/ssis-studio/EnvMatrixTab.tsx', 'utf8')
     expect(src).not.toContain('TrustBanner')
-    expect(src).toContain('disabled={loading || applying || !trusted || readyPlansCount === 0}')
+    expect(src).toContain('disabled={loading || applying || !trusted || readyPlansCount === 0 || planProblems.length > 0}')
     expect(src).toContain('Trust this folder to apply SSISDB environment changes.')
   })
 })

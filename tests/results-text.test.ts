@@ -36,6 +36,7 @@ describe('fake backend Copy and Save text', () => {
   it('identifies a column with an incomplete or unsupported BigQuery INSERT value', async () => {
     for (const [dataType, value] of [
       ['ARRAY<INT64>', { text: '[1]', truncated: true }], ['JSON', { text: '{}', truncated: true }], ['STRUCT<x INT64…', '{}'],
+      ['ARRAY<STRING(2,1)>', '[]'], ['ARRAY<NUMERIC(10,)>', '[]'], ['ARRAY<INT64(2)>', '[]'], ['ARRAY<BYTES(x)>', '[]'],
       ['ARRAY<INT64>', '["0); SELECT 1"]'], ['ARRAY<STRING>; SELECT 1', '[]'], ['STRUCT<a INT64>', '{"b":1}'], ['RANGE<UNKNOWN>', '[1, 2)']
     ] as const) {
       const item: Case = { name: 'unsupported', columns: [{ name: 'ProblemColumn', dataType, wire: 'text' }], rows: [[value]], copy: [], save: [] }

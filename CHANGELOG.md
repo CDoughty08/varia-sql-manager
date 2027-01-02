@@ -4,8 +4,12 @@
 
 ### Changes to everyday use
 
+- Getting Started links bring the named setting into view in Options. Gesture links open the Mouse view in Shortcuts.
+- The BigQuery troubleshooting guide now links to **Environment › Network** for proxy settings.
+
 - SSIS Studio asks to save unsaved scripts before Run or Validate, builds changed scripts and stops if a compiled script is missing. A Script Task can no longer appear successful just because its code was left out of the run.
 - SSIS Studio preserves AND and OR precedence constraints when you save a package. Control Flow, package comparison and Local .NET now interpret those constraints the same way as SSIS.
+- Changing Logical AND or OR on a precedence constraint updates every path into the same task in one undo step. New paths inherit that choice.
 - Cancel and Execution Time-Out now stop T-SQL loops that run before the first result set, including in Multi-Server Query. If SQL Server does not confirm the stop, Varia warns you to check the session before retrying.
 - Cancel and Execution Time-Out now wait for SQL Server to roll back a statement without discarding the query’s session, open transaction or earlier work. Varia reports slow rollbacks and offers **Close Connection** with a warning. You can close the query or quit while rollback continues.
 - **Cross-Engine SELECT** now accepts read-only BigQuery pipe queries such as `FROM sales.orders |> SELECT id |> LIMIT 5`.
@@ -21,6 +25,7 @@
 - SSIS can load Data Flows saved with package connections, including those chosen in Script Component. Varia also saves the column and error metadata SSIS needs for OLE DB sources, Derived Column and OLE DB destinations.
 - Renaming, promoting or demoting an SSIS connection manager now updates Data Flow references so SSIS can still load the affected packages.
 - SSIS can now load packages with **ADO.NET Source** or **ADO.NET Destination** added from the Data Flow Toolbox.
+- SSIS can load SMTP connections created or edited in Varia. HTTP connections keep the URL and user name in separate fields in both project and package files.
 - BigQuery connections show the exact saved **Maximum Bytes Billed** limit, including fractions of a MiB.
 - SQL Server IntelliSense now suggests the right kind of procedure, view, function or trigger for `DROP`, `ALTER` and `CREATE OR ALTER`, and lists grantable objects after `ON` in permission statements.
 - SQL Server IntelliSense lists unused `EXEC` parameters first, offers columns through synonyms with indexed targets, and suggests user-defined types after a schema name.
@@ -32,9 +37,12 @@
 - Search Objects checks the database and repeats your search when another connection with the same SQL Server login updates the saved index. Columns, indexes and statistics no longer disappear from the older connection’s results.
 - Connect points to **Server Name** before loading databases, testing, saving or connecting when a SQL Server name is missing.
 - SSIS Studio opens **Properties** on the right with your first solution or package, even if you restarted from the Start Page. It respects your saved layout.
+- SSIS Studio keeps other packages' connections out of the Properties list. Overview shows which package owns each connection.
+- With SSIS packages side by side, switching tabs now updates **Properties** to the active package's selection unless you pinned the pane.
 - Renaming a database in Object Explorer keeps Table Designer and Table Properties edits attached to the new name and updates the database filter in Search Objects.
 - SSIS Studio now uses the SQL Server password you entered for a connection or saved in an encrypted project when you run or validate a package.
 - In SSIS Studio, **Find All References** highlights the variable name and leaves unrelated task text unmarked.
+- SSIS can load packages after you add an **Object** variable. Saving other variables preserves existing serialized objects.
 - **Find in Solution** finds variables in Execute SQL Task parameter and result bindings. **Problems** identifies bindings that refer to a missing variable.
 - Connect now identifies an invalid BigQuery project ID in the footer and button hints before asking for a missing credential.
 - When a failed BigQuery statement leaves a transaction in doubt, **TXN (?)** stays visible in both bars. Commit and Roll Back remain available from the indicator and command palette.
@@ -81,6 +89,10 @@
 - In SSIS Studio, the Command Palette explains when a package must be open. Execute and Stop follow the active package and whether it is running.
 - In SSIS Studio, search the Command Palette for **tab** to find commands for switching and moving tabs. Their hints now refer to tabs too.
 - **Copy as INSERT INTO** now writes BigQuery JSON, arrays, structs, intervals, geography and ranges with their types. If a nested value cannot be copied safely, Varia names the column.
+- **Copy as INSERT INTO** and **Copy as SQL IN** keep the day and month in the right order for SQL Server `datetime` and `smalldatetime`, even on a day-first connection.
+- BigQuery **Copy as INSERT INTO** and **Copy as SQL IN** now include the type of whole NUMERIC and BIGNUMERIC values outside the INT64 range.
+- BigQuery **Copy as INSERT INTO** now accepts arrays and structs with length, precision or scale on their fields.
+- **Copy as INSERT INTO** warns when SQL Server `sql_variant` values lose their original types.
 - SSIS Studio now asks before closing a solution while a package is starting. Stopping it prevents a delayed launch from running after close or leaving a package stuck at **Starting**.
 - The SSIS script editor uses the same SSIS references as **Build Script** for Tier A tasks and components. With the matching references installed, valid starter scripts and generated wrappers open without false errors and `Dts.` offers completions.
 - **Build Script** can use another installed SSIS version for a local Tier A build. **Build Output** identifies that version or names the missing installation. The project and deployment targets stay unchanged.
@@ -88,6 +100,7 @@
 - Selecting an SSISDB Operations tile clears the **Kind** filter so deployments, validations and executions can all appear in the list.
 - The SSISDB task timeline shows elapsed time in **This run** when the catalog recorded start and end events without task statistics.
 - SQL Server scripts reopened from **Query History** start in the original database. If SQL Server reports a different final database, the details show it too.
+- In **Query History**, press Enter or double-click an entry to open it in a new tab. Press Delete to remove it from history.
 - **Query History** checks the original connection and account before reopening SQL. Connections with the same display name can no longer redirect a query to a different server.
 - SQL Server error checking no longer flags names changed earlier in a migration by `sp_rename`, `ALTER SCHEMA … TRANSFER` or dynamic SQL.
 - Connecting to a server or refreshing Object Explorer no longer tries to sign in to a missing or inaccessible SSISDB for background status updates.
@@ -132,6 +145,7 @@
 - **Sensitive values shown in the Environment Matrix:** SSIS Studio showed the plain value of an environment variable when the parameter was sensitive only on the server, and the filter could find one that the matrix had masked. The value is now masked, there and in the preview in `Project.params`, when the variable, the local parameter or the deployed parameter is sensitive.
 - **Plain parameters showing a sensitive parameter's value:** In Execute Package, a parameter bound to the same environment variable as a sensitive one showed the variable's value. The value is now masked for both.
 - **Queued changes in the Environment Matrix** follow the matrix when it reloads. A change that no longer does what you queued leaves the queue instead of writing an outdated value.
+- **Select Syncable** in Environment Matrix uses deployed connection manager defaults and skips cells without values. Shared variables are created once, Apply names the packages, and generated scripts omit bindings when the variable cannot be created.
 - **SSIS Studio** keeps your solutions, pinned tabs and split editor groups if you close or reload Varia while they are reopening.
 - Closing Varia with Options or About open no longer interrupts shutdown with a JavaScript error box.
 - Closing the Options window while typing in a field no longer logs a focus error.

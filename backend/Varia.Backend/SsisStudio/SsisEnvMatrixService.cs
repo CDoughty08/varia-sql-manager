@@ -275,7 +275,8 @@ internal sealed class SsisEnvMatrixService
                         cell.IsBoundReference,
                         cell.HasVariable,
                         cell.NeedsBinding,
-                        cell.Detail)).ToList())).ToList(),
+                        cell.Detail)).ToList(),
+                    r.DeployedDesignDefaultValue)).ToList(),
                 Summary: new SsisStudioEnvMatrixSummaryDto(
                     comparison.Summary.TotalParameterRows,
                     comparison.Summary.TotalOrphanRows,
@@ -719,7 +720,9 @@ internal sealed class SsisEnvMatrixService
         // public replacement requires a new nonempty value.
         if ((op.IsWriteOnly && op.Value is null) || (op.WriteOnly && op.Value == string.Empty))
             throw new RequestException("INVALID_PARAMS", $"Operation #{index}: '{name}' requires a write-only value.");
-        return ConvertToSqlVariant(canonicalType, op.Value ?? string.Empty, name, index, op.IsWriteOnly);
+        if (op.Value is null)
+            throw new RequestException("INVALID_PARAMS", $"Operation #{index}: '{name}' requires a value.");
+        return ConvertToSqlVariant(canonicalType, op.Value, name, index, op.IsWriteOnly);
     }
 
     private const string RedactedToken = "<redacted>";

@@ -195,7 +195,10 @@ internal static partial class SsisConnectionSecretHelper
                     ? ExtractAllSecrets(attr.Value).Count > 0 : ConnectionStringSanitizer.IsSensitivePropertyName(attr.Name.LocalName)));
         foreach (var doc in connections)
         {
-            if (ExtractAllSecrets(doc.ConnectionString).Count > 0 || doc.RawObjectData?.DescendantsAndSelf().Any(HoldsValue) == true
+            if (ExtractAllSecrets(doc.ConnectionString).Count > 0
+                || doc.CreationName.Equals("HTTP", StringComparison.OrdinalIgnoreCase)
+                    && doc.ConnectionString is { Length: > 0 } url && ConnectionStringSanitizer.StripSensitiveKeys(url).Length == 0
+                || doc.RawObjectData?.DescendantsAndSelf().Any(HoldsValue) == true
                 || doc.UnknownElements.Any(root => root.DescendantsAndSelf().Any(HoldsValue)))
                 yield return $"{relativePath} — {doc.ObjectName}";
         }
@@ -603,7 +606,8 @@ internal static class SsisConnectionProjectIo
             SecretSlotOwnerId: ownerId,
             PropertyExpressions: expressions,
             RelativePath: relativePath,
-            FileSha256: fileSha256);
+            FileSha256: fileSha256,
+            HttpServerUserName: doc.HttpServerUserName);
     }
 
     public static void ValidateExpressions(IReadOnlyList<SsisStudioPropertyExpressionDto>? expressions)
@@ -1057,6 +1061,8 @@ internal sealed class SaveConnectionHandler(SsisStudioWorkspaceState state) : IS
         if (safeName.Contains('/'))
             throw new RequestException("INVALID_PARAMS", "Connection manager name must be a single name without path separators.");
 
+        if (args.HttpServerUserName is not null)
+            SsisStudioLimits.RequireBounded(args.HttpServerUserName, nameof(args.HttpServerUserName), 512, allowEmpty: true);
         // Always strip sensitive keys from the incoming connection string; passwords enter strictly via write-only setSecret.
         var sanitizedIncoming = ConnectionStringSanitizer.StripSensitiveKeys(args.ConnectionString);
 
@@ -1185,6 +1191,7 @@ internal sealed class SaveConnectionHandler(SsisStudioWorkspaceState state) : IS
         updatedDoc.Description = string.IsNullOrWhiteSpace(args.Description) ? null : args.Description;
         updatedDoc.DelayValidation = args.DelayValidation;
         updatedDoc.RetainSameConnection = args.RetainSameConnection;
+        updatedDoc.HttpServerUserName = args.HttpServerUserName ?? updatedDoc.HttpServerUserName;
         updatedDoc.ConnectionString = encryptConmgrOnDisk
             ? SsisConnectionSecretHelper.MergePassword(sanitizedIncoming, effectivePassword)
             : sanitizedIncoming;
@@ -1266,6 +1273,7 @@ internal sealed class SaveConnectionHandler(SsisStudioWorkspaceState state) : IS
         doc.Description = string.IsNullOrWhiteSpace(args.Description) ? null : args.Description;
         doc.DelayValidation = args.DelayValidation;
         doc.RetainSameConnection = args.RetainSameConnection;
+        doc.HttpServerUserName = args.HttpServerUserName ?? doc.HttpServerUserName;
         doc.ConnectionString = encryptOnDisk
             ? SsisConnectionSecretHelper.MergePassword(sanitizedIncoming, effectivePassword)
             : sanitizedIncoming;
@@ -1279,6 +1287,35 @@ internal sealed class SaveConnectionHandler(SsisStudioWorkspaceState state) : IS
         return doc;
     }
 
+    private static void ValidateConnectionLayout(SsisStudioSaveConnectionArgs args, ConnectionManagerDocument? existingDoc)
+    {
+        var creation = args.CreationName.Trim().ToUpperInvariant();
+        var oldCreation = existingDoc?.CreationName.ToUpperInvariant();
+        if (existingDoc is not null && oldCreation != creation && (creation is "HTTP" or "SMTP" || oldCreation is "HTTP" or "SMTP"))
+            throw new RequestException("INVALID_PARAMS", "Create a new connection manager to switch to or from HTTP or SMTP.");
+
+        // Preserve custom providers with a known, editable ConnectionString element.
+        // Never invent that layout for a provider whose format we do not know.
+        var raw = existingDoc?.RawObjectData;
+        var generic = raw?.Element(SsisNamespaces.Dts + "ConnectionManager");
+        var nativeMail = creation == "SMTP" && raw?.Element("SmtpConnectionManager") is not null;
+        var supported = creation is "HTTP" or "SMTP"
+            || creation.Split(':')[0] is "OLEDB" or "ADO.NET" or "FILE" or "MULTIFILE" or "FLATFILE" or "EXCEL"
+            || oldCreation == creation && generic?.Attribute(SsisNamespaces.Dts + "ConnectionString") is not null;
+        if (!supported || raw is not null && (generic is null && !nativeMail || raw.Elements().Skip(1).Any()))
+            throw new RequestException("INVALID_PARAMS", "This connection manager type or XML layout cannot be saved here. Edit it in Visual Studio.");
+
+        if (creation != "HTTP" && args.HttpServerUserName is not null)
+            throw new RequestException("INVALID_PARAMS", "A server user name is only supported for HTTP.");
+        if (creation == "HTTP" && !ConnectionStringSanitizer.IsPublicHttpUrl(args.ConnectionString))
+            throw new RequestException("INVALID_PARAMS", "Enter an HTTP or HTTPS URL without embedded credentials.");
+        if (creation == "SMTP" && !ConnectionStringSanitizer.SplitSegments(args.ConnectionString).Any(segment =>
+                ConnectionStringSanitizer.TryParseSegment(segment, out var key, out var value, out _)
+                && key.Equals("SmtpServer", StringComparison.OrdinalIgnoreCase)
+                && !string.IsNullOrWhiteSpace(value) && value.IndexOfAny([';', '=', '"', '\'']) < 0))
+            throw new RequestException("INVALID_PARAMS", "Enter the SMTP server name.");
+    }
+
     private string? ResolveEffectivePassword(
         SsisStudioSaveConnectionArgs args,
         string scope,
@@ -1286,6 +1323,15 @@ internal sealed class SaveConnectionHandler(SsisStudioWorkspaceState state) : IS
         ConnectionManagerDocument? existingDoc,
         string? packageRelativePath)
     {
+        ValidateConnectionLayout(args, existingDoc);
+        if (args.CreationName.Trim().ToUpperInvariant() is "HTTP" or "SMTP")
+        {
+            // A SQL Password keyword is not a supported credential format for either provider.
+            if (args.ClearPassword == true || !string.IsNullOrEmpty(args.SecretSlotOwnerId))
+                throw new RequestException("INVALID_PARAMS", "This editor cannot set passwords for HTTP or SMTP. Configure credentials in Visual Studio.");
+            return null;
+        }
+
         var canonicalOwnerId = SsisConnectionSecretHelper.SecretSlotOwnerId(scope, dtsId, packageRelativePath);
         if (args.ClearPassword == true)
         {

@@ -1234,7 +1234,7 @@ The profile summary shows bytes scanned and, when reported, bytes billed for the
 | `LEGACY_SQL` | `#legacySQL` before any statement | "Varia runs GoogleSQL only." |
 | `NOT_FOUND` | `notFound`, HTTP 404 | Google's text, and to check the project id |
 | `BACKEND_ERROR` | HTTP 5xx, `backendError`, `internalError` | Try again |
-| `CONNECTION_LOST` | Google cannot be reached | Check the network connection and proxy settings |
+| `CONNECTION_LOST` | Google cannot be reached | Check the network connection, then the BigQuery route, bypass list and proxy sign-in in **Environment › Network** |
 | `TIMEOUT` | Connect's or a pre-connect method's budget passed, or a job BigQuery stopped at its timeout | Try again |
 | `SQL_ERROR` | `invalidQuery`, or a job error with no other row | BigQuery's text, with its line and column |
 | `LOCATION_MISMATCH` | A query's dataset or a `bigquery.copyToTable` destination dataset is in another location | Names both locations |

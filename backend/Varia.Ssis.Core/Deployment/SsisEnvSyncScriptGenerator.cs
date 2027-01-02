@@ -258,7 +258,13 @@ public static class SsisEnvSyncScriptGenerator
             return false;
         }
 
-        var value = rawValue ?? string.Empty;
+        if (rawValue is null)
+        {
+            errorCode = "MISSING_VALUE";
+            errorMessage = $"A value is required for '{canonical}'.";
+            return false;
+        }
+        var value = rawValue;
         if (value.Contains('\0'))
         {
             errorCode = "INVALID_VALUE";
@@ -443,6 +449,11 @@ public static class SsisEnvSyncScriptGenerator
             return new SsisEnvSyncScriptResult(string.Empty, 0, 0, warnings, refusals);
         }
 
+        // Bindings are project-wide. Every selected environment's Create for that name must
+        // precede the Bind and be executable, including when multiple packages share a variable.
+        var pendingCreates = operations.Select((operation, index) => (operation, index))
+            .Where(pair => pair.operation.Kind == SsisEnvSyncOpKind.CreateVariable)
+            .ToDictionary(pair => pair.index, pair => pair.operation.VariableName);
         for (var i = 0; i < operations.Count; i++)
         {
             var op = operations[i];
@@ -604,6 +615,7 @@ public static class SsisEnvSyncScriptGenerator
                         + $"@sensitive = 0, "
                         + $"@value = {varToken}, "
                         + $"@description = {descArg};");
+                    pendingCreates.Remove(i);
                     break;
                 }
 
@@ -675,6 +687,12 @@ public static class SsisEnvSyncScriptGenerator
                     if (!ValidateIdentifier(refVar, MaxIdentifierChars))
                     {
                         refusals.Add(new SsisEnvSyncRefusal(i, "INVALID_VARIABLE", "Referenced environment variable name must be 1..128 characters with no NUL."));
+                        continue;
+                    }
+                    if (pendingCreates.Values.Contains(refVar, StringComparer.OrdinalIgnoreCase))
+                    {
+                        refusals.Add(new SsisEnvSyncRefusal(i, "CREATE_REQUIRED",
+                            $"{op.ObjectName ?? op.ProjectName}.{op.ParameterName} cannot bind to '{refVar}' because its Create was omitted or is still pending."));
                         continue;
                     }
 
@@ -777,6 +795,14 @@ public static class SsisEnvSyncScriptGenerator
         sb.Append($"USE {QuoteIdentifier(db)};\n");
         sb.Append("GO\n");
         sb.Append("SET NOCOUNT ON;\n");
+        foreach (var refusal in refusals)
+        {
+            var op = operations[refusal.OperationIndex];
+            var target = op.ParameterName is not null
+                ? $"{op.ObjectName ?? op.ProjectName}.{op.ParameterName}"
+                : $"{op.FolderName}/{op.EnvironmentName}/{op.VariableName}";
+            sb.Append(CommentBlock($"Skipped {op.Kind} for {target} ({refusal.Code}).")).Append('\n');
+        }
         foreach (var stmt in statements)
         {
             sb.Append('\n');
