@@ -114,68 +114,38 @@ export function registerSsisDataViewerFindHandler(
   }
 }
 
+/** Dockview can keep a grid mounted behind another tab. Only a visible viewer can take Find. */
+function canFind(entry: DataViewerFindEntry): boolean {
+  const grid = entry.element
+  return !entryWindow(entry)?.closed && (!grid || (grid.isConnected && !grid.closest('[hidden]')
+    && grid.checkVisibility?.({ visibilityProperty: true }) !== false))
+}
+
+export function hasSsisDataViewerFindHandler(): boolean {
+  return dataViewerFindEntries.some(canFind)
+}
+
 export function triggerSsisDataViewerFind(packageId?: string): void {
-  if (dataViewerFindEntries.length === 0) return
+  const viewers = dataViewerFindEntries.filter(canFind)
+  if (!viewers.length) return
   const activeWin = windows.active?.() ?? (typeof window !== 'undefined' ? window : undefined)
+  const forPackage = (id: string, win?: Window) =>
+    viewers.findLast(entry => entry.packageId === id && entryWindow(entry) === win)
+    ?? viewers.findLast(entry => entry.packageId === id)
 
   if (packageId) {
-    for (let i = dataViewerFindEntries.length - 1; i >= 0; i--) {
-      const entry = dataViewerFindEntries[i]!
-      if (entry.packageId === packageId && entryWindow(entry) === activeWin) {
-        entry.handler()
-        return
-      }
-    }
-    for (let i = dataViewerFindEntries.length - 1; i >= 0; i--) {
-      const entry = dataViewerFindEntries[i]!
-      if (entry.packageId === packageId) {
-        entry.handler()
-        return
-      }
-    }
+    forPackage(packageId, activeWin)?.handler()
     return
   }
 
   const activeEl = windows.activeElement?.() ?? (typeof document !== 'undefined' ? document.activeElement : null)
-  if (isElement(activeEl)) {
-    const focusedWin = windowOf(activeEl)
-    const focusedPkgId = activeEl.closest('[data-ssis-package-id]')?.getAttribute('data-ssis-package-id') ?? undefined
-    if (focusedPkgId) {
-      for (let i = dataViewerFindEntries.length - 1; i >= 0; i--) {
-        const entry = dataViewerFindEntries[i]!
-        if (entry.packageId === focusedPkgId && entryWindow(entry) === focusedWin) {
-          entry.handler()
-          return
-        }
-      }
-      for (let i = dataViewerFindEntries.length - 1; i >= 0; i--) {
-        const entry = dataViewerFindEntries[i]!
-        if (entry.packageId === focusedPkgId) {
-          entry.handler()
-          return
-        }
-      }
-    }
-    for (let i = dataViewerFindEntries.length - 1; i >= 0; i--) {
-      const entry = dataViewerFindEntries[i]!
-      if (entryWindow(entry) === focusedWin) {
-        entry.handler()
-        return
-      }
-    }
-  }
-
-  if (activeWin) {
-    for (let i = dataViewerFindEntries.length - 1; i >= 0; i--) {
-      const entry = dataViewerFindEntries[i]!
-      if (entryWindow(entry) === activeWin) {
-        entry.handler()
-        return
-      }
-    }
-  }
-
-  dataViewerFindEntries[dataViewerFindEntries.length - 1]?.handler()
+  const focusedWin = isElement(activeEl) ? windowOf(activeEl) : undefined
+  const focusedPkgId = activeEl?.closest('[data-ssis-package-id]')?.getAttribute('data-ssis-package-id')
+  const target = (focusedPkgId ? forPackage(focusedPkgId, focusedWin) : undefined)
+    ?? (focusedWin ? viewers.findLast(entry => entryWindow(entry) === focusedWin) : undefined)
+    ?? (activeWin ? viewers.findLast(entry => entryWindow(entry) === activeWin) : undefined)
+    ?? viewers.at(-1)
+  target?.handler()
 }
 
 let activeController: SsisCanvasCommandHandler | undefined

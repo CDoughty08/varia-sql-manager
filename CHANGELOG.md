@@ -96,6 +96,8 @@
 - SSIS Studio saves Foreach File, ADO and Nodelist settings in the format SSIS expects. To repair a loop saved by an earlier version, open it, choose **Apply Changes** and save the package.
 - SSIS Studio now reads and saves the transaction isolation level that SSIS uses for tasks and containers.
 - Editing a Foreach variable mapping keeps Data Lake Storage Gen2 and other custom enumerators intact.
+- When SSIS packages are side by side, each Run Bar shows the target and portability results for its own solution.
+- **Find in Live Data Viewer** stays disabled in the Command Palette until a viewer grid is open.
 - Returning to the main window after moving or restoring a query window lets you type in the visible query again. In SSIS Studio, focus follows you from the Start Page to Overview and into the package canvas.
 - Environment Matrix now uses each server’s parameter sensitivity when creating an SSISDB variable. Masked values stay hidden, and Apply warns when a replacement will be public.
 - In SSIS **Compare With**, typing a number and pressing Enter selects that execution ID, even when a different run’s date or duration contains the number.

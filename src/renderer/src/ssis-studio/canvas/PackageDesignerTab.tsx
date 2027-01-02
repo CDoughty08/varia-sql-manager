@@ -31,6 +31,7 @@ import { isBigQueryConnection, isLiveConnection } from '../../services/connectio
 import {
   activeWorkspacesFromSnapshot,
   blueprintsForSolution,
+  executionTargetsForSolution,
   projectByIdInWorkspaces,
   sharedScriptsForSolution,
   solutionForPackage,
@@ -379,7 +380,8 @@ export default function PackageDesignerTab({
   const attachedViewersSlice = useServiceSelector(ssisStudio, s => s.attachedViewersByPackage[packageId])
   const liveViewersSlice = useServiceSelector(ssisStudio, s => s.liveViewersByPackage[packageId])
   const diagState = useServiceSelector(ssisStudio, s => s.diagnosticsByPackage[packageId])
-  const executionTargets = useServiceSelector(ssisStudio, s => s.executionTargets)
+  const allTargets = useServiceSelector(ssisStudio, s => s.executionTargets)
+  const executionTargets = useMemo(() => executionTargetsForSolution(allTargets, solutionId), [allTargets, solutionId])
   const remoteHosts = useServiceSelector(ssisStudio, s => s.remoteHosts)
   const perfSnapshot = useServiceSelector(ssisStudio, s => s.perfByPackage[packageId] ?? null)
   const heatMapEnabled = useServiceSelector(ssisStudio, s => s.heatMapEnabledByPackage[packageId] === true)
@@ -2359,16 +2361,16 @@ export default function PackageDesignerTab({
   const handleSelectExecutionTarget = useCallback((targetId: string) => {
     void ssisStudio.selectExecutionTarget(targetId, packageId).then(selected => {
       if (selected && mountedRef.current) {
-        const latestTargets = ssisStudio.getSnapshot().executionTargets
-        lastPortabilityTargetRef.current = `${targetId}:${latestTargets?.resolvedTargetId ?? ''}`
-        schedulePortabilityAnalyze(targetId, 0)
+        const latestTargets = executionTargetsForSolution(selected, solutionId)
+        lastPortabilityTargetRef.current = `${latestTargets?.selectedTargetId ?? targetId}:${latestTargets?.resolvedTargetId ?? ''}`
+        schedulePortabilityAnalyze(latestTargets?.selectedTargetId ?? targetId, 0)
       }
     }).catch(err => {
       if (mountedRef.current) {
         setSaveError(err instanceof Error ? err.message : 'Could not switch SSIS execution target.')
       }
     })
-  }, [ssisStudio, schedulePortabilityAnalyze, packageId])
+  }, [ssisStudio, schedulePortabilityAnalyze, packageId, solutionId])
 
   const handleRefreshExecutionTargets = useCallback(() => {
     void ssisStudio.refreshExecutionTargets(true).then(() => {
