@@ -91,6 +91,10 @@
 - Editing a Foreach variable mapping keeps Data Lake Storage Gen2 and other custom enumerators intact.
 - Returning to the main window after moving or restoring a query window lets you type in the visible query again. In SSIS Studio, focus follows you from the Start Page to Overview and into the package canvas.
 - Environment Matrix now uses each server’s parameter sensitivity when creating an SSISDB variable. Masked values stay hidden, and Apply warns when a replacement will be public.
+- In SSIS **Compare With**, typing a number and pressing Enter selects that execution ID, even when a different run’s date or duration contains the number.
+- SSIS task times under a minute show tenths of a second. Tasks shorter than a tenth show milliseconds.
+- After scrolling an SSIS run page, moving the pointer over the same bar brings its run card back.
+- **Execute Package** shows the design default for optional environment-bound parameters when you leave the environment unselected.
 - In SSISDB **Add Variable**, turning **Sensitive** on and off keeps an unchanged Boolean choice. After editing the masked value, choose **True** or **False** again before creating a public variable.
 - SSIS Studio now saves **Encrypt Connection (TLS)** and **Trust Server Certificate** with the names SQL Server’s OLE DB driver reads. Reopen and save older OLE DB connection managers to apply their settings.
 - SSIS Studio names the connections that would lose saved passwords and asks before saving. When you enable project password encryption, you can include connection passwords entered this session.
