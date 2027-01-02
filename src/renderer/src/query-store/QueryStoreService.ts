@@ -127,7 +127,7 @@ export interface QueryStoreBackendApi {
 }
 
 export interface QueryStoreServiceDeps {
-  readonly documents: Pick<DocumentService, 'openCustom' | 'activate' | 'close' | 'newQuery' | 'focusActive' | 'registerProvider'> & Partial<Pick<DocumentService, 'get' | 'subscribe'>>
+  readonly documents: Pick<DocumentService, 'openCustom' | 'activate' | 'close' | 'newQuery' | 'focusActive' | 'registerProvider'> & Partial<Pick<DocumentService, 'get' | 'subscribe' | 'update'>>
   readonly connections: Pick<ConnectionService, 'getSnapshot'> & Partial<Pick<ConnectionService, 'subscribe'>>
   /** A live connection's durable target: what lets a page follow its server to a new connection. */
   readonly targetIdOf: FollowingDocumentTargetOptions['targetIdOf']
@@ -503,6 +503,25 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
     return isProductionTarget(conn?.environment ?? doc.environment)
   }
 
+  /** Keep the dashboard's choices, but invalidate old reads, cached plans and scripts before refreshing live tabs. */
+  databaseRenamed(connections: ReadonlySet<string>, database: string, newName: string): void {
+    let changed = false
+    for (const [id, doc] of this.docs) {
+      if (!connections.has(doc.connectionId) || doc.database !== database) continue
+      this.docs.set(id, { ...this.detach(doc), database: newName })
+      this.deps.documents.update?.(id, { database: newName, name: queryStoreTitle(doc.serverLabel, newName) })
+      changed = true
+    }
+    // Plan comparisons keep the provenance of the captured XML. Their live tab context follows the database.
+    for (const [id, comparison] of this.comparisons) {
+      if (!connections.has(comparison.connectionId) || comparison.database !== database) continue
+      this.comparisons.set(id, { ...comparison, database: newName })
+      this.deps.documents.update?.(id, { database: newName })
+      changed = true
+    }
+    if (changed) { this.emit(); this.syncConnections() }
+  }
+
   /** A reconnect moved a page's tab to a new connection of its server: read from that one. The rest is as after a loss. */
   private followTabs(): void {
     if (this.disposed) return
@@ -720,7 +739,7 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
     if (!doc || doc.disconnected) return
     await this.loadOverview(documentId)
     const latest = this.docs.get(documentId)
-    if (!latest || latest.disconnected || latest.overviewError || latest.options?.actualState === 0) return
+    if (!latest || latest.disconnected || latest.database !== doc.database || latest.overviewError || latest.options?.actualState === 0) return
     if (latest.view !== 'overview') await this.loadRanked(documentId)
     else if (latest.selectedQueryId !== undefined) await this.loadDetail(documentId, latest.selectedQueryId)
   }

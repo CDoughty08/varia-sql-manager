@@ -3,6 +3,7 @@
 // connection to that server that was opened in the database (SqlService.DatabaseChanged): those the describe names, by the
 // server's own name (another alias of one instance included), and those opened under the same server name, lost ones included.
 import type { DatabaseIdentity } from '../../../shared/actions/schema'
+import type { ObjectRef } from '../../../shared/explorer/refs'
 import { isQueryDocument } from '../documents'
 import { onUnexpectedError } from '../core/errors'
 import type { ExternalStore } from '../core/types'
@@ -17,6 +18,7 @@ export const ownTabReads = 16
 /** Varia's query windows in a database: how many hold a session there, and the names of those with an open transaction. */
 export interface OwnTabs { readonly count: number; readonly withTransactions: readonly string[] }
 export interface DatabaseRenameHooks {
+  tableRenamed?(connectionId: string, table: ObjectRef, newName: string): void
   /** Recheck the actual sessions after a database action may have dropped connections, including a partial failure. */
   recheckSessions(connectionId: string, database: string, connections?: readonly string[], transactionTabs?: readonly string[]): void
   /** The query windows with a session in the database, through any connection to the connection's server (`connections`: the describe's). */
@@ -33,7 +35,10 @@ export interface DatabaseRenameHookOptions {
   readonly queries: Pick<QueryService, 'getSnapshot' | 'transactionState' | 'inspectTransaction'>
   readonly connections: ExternalStore<readonly LiveConnection[]> & Pick<ConnectionService, 'rehome'>
   readonly targets: Pick<TargetService, 'changeDatabase'>
-  readonly followers?: readonly { databaseRenamed(connections: ReadonlySet<string>, database: string, newName: string): void }[]
+  readonly followers?: readonly {
+    databaseRenamed(connections: ReadonlySet<string>, database: string, newName: string): void
+    tableRenamed?(connections: ReadonlySet<string>, table: ObjectRef, newName: string): void
+  }[]
   readonly properties: { databaseRenamed(connectionId: string, database: string, newName: string, connections?: readonly string[], identity?: DatabaseIdentity): void }
 }
 
@@ -95,6 +100,10 @@ export function databaseRenameHooks(options: DatabaseRenameHookOptions): Databas
         try { const state = await options.queries.transactionState(tab.id); return state.transactions > 0 || state.unchecked ? [tab.name] : [] } catch { return [tab.name] }
       }))
       return { count: activeTabs.length, withTransactions: found.flat() }
+    },
+    tableRenamed(connectionId, table, newName) {
+      const ids = sameServer(connectionId, [])
+      for (const follower of options.followers ?? []) follower.tableRenamed?.(ids, table, newName)
     },
     renamed(connectionId, database, newName, connections = [], identity) {
       const ids = sameServer(connectionId, connections)
