@@ -209,6 +209,12 @@ describe('WorkbenchEditorArea, GenericDocumentTab, and EditorPopoutCoordinator',
     expect(dvTabs[1].querySelector('.tab-metadata')?.textContent).toBe('SalesEtl')
     expect(dvTabs[1].title).toContain('Env Matrix — SalesEtl')
     expect(dvTabs[0].getAttribute('aria-description')).toBe('Solution A package')
+    f.focused.length = 0
+    await act(async () => {
+      dvTabs[0].dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0 }))
+      dvTabs[0].dispatchEvent(new MouseEvent('click', { bubbles: true, button: 0, detail: 1 }))
+    })
+    expect(f.focused.at(-1)).toBe('pkg-1')
     expect(host.querySelector<HTMLElement>('[data-tab-id="pkg-1"]')?.style.getPropertyValue('--tab-accent')).toBe('#3b82f6')
 
     // Close first tab -> single remaining tab STILL shows its header and close button (never hidden).
@@ -425,6 +431,33 @@ describe('WorkbenchEditorArea, GenericDocumentTab, and EditorPopoutCoordinator',
     })
     expect(f.editorGroups.groupOf('new')?.id).toBe(expected.id)
     expect(controller.popoutCoordinator.ownerOf('new')).toBe(expected.windowId)
+  })
+
+  it('returns focus from an unmoved tab on Escape unless another control took it', async () => {
+    const f = createAdapterFixture('sql', [makeDoc('q1', 'First.sql')])
+    cleanups.push(() => { f.editorGroups.dispose(); f.fx.dispose() })
+    const controller = new EditorAreaController(f.workbench, f.adapter)
+    const frames: FrameRequestCallback[] = []
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation(frame => frames.push(frame))
+    const draw = () => act(async () => { for (const frame of frames.splice(0)) frame(performance.now()) })
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, { workbench: f.workbench, children: createElement(WorkbenchEditorArea, { adapter: f.adapter, controller }) }))
+    })
+    await draw()
+    const pane = controller.paneFor(undefined)!
+    const tab = host.querySelector<HTMLElement>('.dv-tab')!
+    const input = document.createElement('input')
+    host.append(input)
+    for (const when of ['before', 'after', 'never']) {
+      tab.focus()
+      f.focused.length = 0
+      pane.guides['start'](pane.api.getPanel('q1')!, new PointerEvent('pointerdown', { pointerId: 1 }))
+      if (when === 'before') input.focus()
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      if (when === 'after') input.focus()
+      await draw()
+      expect(f.focused).toEqual(when === 'never' ? ['q1'] : [])
+    }
   })
 
   it('moves the keyboard to the empty area\'s first action when the last tab closes under it, and leaves it alone otherwise', async () => {
