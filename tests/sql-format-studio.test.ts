@@ -1120,6 +1120,62 @@ describe('SqlFormattingPreview & SqlFormattingStudio UI invariants (H1, M1, M5, 
     }
   })
 
+  it('keeps the old base when a stale choice would close a cycle through a pending profile', async () => {
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const root = createRoot(host)
+    const previous = window.varia
+    const profile = (id: string, base = 'varia-calm'): SqlFormatProfile => ({ id, name: id, extends: base, baseVersion: 1, overrides: {} })
+    let customProfiles = [profile('alpha'), profile('beta'), profile('gamma', 'beta'), profile('other'), profile('broken', 'missing')]
+    const state = () => ({ ok: true, value: { builtInProfiles: BUILT_IN_FORMAT_PROFILES, customProfiles, defaults: { ...defaultScopedDefaults, global: 'beta' } } })
+    let finish!: () => void
+    const pending = new Promise<void>(resolve => { finish = resolve })
+    const saveProfile = vi.fn(async (saved: SqlFormatProfile) => {
+      await pending
+      customProfiles = customProfiles.map(p => p.id === saved.id ? saved : p)
+      return state()
+    })
+    ;(window as unknown as { varia: unknown }).varia = {
+      formatSql: async () => ({ ok: true, value: makeFormatResult('SELECT 1;') }),
+      formattingProfiles: { listState: async () => state(), saveProfile }
+    }
+    const choose = (select: HTMLSelectElement, id: string) => act(async () => {
+      select.value = id
+      select.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    try {
+      await act(async () => { root.render(createElement(SqlFormattingStudio, { draft: defaultSettings })) })
+      const selected = host.querySelector<HTMLSelectElement>('#sql-fmt-profile-select')!
+      const base = host.querySelector<HTMLSelectElement>('#sql-fmt-extends-select')!
+      expect(selected.value).toBe('beta')
+      await choose(base, 'alpha')
+      await choose(selected, 'alpha')
+      const choices = [...base.options].map(option => option.value)
+      expect(choices).toContain('other')
+      for (const id of ['alpha', 'beta', 'gamma', 'broken']) expect(choices).not.toContain(id)
+      // Simulate a choice from before the first change. The save path must reject it independently.
+      const stale = document.createElement('option')
+      stale.value = 'beta'
+      base.append(stale)
+      await choose(base, 'beta')
+      expect(host.querySelector('.sql-fmt-feedback-text [role="alert"]')?.textContent).toContain('Circular')
+      expect(base.value).toBe('varia-calm')
+      await act(async () => { finish() })
+      expect(saveProfile).toHaveBeenCalledTimes(1)
+      expect(base.value).toBe('varia-calm')
+      await choose(selected, 'broken')
+      expect(host.textContent).toContain('Invalid base profile')
+      await choose(base, 'other')
+      expect(saveProfile).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'broken', extends: 'other' }))
+      expect(base.value).toBe('other')
+    } finally {
+      finish()
+      await act(async () => { root.unmount() })
+      host.remove()
+      ;(window as unknown as { varia: unknown }).varia = previous
+    }
+  })
+
   it.each(['varia-calm', 'mine'])('queues a keyword edit and an immediate split on the same %s profile (UI-656)', async global => {
     const host = document.createElement('div')
     document.body.appendChild(host)

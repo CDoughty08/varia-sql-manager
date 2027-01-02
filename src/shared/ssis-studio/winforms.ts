@@ -153,6 +153,7 @@ export interface SsisStudioWinFormsMainMethods {
       readonly cleanGitMode: boolean
       readonly packageXml: string
       readonly fileSha256?: string
+      readonly requiresIsolatedWindowsHost?: boolean
     }
   }
   'ssisStudio.applyPackageXml': {

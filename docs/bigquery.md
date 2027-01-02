@@ -367,6 +367,8 @@ refused, or whose request never left the machine, holds nothing; nor does one cu
   could not all be listed or a finished job's statements could not all be read. When the transaction state is unknown,
   the query bar and status bar show **TXN (?)**. Open the indicator or command palette to commit or roll back
   once the query stops. A Read-Only tab allows only a rollback.
+  The idle warning still applies while the state is unknown. A successful new `BEGIN TRANSACTION` starts
+  the displayed age and the warning interval over, even if the previous transaction was uncertain.
   `QueryResult` carries `{ tranCount, tranState, xactState, tranOpenedAt }` from `BigQueryTabSession.Transaction`, and `query.session.state` answers from this, with no request to BigQuery: open is
   `{ transactionCount: 1, checked: true }` (plus `xactState` when `inspectXactState: true`), unknown or a stopped job not yet DONE is `checked: false`, and a running query
   answers `SESSION_BUSY`. `query.transactionAction` runs `BigQuerySql.Commit` (`COMMIT TRANSACTION`) or `BigQuerySql.Rollback` (`ROLLBACK TRANSACTION`) serialized through `BigQueryTabSession.Queue` (guarded against `Active`, `HoldsJob`, and `Tail`, and rejecting nested `commitAll` with `INVALID_PARAMS`).

@@ -1321,6 +1321,11 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     restoring focus on close only when the dialog was foreground). `ComponentIconExtractor` reads registered component icons strictly at runtime
     in memory from installed assemblies and native DLL resources (never bundled into Varia), normalizing them to bounded PNG
     data URIs with instant fallback to Calm Pro icons.
+    For Local Windows Run, the backend marks standalone XML and project streams that contain scripts, Execute Package
+    tasks or whole packages protected by DPAPI. Main pins those runs to a disposable child supervisor from probe
+    through staging, execution and cancellation. The parent stops outstanding children on reset and shutdown.
+    This keeps ManagedDTS’s process-wide script cache and settings out of subsequent runs while preserving shared
+    host reuse for inspected script-free snapshots.
   - **Linked Shared Scripts, Blueprints & Schema Propagation.** `VariaLayoutSidecar` keeps `schemaVersion = 1` with
     additive optional fields (`IsLinked`, binding maps, `BlueprintInstances`). `SharedScriptIndex` scans bounded
     `shared-scripts/` and `scripts/_shared/` folders and `.varia/*.varia.json` sidecars under `SsisPathGuard` containment;

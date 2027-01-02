@@ -13,6 +13,8 @@ const stages = new Map()
 const committedStages = new Map()
 const abortedIds = []
 const activeExecutions = new Map()
+const loadedScripts = new Map()
+const initialDirectory = process.cwd()
 let activeWinFormsSessionId = null
 let mockClipboardText = 'SELECT 1 AS MockRemoteClip'
 let generation = 0
@@ -345,6 +347,27 @@ function handleRequest(id, envelope) {
         ssisHostPid: process.pid,
         skippedExecutableIds: skipped
       })
+
+      if (mode === 'script-runtime') {
+        // Model ManagedDTS loading the first assembly under a project name for this process.
+        // The fixture uses short action names as the decoded contents of its fake assemblies.
+        const script = /<ScriptProject Name="([^"]+)"><BinaryItem>([^<]+)<\/BinaryItem>/.exec(xml)
+        if (script && !loadedScripts.has(script[1])) loadedScripts.set(script[1], Buffer.from(script[2], 'base64').toString())
+        const action = script && loadedScripts.get(script[1])
+        const dirty = process.env.VARIA_MOCK_SCRIPT_STATE === 'dirty' || process.cwd() !== initialDirectory
+        if (action === 'Mutate') {
+          process.env.VARIA_MOCK_SCRIPT_STATE = 'dirty'
+          process.chdir('tests')
+        }
+        const failed = action === 'Failure' || dirty
+        activeExecutions.delete(runId)
+        respondOk(id, {
+          ok: !failed, status: failed ? 'failed' : 'succeeded', elapsedMs: 1, ssisHostPid: process.pid,
+          errorCount: failed ? 1 : 0, warningCount: 0, droppedEvents: 0, skippedExecutableIds: skipped,
+          message: dirty ? 'Inherited script state' : action || 'No script'
+        })
+        return
+      }
 
       const runTasks = () => {
         if (state.cancelled) return
