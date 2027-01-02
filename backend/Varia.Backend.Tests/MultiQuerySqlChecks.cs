@@ -518,6 +518,18 @@ internal static class MultiQuerySqlChecks
             "Azure SQL Managed Instance (Major 12, EngineEdition 8) uses CURRENT_TRANSACTION_ID()");
 
         // 8. Transaction probe schema & SHOWPLAN / NOEXEC guard (must never throw InvalidCastException).
+        await using (var rows = new FakeProbeReader([typeof(short), typeof(int), typeof(long), typeof(int)],
+            [[(short)0, 0, null, 1], [(short)1, 1, null, 1], [(short)1, 1, 42L, 0]]))
+        {
+            check(rows.Read() && SqlServerMultiRunner.ReadFailedBatchProbe(rows, true) is
+                ({ Valid: true, XactState: 0, TranCount: 0, TransactionId: null }, true),
+                "a rolled-back transaction needs no ID to preserve the observed XACT_ABORT option");
+            check(rows.Read() && !SqlServerMultiRunner.ReadFailedBatchProbe(rows, true).Probe.Valid,
+                "an open transaction still requires an ID");
+            check(rows.Read() && SqlServerMultiRunner.ReadFailedBatchProbe(rows, true) is
+                ({ Valid: true, TransactionId: 42 }, false), "the probe preserves the live ID and XACT_ABORT OFF");
+        }
+
         await using (var ok3 = new FakeProbeReader([typeof(short), typeof(int), typeof(long)], [[(short)1, 1, 987654321L]]))
         {
             var probe = await SqlServerMultiRunner.ReadTransactionProbeAsync(ok3, expectTransactionId: true, CancellationToken.None);
@@ -1257,7 +1269,7 @@ internal static class MultiQuerySqlChecks
             lateRun.Cancel();
             var allFailed = new[] { new MultiTargetOutcome("f1", Providers.SqlServer, "S1", "failed", 0, 1, 0, 1, [], Error: new("SQL_ERROR", "err")) };
             var allTimedOut = new[] { new MultiTargetOutcome("t1", Providers.SqlServer, "S1", "timedOut", 0, 1, 0, 1, [], Error: new("TIMEOUT", "to")) };
-            var uncertain = allFailed[0] with { Error = new("CANCEL_UNCONFIRMED", SqlBatchStop.Unconfirmed) };
+            var uncertain = allFailed[0] with { Error = new("CANCEL_UNCONFIRMED", "Unconfirmed cancellation.") };
             var stopped = allTimedOut[0] with { Status = "cancelled", Error = new("CANCELLED", "stopped") };
             check(MultiQueryCoordinator.ComputeOverallStatus("fireAndForget", [uncertain, stopped], lateRun) == "failed"
                 && MultiQueryCoordinator.ComputeOverallStatus("crossEngineReadOnly", [uncertain, allTimedOut[0]], lateRun) == "failed",
@@ -1357,17 +1369,20 @@ internal static class MultiQuerySqlChecks
             check(preRes.Result.Outcome.Status == "cancelled" && notConnRes.Result.Outcome.Status == "failed" && sqlRunner.ActiveEphemeralConnections == 0,
                 $"SqlServerMultiRunner ActiveEphemeralConnections returns to 0 on cancel/NOT_CONNECTED (active={sqlRunner.ActiveEphemeralConnections})");
 
-            // - EvaluateTransactionProbeUncertainty decision matrix
+            // Stop and a peer's failure both send attention before the commit barrier.
             var txValidSame = new TransactionProbeResult(true, 1, 1, 42);
             var txReplaced = new TransactionProbeResult(true, 1, 1, 99);
             var txZero = new TransactionProbeResult(true, 0, 0, null);
-            check(!SqlServerMultiRunner.EvaluateTransactionProbeUncertainty(true, 42, txValidSame, xactAbortOn: true, sawTriggerTranEnd: false, isCancellation: false)
-                && SqlServerMultiRunner.EvaluateTransactionProbeUncertainty(true, 42, txReplaced, xactAbortOn: true, sawTriggerTranEnd: false, isCancellation: false)
-                && !SqlServerMultiRunner.EvaluateTransactionProbeUncertainty(true, 42, txZero, xactAbortOn: true, sawTriggerTranEnd: false, isCancellation: false)
-                && SqlServerMultiRunner.EvaluateTransactionProbeUncertainty(true, 42, txZero, xactAbortOn: false, sawTriggerTranEnd: false, isCancellation: false)
-                && SqlServerMultiRunner.EvaluateTransactionProbeUncertainty(true, 42, txZero, xactAbortOn: true, sawTriggerTranEnd: true, isCancellation: false)
-                && SqlServerMultiRunner.EvaluateTransactionProbeUncertainty(true, 42, txZero, xactAbortOn: true, sawTriggerTranEnd: false, isCancellation: true),
-                "EvaluateTransactionProbeUncertainty classifies same/replaced/XACT_ABORT/trigger/cancel accurately");
+            var waiting = SqlScript.Parse("UPDATE #T SET n = 1; WAITFOR DELAY '00:00:20';", 1)[0];
+            var dynamicCommit = SqlScript.Parse("EXEC(N'COMMIT TRANSACTION'); WAITFOR DELAY '00:00:20';", 1)[0];
+            Task<bool> Uncertain(TransactionProbeResult probe, bool xactAbortOn = true, bool trigger = false, SqlBatch? batch = null) =>
+                SqlServerMultiRunner.EvaluateTransactionProbeUncertaintyAsync(true, 42, probe, xactAbortOn, trigger, batch ?? waiting);
+            check(!await Uncertain(txZero) && !await Uncertain(txValidSame),
+                "Phase 1 attention with XACT_ABORT ON permits an automatic rollback or an intact transaction");
+            check(await Uncertain(txReplaced) && await Uncertain(txZero, xactAbortOn: false)
+                && await Uncertain(txZero, trigger: true) && await Uncertain(txZero, batch: dynamicCommit)
+                && await Uncertain(txZero with { Valid = false }),
+                "a replaced transaction, XACT_ABORT OFF, trigger end, possible EXEC commit or failed probe remains in doubt");
 
             // - Pre-flight rejects ALTER DATABASE SCOPED CONFIGURATION CLEAR PROCEDURE_CACHE, COMMIT WORK, ROLLBACK WORK, and OPENROWSET(PROVIDER=...)
             var clearPre = await sqlRunner.PreflightAsync([scopedCtx with { Sql = "ALTER DATABASE SCOPED CONFIGURATION CLEAR PROCEDURE_CACHE;" }], CancellationToken.None);
@@ -1410,9 +1425,9 @@ internal static class MultiQuerySqlChecks
             Microsoft.Data.SqlClient.SqlInfoMessageEventHandler noopInfo = (_, _) => { };
             var safeDmlBatch = SqlScript.Parse("UPDATE dbo.Orders SET Status = 'Shipped';", 1, [])[0];
             var execBatch = SqlScript.Parse("EXEC dbo.CommitThenDie;", 1, [])[0];
-            var lostSafe = await SqlServerMultiRunner.AssessTransactionUncertaintyAsync(dummyConn, noopInfo, true, 1, safeDmlBatch, false, false, sessionLost: true);
-            var lostExec = await SqlServerMultiRunner.AssessTransactionUncertaintyAsync(dummyConn, noopInfo, true, 1, execBatch, false, false, sessionLost: true);
-            var lostTrig = await SqlServerMultiRunner.AssessTransactionUncertaintyAsync(dummyConn, noopInfo, true, 1, safeDmlBatch, sawTriggerTranEnd: true, false, sessionLost: true);
+            var lostSafe = await SqlServerMultiRunner.AssessTransactionUncertaintyAsync(dummyConn, noopInfo, true, 1, safeDmlBatch, false, sessionLost: true);
+            var lostExec = await SqlServerMultiRunner.AssessTransactionUncertaintyAsync(dummyConn, noopInfo, true, 1, execBatch, false, sessionLost: true);
+            var lostTrig = await SqlServerMultiRunner.AssessTransactionUncertaintyAsync(dummyConn, noopInfo, true, 1, safeDmlBatch, sawTriggerTranEnd: true, sessionLost: true);
             check(!lostSafe && lostExec && lostTrig
                 && SqlServerMultiRunner.IsSessionLostError(new IOException("drop"), dummyConn)
                 && SqlServerMultiRunner.IsSessionLostError(new ObjectDisposedException("sni"), dummyConn),

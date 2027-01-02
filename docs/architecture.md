@@ -182,7 +182,9 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
   a corrupt marker can be backed up and replaced atomically with the old steps complete. Append `editorOutput`
   only when those four steps are complete. An unreadable 0.9.0 file is quarantined. Logs carry only the step and an error code. A 0.9.0 workspace seal still verifies over the old `sqlServer` spelling (`connection-workspace-seal.ts`). Principals and targets carry `provider` (0.9.0's `sqlServer` reads as `sqlserver`); session
   files are version 5 and AutoRecover records version 3, each with `provider`, BigQuery's 1,024-character datasets and multi-target metadata (`docs/multi-server-query.md`).
-  Version 3 also holds the nonsecret connection target of a kept Agent document or Table Designer draft (docs/ipc.md, AutoRecover).
+  Version 3 also holds the nonsecret connection target of a kept Agent document or Table Designer draft and can
+  compare a single query's target UUID to the restored tab's association (docs/ipc.md, AutoRecover). SessionStore
+  updates the previous session on restored tab saves, reloads and closures using only main-reserved IDs.
 - **Targets.** `src/shared/connection-targets.ts`: target ID, saved-profile hint and backend handle are distinct. Persist
   only the strict nonsecret target/workspace shapes, never lifecycle, handles, operation epochs or main-only comparison
   keys. `ConnectionIdentityRegistry` (`src/main/connection-identity.ts`) compares only authenticated live handles by
@@ -310,7 +312,8 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
   - `TsqlQueryHints` uses guarded ScriptDom parsing to keep source spans and ordered projection slots. Resolve
     literals, explicit casts and batch-local declarations without a connection. Bind direct columns only against
     verified hot metadata. `TsqlQueryHintCatalog` groups lookups by database and bounds fallback work if the index
-    cannot admit a lookup array. After the grouped lookup, `TsqlQueryHintInference` evaluates supported
+    cannot admit a lookup array. For `database..object`, use the known home default schema or a unique
+    indexed `dbo` object under the same hot lease and visit limits. After the grouped lookup, `TsqlQueryHintInference` evaluates supported
     expressions with explicit limits on depth and work. Only conversion requests collect directional
     conversion facts. An unknown-width wildcard stops ordinal assignment for later columns.
   - Conversion hints use the binder's exact operand span. A write or set conversion needs a matching
@@ -521,7 +524,8 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
   `checkBigQueryReadOnly` and `GoogleSqlScanner.InspectReadOnlySelect` in sync. They allow one `SELECT` or
   read-only `FROM` pipe query, optionally preceded by `DECLARE` statements and `WITH`. A leading `FROM` requires
   a `|>` stage on the main query. Check operators at every depth, including in declaration defaults. Allow
-  `SET` and `DROP` only as pipe column transformations. Reject `CALL`, writes and unknown pipe operators.
+  `SET` and `DROP` only as pipe column transformations and `|> CALL` only for table functions. Reject standalone
+  `CALL`, writes and unknown pipe operators. Apply the same operator check to each statement on a Read-Only tab.
   The BigQuery dry run still requires `statementType == "SELECT"` or `"SCRIPT"` with a verified `DECLARE`
   prefix. Audit top-level and child jobs for `READ_ONLY_VIOLATION`. Exclude `EXPRESSION` children only
   when counting and processing results.

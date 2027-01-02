@@ -124,6 +124,20 @@ describe('exact query target associations', () => {
     expect(status.place).toBe('localhost Disconnected | Unavailable')
     expect(status.segments.some(segment => segment.key === 'login')).toBe(false)
   })
+  it('uses the remembered login while disconnected without binding to the other login', () => {
+    const { registry, connections, handle } = fixture()
+    const target = registry.get(id(2))!, document = { targetId: target.id, lastServer: 'server.example' }
+    const other = { ...connections.get(handle)!, server: 'server.example', displayName: 'Reporting', login: 'owner' }
+    const offline = { ...other, id: target.id, targetId: target.id, login: 'reader', lost: true as const, lifecycle: target.lifecycle }
+    const list = [other, offline]
+    expect(queryConnectionPresentation(document, undefined, target, list)).toMatchObject({
+      disconnected: true, shortLabel: 'Reporting (reader)', label: 'Reporting (server.example) (reader) Disconnected'
+    })
+    const model = queryContextModel({ ...document, target, connectionId: undefined, database: 'Orders', connections: list, databases: [], query: true, running: false, busy: false })
+    expect(model.servers.at(-1)).toMatchObject({ shortLabel: 'Reporting (reader) Disconnected', disabled: true })
+    expect(model.servers.find(row => row.id === handle)?.shortLabel).toBe('Reporting (owner)')
+    expect(model.live).toBe(false)
+  })
   it('honors cleared target details instead of falling back to old live or profile details', () => {
     const { registry, connections, handle } = fixture()
     registry.setDetails(id(1), { autoReconnect: 'inherit' })

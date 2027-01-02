@@ -266,7 +266,7 @@ internal static class SsisEngineControlFlowChecks
             (3, "42", SsisDataType.I4, 42),
             (4, "1.25", SsisDataType.R4, 1.25f),
             (5, "-2.5", SsisDataType.R8, -2.5d),
-            (7, "2025-01-02T03:04:05", SsisDataType.DbTimestamp, new DateTime(2025, 1, 2, 3, 4, 5)),
+            (7, "2025-01-02T03:04:05", SsisDataType.Date, new DateTime(2025, 1, 2, 3, 4, 5)),
             (8, "batch", SsisDataType.Wstr(), "batch"),
             (11, "-1", SsisDataType.Bool, true),
             (14, "123.4567", SsisDataType.Decimal(4), 123.4567m),
@@ -276,19 +276,38 @@ internal static class SsisEngineControlFlowChecks
             (20, "-5000000000", SsisDataType.I8, -5000000000L),
             (21, "9223372036854775808", SsisDataType.UI8, 9223372036854775808UL),
         ];
-        var pkg = new DtsxPackage { ObjectName = "ParameterTypes" };
+        var pkg = new DtsxPackage
+        {
+            ObjectName = "ParameterTypes", LocaleId = 1033, CreationDate = "2024-03-05 07:08:09",
+            Variables =
+            {
+                MakeVar("D", 5, "2.5"), MakeVar("RunAt", 7, "2024-03-05 07:08:09"), MakeVar("N", 14, "1.25"),
+                MakeVar("Clock", 7, ""), MakeVar("Offset", 7, "")
+            }
+        };
         foreach (var item in cases)
             pkg.PackageParameters.Add(new DtsxPackageParameter { ObjectName = $"P{item.Code}", DataType = item.Code, Value = item.Text });
 
+        check(SsisValue.TryParseDesignValue(" 2025-01-02T03:04:05 ", SsisDataType.Date, out var spaced)
+            && Equals(spaced.RawValue, new DateTime(2025, 1, 2, 3, 4, 5)),
+            "A padded ISO parameter default retains the calendar date");
+
         // The same numeric codes have different meanings in Project.params.
+        var local = new DateTime(2024, 3, 5, 7, 8, 9, DateTimeKind.Local);
         var options = new SsisExecutionOptions
         {
+            UtcNowProvider = () => local.ToUniversalTime(),
+            VariableOverrides = new Dictionary<string, object?>
+            {
+                ["User::Clock"] = "07:08:09", ["User::Offset"] = "2024-03-05 07:08:09 +05:30", ["User::Extra"] = local
+            },
             ProjectParameters = new ProjectParamsDocument
             {
                 Parameters =
                 [
                     new SsisProjectParameter { Name = "P3", DataType = 3, Value = "True" },
                     new SsisProjectParameter { Name = "P8", DataType = 18, Value = "project" },
+                    new SsisProjectParameter { Name = "Start", DataType = 16, Value = "2024-03-05 07:08:09" },
                 ],
             },
         };
@@ -298,11 +317,25 @@ internal static class SsisEngineControlFlowChecks
         {
             check(state.RootScope.TryResolve("$Package", $"P{item.Code}", out var variable) && variable is { ReadOnly: true }
                 && variable.DataType == item.Type && Equals(variable.Value, item.Value),
-                $"Package parameter VARENUM {item.Code} seeds a read-only {item.Type.Kind} with its typed default");
+                $"Package parameter VARENUM {item.Code} seeds a read-only {item.Type.Kind} with its typed default (got {variable?.DataType.Kind}, {variable?.Value})");
         }
         check(state.RootScope.TryResolve("$Project", "P3", out var flag) && flag?.DataType == SsisDataType.Bool && flag.Value is true
             && state.RootScope.TryResolve("$Project", "P8", out var text) && text?.DataType == SsisDataType.Wstr() && text.Value is "project",
             "Project parameters retain System.TypeCode for Boolean and String alongside same-named package parameters");
+        foreach (var predicate in new[]
+        {
+            "ROUND(@[User::D], 0) == 2", "(DT_WSTR,30)@[User::RunAt] == \"3/5/2024 7:08:09 AM\"",
+            "(DT_WSTR,30)@[$Project::Start] == (DT_WSTR,30)@[User::RunAt]", "(DT_R8)TRUE == -1",
+            "(DT_WSTR,30)@[System::StartTime] == \"3/5/2024 7:08:09 AM\"",
+            "(DT_WSTR,30)@[System::ContainerStartTime] == (DT_WSTR,30)@[System::CreationDate]",
+            "(DT_WSTR,30)@[User::Extra] == (DT_WSTR,30)@[User::RunAt]",
+            "(DT_WSTR,30)@[User::Offset] == (DT_WSTR,30)@[User::RunAt]",
+            "(DT_WSTR,30)@[User::Clock] == \"7:08:09 AM\"",
+            "(DT_WSTR,30)(@[User::N] * 2) == \"2.50\"", "(DT_WSTR,30)(@[User::N] * @[User::N]) == \"1.5625\""
+        })
+            check(state.EvaluateExpression(predicate, state.RootScope) is { Valid: true, Value: { RawValue: true } },
+                $"Local .NET takes the SSIS 17 branch for {predicate}");
+
         var product = state.EvaluateExpression("(DT_WSTR,30)(1.5*1.5)", state.RootScope);
         var quotient = state.EvaluateExpression("(DT_WSTR,30)(1.0/3)", state.RootScope);
         check(product.Valid && product.Value?.RawValue is "2.25" && quotient.Valid && quotient.Value?.RawValue is ".333333333333",
@@ -402,7 +435,7 @@ internal static class SsisEngineControlFlowChecks
 
         // 5. DATEPART mcs / ns
         var dtCtx = new SsisExpressionEvaluationContext();
-        dtCtx.AddBinding(new SsisExpressionVariableBinding("User", "Ts", SsisValue.FromDateTime(new DateTime(2026, 12, 6, 10, 20, 30).AddTicks(1_234_567))));
+        dtCtx.AddBinding(new SsisExpressionVariableBinding("User", "Ts", SsisValue.FromDateTime(new DateTime(2026, 12, 6, 10, 20, 30).AddTicks(1_234_567), SsisDataType.DbTimestamp2(7))));
         var mcs = SsisExpressionEngine.Evaluate("DATEPART(\"mcs\", @[User::Ts])", dtCtx);
         var ns = SsisExpressionEngine.Evaluate("DATEPART(\"ns\", @[User::Ts])", dtCtx);
         check(mcs.Valid && mcs.Value?.RawValue is 123456, "DATEPART(\"mcs\", ...) returns microseconds within second (123456)");

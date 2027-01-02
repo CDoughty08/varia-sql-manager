@@ -435,9 +435,11 @@ internal sealed class ExecutionEventBatcher : IDisposable
             {
                 var count = Math.Min(MaxUpdatesPerEvent, rowCounts.Count - offset);
                 var list = new List<object?>(count);
+                var hasFinalCount = false;
                 for (var i = 0; i < count; i++)
                 {
                     var rc = rowCounts[offset + i];
+                    if (!rc.Active) hasFinalCount = true;
                     var entry = new Dictionary<string, object?>(StringComparer.Ordinal)
                     {
                         ["rows"] = rc.Rows,
@@ -454,7 +456,7 @@ internal sealed class ExecutionEventBatcher : IDisposable
                     ["type"] = "execution.rowCounts",
                     ["runId"] = runId,
                     ["updates"] = list
-                }, !essential);
+                }, !essential && !hasFinalCount);
             }
         }
 

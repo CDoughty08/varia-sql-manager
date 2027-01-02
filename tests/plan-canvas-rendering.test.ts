@@ -510,7 +510,7 @@ it('renders compact Est. cost: n% labels on operator cards and batch share on st
   const root = document.createElement('div')
   Object.defineProperty(root, 'clientWidth', { value: 1200 }); Object.defineProperty(root, 'clientHeight', { value: 800 })
   const stmt1: PlanStatement = {
-    id: 's1', text: 'SELECT 1', type: 'SELECT', estimatedCost: 1.0, warnings: [],
+    id: 's1', text: 'SELECT 1', type: 'SELECT', estimatedCost: 1.0, warnings: ['PlanAffectingConvert'],
     nodes: [
       { id: 's1:0', parentId: null, nodeId: '0', physicalOp: 'Hash Match', logicalOp: 'Inner Join', object: '', warnings: [], properties: [], estimatedRows: 100, actualRows: null, estimatedCost: 1.0, elapsedMs: null, cpuMs: null, executions: null },
       { id: 's1:1', parentId: 's1:0', nodeId: '1', physicalOp: 'Index Scan', logicalOp: 'Index Scan', object: 'dbo.Orders', warnings: [], properties: [], estimatedRows: 100, actualRows: null, estimatedCost: 0.75, elapsedMs: null, cpuMs: null, executions: null }
@@ -534,6 +534,7 @@ it('renders compact Est. cost: n% labels on operator cards and batch share on st
     expect(rendering.pool.active.get('s1:0:cost')?.text).toBe('Est. cost: 25%')
     expect(rendering.pool.active.get('s1:1:cost')?.text).toBe('Est. cost: 75%')
     expect(rendering.pool.active.get('section:s1')?.text).toContain('Est. 25% of batch')
+    expect(rendering.pool.active.get('section:s1')?.text).toContain('Statement 1 · 1 warning')
     expect(rendering.pool.active.get('section:s2')?.text).toContain('Est. 75%')
   } finally { canvas.dispose(); frames.mockRestore() }
 })
@@ -683,6 +684,15 @@ it('reveals an operator chosen before the first canvas measurement, clear of the
   } finally { canvas.dispose(); frames.mockRestore() }
 })
 
+it.each([5, 7, 9])('opens a %i-level statement whole when its names fit at 46 percent', count => {
+  const layout = layoutPlans([seeks(largePlan(count, 'chain'))])
+  const width = 48 + layout.bounds.width * 0.46, height = 400
+  const camera = openingFit(layout.bounds, statementToOpen(layout, 0), width, height)
+  expect(camera.scale).toBeCloseTo(0.46)
+  expect(camera).toEqual(fit(layout.bounds, width, height))
+  expect(camera.scale).toBeGreaterThan(namedOperatorScale)
+})
+
 it.each([11, 17, 723])('opens a statement with %i operators at its named root and reveals a choice from the whole-batch overview', async count => {
   const frames = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1)
   const root = document.createElement('div'), input = largePlan(count, count === 17 ? 'wide' : 'chain')
@@ -725,10 +735,19 @@ it.each([11, 17, 723])('opens a statement with %i operators at its named root an
     expect(selected.y + (last.y + last.height / 2) * selected.scale).toBeCloseTo(height / 2)
     expect(selected.fitted).toBeUndefined()
     canvas.fit(1)
-    expect(canvas.getCamera().fitted).toEqual({ id: statement.id, text: statement.text })
-    readable(first)
+    const whole = () => {
+      const { x, y, scale, fitted } = canvas.getCamera(), box = layout.statements[1]
+      expect(fitted).toEqual({ id: statement.id, text: statement.text })
+      expect(x + box.x * scale).toBeGreaterThanOrEqual(0)
+      expect(y + box.y * scale).toBeGreaterThanOrEqual(0)
+      expect(x + (box.x + box.width) * scale).toBeLessThanOrEqual(width)
+      expect(y + (box.y + box.height) * scale).toBeLessThanOrEqual(height)
+    }
+    whole()
     width = 420; height = 185
     canvas.resize()
+    whole()
+    canvas.select(first.id, true)
     readable(first)
     canvas.zoom(1.5)
     const manual = canvas.getCamera()
@@ -755,7 +774,11 @@ it('opens a batch too small to read on the active statement, clear of the minima
     // The minimap shows the other statements, and covers no part of this one.
     const { x, scale } = canvas.getCamera(), box = layout.statements[0]
     expect(x + (box.x + box.width) * scale).toBeLessThanOrEqual(width - minimapSize.width - minimapSize.margin)
-    // Without a minimap in its way it takes the width, as Fit statement does.
+    canvas.fit(0)
+    const explicit = canvas.getCamera()
+    expect(explicit.x + (box.x + box.width) * explicit.scale).toBeLessThanOrEqual(width - minimapSize.width - minimapSize.margin)
+    canvas.openAgain()
+    // Without a minimap in its way it takes the width.
     canvas.preferences(false, false, new Set())
     resize(681, 185)
     expect(canvas.getCamera()).toEqual({ ...fit(box, 681, 185), fitted: 'opening' })

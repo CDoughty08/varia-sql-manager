@@ -25,6 +25,7 @@ internal static class SsisExpressionChecks
         await CheckBackendHandlersAndSecretIsolationAsync(check, json);
         await CheckNewRowUnderAFormerNameAsync(check, json);
         await CheckEventHandlerVariablesAsync(check, json);
+        await CheckObjectVariablesAsync(check, json);
         await SsisUnreadableFileChecks.RunAsync(check, json);
     }
 
@@ -43,11 +44,78 @@ internal static class SsisExpressionChecks
         }
         check(failures.Count == 0, "SSIS 17 numeric, cast and comparison goldens " + string.Join(Environment.NewLine, failures));
 
+        // A direct text cast is covered by the fixture. SqlDecimal cannot store the coefficient, so
+        // never fall back to a rounded Double that might change a comparison result.
+        var wide = SsisExpressionEngine.Evaluate("1.11111111111111111111111111111111111111 + 1");
+        check(!wide.Valid && wide.Diagnostics.Any(d => d.Message.Contains("Windows SSIS", StringComparison.Ordinal)),
+            "Arithmetic on a 39-digit numeric literal gives an explicit Local .NET limit");
+
         // Native Swedish (1053) puts ä after z. The same comparison at 1033 is in the fixture.
         var swedish = new SsisExpressionEvaluationContext();
         SsisSystemVariables.PopulateContext(swedish, new DtsxPackage { ObjectName = "Swedish", LocaleId = 1053 });
         var comparison = SsisExpressionEngine.Evaluate("\"ä\" < \"z\"", swedish);
         check(comparison.Valid && comparison.Value?.RawValue is false, "String comparisons use the package locale");
+    }
+
+    private static async Task CheckObjectVariablesAsync(Action<bool, string> check, JsonSerializerOptions json)
+    {
+        var root = Directory.CreateTempSubdirectory("varia-object-variable-");
+        try
+        {
+            var path = Path.Combine(root.FullName, "Rows.dtsx");
+            File.WriteAllText(path, DtsxSerializer.Write(new DtsxPackage { ObjectName = "Rows", DtsId = Guid.NewGuid().ToString("B") }));
+            using var dispatcher = new SsisStudioDispatcher();
+            async Task<SsisStudioPackageVariablesResult> Save(params SsisStudioVariableWriteDto[] rows) =>
+                (SsisStudioPackageVariablesResult)await dispatcher.DispatchAsync("ssisStudio.savePackageVariables",
+                    JsonSerializer.SerializeToElement(new SsisStudioSavePackageVariablesArgs("rows", root.FullName, path, null, null, [.. rows]), json),
+                    json, CancellationToken.None);
+
+            var row = new SsisStudioVariableWriteDto(null, "Package", "User", "FullResult", 13, "", false, false, false, false, false, "");
+            var before = File.ReadAllText(path);
+            var refused = false;
+            try { await Save(row with { Value = "plain text" }); }
+            catch (RequestException error) when (error.Code == "INVALID_PARAMS") { refused = true; }
+            check(refused && File.ReadAllText(path) == before, "Object design text is refused before changing the package");
+            var first = await Save(row);
+            XNamespace soap = "http://schemas.xmlsoap.org/soap/envelope/";
+            XNamespace xsd = "http://www.w3.org/2001/XMLSchema";
+            XNamespace dts = SsisNamespaces.Dts;
+            var value = SsisXml.LoadFile(root.FullName, path).Descendants(dts + "VariableValue").Single();
+            var envelope = value.Element(soap + "Envelope");
+            var payload = envelope?.Element(soap + "Body")?.Element(xsd + "anyType");
+            check((string?)value.Attribute(dts + "DataType") == "13" && (string?)value.Attribute(dts + "DataSubType") == "ManagedSerializable"
+                && (string?)envelope?.Attribute(soap + "encodingStyle") == "http://schemas.xmlsoap.org/soap/encoding/"
+                && (string?)payload?.Attribute("id") == "ref-1" && payload is { HasElements: false, Value.Length: 0 },
+                "Variables saves a new Object as the SSIS empty managed SOAP object, not a blank scalar");
+
+            // The grid knows neither the serialized object nor its extra metadata. Preserve both on a rename and re-save.
+            var package = DtsxSerializer.Parse(File.ReadAllText(path));
+            var stored = package.Variables.Single();
+            stored.UnknownValueAttributes["custom"] = "keep";
+            stored.RawEncryptedElement!.Element(soap + "Body")!.ReplaceNodes(new XElement(xsd + "string", new XAttribute("id", "ref-1"), "stored object"));
+            File.WriteAllText(path, DtsxSerializer.Write(package));
+            var renamed = row with { DtsId = first.Variables.Single().DtsId, Name = "ResultRows" };
+            var second = await Save(renamed, row with { Name = "Batch", DataType = 3, Value = "4" });
+            var reopened = DtsxSerializer.Parse(File.ReadAllText(path)).Variables.Single(v => v.ObjectName == "ResultRows");
+            check(reopened.DataSubType == "ManagedSerializable" && reopened.UnknownValueAttributes.GetValueOrDefault(XName.Get("custom")) == "keep"
+                && reopened.RawEncryptedElement?.Descendants(xsd + "string").Single().Value == "stored object"
+                && !JsonSerializer.Serialize(second, json).Contains("stored object", StringComparison.Ordinal),
+                "saving an existing Object preserves opaque serialized data without copying it to a Variables row");
+            await Save(renamed with { DataType = 8, Value = "text" });
+            var scalar = DtsxSerializer.Parse(File.ReadAllText(path)).Variables.Single();
+            check(scalar is { DataType: 8, Value: "text", DataSubType: null, RawEncryptedElement: null },
+                "changing an Object to String removes its serialized metadata");
+
+            var masked = renamed with { DataType = 8, Value = null, Sensitive = true, ClearSecret = true };
+            await Save(masked);
+            var original = File.ReadAllText(path);
+            refused = false;
+            try { await Save(masked with { DataType = 13, ClearSecret = false }); }
+            catch (RequestException error) when (error.Code == "INVALID_PARAMS" && error.Details is { Row: 1, Field: "value" }) { refused = true; }
+            check(refused && File.ReadAllText(path) == original,
+                "a masked scalar cannot be relabeled as an Object even when its sensitive slot is empty");
+        }
+        finally { root.Delete(recursive: true); }
     }
 
     private static async Task CheckEventHandlerVariablesAsync(Action<bool, string> check, JsonSerializerOptions json)
@@ -136,18 +204,14 @@ internal static class SsisExpressionChecks
         var r5 = SsisExpressionEngine.Evaluate("(1 | 2) == 3 && (7 & 3) == 3 && (5 ^ 1) == 4 && !FALSE");
         check(r5.Valid && r5.Value?.RawValue is true, "Bitwise &, |, ^ and logical ! precedence");
 
-        // Short-circuiting must NOT evaluate 1 / 0
-        var sc1 = SsisExpressionEngine.Evaluate("FALSE && (1 / 0 == 0)");
-        check(sc1.Valid && sc1.Value?.RawValue is false, "&& short-circuits right side when left is FALSE");
-
-        var sc2 = SsisExpressionEngine.Evaluate("TRUE || (1 / 0 == 0)");
-        check(sc2.Valid && sc2.Value?.RawValue is true, "|| short-circuits right side when left is TRUE");
-
-        var sc3 = SsisExpressionEngine.Evaluate("TRUE ? \"safe\" : (DT_WSTR, 10)(1 / 0)");
-        check(sc3.Valid && sc3.Value?.FormatDisplay() == "safe", "Ternary ?: short-circuits false branch when condition is TRUE");
-
-        var sc4 = SsisExpressionEngine.Evaluate("FALSE ? (1 / 0) : 99");
-        check(sc4.Valid && sc4.Value?.FormatDisplay() == "99", "Ternary ?: short-circuits true branch when condition is FALSE");
+        // Native SSIS evaluates both operands. NULL still follows three-valued logic.
+        foreach (var expression in new[] { "FALSE && (1 / 0 == 0)", "TRUE || (1 / 0 == 0)",
+            "TRUE ? \"safe\" : (DT_WSTR, 10)(1 / 0)", "FALSE ? (1 / 0) : 99" })
+        {
+            var result = SsisExpressionEngine.Evaluate(expression);
+            check(!result.Valid && result.Diagnostics.Any(d => d.Code == SsisExpressionDiagnosticCodes.DivideByZero),
+                $"SSIS reports an unselected division by zero in {expression}");
+        }
 
         // Variable bindings & escape sequences
         var ctx = new SsisExpressionEvaluationContext();
@@ -274,7 +338,7 @@ internal static class SsisExpressionChecks
 
         // Math functions
         check(SsisExpressionEngine.Evaluate("ABS(-42)").Value?.FormatDisplay() == "42", "ABS computes absolute value");
-        check(SsisExpressionEngine.Evaluate("ROUND(3.14159, 2)").Value?.FormatDisplay() == "3.14", "ROUND rounds to 2 digits");
+        check(SsisExpressionEngine.Evaluate("ROUND(3.14159, 2)").Value?.FormatDisplay() == "3.14000", "ROUND retains the scale of a numeric literal");
         check(SsisExpressionEngine.Evaluate("CEILING(2.1)").Value?.FormatDisplay() == "3", "CEILING rounds up");
         check(SsisExpressionEngine.Evaluate("FLOOR(2.9)").Value?.FormatDisplay() == "2", "FLOOR rounds down");
         check(SsisExpressionEngine.Evaluate("POWER(2, 8)").Value?.FormatDisplay() == "256", "POWER computes exponentiation");
@@ -354,6 +418,27 @@ internal static class SsisExpressionChecks
             var result = SsisExpressionEngine.Evaluate(expression, context);
             return result.Valid ? $"{result.ResultType.ToSsisString()} {result.Value?.FormatDisplay()}" : result.Diagnostics.First(d => d.Severity == SsisExpressionDiagnosticSeverity.Error).Message;
         }
+
+        // Captured using SSIS 17.0 ExpressionEvaluatorClass with Package.Variables.
+        foreach (var (variable, expression, expected) in new[]
+        {
+            (Variable("D", 5, "2.5"), "ROUND(@[User::D], 0) == 2", "DT_BOOL True"),
+            (Variable("Date", 7, "2024-03-05 07:08:09"), "(DT_WSTR,30)@[User::Date]", "DT_WSTR(30) 3/5/2024 7:08:09 AM"),
+            (Variable("Date", 7, "2024-03-05 07:08:09"), "(DT_WSTR,30)(DT_R8)@[User::Date]", "DT_WSTR(30) 45356.297326388885"),
+            (Variable("Date", 7, "2024-03-05 07:08:09"), "(DT_WSTR,30)(DT_NUMERIC,18,4)@[User::Date]", "DT_WSTR(30) 45356.2973"),
+            (Variable("S", 4, "3.7"), "@[User::S] == 3.7", "DT_BOOL True"),
+            (Variable("N", 14, "1.25"), "(DT_WSTR,30)(@[User::N] * 2)", "DT_WSTR(30) 2.50"),
+            (Variable("N", 14, "1.25"), "(DT_WSTR,30)(@[User::N] * @[User::N])", "DT_WSTR(30) 1.5625"),
+            (Variable("N", 14, "1.25"), "(DT_WSTR,30)(@[User::N] / 2)", "DT_WSTR(30) .62500000000"),
+        })
+        {
+            var saved = Evaluate(expression, [variable]);
+            var draft = Evaluate(expression, [], [variable]);
+            check(saved == expected && draft == expected, $"SSIS 17 {expression} expected {expected}, saved {saved}, draft {draft}");
+        }
+        var zero = Variable("Zero", 3, "0");
+        check(Evaluate("TRUE ? 5 : 1 / @[User::Zero]", [zero]).Contains("Division by zero", StringComparison.Ordinal),
+            "A zero variable in the other conditional arm still raises a division error");
 
         string[] uses = ["@[User::X]", "(DT_WSTR, 40) @[User::X] + \"!\"", "\"n\" + @[User::X]", "@X + 1"];
         var different = new List<string>();
@@ -783,34 +868,10 @@ internal static class SsisExpressionChecks
             check(!nullCondMismatch.Valid && nullCondMismatch.Diagnostics.Any(d => d.Code == SsisExpressionDiagnosticCodes.TypeMismatch),
                 "NULL conditional rejects incompatible branch types");
 
-            var nullCondDivZeroTrue = SsisExpressionEngine.Evaluate("NULL(DT_BOOL) ? (1 / 0) : 1");
-            check(nullCondDivZeroTrue.Valid
-                && nullCondDivZeroTrue.Value is { IsNull: true }
-                && nullCondDivZeroTrue.ResultType.Kind == SsisDataTypeKind.I4,
-                "UI-561: NULL(DT_BOOL) ? (1 / 0) : 1 returns typed NULL(DT_I4) without divide-by-zero");
-
-            var nullCondDivZeroFalse = SsisExpressionEngine.Evaluate("NULL(DT_BOOL) ? 1 : (1 / 0)");
-            check(nullCondDivZeroFalse.Valid
-                && nullCondDivZeroFalse.Value is { IsNull: true }
-                && nullCondDivZeroFalse.ResultType.Kind == SsisDataTypeKind.I4,
-                "UI-561: NULL(DT_BOOL) ? 1 : (1 / 0) returns typed NULL(DT_I4) without divide-by-zero");
-
-            var nullCondBadCast = SsisExpressionEngine.Evaluate("NULL(DT_BOOL) ? (DT_I4)\"not-an-int\" : 1");
-            check(nullCondBadCast.Valid
-                && nullCondBadCast.Value is { IsNull: true }
-                && nullCondBadCast.ResultType.Kind == SsisDataTypeKind.I4,
-                "UI-561: NULL(DT_BOOL) ? (DT_I4)\"not-an-int\" : 1 infers DT_I4 statically without runtime cast error");
-
-            var nullCondBadSubstr = SsisExpressionEngine.Evaluate("NULL(DT_BOOL) ? SUBSTRING(\"x\", -1, 5) : \"ok\"");
-            check(nullCondBadSubstr.Valid
-                && nullCondBadSubstr.Value is { IsNull: true }
-                && nullCondBadSubstr.ResultType.IsString,
-                "UI-561: NULL(DT_BOOL) ? SUBSTRING(\"x\", -1, 5) : \"ok\" returns typed NULL string without runtime error");
-
-            var nullCondDivZeroMismatch = SsisExpressionEngine.Evaluate("NULL(DT_BOOL) ? (1 / 0) : \"no\"");
-            check(!nullCondDivZeroMismatch.Valid
-                && nullCondDivZeroMismatch.Diagnostics.Any(d => d.Code == SsisExpressionDiagnosticCodes.TypeMismatch),
-                "UI-561: NULL(DT_BOOL) ? (1 / 0) : \"no\" still rejects incompatible branch types");
+            foreach (var expression in new[] { "NULL(DT_BOOL) ? (1 / 0) : 1", "NULL(DT_BOOL) ? 1 : (1 / 0)",
+                "NULL(DT_BOOL) ? (DT_I4)\"not-an-int\" : 1", "NULL(DT_BOOL) ? SUBSTRING(\"x\", -1, 5) : \"ok\"",
+                "NULL(DT_BOOL) ? (1 / 0) : \"no\"" })
+                check(!SsisExpressionEngine.Evaluate(expression).Valid, $"Invalid operand with a NULL predicate fails in {expression}");
 
             var nullCondSquare = SsisExpressionEngine.Evaluate("NULL(DT_BOOL) ? SQUARE(2) : 1");
             check(nullCondSquare.Valid && nullCondSquare.Value is { IsNull: true } && nullCondSquare.ResultType.Kind == SsisDataTypeKind.R8,
@@ -1533,7 +1594,7 @@ internal static class SsisExpressionChecks
             {
                 ["Boolean"] = SsisDataType.Bool, ["Byte"] = SsisDataType.UI1, ["SByte"] = SsisDataType.I1, ["Int16"] = SsisDataType.I2, ["UInt16"] = SsisDataType.UI2,
                 ["Int32"] = SsisDataType.I4, ["UInt32"] = SsisDataType.UI4, ["Int64"] = SsisDataType.I8, ["UInt64"] = SsisDataType.UI8, ["Single"] = SsisDataType.R4,
-                ["Double"] = SsisDataType.R8, ["Decimal"] = SsisDataType.Decimal(4), ["DateTime"] = SsisDataType.DbTimestamp, ["Guid"] = SsisDataType.Guid,
+                ["Double"] = SsisDataType.R8, ["Decimal"] = SsisDataType.Decimal(4), ["DateTime"] = SsisDataType.Date, ["Guid"] = SsisDataType.Guid,
                 ["String"] = SsisDataType.FromDtsxVariableTypeCode(8), ["Object"] = SsisDataType.FromDtsxVariableTypeCode(13)
             };
             var designDifferences = new List<string>();

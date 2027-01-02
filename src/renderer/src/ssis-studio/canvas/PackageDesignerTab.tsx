@@ -31,6 +31,7 @@ import { isBigQueryConnection, isLiveConnection } from '../../services/connectio
 import {
   activeWorkspacesFromSnapshot,
   blueprintsForSolution,
+  executionTargetsForSolution,
   projectByIdInWorkspaces,
   sharedScriptsForSolution,
   solutionForPackage,
@@ -209,6 +210,8 @@ export interface PackageDesignerTabProps {
   readonly initialSubTab?: PackageSubTab
   readonly navigationRequest?: SsisPackageNavigationRequest
   readonly active?: boolean
+  /** Several designers can be visible. Only the active document follows selection into Properties. */
+  readonly currentDocument?: boolean
   readonly sessionStore?: PackageDesignerSessionStore
 }
 
@@ -347,6 +350,7 @@ export default function PackageDesignerTab({
   initialSubTab = 'controlFlow',
   navigationRequest,
   active = true,
+  currentDocument = true,
   sessionStore
 }: PackageDesignerTabProps) {
   const { platform, ssisStudio, ssisDocuments, ssisPanes, connections, commands, notifications } = useWorkbench()
@@ -376,7 +380,8 @@ export default function PackageDesignerTab({
   const attachedViewersSlice = useServiceSelector(ssisStudio, s => s.attachedViewersByPackage[packageId])
   const liveViewersSlice = useServiceSelector(ssisStudio, s => s.liveViewersByPackage[packageId])
   const diagState = useServiceSelector(ssisStudio, s => s.diagnosticsByPackage[packageId])
-  const executionTargets = useServiceSelector(ssisStudio, s => s.executionTargets)
+  const allTargets = useServiceSelector(ssisStudio, s => s.executionTargets)
+  const executionTargets = useMemo(() => executionTargetsForSolution(allTargets, solutionId), [allTargets, solutionId])
   const remoteHosts = useServiceSelector(ssisStudio, s => s.remoteHosts)
   const perfSnapshot = useServiceSelector(ssisStudio, s => s.perfByPackage[packageId] ?? null)
   const heatMapEnabled = useServiceSelector(ssisStudio, s => s.heatMapEnabledByPackage[packageId] === true)
@@ -2356,16 +2361,16 @@ export default function PackageDesignerTab({
   const handleSelectExecutionTarget = useCallback((targetId: string) => {
     void ssisStudio.selectExecutionTarget(targetId, packageId).then(selected => {
       if (selected && mountedRef.current) {
-        const latestTargets = ssisStudio.getSnapshot().executionTargets
-        lastPortabilityTargetRef.current = `${targetId}:${latestTargets?.resolvedTargetId ?? ''}`
-        schedulePortabilityAnalyze(targetId, 0)
+        const latestTargets = executionTargetsForSolution(selected, solutionId)
+        lastPortabilityTargetRef.current = `${latestTargets?.selectedTargetId ?? targetId}:${latestTargets?.resolvedTargetId ?? ''}`
+        schedulePortabilityAnalyze(latestTargets?.selectedTargetId ?? targetId, 0)
       }
     }).catch(err => {
       if (mountedRef.current) {
         setSaveError(err instanceof Error ? err.message : 'Could not switch SSIS execution target.')
       }
     })
-  }, [ssisStudio, schedulePortabilityAnalyze, packageId])
+  }, [ssisStudio, schedulePortabilityAnalyze, packageId, solutionId])
 
   const handleRefreshExecutionTargets = useCallback(() => {
     void ssisStudio.refreshExecutionTargets(true).then(() => {
@@ -3367,6 +3372,7 @@ export default function PackageDesignerTab({
 
   controllerActionsRef.current.openPropertiesForTarget = openPropertiesForTarget
 
+  const designerSurfaceReady = !loading && !loadError && Boolean(model && graphMeta)
   const prevPropSelectionRef = useRef<PackageCanvasSelectionSnapshot>({
     active: false,
     subTab: '',
@@ -3379,20 +3385,28 @@ export default function PackageDesignerTab({
     const curHandlerId = subTab === 'eventHandlers' ? (activeScope?.handlerId ?? null) : null
     const prev = prevPropSelectionRef.current
     const nextSnap: PackageCanvasSelectionSnapshot = {
-      active: active && subTab !== 'dataFlow',
+      active: active && currentDocument,
       subTab,
       nodes: selectedNodes,
       constraints: selectedConstraints,
       handlerId: curHandlerId
     }
     prevPropSelectionRef.current = nextSnap
-    if (!nextSnap.active || !ssisDocuments || !model || !graphMeta) return
+    if (!nextSnap.active || !ssisDocuments) return
+    if (!designerSurfaceReady) {
+      // Show the package while it loads. A later retry must respect a manual choice in the meantime.
+      if (!prev.active) ssisDocuments.properties.select({
+        kind: 'package', packageId, packageName, ...(projectId ? { projectId } : {})
+      }, 'selection')
+      return
+    }
+    if (subTab === 'dataFlow') return
     const target = resolveCanvasPropertyTarget()
     if (!target) return
     if (shouldPublishPackagePropertySelection(prev, nextSnap, ssisDocuments.properties.target, target)) {
       ssisDocuments.properties.select(target, 'selection')
     }
-  }, [active, subTab, selectedNodes, selectedConstraints, activeScope?.handlerId, ssisDocuments, model, graphMeta, resolveCanvasPropertyTarget])
+  }, [active, currentDocument, subTab, selectedNodes, selectedConstraints, activeScope?.handlerId, ssisDocuments, designerSurfaceReady, resolveCanvasPropertyTarget, packageId, packageName, projectId])
 
   const dataFlowTasks = useMemo(
     () => (model ? collectDataFlowTasks(model.executables, model.eventHandlers) : []),
@@ -3461,7 +3475,6 @@ export default function PackageDesignerTab({
     readonly headersHeight: number
   }>({ height: undefined, headersHeight: 0 })
 
-  const designerSurfaceReady = !loading && !loadError && Boolean(model && graphMeta)
   useEffect(() => {
     const id = revealOnceShownRef.current
     if (!designerSurfaceReady || !id) return
@@ -3473,9 +3486,9 @@ export default function PackageDesignerTab({
   /** The Data Flow on view, also while the page of a failed read stands in its place. */
   const followedDataFlowRef = useRef<string | null>(null)
   useEffect(() => {
-    if (!active || subTab !== 'dataFlow') followedDataFlowRef.current = null
+    if (!active || !currentDocument || subTab !== 'dataFlow') followedDataFlowRef.current = null
     else if (designerSurfaceReady) followedDataFlowRef.current = activeDataFlowId ?? dataFlowTasks[0]?.id ?? null
-  }, [active, subTab, designerSurfaceReady, activeDataFlowId, dataFlowTasks])
+  }, [active, currentDocument, subTab, designerSurfaceReady, activeDataFlowId, dataFlowTasks])
   const bodyWidth = useDesignerWidth(designerBodyRef, designerSurfaceReady)
   useLayoutEffect(() => {
     if (!designerSurfaceReady) return
@@ -4103,6 +4116,7 @@ export default function PackageDesignerTab({
             followedTaskId: followedDataFlowRef.current,
             onSelectTask: setActiveDataFlowId,
             active: active && subTab === 'dataFlow',
+            currentDocument,
             packageDirty: isLogicalDirty,
             onEnsurePackageSaved: saveLogicalPackage,
             getAuthoritativeSidecar,

@@ -814,7 +814,7 @@ ${scheduleId}`, pending = this.jobReads.get(key)
     const selected = typeof extra['selected'] === 'string' && (extra['selected'] === newScheduleKey || extra['selected'] in drafts || model.schedules.some(record => String(record.id) === extra['selected'])) ? extra['selected'] : undefined
     const live = liveConnectionOn(this.options.connections, this.options.targetIdOf, kept.targetId)
     const server = live ? (live.displayName || live.server) : value.server
-    const document = this.options.documents.openKeptCustom('agentSchedules', agentSchedulesTabName(server), kept.database ?? 'msdb', kept.targetId)
+    const document = this.options.documents.openKeptCustom('agentSchedules', agentSchedulesTabName(server), kept.database ?? 'msdb', kept.targetId, kept.replaceId)
     if (kept.targetId) this.targetBindings.bindTarget(document.id, kept.targetId)
     this.put({ id: document.id, server, phase: 'ready', model, view, filter, ...selected !== undefined ? { selected } : {}, drafts, revision: 1, restored: true })
     this.options.documents.setDirty(document.id, true)

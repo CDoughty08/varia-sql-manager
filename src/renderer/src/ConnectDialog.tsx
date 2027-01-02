@@ -2,7 +2,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useSta
 import { flushSync } from 'react-dom'
 import type { AdvancedConnectionOptions, ApiResult, BigQueryConnectionOptions, ConnectionInfo, ConnectionOptions, DatabaseInfo, DiscoveredServer, ErrorDetails, ProviderConnectionOptions } from '../../shared/contracts'
 import type { ErrorCode } from '../../shared/ipc/wire/protocol'
-import type { ConnectionDetailField, ConnectionDetails } from '../../shared/connection-targets'
+import type { ConnectionDetailField, ConnectionDetails, ConnectionTarget } from '../../shared/connection-targets'
 import { detailsOf, type ConnectionAttempt } from './services/connections'
 import type { ReconnectFailure } from './services/startup-reconnect'
 import { liveGeneration } from './services/backend'
@@ -497,6 +497,9 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
   const databasesButton = useRef<HTMLButtonElement>(null)
   // The entry whose remembered password main would use for this form: Password left empty sends that entry's id.
   const match = rememberedProfile(library.profiles, savedIds, options, selectedId)
+  const passwordShown = usesPassword(options.authentication)
+  const savedPasswordRejected = !!match && (persistedRejectedIds.has(match.id) || rejectedBindings.has(credentialBinding(options)))
+  const hasSavedPassword = !options.password && !!match && !savedPasswordRejected
   const rememberable = canRememberPassword(options.authentication) && !!storage?.available
   const storageNote = canRememberPassword(options.authentication) && storage && !storage.available ? storageNotes[storage.reason ?? 'unavailable'] : ''
   function showLibrary(view: ConnectionLibraryView & { bigQuery?: BigQueryLibraryView; bigQueryUnreadable?: true }) {
@@ -645,19 +648,21 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
       cancelDatabases(); stopTest(); stopChangePassword(); stop()
     }
   }, [])
+  // A prefilled login may still have a usable password in History. Wait for that answer before placing focus.
+  const passwordMissing = !initialFailure && !isBigQuery && passwordShown && !!options.server.trim() && !!options.username?.trim()
+    && !options.password && !hasSavedPassword
   useEffect(() => {
     if (!formElement || focusedInitial.current) return
-    if ((changePasswordPrompt || fresh.current) && !loaded) return
+    if ((changePasswordPrompt || fresh.current || passwordMissing) && !loaded) return
     focusedInitial.current = true
     const activeEl = formElement.ownerDocument.activeElement
     if (activeEl && activeEl !== formElement && formElement.contains(activeEl)) return
     const selector = changePasswordPrompt
       ? (formElement.querySelector('#connect-current-password') ? '#connect-current-password' : '#connect-new-password')
       : isBigQuery ? '#connect-bq-project'
-        // Opened because the saved password was refused: the form asks for it.
-        : (initialFailure?.credentialRejected || initialFailure?.passwordForgotten) && formElement.querySelector('#connect-password') ? '#connect-password' : '#connect-server'
+        : (passwordMissing || initialFailure?.credentialRejected || initialFailure?.passwordForgotten) && formElement.querySelector('#connect-password') ? '#connect-password' : '#connect-server'
     formElement.querySelector<HTMLInputElement>(selector)?.focus()
-  }, [formElement, isBigQuery, changePasswordPrompt, loaded])
+  }, [formElement, isBigQuery, changePasswordPrompt, loaded, passwordMissing])
   useEffect(() => () => returnFocusBeside(returnFocus, '[data-connect-dialog]', () => documents.focusActive()), [returnFocus, documents])
 
   // Track dialog width before first paint for safe rail clamping and responsive stacking inside resized OS window.
@@ -1582,7 +1587,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
     let changeWarning: string | undefined
     try {
       const result = await window.varia.changePassword(
-        { options: requestOptions, newPassword: nextPassword },
+        { options: reconnectRoute(requestOptions, prior), newPassword: nextPassword },
         {
           ...promptTargetId ? { targetId: promptTargetId } : {},
           ...profileId ? { profileId } : {},
@@ -1674,7 +1679,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
       if (!alive.current || controller.signal.aborted) return false
       const explicitTarget = meta?.targetId ? connections.connectionTargets.get(meta.targetId) : undefined
       const validExplicitTarget = explicitTarget && ['disconnected', 'lost'].includes(explicitTarget.lifecycle.state)
-        && JSON.stringify(explicitTarget.options) === JSON.stringify(connectionTargetOptions(labelled))
+        && connectionKey(explicitTarget.options) === connectionKey(labelled)
         ? explicitTarget.id : undefined
       const targetId = validExplicitTarget ?? matchingTarget(labelled)
       // This explicit target now belongs to the foreground attempt, including when that attempt fails.
@@ -1685,7 +1690,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
       attempt = connections.beginConnect(labelled, liveGeneration(backend.getSnapshot().state), targetId, detailsOf(labelled, autoReconnect), credentialIntent)
       if (!attempt) { setError('This connection is already changing. Review its current state before connecting.'); return false }
       targetAttempt.current = attempt
-      const result = await window.varia.connect(labelled, {
+      const result = await window.varia.connect(reconnectRoute(labelled, prior), {
         targetId: attempt.operation.targetId, mode: 'interactive', credentialIntent, credentialPolicy, autoReconnect,
         ...prior?.expectedPrincipal ? { expectedPrincipal: prior.expectedPrincipal } : {}, ...prior?.credential ? { credential: prior.credential } : {},
         ...saved ? { profileId: saved.id } : {}, ...selectedProfileId ? { selectedProfileId } : {}, remember: remember && rememberable, requestId, ...ownsEnvironment() ? { setsEnvironment: true } : {}
@@ -1761,33 +1766,48 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
       if (target && ['disconnected', 'lost'].includes(target.lifecycle.state)) return target.id
       const options = connectionTargetOptions(unlabelled(value))
       const saved = value.password ? undefined : rememberedProfile(library.profiles, savedIds, value, selectedId)
-      if (!saved) {
-        // An unsaved SQL password has no credential reference to match after a restart. Only nominate one
-        // unambiguous target that still wants to reconnect. Main must verify the original login SID.
-        if (initialTargetId || options.authentication !== 'sql') return
-        const key = connectionKey(options)
-        const matches = connections.connectionTargets.getSnapshot().filter(({ options: other }) =>
-          other.provider !== 'bigquery' && other.server === options.server && connectionKey(other) === key)
-        if (matches.length !== 1) return
-        const [candidate] = matches
-        const aliases = library.profiles.filter(profile => entryKeys.get(profile.id) === key)
-        if (candidate.profileId ? matchingAlias(aliases, value, selectedId)?.id !== candidate.profileId : aliases.length > 1) return
-        if (candidate.inExplorer && candidate.resumeWanted && candidate.lifecycle.state === 'disconnected'
-          && candidate.lifecycle.reason !== 'identity-changed' && candidate.expectedPrincipal && !candidate.credential) return candidate.id
-        return
+      const key = connectionKey(options)
+      const aliases = library.profiles.filter(profile => entryKeys.get(profile.id) === key)
+      const alias = matchingAlias(aliases, value, selectedId)
+      const candidates = connections.connectionTargets.getSnapshot().filter(candidate => {
+        const { lifecycle, credential, expectedPrincipal, profileId } = candidate
+        if (!candidate.inExplorer || (lifecycle.state !== 'disconnected' && lifecycle.state !== 'lost')
+          || lifecycle.reason === 'identity-changed' || candidate.options.provider === 'bigquery' || connectionKey(candidate.options) !== key) return false
+        if (credential) return credential.profileId === saved?.id
+        // A SQL login can have acquired a saved password since this target was created. Never
+        // substitute another alias, or use labels as account evidence. Main checks the original SID.
+        return !initialTargetId && options.authentication === 'sql' && !!expectedPrincipal
+          && (profileId ? profileId === alias?.id : aliases.length <= 1)
+      })
+      if (candidates.length < 2) return candidates[0]?.id
+
+      const attached = new Set<string>()
+      for (const tab of documents.getSnapshot().documents) {
+        if (tab.targetId && tab.attachWanted !== false) attached.add(tab.targetId)
+        for (const item of tab.multiTargets ?? []) if (item.targetId && item.attachWanted) attached.add(item.targetId)
       }
-      const encoded = JSON.stringify(options)
-      const candidates = connections.connectionTargets.getSnapshot().filter(candidate => ['disconnected', 'lost'].includes(candidate.lifecycle.state)
-        && candidate.credential?.profileId === saved.id && JSON.stringify(candidate.options) === encoded)
-      if (candidates.length === 1) return candidates[0].id
+      const recent = new Map(library.profiles.map(profile => [profile.id, profile.lastConnected ?? '']))
+      const lastUsed = (target: ConnectionTarget) => recent.get(target.profileId ?? target.credential?.profileId ?? '') ?? ''
+      // Prefer an exact saved credential to the no-credential fallback. An explicit Connect
+      // can also reopen a deliberately disconnected server. It never reattaches detached tabs.
+      return candidates.sort((a, b) => Number(!!a.credential) - Number(!!b.credential)
+        || Number(a.resumeWanted) - Number(b.resumeWanted)
+        || Number(attached.has(a.id)) - Number(attached.has(b.id))
+        || lastUsed(a).localeCompare(lastUsed(b))).at(-1)?.id
     } catch {}
   }
   /** An explicitly selected target can supply pinned account/credential evidence even when main will reuse it live. */
   function initialTarget(value: ConnectionOptions) {
     try {
       const target = initialTargetId ? connections.connectionTargets.get(initialTargetId) : undefined
-      return target && JSON.stringify(target.options) === JSON.stringify(connectionTargetOptions(unlabelled(value))) ? target : undefined
+      return target && connectionKey(target.options) === connectionKey(unlabelled(value)) ? target : undefined
     } catch { return undefined }
+  }
+  // Connection keys fold the server's case. Submit its original spelling so the main
+  // process can still compare the exact pinned route, security settings and account.
+  function reconnectRoute(value: ConnectionOptions, target?: ConnectionTarget): ConnectionOptions {
+    return target && target.options.provider !== 'bigquery' && connectionKey(target.options) === connectionKey(value)
+      ? { ...value, server: target.options.server } : value
   }
   /** Trust server certificate and connect (or test, or save, after a failed Test or Save check): checks the box, as the
    *  person would, and runs the same action again with it. */
@@ -2038,9 +2058,6 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
   const bqAdvCount = bigQueryAdvancedCount(shownCost)
   const advBadgeCount = isBigQuery ? bqAdvCount : sqlAdvCount
   const advSummaryText = isBigQuery ? bigQueryAdvancedSummary(shownCost) : advancedSummary(options.advanced)
-  const passwordShown = usesPassword(options.authentication)
-  const savedPasswordRejected = !!match && (persistedRejectedIds.has(match.id) || rejectedBindings.has(credentialBinding(options)))
-  const hasSavedPassword = !options.password && !!match && !savedPasswordRejected
   /** What Save will do with the typed password; nothing to say where none can be kept, which its own note explains. */
   const saveNote = !options.password || !rememberable ? undefined : remember ? passwordInUse(options) ? inUseNote : keepsPassword : match && rememberEdited.current ? forgetsTyped : dropsPassword
   const changeCanUseSaved = !!(changePasswordPrompt && !changePasswordPrompt.options.password && !savedPasswordRejected && (changePasswordPrompt.hadSavedPassword || hasSavedPassword))

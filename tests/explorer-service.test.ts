@@ -1696,6 +1696,29 @@ describe('ExplorerService: connections', () => {
     expect(explorer.menuNode(security.id)).toBeUndefined()
     expect(explorer.node(root)).toMatchObject({ expanded: true, lost: false, connectionId: fresh.id })
   })
+  it('keeps ports apart from SQL identities, including disconnected rows without a version', () => {
+    class Connections extends SnapshotStore<readonly LiveConnection[]> { set(value: readonly LiveConnection[]) { this.publish(value) } }
+    const connections = new Connections([])
+    const explorer = new ExplorerService({ api: fakeBackend().api, connections, events: new EventBus(), schedule: callback => callback() })
+    disposals.push(() => explorer.dispose())
+    const sql = (id: string, port: number, login: string): LiveConnection => ({
+      ...info(id), server: `127.0.0.1,${port}`, login, options: connectionOptions, productVersion: undefined
+    })
+    const first = sql('a', 14517, 'CONTOSO\\reader')
+    connections.set([first, sql('b', 14517, 'OTHER\\reader'), sql('c', 14519, 'CONTOSO\\reader'), sql('d', 14519, 'OTHER\\reader')])
+    const [a, b, c] = explorer.rootIds
+    expect(explorer.node(a)).toMatchObject({ label: '127.0.0.1,14517 (CONTOSO\\reader)', serverName: { name: first.server }, brief: first.login })
+    expect(explorer.node(b)?.brief).toBe('OTHER\\reader')
+    expect(explorer.node(c)?.serverName?.name).toBe('127.0.0.1,14519')
+    connections.set(connections.getSnapshot().map(item => ({ ...item, displayName: 'SQL' })))
+    expect(explorer.node(a)?.serverName?.name).toBe('127.0.0.1,14517')
+    expect(explorer.node(c)?.serverName?.name).toBe('127.0.0.1,14519')
+    expect(explorer.node(c)?.brief).toBe('CONTOSO\\reader · SQL')
+    connections.set([{ ...first, lost: true, database: 'Sales' }, { ...sql('b', 14517, first.login!), database: 'Test' }])
+    expect(explorer.node(a)).toMatchObject({ lost: true, brief: 'CONTOSO\\reader, Sales' })
+    connections.set([first])
+    expect(explorer.node(a)?.sqlIdentity).toBeUndefined()
+  })
   it('distinguishes BigQuery limits on matching roots and always includes the connection limit in the tooltip', () => {
     class Connections extends SnapshotStore<readonly LiveConnection[]> { set(value: readonly LiveConnection[]) { this.publish(value) } }
     const connections = new Connections([])

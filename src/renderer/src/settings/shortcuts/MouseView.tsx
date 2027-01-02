@@ -92,7 +92,7 @@ export default function MouseView({ draft, onChange, platform, search, onClearFi
       if (!shown.length) return null
       return <tbody key={group.id}>
         <tr className="mouse-group"><th scope="rowgroup" colSpan={4}>{group.title}</th></tr>
-        {shown.map(row => <tr key={row.id} data-gesture={row.id} data-modified={row.changed || undefined}>
+        {shown.map(row => <tr key={row.id} tabIndex={-1} data-gesture={row.id} data-modified={row.changed || undefined}>
           {/* The row header holds only the title, so screen readers repeat no more than that with each cell. */}
           <th scope="row"><span className="mouse-gesture">
             <span className="mouse-dot" aria-hidden="true" data-on={row.changed || undefined} />

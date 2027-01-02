@@ -109,6 +109,14 @@ export class StartupReconnectService implements Disposable {
     return true
   }
 
+  /** Targets that would be included in Reconnect All if they could sign in without a prompt. */
+  interactiveReconnectTargets(): readonly ConnectionTarget[] {
+    if (this.disposed || this.closing) return []
+    return this.targets.getSnapshot().filter(target => target.inExplorer && target.resumeWanted
+      && (target.lifecycle.state === 'disconnected' || target.lifecycle.state === 'lost')
+      && !this.active.has(target.id) && !this.queue.includes(target.id) && !this.eligibleForBulk(target))
+  }
+
   /** Whether at least one offline Explorer target with resume intent is ready for the manual Reconnect All pass. */
   canReconnectAll(): boolean {
     return !this.disposed && !this.closing && this.targets.getSnapshot().some(target => !this.active.has(target.id) && !this.queue.includes(target.id) && this.eligibleForBulk(target))

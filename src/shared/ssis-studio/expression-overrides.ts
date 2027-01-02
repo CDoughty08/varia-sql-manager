@@ -64,10 +64,10 @@ function normalizeSsisOverrideType(rawType: string | undefined): string | undefi
     case 'dbdate': return 'DT_DBDATE'
     case 'dbtime': return 'DT_DBTIME'
     case 'dbtime2': return 'DT_DBTIME2'
-    case 'dbtimestamp': case 'datetime': return 'DT_DBTIMESTAMP'
+    case 'dbtimestamp': return 'DT_DBTIMESTAMP'
     case 'dbtimestamp2': return 'DT_DBTIMESTAMP2'
     case 'dbtimestampoffset': return 'DT_DBTIMESTAMPOFFSET'
-    case 'date': return 'DT_DATE'
+    case 'date': case 'datetime': return 'DT_DATE'
     case 'text': return 'DT_TEXT'
     case 'ntext': return 'DT_NTEXT'
     default: return trimmed

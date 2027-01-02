@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { URI } from 'monaco-editor/base/common/uri.js'
 import { realpathSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, rm, symlink, truncate, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -44,7 +45,7 @@ function createFakeMonaco() {
     KeyCode: { F12: 70, KeyS: 49 },
     KeyMod: { CtrlCmd: 2048 },
     CompletionItemKind: { Method: 0, Property: 9, Field: 3, Constant: 14, Event: 10, Variable: 4, Module: 8, Interface: 7, Enum: 15, Struct: 6, Class: 5, Keyword: 17, Text: 18 },
-    Uri: { parse: (s: string) => ({ toString: () => s }) },
+    Uri: URI,
     editor: {
       getModel: (uri: { toString(): string }) => models.get(uri.toString()) ?? null,
       createModel: (value: string, _lang: string, uri: { toString(): string }) => {
@@ -469,6 +470,17 @@ describe('ScriptEditorTab', () => {
         await fake.getCompletionProvider()!.provideCompletionItems(mainModel, { lineNumber: 2, column: 52 }, { triggerCharacter: '.' })
       })
       expect(callOrder.slice(0, 2)).toEqual(['update:ScriptMain.cs', 'complete:ScriptMain.cs'])
+      expect(mainModel.uri.toString()).not.toMatch(/%2f/i)
+      const position = { lineNumber: 2, column: 42 }
+      await fake.getHoverProvider()!.provideHover(mainModel, position)
+      expect(callOrder).toContain('hover:ScriptMain.cs')
+
+      // Even reusing an identical URI must not give a stale model access to this session.
+      const stale = { ...mainModel }
+      const before = [...callOrder]
+      expect(await fake.getCompletionProvider()!.provideCompletionItems(stale, position, {})).toEqual({ suggestions: [] })
+      expect(await fake.getHoverProvider()!.provideHover(stale, position)).toBeNull()
+      expect(callOrder).toEqual(before)
 
       // 2. Editing ScriptMain.cs and immediately editing + saving TaxCalculator.cs within 180 ms
       //    must NOT cancel ScriptMain.cs's pending debounce timer.
@@ -1880,11 +1892,18 @@ describe('ScriptEditorTab Wave 2 sidebar (+ File, + NuGet + Verify, + Lib), head
     }
   }
 
-  it.each(['task', 'explorer', 'custom folder', 'ambiguous folder'])('tracks package removal without dropping dirty script edits from %s', async source => {
+  it.each([
+    { source: 'task', folder: '', file: 'DailyWarehouseLoad', sibling: 'Other', removed: true },
+    { source: 'explorer', folder: 'Load_v2', file: 'Load.v2.dtsx', sibling: 'Other', removed: true },
+    { source: 'explorer with a surrogate pair', folder: 'Load__', file: 'Load\u{1F600}.dtsx', sibling: 'Load_', removed: true },
+    { source: 'explorer with a case expansion', folder: 'Load_\u0130', file: 'Load.\u0130.dtsx', sibling: 'Other', removed: true },
+    { source: 'custom folder', folder: 'Load_v2', file: 'Load.v2.dtsx', sibling: 'Other', removed: false },
+    { source: 'ambiguous folder', folder: 'Load_v2', file: 'Load.v2.dtsx', sibling: 'Load_v2', removed: false }
+  ])('tracks package removal without dropping dirty script edits from $source', async ({ source, folder, file, sibling, removed }) => {
     const fake = createFakeMonaco()
-    const session = source === 'task' ? makeBoundSession() : { ...sampleSession(), packageName: 'Load_v2' }
-    const owner = { id: 'pkg-1', name: source === 'task' ? 'DailyWarehouseLoad' : 'Load.v2.dtsx' }
-    const other = { id: 'pkg-2', name: source === 'ambiguous folder' ? 'Load_v2' : 'Other' }
+    const session = source === 'task' ? makeBoundSession() : { ...sampleSession(), packageName: folder }
+    const owner = { id: 'pkg-1', name: file }
+    const other = { id: 'pkg-2', name: sibling }
     const snapshot = (packages: typeof owner[]) => ({
       workspace: { name: 'Analytics.sln', projects: [{ id: 'proj-1', state: 'loaded', packages }] },
       sharedScripts: []
@@ -1915,7 +1934,8 @@ describe('ScriptEditorTab Wave 2 sidebar (+ File, + NuGet + Verify, + Lib), head
     await act(async () => { current = snapshot([owner]); listeners.forEach(cb => cb()) })
     expect(container.textContent).not.toContain('Package removed')
     await act(async () => { current = snapshot([]); listeners.forEach(cb => cb()) })
-    expect(container.textContent?.includes('Package removed')).toBe(source === 'task' || source === 'explorer')
+    expect(container.textContent?.includes('Package removed')).toBe(removed)
+    expect(container.textContent?.includes('Package removed (folder match)')).toBe(removed && source !== 'task')
     expect(container.textContent).not.toContain('Task Settings…')
     expect(model.getValue()).toBe('// unsaved work')
     expect(container.textContent).toContain('Save*')

@@ -11,7 +11,6 @@ import { useCommandsEnabled, useCommandsToggled, useKeybindingsRevision } from '
 import { observeResize } from '../core/windows'
 import { useServiceSelector, useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import { connectionLabels } from '../connection-labels'
-import { isLiveConnection } from '../services/connection-availability'
 import Icon from '../Icon'
 import { frameLimits, pendingReveal, restoredSection, revealBy, scrolledTo, sectionKey, sectionLabel, selectSection, setScriptOpen, spySection, toggleSection, resizeScript, verbTooltip, type FrameState, type SectionInfo } from './document-frame'
 import { useHeldFocus } from './held-focus'
@@ -27,10 +26,10 @@ const ServerCrumb = createContext<{ server: string; displayName?: string; crumb:
 /** Resolve a page's server by its own document ID, including in split groups and popouts. */
 export function DocumentConnection({ documentId, children }: { documentId: string; children: ReactNode }) {
   const { documents, connections } = useWorkbench()
-  const connectionId = useServiceSelector(documents, state => state.documents.find(item => item.id === documentId)?.connectionId)
+  const document = useServiceSelector(documents, state => state.documents.find(item => item.id === documentId))
   const list = useServiceSnapshot(connections)
-  const current = connectionId && list.find(item => item.id === connectionId)
-  const name = current && isLiveConnection(current) && connectionLabels(list.filter(isLiveConnection)).get(current.id)
+  const current = list.find(item => document?.connectionId ? item.id === document.connectionId : document?.targetId && item.targetId === document.targetId)
+  const name = current && connectionLabels(list).get(current.id)
   const value = current && name && name.shortLabel !== (current.displayName || current.server)
     ? { server: current.server, displayName: current.displayName, crumb: { label: name.shortLabel, title: name.label } } : undefined
   return <ServerCrumb.Provider value={value}>{children}</ServerCrumb.Provider>

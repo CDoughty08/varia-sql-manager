@@ -11,11 +11,14 @@ const windowRoles: readonly (readonly [CommandId, RendererRole])[] = [
 ]
 
 /** Zoom, full screen, reload, and developer tools: Electron's roles, which main runs for custom menus and the palette. */
-export function windowContribution({ commands, planHistory, workspace, files }: Pick<Workbench, 'commands' | 'planHistory' | 'workspace' | 'files'>, api: Pick<VariaApi, 'runRole'>, reloadPins?: () => ReloadPins | undefined): Disposable {
+export function windowContribution({ commands, planHistory, workspace, files, settings }: Pick<Workbench, 'commands' | 'planHistory' | 'workspace' | 'files' | 'settings'>, api: Pick<VariaApi, 'runRole'>, reloadPins?: () => ReloadPins | undefined): Disposable {
   const registrations = windowRoles.map(([id, role]) => commands.register(id, { run: async () => {
-    if (role === 'reload' && files.pendingSessionRestore) {
-      await files.pendingSessionRestore
+    if (role === 'reload') {
+      if (files.pendingSessionRestore) await files.pendingSessionRestore
       if (files.windowClosing) return
+      // Resolve Options before handing off to main. Its reload question only covers documents and sessions.
+      if (settings?.pendingOptions && !await settings.confirmOptionsClose()) return
+      if (files.windowClosing || settings?.pendingOptions) return
     }
     const pins = role === 'reload' ? reloadPins?.() : undefined
     unwrap(await (pins ? api.runRole(role, pins) : api.runRole(role)))

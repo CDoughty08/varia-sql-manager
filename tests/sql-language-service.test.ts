@@ -135,7 +135,22 @@ describe('SQL language editor integration', () => {
     expect(monacoOrder((await f.complete(tab.id, at)).suggestions, 'zeb')).toEqual([])
   })
 
-  it('reads matching open queries locally and keeps SQL items ahead of duplicate document words', async () => {
+  it.each([
+    ['sel', 'Selected', 'SELECT', 'SELECT', 14],
+    ['upd', 'updated', 'UPDATE', 'UPDATE', 14],
+    ['join', 'joined', 'JOIN', 'JOIN', 14],
+    ['par', 'parents', '[app].[Parent]', 'Parent', 7],
+    ['cus', 'customers', '[CustomerId]', 'CustomerId', 5]
+  ] as const)('keeps a document word from winning the Monaco match for %s', async (prefix, word, label, filterText, kind) => {
+    const f = await fixture()
+    f.words.mode = 'currentDocument'
+    f.api.languageComplete.mockResolvedValue({ ok: true, value: { items: [{ label, filterText, kind }], isIncomplete: false } })
+    const tab = f.documents.create('words.sql', '-- ' + word + '\n' + prefix, 'master')
+    const list = await f.complete(tab.id, { lineNumber: 2, column: prefix.length + 1 } as Monaco.Position)
+    expect(monacoOrder(list.suggestions, prefix)).toEqual([label])
+  })
+
+  it('reads matching open queries locally when the prefix no longer matches a SQL item', async () => {
     const f = await fixture()
     const other = f.documents.create('other.sql', 'SELECT customer, CustomerNumber, customernumber', 'master')
     f.documents.create('other.bq', 'SELECT customerGoogle', '', undefined, false, undefined, undefined, 'bigquery')
@@ -143,11 +158,15 @@ describe('SQL language editor integration', () => {
     f.words.mode = 'currentDocument'
     expect((await f.complete(tab.id)).suggestions.map(s => labelText(s.label))).toEqual(['Customer'])
     f.words.mode = 'matchingDocuments'
-    const list = await f.complete(tab.id)
+    expect((await f.complete(tab.id)).suggestions.map(s => labelText(s.label))).toEqual(['Customer'])
+    f.model(tab.id).setValue('customern')
+    const at = { lineNumber: 1, column: 10 } as Monaco.Position
+    const list = await f.complete(tab.id, at)
     expect(list.suggestions.map(s => labelText(s.label))).toEqual(['Customer', 'CustomerNumber'])
-    expect(f.api.languageComplete.mock.calls.at(-1)?.[0].text).toBe('cus')
+    expect(f.api.languageComplete.mock.calls.at(-1)?.[0].text).toBe('customern')
     f.model(other.id).setValue('SELECT CustomerDifferent')
-    expect((await f.complete(tab.id)).suggestions.map(s => labelText(s.label))).toEqual(['Customer', 'CustomerDifferent'])
+    f.model(tab.id).setValue('customerd')
+    expect((await f.complete(tab.id, at)).suggestions.map(s => labelText(s.label))).toEqual(['Customer', 'CustomerDifferent'])
   })
 
   it('bounds the open-query scan and list without truncating words', async () => {

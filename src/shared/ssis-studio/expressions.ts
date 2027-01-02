@@ -262,6 +262,7 @@ export interface SsisStudioExpressionMainMethods {
       readonly projectKey?: string
       readonly variables: readonly SsisVariableSaveItem[]
       readonly baseSha256?: string
+      readonly confirmedPasswordRemoval?: string
     }
     result: SsisPackageVariablesSnapshot
   }
@@ -417,7 +418,7 @@ export interface SsisFunctionCatalogEntry {
 export const ssisExpressionFunctionCatalog: readonly SsisFunctionCatalogEntry[] = [
   // NULL
   { name: 'ISNULL', category: 'NULL', signature: 'ISNULL(expression)', insertSnippet: 'ISNULL()', description: 'Returns DT_BOOL True when the expression evaluates to NULL.' },
-  { name: 'REPLACENULL', category: 'NULL', signature: 'REPLACENULL(expression, replacement)', insertSnippet: 'REPLACENULL(, 0)', description: 'Returns replacement when expression is NULL, otherwise expression.' },
+  { name: 'REPLACENULL', category: 'NULL', signature: 'REPLACENULL(expression, replacement)', insertSnippet: 'REPLACENULL(, 0)', description: 'Returns the replacement converted to the first expression’s type when that expression is NULL.' },
   // String
   { name: 'SUBSTRING', category: 'String', signature: 'SUBSTRING(str, position, length)', insertSnippet: 'SUBSTRING(, 1, 10)', description: 'Extracts a 1-based substring of the specified length.' },
   { name: 'REPLACE', category: 'String', signature: 'REPLACE(str, find, replacement)', insertSnippet: 'REPLACE(, "-", "")', description: 'Replaces all occurrences of find with replacement.' },
@@ -440,14 +441,14 @@ export const ssisExpressionFunctionCatalog: readonly SsisFunctionCatalogEntry[] 
   { name: 'GETDATE', category: 'Date/Time', signature: 'GETDATE()', insertSnippet: 'GETDATE()', description: 'Returns the current local system date and time (DT_DBTIMESTAMP).' },
   { name: 'GETUTCDATE', category: 'Date/Time', signature: 'GETUTCDATE()', insertSnippet: 'GETUTCDATE()', description: 'Returns the current UTC date and time (DT_DBTIMESTAMP).' },
   { name: 'DATEPART', category: 'Date/Time', signature: 'DATEPART(datepart, date)', insertSnippet: 'DATEPART("yyyy", )', description: 'Extracts an integer part ("yyyy", "mm", "dd", "hh", "mi", "ss").' },
-  { name: 'DATEADD', category: 'Date/Time', signature: 'DATEADD(datepart, number, date)', insertSnippet: 'DATEADD("dd", -1, )', description: 'Adds an integer interval to a date and returns DT_DBTIMESTAMP.' },
+  { name: 'DATEADD', category: 'Date/Time', signature: 'DATEADD(datepart, number, date)', insertSnippet: 'DATEADD("dd", -1, )', description: 'Adds an integer interval. Keeps DT_DBTIMESTAMP2 and DT_DBTIMESTAMPOFFSET precision and offset, otherwise returns DT_DBTIMESTAMP.' },
   { name: 'DATEDIFF', category: 'Date/Time', signature: 'DATEDIFF(datepart, startdate, enddate)', insertSnippet: 'DATEDIFF("dd", , GETDATE())', description: 'Returns the number of datepart boundaries crossed between two dates.' },
   { name: 'YEAR', category: 'Date/Time', signature: 'YEAR(date)', insertSnippet: 'YEAR()', description: 'Returns the 4-digit year integer of a date.' },
   { name: 'MONTH', category: 'Date/Time', signature: 'MONTH(date)', insertSnippet: 'MONTH()', description: 'Returns the month integer (1-12) of a date.' },
   { name: 'DAY', category: 'Date/Time', signature: 'DAY(date)', insertSnippet: 'DAY()', description: 'Returns the day-of-month integer (1-31) of a date.' },
   // Math
   { name: 'ABS', category: 'Math', signature: 'ABS(numeric)', insertSnippet: 'ABS()', description: 'Returns the absolute value of a numeric expression.' },
-  { name: 'ROUND', category: 'Math', signature: 'ROUND(numeric, length)', insertSnippet: 'ROUND(, 2)', description: 'Rounds a numeric expression to the specified precision.' },
+  { name: 'ROUND', category: 'Math', signature: 'ROUND(numeric, length)', insertSnippet: 'ROUND(, 2)', description: 'Rounds to the requested number of places. DT_NUMERIC retains its scale. Floating-point, currency and decimal ties round to even.' },
   { name: 'CEILING', category: 'Math', signature: 'CEILING(numeric)', insertSnippet: 'CEILING()', description: 'Returns the smallest integer greater than or equal to the value.' },
   { name: 'FLOOR', category: 'Math', signature: 'FLOOR(numeric)', insertSnippet: 'FLOOR()', description: 'Returns the largest integer less than or equal to the value.' },
   { name: 'POWER', category: 'Math', signature: 'POWER(base, exponent)', insertSnippet: 'POWER(, 2)', description: 'Raises base to the specified power.' },

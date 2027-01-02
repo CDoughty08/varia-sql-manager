@@ -35,6 +35,12 @@ internal enum TsqlSiteKind
 internal enum TsqlObjectHint
 {
     TableOrView,
+    TableSource,
+    TableDdl,
+    TableOrViewDdl,
+    Sequence,
+    Synonym,
+    SynonymBase,
     Procedure,
     ProcedureDdl,
     View,
@@ -118,7 +124,8 @@ internal sealed record TsqlCompletionContext(
     bool SetOperatorsFollow = false,
     bool SubqueryMayOpen = false,
     IReadOnlyList<string>? LineKeywords = null,
-    TsqlExecArguments? ExecArguments = null);
+    TsqlExecArguments? ExecArguments = null,
+    bool InTrigger = false);
 
 /// <summary>Full in-process reading of a T-SQL document at a hover position.</summary>
 internal sealed record TsqlHoverContext(
@@ -141,7 +148,7 @@ internal sealed record TsqlHoverContext(
 /// Combines bounded ScriptDom AST analysis (with minimal cursor repair for incomplete mid-typing SQL)
 /// and ScriptDom token-stream scanning so completion and hover work cleanly in &lt; 5 ms on both
 /// complete and partially typed scripts without logging SQL text or risking stack overflow.</summary>
-internal static class TsqlScopeReader
+internal static partial class TsqlScopeReader
 {
     private const string CursorMarker = "__varia_tsql_caret_7a3c__";
     private const int MaxScriptTokens = 1_000_000;
@@ -274,6 +281,18 @@ internal static class TsqlScopeReader
         // 6. Classify the caret site from token context + statement scope.
         var (site, objHint, qualifierParts, memberIsObject, insertTarget, inOrderBy, inOutput) =
             ClassifySite(text, tokens, stmtFrom, stmtTo, replaceStart, typed, quoted, beforeWordIdx, stmtScope);
+        var trigger = TriggerTarget(tokens, batchFrom, beforeWordIdx);
+        IReadOnlyList<string>? hints = null;
+        if (beforeWordIdx >= 0 && tokens[beforeWordIdx].Offset >= stmtFrom)
+        {
+            var target = ColumnListTarget(tokens, beforeWordIdx, stmtFrom, stmtScope.DmlTarget, trigger, out hints);
+            if (hints is not null) site = TsqlSiteKind.Keywords;
+            else if (target is not null)
+            {
+                site = TsqlSiteKind.InsertColumnList;
+                insertTarget = target;
+            }
+        }
         // A keyword-only site names nothing (`... WHERE a > 1 WITH fu`, which the bounds split as a CTE's WITH).
         // ALTER AUTHORIZATION ... TO | takes a principal's name as well as SCHEMA OWNER, so a typed name stays a name on Enter. A follower
         // is a keyword's first word, as the renderer compares it (`sc` accepts SCHEMA OWNER, `scott` stays).
@@ -284,6 +303,10 @@ internal static class TsqlScopeReader
         // A cursor's `FETCH ... FROM c` and a REVOKE's `FROM principal` name no table source.
         var sources = StatementStartsWith(tokens, stmtFrom, TSqlTokenType.Fetch) || StatementStartsWith(tokens, stmtFrom, TSqlTokenType.Revoke)
             ? [] : stmtScope.Sources;
+        if (trigger is not null)
+            sources = sources.Select(source => BindTriggerSource(source, trigger)).ToArray();
+        if (site == TsqlSiteKind.Expression && IndexFilterTarget(tokens, beforeWordIdx, stmtFrom) is { } filtered)
+            sources = [filtered];
         if (inOutput && stmtScope.DmlTarget is { } dmlTarget)
         {
             var augmented = new List<TsqlSourceRef>(sources.Count + 2);
@@ -341,8 +364,8 @@ internal static class TsqlScopeReader
             blocks.MergeOpen,
             blocks.SortsFollow,
             site == TsqlSiteKind.CastType && TakesTableType(tokens, beforeWordIdx, stmtFrom),
-            site == TsqlSiteKind.Keywords || site == TsqlSiteKind.Object && objHint == TsqlObjectHint.Grantable
-                ? SiteKeywordsAt(tokens, beforeWordIdx, stmtFrom, WordStartsLine(text, tokens, beforeWordIdx, replaceStart))
+            site == TsqlSiteKind.Keywords || site == TsqlSiteKind.Object && objHint is TsqlObjectHint.Grantable or TsqlObjectHint.Trigger
+                ? hints ?? SiteKeywordsAt(tokens, beforeWordIdx, stmtFrom, WordStartsLine(text, tokens, beforeWordIdx, replaceStart))
                 // BEGIN |: a transaction as well as a block's first statement.
                 : site == TsqlSiteKind.StatementStart && beforeWordIdx >= 0 && tokens[beforeWordIdx].TokenType == TSqlTokenType.Begin ? TsqlCatalog.BeginTransactionKeywords
                 // ALTER AUTHORIZATION ON |: the securable classes with the objects.
@@ -350,7 +373,8 @@ internal static class TsqlScopeReader
             EndsOperand(tokens, beforeWordIdx, stmtFrom) && InSelectQuery(tokens, beforeWordIdx, stmtFrom),
             site == TsqlSiteKind.Expression && OpensSubquery(tokens, beforeWordIdx, stmtFrom),
             site == TsqlSiteKind.Expression ? LineKeywordsAt(text, tokens, beforeWordIdx, replaceStart, stmtFrom) : null,
-            site == TsqlSiteKind.LocalVariable ? stmtScope.ExecArguments : null);
+            site == TsqlSiteKind.LocalVariable ? stmtScope.ExecArguments : null,
+            trigger is not null);
     }
 
     /// <summary>
@@ -1978,6 +2002,11 @@ internal static class TsqlScopeReader
             if (token.TokenType is TSqlTokenType.WhiteSpace or TSqlTokenType.EndOfFile) continue;
             if (expectName)
             {
+                if (token.TokenType == TSqlTokenType.Dot && parts.Count == 1)
+                {
+                    parts.Add("");
+                    continue;
+                }
                 if (parts.Count == 3 || !IsQuotedOrPlainIdent(token)
                     || Identifier.DecodeIdentifier(token.Text, out _) is not { Length: > 0 and <= 128 } name) return null;
                 parts.Add(name);
@@ -1985,7 +2014,7 @@ internal static class TsqlScopeReader
             else if (token.TokenType != TSqlTokenType.Dot) return null;
             expectName = !expectName;
         }
-        return expectName ? null : new(parts.Count == 3 ? parts[0] : null, parts.Count >= 2 ? parts[^2] : null, parts[^1]);
+        return expectName ? null : new(parts.Count == 3 ? parts[0] : null, parts.Count >= 2 && parts[^2].Length > 0 ? parts[^2] : null, parts[^1]);
     }
 
     private static bool IsTrivia(TSqlParserToken token) =>
@@ -3213,7 +3242,7 @@ internal static class TsqlScopeReader
         IReadOnlyDictionary<string, LocalTable> tableVars)
     {
         var baseName = objName.BaseIdentifier?.Value ?? "";
-        var schema = objName.SchemaIdentifier?.Value;
+        var schema = objName.SchemaIdentifier?.Value is { Length: > 0 } part ? part : null;
         var db = objName.DatabaseIdentifier?.Value;
         var hasAlias = alias is not null;
         var exposure = alias?.Value ?? baseName;
@@ -3284,7 +3313,8 @@ internal static class TsqlScopeReader
             if (current is null) return;
             var named = parameters.Where(p => p != current && p.Variable is not null).Select(p => p.Variable.Name).ToArray();
             var positional = parameters.TakeWhile(p => p != current).Count(p => p.Variable is null);
-            ExecArguments = new(new(name.DatabaseIdentifier?.Value, name.SchemaIdentifier?.Value, name.BaseIdentifier.Value), named, positional);
+            var schema = name.SchemaIdentifier?.Value is { Length: > 0 } part ? part : null;
+            ExecArguments = new(new(name.DatabaseIdentifier?.Value, schema, name.BaseIdentifier.Value), named, positional);
         }
 
         public override void ExplicitVisit(WithCtesAndXmlNamespaces node)
@@ -3798,6 +3828,8 @@ internal static class TsqlScopeReader
                     return (TsqlSiteKind.Member, TsqlObjectHint.DataType, qualifiers, true, null, inOrderBy, inOutput);
                 if (SchemaObjectHint(tokens, cur, stmtFrom) is { } objectHint)
                     return (TsqlSiteKind.Member, objectHint, qualifiers, true, null, inOrderBy, inOutput);
+                if (DdlName(tokens, cur, stmtFrom))
+                    return (TsqlSiteKind.None, TsqlObjectHint.Any, qualifiers, false, null, inOrderBy, inOutput);
                 isObj = IsObjectPositionBefore(tokens, cur, stmtFrom);
                 var hint = cur >= 0 && tokens[cur].TokenType is TSqlTokenType.Exec or TSqlTokenType.Execute
                     ? TsqlObjectHint.Procedure : TsqlObjectHint.TableOrView;
@@ -3849,15 +3881,9 @@ internal static class TsqlScopeReader
         // JOIN ... ON | (or ON ... AND | / OR |)
         if (SiteKeywordsAt(tokens, beforeWordIdx, stmtFrom, WordStartsLine(text, tokens, beforeWordIdx, replaceStart)) is not null)
             return (TsqlSiteKind.Keywords, TsqlObjectHint.Any, qualifiers, false, null, inOrderBy, inOutput);
-        // ALTER AUTHORIZATION ON |: an object (OBJECT is the default class), the classes listed with it.
-        if (AuthorizationOn(tokens, beforeWordIdx, stmtFrom))
-            return (TsqlSiteKind.Object, TsqlObjectHint.Any, qualifiers, false, null, inOrderBy, inOutput);
         // A cursor's `FETCH ... FROM c INTO @a, @b`: no table source, so the steps below for a FROM clause do not apply.
         if (StatementStartsWith(tokens, stmtFrom, TSqlTokenType.Fetch) || StatementStartsWith(tokens, stmtFrom, TSqlTokenType.Revoke))
             return (TsqlSiteKind.Expression, TsqlObjectHint.Any, qualifiers, false, null, inOrderBy, inOutput);
-        // CREATE INDEX ix ON |, DROP INDEX ix ON |, DISABLE TRIGGER ALL ON |: a table (or DATABASE), no join's ON.
-        if (prevTok.TokenType == TSqlTokenType.On && OnNamesTable(tokens, beforeWordIdx, stmtFrom))
-            return (TsqlSiteKind.Object, TsqlObjectHint.TableOrView, qualifiers, false, null, inOrderBy, inOutput);
         // A permission's `GRANT SELECT ON |` is no join's ON.
         if (IsInJoinOnCondition(tokens, beforeWordIdx, stmtFrom) && !StatementStartsWith(tokens, stmtFrom, TSqlTokenType.Grant)
             && !StatementStartsWith(tokens, stmtFrom, TSqlTokenType.Deny))
@@ -3867,7 +3893,10 @@ internal static class TsqlScopeReader
         if (IsObjectPositionBefore(tokens, beforeWordIdx, stmtFrom))
         {
             var hint = prevTok.TokenType is TSqlTokenType.Exec or TSqlTokenType.Execute
-                ? TsqlObjectHint.Procedure : TsqlObjectHint.TableOrView;
+                ? TsqlObjectHint.Procedure
+                : prevTok.TokenType is TSqlTokenType.Join or TSqlTokenType.Comma || IsWord(tokens, beforeWordIdx, "APPLY")
+                    || prevTok.TokenType == TSqlTokenType.From && !DeleteTargetFrom(tokens, beforeWordIdx, stmtFrom)
+                    ? TsqlObjectHint.TableSource : TsqlObjectHint.TableOrView;
             return (TsqlSiteKind.Object, hint, qualifiers, false, null, inOrderBy, inOutput);
         }
 
@@ -3883,6 +3912,8 @@ internal static class TsqlScopeReader
         if (IsMergeActionSite(tokens, beforeWordIdx, stmtFrom))
             return (TsqlSiteKind.MergeAction, TsqlObjectHint.Any, qualifiers, false, null, inOrderBy, inOutput);
 
+        if (DdlName(tokens, beforeWordIdx, stmtFrom))
+            return (TsqlSiteKind.Keywords, TsqlObjectHint.Any, qualifiers, false, null, inOrderBy, inOutput);
         // 13. Expression site (SELECT, WHERE, HAVING, GROUP BY, ORDER BY, SET, OUTPUT, etc.)
         return (TsqlSiteKind.Expression, TsqlObjectHint.Any, qualifiers, false, null, inOrderBy, inOutput);
     }
@@ -3977,11 +4008,57 @@ internal static class TsqlScopeReader
         return false;
     }
 
-    // Only statements naming an existing module. CREATE on its own still takes a new name.
+    // DELETE [TOP (...) [PERCENT]] FROM names the writable target. A later FROM introduces ordinary sources.
+    private static bool DeleteTargetFrom(IList<TSqlParserToken> tokens, int from, int stmtFrom)
+    {
+        var i = PrevNonTrivia(tokens, from);
+        if (IsWord(tokens, i, "PERCENT")) i = PrevNonTrivia(tokens, i);
+        if (IsWord(tokens, i, ")"))
+        {
+            var top = PrevNonTrivia(tokens, MatchingOpenParen(tokens, i, stmtFrom));
+            if (!IsWord(tokens, top, "TOP")) return false;
+            i = PrevNonTrivia(tokens, top);
+        }
+        return IsWord(tokens, i, "DELETE") && tokens[i].Offset >= stmtFrom;
+    }
+
+    // A new or unsupported object name after a DDL verb is never a scalar function call.
+    private static bool DdlName(IList<TSqlParserToken> tokens, int at, int stmtFrom)
+    {
+        if (at < 0 || tokens[at].Offset < stmtFrom) return false;
+        var command = PrevNonTrivia(tokens, at);
+        if (command < 0 || tokens[command].Offset < stmtFrom) return false;
+        if (tokens[command].TokenType != TSqlTokenType.Drop)
+            return tokens[command].TokenType is TSqlTokenType.Create or TSqlTokenType.Alter;
+
+        // The lexical statement bounds can split at DROP in ALTER COLUMN c DROP ROWGUIDCOL.
+        // The attribute ends the column change and takes no object name.
+        var name = PrevNonTrivia(tokens, command);
+        if (name < 0 || !IsQuotedOrPlainIdent(tokens[name])) return true;
+        var column = PrevNonTrivia(tokens, name);
+        return !(IsWord(tokens, column, "COLUMN") && IsWord(tokens, PrevNonTrivia(tokens, column), "ALTER"));
+    }
+
+    // Only statements naming an existing object. CREATE on its own still takes a new name.
     private static TsqlObjectHint? SchemaObjectHint(IList<TSqlParserToken> tokens, int prevIdx, int stmtFrom)
     {
         if (prevIdx < 0 || tokens[prevIdx].Offset < stmtFrom) return null;
         var kind = tokens[prevIdx].TokenType;
+        var before = PrevNonTrivia(tokens, prevIdx);
+        if (IsWord(tokens, prevIdx, "REFERENCES") && !StatementStartsWith(tokens, stmtFrom, TSqlTokenType.Grant)
+            && !StatementStartsWith(tokens, stmtFrom, TSqlTokenType.Deny) && !StatementStartsWith(tokens, stmtFrom, TSqlTokenType.Revoke)
+            || IsWord(tokens, prevIdx, "IDENTITY_INSERT") && IsWord(tokens, before, "SET"))
+            return TsqlObjectHint.TableDdl;
+        if (IsWord(tokens, prevIdx, "STATISTICS") && IsWord(tokens, before, "UPDATE"))
+            return TsqlObjectHint.TableOrViewDdl;
+        if (kind == TSqlTokenType.For)
+        {
+            if (IsWord(tokens, before, "VALUE") && IsWord(tokens, PrevNonTrivia(tokens, before), "NEXT")) return TsqlObjectHint.Sequence;
+            var head = StatementFirst(tokens, stmtFrom);
+            if (IsWord(tokens, head, "CREATE") && IsWord(tokens, NextNonTrivia(tokens, head), "SYNONYM")) return TsqlObjectHint.SynonymBase;
+        }
+        if (IsWord(tokens, prevIdx, "TRANSFER") && StatementFirst(tokens, stmtFrom) is var alter && IsWord(tokens, alter, "ALTER")
+            && IsWord(tokens, NextNonTrivia(tokens, alter), "SCHEMA")) return TsqlObjectHint.Any;
         if (kind == TSqlTokenType.Comma)
         {
             var drop = StatementFirst(tokens, stmtFrom);
@@ -3992,6 +4069,10 @@ internal static class TsqlScopeReader
         }
         if (kind is TSqlTokenType.On or TSqlTokenType.DoubleColon)
         {
+            if (kind == TSqlTokenType.On && OnNamesTable(tokens, prevIdx, stmtFrom)) return TsqlObjectHint.TableOrViewDdl;
+            if (AuthorizationOn(tokens, prevIdx, stmtFrom)
+                || kind == TSqlTokenType.DoubleColon && IsWord(tokens, before, "OBJECT") && AuthorizationOn(tokens, PrevNonTrivia(tokens, before), stmtFrom))
+                return TsqlObjectHint.Any;
             var first = StatementFirst(tokens, stmtFrom);
             if (first < 0 || tokens[first].TokenType is not (TSqlTokenType.Grant or TSqlTokenType.Deny or TSqlTokenType.Revoke)) return null;
             var on = prevIdx;
@@ -4017,15 +4098,23 @@ internal static class TsqlScopeReader
             if (prevIdx < 0) return null;
             kind = tokens[prevIdx].TokenType;
         }
-        if (kind is not (TSqlTokenType.Proc or TSqlTokenType.Procedure or TSqlTokenType.View or TSqlTokenType.Function or TSqlTokenType.Trigger)) return null;
         var command = PrevNonTrivia(tokens, prevIdx);
-        if (command < 0 || tokens[command].Offset < stmtFrom || tokens[command].TokenType is not (TSqlTokenType.Drop or TSqlTokenType.Alter)) return null;
+        if (command < 0 || tokens[command].Offset < stmtFrom) return null;
+        if (kind == TSqlTokenType.Trigger && (IsWord(tokens, command, "ENABLE") || IsWord(tokens, command, "DISABLE"))
+            && command == StatementFirst(tokens, stmtFrom)) return TsqlObjectHint.Trigger;
+        if (kind == TSqlTokenType.Table && tokens[command].TokenType == TSqlTokenType.Truncate) return TsqlObjectHint.TableDdl;
+        if (tokens[command].TokenType is not (TSqlTokenType.Drop or TSqlTokenType.Alter)) return null;
+        if (IsWord(tokens, prevIdx, "SEQUENCE")) return TsqlObjectHint.Sequence;
+        if (IsWord(tokens, prevIdx, "TYPE")) return TsqlObjectHint.DataType;
+        if (IsWord(tokens, prevIdx, "SYNONYM")) return TsqlObjectHint.Synonym;
         return kind switch
         {
+            TSqlTokenType.Table => TsqlObjectHint.TableDdl,
             TSqlTokenType.View => TsqlObjectHint.View,
             TSqlTokenType.Function => TsqlObjectHint.Function,
             TSqlTokenType.Trigger => TsqlObjectHint.Trigger,
-            _ => TsqlObjectHint.ProcedureDdl
+            TSqlTokenType.Procedure or TSqlTokenType.Proc => TsqlObjectHint.ProcedureDdl,
+            _ => null
         };
     }
 

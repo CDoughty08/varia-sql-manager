@@ -5,6 +5,7 @@ import { CommandRef, SettingRef } from '../References'
 export default function QueryOutputGuide({ documentId }: GuideProps) {
   return <GuidePage id="query-output" documentId={documentId} content={{
     find: <>
+      <p>Start a tab shortcut over a tab’s menu to act on that tab. If you close another tab from its menu or cancel a tab drag, you can continue typing in your query.</p>
       <p>Each query keeps its own results, messages and plans. Start in a query tab. New and restored tabs start with output hidden. Running a query opens its output, even if you switch tabs before it finishes.</p>
       <p>Use <CommandRef id="view.toggleResultsPane" context="queryEditor" /> to show or hide output for this query. Hiding keeps the rows. If you hide a running query’s output, ordinary completion opens it again without switching you away from your work.</p>
       <p>When hidden output has content, choose <strong>Output Hidden</strong> on the Query Bar. A dot marks new output and an error icon flags a problem. In a narrow editor, look for the icon alone.</p>

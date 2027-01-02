@@ -32,7 +32,13 @@ internal sealed class SqlServerMultiRunner(
     internal const string BeginTransactionLegacySql = "SET XACT_ABORT ON; BEGIN TRANSACTION; SELECT @@TRANCOUNT;";
     internal const string ProbeTransactionWithIdSql = "SELECT XACT_STATE(), @@TRANCOUNT, CURRENT_TRANSACTION_ID();";
     internal const string ProbeTransactionLegacySql = "SELECT XACT_STATE(), @@TRANCOUNT;";
-    internal const string ProbeFailedBatchWithIdSql = "SELECT XACT_STATE(), @@TRANCOUNT, CURRENT_TRANSACTION_ID(), CASE WHEN (@@OPTIONS & 16384) <> 0 THEN 1 ELSE 0 END;";
+    // After an attention there may be no user transaction. Take the state before asking for an ID,
+    // and never use the probe's own autocommit transaction to identify the interrupted batch.
+    internal const string ProbeFailedBatchWithIdSql = """
+        DECLARE @depth int = @@TRANCOUNT, @state smallint = XACT_STATE(), @id bigint;
+        IF @depth > 0 SET @id = CURRENT_TRANSACTION_ID();
+        SELECT @state, @depth, @id, CASE WHEN (@@OPTIONS & 16384) <> 0 THEN 1 ELSE 0 END;
+        """;
     internal const string ProbeFailedBatchLegacySql = "SELECT XACT_STATE(), @@TRANCOUNT, CASE WHEN (@@OPTIONS & 16384) <> 0 THEN 1 ELSE 0 END;";
     internal const string StatisticsOffSql = "SET STATISTICS XML OFF; SET STATISTICS PROFILE OFF;";
     internal const string RollbackTransactionSql = "IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;";
@@ -359,6 +365,7 @@ internal sealed class SqlServerMultiRunner(
         var batchNumber = 0;
         var iteration = 0;
         int? spid = null;
+        Guid? serverConnectionId = null;
         string? login = null;
         var status = "succeeded";
         var commitInDoubt = false;
@@ -514,6 +521,7 @@ internal sealed class SqlServerMultiRunner(
                 if (await reader.ReadAsync(CancellationToken.None).ConfigureAwait(false))
                 {
                     login = reader.FieldCount >= 1 && !reader.IsDBNull(0) ? reader.GetString(0) : null;
+                    serverConnectionId = reader.FieldCount >= 2 && !reader.IsDBNull(1) ? reader.GetGuid(1) : null;
                 }
                 token.ThrowIfCancellationRequested();
                 spid = connection.ServerProcessId;
@@ -592,8 +600,8 @@ internal sealed class SqlServerMultiRunner(
                         await using var command = connection.CreateCommand();
                         command.CommandText = batch.Sql;
                         command.CommandTimeout = 0;
-                        var stop = new SqlBatchStop(command, token, () =>
-                            target.Messages.Add(SqlBatchStop.Unconfirmed, MessageKind.Error, targetKey: targetKey, dialect: dialect));
+                        var stop = service.BatchStop(command, token, target.QueryId, target.Target.ConnectionId, endedDatabase,
+                            spid, serverConnectionId, target.Events, target.Messages, targetKey);
                         SqlDataReader? reader = null;
                         var cutShort = false;
                         try
@@ -866,12 +874,10 @@ internal sealed class SqlServerMultiRunner(
                             {
                                 // Even when a batch raised an error (e.g. EXEC('COMMIT TRAN'); SELECT 1/0;, SET XACT_ABORT OFF,
                                 // SET NOEXEC ON, or trigger Msg 3609), fail-closed probe the open connection (or check EXEC/trigger
-                                // risk if disconnected) before assuming rollback. Pass isCancellation: false because this batch
-                                // already raised its own SQL error (which rolls back under XACT_ABORT ON even if a peer concurrently cancelled phase1Cts).
+                                // risk if disconnected) before assuming rollback.
                                 if (await AssessTransactionUncertaintyAsync(
                                     connection, onInfo, supportsTxId, startTxId, batch,
-                                    Volatile.Read(ref sawTriggerTranEnd) != 0,
-                                    isCancellation: false).ConfigureAwait(false))
+                                    Volatile.Read(ref sawTriggerTranEnd) != 0).ConfigureAwait(false))
                                 {
                                     commitInDoubt = true;
                                     status = "commitInDoubt";
@@ -1042,7 +1048,7 @@ internal sealed class SqlServerMultiRunner(
             var unconfirmed = error.Code == "CANCEL_UNCONFIRMED";
             commitInDoubt = unconfirmed && isTransaction;
             status = commitInDoubt ? "commitInDoubt" : "failed";
-            if (!unconfirmed) target.Messages.Add(error.Message, MessageKind.Error, targetKey: targetKey, dialect: dialect);
+            target.Messages.Add(error.Message, MessageKind.Error, targetKey: targetKey, dialect: dialect);
             failure = new MultiTargetError(error.Code, error.Message, batchNumber > 0 ? batchNumber : null, iteration > 0 ? iteration : null);
         }
         catch (SqlException error)
@@ -1061,7 +1067,6 @@ internal sealed class SqlServerMultiRunner(
                     && await AssessTransactionUncertaintyAsync(
                         connection, onInfo, supportsTxId, startTxId, cancelledBatch,
                         Volatile.Read(ref sawTriggerTranEnd) != 0,
-                        isCancellation: !batchErrored,
                         sessionLost: IsSessionLostError(error, connection)).ConfigureAwait(false))
                 {
                     commitInDoubt = true;
@@ -1135,7 +1140,6 @@ internal sealed class SqlServerMultiRunner(
                     if (await AssessTransactionUncertaintyAsync(
                         connection, onInfo, supportsTxId, startTxId, failedBatch,
                         Volatile.Read(ref sawTriggerTranEnd) != 0,
-                        isCancellation: status == "timedOut",
                         sessionLost: IsSessionLostError(error, connection)).ConfigureAwait(false))
                     {
                         commitInDoubt = true;
@@ -1157,8 +1161,7 @@ internal sealed class SqlServerMultiRunner(
             if (isTransaction && batchNumber > 0
                 && await AssessTransactionUncertaintyAsync(
                     connection, onInfo, supportsTxId, startTxId, cancelledBatch,
-                    Volatile.Read(ref sawTriggerTranEnd) != 0,
-                    isCancellation: !batchErrored).ConfigureAwait(false))
+                    Volatile.Read(ref sawTriggerTranEnd) != 0).ConfigureAwait(false))
             {
                 commitInDoubt = true;
                 status = "commitInDoubt";
@@ -1187,7 +1190,6 @@ internal sealed class SqlServerMultiRunner(
                 && await AssessTransactionUncertaintyAsync(
                     connection, onInfo, supportsTxId, startTxId, failedBatch,
                     Volatile.Read(ref sawTriggerTranEnd) != 0,
-                    isCancellation: false,
                     sessionLost: IsSessionLostError(error, connection)).ConfigureAwait(false))
             {
                 commitInDoubt = true;
@@ -1322,6 +1324,20 @@ internal sealed class SqlServerMultiRunner(
         || SqlService.IsSessionLost(error, connection.State)
         || error is IOException or ObjectDisposedException;
 
+    internal static (TransactionProbeResult Probe, bool XactAbortOn) ReadFailedBatchProbe(DbDataReader reader, bool supportsTxId)
+    {
+        var columns = supportsTxId ? 4 : 3;
+        if (reader.FieldCount != columns || reader.GetFieldType(0) != typeof(short) || reader.GetFieldType(1) != typeof(int)
+            || (supportsTxId && reader.GetFieldType(2) != typeof(long)) || reader.GetFieldType(columns - 1) != typeof(int)
+            || reader.IsDBNull(0) || reader.IsDBNull(1) || reader.IsDBNull(columns - 1))
+            return (new TransactionProbeResult(false), false);
+        var depth = reader.GetInt32(1);
+        if (depth < 0 || (supportsTxId && depth > 0 && reader.IsDBNull(2)))
+            return (new TransactionProbeResult(false), false);
+        long? txId = supportsTxId && depth > 0 ? reader.GetInt64(2) : null;
+        return (new TransactionProbeResult(true, reader.GetInt16(0), depth, txId), reader.GetInt32(columns - 1) != 0);
+    }
+
     private static async Task<(TransactionProbeResult Probe, bool XactAbortOn, bool SessionLost)> ProbeFailedBatchAsync(
         SqlConnection connection,
         SqlInfoMessageEventHandler onInfo,
@@ -1343,17 +1359,8 @@ internal sealed class SqlServerMultiRunner(
             if (!await reader.ReadAsync(CancellationToken.None).ConfigureAwait(false))
                 return (new TransactionProbeResult(false), true, connection.State != ConnectionState.Open);
             probeCts.Token.ThrowIfCancellationRequested();
-            var expectedCols = supportsTxId ? 4 : 3;
-            if (reader.FieldCount != expectedCols || reader.GetFieldType(0) != typeof(short) || reader.GetFieldType(1) != typeof(int)
-                || (supportsTxId && reader.GetFieldType(2) != typeof(long)) || reader.GetFieldType(expectedCols - 1) != typeof(int))
-                return (new TransactionProbeResult(false), true, connection.State != ConnectionState.Open);
-            if (reader.IsDBNull(0) || reader.IsDBNull(1) || (supportsTxId && reader.IsDBNull(2)) || reader.IsDBNull(expectedCols - 1))
-                return (new TransactionProbeResult(false), true, connection.State != ConnectionState.Open);
-            var xactState = reader.GetInt16(0);
-            var tranCount = reader.GetInt32(1);
-            long? txId = supportsTxId ? reader.GetInt64(2) : null;
-            var xactAbortOn = reader.GetInt32(expectedCols - 1) != 0;
-            return (new TransactionProbeResult(true, xactState, tranCount, txId), xactAbortOn, false);
+            var (probe, xactAbortOn) = ReadFailedBatchProbe(reader, supportsTxId);
+            return (probe, xactAbortOn, !probe.Valid && connection.State != ConnectionState.Open);
         }
         catch (Exception error) when (error is SqlException or InvalidOperationException or OperationCanceledException or ObjectDisposedException or IOException)
         {
@@ -1424,14 +1431,13 @@ internal sealed class SqlServerMultiRunner(
         long? startTxId,
         SqlBatch? batch,
         bool sawTriggerTranEnd,
-        bool isCancellation,
         bool sessionLost = false)
     {
         if (connection is null) return false;
         if (!sessionLost && connection.State == ConnectionState.Open)
         {
             return await AssessFailedOrCancelledTransactionAsync(
-                connection, onInfo, supportsTxId, startTxId, batch, sawTriggerTranEnd, isCancellation).ConfigureAwait(false);
+                connection, onInfo, supportsTxId, startTxId, batch, sawTriggerTranEnd).ConfigureAwait(false);
         }
         return sawTriggerTranEnd
             || (batch is not null && await BatchHasExecuteStatementAsync(batch, CancellationToken.None).ConfigureAwait(false));
@@ -1443,8 +1449,7 @@ internal sealed class SqlServerMultiRunner(
         bool supportsTxId,
         long? startTxId,
         SqlBatch? batch,
-        bool sawTriggerTranEnd,
-        bool isCancellation)
+        bool sawTriggerTranEnd)
     {
         var (probe, xactAbortOn, probeLost) = await ProbeFailedBatchAsync(connection, onInfo, supportsTxId, CancellationToken.None).ConfigureAwait(false);
         if (!probe.Valid)
@@ -1468,21 +1473,24 @@ internal sealed class SqlServerMultiRunner(
             probe = reprobe;
             xactAbortOn = false; // Conservative because @@OPTIONS could not be read before reset.
         }
-        return EvaluateTransactionProbeUncertainty(supportsTxId, startTxId, probe, xactAbortOn, sawTriggerTranEnd, isCancellation)
-            || (probe.TranCount == 0 && batch is not null && await BatchHasExecuteStatementAsync(batch, CancellationToken.None).ConfigureAwait(false));
+        return await EvaluateTransactionProbeUncertaintyAsync(supportsTxId, startTxId, probe, xactAbortOn, sawTriggerTranEnd, batch).ConfigureAwait(false);
     }
 
-    internal static bool EvaluateTransactionProbeUncertainty(
+    internal static async Task<bool> EvaluateTransactionProbeUncertaintyAsync(
         bool supportsTxId,
         long? startTxId,
         TransactionProbeResult probe,
         bool xactAbortOn,
         bool sawTriggerTranEnd,
-        bool isCancellation)
+        SqlBatch? batch)
     {
-        if (supportsTxId && probe.TranCount > 0 && probe.TransactionId != startTxId) return true;
-        if (probe.TranCount == 0 && (isCancellation || !xactAbortOn || sawTriggerTranEnd)) return true;
-        return false;
+        if (!probe.Valid) return true;
+        if (probe.TranCount > 0) return supportsTxId && probe.TransactionId != startTxId;
+        // Phase 1 has sent no COMMIT. With XACT_ABORT ON an attention (Stop, timeout or peer
+        // failure) can roll back the transaction just like a batch error. EXEC or a trigger
+        // ending the transaction still leaves open the possibility of an independent commit.
+        return probe.XactState != 0 || !xactAbortOn || sawTriggerTranEnd || batch is null
+            || await BatchHasExecuteStatementAsync(batch, CancellationToken.None).ConfigureAwait(false);
     }
 
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<SqlBatch, Lazy<Task<bool>>> ExecuteStatementCache = [];

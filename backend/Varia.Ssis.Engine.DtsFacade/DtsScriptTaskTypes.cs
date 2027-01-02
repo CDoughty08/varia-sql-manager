@@ -15,6 +15,34 @@ public sealed class SSISScriptTaskEntryPointAttribute : Attribute
 {
 }
 
+/// <summary>ScriptTask.dll exposes a concrete wrapper, not the runtime's IDTSComponentEvents interface.
+/// The getter return type and each call signature must match the compiled script's member references.</summary>
+public sealed class EventsObjectWrapper
+{
+    private readonly ScriptObjectModel _script;
+    private readonly IDTSComponentEvents _events;
+
+    internal EventsObjectWrapper(ScriptObjectModel script, IDTSComponentEvents events)
+    {
+        _script = script;
+        _events = events;
+    }
+
+    public void FireInformation(int informationCode, string? subComponent, string description, string? helpFile,
+        int helpContext, ref bool fireAgain) =>
+        _events.FireInformation(informationCode, subComponent, description, helpFile, helpContext, ref fireAgain);
+
+    public void FireWarning(int warningCode, string? subComponent, string description, string? helpFile, int helpContext) =>
+        _events.FireWarning(warningCode, subComponent, description, helpFile, helpContext);
+
+    public bool FireError(int errorCode, string? subComponent, string description, string? helpFile, int helpContext)
+    {
+        _script.DtsErrorsOccurred = true;
+        _events.FireError("ScriptTask", errorCode, subComponent, description, helpFile, helpContext, null);
+        return !_events.FireQueryCancel();
+    }
+}
+
 public sealed class ScriptObjectModel
 {
     public ScriptObjectModel(
@@ -25,14 +53,14 @@ public sealed class ScriptObjectModel
     {
         Variables = variables ?? throw new ArgumentNullException(nameof(variables));
         Connections = connections ?? throw new ArgumentNullException(nameof(connections));
-        Events = events ?? throw new ArgumentNullException(nameof(events));
+        Events = new EventsObjectWrapper(this, events ?? throw new ArgumentNullException(nameof(events)));
         Logging = logging;
         VariableDispenser = new VariableDispenser(variables);
     }
 
     public Variables Variables { get; }
     public Connections Connections { get; }
-    public IDTSComponentEvents Events { get; }
+    public EventsObjectWrapper Events { get; }
     public IDTSLogging? Logging { get; }
     public VariableDispenser VariableDispenser { get; }
     public int TaskResult { get; set; } = (int)ScriptResults.Success;

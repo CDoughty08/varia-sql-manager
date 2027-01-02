@@ -54,7 +54,8 @@ tab, no Encrypt, TLS or SqlClient options and no Register server.
 Advanced shows the largest whole unit that fits exactly, or fractional MiB. For example, a limit of 12,845,056 bytes
 appears as 12.25 MiB. Hover over the amount to see the byte count. Saving without edits keeps that limit.
 
-When BigQuery connections share a name, Object Explorer and Query Server show differences in Maximum Bytes Billed,
+When BigQuery connections share a name, Object Explorer, Query Server, Cross-Engine targets and results,
+and Job History tabs show differences in Maximum Bytes Billed,
 location and impersonated account. Hover over a connection to see its limit even when the name is unique.
 **Use Options** means the setting under Query Execution › BigQuery applies, which may allow queries of any size.
 
@@ -278,6 +279,10 @@ not re-attached yet only attaches, so that job's session and results come back f
 In-memory BOOL columns order false before true when they sort, filter between values, pivot (groups, Min and Max) and profile. Saving as JSON writes Boolean values; CSV and tab-delimited text keep the displayed words.
 
 ### Scripts
+
+A Read-Only tab checks every pipe operator before sending the script, including pipes in later statements and
+subqueries. You can pass rows to a table function with `|> CALL`. Standalone procedure calls, writes and
+unrecognized pipe operators are blocked.
 
 A multi-statement script runs as one parent job whose statements are child jobs. Between polls (every 2 s) the backend
 lists the parent's new children (`jobs.list` with `parentJobId`, newest first, so paging stops at the first child it has
@@ -1234,7 +1239,7 @@ The profile summary shows bytes scanned and, when reported, bytes billed for the
 | `LEGACY_SQL` | `#legacySQL` before any statement | "Varia runs GoogleSQL only." |
 | `NOT_FOUND` | `notFound`, HTTP 404 | Google's text, and to check the project id |
 | `BACKEND_ERROR` | HTTP 5xx, `backendError`, `internalError` | Try again |
-| `CONNECTION_LOST` | Google cannot be reached | Check the network connection and proxy settings |
+| `CONNECTION_LOST` | Google cannot be reached | Check the network connection, then the BigQuery route, bypass list and proxy sign-in in **Environment › Network** |
 | `TIMEOUT` | Connect's or a pre-connect method's budget passed, or a job BigQuery stopped at its timeout | Try again |
 | `SQL_ERROR` | `invalidQuery`, or a job error with no other row | BigQuery's text, with its line and column |
 | `LOCATION_MISMATCH` | A query's dataset or a `bigquery.copyToTable` destination dataset is in another location | Names both locations |

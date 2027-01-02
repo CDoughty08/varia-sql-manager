@@ -562,8 +562,9 @@ describe('JobActivityService Maintenance Suspend & Restore end-to-end', () => {
       })
     }
     const suspendSnapshots = new SuspendSnapshotService({})
+    const jobChanged = vi.fn()
     const service = new JobActivityService({
-      api: api as never, documents, panes, live, connections: connectionsStore, targetIdOf: cid => connectionsStore.getSnapshot().find(c => c.id === cid)?.targetId, suspendSnapshots
+      api: api as never, documents, panes, live, connections: connectionsStore, targetIdOf: cid => connectionsStore.getSnapshot().find(c => c.id === cid)?.targetId, suspendSnapshots, jobChanged
     })
 
     const doc1 = service.open('conn-1')
@@ -598,6 +599,7 @@ describe('JobActivityService Maintenance Suspend & Restore end-to-end', () => {
     const restored = await service.restoreSnapshot(doc2, matching[0]!, diff, { truncated: false, fullVisibility: liveRead!.fullVisibility })
     expect(restored.restoredCount).toBe(1)
     expect(calls).toEqual([{ action: 'enable', jobId: jobA }])
+    expect(jobChanged.mock.calls).toEqual([['conn-1', jobA, 'ETL Load'], ['conn-2', jobA, 'ETL Load']])
     expect(suspendSnapshots.forServer(service.serverMatch(doc2))).toHaveLength(0)
 
     service.dispose()

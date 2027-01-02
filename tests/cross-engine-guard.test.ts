@@ -186,7 +186,8 @@ describe('Cross-Engine read-only guard evaluation', () => {
     expect(split.bqViolations).toEqual([])
     const file = (sql: string) => evaluateCrossEngineGuard({ crossView: 'file', primaryText: serializeCrossEngineSql('SELECT 1', sql) })
     expect(file(query).bqViolations).toEqual([])
-    expect(file(query + '\n|>\n  CALL p()').bqViolations[0]).toMatchObject({ line: 6, keyword: 'CALL', dialect: 'bigquery' })
+    expect(file(query + '\n|>\n  CALL p()').bqViolations).toEqual([])
+    expect(file(query + '\n|> CALL p() |>\n  INSERT INTO t').bqViolations[0]).toMatchObject({ line: 6, keyword: 'INSERT', dialect: 'bigquery' })
   })
 
   it('allows clean SELECT and WITH queries in both dialects and flags DML/DDL/multi-statement violations with exact lines', () => {
@@ -858,6 +859,26 @@ describe('Dual-pane GoToLineDialog, BookmarkService & ServerDropLayer', () => {
 })
 
 describe('Round 1 Editor Surfaces regressions', () => {
+  it('names logins and billing caps in target chips, checkbox labels and tooltips', async () => {
+    const { connections, documents, mount } = uiFixture()
+    for (const login of ['alex', 'sam']) connections.add(
+      { ...connectionInfo(login), server: 'sql', login }, { ...connectionOptions, server: 'sql', username: login })
+    for (const id of ['limited', 'default']) connections.add(
+      { ...connectionInfo(id), server: 'analytics', providerId: 'bigquery' },
+      { provider: 'bigquery', project: 'analytics', authentication: 'gcloud', maximumBytesBilled: id === 'limited' ? 10 * 2 ** 30 : undefined })
+    const tab = documents.openMultiQuery({
+      mode: 'cross',
+      targets: connections.getSnapshot().map(conn => ({ connectionId: conn.id, provider: conn.providerId === 'bigquery' ? 'bigquery' : 'sqlserver', database: conn.database, enabled: true }))
+    })
+    const names = ['sql (alex)', 'sql (sam)', 'analytics (10 GiB)', 'analytics (Use Options)']
+    expect(resolveMultiTargets(tab, connections.getSnapshot(), []).map(item => item.name)).toEqual(expect.arrayContaining(names))
+    const { host } = await mount(createElement(MultiTargetPopover, { tabId: tab.id }))
+    await act(async () => { host.querySelector<HTMLButtonElement>('.multi-target-trigger')!.click() })
+    for (const name of names) {
+      expect(document.body.querySelector(`.multi-target-popover [aria-label="Disable ${name}"]`)).not.toBeNull()
+      expect(document.body.querySelector(`.multi-target-name[title*="${name}"]`)).not.toBeNull()
+    }
+  })
   it('Finding 1: resolves live strictly from attached handle and re-attaches detached targetId in-place when checked', async () => {
     const { connections, documents, databaseList, mount } = uiFixture()
     addSqlConnection(connections, 'sql-live', 'Prod Primary', { color: 'red', environment: 'Production', database: 'SalesDB' })

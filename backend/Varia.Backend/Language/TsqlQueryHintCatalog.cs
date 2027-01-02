@@ -11,6 +11,37 @@ internal sealed partial class TsqlQueryHintCatalog(IndexLookup lookup, string? h
     private const int MaxVisits = 128_000;
     private int visits, projectedColumns;
     private readonly Dictionary<string, Database?> databases = new(StringComparer.Ordinal);
+    private readonly Dictionary<(string Database, string Name), string?> omittedSchemas = [];
+
+    // ScriptDom represents database..object with an empty middle identifier. A different
+    // database has no known default schema. Require a unique indexed dbo object there.
+    internal string? Schema(string? current, SchemaObjectName path, bool qualify = false)
+    {
+        if (path.SchemaIdentifier?.Value is { Length: > 0 } schema) return schema;
+        var name = path.DatabaseIdentifier?.Value ?? current;
+        if (path.Identifiers.Count != 3) return !qualify && name == home ? defaultSchema : null;
+        if (name == home && defaultSchema is not null) return defaultSchema;
+        var table = path.BaseIdentifier.Value;
+        if (name is null || !IdentifierOk(name) || !IdentifierOk(table) || table.StartsWith('#')
+            || contained && (name != home || current != home)) return null;
+        var key = (name, table);
+        if (omittedSchemas.TryGetValue(key, out var cached)) return cached;
+        if (omittedSchemas.Count >= 64) { facts.Incomplete("budget"); return null; }
+        if (!databases.TryGetValue(name, out var db)) databases.Add(name, db = Open(name));
+        if (db is null) return omittedSchemas[key] = null;
+        var names = db.Table;
+        var keys = db.Info.Held!.ExistingLookup(names);
+        var candidates = keys is not null && !db.Info.DottedI ? keys.Named(table) : Enumerable.Range(0, names.NamesCount);
+        string? found = null;
+        foreach (var at in candidates)
+        {
+            if (!Charge()) return null;
+            if (names.Parent(at) >= 0 || !db.Comparer.Equals(names.Name(at), table)) continue;
+            if (found is not null || !db.Comparer.Equals(names.Schema(at), "dbo")) return omittedSchemas[key] = null;
+            found = names.Schema(at);
+        }
+        return omittedSchemas[key] = found;
+    }
 
     internal sealed class Column
     {
@@ -110,7 +141,7 @@ internal sealed partial class TsqlQueryHintCatalog(IndexLookup lookup, string? h
         key = default;
         var path = source.SchemaObject;
         var name = path.DatabaseIdentifier?.Value ?? current;
-        var schema = path.SchemaIdentifier?.Value ?? (name == home ? defaultSchema : null);
+        var schema = Schema(current, path);
         var table = path.BaseIdentifier.Value;
         if (path.ServerIdentifier is not null || name is null || schema is null || table.StartsWith('#') ||
             contained && (name != home || current != home) || !IdentifierOk(name) || !IdentifierOk(schema) ||

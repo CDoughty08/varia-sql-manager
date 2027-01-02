@@ -235,6 +235,7 @@ export class SsisConnectionsService {
       delayValidation: input.delayValidation,
       retainSameConnection: input.retainSameConnection,
       connectionString: sanitizedConnectionString,
+      ...(input.httpServerUserName !== undefined ? { httpServerUserName: input.httpServerUserName } : {}),
       ...(input.clearPassword ? { clearPassword: true } : {}),
       ...(input.secretSlotOwnerId ? { secretSlotOwnerId: input.secretSlotOwnerId } : {}),
       propertyExpressions: input.propertyExpressions,
@@ -575,7 +576,10 @@ export class SsisConnectionsService {
       : undefined
     const sanitized = sanitizeSsisConnectionString(dto.sanitizedConnectionString).sanitized
     const kind = classifySsisConnectionKind(dto.creationName, sanitized)
-    const parsedFields = parseSsisConnectionFields(dto.creationName, sanitized)
+    const parsedFields = {
+      ...parseSsisConnectionFields(dto.creationName, sanitized),
+      ...(kind === 'http' && dto.httpServerUserName != null ? { userId: dto.httpServerUserName } : {})
+    }
     const isSqlServerTarget = isSqlServerConnectionManager(dto.creationName, sanitized)
     const id = buildConnectionId(dto.scope, dto, pkgMatch?.id)
     const packageName = pkgMatch?.name ?? (dto.packageRelativePath ? basename(dto.packageRelativePath) : undefined)

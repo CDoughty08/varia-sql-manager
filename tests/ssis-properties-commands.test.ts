@@ -8,7 +8,7 @@ import { CommandService } from '../src/renderer/src/core/commands'
 import { shellContribution, type ShellHost, type SsisShellHost } from '../src/renderer/src/contributions/shell'
 import { ssisStudioContribution } from '../src/renderer/src/contributions/ssis-studio'
 import { targetKeys, type SsisCanvasTarget, type SsisExplorerTarget } from '../src/renderer/src/menus/targets'
-import { registerSsisCanvasController, type SsisCanvasCommandHandler } from '../src/renderer/src/ssis-studio/canvas/canvas-registry'
+import { registerSsisCanvasController, registerSsisDataViewerFindHandler, type SsisCanvasCommandHandler } from '../src/renderer/src/ssis-studio/canvas/canvas-registry'
 import { SsisPropertiesStore } from '../src/renderer/src/ssis-studio/properties/properties-store'
 import type { SsisDocumentService } from '../src/renderer/src/ssis-studio/SsisDocumentService'
 import type { SsisStudioService } from '../src/renderer/src/ssis-studio/SsisStudioService'
@@ -41,6 +41,26 @@ function visibleMenuIds(menu: 'ssisCanvas.context' | 'ssisExplorer.context', tar
     .filter(entry => !entry.when || evaluateWhen(entry.when, keys))
     .map(entry => entry.id)
 }
+
+it('requires an open viewer for Find in Live Data Viewer even with a solution open (UI-771)', async () => {
+  const commands = new CommandService({
+    state: () => contextRecord('win32', { activeWorkspace: 'ssis', ssisStudioEnabled: true, ssisSolutionOpen: true }),
+    workspace: () => 'ssis'
+  })
+  const contribution = ssisStudioContribution({ commands, ssisStudio: { getSnapshot: () => ({}), subscribe: () => () => {} } as unknown as SsisStudioService, ssisDocuments: {} as SsisDocumentService })
+  cleanups.push(() => contribution.dispose())
+  const id = 'ssisDataViewer.find'
+  expect(commands.isEnabled(id)).toBe(false)
+  const find = vi.fn()
+  const close = registerSsisDataViewerFindHandler(find, { packageId: 'pkg' })
+  cleanups.push(close)
+  expect(commands.isEnabled(id)).toBe(true)
+  expect(await commands.execute(id, undefined, 'palette')).toBe(true)
+  close()
+  expect(commands.isEnabled(id)).toBe(false)
+  expect(await commands.execute(id, undefined, 'palette')).toBe(false)
+  expect(find).toHaveBeenCalledTimes(1)
+})
 
 describe('the arrow keys of an SSIS canvas', () => {
   it('step and move in the direction of their name', async () => {

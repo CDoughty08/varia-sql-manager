@@ -254,6 +254,7 @@ export class BackendSupervisor {
           : event.type === 'resultSet.meta'
             ? { ...event, generation: connection.generation }
             : event)
+        if (event.type === 'query.stopping') return 'stopping'
       } : onLive ? (raw, bytes) => {
         const parsed = liveEventSchema.safeParse(raw)
         if (!parsed.success || parsed.data.seq !== nextSeq || !subscribed || !liveEventFits(parsed.data, subscribed)) return false

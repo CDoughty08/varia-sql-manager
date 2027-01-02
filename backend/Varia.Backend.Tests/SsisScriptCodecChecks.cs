@@ -21,6 +21,7 @@ static class SsisScriptCodecChecks
         CheckGoldenScriptComponentCodec(check);
         CheckWrapperGenerator(check);
         CheckExternalizedScriptsAndSourcePathIndirection(check);
+        await CheckDuplicatePackageScriptsAsync(check, json);
         CheckReferenceAssemblyLocatorAndMetadataStubs(check);
         CheckTierAStagingSharedLibrariesAndPathGuard(check);
         CheckNativeAndMixedModeDllDetection(check);
@@ -969,6 +970,101 @@ static class SsisScriptCodecChecks
         }
     }
 
+    private static async Task CheckDuplicatePackageScriptsAsync(Action<bool, string> check, JsonSerializerOptions json)
+    {
+        var temp = CreateTempDir("varia-ssis-duplicate-");
+        try
+        {
+            using var dispatcher = new SsisStudioDispatcher();
+            async Task<T> Send<T>(string method, object args) => (T)await dispatcher.DispatchAsync(
+                method, JsonSerializer.SerializeToElement(args, json), json, CancellationToken.None);
+            var project = await Send<SsisStudioCreateProjectResult>("ssisStudio.createProject",
+                new SsisStudioCreateProjectArgs(temp, "Orders", "Project", "SQLServer2022", "DontSaveSensitive", true,
+                    SolutionName: "Warehouse"));
+            var root = Path.GetDirectoryName(project.SolutionPath!)!;
+            var dir = Path.GetDirectoryName(project.ProjectPath)!;
+            var source = await Send<SsisStudioPackageMutationResult>("ssisStudio.createPackage",
+                new SsisStudioCreatePackageArgs(project.SolutionSessionId, root, project.ProjectPath, project.ProjectGuid, "Original"));
+            var sourcePackage = Path.Combine(dir, source.RelativePath);
+            var original = DtsxSerializer.LoadFile(root, sourcePackage);
+            var sample = DtsxSerializer.Parse(File.ReadAllText(LocateGoldenFixture()));
+            sample.ObjectName = original.ObjectName;
+            sample.DtsId = original.DtsId;
+            File.WriteAllText(sourcePackage, DtsxSerializer.Write(sample));
+            var task = ExternalizedScriptStore.ExtractToExternalFolder(root, sourcePackage, sample,
+                targetId: "{20000001-0000-0000-0000-000000000001}", targetServerVersion: SsisTargetServerVersion.SqlServer2022,
+                explicitSourcePath: "scripts/Private/Format", stripSourceBinaries: false);
+            var shared = ExternalizedScriptStore.ExtractToExternalFolder(root, sourcePackage, sample,
+                targetId: "SC_0123456789abcdef0123456789abcdef", targetServerVersion: SsisTargetServerVersion.SqlServer2022,
+                explicitSourcePath: "shared-scripts/NormalizeCustomer", stripSourceBinaries: false);
+            var sourceFile = Path.Combine(root, task.SourcePath, "ScriptMain.cs");
+            File.AppendAllText(sourceFile, "\n// External edit\n");
+            Directory.CreateDirectory(Path.Combine(root, task.SourcePath, "src"));
+            var literals = $"const string Key = \"{task.VstaProjectName}\";\n"
+                + $"const string Verbatim = @\"\nnamespace {task.VstaProjectName}\n\";\n"
+                + $"const string Raw = \"\"\"\nusing {task.VstaProjectName};\n\"\"\";\n"
+                + $"/*\nnamespace {task.VstaProjectName};\n*/";
+            File.WriteAllText(Path.Combine(root, task.SourcePath, "src", "More.cs"),
+                $"using Alias = {task.VstaProjectName}.More;\nnamespace {task.VstaProjectName};\n"
+                + $"class More {{ global::{task.VstaProjectName}.More Self => this;\n{literals}\n}}");
+            var preexisting = Path.Combine(root, "scripts", "Original_Copy", "Format Payload");
+            Directory.CreateDirectory(preexisting);
+            File.WriteAllText(Path.Combine(preexisting, "Unrelated.cs"), "// Do not overwrite");
+            var sourceText = File.ReadAllText(sourceFile);
+            var sourceXml = File.ReadAllText(sourcePackage);
+            var sourceLayout = VariaLayoutSerializer.GetSidecarContainedPath(root, sourcePackage);
+            var layout = File.ReadAllText(sourceLayout);
+            var duplicate = new SsisStudioDuplicatePackageArgs(project.SolutionSessionId, root, project.ProjectPath,
+                project.ProjectGuid, source.RelativePath);
+            var copied = await Send<SsisStudioPackageMutationResult>("ssisStudio.duplicatePackage", duplicate);
+            var copiedPackage = Path.Combine(dir, copied.RelativePath);
+            var copy = DtsxSerializer.LoadFile(root, copiedPackage);
+            var entries = ExternalizedScriptStore.InspectPackageScripts(root, copiedPackage, copy);
+            var copiedTask = entries.Single(e => e.Kind == SsisScriptKind.ScriptTask);
+            var local = entries.Single(e => e.Kind == SsisScriptKind.ScriptComponent && !e.IsLinked);
+            var linked = entries.Single(e => e.IsLinked);
+            var open = ExternalizedScriptStore.EnsureExternalized(root, copiedPackage, copy, copiedTask.TargetId);
+            var folder = Path.Combine(root, open.SourcePath);
+            var copiedFile = Path.Combine(folder, "ScriptMain.cs");
+            var more = File.ReadAllText(Path.Combine(folder, "src", "More.cs"));
+            check(copiedTask.SourcePath == open.SourcePath && copiedTask.SourcePath != task.SourcePath
+                && copiedTask.VstaProjectName != task.VstaProjectName && copiedTask.Manifest?.VstaProjectName == copiedTask.VstaProjectName
+                && copiedTask.Binding?.ProjectName == copiedTask.VstaProjectName && !copiedTask.HasBinary
+                && File.ReadAllText(copiedFile).Contains("// External edit", StringComparison.Ordinal)
+                && more.Contains($"namespace {copiedTask.VstaProjectName};", StringComparison.Ordinal)
+                && more.Contains($"using Alias = {copiedTask.VstaProjectName}.More;", StringComparison.Ordinal)
+                && more.Contains($"global::{copiedTask.VstaProjectName}.More Self", StringComparison.Ordinal)
+                && more.Contains(literals, StringComparison.Ordinal)
+                && File.ReadAllText(Path.Combine(folder, "DtsVariables.g.cs")).Contains(copiedTask.VstaProjectName, StringComparison.Ordinal)
+                && Directory.GetFiles(preexisting).Length == 1,
+                "UI-708: Edit Script opens the duplicate's own folder, namespace and wrappers without reusing an existing folder");
+            check(local.Externalized && local.Manifest?.VstaProjectName == local.VstaProjectName && !local.HasBinary
+                && local.VstaProjectName != "SC_11111111222233334444555566667777"
+                && File.Exists(Path.Combine(root, local.SourcePath, "BufferWrapper.g.cs"))
+                && linked.SourcePath == shared.SourcePath && linked.VstaProjectName != shared.VstaProjectName && !linked.HasBinary,
+                "UI-708: inline component gets a local copy while an intentional library link keeps only its shared sources");
+            File.AppendAllText(copiedFile, "// Edit copy only");
+            check(File.ReadAllText(sourceFile) == sourceText && File.ReadAllText(sourcePackage) == sourceXml
+                && File.ReadAllText(sourceLayout) == layout, "UI-708: editing the copy leaves the original package, script and sidecar unchanged");
+
+            var manifest = Path.Combine(root, shared.SourcePath, SsisScriptManifest.FileName);
+            File.Delete(manifest);
+            try
+            {
+                await Send<SsisStudioPackageMutationResult>("ssisStudio.duplicatePackage", duplicate with { NewName = "Incomplete" });
+                check(false, "UI-708: missing script manifest must prevent duplication");
+            }
+            catch (RequestException ex) when (ex.Code == SsisErrorCodes.ScriptFormatError)
+            {
+                var incomplete = Path.Combine(root, "scripts", "Incomplete");
+                check(!File.Exists(Path.Combine(dir, "Incomplete.dtsx"))
+                    && (!Directory.Exists(incomplete) || !Directory.EnumerateFileSystemEntries(incomplete).Any())
+                    && File.ReadAllText(sourceFile) == sourceText, "UI-708: failed duplication rolls back created scripts and package");
+            }
+        }
+        finally { SafeDeleteDirectory(temp); }
+    }
+
     private static async Task CheckScriptProjectHandlersEndToEndAsync(Action<bool, string> check, JsonSerializerOptions json)
     {
         var tempRoot = CreateTempDir("varia-ssis-rpc-");
@@ -1043,25 +1139,38 @@ static class SsisScriptCodecChecks
                 CreateSyntheticManagedPe(stageRes.VstaProjectName, new Version(1, 0, 0, 0), isILOnly: true, embeddedResourceNames: ["Varia.EmbeddedDeps.DemoDep.dll"]));
             File.WriteAllBytes(Path.Combine(stageRes.OutputDir, "e_sqlite3.dll"), [0x4D, 0x5A, 0x00, 0x00]);
 
+            var finalizeArgs = new SsisStudioScriptsFinalizeTierAArgs(
+                solRoot, stagingRoot, stageRes.OutputDir, "shared-scripts/FormatPayload", stageRes.VstaProjectName,
+                PackagePath: pkgRel, OutputPackagePath: "bin/ScriptGoldenSample.dtsx", TargetId: "{20000001-0000-0000-0000-000000000001}");
             var finalizeRes = (SsisStudioScriptsFinalizeTierAResult)await dispatcher.DispatchAsync(
-                "ssisStudio.scripts.finalizeTierA",
-                JsonSerializer.SerializeToElement(new SsisStudioScriptsFinalizeTierAArgs(
-                    solRoot,
-                    stagingRoot,
-                    stageRes.OutputDir,
-                    "shared-scripts/FormatPayload",
-                    stageRes.VstaProjectName,
-                    PackagePath: pkgRel,
-                    OutputPackagePath: "bin/ScriptGoldenSample.dtsx",
-                    TargetId: "{20000001-0000-0000-0000-000000000001}"), json),
-                json,
-                CancellationToken.None);
+                "ssisStudio.scripts.finalizeTierA", JsonSerializer.SerializeToElement(finalizeArgs, json), json, CancellationToken.None);
 
             check(finalizeRes.Injected
                 && finalizeRes.EmbeddedDependencies.SequenceEqual(["DemoDep.dll"])
                 && finalizeRes.Warnings.Any(w => w.AssemblyName == "e_sqlite3")
                 && File.Exists(Path.Combine(solRoot, "bin", "ScriptGoldenSample.dtsx")),
                 "ssisStudio.scripts.finalizeTierA inspects output via PEReader, reports native DLL warning, and injects binary into bin/*.dtsx");
+
+            // Keep the successful output for the Clean Git binary check below.
+            const string previousOutputPath = "bin/ExistingOutput.dtsx";
+            var existingOutput = Path.Combine(solRoot, previousOutputPath);
+            var outputPackage = new DtsxPackage { ObjectName = "Previous", ProtectionLevel = SsisProtectionLevel.DontSaveSensitive };
+            outputPackage.ConnectionManagers.Add(new ConnectionManagerDocument
+            {
+                ObjectName = "Previous source", CreationName = "OLEDB", DtsId = Guid.NewGuid().ToString("B"),
+                ConnectionString = "Provider=MSOLEDBSQL;Pwd=fixture-old;"
+            });
+            var outputXml = DtsxSerializer.Write(outputPackage, DtsxSaveMode.CleanGit, stripSensitive: false);
+            File.WriteAllText(existingOutput, outputXml);
+            string? warning = null;
+            try
+            {
+                await dispatcher.DispatchAsync("ssisStudio.scripts.finalizeTierA",
+                    JsonSerializer.SerializeToElement(finalizeArgs with { OutputPackagePath = previousOutputPath }, json), json, CancellationToken.None);
+            }
+            catch (RequestException ex) when (ex.Code == "SSIS_PASSWORD_REMOVAL") { warning = ex.Message; }
+            check(warning == $"{previousOutputPath} — Previous source" && File.ReadAllText(existingOutput) == outputXml,
+                "Replacing a separate script output checks the destination for saved passwords before writing");
 
             // Regression #3: outputDir outside stagingRoot is refused with SSIS_PATH_VIOLATION!
             var outputEscaped = false;

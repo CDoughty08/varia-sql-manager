@@ -9,6 +9,7 @@ import { useOptionalWorkbench, useServiceSnapshot, useWorkbench } from '../core/
 import SubDialog from '../dialogs/SubDialog'
 import Icon from '../Icon'
 import EmptyState from '../kit/EmptyState'
+import { DocumentHeader } from '../kit/DocumentFrame'
 import InlineError from '../kit/InlineError'
 import { followPointerDrag } from '../kit/pointer-drag'
 import StateChipPopover from '../kit/StateChipPopover'
@@ -176,6 +177,8 @@ export default function TableDesigner({ documentId }: { documentId: string }) {
   }
   const prompt = state.prompt
   return <div className="table-designer" data-designer={state.id}>
+    <DocumentHeader id={state.id} title={tableName || 'Table Designer'}
+      crumbs={[serverName, databaseName, schemaName].filter(Boolean).map(label => ({ label }))} />
     <Toolbar id={state.id} propertiesVisible={state.propertiesVisible} phase={state.phase} notice={state.notice} server={state.server} restored={state.restored} restoreFailed={state.restoreFailed} />
     <div className="table-designer-main">
       <div className="table-designer-content" ref={content}>

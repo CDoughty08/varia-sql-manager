@@ -118,7 +118,6 @@ internal sealed class MultiQueryCoordinator(
             running = new SqlService.RunningQuery(connectionIds, args.SessionId, userCancelCts)
             {
                 Detachable = false,
-                RunsSqlBatches = providers.Contains(Providers.SqlServer),
                 AbandonBigQueryOnShutdown = hasBigQuery
             };
 
@@ -705,7 +704,6 @@ internal sealed class MultiQueryCoordinator(
             }
 
             var overallStatus = ComputeOverallStatus(args.Mode, finalOutcomes, running);
-            running.CancelUnconfirmed = finalOutcomes.Any(o => o.Error?.Code == "CANCEL_UNCONFIRMED");
             return FinalizeResult(args.Mode, overallStatus, [.. finalOutcomes], allSets, quota, budget, messages, watch, combineWarnings);
         }
         finally

@@ -1,7 +1,7 @@
 import type { ApiResult, RecoveredDocument, RecoveryEntry, SqlFile, VariaApi } from '../../../shared/contracts'
 import { findMatchingLiveSqlServerTarget } from '../../../shared/connection-targets'
 import { recoveryLimits, recoveryTargetOf, type MultiTargetRecoveryEntry, type RecoveryTarget } from '../../../shared/files/recovery'
-import { isKeptCustomKind, keptCustomMaxChars, type RestoredDocument } from '../../../shared/files/session'
+import { isKeptCustomKind, keptCustomMaxChars, type RestoredDocument, type SessionQueryBinding } from '../../../shared/files/session'
 import { keptAgentText } from '../../../shared/agent/kept'
 import { keptDesignerText } from '../../../shared/designer/kept'
 import type { SettingsValues } from '../../../shared/settings/catalog'
@@ -14,7 +14,7 @@ import type { DocumentService } from './documents'
 import type { FileService } from './files'
 import type { QueryService } from './queries'
 
-type RecoveryApi = Pick<VariaApi, 'writeRecovery' | 'discardRecovery' | 'listRecovery' | 'takeRecovery'>
+type RecoveryApi = Pick<VariaApi, 'writeRecovery' | 'discardRecovery' | 'listRecovery' | 'takeRecovery'> & Partial<Pick<VariaApi, 'settleSessionDocument'>>
 /** What earlier runs and pages left to recover (`hasRecoveryFiles`), and whether the Recover dialog shows them. */
 export interface RecoverySnapshot { readonly entries: readonly RecoveryEntry[]; readonly open: boolean }
 export interface RecoveryServiceOptions {
@@ -24,8 +24,6 @@ export interface RecoveryServiceOptions {
   readonly settings: ExternalStore<{ readonly values: SettingsValues }>
   /** The server a connection is to, as the Recover dialog names it. */
   readonly server?: (connectionId: string) => string | undefined
-  /** Matches the server hints in hot exit, independent of the connection's display alias. */
-  readonly multiServer?: (connectionId: string) => string | undefined
   /** Non-secret SQL Server target registration kept alongside `targetId` for kept custom documents. */
   readonly target?: (targetId: string) => RecoveryTarget | undefined
   /** Resolves a recovered custom document's target against already-live targets (exact destination + verified account only). */
@@ -80,6 +78,17 @@ interface Kept { readonly id: string; version?: number; provider?: string; jobKe
 const minuteMs = 60_000
 const unwrap = <T>(result: ApiResult<T>): T => { if (!result.ok) throw new Error(result.error); return result.value }
 const failed = (error: unknown) => error instanceof Error ? error.message : 'The operation failed.'
+function queryBinding(tab: QueryDocument): SessionQueryBinding {
+  const { provider, database, targetId, multiMode, jobKey } = tab
+  if (multiMode) return {
+    provider, multiMode,
+    multiTargets: (tab.multiTargets ?? []).map(target => ({
+      provider: target.provider, database: target.database, enabled: target.enabled,
+      ...target.targetId ? { targetId: target.targetId, attachWanted: target.attachWanted ?? !!target.connectionId } : {}
+    }))
+  }
+  return { provider, database, jobKey, ...targetId ? { targetId, attachWanted: tab.attachWanted ?? !!tab.connectionId } : {} }
+}
 
 /**
  * AutoRecover, as SSMS has it (Tools › Options › Environment › AutoRecover): every n minutes it gives main a copy of
@@ -91,7 +100,7 @@ export class RecoveryService extends SnapshotStore<RecoverySnapshot> implements 
   /** Each tab's record, by tab id. */
   private kept = new Map<string, Kept>()
   /** A clean restored tab still needs its id for the first edit. A pending copy belongs to the previous run. */
-  private sessionCopies = new Map<string, { id: string; pendingRevision?: number }>()
+  private sessionCopies = new Map<string, { id: string; pendingRevision?: number; restored?: boolean; file?: SqlFile }>()
   private queue: Promise<void> = Promise.resolve()
   private timer: unknown
   /** The interval the timer runs at, in minutes; 0 while AutoRecover is off. */
@@ -147,7 +156,7 @@ export class RecoveryService extends SnapshotStore<RecoverySnapshot> implements 
   private multiTargetsOf(document: QueryDocument): MultiTargetRecoveryEntry[] | undefined {
     if (!document.multiMode) return undefined
     return (document.multiTargets ?? []).slice(0, recoveryLimits.multiTargets).map(target => {
-      const serverName = target.connectionId ? (this.options.multiServer ?? this.options.server)?.(target.connectionId) ?? target.lastServer : target.lastServer
+      const serverName = target.connectionId ? this.options.server?.(target.connectionId) ?? target.lastServer : target.lastServer
       const trimmedServer = serverName ? serverName.slice(0, recoveryLimits.serverChars) : undefined
       const dbLimit = target.provider === 'bigquery' ? recoveryLimits.datasetChars : recoveryLimits.databaseChars
       return {
@@ -164,7 +173,8 @@ export class RecoveryService extends SnapshotStore<RecoverySnapshot> implements 
   }
   /** A disk session reserves its id even before a copy exists. A reload pin already owns its verified copy. */
   resumeSession(tabId: string, id: string, state?: RestoredDocument['recoveryState']): void {
-    this.sessionCopies.set(tabId, { id, ...state === 'pending' ? { pendingRevision: this.options.documents.editRevision(tabId) } : {} })
+    this.sessionCopies.set(tabId, { id, restored: true, file: this.options.documents.get(tabId)?.file,
+      ...state === 'pending' ? { pendingRevision: this.options.documents.editRevision(tabId) } : {} })
     if (!state || state === 'current') this.resume(tabId, id)
   }
   /** Future edits replace the owned copy and closing removes it. */
@@ -174,13 +184,13 @@ export class RecoveryService extends SnapshotStore<RecoverySnapshot> implements 
     if (!matchedMetadata || isKeptCustomKind(document?.kind)) { this.kept.set(tabId, { id }); return }
     const provider = document && !document.kind ? document.provider : undefined
     const bigQuery = provider === 'bigquery'
-    const server = !document?.multiMode && document?.connectionId ? this.options.server?.(document.connectionId)?.slice(0, recoveryLimits.serverChars) : undefined
+    const server = !document?.multiMode ? (document?.connectionId ? this.options.server?.(document.connectionId) : document?.lastServer)?.slice(0, recoveryLimits.serverChars) : undefined
     const database = server && document?.database ? document.database.slice(0, bigQuery ? recoveryLimits.datasetChars : recoveryLimits.databaseChars) : undefined
     const multiSignature = document && !document.kind ? this.multiSignatureOf(document) : undefined
     this.kept.set(tabId, {
       id, version: this.options.documents.editRevision(tabId), provider, jobKey: !document?.multiMode && bigQuery ? document?.jobKey : undefined,
       name: document?.name.slice(0, recoveryLimits.nameChars), fileId: document?.file?.id, eol: model ? (model.getEOL() === '\r\n' ? 'crlf' : 'lf') : undefined,
-      server, database, multiSignature
+      server, database, multiSignature, targetId: document?.targetId
     })
   }
 
@@ -200,26 +210,26 @@ export class RecoveryService extends SnapshotStore<RecoverySnapshot> implements 
   }
   private async keep(tabId: string): Promise<void> {
     const { documents } = this.options, document = documents.get(tabId), model = documents.getModel(tabId)
-    if (document?.dirty && isKeptCustomKind(document.kind)) return this.keepCustomDocument(tabId)
-    // Database Properties, SSIS properties, an Activity Monitor or Operations has no model: AutoRecover keeps text and kept custom drafts only.
-    if (!document?.dirty || !model || isCustomKind(document.kind)) return
-    // Moving a query to another engine, renaming it, switching server/database, or changing multiTargets/crossView changes no text, but the copy must reflect it.
+    if (!document?.dirty) return
     const version = documents.editRevision(tabId), current = this.kept.get(tabId)
     // Never replace an undecided copy with the older session. Edits after dismissing the dialog get their own copy.
     const pending = this.sessionCopies.get(tabId)?.pendingRevision
     if (pending === version) return
+    if (isKeptCustomKind(document.kind)) return this.keepCustomDocument(tabId, pending !== undefined)
+    if (!model || isCustomKind(document.kind)) return
     const provider = !document.kind ? document.provider : undefined
     const bigQuery = provider === 'bigquery'
     const jobKey = !document.multiMode && bigQuery ? document.jobKey : undefined
     const name = document.name.slice(0, recoveryLimits.nameChars), fileId = document.file?.id, eol: 'lf' | 'crlf' = model.getEOL() === '\r\n' ? 'crlf' : 'lf'
-    const rawServer = !document.multiMode && document.connectionId ? this.options.server?.(document.connectionId) : undefined
+    const rawServer = !document.multiMode ? (document.connectionId ? this.options.server?.(document.connectionId) : document.lastServer) : undefined
+    const targetId = !document.kind && !document.multiMode && (document.connectionId || document.attachWanted) ? document.targetId : undefined
     const server = rawServer ? rawServer.slice(0, recoveryLimits.serverChars) : undefined
     const database = server && document.database ? document.database.slice(0, bigQuery ? recoveryLimits.datasetChars : recoveryLimits.databaseChars) : undefined
     const multiTargets = !document.kind ? this.multiTargetsOf(document) : undefined
     const multiSignature = !document.kind ? this.multiSignatureOf(document) : undefined
     if (current?.version === version && current.provider === provider && current.jobKey === jobKey
       && current.name === name && current.fileId === fileId && current.eol === eol && current.server === server && current.database === database
-      && current.multiSignature === multiSignature) return
+      && current.targetId === targetId && current.multiSignature === multiSignature) return
     // Kept before the write, so a save or close meanwhile deletes the copy after it is written.
     const kept: Kept = current ?? { id: pending === undefined ? this.sessionId(tabId) : this.options.newId?.() ?? crypto.randomUUID() }
     this.kept.set(tabId, kept)
@@ -228,6 +238,7 @@ export class RecoveryService extends SnapshotStore<RecoverySnapshot> implements 
       unwrap(await this.options.api.writeRecovery({
         id: kept.id, name, kind: !document.kind || isCustomKind(document.kind) ? 'sql' : document.kind, ...fileId ? { fileId } : {},
         eol, ...server ? { server } : {}, ...database ? { database } : {},
+        ...targetId ? { targetId } : {},
         ...bigQuery ? { provider: 'bigquery' as const, ...jobKey ? { jobKey } : {} } : {},
         ...document.multiMode ? { multiMode: document.multiMode, multiTargets: multiTargets ?? [], ...document.multiMode === 'cross' ? { crossView: document.crossView ?? 'split' } : {} } : {},
         text
@@ -235,6 +246,7 @@ export class RecoveryService extends SnapshotStore<RecoverySnapshot> implements 
       kept.version = version
       kept.provider = provider
       kept.jobKey = jobKey
+      kept.targetId = targetId
       kept.name = name
       kept.fileId = fileId
       kept.eol = eol
@@ -244,7 +256,7 @@ export class RecoveryService extends SnapshotStore<RecoverySnapshot> implements 
     } catch (error) { this.warnOnce(`AutoRecover could not save ${document.name}: ${failed(error)}`) }
   }
   /** A kept custom document (SQL Server Agent document or Table Designer) with unsaved changes: its state (no secrets) and connection target, when either changed. */
-  private async keepCustomDocument(tabId: string): Promise<void> {
+  private async keepCustomDocument(tabId: string, pending: boolean): Promise<void> {
     const { documents } = this.options, document = documents.get(tabId)
     const state = documents.keepCustom(tabId)
     // A document with no durable target could never connect again once recovered, so it is not copied.
@@ -257,7 +269,7 @@ export class RecoveryService extends SnapshotStore<RecoverySnapshot> implements 
     const server = rawServer ? rawServer.slice(0, recoveryLimits.serverChars) : undefined
     const database = document.database ? document.database.slice(0, recoveryLimits.databaseChars) : undefined
     if (current?.state === state && current.targetId === targetId && current.targetSignature === targetSignature && current.name === name && current.server === server && current.database === database) return
-    const kept: Kept = current ?? { id: this.options.newId?.() ?? crypto.randomUUID() }
+    const kept: Kept = current ?? { id: pending ? this.options.newId?.() ?? crypto.randomUUID() : this.sessionId(tabId) }
     this.kept.set(tabId, kept)
     try {
       unwrap(await this.options.api.writeRecovery({
@@ -275,7 +287,24 @@ export class RecoveryService extends SnapshotStore<RecoverySnapshot> implements 
   /** A query that has no unsaved changes any more, or closed, needs no copy. */
   private documentsChanged(): void {
     if (this.disposed) return
-    for (const tabId of this.sessionCopies.keys()) if (!this.options.documents.get(tabId)) this.sessionCopies.delete(tabId)
+    for (const [tabId, copy] of this.sessionCopies) {
+      const tab = this.options.documents.get(tabId)
+      if (!tab) this.sessionCopies.delete(tabId)
+      if (!copy.restored || this.options.files.exiting || !this.options.api.settleSessionDocument) continue
+      // A successful Save, Save As or Reload installs a new registration object, even when
+      // edits made during the write mean the tab stays dirty. A canceled save installs nothing.
+      if (tab && isKeptCustomKind(tab.kind)) {
+        // A clean designer or Agent draft has no file to reopen. Retire its previous dirty snapshot once.
+        if (tab.dirty) continue
+        copy.restored = false
+      } else if (tab && (!tab.file || tab.file === copy.file)) continue
+      copy.file = tab?.file
+      void this.options.api.settleSessionDocument({
+        recoveryId: copy.id, ...tab?.file ? { fileId: tab.file.id } : {},
+        ...tab?.file && !tab.kind ? { query: queryBinding(tab) } : {}
+      })
+        .then(unwrap).catch(() => this.warnOnce('The previous session could not be updated. After a crash, an older tab may reopen.'))
+    }
     const ids: string[] = []
     for (const [tabId, kept] of this.kept) {
       if (this.options.documents.get(tabId)?.dirty) continue
@@ -324,7 +353,7 @@ export class RecoveryService extends SnapshotStore<RecoverySnapshot> implements 
   }
 
   /**
-   * Recover Selected: opens each kept query as an unsaved query with no connection, its line ending, and its original
+   * Recover Selected: opens each kept query as an unsaved query with its target hints, its line ending, and its original
    * file when that still exists, as a file task. The copy stays until the query is saved or closed. A copy that cannot be
    * taken is reported; the others still open.
    */
@@ -339,6 +368,13 @@ export class RecoveryService extends SnapshotStore<RecoverySnapshot> implements 
           const linked = [...this.sessionCopies].find(([, copy]) => copy.pendingRevision !== undefined && copy.id === id)
           let taken
           try {
+            if (linked && isKeptCustomKind(this.options.documents.get(linked[0])?.kind)) {
+              const [tabId, copy] = linked
+              const refusal = this.options.documents.closeRefusal(tabId)
+              if (refusal) throw new Error(refusal)
+              if (this.options.documents.editRevision(tabId) !== copy.pendingRevision)
+                throw new Error('The open draft has changed. Save or close it before recovering the earlier copy.')
+            }
             if (linked && !this.options.documents.get(linked[0])?.kind && !await this.prepareQuery(linked[0])) continue
             taken = unwrap(await this.options.api.takeRecovery(id))
           } catch (error) { problems.push(failed(error)); continue }
@@ -347,10 +383,17 @@ export class RecoveryService extends SnapshotStore<RecoverySnapshot> implements 
           if (isKeptCustomKind(taken.kind)) {
             const text = taken.kind === 'tableDesigner' ? keptDesignerText : keptAgentText
             const targetId = taken.targetId && taken.target ? this.options.matchTarget?.(taken.targetId, taken.target) ?? taken.targetId : taken.targetId
+            // Recheck after the asynchronous read. Never overwrite a draft edited while it was in flight.
+            const replaceId = linked && this.options.documents.get(linked[0])?.kind === taken.kind
+              && this.options.documents.editRevision(linked[0]) === linked[1].pendingRevision
+              && !this.options.documents.closeRefusal(linked[0]) ? linked[0] : undefined
             let reopened
-            try { reopened = this.options.documents.reopenKept(taken.kind, { name: taken.name, state: taken.text, ...targetId ? { targetId } : {} }) } catch { problems.push(text.unreadable(taken.name)); continue }
+            try { reopened = this.options.documents.reopenKept(taken.kind, {
+              name: taken.name, state: taken.text, database: taken.database, targetId, replaceId
+            }) } catch { problems.push(text.unreadable(taken.name)); continue }
             if (taken.targetId && taken.target && targetId === taken.targetId) this.options.registerTarget?.(taken.targetId, taken.target)
-            this.kept.set(reopened.id, { id })
+            if (linked) this.sessionCopies.delete(linked[0])
+            this.resumeSession(reopened.id, id, 'current')
             continue
           }
           if (linked) {
@@ -368,6 +411,9 @@ export class RecoveryService extends SnapshotStore<RecoverySnapshot> implements 
           const multi = taken.multiMode ? { multiMode: taken.multiMode, multiTargets: taken.multiTargets ?? [], ...taken.crossView ? { crossView: taken.crossView } : {} } : undefined
           const file = taken.file && !this.options.documents.getSnapshot().documents.some(doc => doc.file?.id === taken.file?.id) ? taken.file : undefined
           const document = this.options.documents.restore(taken.name, taken.text, taken.kind, taken.eol, file, taken.provider, taken.jobKey, multi)
+          if (taken.kind === 'sql' && !multi && taken.server) this.options.documents.update(document.id, {
+            lastServer: taken.server, database: taken.database ?? document.database
+          })
           this.resume(document.id, id, true)
           if (taken.jobs?.length) this.options.restoredJobs?.(document.id, taken.jobs)
         }
@@ -392,7 +438,7 @@ export class RecoveryService extends SnapshotStore<RecoverySnapshot> implements 
           this.kept.delete(tabId)
           await this.keep(tabId)
           const replacement = this.kept.get(tabId)
-          if (replacement && replacement.version === undefined) this.kept.set(tabId, newer)
+          if (!replacement || (replacement.version === undefined && replacement.state === undefined)) this.kept.set(tabId, newer)
           else unwrap(await this.options.api.discardRecovery([newer.id]))
         }
       }

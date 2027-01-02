@@ -54,7 +54,6 @@ import {
 import {
   ScriptSessionStore,
   scriptFileKey,
-  scriptModelUriPrefix,
   scriptSessionKey
 } from './scripts/ScriptSessionStore'
 import { contractHasSlots } from './scripts/script-session-types'
@@ -534,8 +533,11 @@ export default function ScriptEditorTab({
     // only while the package actually exists. An arbitrary or ambiguous folder proves no ownership.
     const folder = session.packageName.replace(/\.dtsx$/i, '').toLowerCase()
     const candidates = owner.packages.filter(pkg => {
-      const stem = pkg.name.replace(/\.dtsx$/i, '').trim().toLowerCase()
-      return stem === folder || stem.replace(/[^\p{L}\p{Nd}_ -]/gu, '_') === folder
+      const stem = pkg.name.replace(/\.dtsx$/i, '').trim()
+      if (stem.toLowerCase() === folder) return true
+      // The backend sanitizes each UTF-16 char before case folding, including each half of a surrogate pair.
+      const sanitized = stem.split('').map(ch => /[\p{L}\p{Nd}_ -]/u.test(ch) ? ch : '_').join('')
+      return sanitized.toLowerCase() === folder
     })
     record.observedPackageId = candidates.length === 1 ? candidates[0].id : null
   }, [owner, session.packageId, session.packageName, effectiveIsLinked, record])
@@ -1506,14 +1508,14 @@ export default function ScriptEditorTab({
       run: () => { void handleSaveActiveRef.current() }
     })
 
-    const sessionUriPrefix = scriptModelUriPrefix(rec.key)
-
+    // Monaco normalizes escaped slashes in source paths. The live session's model
+    // identity still distinguishes files and rejects calls for every other editor.
     const completionProvider = monaco.languages.registerCompletionItemProvider('csharp', {
       triggerCharacters: ['.'],
       provideCompletionItems: async (model, position, context, token) => {
         const scriptComplete = resolvedApiRef.current?.scriptComplete
         const liveRec = activeStore.get(recordKeyRef.current)
-        if (token?.isCancellationRequested || !liveRec || !model.uri.toString().startsWith(sessionUriPrefix) || !scriptComplete) {
+        if (token?.isCancellationRequested || !liveRec || !scriptComplete) {
           return { suggestions: [] }
         }
         const entry = [...liveRec.models.entries()].find(([, m]) => m === model)
@@ -1572,7 +1574,7 @@ export default function ScriptEditorTab({
       provideHover: async (model, position, token) => {
         const scriptHover = resolvedApiRef.current?.scriptHover
         const liveRec = activeStore.get(recordKeyRef.current)
-        if (token?.isCancellationRequested || !liveRec || !model.uri.toString().startsWith(sessionUriPrefix) || !scriptHover) {
+        if (token?.isCancellationRequested || !liveRec || !scriptHover) {
           return null
         }
         const entry = [...liveRec.models.entries()].find(([, m]) => m === model)
@@ -1697,7 +1699,9 @@ export default function ScriptEditorTab({
         <span className="ssis-script-title-icon" aria-hidden="true"><Icon name="ssis-script" /></span>
         <strong className="ssis-script-title">{session.scriptName}</strong>
         {packageRemoved
-          ? <span className="ssis-pill warn" role="status" title="This package is no longer in the project. You can still save the script files.">Package removed</span>
+          ? <span className="ssis-pill warn" role="status" title={session.packageId
+            ? 'This package is no longer in the project. You can still save the script files.'
+            : 'The package that matched this script folder is no longer in the project. You can still save the script files.'}>Package removed{!session.packageId && ' (folder match)'}</span>
           : <span className="ssis-pill neutral">{session.kind === 'scriptComponent' ? 'Script Component' : 'Script Task'}</span>}
         <Segmented id={`${choiceId}-tier`} label="Script Execution Tier" scroll manual value={session.tier} busy={switchingTier || building}
           onChange={next => { void handleSetTier(next as SsisScriptTier, next === 'tierB' ? deliveryMode : undefined) }} segments={[

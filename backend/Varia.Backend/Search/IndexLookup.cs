@@ -847,6 +847,25 @@ internal sealed class IndexLookup
         return valid ? table.SynonymTarget(owner.At) : null;
     }
 
+    // Shared by completion, hover, EXEC and explicit Expand *. Only a unique, accessible,
+    // one-hop local base can supply metadata. Never choose a schema for an ambiguous synonym.
+    internal LookupObject? ResolveSynonym(LookupObject synonym, out LookupDatabase? database, bool procedure = false)
+    {
+        database = null;
+        if (Database(synonym.Database).State is not (LookupState.Ready or LookupState.Partial)
+            || SynonymTarget(synonym) is not { } path || Language.TsqlScopeReader.SynonymName(path) is not { } target) return null;
+        var answer = Objects(target.Database ?? synonym.Database, target.Schema, target.Name);
+        if (answer.Database.State is not (LookupState.Ready or LookupState.Partial)
+            || !answer.Database.NamesCold && answer.Value.Count != 1) return null;
+        database = answer.Database;
+        NeedColumns(database);
+        if (database.NamesCold || database.ChildrenCold || database.Gaps.HasFlag(LookupGaps.ChildrenLeftOut)) return null;
+        var found = answer.Value[0];
+        if (procedure) return found.Kind == "procedure" ? found : null;
+        return found.Kind is "table" or "view" || found is { Kind: "function", Subtype: "inline" or "tableValued" or "clrTableValued" }
+            ? found : null;
+    }
+
     /// <summary>Each column's name by column_id.</summary>
     private static Dictionary<short, string> ColumnNames(LookupObject owner, ObjectTable table, TableLookup? lookup)
     {

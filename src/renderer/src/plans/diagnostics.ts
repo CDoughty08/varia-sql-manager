@@ -1,5 +1,22 @@
 import type { PlanNode, PlanStatement } from '../../../shared/plans'
 
+/** Mirror a statement warning on one card, keeping the captured operator facts intact for comparison and export. */
+export function markStatementWarnings<T extends PlanStatement>(statement: T): T {
+  const warnings = new Set(statement.warnings)
+  for (const detail of statement.diagnostics?.warnings ?? []) if (detail.kind) warnings.add(detail.kind)
+  if (!warnings.size) return statement
+  const root = statement.nodes.find(node => node.parentId === null)
+  const nodes = statement.nodes.map(node => node !== root ? node : {
+    ...node, warnings: [...node.warnings, ...[...warnings].map(warning => `Statement · ${warning}`)]
+  })
+  return { ...statement, warnings: [...warnings], nodes }
+}
+
+export function statementWarningLabel(statement: PlanStatement): string {
+  const count = Math.max(statement.warnings.length, statement.diagnostics?.warnings.length ?? 0)
+  return count ? `${count} ${count === 1 ? 'warning' : 'warnings'}` : ''
+}
+
 const metricFormat = new Intl.NumberFormat(undefined, { maximumFractionDigits: 4 })
 const percentFormat = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 })
 export function formatPlanMetric(value: number | null | undefined): string {

@@ -52,6 +52,31 @@ internal static class SessionChecks
             "an entrant that takes the gate while the session closes refuses with SESSION_CLOSED, disposes the connection and frees the gate (" + refused + ")");
 
         DatabaseSwitchAndActualPlanMessages(check);
+        AbandonBusySession(check);
+    }
+
+    private static void AbandonBusySession(Action<bool, string> check)
+    {
+        using var sql = new SqlService();
+        using var connection = new SqlConnection("Data Source=offline");
+        using var source = new CancellationTokenSource();
+        var tab = Guid.NewGuid().ToString();
+        var session = new QuerySession(Guid.NewGuid().ToString(), connection);
+        var running = new SqlService.RunningQuery(session.ConnectionId, tab, source);
+        var sessions = (ConcurrentDictionary<string, QuerySession>)typeof(SqlService)
+            .GetField("sessions", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(sql)!;
+        sessions[tab] = session;
+        check(session.TryEnter() && sql.Register(Guid.NewGuid().ToString(), running), "register a busy reader");
+        try
+        {
+            var json = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+            var closing = sql.DispatchAsync("query.session.close", JsonSerializer.SerializeToElement(new SessionArgs(tab, "rollback"), json), json);
+            check(closing.IsCompletedSuccessfully && closing.Result is SessionCloseResult { Closed: true } &&
+                running.UserCancelled && !running.Ended.Task.IsCompleted && sessions.IsEmpty &&
+                session.IsClosed && connection.ConnectionString.Length > 0, "close releases the tab without waiting for or disposing its active reader");
+        }
+        finally { session.Exit(); running.Ended.TrySetResult(); }
+        check(connection.ConnectionString.Length == 0, "the abandoned session disposes on reader exit");
     }
 
     private static void DatabaseSwitchAndActualPlanMessages(Action<bool, string> check)
