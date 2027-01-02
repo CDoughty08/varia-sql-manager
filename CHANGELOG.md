@@ -160,6 +160,7 @@
 - Object Explorer keeps its connection count when you return from SSIS Studio and explains which servers Reconnect All skips. Search filters and the Jobs menu use consistent labels. BigQuery Properties and Search Objects both offer **Show CREATE Statement** before a billed read.
 - The Search options popover now has the same rounded corners as other popovers. Changed settings stand out in Properties, dialog facts have visible separators, and Peek has an even focus ring. Editing a Table Designer cell keeps the text in place with one focus ring.
 - GoogleSQL completion includes script variables, temporary functions and aliases in pipe queries and **ORDER BY**. After `|>` it offers pipe operators.
+- GoogleSQL completion follows projections, renames and aliases in pipes, including inside a common table expression. It stops suggesting input columns after a table function and suggests a `FOR` loop’s record within the loop.
 - SQL Server and BigQuery **Peek** tabs put the shortcut before the name and the item count after it, as in `[4] Columns 13`.
 - **Visible rows counted as hidden in a comparison:** With Changes only, rows that differ only by collation stay in view but were counted as hidden.
 - **Messages opening at the top after a run with errors:** The Messages tab now shows the first error the first time you open it after the run. After that it keeps your place.

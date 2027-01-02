@@ -147,6 +147,7 @@ describe('GoogleSQL script and query completion', () => {
     expect(await labels('FROM t |> EXTEND id AS savedName |> SELECT id |> SELECT sav')).not.toContain('savedName')
     expect(await labels('FROM t |> EXTEND id AS savedName |> SELECT * |> SELECT sav')).toContain('savedName')
     expect(await labels('FROM t |> EXTEND id AS savedName |> DROP savedName |> SELECT sav')).not.toContain('savedName')
+    expect(await labels('FROM t |> RENAME id AS savedName |> SELECT sav')).toContain('savedName')
   })
 
   it('offers SELECT aliases in ORDER BY, outside nested windows and only in the same query', async () => {
@@ -155,6 +156,82 @@ describe('GoogleSQL script and query completion', () => {
     expect(await labels('SELECT id AS doubled FROM orders WHERE dou')).not.toContain('doubled')
     expect(await labels('SELECT id AS doubled, SUM(x) OVER (ORDER BY dou')).not.toContain('doubled')
     expect(await labels('SELECT id AS doubled FROM orders; SELECT dou')).not.toContain('doubled')
+  })
+
+  it('replaces indexed inputs at projection and aggregation boundaries and keeps grouping keys', async () => {
+    const source = 'FROM sales.orders |> '
+    const columns = async (stage: string) => (await atEnd(source + stage + ' |> SELECT '))
+      .filter(item => item.kind === 'column').map(item => item.label).sort()
+    expect(await columns('AGGREGATE COUNT(*) AS cnt')).toEqual(['cnt'])
+    expect(await columns('AGGREGATE COUNT(*) AS cnt GROUP BY customer, id AS keyId')).toEqual(['cnt', 'customer', 'keyId'])
+    expect(await columns('AGGREGATE COUNT(*) AS cnt DESC GROUP AND ORDER BY customer, id ASC NULLS FIRST')).toEqual(['cnt', 'customer', 'id'])
+    expect(await columns('SELECT id AS k')).toEqual(['k'])
+    expect(await columns('SELECT id, customer |> RENAME id AS k |> WHERE k > 0')).toEqual(['customer', 'k'])
+    const dropped = await columns('DROP id, address')
+    expect(dropped).toContain('customer')
+    expect(dropped).not.toContain('id')
+    expect(dropped).not.toContain('address')
+    expect(await labels(source + 'DROP address |> SELECT address.')).not.toContain('city')
+    expect(await labels(source + 'RENAME address AS office |> SELECT office.')).toContain('city')
+    expect(await labels(source + 'SELECT * EXCEPT(id) |> SELECT ')).not.toContain('id')
+  })
+
+  it('does not assume a pipe table function returns its input columns or aliases', async () => {
+    const source = 'FROM sales.orders AS o |> EXTEND id + 1 AS previousKey |> CALL sales.order_totals()'
+    for (const alias of ['', ' AS totals', ' totals']) {
+      const items = await atEnd(source + alias + ' |> SELECT ')
+      expect(items.filter(item => item.kind === 'column')).toEqual([])
+      expect(items.filter(item => item.kind === 'alias').map(item => item.label)).toEqual(alias ? ['totals'] : [])
+    }
+    const sql = 'WITH summary AS (' + source + ' |> SELECT *, total AS orderTotal) SELECT summary. FROM summary'
+    const result = await completeFromIndex(readGoogleSqlCompletion(sql, sql.indexOf(' FROM summary')), dialect, fakeLookup())
+    expect(result.items.map(item => item.label)).toEqual(['orderTotal'])
+  })
+
+  it('retains the input row behind its alias across DROP and RENAME until a new range variable is assigned', async () => {
+    const pipe = 'FROM sales.orders AS o |> DROP customer |> RENAME id k |> '
+    const direct = await labels(pipe + 'SELECT ')
+    expect(direct).toContain('k')
+    expect(direct).not.toContain('id')
+    expect(direct).not.toContain('customer')
+    for (const query of ['SELECT o.', 'SELECT o.* |> SELECT ']) {
+      const original = await labels(pipe + query)
+      expect(original).toEqual(expect.arrayContaining(['id', 'customer']))
+      expect(original).not.toContain('k')
+    }
+    const rebound = await labels(pipe + 'AS zed |> SELECT zed.')
+    expect(rebound).toContain('k')
+    expect(rebound).not.toContain('id')
+    expect(rebound).not.toContain('customer')
+  })
+
+  it('uses FROM-first pipeline outputs for nested queries, range variables and fields', async () => {
+    const source = 'FROM sales.orders |> EXTEND id+1 AS nxt'
+    const cte = 'WITH a AS (' + source + ' |> DROP id) SELECT '
+    const sql = cte + ' FROM a'
+    const items = (await completeFromIndex(readGoogleSqlCompletion(sql, cte.length), dialect, fakeLookup())).items
+    expect(items.map(item => item.label)).toEqual(expect.arrayContaining(['nxt', 'customer']))
+    expect(items.map(item => item.label)).not.toContain('id')
+    const nested = 'SELECT d. FROM (' + source + ' |> SELECT nxt AS k) AS d'
+    const given = await completeFromIndex(readGoogleSqlCompletion(nested, 'SELECT d.'.length), dialect, fakeLookup())
+    expect(given.items.map(item => item.label)).toEqual(['k'])
+    const alias = source + ' |> AS zed |> SELECT '
+    expect(await labels(alias + 'zed.')).toEqual(expect.arrayContaining(['nxt', 'id', 'customer']))
+    expect(await labels(alias + 'orders.')).not.toContain('customer')
+  })
+
+  it('scopes a FOR record from DO through its own END FOR including the first statement', async () => {
+    const loop = 'BEGIN label1: FOR rec IN (SELECT 1 AS n) DO '
+    expect(await labels(loop + 'SELECT re')).toContain('rec')
+    const script = loop + 'SELECT rec; FOR recent IN (SELECT 2) DO SELECT re'
+    expect(await labels(script)).toEqual(expect.arrayContaining(['rec', 'recent']))
+    const next = await labels(script + '; END FOR; SELECT re')
+    expect(next).toContain('rec')
+    expect(next).not.toContain('recent')
+    expect(await labels(script + '; END FOR; END FOR label1; SELECT re')).not.toContain('rec')
+    const input = 'FOR rec IN (SELECT re'
+    const read = readGoogleSqlCompletion(input + ') DO SELECT rec; END FOR;', input.length)
+    expect((await completeFromIndex(read, dialect, fakeLookup())).items.map(item => item.label)).not.toContain('rec')
   })
 
   it('removes only the aliases excluded by a completed pipe projection', async () => {
@@ -312,6 +389,10 @@ describe('GoogleSQL scope reader', () => {
   })
 
   it('reads FROM inside a call as an argument, and a comma after a join condition as the next table', () => {
+    const extract = at('SELECT EXTRACT(| FROM t.placed) FROM sales.orders t')
+    expect(names(readGoogleSqlCompletion(extract.text, extract.offset).scope.sources)).toEqual(['t=sales.orders'])
+    expect(names(readGoogleSqlStatementSources(extract.text, extract.offset))).toEqual(['t=sales.orders'])
+    expect(read('SELECT EXTRACT(FROM |) FROM sales.orders').site).toEqual({ kind: 'expression' })
     expect(read('SELECT EXTRACT(YEAR FROM |) FROM sales.orders').site).toEqual({ kind: 'expression' })
     expect(read('SELECT * FROM sales.orders t WHERE EXTRACT(DATE FROM t.|) > x').site).toEqual({ kind: 'member', qualifier: ['t'] })
     const { text, offset } = at('SELECT EXTRACT(YEAR FROM pl|aced) FROM sales.orders')
