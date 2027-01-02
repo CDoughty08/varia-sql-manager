@@ -75,6 +75,8 @@
 - Find in Solution clears old matches when you open or close an SSIS solution. It keeps the search text so you can press Enter to search again.
 - In SSIS Studio, console output from an Execute Process Task no longer interrupts a Windows run. Failed launches clear the old result. If the Windows host stops repeatedly, use **Restart Windows Host** on the Run Bar.
 - Job Properties follows a rename, enable or disable in Object Explorer. If you have unsaved edits, you can compare them with the updated job before saving.
+- Job Properties follows changes in Job Activity Monitor, including Enable, Disable and Change Category. Unsaved edits are kept for comparison.
+- When a restored job draft differs from the server, the comparison now explains that Varia kept your edits from the last session. Only a refused save says “Not saved”.
 - On **Local Windows**, Execute Process progress no longer shows a row count. Data Flow row counts remain available in Build & Execution Output.
 - On **Local Windows**, a task or container forced to Failure now shows **Failed** in SSIS Studio even when the package succeeds.
 - The Variables pane saves user variables in SSIS packages with event handlers. Turn on **System:: vars** to see and change each handler's **Propagate** value as True or False.

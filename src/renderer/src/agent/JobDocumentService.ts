@@ -80,8 +80,8 @@ export interface JobLive {
 }
 /** The job's last finished run: its outcome and start (yyyymmddhhmmss, server time). */
 export interface JobLastRun { readonly outcome?: number; readonly started?: number }
-/** A STALE refusal: the job as read now, the compare, and the conflicts the user chose the server's value for. */
-export interface JobStale { readonly current: AgentJobDocumentModel; readonly rows: readonly AgentJobCompareRow[]; readonly keepServer: readonly AgentJobField[]; readonly explorerChange?: true }
+/** A comparison after a refused save, or a notice when the server changed before a save (including a kept draft). */
+export interface JobStale { readonly current: AgentJobDocumentModel; readonly rows: readonly AgentJobCompareRow[]; readonly keepServer: readonly AgentJobField[]; readonly notice?: string }
 
 /** The fields `settled` answers for. */
 const selectionKeys = ['step', 'stepPicked', 'goneStep', 'runPass', 'runDefault'] as const
@@ -1430,7 +1430,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
 
   // --- Reading -------------------------------------------------------------------------------------------------------
 
-  /** A successful F2, Enable or Disable in Object Explorer. Only the same job on this connection follows. */
+  /** A successful change in Object Explorer or Job Activity Monitor. Only the same job on this connection follows. */
   jobChanged(connectionId: string, jobId: string, name: string, newName?: string): void {
     const key = jobId.toLowerCase()
     for (const state of Object.values(this.getSnapshot().documents)) {
@@ -1618,7 +1618,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     return false
   }
   /** STALE: the job as it is now, and the compare of what each side changed since the document opened. */
-  private async compare(id: string, refusal: ActionError, followed = false, explorerChange = false): Promise<void> {
+  private async compare(id: string, refusal: ActionError, followed = false, externalChange = false): Promise<void> {
     const state = this.get(id), connectionId = this.connectionOf(id)
     if (!state?.model || !state.draft || !connectionId) return
     // A new job has no version of its own: only an attached schedule's guard can refuse it. Its pick is read again and moved onto the
@@ -1638,7 +1638,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     const result = await this.call(() => this.options.api.describeObject({ connectionId, requestId, dialog: 'agentJob', target: state.target }))
     if (!this.end(id, requestId)) return
     // Renamed elsewhere: the compare reads the job under its new name and lists Name as the server's change.
-    if (result.ok && result.value.error?.code === 'NOT_FOUND' && !followed && await this.followRename(id)) return this.compare(id, refusal, true, explorerChange)
+    if (result.ok && result.value.error?.code === 'NOT_FOUND' && !followed && await this.followRename(id)) return this.compare(id, refusal, true, externalChange)
     const current = result.ok && !result.value.error ? result.value.agentJobDocument : undefined
     const latest = this.get(id)
     if (!latest) return
@@ -1647,10 +1647,10 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     if (!current?.job || !latest.model || !latest.draft || replaced) {
       // The job is gone (or unreadable) since: the refusal says so; the draft stays for a Reload.
       const error = replaced ? fallback('NOT_FOUND', jobDocumentText.replaced) : result.ok && result.value.error ? result.value.error : refusal
-      this.patch(id, { phase: 'ready', error: explorerChange && error.code === 'NOT_FOUND' ? fallback('NOT_FOUND', jobDocumentText.missing) : error })
+      this.patch(id, { phase: 'ready', error: externalChange && error.code === 'NOT_FOUND' ? fallback('NOT_FOUND', jobDocumentText.missing) : error })
       return
     }
-    this.patch(id, { phase: 'ready', restored: undefined, error: refusal, stale: { current, rows: agentJobCompare(latest.model, current, latest.draft), keepServer: [], ...explorerChange ? { explorerChange: true as const } : {} } })
+    this.patch(id, { phase: 'ready', restored: undefined, error: refusal, stale: { current, rows: agentJobCompare(latest.model, current, latest.draft), keepServer: [], ...externalChange ? { notice: refusal.message } : {} } })
   }
   /** A conflict's choice: the server's value, or the user's (the default). */
   chooseServer(id: string, field: AgentJobField, server: boolean): void {
@@ -1957,7 +1957,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     const opened = kept.model.job, read = now.job
     const changed = !!opened && !!read && (opened.version !== read.version || opened.modified !== read.modified)
     if (changed) {
-      this.patch(id, { phase: 'ready', model: kept.model, draft: kept.draft, stale: { current: now, rows: agentJobCompare(kept.model, now, kept.draft), keepServer: [] }, error: fallback('STALE', keptAgentText.jobChanged), revision: current.revision + 1 })
+      this.patch(id, { phase: 'ready', model: kept.model, draft: kept.draft, stale: { current: now, rows: agentJobCompare(kept.model, now, kept.draft), keepServer: [], notice: keptAgentText.jobChanged }, error: fallback('STALE', keptAgentText.jobChanged), revision: current.revision + 1 })
     } else {
       const draft = rebaseAgentJobDraft(kept.model, now, kept.draft)
       this.patch(id, { phase: 'ready', model: now, draft, error: undefined, revision: current.revision + 1, step: this.stepFollowing(current, draft.steps.steps), ...this.restartScheduleReads(id) })

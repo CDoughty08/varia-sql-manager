@@ -1062,6 +1062,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     api, documents, panes, groups: editorGroups, live, connections, targetIdOf, explorer, longRuns, suspendSnapshots,
     starts,
     focus: id => focusLater(() => { focusJobActivity(id) }),
+    jobChanged: (connectionId, id, name) => jobDocuments.jobChanged(connectionId, id, name),
     categoriesChanged: connectionId => categoriesChanged(explorer, jobCategories, connectionId)
   })
   const ssisCandidates = new SsisCandidateService({

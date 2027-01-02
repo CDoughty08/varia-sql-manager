@@ -625,7 +625,7 @@ export function workbenchFixture(options: { placeFocus?: (place: () => void) => 
   const starts = createAgentJobStarts({ launchCapacity, api, status: agentJobs, connections, notifications, workspace }, documents, () => jobActivity)
   const stopTargetMigration = followMergedTargets(targets, starts, () => fleetJobActivity)
   const suspendSnapshots = new SuspendSnapshotService(api)
-  const jobActivity = new JobActivityService({ api, documents, panes, live, connections, targetIdOf, explorer, longRuns, suspendSnapshots, starts, focus: id => { if (typeof document !== 'undefined') focusWhenDrawn(placeFocus, () => focusJobActivity(id)) }, categoriesChanged: connectionId => categoriesChanged(explorer, jobCategories, connectionId) })
+  const jobActivity = new JobActivityService({ api, documents, panes, live, connections, targetIdOf, explorer, longRuns, suspendSnapshots, starts, focus: id => { if (typeof document !== 'undefined') focusWhenDrawn(placeFocus, () => focusJobActivity(id)) }, jobChanged: (connectionId, id, name) => jobDocuments.jobChanged(connectionId, id, name), categoriesChanged: connectionId => categoriesChanged(explorer, jobCategories, connectionId) })
   const ssisCandidates = new SsisCandidateService({
     api, documents, panes, groups: editorGroups, connections, targetIdOf,
     notify: toast => { notifications.notify(toast) }
