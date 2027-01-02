@@ -689,6 +689,13 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
 
             var variableMutations = CaptureChangedNonSensitiveVariableMutations(scopeChain, preRunSnapshot);
             var outcome = InterpretDtsExecResult(dtsResult);
+            if (eventsProxy is not null && outcome != "cancelled")
+            {
+                // ManagedDTS emits no event for a disabled task or an untaken branch.
+                // Best-effort display information must never change the runtime outcome.
+                try { batcher.ReportSkippedExecutables(targetExecutable); }
+                catch (Exception) { }
+            }
             return outcome switch
             {
                 "succeeded" => ("succeeded", "Local SSIS execution succeeded.", null, variableMutations),

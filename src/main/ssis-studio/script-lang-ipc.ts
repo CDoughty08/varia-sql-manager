@@ -455,6 +455,10 @@ function isGeneratedReadOnlyFile(relativePath: string): boolean {
   return lower.endsWith('.g.cs') || lower === 'bufferwrapper.cs' || lower === 'componentwrapper.cs'
 }
 
+// TierBProjectStager omits these root-level Tier A wrappers. Keep the files on disk for a switch
+// back to Tier A, but leave them out of both the editor model list and the worker's Roslyn project.
+const tierAWrappers = new Set(['bufferwrapper.cs', 'componentwrapper.cs', 'bufferwrapper.g.cs', 'componentwrapper.g.cs', 'dtsvariables.g.cs'])
+
 function sanitizeIdentifier(raw: string, fallback: string): string {
   const cleaned = raw.replace(/[^A-Za-z0-9_.-]/g, '_').replace(/^[^A-Za-z_]+/, '')
   return (cleaned || fallback).slice(0, 64)
@@ -729,8 +733,11 @@ export class SsisScriptEditorHost {
         ? manifest.targetServerVersion
         : 'SQLServer2022'
 
-    const primaryCsPaths: EnumeratedSourceFile[] = []
-    await enumerateCSharpFiles(canonicalRoot, scriptDir, scriptDir, 0, scriptLangLimits.maxFilesPerSession, primaryCsPaths)
+    const discovered: EnumeratedSourceFile[] = []
+    await enumerateCSharpFiles(canonicalRoot, scriptDir, scriptDir, 0, scriptLangLimits.maxFilesPerSession, discovered)
+    const primaryCsPaths = tier === 'tierB'
+      ? discovered.filter(file => !tierAWrappers.has(file.relativePath.toLowerCase()) && !(isLinked && file.relativePath.toLowerCase().endsWith('.g.cs')))
+      : discovered
     if (primaryCsPaths.length === 0) {
       throw new Error(`No C# (.cs) source files were found in '${input.sourcePath}'.`)
     }

@@ -510,6 +510,9 @@ describe('ScriptEditorTab', () => {
 
     const tierBSession = (delivery: 'proxyPath' | 'verifiedCache' = 'proxyPath'): SsisScriptEditorSession => ({
       ...sampleSession(true),
+      packageId: 'daily',
+      targetId: 'script',
+      files: sampleSession(true).files.filter(f => f.relativePath !== 'DtsVariables.g.cs'),
       sessionId: `sess-tierb-${delivery}`,
       tier: 'tierB',
       proxyDeliveryMode: delivery,
@@ -527,6 +530,7 @@ describe('ScriptEditorTab', () => {
       scriptDefinition: vi.fn(async () => ({ ok: true as const, value: { sessionId: 'sess-1', version: 1, found: false, startLine: 0, startColumn: 0, endLine: 0, endColumn: 0 } })),
       buildScriptTierA: vi.fn(async () => ({ ok: false as const, error: 'unused' })),
       setScriptTier: vi.fn(async input => ({ ok: true as const, value: tierBSession(input.proxyDeliveryMode ?? 'proxyPath') })),
+      syncScriptWrappers: vi.fn(),
       buildScriptTierB: vi.fn(async () => ({
         ok: true as const,
         value: {
@@ -565,7 +569,20 @@ describe('ScriptEditorTab', () => {
     // Click Tier B (.NET 11 Proxy) selector button.
     const tierBBtn = [...container.querySelectorAll('button')].find(b => b.textContent?.includes(`Tier B · ${defaultTierBDisplayName} Proxy`))!
     expect(tierBBtn).toBeDefined()
+    expect(container.textContent).toContain('Roslyn: 0 errors')
+    vi.mocked(api.scriptDiagnostics!).mockResolvedValueOnce({
+      ok: true,
+      value: {
+        sessionId: 'sess-tierb-proxyPath', version: 1, truncated: false,
+        items: [{ projectId: 'primary', relativePath: 'ScriptMain.cs', id: 'CS0103', severity: 'error',
+          message: 'Dts is unavailable', startLine: 2, startColumn: 1, endLine: 2, endColumn: 4 }]
+      }
+    })
     await act(async () => { tierBBtn.click() })
+    expect(api.scriptDiagnostics).toHaveBeenLastCalledWith({ sessionId: 'sess-tierb-proxyPath' })
+    expect(container.textContent).toContain('Roslyn: 1 error')
+    expect(container.textContent).not.toContain('DtsVariables.g.cs')
+    expect([...container.querySelectorAll('button')].find(b => b.textContent?.includes('Sync Wrappers'))?.disabled).toBe(true)
     expect(api.setScriptTier).toHaveBeenCalledWith({ sessionId: 'sess-1', tier: 'tierB', proxyDeliveryMode: 'proxyPath' })
     expect(container.textContent).toContain('$Project::ProxyPath')
     expect(container.textContent).toContain('ScriptSdk')
@@ -1182,6 +1199,8 @@ describe('SsisScriptEditorHost bounds & atomic validation', () => {
       expect(openedFromFile.files.some(f => f.relativePath === 'ScriptMain.cs')).toBe(true)
 
       // 6. setScriptTier persists runtimeDeployment='selfContained' to varia.script.json and reloads it on openScript.
+      const wrappers = ['BufferWrapper.cs', 'ComponentWrapper.cs', 'BufferWrapper.g.cs', 'ComponentWrapper.g.cs', 'DtsVariables.g.cs']
+      for (const wrapper of [...wrappers, 'UserHelper.g.cs']) await writeFile(join(validDir, wrapper), '// generated', 'utf8')
       const hostForTier = makeHost()
       const initial = await hostForTier.openScript({
         projectId: 'proj-1',
@@ -1189,6 +1208,7 @@ describe('SsisScriptEditorHost bounds & atomic validation', () => {
         scriptName: 'AtomicSave'
       })
       expect(initial.runtimeDeployment).toBe('frameworkDependent')
+      expect(initial.files.map(f => f.relativePath)).toEqual(expect.arrayContaining(wrappers))
       const switched = await hostForTier.setScriptTier({
         sessionId: initial.sessionId,
         tier: 'tierB',
@@ -1198,8 +1218,13 @@ describe('SsisScriptEditorHost bounds & atomic validation', () => {
       expect(switched.tier).toBe('tierB')
       expect(switched.proxyDeliveryMode).toBe('verifiedCache')
       expect(switched.runtimeDeployment).toBe('selfContained')
+      const tierBFiles = switched.files.map(f => f.relativePath)
+      for (const wrapper of wrappers) expect(tierBFiles).not.toContain(wrapper)
+      expect(tierBFiles).toEqual(expect.arrayContaining(['ScriptMain.cs', 'UserHelper.g.cs']))
       const savedManifest = JSON.parse(await readFile(join(validDir, 'varia.script.json'), 'utf8')) as Record<string, unknown>
       expect(savedManifest.runtimeDeployment).toBe('selfContained')
+      const backToA = await hostForTier.setScriptTier({ sessionId: switched.sessionId, tier: 'tierA' })
+      expect(backToA.files.map(f => f.relativePath)).toEqual(expect.arrayContaining(wrappers))
 
       // 7. Opening a project-relative script path inside a nested multi-project .sln resolves cleanly within canonicalRoot.
       const nestedScriptDir = join(canonicalRoot, 'SubProj', 'scripts', 'LoadSales', 'EnrichRates')
@@ -1866,6 +1891,55 @@ describe('ScriptEditorTab Wave 2 sidebar (+ File, + NuGet + Verify, + Lib), head
       ...overrides
     }
   }
+
+  it.each([
+    { source: 'task', folder: '', file: 'DailyWarehouseLoad', sibling: 'Other', removed: true },
+    { source: 'explorer', folder: 'Load_v2', file: 'Load.v2.dtsx', sibling: 'Other', removed: true },
+    { source: 'explorer with a surrogate pair', folder: 'Load__', file: 'Load\u{1F600}.dtsx', sibling: 'Load_', removed: true },
+    { source: 'explorer with a case expansion', folder: 'Load_\u0130', file: 'Load.\u0130.dtsx', sibling: 'Other', removed: true },
+    { source: 'custom folder', folder: 'Load_v2', file: 'Load.v2.dtsx', sibling: 'Other', removed: false },
+    { source: 'ambiguous folder', folder: 'Load_v2', file: 'Load.v2.dtsx', sibling: 'Load_v2', removed: false }
+  ])('tracks package removal without dropping dirty script edits from $source', async ({ source, folder, file, sibling, removed }) => {
+    const fake = createFakeMonaco()
+    const session = source === 'task' ? makeBoundSession() : { ...sampleSession(), packageName: folder }
+    const owner = { id: 'pkg-1', name: file }
+    const other = { id: 'pkg-2', name: sibling }
+    const snapshot = (packages: typeof owner[]) => ({
+      workspace: { name: 'Analytics.sln', projects: [{ id: 'proj-1', state: 'loaded', packages }] },
+      sharedScripts: []
+    })
+    let current = snapshot(source === 'custom folder' ? [other] : [owner, other])
+    const listeners = new Set<() => void>()
+    const workbench = {
+      monaco: fake.monaco,
+      api: {},
+      ssisStudio: {
+        registerDirtyDocument: vi.fn(() => ({ dispose: vi.fn() })),
+        getSnapshot: () => current,
+        subscribe: (cb: () => void) => { listeners.add(cb); return () => { listeners.delete(cb) } }
+      }
+    }
+    container = document.createElement('div')
+    document.body.appendChild(container)
+    root = createRoot(container)
+    await act(async () => {
+      root!.render(createElement(WorkbenchProvider, {
+        workbench: workbench as never,
+        children: createElement(ScriptEditorTab, { session })
+      }))
+    })
+    const model = [...fake.models.values()].find(m => m.uri.toString().includes('ScriptMain.cs'))!
+    expect(container.textContent).not.toContain('Package removed')
+    await act(async () => { model.setValue('// unsaved work') })
+    await act(async () => { current = snapshot([owner]); listeners.forEach(cb => cb()) })
+    expect(container.textContent).not.toContain('Package removed')
+    await act(async () => { current = snapshot([]); listeners.forEach(cb => cb()) })
+    expect(container.textContent?.includes('Package removed')).toBe(removed)
+    expect(container.textContent?.includes('Package removed (folder match)')).toBe(removed && source !== 'task')
+    expect(container.textContent).not.toContain('Task Settings…')
+    expect(model.getValue()).toBe('// unsaved work')
+    expect(container.textContent).toContain('Save*')
+  })
 
   it('validates + File names, creates a new C# file, and preserves dirty Monaco buffers across session reload', async () => {
     const fake = createFakeMonaco()

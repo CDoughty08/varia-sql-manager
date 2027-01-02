@@ -523,12 +523,32 @@ export default function ScriptEditorTab({
   ]), [inspectorDocked])
   const scriptRails = useFlexPanes(splitWidth, 0, 280, scriptRailSpecs)
 
-  const openedFromPackageTask = Boolean(session.packageId && session.targetId)
   const effectiveIsLinked = Boolean(session.isLinked || contractScan?.isShared || matchedSharedEntry)
+  // Deleting the package leaves the external source folder intact. Preserve dirty
+  // models and Save, but never retarget an open binding to a different package.
+  const owner = workspaceProjects.find(p => p.id === session.projectId && p.state === 'loaded')
+  useEffect(() => {
+    if (!owner || session.packageId || !session.packageName || effectiveIsLinked || record.observedPackageId !== undefined) return
+    // Explorer discovers scripts by folder. Match ExternalizedScriptStore.SanitizeFolderSegment
+    // only while the package actually exists. An arbitrary or ambiguous folder proves no ownership.
+    const folder = session.packageName.replace(/\.dtsx$/i, '').toLowerCase()
+    const candidates = owner.packages.filter(pkg => {
+      const stem = pkg.name.replace(/\.dtsx$/i, '').trim()
+      if (stem.toLowerCase() === folder) return true
+      // The backend sanitizes each UTF-16 char before case folding, including each half of a surrogate pair.
+      const sanitized = stem.split('').map(ch => /[\p{L}\p{Nd}_ -]/u.test(ch) ? ch : '_').join('')
+      return sanitized.toLowerCase() === folder
+    })
+    record.observedPackageId = candidates.length === 1 ? candidates[0].id : null
+  }, [owner, session.packageId, session.packageName, effectiveIsLinked, record])
+  const originalPackageId = session.packageId ?? (!effectiveIsLinked ? record.observedPackageId : undefined)
+  const packageRemoved = Boolean(originalPackageId && owner && !owner.packages.some(pkg => pkg.id === originalPackageId))
+  const openedFromPackageTask = Boolean(!packageRemoved && session.packageId && session.targetId)
   const effectiveUsageSummary = sharedUsageSummary ?? session.sharedUsageSummary ?? matchedSharedEntry?.usageSummary
   const effectiveUsages = sharedUsages ?? session.sharedUsages ?? matchedSharedEntry?.usages ?? []
 
   const resolvedBindingTarget = useMemo(() => {
+    if (packageRemoved) return null
     if (session.packageId && session.targetId) {
       return { projectId: session.projectId, packageId: session.packageId, targetId: session.targetId }
     }
@@ -543,7 +563,7 @@ export default function ScriptEditorTab({
     const pkg = proj?.packages.find(p => p.name.replace(/\.dtsx$/i, '').toLowerCase() === usagePkgBase)
     if (!pkg) return null
     return { projectId: usage.projectId, packageId: pkg.id, targetId: usage.targetId }
-  }, [session.projectId, session.packageId, session.targetId, session.packageName, effectiveUsages, workspaceProjects])
+  }, [session.projectId, session.packageId, session.targetId, session.packageName, effectiveUsages, workspaceProjects, packageRemoved])
 
   const sessionRef = useRef(session)
   sessionRef.current = session
@@ -1037,7 +1057,7 @@ export default function ScriptEditorTab({
   }, [resolvedBindingTarget, session.kind, onOpenScriptSettings, workbench.ssisStudio])
 
   const handleSyncWrappers = useCallback(async () => {
-    if (syncingWrappers || !resolvedBindingTarget || !resolvedApi?.syncScriptWrappers) return
+    if (session.tier === 'tierB' || syncingWrappers || !resolvedBindingTarget || !resolvedApi?.syncScriptWrappers) return
     setSyncingWrappers(true)
     try {
       const projParam = resolvedBindingTarget.projectId && resolvedBindingTarget.projectId !== resolvedBindingTarget.packageId
@@ -1608,12 +1628,6 @@ export default function ScriptEditorTab({
       }
     })
 
-    if (rec.diagnostics.length > 0) {
-      activeStore.applyDiagnosticsMarkers(rec.key, rec.diagnostics)
-    } else if (!rec.diagnosticsLoaded) {
-      void activeStore.refreshDiagnostics(rec.key, resolvedApiRef.current)
-    }
-
     return () => {
       mountedRef.current = false
       // Save view state and detach model WITHOUT disposing ITextModels or dirty registrations.
@@ -1635,6 +1649,14 @@ export default function ScriptEditorTab({
       overflow.remove()
     }
   }, [activeStore, isDurable, record.key, workbench.monaco, workbench.editorOptions, workbench.settings])
+
+  // Tier changes replace the Roslyn session without remounting Monaco or losing its undo stack.
+  useEffect(() => {
+    const rec = activeStore.get(record.key)
+    if (!rec || rec.disposed || rec.session.sessionId !== session.sessionId) return
+    if (rec.diagnostics.length > 0) activeStore.applyDiagnosticsMarkers(rec.key, rec.diagnostics)
+    else if (!rec.diagnosticsLoaded && !rec.diagnosticsLoading) void activeStore.refreshDiagnostics(rec.key, resolvedApiRef.current)
+  }, [activeStore, record.key, session.sessionId])
 
   // Sync active file model, view state & read-only mode when user switches files in the left tree.
   useEffect(() => {
@@ -1684,7 +1706,11 @@ export default function ScriptEditorTab({
       <div className="ssis-script-title-group">
         <span className="ssis-script-title-icon" aria-hidden="true"><Icon name="ssis-script" /></span>
         <strong className="ssis-script-title">{session.scriptName}</strong>
-        <span className="ssis-pill neutral">{session.kind === 'scriptComponent' ? 'Script Component' : 'Script Task'}</span>
+        {packageRemoved
+          ? <span className="ssis-pill warn" role="status" title={session.packageId
+            ? 'This package is no longer in the project. You can still save the script files.'
+            : 'The package that matched this script folder is no longer in the project. You can still save the script files.'}>Package removed{!session.packageId && ' (folder match)'}</span>
+          : <span className="ssis-pill neutral">{session.kind === 'scriptComponent' ? 'Script Component' : 'Script Task'}</span>}
         <Segmented id={`${choiceId}-tier`} label="Script Execution Tier" scroll manual value={session.tier} busy={switchingTier || building}
           onChange={next => { void handleSetTier(next as SsisScriptTier, next === 'tierB' ? deliveryMode : undefined) }} segments={[
             { value: 'tierA', label: 'Tier A · net472', title: 'Tier A: Native .NET Framework 4.7.2 assembly bundled with embedded AssemblyResolve' },
@@ -1759,8 +1785,9 @@ export default function ScriptEditorTab({
           type="button"
           className="ui-button"
           data-control-variant="secondary"
-          disabled={syncingWrappers || building || switchingTier}
-          title="Regenerate strongly-typed *.g.cs wrapper files from current package variables and pipeline columns"
+          disabled={session.tier === 'tierB' || syncingWrappers || building || switchingTier}
+          title={session.tier === 'tierB' ? 'Tier B uses the Script SDK and does not use Tier A wrappers.'
+            : 'Regenerate strongly-typed *.g.cs wrapper files from current package variables and pipeline columns'}
           onClick={() => { void handleSyncWrappers() }}
         >
           <Icon name="sync" spin={syncingWrappers} />

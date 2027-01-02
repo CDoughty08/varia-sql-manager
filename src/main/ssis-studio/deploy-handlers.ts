@@ -94,7 +94,8 @@ function scriptBuildError(
   projectId: string, packageId: string, stagingDir: string, referenceNote?: string
 ): Error {
   const code = result.code ?? 'BUILD_FAILED'
-  const title = `Failed to build script '${script.displayName}' for package '${packageName}'`
+  const label = script.tier === 'tierB' ? `${script.isLinked ? 'linked' : 'local'} Tier B script` : 'script'
+  const title = `Failed to build ${label} '${script.displayName}' for package '${packageName}'`
   if (code === 'BUILD_FAILED' && result.diagnostics?.some(item => item.severity === 'error')) {
     // Only carry parsed diagnostics across IPC. Never send the whole restore/build log or
     // use a compiler-supplied path to open a file outside this script's existing editor session.

@@ -24,6 +24,12 @@
 - SSIS Expression Editor and Local .NET now preserve numeric scale, round integer casts, compare text using the package locale and flag strings that exceed their cast length.
 - SSIS date and number casts now work in the Expression Editor and Local .NET. An out-of-range conversion in Derived Column follows the row’s error setting.
 - Fixed SSIS expressions that could send a package or a Conditional Split row down the wrong branch in Local .NET. The preview and run now agree with SSIS on Double rounding, DateTime and number casts, spaces in TRIM, and comparisons involving Single values.
+- Switching SSIS script tiers rechecks the code immediately. Tier B hides Tier A wrappers and disables **Sync Wrappers**.
+- Script Component wrappers use SSDT names such as `Input0Buffer` for **Input 0**.
+- Tier B build errors distinguish local scripts from linked scripts.
+- Local .NET explains when an Execute Process Task needs the full path to an executable in an allowed folder.
+- Local Windows shows **Skipped** for SSIS tasks that never started, including disabled tasks and untaken branches.
+- If you delete an SSIS package, scripts you opened from it show **Package removed**. You can still save your edits.
 - Document headers keep the end of long server names visible as space narrows. Hover over the title to check the connection and subtitle before acting.
 - Query Server, Search Objects and page headings show the SQL Server login when connection names match. If the login also matches, they show the database.
 - Search Objects keeps the same index count after restart, including names and columns still on disk.
@@ -64,7 +70,7 @@
 - Deadlock graphs show the execution context ID (ECID) on cards and chips when parallel workers share a session ID.
 - Results honor SQL Server `_BIN2` when sorting, filtering and comparing text. Filters and comparisons distinguish values that differ by a soft hyphen or a zero-width space.
 - Binary sorts in Results and Column Profile use UTF-16 units for Unicode `_BIN2` text and the column’s code page for `varchar` under `_BIN` or `_BIN2`. Shorter values compare as if padded with spaces.
-- Results distinguishes `m2` from `m²` in `SQL_Latin1_General_CP1_CI_AS` varchar columns. On Windows, other ordinary SQL Server text uses Windows collation rules in sorting, selected-value filters, Compare and Column Profile. Compare explains when equality can differ and how to use **Exact text**.
+- Results distinguish `m2` from `m²` in `SQL_Latin1_General_CP1_CI_AS` varchar columns. On Windows, other ordinary SQL Server text uses Windows collation rules in sorting, selected-value filters, Compare and Column Profile. Compare explains when equality can differ and how to use **Exact text**.
 - The selected result’s row and column counts stay beside its view tabs when both rows of tabs share a line.
 - Search Objects checks the database and repeats your search when another connection with the same SQL Server login updates the saved index. Columns, indexes and statistics no longer disappear from the older connection’s results.
 - Connect points to **Server Name** before loading databases, testing, saving or connecting when a SQL Server name is missing.

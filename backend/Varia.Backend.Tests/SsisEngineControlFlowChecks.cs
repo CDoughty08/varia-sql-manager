@@ -2776,6 +2776,9 @@ internal static class SsisEngineControlFlowChecks
                 check(!uncRes.Succeeded && uncRes.Events.Any(e => e.Level == "error" && e.Message.Contains("UNC", StringComparison.OrdinalIgnoreCase)),
                     "C-14: ExecuteProcessTaskRunner rejects UNC executable paths");
 
+                // A bare executable would fail its own PATH check before the working directory is checked.
+                var inside = Path.Combine(allowed, "placeholder.exe");
+                File.WriteAllBytes(inside, []);
                 var badWdPkg = new DtsxPackage
                 {
                     ObjectName = "BadWdPkg",
@@ -2788,8 +2791,7 @@ internal static class SsisEngineControlFlowChecks
                             CreationName = "Microsoft.ExecuteProcess",
                             RawObjectData = new XElement(SsisNamespaces.Dts + "ObjectData",
                                 new XElement("ExecuteProcessData",
-                                    new XAttribute("Executable", "dotnet"),
-                                    new XAttribute("Arguments", "--version"),
+                                    new XAttribute("Executable", inside),
                                     new XAttribute("WorkingDirectory", outside))),
                         },
                     },
@@ -2799,7 +2801,9 @@ internal static class SsisEngineControlFlowChecks
                     WorkspaceTrusted = true,
                     AllowedFileRoots = [allowed],
                 });
-                check(!wdRes.Succeeded && wdRes.Events.Any(e => e.Level == "error" && e.Message.Contains("containment", StringComparison.OrdinalIgnoreCase)),
+                check(!wdRes.Succeeded && wdRes.Events.Any(e => e.Level == "error"
+                    && e.Message.Contains("WorkingDirectory", StringComparison.Ordinal)
+                    && e.Message.Contains("containment", StringComparison.OrdinalIgnoreCase)),
                     "C-14: ExecuteProcessTaskRunner rejects WorkingDirectory outside AllowedFileRoots");
             }
             finally
@@ -3581,7 +3585,10 @@ internal static class SsisEngineControlFlowChecks
                     WorkspaceTrusted = true,
                     AllowedFileRoots = [allowedRoot],
                 });
-                check(!bareRes.Succeeded && bareRes.Events.Any(e => e.Level == "error"),
+                check(!bareRes.Succeeded && bareRes.Events.Any(e => e.Level == "error"
+                    && e.Message.Contains("PATH", StringComparison.Ordinal)
+                    && e.Message.Contains("full path", StringComparison.Ordinal)
+                    && e.Message.Contains("allowed folder", StringComparison.Ordinal)),
                     "C-14: ExecuteProcessTaskRunner fails closed on bare PATH executable name when explicit AllowedFileRoots is set");
             }
             finally

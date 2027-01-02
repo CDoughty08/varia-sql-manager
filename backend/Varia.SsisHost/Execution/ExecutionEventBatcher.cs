@@ -107,6 +107,10 @@ internal sealed class ExecutionEventBatcher : IDisposable
     private readonly Queue<ExecutionLogItem> logQueue = new();
     private readonly Dictionary<string, NodeStatusItem> pendingStatuses = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, NodeStatusItem> pendingClosures = new(StringComparer.OrdinalIgnoreCase);
+    // Survives a flush. Loop iterations and explicitly skipped subset members count only once.
+    private readonly HashSet<string> reportedExecutables = new(StringComparer.OrdinalIgnoreCase);
+    private bool sawExecution;
+    private bool incompleteIdentities;
     private readonly Dictionary<string, RowCountItem> pendingRowCounts = new(StringComparer.OrdinalIgnoreCase);
     private readonly Timer? timer;
 
@@ -227,6 +231,33 @@ internal sealed class ExecutionEventBatcher : IDisposable
         return evicted;
     }
 
+    private static string Identity(string value) =>
+        Guid.TryParse(value, out var id) ? id.ToString("D") : value.Trim();
+
+    internal void ReportSkippedExecutables(object target)
+    {
+        lock (gate)
+        {
+            if (disposed || !sawExecution || incompleteIdentities) return;
+        }
+
+        // Only inspect descendants of the actual run scope. Event handlers and other
+        // packages are outside its control flow. Do not infer execution from names.
+        var remaining = DtsEventsBridge.MaxNodeStats;
+        foreach (var (_, _, id, refId, name) in SubsetPackageMutator.RuntimeExecutables(target))
+        {
+            if (remaining-- == 0) break;
+            if (string.IsNullOrWhiteSpace(id) && string.IsNullOrWhiteSpace(refId)) continue;
+            lock (gate)
+            {
+                if (disposed || incompleteIdentities) return;
+                if ((!string.IsNullOrWhiteSpace(id) && reportedExecutables.Contains(Identity(id!)))
+                    || (!string.IsNullOrWhiteSpace(refId) && reportedExecutables.Contains(Identity(refId!)))) continue;
+                EnqueueNodeStatus(id, refId, name, "skipped");
+            }
+        }
+    }
+
     public void EnqueueNodeStatus(
         string? executableId,
         string? refId,
@@ -248,6 +279,14 @@ internal sealed class ExecutionEventBatcher : IDisposable
         lock (gate)
         {
             if (disposed) return;
+            if (status == "running") sawExecution = true;
+            if (!incompleteIdentities)
+            {
+                if (!string.IsNullOrWhiteSpace(executableId)) reportedExecutables.Add(Identity(executableId!));
+                if (!string.IsNullOrWhiteSpace(refId)) reportedExecutables.Add(Identity(refId!));
+                incompleteIdentities = reportedExecutables.Count > 2 * DtsEventsBridge.MaxNodeStats
+                    || (string.IsNullOrWhiteSpace(executableId) && string.IsNullOrWhiteSpace(refId));
+            }
             var hadExisting = pendingStatuses.TryGetValue(key, out var existing);
             var effectiveStart = startedAtMs;
             if (!effectiveStart.HasValue

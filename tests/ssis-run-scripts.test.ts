@@ -54,7 +54,7 @@ function setup(standalone: boolean, tier: 'tierA' | 'tierB' = 'tierA', targetSer
       packages
     }
   }
-  const scripts = [{ targetId: 'task', displayName: 'Audit', externalized: true, sourcePath, vstaProjectName, tier, targetServerVersion }]
+  const scripts = [{ targetId: 'task', displayName: 'Audit', externalized: true, isLinked: false, sourcePath, vstaProjectName, tier, targetServerVersion }]
   const onStage = vi.fn()
   const workerAssemblyName = vstaProjectName + '.Worker'
   const references = { available: tier === 'tierA' }
@@ -196,6 +196,7 @@ describe('SSIS Run and Validate script builds', () => {
           }
         }, { scriptLocation: { file: 'src/Bad.cs' } }, { scriptLocation: { file: 'src/Lib.cs' } }] }
       })
+      if (tier === 'tierB') expect(reply).toMatchObject({ error: expect.stringContaining("local Tier B script 'Audit'") })
       expect(JSON.stringify(reply)).not.toMatch(/private log|build-staging|Install SQL Server|Exit code/)
     }
     expect(f.send).not.toHaveBeenCalled()
@@ -411,6 +412,16 @@ describe('SSIS Run and Validate script builds', () => {
     expect(f.build).toHaveBeenCalledTimes(3)
     expect(f.build).toHaveBeenLastCalledWith(expect.objectContaining({ buildShim: true }))
     expect(f.received.at(-1)).toBe('proxy')
+  })
+
+  it('describes Tier B build failures as local or linked according to the inspected binding', async () => {
+    const f = setup(false, 'tierB')
+    f.provider.mockReturnValue({ kind: 'localCrossPlatform', targetId: 'dotnet' })
+    writeFileSync(f.source, 'broken')
+    await expect(f.run()).rejects.toThrow(/local Tier B script 'Audit'/)
+    f.scripts[0].isLinked = true
+    await expect(f.run()).rejects.toThrow(/linked Tier B script 'Audit'/)
+    expect(f.received).toEqual([])
   })
 
   it('checks trust and validation cancellation before inspecting sources or starting a build', async () => {
