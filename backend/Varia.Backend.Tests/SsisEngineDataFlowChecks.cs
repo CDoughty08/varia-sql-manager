@@ -5339,8 +5339,19 @@ internal static class SsisEngineDataFlowChecks
     private static async Task CheckDerivedExpressionParityAsync(Action<bool, string> check)
     {
         // Exercise the same SSIS 17 results as the editor through the columnar operator, including its
-        // per-row fallback. Syntax errors are rejected before a pipeline starts. IgnoreFailure writes
-        // NULL for an expression error, while destination truncation still fails the component.
+        // per-row fallback. The standalone goldens reject oversized casts. With truncation ignored,
+        // only those cases change in Derived Column. An ignored expression error still writes NULL.
+        var shortened = new Dictionary<string, string>
+        {
+            ["(DT_WSTR,100)((DT_WSTR,1)124)"] = "1",
+            ["(DT_WSTR,100)((DT_STR,3,1252)\"abcdef\")"] = "abc",
+            ["(DT_WSTR,100)((DT_WSTR,3)\"abc \")"] = "abc",
+            ["(DT_WSTR,3)\"abcdef\""] = "abc",
+            // The wider cast of the same quotient in the fixture has 31 fractional digits.
+            ["(DT_WSTR,30)(1.0/(DT_DECIMAL,2)3)"] = "." + new string('3', 29),
+            ["(DT_STR,3,1252)\"abcdef\""] = "abc",
+            ["(DT_WSTR,100)((DT_STR,4,932)\"日本語\")"] = "日本",
+        };
         var input = new PipelineSchema([
             new PipelineColumnDef(0, "Number", "1", 1, SsisDataType.Numeric(25, 10)),
             new PipelineColumnDef(1, "Factor", "2", 2, SsisDataType.I4),
@@ -5348,7 +5359,7 @@ internal static class SsisEngineDataFlowChecks
         var path = Path.Combine(AppContext.BaseDirectory, "Fixtures", "SsisExpressions.json");
         var cases = System.Text.Json.JsonSerializer.Deserialize<string?[][]>(File.ReadAllText(path))!
             .Where(pair => SsisExpressionEngine.Parse(pair[0]!) is { HasErrors: false, Root: not null })
-            .Select(pair => (Expression: pair[0]!, Expected: pair[1])).ToList();
+            .Select(pair => (Expression: pair[0]!, Expected: shortened.GetValueOrDefault(pair[0]!) ?? pair[1])).ToList();
         cases.Add(("(DT_WSTR,30)(#{1} * #{2})", "2.2469135780"));
         cases.Add(("(DT_WSTR,30)(#{1} / #{2})", ".561728394500000000000"));
         cases.Add(("(DT_I4)(#{1} + 0.5)", "2"));
@@ -5361,7 +5372,8 @@ internal static class SsisEngineDataFlowChecks
         var columns = component.Outputs[0].OutputColumns;
         for (var i = 0; i < cases.Count; i++)
             columns.Add(MakeCol($"Value{i}", (i + 10).ToString(CultureInfo.InvariantCulture), "wstr", length: 200,
-                errDisp: "RD_IgnoreFailure", props: [("Expression", cases[i].Expression)]));
+                errDisp: "RD_IgnoreFailure", truncDisp: shortened.ContainsKey(cases[i].Expression) ? "RD_IgnoreFailure" : null,
+                props: [("Expression", cases[i].Expression)]));
         // Typed outputs ensure that a destination string conversion cannot itself force a retry.
         columns.Add(MakeCol("CastInteger", "9000", "i4", props: [("Expression", "(DT_I4)4.7")]));
         columns.Add(MakeCol("CastDecimal", "9001", "numeric", precision: 18, scale: 2, props: [("Expression", "(DT_NUMERIC,18,2)2.675")]));
@@ -5407,6 +5419,91 @@ internal static class SsisEngineDataFlowChecks
             && result.Columns[cases.Count + 2].GetSqlDecimal(0).Value == 2.25m
             && result.Columns[cases.Count + 3].GetSqlDecimal(0).Value == .333333333333m,
             "Derived Column writes SSIS 17 cast, product and quotient values into typed columns");
+
+        await CheckDerivedStringTruncationAsync(check, task, spill, telemetry);
+    }
+
+    private static async Task CheckDerivedStringTruncationAsync(
+        Action<bool, string> check, SsisTaskExecutionContext task, EncryptedSpillStore spill, SsisExecutionTelemetryCollector telemetry)
+    {
+        var input = new PipelineSchema([new PipelineColumnDef(0, "s", "101", 101, SsisDataType.Wstr(12))]);
+        var errorSchema = input.WithErrorOutputColumns();
+        async Task<(PipelineBatch Rows, PipelineBatch? Errors)> Run(string error, string truncation)
+        {
+            var component = new DtsxPipelineComponent
+            {
+                Id = "Derived", Name = "Derived", ComponentClassId = "Microsoft.DerivedColumn",
+                Inputs = { new DtsxComponentInput { Id = "In", Name = "In" } },
+                Outputs =
+                {
+                    new DtsxComponentOutput
+                    {
+                        Id = "Out", Name = "Out", SynchronousInputId = "In",
+                        OutputColumns =
+                        {
+                            MakeCol("Short", "201", "wstr", length: 2, errDisp: error, truncDisp: truncation,
+                                props: [("Expression", "(DT_WSTR,2)s")]),
+                            MakeCol("Nested", "202", "wstr", length: 12, errDisp: "RD_FailComponent", truncDisp: "RD_IgnoreFailure",
+                                props: [("Expression", "UPPER((DT_WSTR,2)s)")]),
+                            MakeCol("Bytes", "203", "wstr", length: 12, errDisp: "RD_FailComponent", truncDisp: "RD_IgnoreFailure",
+                                props: [("Expression", "(DT_STR,3,932)\"日本\"")]),
+                            MakeCol("BadNumber", "204", "i4", errDisp: "RD_IgnoreFailure", truncDisp: "RD_IgnoreFailure",
+                                props: [("Expression", "(DT_I4)(DT_WSTR,2)s")]),
+                        },
+                    },
+                    new DtsxComponentOutput { Id = "Err", Name = "Err", IsErrorOut = true, SynchronousInputId = "In" },
+                },
+            };
+            var output = PipelineSchema.FromOutputColumns(component.Outputs[0].OutputColumns);
+            var source = new PipelineChannel("in", "in", "source", "Derived", input, telemetry, unbounded: true);
+            var destination = new PipelineChannel("out", "out", "Derived", "sink", output, telemetry, unbounded: true);
+            var errors = new PipelineChannel("err", "err", "Derived", "reject", errorSchema, telemetry, unbounded: true);
+            var batch = new PipelineBatch(input, 3);
+            foreach (var text in new[] { "abc", "ok", "x\U0001F600" })
+            {
+                var row = batch.AllocateRow();
+                batch.Columns[0].SetString(row, text);
+                batch.CommitRowEstimatedBytes(row);
+            }
+            batch.EndOfRowset = true;
+            await source.WriteBatchAsync(batch, CancellationToken.None);
+            source.Complete();
+            await new DerivedColumnOperator().ExecuteAsync(new PipelineOperatorContext
+            {
+                Component = component, TaskContext = task, Pipeline = new DtsxDataFlowPipeline(), SpillStore = spill,
+                DefaultBufferMaxRows = 16, DefaultBufferSize = 1024 * 1024, SpillMemoryBudgetBytes = 4096,
+                Inputs = [new ConnectedInput(component.Inputs[0], source)],
+                Outputs = [new ConnectedOutput(component.Outputs[0], destination), new ConnectedOutput(component.Outputs[1], errors)],
+                OutputSchemasByKey = new Dictionary<string, PipelineSchema> { ["Out"] = output, ["Err"] = errorSchema },
+            }, CancellationToken.None);
+            destination.Complete();
+            errors.Complete();
+            return (await destination.Reader.ReadAsync(), errors.Reader.TryRead(out var rejected) ? rejected : null);
+        }
+
+        foreach (var error in new[] { "RD_FailComponent", "RD_IgnoreFailure", "RD_RedirectRow" })
+        {
+            var (rows, errors) = await Run(error, "RD_IgnoreFailure");
+            check(errors is null && rows.RowCount == 3 && rows.Columns[0].GetString(0) == "ab"
+                && rows.Columns[0].GetString(1) == "ok" && rows.Columns[0].GetString(2) == "x"
+                && rows.Columns[1].GetString(0) == "AB" && rows.Columns[2].GetString(0) == "日"
+                && rows.Columns[3].IsNull(0),
+                $"Derived Column keeps the shortened cast with errors set to {error}, including nested and multibyte casts");
+        }
+        var (kept, rejected) = await Run("RD_FailComponent", "RD_RedirectRow");
+        check(kept.RowCount == 1 && kept.Columns[0].GetString(0) == "ok" && rejected?.RowCount == 2
+            && rejected.Columns[0].GetString(0) == "abc" && rejected.Columns[1].GetInt32(0) == ErrorDispositionEngine.TruncationErrorCode
+            && rejected.Columns[2].GetInt32(0) == 201, "Derived Column redirects the original row with truncation code and target lineage");
+        try
+        {
+            await Run("RD_IgnoreFailure", "RD_FailComponent");
+            check(false, "Ignoring errors cannot bypass Fail Component for a truncated cast");
+        }
+        catch (SsisEngineException ex)
+        {
+            check(ex.Code == SsisEngineErrorCodes.DataFlowFailed && ex.Message.Contains($"ErrorCode={ErrorDispositionEngine.TruncationErrorCode}, ErrorColumn=201", StringComparison.Ordinal),
+                "Derived Column reports a truncated cast against the correct column when ordinary errors are ignored");
+        }
     }
 
     private static async Task CheckPerformanceOptimizationRegressionsAsync(Action<bool, string> check)

@@ -37,6 +37,7 @@
 - AutoRecover skips unchanged Table Designer and SQL Server Agent drafts and puts newer edits in the restored tab.
 - After a crash, restored files you saved reopen from disk and tabs you closed stay closed. A warning flags unsaved text based on an older file.
 - Data Viewer opens Save for long Data Flow path names by shortening the suggested export file name. The path label stays intact.
+- On Local .NET, Derived Column now keeps shortened text when you set truncation to **IgnoreFailure**, even when other errors stop the component.
 - SSIS can load Data Flows saved with package connections, including those chosen in Script Component. Varia also saves the column and error metadata SSIS needs for OLE DB sources, Derived Column and OLE DB destinations.
 - Renaming, promoting or demoting an SSIS connection manager now updates Data Flow references so SSIS can still load the affected packages.
 - SSIS can now load packages with **ADO.NET Source** or **ADO.NET Destination** added from the Data Flow Toolbox.
