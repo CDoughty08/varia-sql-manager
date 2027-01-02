@@ -77,13 +77,18 @@ describe('session prompts', () => {
     })
     expect(sessionPrompt({ action: 'disconnect', tabs: [open('a.sql'), open('b.sql', 2)] })?.message).toBe('There are uncommitted transactions in 2 queries. Do you wish to commit these transactions before disconnecting the server?')
     expect(sessionPrompt({ action: 'exit', tabs: [open('a.sql'), running('b.sql')] })).toMatchObject({ detail: '• a.sql\n\nYes commits every nesting level; No rolls back.\n\n'
-      + 'Still executing:\n• b.sql\nVaria will request cancellation. The server rolls back uncommitted work when the session ends. Work already committed is kept.', defaultId: 2, cancelId: 2 })
+      + 'Still executing:\n• b.sql\nVaria will request cancellation. SQL Server may still be rolling back after you close. Ending the session loses any open transaction, temporary tables and SET options. Work already committed is kept.', defaultId: 2, cancelId: 2 })
     expect(sessionPrompt({ action: 'close', tabs: [running('a.sql')] })).toMatchObject({
-      title: 'Query executing', message: 'a.sql is still executing.', detail: 'Cancel it and close the query? The server rolls back uncommitted work when the session ends. Work already committed is kept.', defaultId: 1, cancelId: 1
+      title: 'Query executing', message: 'a.sql is still executing.', detail: 'Cancel it and close the query? SQL Server may still be rolling back after you close. Ending the session loses any open transaction, temporary tables and SET options. Work already committed is kept.', defaultId: 1, cancelId: 1
     })
     expect(sessionPrompt({ action: 'exit', tabs: [running('a.sql'), running('b.sql')] })).toMatchObject({
-      message: '2 queries are still executing.', detail: '• a.sql\n• b.sql\n\nCancel them and close Varia SQL Manager? The server rolls back uncommitted work when the session ends. Work already committed is kept.'
+      message: '2 queries are still executing.', detail: '• a.sql\n• b.sql\n\nCancel them and close Varia SQL Manager? SQL Server may still be rolling back after you close. Ending the session loses any open transaction, temporary tables and SET options. Work already committed is kept.'
     })
+  })
+  it('reserves session loss and rollback warnings for prompts with SQL Server targets', () => {
+    const bigQuery = { ...running('multi.sql'), provider: 'bigquery' as const }
+    expect(sessionPrompt({ action: 'close', tabs: [bigQuery] })?.detail).toBe('Cancel it and close the query? Work already committed is kept.')
+    expect(sessionPrompt({ action: 'closeAll', tabs: [bigQuery, running('sql.sql')] })?.detail).toContain('SQL Server may still be rolling back')
   })
   it('lists ten queries of each kind and counts the rest', () => {
     const tabs = Array.from({ length: 13 }, (_, index) => open(`q${index + 1}.sql`))

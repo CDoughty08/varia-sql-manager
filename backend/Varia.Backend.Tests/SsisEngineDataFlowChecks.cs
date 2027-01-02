@@ -1637,6 +1637,7 @@ internal static class SsisEngineDataFlowChecks
                             row["Id"] = i;
                             row["Name"] = "item-" + i;
                         }
+                        context.Events.FireInformation(0, "SampleSource", "Produced " + count + " rows");
                     }
                 }
                 """);
@@ -1704,11 +1705,98 @@ internal static class SsisEngineDataFlowChecks
             check(alive.Length == 0,
                 "All 3 Tier B Script Component collectible ALCs (Source, Transform, Destination) unload cleanly (WeakReference.IsAlive == false); still alive: "
                 + (alive.Length == 0 ? "none" : string.Join(", ", alive)));
+
+            await CheckTerminalScriptsAsync(check, tempDir, srcDll, xformDll);
         }
         finally
         {
             try { Directory.Delete(tempDir, recursive: true); } catch { }
         }
+    }
+
+    private static async Task CheckTerminalScriptsAsync(Action<bool, string> check, string tempDir, string srcDll, string errorDll)
+    {
+        var transform = Path.Combine(tempDir, "Terminal.dll");
+        CompileTierBDll(transform, "Terminal", """
+            using Varia.Ssis.ScriptSdk;
+            public sealed class Terminal : VariaTransformComponent<SsisRow>
+            {
+                private int sum;
+                public override void PreExecute(SsisComponentContext context) => sum = 1;
+                public override void ProcessInputRow(SsisRow row, VariaOutputBuffer<SsisRow>? outputBuffer)
+                {
+                    sum += row.GetInt32("Id");
+                    var output = outputBuffer?.AddRow() ?? row;
+                    output["Stamped"] = sum;
+                }
+                public override void PostExecute(SsisComponentContext context) => context.Variables.Set("User::Sum", sum);
+            }
+            """);
+        var flow = new DtsxDataFlowPipeline
+        {
+            DefaultBufferMaxRows = 2,
+            Components =
+            {
+                new DtsxPipelineComponent
+                {
+                    Id = "Src", Name = "Source", ComponentClassId = "Microsoft.ScriptComponent",
+                    Properties = { new DtsxComponentProperty { Name = "ReadOnlyVariables", Value = "User::RowSeedCount" } },
+                    Outputs = { new DtsxComponentOutput { Id = "Src.Out", Name = "Out",
+                        OutputColumns = { MakeCol("Id", "1", "i4"), MakeCol("Name", "2", "wstr", length: 50) } } },
+                }
+            }
+        };
+        var package = new DtsxPackage
+        {
+            ObjectName = "TerminalScripts", DtsId = "{D8000000-0000-0000-0000-000000000002}",
+            Variables = { MakeVar("RowSeedCount", 3, "21"), MakeVar("Sum", 3, "0"), MakeVar("Errors", 3, "0") },
+            Executables = { MakeDataFlowTask("Terminal", flow) }
+        };
+        Task<EngineExecutionResult> Run(string? assembly) => new SsisEngineExecutor().ExecutePackageAsync(package, new SsisExecutionOptions
+        {
+            WorkspaceTrusted = true,
+            TierBScriptComponentAssemblyResolver = comp => comp.Name == "Source" ? srcDll : assembly
+        });
+        var sourceOnly = await Run(null);
+        check(sourceOnly.Succeeded && sourceOnly.Events.Any(e => e.Message.Contains("Produced 21 rows", StringComparison.Ordinal)),
+            "an unconnected Script Source still executes with its declared output columns");
+
+        var output = new DtsxComponentOutput { Id = "Sc.Out", Name = "Out", SynchronousInputId = "Sc.In",
+            OutputColumns = { MakeCol("Stamped", "3", "i4") } };
+        flow.Components.Add(new DtsxPipelineComponent
+        {
+            Id = "Sc", Name = "Terminal", ComponentClassId = "Microsoft.ScriptComponent",
+            Properties = { new DtsxComponentProperty { Name = "ReadWriteVariables", Value = "User::Sum" } },
+            Inputs = { new DtsxComponentInput { Id = "Sc.In", Name = "In" } },
+            Outputs = { output, new DtsxComponentOutput { Id = "Sc.Err", Name = "Err", IsErrorOut = true, SynchronousInputId = "Sc.In" } },
+        });
+        flow.Paths.Add(new DtsxPipelinePath { Id = "p1", StartId = "Src.Out", EndId = "Sc.In" });
+        var missing = await Run(null);
+        check(!missing.Succeeded && missing.Events.Any(e => e.Message.Contains("no compiled Tier B", StringComparison.Ordinal)),
+            "a terminal Script Transform without a Tier B assembly cannot silently succeed");
+        foreach (var sync in new[] { "Sc.In", "0" })
+        {
+            output.SynchronousInputId = sync;
+            var result = await Run(transform);
+            check(result.Succeeded && Equals(result.FinalVariables["User::Sum"], 232),
+                $"a terminal Script Transform runs PreExecute, every input row and PostExecute (synchronousInputId={sync})");
+        }
+        output.SynchronousInputId = "Sc.In";
+        flow.Components.Add(MakeRowCount("Errors", "User::Errors"));
+        flow.Paths.Add(new DtsxPipelinePath { Id = "p2", StartId = "Sc.Err", EndId = "Errors.In" });
+        var errorsOnly = await Run(errorDll);
+        check(errorsOnly.Succeeded && Equals(errorsOnly.FinalVariables["User::Errors"], 1),
+            "an error-only Script Transform routes error rows and discards only its disconnected normal output");
+
+        flow.Components[1].Inputs.Add(new DtsxComponentInput { Id = "Sc.Other", Name = "Other" });
+        flow.Paths.Add(new DtsxPipelinePath { Id = "p3", StartId = "Src.Out", EndId = "Sc.Other" });
+        var extraInput = await Run(transform);
+        check(!extraInput.Succeeded && extraInput.Events.Any(e => e.Message.Contains("only one connected input", StringComparison.Ordinal)),
+            "a terminal Script Transform refuses a second connected input instead of dropping its rows");
+        flow.Components[1].Outputs.Remove(output);
+        var extraDestinationInput = await Run(transform);
+        check(!extraDestinationInput.Succeeded && extraDestinationInput.Events.Any(e => e.Message.Contains("only one connected input", StringComparison.Ordinal)),
+            "a Script Destination also rejects an unread extra input before starting any script");
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
