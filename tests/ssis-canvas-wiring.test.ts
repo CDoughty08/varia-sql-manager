@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { packageLinks } from './fixtures/package-links'
 import { packageLinkedMessage, typedValueWaitsMessage } from '../src/renderer/src/ssis-studio/services/package-link-lock'
 import type { SsisDataFlowComponentDto, SsisDataFlowGraphDto } from '../src/shared/ssis-studio/dataflow'
+import { applyOleDbSourceConfig, parseOleDbSourceConfig } from '../src/shared/ssis-studio/editor-codecs'
 import { scopeItemsAround, scopePosition } from '../src/shared/ssis-studio/expression-scope'
 import type { SsisPackageScopeView } from '../src/shared/ssis-studio/expressions'
 import type { SsisExecutableDto, SsisNodeGeometryDto, SsisPackageGraphDto, SsisPrecedenceConstraintDto } from '../src/shared/ssis-studio/graph'
@@ -3359,6 +3360,74 @@ describe('an open editor with changes', () => {
     }
     return { source, script, path, id }
   }
+  it.each(['available', 'unavailable'])('keeps the applied query and only refreshes columns when planning is %s', async planning => {
+    const { source, script, path, id } = readingFlow()
+    const saved = { ...source, sqlCommand: 'SELECT Id, Total FROM dbo.Orders' }
+    const sqlCommand = 'SELECT Id, Total, CustomerId, Quantity FROM dbo.Orders'
+    const applied = applyOleDbSourceConfig(saved, {
+      ...parseOleDbSourceConfig(saved), sqlCommand, description: 'Draft', connectionManagerRef: 'Package.ConnectionManagers[Current]'
+    })
+    const outputColumns = ['Id', 'Total', 'CustomerId', 'Quantity'].map(name => ({ name, lineageId: id(name), dataType: 'i4' }))
+    const refreshed = {
+      ...saved, outputs: [{ ...saved.outputs[0]!, columnCount: 4 }],
+      outputDetails: [{ ...saved.outputDetails![0]!, outputColumns }],
+      columns: outputColumns.map(column => ({ ...saved.columns[0]!, ...column }))
+    }
+    const fromDisk = { ...flow, components: [refreshed, script], paths: [path] }
+    const refreshMetadata = vi.fn(async () => ({ ok: true, componentId: 'a', message: 'Refreshed 4 columns', dataFlow: fromDisk }))
+    const planSchemaPropagation = vi.fn(async (_input: { components: readonly SsisDataFlowComponentDto[] }) => {
+      if (planning === 'unavailable') throw new Error('No plan')
+      return { plan: { totalCount: 0 }, dataFlow: fromDisk }
+    })
+    const sessions = sessionStore()
+    const live = [{ id: 'workbench', server: 'Test' }]
+    const { host, press, engine, properties } = await mountDesigner('Data Flow', nightly, 2, {
+      sessions, workbench: { connections: { getSnapshot: () => live, subscribe: () => () => {} } },
+      studio: { loadDataFlow: async () => ({ ...fromDisk, components: [applied, script] }), refreshMetadata, planSchemaPropagation }
+    })
+    const history = sessions.get(packageId)!.dataFlows.get(flowId)!.history
+    act(() => { properties.liveSource(liveSourceKeyForDataFlow(packageId, flowId))!.apply(
+      { kind: 'dfComponent', packageId, taskId: flowId, componentId: 'a', componentName: 'a' }, 'dfComp:description', 'Unsaved'
+    ) })
+    act(() => engine.options.dataFlow!.onSelectComponents(new Set(['a'])))
+    await press('Refresh Metadata')
+    await press('Run Metadata Refresh')
+    expect(refreshMetadata).toHaveBeenCalledWith(expect.objectContaining({ connectionId: 'workbench', sqlCommand, persistToDisk: false }))
+    const planned = planSchemaPropagation.mock.lastCall![0].components[0]!
+    expect(planned.properties).toContainEqual(expect.objectContaining({ name: 'SqlCommand', value: sqlCommand }))
+    expect(planned.outputDetails![0]!.outputColumns).toEqual(outputColumns)
+    expect(history.current.components[0]).toMatchObject({ sqlCommand, description: 'Unsaved', connections: applied.connections, properties: applied.properties })
+    expect(history.current.components[0]!.outputDetails![0]!.outputColumns).toEqual(outputColumns)
+    act(() => canvas(host).undo())
+    expect(history.current.components[0]!.sqlCommand).toBe(sqlCommand)
+    expect(history.current.components[0]!.outputDetails![0]!.outputColumns).toHaveLength(2)
+  })
+
+  it('keeps the current destination mapping when refreshing external input metadata', async () => {
+    const { source, script, path } = readingFlow()
+    const externalMetadataColumns = ['Manual', 'Id'].map(name => ({ id: name, name, dataType: 'i4' }))
+    const input = script.inputDetails![0]!
+    const destination = (target: string, columns: typeof externalMetadataColumns) => ({
+      ...script, kind: 'OleDbDestination', role: 'Destination', componentClassId: 'Microsoft.OLEDBDestination',
+      inputDetails: [{ ...input, inputColumns: [{ ...input.inputColumns[0]!, externalMetadataColumnId: target }], externalMetadataColumns: columns }]
+    } as SsisDataFlowComponentDto)
+    const added = [...externalMetadataColumns, { id: 'Total', name: 'Total', dataType: 'i8' }]
+    const original = { ...flow, paths: [path], components: [source, destination('Manual', externalMetadataColumns)] }
+    const refreshMetadata = async () => ({
+      ok: true, componentId: 's', message: 'Refreshed 3 columns', dataFlow: { ...original, components: [source, destination('Id', added)] }
+    })
+    const sessions = sessionStore()
+    const { press, engine } = await mountDesigner('Data Flow', nightly, 2, {
+      sessions, studio: { loadDataFlow: async () => original, refreshMetadata, planSchemaPropagation: async () => { throw new Error('No plan') } }
+    })
+    act(() => engine.options.dataFlow!.onSelectComponents(new Set(['s'])))
+    await press('Refresh Metadata')
+    await press('Run Metadata Refresh')
+    const sink = sessions.get(packageId)!.dataFlows.get(flowId)!.history.current.components[1]!
+    expect(sink.inputDetails![0]).toMatchObject({ inputColumns: [{ externalMetadataColumnId: 'Manual' }], externalMetadataColumns: added })
+    expect(sink.outputs).toHaveLength(0)
+  })
+
   it('keeps Auto-Map tied to the original destination through Apply, reopen, Save and Undo', async () => {
     const guard = asking(), { source, script, path } = readingFlow()
     const input = script.inputDetails![0]!
@@ -3372,10 +3441,21 @@ describe('an open editor with changes', () => {
     }
     const original = { ...flow, components: [source, destination], paths: [path] }
     const saveDataFlow = vi.fn(async ({ components }: { readonly components: readonly SsisDataFlowComponentDto[] }) => ({
-      dataFlow: { ...original, components: components.map(item => ({ ...original.components.find(c => c.id === item.id), ...item })) }
+      // The backend projects the saved OpenRowset property onto the component used by the refresh drawer.
+      dataFlow: { ...original, components: components.map(item => ({
+        ...original.components.find(c => c.id === item.id), ...item,
+        openRowset: item.properties?.find(p => p.name === 'OpenRowset')?.value
+      })) }
     }))
-    const { host } = await mountDesigner('Data Flow', nightly, 2, {
-      bind: guard.bind, studio: { ...guard.studio, loadDataFlow: async () => original, saveDataFlow }
+    const refreshMetadata = vi.fn(async () => ({
+      ok: true, componentId: 's', message: 'Refreshed 2 columns',
+      dataFlow: { ...original, components: [source, { ...destination, openRowset: 'SecondTable' }] }
+    }))
+    const { host, press, engine } = await mountDesigner('Data Flow', nightly, 2, {
+      bind: guard.bind, studio: {
+        ...guard.studio, loadDataFlow: async () => original, saveDataFlow, refreshMetadata,
+        planSchemaPropagation: async () => { throw new Error('No plan') }
+      }
     })
     const button = (label: string) => [...editors()[0]!.querySelectorAll('button')].find(el => el.textContent?.includes(label))!
     const click = (label: string) => act(async () => { button(label).click() })
@@ -3408,6 +3488,21 @@ describe('an open editor with changes', () => {
     await changeTable('FirstTable')
     await click('Column Mappings')
     expect(button('Auto-Map by Name').disabled).toBe(false)
+    await click('Cancel')
+    await click('Discard & Close')
+    act(() => engine.options.dataFlow!.onSelectComponents(new Set(['s'])))
+    await press('Refresh Metadata')
+    await press('Run Metadata Refresh')
+    expect(refreshMetadata).toHaveBeenCalledWith(expect.objectContaining({ componentId: 's', tableName: 'SecondTable' }))
+    await checkMappings(false)
+    await act(async () => { canvas(host).undo() })
+    await checkMappings(true)
+    await act(async () => { canvas(host).redo() })
+    await checkMappings(false)
+    await edit(host, 's')
+    await changeTable('FirstTable')
+    await click('Column Mappings')
+    expect(button('Auto-Map by Name').disabled).toBe(true)
   })
 
   const includeTotal = async () => {
