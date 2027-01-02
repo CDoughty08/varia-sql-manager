@@ -171,6 +171,12 @@ describe('RunHistory card placement regression coverage', () => {
 
     const page = host.querySelector<HTMLElement>('.ssis-page')!
     const bar = host.querySelector<HTMLButtonElement>('.ssis-history-bar')!
+    act(() => { bar.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })) })
+    expect(host.querySelector('.ssis-history-card')).toBeTruthy()
+    act(() => { page.dispatchEvent(new Event('scroll')) })
+    expect(host.querySelector('.ssis-history-card')).toBeNull()
+    act(() => { bar.dispatchEvent(new MouseEvent('mousemove', { bubbles: true })) })
+    expect(host.querySelector('.ssis-history-card')).toBeTruthy()
     act(() => { bar.focus() })
 
     const card = host.querySelector<HTMLElement>('.ssis-history-card')!

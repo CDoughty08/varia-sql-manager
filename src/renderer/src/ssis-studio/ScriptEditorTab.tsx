@@ -54,7 +54,6 @@ import {
 import {
   ScriptSessionStore,
   scriptFileKey,
-  scriptModelUriPrefix,
   scriptSessionKey
 } from './scripts/ScriptSessionStore'
 import { contractHasSlots } from './scripts/script-session-types'
@@ -1489,14 +1488,14 @@ export default function ScriptEditorTab({
       run: () => { void handleSaveActiveRef.current() }
     })
 
-    const sessionUriPrefix = scriptModelUriPrefix(rec.key)
-
+    // Monaco normalizes escaped slashes in source paths. The live session's model
+    // identity still distinguishes files and rejects calls for every other editor.
     const completionProvider = monaco.languages.registerCompletionItemProvider('csharp', {
       triggerCharacters: ['.'],
       provideCompletionItems: async (model, position, context, token) => {
         const scriptComplete = resolvedApiRef.current?.scriptComplete
         const liveRec = activeStore.get(recordKeyRef.current)
-        if (token?.isCancellationRequested || !liveRec || !model.uri.toString().startsWith(sessionUriPrefix) || !scriptComplete) {
+        if (token?.isCancellationRequested || !liveRec || !scriptComplete) {
           return { suggestions: [] }
         }
         const entry = [...liveRec.models.entries()].find(([, m]) => m === model)
@@ -1555,7 +1554,7 @@ export default function ScriptEditorTab({
       provideHover: async (model, position, token) => {
         const scriptHover = resolvedApiRef.current?.scriptHover
         const liveRec = activeStore.get(recordKeyRef.current)
-        if (token?.isCancellationRequested || !liveRec || !model.uri.toString().startsWith(sessionUriPrefix) || !scriptHover) {
+        if (token?.isCancellationRequested || !liveRec || !scriptHover) {
           return null
         }
         const entry = [...liveRec.models.entries()].find(([, m]) => m === model)

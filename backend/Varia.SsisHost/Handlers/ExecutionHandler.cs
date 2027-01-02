@@ -331,6 +331,9 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
                 skippedIds = mutated.SkippedExecutableIds;
             }
 
+            var paths = DataViewerTapInjector.ReadPipelinePaths(effectiveXml, ownedBytes, ownedLength, packageEntryName);
+            IReadOnlyList<DataViewerSession> viewerSessions = Array.Empty<DataViewerSession>();
+
             // 2b. If live Data Viewers are attached, emit dynamic PipelineComponent tap, register sessions,
             //     and splice tap XML strictly in memory BEFORE LoadFromXml / Project.OpenProject.
             var effectiveBytes = ownedBytes;
@@ -338,7 +341,7 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
             if (dataViewers.Count > 0)
             {
                 var tapBinding = DataViewerTapRuntime.EnsureTapComponentType(managedDts, targetBand);
-                DataViewerSessionRegistry.RegisterRun(
+                viewerSessions = DataViewerSessionRegistry.RegisterRun(
                     runId,
                     dataViewers,
                     session.Token,
@@ -465,11 +468,18 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
                         }
                     }
                 },
-                runStartTicks: runStartTicks);
+                runStartTicks: runStartTicks,
+                paths: paths);
 
             if (injectedTaps.Count > 0)
             {
                 bridge.RegisterTapPathAliases(injectedTaps);
+                foreach (var tap in injectedTaps)
+                {
+                    foreach (var viewer in viewerSessions)
+                        if (viewer.ViewerId == tap.ViewerId)
+                            viewer.CompletedPathRows = total => bridge.ReportCompletedTap(tap, total);
+                }
             }
 
             var errorCapture = new ErrorCapturingEventsBridge(bridge);

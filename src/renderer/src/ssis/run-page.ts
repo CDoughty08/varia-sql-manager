@@ -246,6 +246,15 @@ export interface TimelineRow {
   readonly executableGuid?: string
 }
 const instant = (iso?: string) => { const ms = iso ? Date.parse(iso) : NaN; return Number.isFinite(ms) ? ms : undefined }
+/** Show elapsed tenths under one minute. Preserve milliseconds for tasks shorter than a tenth. */
+function taskDuration(ms: number | undefined): string {
+  if (ms === undefined) return ''
+  const whole = durationText(Math.floor(ms / 1000))
+  if (ms > 0 && ms < 100) return `${whole}.${String(Math.floor(ms)).padStart(3, '0')}`
+  const tenth = Math.floor(ms / 100) % 10
+  return ms < 60_000 && tenth ? `${whole}.${tenth}` : whole
+}
+
 /** The task timeline over the run: from its start to the last end among its tasks, its own end (or server now while running) and the usual ends. */
 export function timeline(model: Pick<SsisExecutionModel, 'overview' | 'tasks'>): readonly TimelineRow[] {
   const starts = model.tasks.map(task => instant(task.started)).filter((value): value is number => value !== undefined)
@@ -268,7 +277,7 @@ export function timeline(model: Pick<SsisExecutionModel, 'overview' | 'tasks'>):
     const liveMs = running && start !== undefined && serverNow !== undefined ? Math.max(0, serverNow - start) : task.durationMs
     // PreExecute and PostExecute can be the only timings. Their span can include gaps between iterations,
     // so compare against the usual sum only when the catalog supplied execution statistics.
-    const seconds = liveMs === undefined ? secondsBetween(task.started, task.ended) : Math.floor(liveMs / 1000)
+    const elapsed = liveMs ?? (start !== undefined && end !== undefined && end >= start ? end - start : undefined)
     const delta = !running && task.durationMs !== undefined && task.usualMs !== undefined ? Math.round((task.durationMs - task.usualMs) / 1000) : undefined
     return {
       path: task.path, name: task.name, depth, runs: task.runs, failed: task.failed, running,
@@ -276,7 +285,7 @@ export function timeline(model: Pick<SsisExecutionModel, 'overview' | 'tasks'>):
       ...task.percentComplete !== undefined ? { percentComplete: task.percentComplete } : {},
       ...placed ? { left: at(start), width: Math.max(0, at(effectiveEnd ?? start) - at(start)) } : {},
       ...placed && task.usualMs !== undefined ? { usualEnd: at(start + task.usualMs) } : {},
-      duration: durationText(seconds),
+      duration: taskDuration(elapsed),
       delta: task.failed ? 'failed' : running ? (task.percentComplete !== undefined ? `${task.percentComplete} %` : 'running') : delta === undefined || delta === 0 ? '' : `${delta > 0 ? '+' : '−'}${Math.abs(delta)} s`,
       slower: delta !== undefined && delta > 0
     }

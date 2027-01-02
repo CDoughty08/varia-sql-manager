@@ -7,10 +7,10 @@ import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import { observeIntersection, observeResize, watchCovered, windows } from '../core/windows'
 import EmptyState from '../kit/EmptyState'
 import type { CanvasColors, HoveredOperator, MinimapState, PlanCanvas } from './PlanCanvas'
-import { statementToOpen, type PlanCamera, type PlanLayout, type Rect } from './geometry'
+import { statementToOpen, type PlanCamera, type PlanLayout, type StatementArea } from './geometry'
 import type { PlanSource, PreparedPlans, SourceStatement } from './sources'
 import { PlanHoverCard } from './PlanHoverCard'
-import { allOperatorCosts, batchStatementCostShares, discrepancyLabel, formatCostPercent, formatPlanMetric, rankOperators, rankingValue, type OperatorCostInfo, type OperatorRanking } from './diagnostics'
+import { allOperatorCosts, batchStatementCostShares, discrepancyLabel, formatCostPercent, formatPlanMetric, markStatementWarnings, rankOperators, rankingValue, statementWarningLabel, type OperatorCostInfo, type OperatorRanking } from './diagnostics'
 import type { QueryPlanState } from './QueryPlansService'
 import { completedPlanView, planTopology, queryPlanStatements } from './live-model'
 import { outlineObjectName, revealAncestors, rowFlow, visibleOperators, operatorIcon, planCanvasColors } from './presentation'
@@ -38,7 +38,7 @@ export interface PlanViewerHandle { getCamera(): PlanCamera | undefined
   /** Whether a graph is there to fit: none is while Statement SQL shows, or without a GPU. */
   drawsGraph(): boolean
   /** A statement's place in the graph, once it is laid out. */
-  statementArea(id: string): Rect | undefined
+  statementArea(id: string): StatementArea | undefined
   /** Shows what the plan opens on again (PlanNavigation.openingTarget). */
   openAgain(): void
   setCamera(camera: PlanCamera): void; restoreCamera(camera: PlanCamera): void; getSelectedOperator(): string
@@ -67,7 +67,7 @@ export interface PlanNavigation {
   selected?: string; statement?: string; camera?: PlanCamera
   select?(id: string): void; selectStatement?(id: string): void; cameraChanged?(camera: PlanCamera, resized?: true): void
   /** What the plan opens on, in place of its own statement, where another viewer shares its camera. */
-  openingTarget?(): Rect | undefined
+  openingTarget?(): StatementArea | undefined
   layoutChanged?(): void
 }
 const message = (error: unknown) => error instanceof Error ? error.message : 'The execution plan could not be opened.'
@@ -231,7 +231,7 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
   const mode = released ? 'actual' : preferredMode
   const actual = useMemo(() => live ? queryPlanStatements(parsed.statements) : parsed.statements, [parsed.statements, !!live])
   const display = useMemo(() => live && !released ? mode === 'live' ? { statements: live.model.statements, omitted: 0 } : completedPlanView(live.model.statements, actual) : { statements: actual, omitted: 0 }, [live?.model.statements, actual, mode, released])
-  const statements = display.statements
+  const statements = useMemo(() => display.statements.map(markStatementWarnings), [display.statements])
   const fullTopology = useMemo(() => planTopology(statements), [statements])
   const statementsRef = useRef(statements)
   statementsRef.current = statements
@@ -623,8 +623,8 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
   const selectedMatch = allNodes.get(selected)
   const selectedNode = selectedMatch?.node
   const activeStatement = capture ? captureIndex : selectedMatch?.statement ?? Math.max(0, content.statements.findIndex(entry => entry.id === statement?.id))
-  // The statement that runs comes last. Until the run ends or someone chooses a statement, the batch keeps it in view.
-  openingStatement.current = liveRunning && !statement && !selected ? undefined : activeStatement
+  // A live batch appends its running statement last. Only a batch with multiple statements needs the overview.
+  openingStatement.current = liveRunning && content.statements.length > 1 && !statement && !selected ? undefined : activeStatement
   const current = content.statements[activeStatement]
   // Retain only identifiers. Live counter updates must not trigger another render or pin the model.
   const source = live && !released && mode === 'actual' && !current?.partial ? current : undefined
@@ -930,7 +930,8 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
         {content.statements.map((entry, index) => {
           const share = statementShares.get(entry.id)
           const shareLabel = share !== undefined ? `Est. ${formatCostPercent(share, true)} of batch · ` : ''
-          return <option key={entry.id} value={entry.id}>{index + 1}. {shareLabel}{entry.text.trim().slice(0, 72) || [entry.type || 'Statement', entry.batchLabel].filter(Boolean).join(' · ')}</option>
+          const warning = statementWarningLabel(entry)
+          return <option key={entry.id} value={entry.id}>{index + 1}. {warning && warning + ' · '}{shareLabel}{entry.text.trim().slice(0, 72) || [entry.type || 'Statement', entry.batchLabel].filter(Boolean).join(' · ')}</option>
         })}
       </select>
       <div className="plan-tools-group">

@@ -12,6 +12,10 @@ declare module 'monaco-editor/editor/common/services/editorBaseApi.js' {
 declare module 'monaco-editor/editor/common/standalone/standaloneEnums.js' {
   export const KeyCode: Readonly<Record<string, number>>
 }
+declare module 'monaco-editor/base/common/uri.js' {
+  export const URI: typeof import('monaco-editor/editor/editor.api.js').Uri
+}
+
 declare module 'monaco-editor/base/common/keyCodes.js' {
   export function KeyChord(firstPart: number, secondPart: number): number
 }

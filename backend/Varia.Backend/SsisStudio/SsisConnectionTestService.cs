@@ -204,6 +204,13 @@ internal static partial class SsisConnectionSecretHelper
         }
     }
 
+    public static void RequirePackagePasswordRemovalConfirmation(string root, string path, DtsxPackage package, string? confirmed)
+    {
+        if (package.ProtectionLevel is not (SsisProtectionLevel.DontSaveSensitive or SsisProtectionLevel.ServerStorage)) return;
+        var relativePath = Path.GetRelativePath(root, path).Replace('\\', '/');
+        RequirePasswordRemovalConfirmation(PasswordsOnDisk(relativePath, package.ConnectionManagers), confirmed);
+    }
+
     public static void RequirePasswordRemovalConfirmation(IEnumerable<string> names, string? confirmed)
     {
         // Keep each name on its own line. Recheck the set after the dialog, under the same

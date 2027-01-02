@@ -61,7 +61,7 @@ export interface ResolvedParameterValue {
   readonly displayValue: string
   readonly sourceLabel: string
   readonly missingRequired: boolean
-  /** The environment has a value that is not shown: `displayValue` is a mask, never text to edit or run with. */
+  /** The value is hidden. `displayValue` is a mask, never text to edit or run with. */
   readonly masked?: true
 }
 
@@ -105,6 +105,16 @@ export function resolveExecuteParameter(
         sourceLabel: parameter.variable ? `Env: ${parameter.variable}` : 'Environment variable',
         missingRequired: false,
         ...masked ? { masked } : {}
+      }
+    }
+    if (!parameter.required) {
+      // The catalog query deliberately omits sensitive defaults.
+      if (!parameter.sensitive && parameter.designDefault === undefined)
+        return { source: 'none', displayValue: '', sourceLabel: 'No design default (environment not chosen)', missingRequired: false }
+      return {
+        source: 'default', displayValue: parameter.sensitive ? '********' : parameter.designDefault ?? '',
+        ...parameter.sensitive ? { masked: true } : {},
+        sourceLabel: 'Design default (environment not chosen)', missingRequired: false
       }
     }
     return { source: 'none', displayValue: '', sourceLabel: parameter.variable ? `Needs environment (${parameter.variable})` : 'No environment selected', missingRequired: parameter.required }

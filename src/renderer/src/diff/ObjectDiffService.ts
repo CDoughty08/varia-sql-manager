@@ -672,6 +672,33 @@ export class ObjectDiffService extends SnapshotStore<ObjectDiffSnapshot> impleme
     return document.id
   }
 
+  /** Rebind each SQL side independently, including one reconnected through its original target. */
+  databaseRenamed(connections: ReadonlySet<string>, database: string, newName: string): void {
+    const move = (side: DiffSideState): DiffSideState => {
+      const { target } = side
+      if (isBigQueryTarget(target) || !connections.has(this.resolveLiveConnection(target)?.id ?? target.connectionId)) return side
+      const isDatabase = target.ref.kind === 'database'
+      if ((isDatabase ? target.ref.name : target.ref.database) !== database) return side
+      const ref = isDatabase ? { ...target.ref, name: newName } : { ...target.ref, database: newName }
+      return { ...side, target: { ...target, ref, database: displayText(newName), displayName: qualifiedObjectName(ref) } }
+    }
+    for (const view of Object.values(this.getSnapshot().views)) {
+      const { id } = view
+      const left = move(view.left), right = move(view.right)
+      if (left === view.left && right === view.right) continue
+      this.stopFlight(id)
+      this.setView(id, {
+        ...view, left, right, version: view.version + 1, refreshing: false,
+        status: view.status === 'loading' ? 'cancelled' : view.status
+      })
+      if (this.o.documents.get(id)) {
+        this.o.documents.update(id, { name: tabTitleFor(left.target, right.target), ...this.documentContextFor(left.target) })
+      }
+      // A SQL rename must never request another billed script from a BigQuery counterpart.
+      if (!isBigQueryTarget(left.target) && !isBigQueryTarget(right.target)) void this.refresh(id)
+    }
+  }
+
   /** Re-scripts both sides (still routing billed BigQuery table DDL through `billedGate`). */
   async refresh(id: string): Promise<void> {
     const view = this.view(id)
