@@ -123,7 +123,11 @@ internal sealed record ResultColumn(string Name, string DataType, string Wire, s
 /// metadata (SqlClientCollation): its Windows locale id, SQL sort id (non-zero for SQL_ collations), the code page SqlClient
 /// decodes char and varchar with (0 for UTF-8), whether it is a _UTF8 collation, and its comparison flags, SqlCompareOptions'
 /// bits (IgnoreCase 1, IgnoreNonSpace 2, IgnoreKanaType 8, IgnoreWidth 16, BinarySort2 16384, BinarySort 32768).</summary>
-internal sealed record ResultCollation(int Lcid, int SortId, int CodePage, bool Utf8, int Options);
+internal sealed record ResultCollation(int Lcid, int SortId, int CodePage, bool Utf8, int Options)
+{
+    // SQL's TDS collation version affects backend comparisons only.
+    internal int Version { get; init; }
+}
 /// <summary>A stored result set. rowsAvailable counts rows in sealed pages (what results.read can serve); main adds the
 /// backend generation before the renderer sees it. Name is the query's own name for the set, from a #Name="…" marker comment
 /// (ResultNames.cs): 1 to ResultNames.MaxChars characters, none of the refused ones; null (left out) when it has none.

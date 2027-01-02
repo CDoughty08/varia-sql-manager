@@ -60,8 +60,8 @@ internal sealed class ResultView(uint viewId, ResultSetBuffer set, int[] order, 
 /// Server's ORDER BY would put them. NULL (and a cell that could not be read) sorts lowest: first ascending, last
 /// descending. Exact numerics compare as numbers at any precision; real and float as doubles; uniqueidentifier in SQL
 /// Server's byte order; datetimeoffset by its UTC instant; the other date and time types by their fixed-width display text;
-/// binary values byte by byte; character columns by their collation (its locale and Ignore flags, or code-point order for
-/// _BIN and _BIN2), ignoring trailing spaces as SQL Server does; every other type by its display text's code points.
+/// binary values byte by byte; character columns by their collation (its locale and Ignore flags, or the column's binary
+/// order for _BIN and _BIN2), ignoring trailing spaces as SQL Server does; every other type by its display text's code points.
 /// Each row keeps 8 to 16 bytes per key while sorting (a number, or a prefix of its collation sort key), so most
 /// comparisons never touch the stored cell. A collated column of repeated values keeps each row's rank among them instead,
 /// and any other keeps its rows' whole sort keys as well (less the bytes they all start with) while the budget has room
@@ -308,8 +308,15 @@ internal static partial class ViewSorter
 
     /// <summary>A collation's sort key of a text, in <paramref name="buffer"/> (grown when the key is longer): asked for
     /// once, where asking for its length first computes it twice.</summary>
-    internal static int SortKey(CompareInfo info, CompareOptions options, ReadOnlySpan<char> text, ref byte[] buffer, Action<int>? growing = null)
+    internal static int SortKey(CompareInfo info, CompareOptions options, ReadOnlySpan<char> text, ref byte[] buffer,
+        Action<int>? growing = null, TextOrder order = TextOrder.Platform)
     {
+        if (order == TextOrder.SqlLatin) return WriteLatinSqlKey(text, ref buffer, growing);
+        if (OperatingSystem.IsWindows())
+        {
+            var length = WindowsSortKey(info, options, text, ref buffer, growing);
+            return order == TextOrder.LegacyLatin ? LegacyDistinctions(info, options, text, ref buffer, length, growing) : length;
+        }
         try { return info.GetSortKey(text, buffer, options); }
         catch (ArgumentException)
         {
@@ -958,7 +965,7 @@ internal static partial class ViewSorter
         };
     }
 
-    /// <summary>The comparison a collation implies, or null for code-point order (_BIN, _BIN2, or a locale this runtime does
+    /// <summary>The comparison a collation implies, or null for binary order (_BIN, _BIN2, or a locale this runtime does
     /// not know).</summary>
     internal static (CompareInfo Info, CompareOptions Options)? Culture(ResultCollation? collation)
     {
@@ -976,7 +983,7 @@ internal static partial class ViewSorter
     }
 
     /// <summary>Non-Unicode SQL Server character types (char, varchar, text), which follow SQL sort-order rules under SQL_*
-    /// collations (SortId != 0) and code-point/byte order rather than legacy Unicode _BIN under binary collations.</summary>
+    /// collations (SortId != 0) and the column's encoded byte order under binary collations.</summary>
     internal static bool IsNonUnicodeText(ResultColumn column) =>
         column.DataType.StartsWith("char", StringComparison.OrdinalIgnoreCase)
         || column.DataType.StartsWith("varchar", StringComparison.OrdinalIgnoreCase)
@@ -991,10 +998,31 @@ internal static partial class ViewSorter
     internal static bool UseLegacyBinarySort(ResultColumn column) =>
         column.Collation is { } collation && (collation.Options & 32768) != 0 && (collation.Options & 16384) == 0 && !IsNonUnicodeText(column);
 
+    private static void GrowKey(ref byte[] buffer, int needed, Action<int>? growing)
+    {
+        var grown = Math.Max(needed, 2 * buffer.Length);
+        growing?.Invoke(grown - buffer.Length);
+        Array.Resize(ref buffer, grown);
+    }
+
+    internal enum TextOrder { Platform, SqlLatin, LegacyLatin }
+
+    // SQL sort 52 is a dictionary of code-page characters only for char, varchar and text. With
+    // Unicode data the same collation uses the original Latin1_General Windows weights instead.
+    internal static TextOrder OrderFor(ResultColumn column)
+    {
+        if (column.Collation is not { Lcid: 1033, Version: 0, CodePage: 1252, Utf8: false } c) return TextOrder.Platform;
+        if (c.SortId == 52 && IsNonUnicodeText(column)) return TextOrder.SqlLatin;
+        if (OperatingSystem.IsWindows() && (c.SortId == 0 || !IsNonUnicodeText(column))) return TextOrder.LegacyLatin;
+        return TextOrder.Platform;
+    }
+
     /// <summary>Builds a collated sort key matching <see cref="CollatedKey"/> (including word-sort punctuation weighting).</summary>
     internal static int WriteCollatedSortKey(CompareInfo info, CompareOptions options, bool wordSort, ReadOnlySpan<char> text,
-        ref char[]? strippedBuffer, ref byte[] buffer, Action<int>? onGrow = null)
+        ref char[]? strippedBuffer, ref byte[] buffer, TextOrder order, Action<int>? onGrow = null)
     {
+        // NLS already supplies word-sort weights. Only the ICU path emulates them here.
+        if (OperatingSystem.IsWindows() || order == TextOrder.SqlLatin) return SortKey(info, options, text, ref buffer, onGrow, order);
         if (!wordSort || text.IndexOfAny('-', '\'') < 0)
         {
             var written = SortKey(info, options, text, ref buffer, onGrow);
@@ -1080,19 +1108,13 @@ internal static partial class ViewSorter
         var collation = meta.Collation;
         if (collation is not null)
         {
-            var bin2 = (collation.Options & 16384) != 0;
-            var bin = (collation.Options & 32768) != 0;
-            if (bin || bin2)
-            {
-                if (bin && !bin2 && !IsNonUnicodeText(meta))
-                    return new LegacyBinaryKey(capacity, kept, source, column, memory);
-                return new OrdinalKey(capacity, kept, source, column, memory, trim: true);
-            }
+            if (UseLegacyBinarySort(meta)) return new LegacyBinaryKey(capacity, kept, source, column, memory);
+            if (BinaryTextEncoding(meta) is { } encoding) return new BinaryTextKey(capacity, kept, source, column, encoding, memory);
             if (Culture(collation) is { } culture)
             {
                 var wordSort = UseWordSort(meta);
                 var options = wordSort ? culture.Options : culture.Options | CompareOptions.StringSort;
-                return new CollatedKey(capacity, kept, source, column, culture.Info, options, wordSort, memory);
+                return new CollatedKey(capacity, kept, source, column, culture.Info, options, wordSort, OrderFor(meta), memory);
             }
         }
         return new OrdinalKey(capacity, kept, source, column, memory, trim: collation is not null);
@@ -1849,6 +1871,23 @@ internal static partial class ViewSorter
         private const int RankedOverhead = 64;
         protected readonly PageSource Source = source;
         protected readonly int Column = column;
+        [ThreadStatic] private static Scratch? firstKey;
+        [ThreadStatic] private static Scratch? secondKey;
+
+        // On a prefix tie without a stored full key, regenerate exactly the keys used for ranking.
+        protected int CompareKeys(int a, int b)
+        {
+            var first = Bytes(Source.Cell(Row(a), Column), firstKey ??= new Scratch());
+            var second = Bytes(Source.Cell(Row(b), Column), secondKey ??= new Scratch());
+            return Math.Sign(first.SequenceCompareTo(second));
+        }
+
+        protected static ReadOnlySpan<char> Decode(ReadOnlySpan<byte> utf8, ref char[]? buffer)
+        {
+            if (buffer is null || buffer.Length < utf8.Length) buffer = new char[Math.Max(Math.Max(utf8.Length, 256), 2 * (buffer?.Length ?? 0))];
+            return buffer.AsSpan(0, Encoding.UTF8.GetChars(utf8, buffer));
+        }
+
         // A row's rank, or 8 bytes of its value after the shared ones.
         private readonly ulong[] prefixes = new ulong[rows];
         // Where each row's value starts: its page's block (the high half) and the offset in it. A row's value ends where
@@ -2111,7 +2150,8 @@ internal static partial class ViewSorter
     /// Under .NET's ICU runtime, CompareOptions.None treats hyphen and apostrophe as non-ignorable (string sort); when
     /// <paramref name="wordSort"/> is true (SQL Server Unicode columns and Windows collations), '-' and '\'' are weighted
     /// after base characters so words like ab and a-c order as SQL Server orders them.</summary>
-    private sealed class CollatedKey(int rows, int[]? map, PageSource source, int column, CompareInfo info, CompareOptions options, bool wordSort, KeyMemory? memory)
+    private sealed class CollatedKey(int rows, int[]? map, PageSource source, int column, CompareInfo info, CompareOptions options,
+        bool wordSort, TextOrder order, KeyMemory? memory)
         : BytesKey(rows, map, source, column, memory)
     {
         [ThreadStatic] private static char[]? left;
@@ -2122,13 +2162,14 @@ internal static partial class ViewSorter
         protected override ReadOnlySpan<byte> Bytes(ReadOnlySpan<byte> cell, Scratch scratch)
         {
             var text = Decode(TrimEnd(cell), ref scratch.Chars!);
-            var written = WriteCollatedSortKey(info, options, wordSort, text, ref scratch.Stripped, ref scratch.SortKey);
+            var written = WriteCollatedSortKey(info, options, wordSort, text, ref scratch.Stripped, ref scratch.SortKey, order);
             return scratch.SortKey.AsSpan(0, written);
         }
 
         // Sorts compare on several threads.
         protected override int Cells(int a, int b)
         {
+            if (OperatingSystem.IsWindows() || order == TextOrder.SqlLatin) return CompareKeys(a, b);
             var x = Decode(TrimEnd(Source.Cell(Row(a), Column)), ref left);
             var y = Decode(TrimEnd(Source.Cell(Row(b), Column)), ref right);
             if (!wordSort || (x.IndexOfAny('-', '\'') < 0 && y.IndexOfAny('-', '\'') < 0))
@@ -2152,11 +2193,6 @@ internal static partial class ViewSorter
             }
         }
 
-        private static ReadOnlySpan<char> Decode(ReadOnlySpan<byte> utf8, ref char[]? buffer)
-        {
-            if (buffer is null || buffer.Length < utf8.Length) buffer = new char[Math.Max(Math.Max(utf8.Length, 256), 2 * (buffer?.Length ?? 0))];
-            return buffer.AsSpan(0, Encoding.UTF8.GetChars(utf8, buffer));
-        }
     }
 
     /// <summary>SQL Server legacy Unicode _BIN order (SqlCompareOptions.BinarySort): the first UTF-16 code unit compares as
@@ -2193,14 +2229,9 @@ internal static partial class ViewSorter
             return x.Length.CompareTo(y.Length);
         }
 
-        private static ReadOnlySpan<char> Decode(ReadOnlySpan<byte> utf8, ref char[]? buffer)
-        {
-            if (buffer is null || buffer.Length < utf8.Length) buffer = new char[Math.Max(Math.Max(utf8.Length, 256), 2 * (buffer?.Length ?? 0))];
-            return buffer.AsSpan(0, Encoding.UTF8.GetChars(utf8, buffer));
-        }
     }
 
-    /// <summary>Code-point order (UTF-8 bytes order as code points do), for binary values, _BIN and _BIN2 text and types
+    /// <summary>Code-point order (UTF-8 bytes order as code points do), for binary values and types
     /// with no collation, the date and time types' fixed-width text among them.</summary>
     private sealed class OrdinalKey(int rows, int[]? map, PageSource source, int column, KeyMemory? memory, bool trim)
         : BytesKey(rows, map, source, column, memory)
