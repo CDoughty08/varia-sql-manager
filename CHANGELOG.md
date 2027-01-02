@@ -42,6 +42,7 @@
 - On Local .NET, Derived Column now keeps shortened text when you set truncation to **IgnoreFailure**, even when other errors stop the component.
 - SSIS can load Data Flows saved with package connections, including those chosen in Script Component. Varia also saves the column and error metadata SSIS needs for OLE DB sources, Derived Column and OLE DB destinations.
 - Renaming, promoting or demoting an SSIS connection manager now updates Data Flow references so SSIS can still load the affected packages.
+- SSIS Studio now supplies the native metadata for Lookup, Conditional Split, Flat File Source and Destination, and Aggregate. A new Aggregate counts all rows until you configure another operation.
 - SSIS can now load packages with **ADO.NET Source** or **ADO.NET Destination** added from the Data Flow Toolbox.
 - SSIS can load SMTP connections created or edited in Varia. HTTP connections keep the URL and user name in separate fields in both project and package files.
 - BigQuery connections show the exact saved **Maximum Bytes Billed** limit, including fractions of a MiB.

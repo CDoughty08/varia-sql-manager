@@ -1580,15 +1580,6 @@ function resolvePreservedExpression(
   return { expression: editedExpression, friendlyExpression: editedExpression }
 }
 
-function dropDfProps(
-  existing: readonly SsisDataFlowPropertyDto[] | undefined,
-  names: readonly string[]
-): readonly SsisDataFlowPropertyDto[] {
-  if (!existing || existing.length === 0) return []
-  const drop = new Set(names.map(n => n.toLowerCase()))
-  return existing.filter(p => !drop.has(p.name.toLowerCase()))
-}
-
 export function applyDerivedColumnConfig(
   comp: SsisDataFlowComponentDto,
   config: DerivedColumnConfig
@@ -1913,6 +1904,23 @@ export function parseLookupConfig(comp: SsisDataFlowComponentDto): LookupConfig 
   }
 }
 
+// The backend preserves omitted properties. Send an explicit native null for a binding
+// removed from a column that remains in use for the other operation.
+function lookupInputProperties(column: SsisDataFlowColumnDetailDto | undefined, join?: LookupJoinMapping, copy?: LookupOutputMapping) {
+  const properties = [...(column?.properties ?? [])]
+  for (const [name, value] of [
+    ['JoinToReferenceColumn', join?.lookupColumnName.trim()],
+    ['CopyFromReferenceColumn', copy?.lookupColumnName.trim()]
+  ] as const) {
+    const previous = findDfProp(properties, name)
+    if (previous?.isSensitive || previous?.isReadOnly || (!previous && !value)) continue
+    const next = { ...previous, name, value: value ?? '', dataType: value ? 'System.String' : 'System.Null' }
+    if (previous) properties[properties.indexOf(previous)] = next
+    else properties.push(next)
+  }
+  return properties
+}
+
 export function applyLookupConfig(comp: SsisDataFlowComponentDto, config: LookupConfig): SsisDataFlowComponentDto {
   const saved = parseLookupConfig(comp)
   const matchOut = lookupMatchOutput(comp.outputDetails)
@@ -2048,10 +2056,6 @@ export function applyLookupConfig(comp: SsisDataFlowComponentDto, config: Lookup
       const j = joins[0]
       const existing = existingList[0]
       const colName = j?.inputColumnName || rep?.outputAlias || existing?.cachedName || existing?.name || key
-      const baseProps = dropDfProps(existing?.properties, ['JoinToReferenceColumn', 'CopyFromReferenceColumn'])
-      const propUpdates: Record<string, { readonly value: string; readonly dataType: string }> = {}
-      if (j) propUpdates.JoinToReferenceColumn = { value: j.lookupColumnName.trim(), dataType: 'System.String' }
-      if (rep) propUpdates.CopyFromReferenceColumn = { value: rep.lookupColumnName.trim(), dataType: 'System.String' }
       const colRef = existing?.refId || `${inRef}.Columns[${colName}]`
       const baseCol: SsisDataFlowColumnDetailDto = {
         ...(existing ?? {}),
@@ -2064,7 +2068,7 @@ export function applyLookupConfig(comp: SsisDataFlowComponentDto, config: Lookup
         ...(rep?.errorRowDisposition ? { errorRowDisposition: rep.errorRowDisposition } : {}),
         ...(rep?.truncationRowDisposition ? { truncationRowDisposition: rep.truncationRowDisposition } : {}),
         usageType: rep ? 'readWrite' : 'readOnly',
-        properties: upsertDfProps(baseProps, propUpdates)
+        properties: lookupInputProperties(existing, j, rep)
       }
       nextInputCols.push(rep ? stripUndefinedFacets(baseCol, applyLookupColumnFacets(existing, rep.dataType, rep)) : baseCol)
     } else {
@@ -2089,11 +2093,6 @@ export function applyLookupConfig(comp: SsisDataFlowComponentDto, config: Lookup
         const existing = matchedByJoin[idx]
         const attachRep = idx === 0 ? rep : undefined
         const colName = j.inputColumnName || attachRep?.outputAlias || existing?.cachedName || existing?.name || key
-        const baseProps = dropDfProps(existing?.properties, ['JoinToReferenceColumn', 'CopyFromReferenceColumn'])
-        const propUpdates: Record<string, { readonly value: string; readonly dataType: string }> = {
-          JoinToReferenceColumn: { value: j.lookupColumnName.trim(), dataType: 'System.String' }
-        }
-        if (attachRep) propUpdates.CopyFromReferenceColumn = { value: attachRep.lookupColumnName.trim(), dataType: 'System.String' }
         let colRef = existing?.refId || (idx === 0 ? `${inRef}.Columns[${colName}]` : `${inRef}.Columns[${colName}_${idx + 1}]`)
         if (usedRefs.has(colRef)) {
           let suffix = idx + 1
@@ -2112,7 +2111,7 @@ export function applyLookupConfig(comp: SsisDataFlowComponentDto, config: Lookup
           ...(attachRep?.errorRowDisposition ? { errorRowDisposition: attachRep.errorRowDisposition } : {}),
           ...(attachRep?.truncationRowDisposition ? { truncationRowDisposition: attachRep.truncationRowDisposition } : {}),
           usageType: attachRep ? 'readWrite' : 'readOnly',
-          properties: upsertDfProps(baseProps, propUpdates)
+          properties: lookupInputProperties(existing, j, attachRep)
         }
         nextInputCols.push(attachRep ? stripUndefinedFacets(baseCol, applyLookupColumnFacets(existing, attachRep.dataType, attachRep)) : baseCol)
         if (existing?.id) usedRefs.add(`id:${existing.id}`)

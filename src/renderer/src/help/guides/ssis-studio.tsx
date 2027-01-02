@@ -61,6 +61,7 @@ export default function SsisStudioGuide({ documentId }: GuideProps) {
       <p>In OLE DB Destination, open <strong>Column Mappings</strong> and choose <strong>Auto-Map by Name</strong>. The count shows how many inputs matched destination columns. Varia skips ambiguous names and keeps existing mappings if nothing matches. If you change the target, save and refresh the new table before using Auto-Map again. Auto-Map does not query the live table.</p>
       <p>In a Lookup, check <strong>No-Match Behavior</strong> to see what happens when a key is missing. If SSIS rejects a Lookup saved by an older version of Varia, confirm the behavior, choose <strong>Apply Changes</strong> and save the Data Flow. This removes a misplaced error setting from the input and keeps the setting on <strong>Lookup Match Output</strong>.</p>
       <p>Drag <strong>ADO.NET Source</strong> or <strong>ADO.NET Destination</strong> onto the Data Flow. The canvas uses <strong>ADO NET</strong> without a dot so SSIS can load it. Set the connection and columns in Visual Studio before running the package.</p>
+      <p>For a new Lookup, map the join and copy columns before saving. Varia uses those mappings to describe the reference columns offline. When you add an Aggregate, connect an input to count its rows in <code>RowCount</code>. A Conditional Split starts with a default branch for rows that match no condition. Map the input columns of a Flat File Destination to the file before you run the package.</p>
       <SsisToolboxAndSchemaVisual />
     </>,
     reuse: <>
