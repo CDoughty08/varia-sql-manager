@@ -33,6 +33,7 @@ import {
   nodesInMarquee,
   rekeySidecarLayoutsOnRename,
   renameExecutable,
+  replaceConstraintInScope,
   toggleContainerCollapsedLayoutOnly,
   toggleExecutablesDisabled,
   updatePrecedenceConstraint,
@@ -408,6 +409,53 @@ describe('SSIS Control Flow graph engine (PR 3A)', () => {
     const deleted = deleteGraphSelection(state, new Set([addedA.created.id]), new Set())
     expect(deleted.executables[0]!.executables).toHaveLength(1)
     expect(deleted.executables[0]!.precedenceConstraints).toHaveLength(0)
+  })
+
+  it('changes the join of a destination in one undo step and inherits it on the next connection', () => {
+    const left = makeTask('{Left}', 'Left')
+    const right = makeTask('{Right}', 'Right')
+    const third = makeTask('{Third}', 'Third')
+    const target = makeTask('{Target}', 'Target')
+    const other = makeTask('{Other}', 'Other')
+    const a = makeConstraint('a', left.refId, target.refId)
+    const b = makeConstraint('b', right.refId, target.refId)
+    const unrelated = makeConstraint('c', right.refId, other.refId)
+    const scope: GraphScopeState = {
+      executables: [left, right, third, target, other], precedenceConstraints: [a, unrelated, b], layout: emptyLayout
+    }
+    const history = new ControlFlowHistory({
+      executables: scope.executables, precedenceConstraints: scope.precedenceConstraints, eventHandlers: [],
+      layout: { schemaVersion: 1, packageName: 'Orders', seededFromDesignTime: false, controlFlow: emptyLayout, dataFlows: {}, eventHandlers: {} }
+    })
+    // Apply in the constraint editor and changing a property both replace the edited line.
+    const edited = replaceConstraintInScope(scope, { ...b, logicalAnd: false, value: 'Failure' })
+    history.pushLogical({ ...history.current, precedenceConstraints: edited.precedenceConstraints })
+    expect(history.current.precedenceConstraints).toEqual([{ ...a, logicalAnd: false }, unrelated, { ...b, logicalAnd: false, value: 'Failure' }])
+    expect(history.undo()?.precedenceConstraints).toEqual([a, unrelated, b])
+    expect(history.canUndo).toBe(false)
+    expect(history.redo()?.precedenceConstraints).toEqual(edited.precedenceConstraints)
+
+    const wired = addPrecedenceConstraint(edited, third.id, target.id)
+    expect(wired.created?.logicalAnd).toBe(false)
+    const menu = updatePrecedenceConstraint(wired.state, a.id, { logicalAnd: true, disabled: true })
+    expect(menu.precedenceConstraints.map(pc => pc.logicalAnd)).toEqual([true, true, true, true])
+    expect(menu.precedenceConstraints.filter(pc => pc.disabled)).toEqual([{ ...a, disabled: true }])
+    expect(menu.precedenceConstraints[2]?.value).toBe('Failure')
+  })
+
+  it('keeps the join local to a nested container and recognizes both task IDs and refIds', () => {
+    const left = makeTask('{L}', 'Left')
+    const right = makeTask('{R}', 'Right')
+    const target = makeTask('{T}', 'Target')
+    const a = makeConstraint('a', left.refId, target.id, { logicalAnd: false })
+    const box = makeContainer('Box', 'Box', 'Sequence', [left, right, target], [a])
+    const root = makeConstraint('root', 'Left', target.id, { logicalAnd: false })
+    const scope: GraphScopeState = { executables: [box], precedenceConstraints: [root], layout: emptyLayout }
+    const wired = addPrecedenceConstraint(scope, right.id, target.id)
+    expect(wired.created?.logicalAnd).toBe(false)
+    const edited = updatePrecedenceConstraint(wired.state, wired.created!.id, { logicalAnd: true })
+    expect(edited.executables[0]?.precedenceConstraints.map(pc => pc.logicalAnd)).toEqual([true, true])
+    expect(edited.precedenceConstraints).toEqual([root])
   })
 
   it('separates logical .dtsx dirty state from layout-only .varia.json changes across Undo/Redo', () => {

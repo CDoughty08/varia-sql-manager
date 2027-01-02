@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 // Cross-platform contract & UI tests for PR 5B: Local Execution, Partial Subset Run, Live Row Counts & Pause at Start.
 // Uses Node mock sidecars ONLY (never spawns Release .NET binaries), keeping the .NET-free docs CI lane green!
+import { createHash } from 'node:crypto'
 import { resolve } from 'node:path'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
@@ -9,7 +10,7 @@ import { SsisHostExecutionClient } from '../src/main/ssis-host/execution-client'
 import { SsisHostSupervisor } from '../src/main/ssis-host/supervisor'
 import type { SsisHostSpawnSpec } from '../src/main/ssis-host/spawn-spec'
 import { SsisExecutionService, SsisExecutionUntrustedError } from '../src/main/ssis-studio/execution'
-import { createPinnedExecutionTransport } from '../src/main/ssis-studio/execution-router'
+import { createPinnedExecutionTransport, createRoutedSsisHostTransport, SsisExecutionRouter } from '../src/main/ssis-studio/execution-router'
 import { LocalWindowsExecutionProvider } from '../src/main/ssis-studio/local-windows-provider'
 import { ssisStartExecutionSchema, type SsisExecutionEvent, type SsisExecutionLogEntry, type SsisNodeExecutionStatus } from '../src/shared/ssis-studio/execution'
 import type { SsisPerfSnapshot } from '../src/shared/ssis-studio/perf'
@@ -69,6 +70,52 @@ class EventCollector {
       this.waiters.push({ predicate, resolve: resolveEvent })
     })
   }
+}
+
+function scriptRuntime(project: boolean) {
+  const supervisor = new SsisHostSupervisor(mockHostSpec('script-runtime'), { platform: 'win32' })
+  const provider = new LocalWindowsExecutionProvider(supervisor, { platform: 'win32' })
+  const router = new SsisExecutionRouter(project ? {} : { initialSelectedTargetId: provider.targetId })
+  router.register(provider)
+  const events = new EventCollector()
+  const client = new SsisHostExecutionClient({ host: createRoutedSsisHostTransport(router), onEvent: events.push })
+  let snapshot = sampleDtsx
+  const service = new SsisExecutionService({
+    router, client,
+    trust: { isTrusted: async () => true },
+    session: {
+      resolvePackageTarget: packageId => ({
+        packageId, canonicalRoot: '/repo', canonicalPath: '/repo/' + packageId + '.dtsx',
+        relativePath: packageId + '.dtsx', projectKey: 'key', ...(project ? { projectId: 'project' } : {})
+      }),
+      resolveConnectionProject: () => ({
+        projectId: 'project', projectName: 'P', projectKey: 'key', solutionSessionId: 'one', packages: [],
+        canonicalRoot: '/repo', canonicalPath: '/repo/P.dtproj', isStandalone: false
+      }),
+      invokeBackend: vi.fn().mockImplementation(async (method: string) => {
+        // Embedded scripts have no external build refs. The backend inspects the prepared snapshot.
+        const requiresIsolatedWindowsHost = snapshot !== sampleDtsx
+        if (method === 'ssisStudio.readPackageXml') return { packageName: 'Test', packageXml: snapshot, requiresIsolatedWindowsHost }
+        expect(method).toBe('ssisStudio.diagnostics.buildValidationProjectStream')
+        const bytes = Buffer.from(snapshot)
+        return {
+          packageEntryName: 'Test.dtsx', requiresIsolatedWindowsHost, totalBytes: bytes.length, chunked: false,
+          sha256: createHash('sha256').update(bytes).digest('hex'), ispacBase64: bytes.toString('base64')
+        }
+      })
+    }
+  })
+  const run = async (packageId: string, action?: string) => {
+    snapshot = action
+      ? `<ScriptProject Name="ST_${packageId}"><BinaryItem>${Buffer.from(action).toString('base64')}</BinaryItem></ScriptProject>`
+      : sampleDtsx
+    const started = await service.start({ packageId, scope: 'package' })
+    if (!started.supported) throw new Error(started.message)
+    const result = await events.waitFor(e => e.type === 'completed' && e.runId === started.runId)
+    if (result.type !== 'completed') throw new Error('Expected a completed run')
+    return result
+  }
+  return { supervisor, run }
 }
 
 const cleanups: (() => void)[] = []
@@ -204,6 +251,54 @@ describe('PR 5B — Main-process SsisExecutionService & SsisHostExecutionClient 
       expect(supervisor.currentGeneration).toBe(first)
       await run(true)
       expect(supervisor.currentGeneration).toBe(first)
+    } finally {
+      await supervisor.stop()
+    }
+  })
+
+  it('runs an edited Script Task under the same VSTA name on Auto and reports the new failure', async () => {
+    const { supervisor, run } = scriptRuntime(true)
+    const isolated = vi.spyOn(supervisor, 'createIsolatedExecutionHost')
+    try {
+      const first = await run('Daily', 'Success')
+      const edited = await run('Daily', 'Failure')
+      expect(first).toMatchObject({ status: 'succeeded', message: 'Success' })
+      expect(edited).toMatchObject({ status: 'failed', message: 'Failure', errorCount: 1 })
+      expect(edited.ssisHostPid).not.toBe(first.ssisHostPid)
+      expect(isolated.mock.results.map(r => r.value?.state.status)).toEqual(['stopped', 'stopped'])
+    } finally {
+      await supervisor.stop()
+    }
+  })
+
+  it('keeps script state out of the next Local Windows package and preserves the warm script-free host', async () => {
+    const { supervisor, run } = scriptRuntime(false)
+    try {
+      const warm = await run('Safe')
+      const writer = await run('Writer', 'Mutate')
+      const reader = await run('Reader', 'Check')
+      const after = await run('Safe')
+      expect(writer).toMatchObject({ status: 'succeeded', message: 'Mutate' })
+      expect(reader).toMatchObject({ status: 'succeeded', message: 'Check' })
+      expect(new Set([warm.ssisHostPid, writer.ssisHostPid, reader.ssisHostPid]).size).toBe(3)
+      expect(after).toMatchObject({ status: 'succeeded', message: 'No script', ssisHostPid: warm.ssisHostPid })
+    } finally {
+      await supervisor.stop()
+    }
+  })
+
+  it('retires a private Windows host when the installed runtime probe prevents launch', async () => {
+    const supervisor = new SsisHostSupervisor(mockHostSpec('no-bands'), { platform: 'win32' })
+    const isolated = vi.spyOn(supervisor, 'createIsolatedExecutionHost')
+    const client = new SsisHostExecutionClient({ host: supervisor })
+    try {
+      const result = await client.start({
+        trusted: true, packageId: 'pkg', packageName: 'Task', scope: 'package', targetBand: '16.0',
+        packageXml: sampleDtsx, isolateWindowsHost: true
+      })
+      expect(result).toMatchObject({ supported: false, reason: 'runtime-missing' })
+      expect(isolated.mock.results[0]?.value?.state.status).toBe('stopped')
+      expect(supervisor.state.status).toBe('standby')
     } finally {
       await supervisor.stop()
     }

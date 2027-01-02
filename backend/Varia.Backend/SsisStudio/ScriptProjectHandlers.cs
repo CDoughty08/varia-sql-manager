@@ -123,7 +123,10 @@ internal sealed class ExtractScriptHandler(SsisStudioWorkspaceState state) : ISs
             args.TargetId,
             targetVersion,
             args.SourcePath,
-            stripBinaries);
+            stripBinaries,
+            beforePackageRewrite: args.WriteUpdatedPackage == true
+                ? () => SsisConnectionSecretHelper.RequirePackagePasswordRemovalConfirmation(canonicalRoot, resolvedPkg, package, args.ConfirmedPasswordRemoval)
+                : null);
 
         if (result.StrippedSourceBinary && (args.WriteUpdatedPackage ?? false))
         {
@@ -342,6 +345,18 @@ internal sealed class FinalizeTierAScriptHandler(SsisStudioWorkspaceState state)
             var (package, passwordUsed) = PackageGraphMapper.LoadPackageForEditing(state, canonicalRoot, resolvedSourcePkg, args.SolutionSessionId, args.ProjectKey);
             var (_, sources) = ExternalizedScriptStore.ReadExternalFolder(canonicalRoot, args.SourcePath);
             ExternalizedScriptStore.InjectCompiledScript(package, args.TargetId, sources, inspection.AssemblyBytes, inspection.AssemblyName);
+            if (string.Equals(destPkg, resolvedSourcePkg, OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
+                    ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+                SsisConnectionSecretHelper.RequirePackagePasswordRemovalConfirmation(canonicalRoot, resolvedSourcePkg, package, args.ConfirmedPasswordRemoval);
+            else if (File.Exists(destPkg))
+            {
+                // A separate build output replaces its own connection managers, not the source's.
+                var (destination, _) = PackageGraphMapper.LoadPackageForEditing(
+                    state, canonicalRoot, destPkg, args.SolutionSessionId, args.ProjectKey);
+                var relativePath = Path.GetRelativePath(canonicalRoot, destPkg).Replace('\\', '/');
+                SsisConnectionSecretHelper.RequirePasswordRemovalConfirmation(
+                    SsisConnectionSecretHelper.PasswordsOnDisk(relativePath, destination.ConnectionManagers), args.ConfirmedPasswordRemoval);
+            }
 
             var destDir = Path.GetDirectoryName(destPkg);
             if (!string.IsNullOrEmpty(destDir))
@@ -942,6 +957,8 @@ internal sealed class DetachScriptHandler(SsisStudioWorkspaceState state) : ISsi
 
         var (package, passwordUsed) = PackageGraphMapper.LoadPackageForEditing(state, canonicalRoot, resolvedPkg, args.SolutionSessionId, args.ProjectKey);
 
+        if (args.WriteUpdatedPackage == true)
+            SsisConnectionSecretHelper.RequirePackagePasswordRemovalConfirmation(canonicalRoot, resolvedPkg, package, args.ConfirmedPasswordRemoval);
         var result = ExternalizedScriptStore.DetachToLocalCopy(
             canonicalRoot,
             resolvedPkg,
@@ -1087,7 +1104,8 @@ internal sealed class EnsureExternalizedScriptHandler(SsisStudioWorkspaceState s
             args.Role,
             initialPackages,
             initialSharedLibraries,
-            args.StripSourceBinaries ?? true);
+            args.StripSourceBinaries ?? true,
+            beforePackageRewrite: () => SsisConnectionSecretHelper.RequirePackagePasswordRemovalConfirmation(canonicalRoot, resolvedPkg, package, args.ConfirmedPasswordRemoval));
 
         if (result.PackageModified)
         {
@@ -1141,6 +1159,7 @@ internal sealed class UpdateScriptConfigHandler(SsisStudioWorkspaceState state) 
 
         var (package, passwordUsed) = PackageGraphMapper.LoadPackageForEditing(state, canonicalRoot, resolvedPkg, args.SolutionSessionId, args.ProjectKey);
 
+        SsisConnectionSecretHelper.RequirePackagePasswordRemovalConfirmation(canonicalRoot, resolvedPkg, package, args.ConfirmedPasswordRemoval);
         var result = ExternalizedScriptStore.UpdateConfig(
             canonicalRoot,
             resolvedPkg,
@@ -1235,7 +1254,9 @@ internal sealed class LinkSharedScriptHandler(SsisStudioWorkspaceState state) : 
         using var fileLock = await state.AcquireFileLocksAsync([resolvedPkg, sidecarPath], token).ConfigureAwait(false);
 
         var (package, passwordUsed) = PackageGraphMapper.LoadPackageForEditing(state, canonicalRoot, resolvedPkg, args.SolutionSessionId, args.ProjectKey);
-        var result = ExternalizedScriptStore.LinkToSharedScript(canonicalRoot, resolvedPkg, package, args.TargetId, args.SharedSourcePath);
+        var result = ExternalizedScriptStore.LinkToSharedScript(
+            canonicalRoot, resolvedPkg, package, args.TargetId, args.SharedSourcePath,
+            beforePackageRewrite: () => SsisConnectionSecretHelper.RequirePackagePasswordRemovalConfirmation(canonicalRoot, resolvedPkg, package, args.ConfirmedPasswordRemoval));
 
         if (result.PackageModified)
         {
@@ -1286,7 +1307,8 @@ internal sealed class PromoteToSharedScriptHandler(SsisStudioWorkspaceState stat
             package,
             args.TargetId,
             args.SharedName,
-            args.RemoveLocalFolder ?? false);
+            args.RemoveLocalFolder ?? false,
+            beforePackageRewrite: () => SsisConnectionSecretHelper.RequirePackagePasswordRemovalConfirmation(canonicalRoot, resolvedPkg, package, args.ConfirmedPasswordRemoval));
 
         if (result.PackageModified)
         {

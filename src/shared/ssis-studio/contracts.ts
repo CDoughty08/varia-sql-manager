@@ -547,6 +547,7 @@ export interface SsisStudioMainMethods extends SsisStudioExpressionMainMethods, 
       readonly layout?: SsisLayoutSidecarDto
       readonly cleanGitMode?: boolean
       readonly baseSha256?: string
+      readonly confirmedPasswordRemoval?: string
     }
     result: SsisSavePackageGraphResult
   }

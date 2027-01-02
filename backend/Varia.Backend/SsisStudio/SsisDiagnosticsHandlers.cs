@@ -433,12 +433,12 @@ internal sealed class BuildValidationProjectStreamHandler(
         try
         {
             ms = new MemoryStream();
-            var warnings = !args.UseConnectionPasswords
-                ? IspacBuilder.BuildToStream(buildRequest, ms, state.PasswordCrypto)
-                : IspacBuilder.BuildExecutionStream(buildRequest, ms,
-                    (connection, relativePath, packageRelativePath) => SsisConnectionSecretHelper.ExecutionConnectionString(
-                        state, args.SolutionSessionId, args.ProjectKey, connection, relativePath, packageRelativePath),
-                    state.PasswordCrypto);
+            var warnings = IspacBuilder.BuildExecutionStream(buildRequest, ms,
+                args.UseConnectionPasswords
+                    ? (connection, relativePath, packageRelativePath) => SsisConnectionSecretHelper.ExecutionConnectionString(
+                        state, args.SolutionSessionId, args.ProjectKey, connection, relativePath, packageRelativePath)
+                    : null,
+                out var requiresIsolatedWindowsHost, state.PasswordCrypto);
 
             if (ms.Length == 0 || ms.Length > ValidationProjectStreamStore.MaxStreamBytes)
             {
@@ -469,7 +469,8 @@ internal sealed class BuildValidationProjectStreamHandler(
                     StreamId: null,
                     ChunkCount: null,
                     ChunkBytes: null,
-                    Warnings: [.. warnings]));
+                    Warnings: [.. warnings],
+                    RequiresIsolatedWindowsHost: requiresIsolatedWindowsHost));
             }
 
             var (streamId, chunkCount, chunkBytes) = streamStore.Store(ispacBytes);
@@ -485,7 +486,8 @@ internal sealed class BuildValidationProjectStreamHandler(
                 StreamId: streamId,
                 ChunkCount: chunkCount,
                 ChunkBytes: chunkBytes,
-                Warnings: [.. warnings]));
+                Warnings: [.. warnings],
+                RequiresIsolatedWindowsHost: requiresIsolatedWindowsHost));
         }
         finally
         {

@@ -509,7 +509,7 @@ internal sealed class InstantiateBlueprintHandler(SsisStudioWorkspaceState state
                 InstanceId: expanded.InstanceId,
                 InstanceRef: BlueprintDtoMapper.ToInstanceRefDto(expanded.InstanceRef),
                 AddedExecutables: expanded.AddedExecutables.Select(PackageGraphMapper.ToExecutableDto).ToList(),
-                AddedConstraints: expanded.AddedConstraints.Select(PackageGraphMapper.ToConstraintDto).ToList(),
+                AddedConstraints: PackageGraphMapper.ToConstraintDtos(expanded.AddedConstraints, expanded.AddedExecutables),
                 AddedLayoutNodes: BlueprintDtoMapper.ToLayoutNodesDto(expanded.AddedLayoutNodes),
                 DataFlow: null,
                 LinkedScriptTargetIds: expanded.AddedScriptBindings
@@ -1205,6 +1205,7 @@ internal sealed class ReapplyBlueprintHandler(SsisStudioWorkspaceState state) : 
             hints: hints);
 
         var saveMode = args.CleanGitMode == true ? DtsxSaveMode.CleanGit : DtsxSaveMode.MixedTeam;
+        SsisConnectionSecretHelper.RequirePackagePasswordRemovalConfirmation(canonicalRoot, resolvedPkg, package, args.ConfirmedPasswordRemoval);
         var xml = DtsxSerializer.Write(applied.UpdatedPackage, saveMode);
         if (SsisProjectInspector.RequiresPassword(applied.UpdatedPackage.ProtectionLevel))
         {

@@ -72,12 +72,13 @@ internal sealed class ReadPackageXmlHandler(SsisStudioWorkspaceState state) : IS
         if (!resolvedPkg.EndsWith(".dtsx", StringComparison.OrdinalIgnoreCase))
             throw new RequestException("INVALID_PARAMS", "Package path must end with .dtsx.");
 
+        var requiresIsolatedWindowsHost = false;
         string PrepareForExecution(DtsxPackage package, string original, bool preserveUserKey)
         {
             // Editors also read package XML. Only the live Run/Validate callers supply a script list.
             if (args.CompiledScripts is null && !args.UseConnectionPasswords) return original;
             var compiled = SsisDeployService.LoadCompiledScriptInputs(canonicalRoot, args.CompiledScripts);
-            IspacBuilder.PrepareScriptsForExecution(canonicalRoot, resolvedPkg, package, compiled,
+            requiresIsolatedWindowsHost = IspacBuilder.PrepareScriptsForExecution(canonicalRoot, resolvedPkg, package, compiled,
                 args.ForLocalDotNet ? ScriptExecutionTarget.LocalDotNet : ScriptExecutionTarget.Windows);
             var changed = compiled is not null;
             if (args.UseConnectionPasswords && !preserveUserKey)
@@ -134,7 +135,8 @@ internal sealed class ReadPackageXmlHandler(SsisStudioWorkspaceState state) : IS
                     ProtectionLevel: SsisProtectionLevel.EncryptAllWithUserKey.ToString(),
                     CleanGitMode: false,
                     PackageXml: xml,
-                    FileSha256: fileSha256));
+                    FileSha256: fileSha256,
+                    RequiresIsolatedWindowsHost: true));
             }
 
             var parsedUserKey = DtsxSerializer.Parse(xml);
@@ -145,7 +147,8 @@ internal sealed class ReadPackageXmlHandler(SsisStudioWorkspaceState state) : IS
                 ProtectionLevel: effectiveUserKeyProt.ToString(),
                 CleanGitMode: !hasDesignTimeUserKey,
                 PackageXml: PrepareForExecution(parsedUserKey, xml, preserveUserKey: true),
-                FileSha256: fileSha256));
+                FileSha256: fileSha256,
+                RequiresIsolatedWindowsHost: requiresIsolatedWindowsHost));
         }
 
         if (SsisProjectInspector.HasEncryptedXml(doc) || (hasDeclaredProt && SsisProjectInspector.RequiresPassword(declaredProt)))
@@ -182,7 +185,8 @@ internal sealed class ReadPackageXmlHandler(SsisStudioWorkspaceState state) : IS
             ProtectionLevel: parsed.ProtectionLevel.ToString(),
             CleanGitMode: !hasDesignTime,
             PackageXml: PrepareForExecution(parsed, xml, WinFormsProtectionInspector.IsUserKey(parsed.ProtectionLevel)),
-            FileSha256: fileSha256);
+            FileSha256: fileSha256,
+            RequiresIsolatedWindowsHost: requiresIsolatedWindowsHost);
         return Task.FromResult<object>(result);
     }
 }
@@ -402,6 +406,9 @@ internal sealed class ApplyPackageXmlHandler(SsisStudioWorkspaceState state) : I
         var cleanGit = args.CleanGitMode ?? !existingHasDesignTime;
         var saveMode = cleanGit ? DtsxSaveMode.CleanGit : DtsxSaveMode.MixedTeam;
 
+        // The native editor may have already omitted the passwords in the returned XML.
+        if (effectiveProtectionLevel is SsisProtectionLevel.DontSaveSensitive or SsisProtectionLevel.ServerStorage)
+            SsisConnectionSecretHelper.RequirePackagePasswordRemovalConfirmation(canonicalRoot, resolvedPkg, DtsxSerializer.Parse(existingCanonicalXml), args.ConfirmedPasswordRemoval);
         var canonicalXml = DtsxSerializer.Write(parsed, saveMode);
         if (SsisProjectInspector.RequiresPassword(effectiveProtectionLevel))
         {

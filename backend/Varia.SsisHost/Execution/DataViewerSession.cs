@@ -175,6 +175,7 @@ internal sealed class DataViewerSession : IDisposable
     public DataViewerTapSpec Spec { get; }
     public int IterationIndex => Volatile.Read(ref iterationIndex);
     public long TotalRowsSeen => Interlocked.Read(ref totalRowsSeen);
+    public Action<long>? CompletedPathRows { get; set; }
     public long RowsSampled => Interlocked.Read(ref rowsSampled);
     public bool IsRowsCapped => Volatile.Read(ref rowsCapped);
     public bool IsBytesCapped => Volatile.Read(ref bytesCapped);
@@ -369,6 +370,7 @@ internal sealed class DataViewerSession : IDisposable
         var iter = Math.Max(1, Volatile.Read(ref iterationIndex));
         if (rowCount > 0)
             Interlocked.Add(ref totalRowsSeen, rowCount);
+        if (endOfRowset) CompletedPathRows?.Invoke(TotalRowsSeen);
 
         var shouldEmitPaused = ComputePostBufferPausedState();
         if (endOfRowset || shouldEmitPaused)
@@ -391,6 +393,7 @@ internal sealed class DataViewerSession : IDisposable
         var incomingCount = bufferRows?.Count ?? 0;
         if (incomingCount > 0)
             Interlocked.Add(ref totalRowsSeen, incomingCount);
+        if (endOfRowset) CompletedPathRows?.Invoke(TotalRowsSeen);
 
         if (incomingCount == 0)
         {

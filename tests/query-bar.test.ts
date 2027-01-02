@@ -282,6 +282,22 @@ describe('query bar', () => {
     expect(canceling).toContain('<span class="query-bar-label" data-long="">Canceling…</span></span>')
     expect(room(canceling)).toBe(room(running))
   })
+  it('offers Close Connection only for a slow SQL cancellation and names the state it loses', () => {
+    const { connections, documents, queries, render } = fixture()
+    connections.add(connectionInfo('a'), connectionOptions)
+    const tab = documents.create('a.sql', 'SELECT 1', 'master', 'a')
+    vi.spyOn(queries, 'isRunning').mockReturnValue(true)
+    vi.spyOn(queries, 'getSnapshot').mockReturnValue({ [tab.id]: { running: {
+      queryId: 'run-1', connectionId: 'a', startedAt: 1, canceling: true,
+      sqlStops: [{ type: 'query.stopping', rollingBack: true, spid: 61, closeId: crypto.randomUUID() }]
+    } } })
+    const html = render(createElement(QueryBar))
+    const button = html.slice(html.indexOf('<button'), html.indexOf('</button>'))
+    expect(button).toContain('aria-label="Close Connection"')
+    expect(button).toContain('session 61')
+    expect(button).toContain('open transaction, temporary tables and SET options')
+    expect(button).not.toMatch(/disabled=|aria-keyshortcuts=/)
+  })
   it('scopes per-tab QueryBars in split groups with unique IDs, independent connection tinting, morphing Cancel and Plan state', () => {
     const { connections, documents, queries, render } = fixture()
     connections.add({ ...connectionInfo('prod'), color: 'red', displayName: 'Production ERP' }, { ...connectionOptions, color: 'red', displayName: 'Production ERP', environment: 'Production' })

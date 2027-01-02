@@ -115,6 +115,7 @@ import { actionMessageBox, actionPromptAnswer, confirmActionBox, noLongRuns, par
 import type { LongRunState } from '../shared/long-runs.ts'
 import { isBigQueryOptions } from '../shared/connections'
 import { maxClipboardText, type ApiResult, type BigQueryConnectionOptions, type ConnectionOptions, type OpenedFiles, type OpenSqlFile, type OpenSsisLaunchFile, type ProviderConnectionOptions, type QueryEvent, type QueryMultiResult, type QueryResult, type RecoveredDocument, type ReloadAnswer, type RpcMethod, type RpcMethods } from '../shared/contracts'
+import { QueryCloseOffers } from './query-close-offers'
 import { preparePlan } from './plan-request'
 import { memoryEventSchema, memoryReport } from '../shared/ipc/port-messages'
 import { explorerCancelParamsSchema } from '../shared/explorer/schema.ts'
@@ -359,6 +360,7 @@ const openSession = new SessionStore(join(profileDirectory, profileFiles.session
 const jobRecords = new JobRecordStore(join(profileDirectory, profileFiles.session.current), { onWriteError: () => console.error('The BigQuery job records could not be written.') })
 // Each running BigQuery request's job key and the jobs it reported, so Leave it running (query.cancel detach) marks only those.
 const requestJobKeys = new Map<string, { jobKey: string, seen: ReadonlySet<string> }>()
+const closeOffers = new QueryCloseOffers()
 // From the start of a quit: the kept tabs' job keys, which bigquery.endIdleSessions leaves (keepJobKeys).
 let quitKeepJobKeys: readonly string[] | undefined
 // Idle BigQuery sessions bigquery.endIdleSessions could not end before a Reload or restart, until a ready page shows them.
@@ -1609,7 +1611,13 @@ app.whenReady().then(async () => {
     smokeProfile
   })
   const ssisFileChangePrompts = { overwrite: askSsisOverwrite, reload: askReload }
+  const confirmPasswordRemoval = async (names: string) => (await pageDialog((window, signal) => dialog.showMessageBox(window, {
+    type: 'warning', title: 'Remove Connection Passwords', message: 'Saving will remove passwords from these connections.',
+    detail: names + '\n\nThe selected protection level leaves passwords out of the saved files.',
+    buttons: ['Remove Passwords and Save', 'Cancel'], defaultId: 1, cancelId: 1, noLink: true, signal
+  }), { response: 1, checkboxChecked: false }, true)).response === 0
   const outsideChanges: SsisOutsideChangeCheck = {
+    confirmPasswordRemoval,
     detect: async () => (await settings.load().catch(() => ({ values: settings.current() }))).values['environment.documents.detectExternalChanges'],
     ask: packageId => confirmSsisFileOverwrite({ session: ssisStudioSession!, connections: ssisConnections, fileChangePrompts: ssisFileChangePrompts }, { packageId })
   }
@@ -1743,11 +1751,7 @@ app.whenReady().then(async () => {
     providerOfConnection: id => backend.providerOf(id),
     fileChangePrompts: ssisFileChangePrompts,
     confirmTrust: askTrustFolder,
-    confirmPasswordRemoval: async names => (await pageDialog((window, signal) => dialog.showMessageBox(window, {
-      type: 'warning', title: 'Remove Connection Passwords', message: 'Saving will remove passwords from these connections.',
-      detail: names + '\n\nThe selected protection level leaves passwords out of the saved files.',
-      buttons: ['Remove Passwords and Save', 'Cancel'], defaultId: 1, cancelId: 1, noLink: true, signal
-    }), { response: 1, checkboxChecked: false }, true)).response === 0
+    confirmPasswordRemoval
   })
   ssisDeployCoordinator = deployCoordinator
   registerSsisScriptLangIpc({ ipcMain, trusted, host: ssisScriptEditorHost })
@@ -2216,6 +2220,17 @@ app.whenReady().then(async () => {
     try {
       const validated = validateRequest(method, params)
       assertOpenForMethod(method)
+      if (method === 'query.cancel') {
+        const { queryId, closeId } = validated as RpcMethods['query.cancel']['params']
+        if (closeId && !await closeOffers.confirm(queryId, closeId, async session => {
+          const { response } = await pageDialog((window, signal) => dialog.showMessageBox(window, {
+            type: 'warning', title: 'Close Connection', message: `Close ${session}?`,
+            detail: 'This sends KILL. Any open transaction, temporary tables and SET options will be lost. Committed work stays committed. SQL Server may still need time to roll back.',
+            buttons: ['Close Connection', 'Keep Waiting'], defaultId: 1, cancelId: 1, noLink: true, signal
+          }), { response: 1, checkboxChecked: false }, true)
+          return response === 0
+        })) return { ok: true, value: { cancelled: false } }
+      }
       // A connection goes out on the routes as they stand (Options › Environment › Network), never the ones from before.
       if (usesNetworkRoutes(method, validated)) {
         await networkProxy.ensure()
@@ -2343,6 +2358,7 @@ app.whenReady().then(async () => {
       // An object index build's progress goes back only to the window that started it (varia:explorer-index-progress).
       const indexing = method === 'explorer.index' ? indexProgressRelay((validated as RpcMethods['explorer.index']['params']).requestId, event.sender) : undefined
       const onSent = launch?.track(load?.sent) ?? load?.sent
+      const closeIds: string[] = []
       let result: unknown
       let outcome: Settled
       try {
@@ -2350,12 +2366,20 @@ app.whenReady().then(async () => {
           assertOpenForMethod(method)
           if (method === 'actions.execute') bindingMutation = connectionOpen?.beginBindingMutation(validated as RpcMethods['actions.execute']['params'])
           const mutationGeneration = bindingMutation ? backend.readyGeneration : undefined
-          result = await backend.request(method as RpcMethod, prepared.params as never, { ...effectiveQueryId !== undefined ? { onEvent: (queryEvent: import('../shared/contracts').QueryEvent) => { jobs?.event(queryEvent); results.queryEvent(effectiveQueryId, queryEvent) } }
+          result = await backend.request(method as RpcMethod, prepared.params as never, { ...effectiveQueryId !== undefined ? { onEvent: (queryEvent: QueryEvent) => {
+            if (queryEvent.type === 'query.stopping' && queryEvent.closeId && !closeIds.includes(queryEvent.closeId)) {
+              closeIds.push(queryEvent.closeId)
+              closeOffers.record(effectiveQueryId, queryEvent, method === 'query.executeMulti' ? (validated as RpcMethods['query.executeMulti']['params']).targets : undefined)
+            }
+            jobs?.event(queryEvent)
+            results.queryEvent(effectiveQueryId, queryEvent)
+          } }
             : load ? { onSent, ...progress ? { onActionProgress: progress.event } : {}, ...indexing ? { onIndexProgress: indexing.event } : {} } : {}, ...bindingMutation ? { generation: mutationGeneration } : named ? { generation: named.generation } : ownedBigQueryResult ? { generation: ownedBigQueryResult.generation } : baselineReq ? { generation: baselineReq.generation } : {} }).catch(error => {
             if (bindingMutation && error instanceof BackendError && error.code === 'RESULT_UNAVAILABLE') throw new BackendError('BACKEND_UNAVAILABLE', 'The SQL backend is not running.')
             throw error
           })
         } finally {
+          closeOffers.end(closeIds)
           jobs?.end()
           load?.end()
           progress?.close()

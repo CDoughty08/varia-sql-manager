@@ -1271,7 +1271,7 @@ const multiExecutableCommonIds: readonly string[] = [
   'attr:DTS:ForceExecutionResult',
   'attr:DTS:DisableEventHandlers',
   'attr:DTS:TransactionOption',
-  'attr:DTS:IsolationLevel'
+  'attr:DTS:ISOLevel'
 ]
 
 export function buildMultiExecutablePropertyDescriptors(

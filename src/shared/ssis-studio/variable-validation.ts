@@ -61,6 +61,7 @@ const typeOf = (surface: SsisValueSurface, dataType: number) => surface === 'var
 export function validateSsisDesignValue(raw: string | null | undefined, surface: SsisValueSurface, dataType: number): string | null {
   if (raw === null || raw === undefined) return null
   const { name, ssisType } = typeOf(surface, dataType)
+  if (name === 'Object' && raw.length) return 'Leave Design Value empty for an Object variable. Assign its value in a task.'
   return ssisDesignValueRefused(name, raw) ? `Value is not a valid ${name} (${ssisType}).` : null
 }
 

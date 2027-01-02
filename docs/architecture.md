@@ -521,7 +521,8 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
   `checkBigQueryReadOnly` and `GoogleSqlScanner.InspectReadOnlySelect` in sync. They allow one `SELECT` or
   read-only `FROM` pipe query, optionally preceded by `DECLARE` statements and `WITH`. A leading `FROM` requires
   a `|>` stage on the main query. Check operators at every depth, including in declaration defaults. Allow
-  `SET` and `DROP` only as pipe column transformations. Reject `CALL`, writes and unknown pipe operators.
+  `SET` and `DROP` only as pipe column transformations and `|> CALL` only for table functions. Reject standalone
+  `CALL`, writes and unknown pipe operators. Apply the same operator check to each statement on a Read-Only tab.
   The BigQuery dry run still requires `statementType == "SELECT"` or `"SCRIPT"` with a verified `DECLARE`
   prefix. Audit top-level and child jobs for `READ_ONLY_VIOLATION`. Exclude `EXPRESSION` children only
   when counting and processing results.
@@ -1194,7 +1195,10 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
   - **Saves never replace outside changes unasked.** Every load of a package or `.conmgr` returns the file's SHA-256, the
     editor keeps it with the state it adopted, and every save sends it back as `baseSha256`. The backend compares inside the
     file lock and refuses with `SSIS_FILE_CHANGED`; `SsisFileRevisions` (fed by `SsisAtomicFile`) lets editors that are only
-    behind Varia's own writes through. An editor takes over a newer version only together with the content read from it: a
+    behind Varia's own writes through. When a connection rename or scope change rewrites a package's Data Flow references,
+    `RequireReload` breaks that chain so saving a stale canvas cannot silently restore the old references. Project renames
+    and scope changes use `SsisProjectProtectionCascade` to lock and prepare the affected files together before writing.
+    An editor takes over a newer version only together with the content read from it: a
     canvas that keeps its own model over a shared-script link keeps its version too (`packageChangedOutside` tells it
     whether another program changed the file). In the renderer every such save goes through `saveUnlessChanged`; a new
     editor of a package adds its version to `SsisDocumentService.checkExternalChanges` and reloads on
@@ -1320,6 +1324,11 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     restoring focus on close only when the dialog was foreground). `ComponentIconExtractor` reads registered component icons strictly at runtime
     in memory from installed assemblies and native DLL resources (never bundled into Varia), normalizing them to bounded PNG
     data URIs with instant fallback to Calm Pro icons.
+    For Local Windows Run, the backend marks standalone XML and project streams that contain scripts, Execute Package
+    tasks or whole packages protected by DPAPI. Main pins those runs to a disposable child supervisor from probe
+    through staging, execution and cancellation. The parent stops outstanding children on reset and shutdown.
+    This keeps ManagedDTS’s process-wide script cache and settings out of subsequent runs while preserving shared
+    host reuse for inspected script-free snapshots.
   - **Linked Shared Scripts, Blueprints & Schema Propagation.** `VariaLayoutSidecar` keeps `schemaVersion = 1` with
     additive optional fields (`IsLinked`, binding maps, `BlueprintInstances`). `SharedScriptIndex` scans bounded
     `shared-scripts/` and `scripts/_shared/` folders and `.varia/*.varia.json` sidecars under `SsisPathGuard` containment;

@@ -787,7 +787,9 @@ public static class SsisSemanticDiffEngine
         var map = new Dictionary<string, NormalizedValue>(StringComparer.OrdinalIgnoreCase);
         foreach (var attrName in new[] { "ObjectName", "CreationName", "Description", "Disabled", "DelayValidation", "TransactionOption", "IsolationLevel", "ForceExecutionResult", "FailPackageOnFailure" })
         {
-            var val = GetDtsAttr(el, attrName);
+            var val = attrName == "IsolationLevel"
+                ? GetDtsAttr(el, "ISOLevel") ?? GetDtsAttr(el, attrName)
+                : GetDtsAttr(el, attrName);
             if (val is not null)
             {
                 map[attrName] = PlainValue(val, attrName);
@@ -817,6 +819,7 @@ public static class SsisSemanticDiffEngine
         var pcEl = container.Element(SsisNamespaces.Dts + "PrecedenceConstraints") ?? container.Element("PrecedenceConstraints");
         if (pcEl is not null)
         {
+            var joins = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
             foreach (var c in pcEl.Elements())
             {
                 if (!c.Name.LocalName.Equals("PrecedenceConstraint", StringComparison.OrdinalIgnoreCase)) continue;
@@ -830,7 +833,8 @@ public static class SsisSemanticDiffEngine
                 var valStr = valInt switch { 1 => "Failure", 2 => "Completion", _ => "Success" };
                 var evalStr = evalInt switch { 1 => "Expression", 3 => "ExpressionAndConstraint", 4 => "ExpressionOrConstraint", _ => "Constraint" };
                 var expr = GetDtsAttr(c, "Expression");
-                var logicalAnd = IsTrueAttr(GetDtsAttr(c, "LogicalAnd"));
+                joins.TryAdd(toNodeId, IsTrueAttr(GetDtsAttr(c, "LogicalAnd")));
+                var logicalAnd = joins[toNodeId];
                 var disabled = IsTrueAttr(GetDtsAttr(c, "Disabled"));
 
                 var matchKey = !string.IsNullOrWhiteSpace(dtsId)
@@ -868,6 +872,7 @@ public static class SsisSemanticDiffEngine
             if (string.Equals(e.NodeId, trimmed, StringComparison.OrdinalIgnoreCase)
                 || string.Equals(GetDtsAttr(e.Element, "refId"), trimmed, StringComparison.OrdinalIgnoreCase)
                 || string.Equals(GetDtsAttr(e.Element, "DTSID"), trimmed, StringComparison.OrdinalIgnoreCase)
+                || (Guid.TryParse(trimmed, out var id) && Guid.TryParse(GetDtsAttr(e.Element, "DTSID"), out var taskId) && id == taskId)
                 || string.Equals(e.Name, trimmed, StringComparison.OrdinalIgnoreCase))
             {
                 return unifiedNodeId.TryGetValue(pair.Key, out var uid) ? uid : e.NodeId;

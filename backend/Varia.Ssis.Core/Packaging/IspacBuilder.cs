@@ -34,6 +34,7 @@ public static class IspacBuilder
         Dictionary<string, string> Packages,
         SsisProtectionLevel TargetProtectionLevel,
         int InjectedScriptCount,
+        bool RequiresIsolatedWindowsHost,
         List<IspacTierBDiagnostic> TierBScripts,
         bool HasProxyPathParameter,
         List<string> Warnings);
@@ -46,7 +47,7 @@ public static class IspacBuilder
         IspacBuildRequest request,
         Stream outputStream,
         ISsisPasswordCrypto? crypto = null) =>
-        BuildToStreamCore(request, outputStream, crypto, null);
+        BuildToStreamCore(request, outputStream, crypto, null, out _);
 
     /// <summary>Returns an in-memory override for a project .conmgr or an embedded package manager.</summary>
     public delegate string? ExecutionConnectionStringResolver(
@@ -59,15 +60,17 @@ public static class IspacBuilder
     public static IReadOnlyList<string> BuildExecutionStream(
         IspacBuildRequest request,
         MemoryStream outputStream,
-        ExecutionConnectionStringResolver resolveConnectionString,
+        ExecutionConnectionStringResolver? resolveConnectionString,
+        out bool requiresIsolatedWindowsHost,
         ISsisPasswordCrypto? crypto = null) =>
-        BuildToStreamCore(request, outputStream, crypto, resolveConnectionString);
+        BuildToStreamCore(request, outputStream, crypto, resolveConnectionString, out requiresIsolatedWindowsHost);
 
     private static IReadOnlyList<string> BuildToStreamCore(
         IspacBuildRequest request,
         Stream outputStream,
         ISsisPasswordCrypto? crypto,
-        ExecutionConnectionStringResolver? resolveConnectionString)
+        ExecutionConnectionStringResolver? resolveConnectionString,
+        out bool requiresIsolatedWindowsHost)
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(outputStream);
@@ -93,6 +96,7 @@ public static class IspacBuilder
             staged.ConnectionManagers,
             staged.Packages);
 
+        requiresIsolatedWindowsHost = staged.RequiresIsolatedWindowsHost;
         return staged.Warnings;
     }
 
@@ -403,6 +407,7 @@ public static class IspacBuilder
         var packages = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var packageModels = new Dictionary<string, DtsxPackage>(StringComparer.OrdinalIgnoreCase);
         var scriptsByPackage = BuildScriptLookup(compiledScripts);
+        var requiresIsolatedWindowsHost = false;
 
         foreach (var pkgEntry in project.Packages)
         {
@@ -425,6 +430,8 @@ public static class IspacBuilder
             var preservePkgDpapi = preserveDpapiForLocalHost || pkgHasDpapi;
             if (preservePkgDpapi && IsRootEncryptedData(pkgXDoc))
             {
+                // Only ManagedDTS can inspect a whole-package DPAPI envelope.
+                requiresIsolatedWindowsHost = true;
                 var preservedAllXml = SsisXml.WriteCanonical(pkgXDoc);
                 if (!packages.TryAdd(pkgFileName, preservedAllXml))
                 {
@@ -463,7 +470,10 @@ public static class IspacBuilder
             var injectedForPackage = packageScripts is { Count: > 0 };
             if (scriptTarget is { } executionTarget)
             {
-                PrepareScriptsForExecution(canonicalRoot, pkgFull, pkg, packageScripts, executionTarget, inspectedScripts);
+                // A child package can run in the same process as the entry package. Prepare every
+                // package even after one of them has required an isolated host.
+                requiresIsolatedWindowsHost |= PrepareScriptsForExecution(
+                    canonicalRoot, pkgFull, pkg, packageScripts, executionTarget, inspectedScripts);
             }
             else if (packageScripts is not null)
             {
@@ -557,6 +567,7 @@ public static class IspacBuilder
             Packages: packages,
             TargetProtectionLevel: manifestProtectionLevel,
             InjectedScriptCount: injectedCount,
+            RequiresIsolatedWindowsHost: requiresIsolatedWindowsHost,
             TierBScripts: tierBScripts,
             HasProxyPathParameter: hasProxyPathParam,
             Warnings: warnings);
@@ -891,7 +902,8 @@ public static class IspacBuilder
 
     // Run and Validate must inspect the actual snapshot. An old embedded DLL is not a fallback
     // for a failed external build, and an empty ScriptProject can silently succeed in ManagedDTS.
-    public static void PrepareScriptsForExecution(
+    // Returns whether a Local Windows run must use a fresh process.
+    public static bool PrepareScriptsForExecution(
         string canonicalRoot,
         string packagePath,
         DtsxPackage package,
@@ -947,6 +959,16 @@ public static class IspacBuilder
             throw new SsisCoreException(SsisErrorCodes.ScriptFormatError,
                 $"Script '{script.DisplayName}' in '{packageName}' has an incomplete script project. Open the script and rebuild it before running or validating.");
         }
+
+        // Inspection includes embedded binaries, event handlers and Script Components. Execute
+        // Package can resolve an external package at run time, beyond this snapshot's inspection.
+        // Walk the complete parsed graph, including handlers beyond the editor's depth limit.
+        static bool InvokesPackage(IEnumerable<DtsxExecutable> tasks) => tasks.Any(task =>
+            SsisExecutableKinds.Classify(task.CreationName, task.ExecutableType) == "ExecutePackage"
+            || InvokesPackage(task.Executables)
+            || task.EventHandlers.Any(handler => InvokesPackage(handler.Executables)));
+        return scripts.Count > 0 || InvokesPackage(package.Executables)
+            || package.EventHandlers.Any(handler => InvokesPackage(handler.Executables));
     }
 
     private static bool IsEntryAssembly(SsisScriptBinaryItem item, string project, bool local)

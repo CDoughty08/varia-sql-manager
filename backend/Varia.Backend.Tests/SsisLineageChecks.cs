@@ -24,6 +24,7 @@ internal static class SsisLineageChecks
         CheckDestinationColumnIdentity(check);
         CheckNativeDataFlowMetadata(check);
         CheckAdoNetToolboxMetadata(check);
+        await CheckLookupDispositionAsync(check, json);
         await CheckLoadSaveAndCleanGitIsolationAsync(check, json);
         await CheckMetadataRefreshTrustProvidersFlatFileAndEncryptionAsync(check, json);
         await CheckRound1RegressionsAsync(check, json);
@@ -707,6 +708,76 @@ internal static class SsisLineageChecks
         {
             try { Directory.Delete(tempDir, recursive: true); } catch { }
         }
+    }
+
+    private static async Task CheckLookupDispositionAsync(Action<bool, string> check, JsonSerializerOptions json)
+    {
+        var root = Directory.CreateTempSubdirectory("varia-lookup-");
+        try
+        {
+            // Native Lookup v6 stores the operation on the match output, independently
+            // of the Copy Column operation and the NoMatchBehavior component property.
+            const string xml = """
+                <DTS:Executable xmlns:DTS="www.microsoft.com/SqlServer/Dts" DTS:ObjectName="Load" DTS:ProtectionLevel="0">
+                  <DTS:Executables><DTS:Executable DTS:ObjectName="Flow" DTS:refId="Package\Flow" DTS:ExecutableType="Microsoft.Pipeline">
+                    <DTS:ObjectData><pipeline><components>
+                      <component name="Region" refId="Package\Flow\Region" componentClassID="Microsoft.Lookup" version="6" usesDispositions="true">
+                        <properties><property name="NoMatchBehavior" dataType="System.Int32">0</property></properties>
+                        <inputs><input refId="Package\Flow\Region.Inputs[Lookup Input]" name="Lookup Input" /></inputs>
+                        <outputs>
+                          <output refId="Package\Flow\Region.Outputs[Lookup No Match Output]" name="Lookup No Match Output" />
+                          <output refId="Package\Flow\Region.Outputs[Lookup Match Output]" name="Lookup Match Output"
+                                  errorOrTruncationOperation="Lookup" errorRowDisposition="IgnoreFailure">
+                            <outputColumns><outputColumn name="Region" refId="Package\Flow\Region.Outputs[Lookup Match Output].Columns[Region]"
+                              lineageId="42" dataType="i4" errorOrTruncationOperation="Copy Column" truncationRowDisposition="FailComponent" /></outputColumns>
+                          </output>
+                          <output refId="Package\Flow\Region.Outputs[Lookup Error Output]" name="Lookup Error Output" isErrorOut="true" />
+                        </outputs>
+                      </component>
+                    </components></pipeline></DTS:ObjectData>
+                  </DTS:Executable></DTS:Executables>
+                </DTS:Executable>
+                """;
+            var file = Path.Combine(root.FullName, "Load.dtsx");
+            File.WriteAllText(file, xml);
+            using var dispatcher = new SsisStudioDispatcher();
+            const string task = @"Package\Flow";
+            var loaded = (SsisStudioLoadDataFlowResult)await dispatcher.DispatchAsync("ssisStudio.loadDataFlow",
+                JsonSerializer.SerializeToElement(new SsisStudioLoadDataFlowArgs(root.FullName, file, task), json), json, CancellationToken.None);
+            var lookup = loaded.Components.Single();
+            check(lookup.OutputDetails![1].ErrorRowDisposition == "IgnoreFailure" && lookup.InputDetails!.Single().ErrorRowDisposition is null,
+                "Load exposes the native Lookup match disposition without adding an input disposition");
+
+            async Task Save(string? disposition, bool redirect = false)
+            {
+                var edit = new SsisStudioDataFlowComponentEditDto(lookup.Id, lookup.Name, lookup.ComponentClassId, lookup.RefId,
+                    Properties: [new SsisStudioDataFlowPropertyDto("NoMatchBehavior", redirect ? "1" : "0", "System.Int32")],
+                    InputDetails: lookup.InputDetails,
+                    OutputDetails: lookup.OutputDetails!.Select(o => o.Name == "Lookup Match Output"
+                        ? o with { ErrorRowDisposition = disposition } : o).ToList());
+                var saved = (SsisStudioSaveDataFlowResult)await dispatcher.DispatchAsync("ssisStudio.saveDataFlow",
+                    JsonSerializer.SerializeToElement(new SsisStudioSaveDataFlowArgs(root.FullName, file, task, [edit], []), json),
+                    json, CancellationToken.None);
+                var component = SsisXml.LoadFile(root.FullName, file).Descendants("component").Single();
+                var match = component.Descendants("output").ElementAt(1);
+                check(saved.DataFlow.Components.Single().OutputDetails![1].ErrorRowDisposition == disposition
+                    && (string?)match.Attribute("errorRowDisposition") == disposition
+                    && (string?)match.Attribute("errorOrTruncationOperation") == (redirect ? null : "Lookup")
+                    && component.Descendants().Attributes("errorRowDisposition").All(a => a.Parent == match)
+                    && (string?)match.Descendants("outputColumn").Single().Attribute("truncationRowDisposition") == "FailComponent",
+                    $"Lookup save persists {disposition ?? "No Match Output"} only on the match output and preserves column settings");
+            }
+
+            await Save("IgnoreFailure");
+            await Save("RedirectRow");
+            await Save(null, redirect: true);
+            await Save("FailComponent");
+            // Older saves left the invalid input attribute on disk. Omitting it from the
+            // edit must remove it during merge without overriding the native output.
+            File.WriteAllText(file, xml.Replace("name=\"Lookup Input\"", "name=\"Lookup Input\" errorRowDisposition=\"FailComponent\"", StringComparison.Ordinal));
+            await Save("IgnoreFailure");
+        }
+        finally { root.Delete(recursive: true); }
     }
 
     private static async Task CheckMetadataRefreshTrustProvidersFlatFileAndEncryptionAsync(Action<bool, string> check, JsonSerializerOptions json)
