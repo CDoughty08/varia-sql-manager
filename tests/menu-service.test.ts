@@ -4,6 +4,7 @@ import type { Platform } from '../src/shared/commands/keybindings'
 import type { ThemeSummary } from '../src/shared/theme/types'
 import type { FocusAdapter } from '../src/renderer/src/core/focus'
 import type { KeyDownEvent } from '../src/renderer/src/core/keybindings'
+import { windows } from '../src/renderer/src/core/windows'
 import { computeMenuState } from '../src/renderer/src/core/menu-state'
 import { MenuService, themeMenuItems } from '../src/renderer/src/menus/MenuService'
 import type { ResolvedMenuItem } from '../src/renderer/src/menus/resolve'
@@ -434,6 +435,23 @@ describe('context menus', () => {
   }
   const level = (menus: MenuService) => menus.controller.view.levels[0]
   const enablement = (items: readonly ResolvedMenuItem[]) => items.map(item => item.kind === 'command' ? `${item.title} ${item.enabled ? '+' : '-'}` : '-')
+
+  it('returns to the editor when closing another tab moves focus to the remaining tab', async () => {
+    const { fixture, menus, one, line, doc, event } = setup()
+    const active = vi.spyOn(windows, 'activeDocument').mockReturnValue(doc as unknown as Document)
+    try {
+      const fake = fakeWindow()
+      menus.attach(fake.window)
+      fake.fire('pointerdown', { target: one.button.dom })
+      doc.activeElement = one.button
+      menus.openFromEvent(event(one.button))
+      const shown = new FakeElement(doc, 'div', { className: 'dv-tab', attributes: { 'data-document-tab': '' } })
+      vi.spyOn(fixture.commands, 'execute').mockImplementation(async () => { shown.focus(); return true })
+      menus.controller.click(0, indexOf(level(menus).items, 'file.close'))
+      await Promise.resolve()
+      expect(doc.activeElement).toBe(line)
+    } finally { active.mockRestore() }
+  })
 
   it('opens at the pointer for what was right-clicked, focusing it first and outlining it while open', () => {
     const { menus, one, doc, order, event } = setup()
