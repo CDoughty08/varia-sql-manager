@@ -4,10 +4,12 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CommandService } from '../src/renderer/src/core/commands'
 import { windowCloseContribution } from '../src/renderer/src/contributions/shell'
+import { windowContribution } from '../src/renderer/src/contributions/window'
 import { modalOpen } from '../src/renderer/src/core/modal'
 import { createFakeShortcutsService } from '../src/renderer/src/core/ShortcutsService.fake'
 import { ShortcutsProvider } from '../src/renderer/src/core/ShortcutsContext'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
+import { GestureRef, SettingRef } from '../src/renderer/src/help/References'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { editorFontFamily } from '../src/renderer/src/fonts'
 import OptionsDialog from '../src/renderer/src/settings/OptionsDialog'
@@ -104,6 +106,66 @@ describe('OptionsDialog & PropertyGrid fixes (H25, M18, M24, P13b)', () => {
     })
     return { settings, updateSettings, shortcuts, storeTheme, theme }
   }
+
+  it('opens guide links on the named setting and the matching Mouse row', async () => {
+    const fixture = workbenchFixture()
+    const render = (children: ReturnType<typeof createElement>) => act(async () => {
+      root.render(createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench, children }))
+    })
+    try {
+      const key = 'textEditor.statusBar.location'
+      await render(createElement(SettingRef, { id: key, ownLine: true }))
+      await act(async () => { host.querySelector('button')!.click() })
+      expect(fixture.settings.dialog.getSnapshot()).toEqual({ open: true, page: settingDef(key).page, setting: key })
+      await render(createElement(SettingRef, { id: 'environment.network.proxy' }))
+      await act(async () => { host.querySelector('button')!.click() })
+      expect(fixture.settings.dialog.getSnapshot()).toMatchObject({ page: 'environment.network', setting: 'environment.network.proxy' })
+      await render(createElement(GestureRef, { id: 'grid.addToSelection' }))
+      await act(async () => { host.querySelector('button')!.click() })
+      expect(fixture.settings.dialog.getSnapshot()).toEqual({ open: true, page: 'environment.shortcuts', gesture: 'grid.addToSelection' })
+    } finally { fixture.dispose() }
+  })
+
+  it.each([true, false])('scrolls to and marks the requested setting with the status bar enabled=%s, then reveals a gesture', async enabled => {
+    const { settings } = await mountOptions('environment.general', { initialValues: { 'textEditor.statusBar.queryWindow': enabled } })
+    const scrolled: string[] = []
+    const original = Element.prototype.scrollIntoView
+    Element.prototype.scrollIntoView = function () {
+      if (this.isConnected) scrolled.push(this.closest('tr[data-gesture]')?.getAttribute('data-gesture') ?? this.id)
+    }
+    try {
+      const key = 'textEditor.statusBar.location'
+      await act(async () => { settings.openDialog(undefined, key) })
+      const target = host.querySelector<HTMLElement>(`[data-setting="${key}"]`)!
+      expect(target).toBeTruthy()
+      expect(target.id).toBe('setting-textEditor-statusBar-location')
+      expect(scrolled).toContain(target.id)
+      expect(target.closest('[data-focused="true"]')).not.toBeNull()
+      if (enabled) expect(document.activeElement).toBe(target)
+      await act(async () => { settings.openDialog(undefined, undefined, 'grid.addToSelection') })
+      const gesture = host.querySelector('tr[data-gesture="grid.addToSelection"] select')
+      expect(gesture).toBeTruthy()
+      expect(document.activeElement).toBe(gesture)
+      expect(scrolled).toContain('grid.addToSelection')
+    } finally { Element.prototype.scrollIntoView = original }
+  })
+
+  it('focuses the selected emphasis card and the controls that reveal hidden query hints', async () => {
+    const { settings } = await mountOptions('environment.general', { initialValues: {
+      'textEditor.queryHints.appearance.hideEditing': false, 'textEditor.queryHints.appearance.align': 'off',
+      'textEditor.queryHints.describedSchema': false
+    } })
+    await act(async () => { settings.openDialog(undefined, 'textEditor.editorTab.activeTabEmphasis') })
+    expect(document.activeElement?.matches('.tab-style-gallery [role="radio"][aria-checked="true"]')).toBe(true)
+    for (const [key, prerequisite] of [
+      ['textEditor.queryHints.typingPause', 'appearance-hideEditing'],
+      ['textEditor.queryHints.appearance.maxGap', 'appearance-align'],
+      ['textEditor.queryHints.describeSchema.inline', 'describedSchema']
+    ] as const) {
+      await act(async () => { settings.openDialog(undefined, key) })
+      expect(document.activeElement?.closest('#setting-textEditor-queryHints-' + prerequisite)).toBeTruthy()
+    }
+  })
 
   function setInputValue(input: HTMLInputElement, value: string) {
     const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
@@ -418,6 +480,41 @@ describe('OptionsDialog & PropertyGrid fixes (H25, M18, M24, P13b)', () => {
 
   const treeItem = (id: string) => host.querySelector<HTMLElement>(`[role="treeitem"][data-page="${id}"]`)!
   const footerButton = (name: string) => [...host.querySelectorAll<HTMLButtonElement>('button')].find(item => item.textContent?.trim() === name)
+
+  it('asks about an Options draft before Reload Window and captures the session only after Discard Changes', async () => {
+    const { settings, updateSettings } = await mountOptions('queryExecution.sqlServer.general')
+    const input = host.querySelector<HTMLInputElement>('input[data-setting="queryExecution.executionTimeout"]')!
+    await act(async () => { setInputValue(input, '45') })
+    const value = workbenchFixture()
+    const commands = new CommandService({ state: () => value.context.getState(), modalOpen: () => false })
+    const capture = vi.fn(() => undefined)
+    const registration = windowContribution({ ...value, settings, commands }, value.api, capture)
+    const reload = () => commands.execute('developer.reloadWindow', undefined, 'palette')
+    try {
+      let first!: Promise<boolean>, second!: Promise<boolean>
+      await act(async () => { first = reload(); second = reload() })
+      expect(capture).not.toHaveBeenCalled()
+      expect(value.api.runRole).not.toHaveBeenCalled()
+      expect(host.textContent).toContain('You have 1 unsaved change')
+      await act(async () => { footerButton('Keep Editing')!.click() })
+      await Promise.all([first, second])
+      expect(value.api.runRole).not.toHaveBeenCalled()
+      expect(input.value).toBe('45')
+      expect(settings.pendingOptions).toBe(true)
+
+      await act(async () => { first = reload() })
+      await act(async () => { footerButton('Discard Changes')!.click() })
+      await first
+      expect(settings.dialog.getSnapshot().open).toBe(false)
+      expect(updateSettings).not.toHaveBeenCalled()
+      expect(capture).toHaveBeenCalledOnce()
+      expect(value.api.runRole).toHaveBeenCalledExactlyOnceWith('reload')
+    } finally {
+      registration.dispose()
+      commands.dispose()
+      value.dispose()
+    }
+  })
 
   it('asks before closing the main window with an Options draft and resumes shutdown only after Discard Changes', async () => {
     const { settings, updateSettings } = await mountOptions('queryExecution.sqlServer.general')

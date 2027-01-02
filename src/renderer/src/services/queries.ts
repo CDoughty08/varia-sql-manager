@@ -25,6 +25,7 @@ import type { PlanExecutionContext, RetainedPlansService } from '../plans/Retain
 import { isLiveConnection, type ConnectionAvailability } from './connection-availability'
 
 /** `attach`: a re-attach to a BigQuery job (query.attach), which Stop cancels as it would the query. */
+type SqlStop = Extract<QueryEvent, { type: 'query.stopping' }>
 export interface RunningQuery {
   readonly queryId: string
   readonly connectionId: string
@@ -36,6 +37,9 @@ export interface RunningQuery {
   readonly gated?: true
   /** Asked to stop, until it ends or the request fails: the server can take a while (a rollback, a slow network). */
   readonly canceling?: true
+  /** Main has acknowledged this entire run's cancellation, as distinct from a pending request or one target's timeout. */
+  readonly stopAcknowledged?: true
+  readonly sqlStops?: readonly SqlStop[]
   readonly startedAt: number
   /** When it was asked for, where that is not `startedAt`: before its checks and prompts, or a re-attach to an older job. */
   readonly requestedAt?: number
@@ -175,7 +179,7 @@ export type SessionPlan = ReadonlyMap<string, SessionPlanEntry>
 /** Approved choices without cancellation or session completion. The coordinator revalidates before applying them. */
 export interface PreparedSessions {
   readonly plan: SessionPlan
-  readonly stopping: readonly { readonly id: string; readonly queryId: string }[]
+  readonly stopping: readonly { readonly id: string; readonly queryId: string; readonly abandonSql?: true }[]
   /** Whether the reviewed tabs are as they were, or only those among `ids`: a disconnect of several servers detaches them in turn. */
   readonly current: (ids?: ReadonlySet<string>) => boolean
 }
@@ -203,7 +207,7 @@ function historyTarget(connection: ConnectionInfo): QueryHistoryRecordInput['tar
 }
 /** Failures after which the tab has no session, so no open transaction. */
 const sessionGone: ReadonlySet<ErrorCode | undefined> = new Set<ErrorCode | undefined>(['SESSION_LOST', 'SESSION_CLOSED', 'NOT_CONNECTED', 'CONNECTION_LOST', 'BACKEND_LOST'])
-/** How long to wait for execution to settle before asking the backend to close a tab's persistent session. */
+/** Wait bound for strict disconnects and operations that cannot hand cleanup to a SQL batch reader. */
 export const cancelSettleMs = 15_000
 /** Requests ending sessions keeps in flight at once (state reads before the prompt, then cancels): Close All may cover
  *  hundreds of tabs, and main keeps only 32 requests in reserve for the control lane once 256 scripts are running. */
@@ -1374,11 +1378,14 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
         discard: discardResults,
         ...cellCaps ? { cellCaps } : {},
         multi: { mode: request.mode, targets: identities },
+        onStopping: event => this.sqlStopping(tabId, queryId, event),
         onTargetState: event => {
           const current = this.getSnapshot()[tabId]
           if (current?.running?.queryId !== queryId) return
           const updated = applyTargetStateEvent(current.multiTargets ?? initialTargets, event)
-          this.update(tabId, { ...current, multiTargets: updated })
+          const running = current.running
+          this.update(tabId, { ...current, multiTargets: updated, running: event.phase !== 'running' && running.sqlStops
+            ? { ...running, sqlStops: running.sqlStops.filter(stop => stop.targetKey !== event.targetKey) } : running })
         }
       })
       this.events.emit({ type: 'query.started', tabId, queryId })
@@ -1893,7 +1900,9 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
         const state = this.getSnapshot()[tabId]
         if (state?.running?.queryId === queryId && this.documents.get(tabId)?.connectionId === connection.id && this.connected(tabId))
           this.update(tabId, { ...state, session: { connectionId: connection.id, spid, login } })
-      }, { discard: options.discardResults === true, ...preview ? { preview: true } : {}, ...cellCaps ? { cellCaps } : {}, ...bigQuery ? { onJob: (job: Extract<QueryEvent, { type: 'query.job' }>) => {
+      }, { discard: options.discardResults === true, ...preview ? { preview: true } : {}, ...cellCaps ? { cellCaps } : {},
+        onStopping: event => this.sqlStopping(tabId, queryId, event),
+        ...bigQuery ? { onJob: (job: Extract<QueryEvent, { type: 'query.job' }>) => {
         if (!attach) this.rememberStartedBigQueryJob(job.project, job.jobId)
         const state = this.getSnapshot()[tabId]
         if (state?.running?.queryId === queryId && !state.running.jobId) this.update(tabId, { ...state, running: { ...state.running, jobId: job.jobId, jobProject: job.project } })
@@ -2221,6 +2230,36 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     try { await run } catch (error) { this.notify?.(`Close Results: ${errorText(error)}`); return false }
     return current() && !this.isRunning(tabId)
   }
+  private sqlStopping(tabId: string, queryId: string, event: SqlStop): void {
+    const state = this.getSnapshot()[tabId]
+    if (this.disposed || state?.running?.queryId !== queryId) return
+    if (state.running.multi ? !state.multiTargets?.some(t => t.targetKey === event.targetKey && t.provider === 'sqlserver') : event.targetKey !== undefined) return
+    const stops = [...state.running.sqlStops ?? []]
+    const index = stops.findIndex(stop => stop.targetKey === event.targetKey)
+    stops[index < 0 ? stops.length : index] = event
+    // An individual multi-server target can time out while other targets still need the ordinary Cancel action.
+    this.update(tabId, { ...state, running: { ...state.running, ...!state.running.multi ? { canceling: true as const, stopAcknowledged: true as const } : {}, sqlStops: stops } })
+    this.results.announce?.(tabId, event.rollingBack ? 'SQL Server is rolling back.' : 'Waiting for SQL Server to finish cancellation.')
+  }
+
+  private readonly closingConnections = new Set<string>()
+  /** Main confirms the destructive choice. Both main and the backend check that this offer still belongs to this run. */
+  async closeStoppingConnection(tabId: string, closeId: string): Promise<void> {
+    const running = this.getSnapshot()[tabId]?.running
+    if (this.disposed || this.closingConnections.has(closeId) || !running?.sqlStops?.some(stop => stop.closeId === closeId)) return
+    this.closingConnections.add(closeId)
+    try {
+      const result = await this.api.cancel(running.queryId, { closeId })
+      if (!result.ok) throw new Error(result.error)
+      const state = this.getSnapshot()[tabId]
+      if (!this.disposed && result.value.cancelled && state?.running?.queryId === running.queryId) {
+        this.update(tabId, { ...state, running: { ...state.running, sqlStops: state.running.sqlStops?.filter(stop => stop.closeId !== closeId) } })
+      }
+    } catch (error) {
+      if (!this.disposed) this.notify?.(`Close Connection: ${errorText(error)}`)
+    } finally { this.closingConnections.delete(closeId) }
+  }
+
   /** Cancels the active query, or the one running in `tabId`. */
   async cancel(tabId = this.documents.getSnapshot().activeId): Promise<void> {
     const running = this.getSnapshot()[tabId]?.running
@@ -2248,7 +2287,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
   private async sendCancel(tabId: string, queryId: string): ReturnType<QueryApi['cancel']> {
     const mark = (canceling: boolean) => {
       const state = this.getSnapshot()[tabId]
-      if (this.disposed || state?.running?.queryId !== queryId || !!state.running.canceling === canceling) return
+      if (this.disposed || state?.running?.queryId !== queryId || !!state.running.canceling === canceling || state.running.stopAcknowledged) return
       const { canceling: _canceling, ...running } = state.running
       this.update(tabId, { ...state, running: canceling ? { ...running, canceling } : running })
     }
@@ -2257,6 +2296,9 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     try {
       const response = await this.api.cancel(queryId)
       accepted = response.ok && response.value.cancelled
+      const state = this.getSnapshot()[tabId]
+      if (accepted && !this.disposed && state?.running?.queryId === queryId)
+        this.update(tabId, { ...state, running: { ...state.running, canceling: true, stopAcknowledged: true } })
       return response
     } finally { if (!accepted) mark(false) }
   }
@@ -2264,7 +2306,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
    * Before sessions end (`action`), reads the open transaction of each idle query among `tabIds` from its session (a few
    * at a time, within `stateBudgetMs` in all), then asks in main's message box: first whether to cancel the executing
    * queries (Keep Running is the default), then separately about Read-Only transactions (Roll Back or Cancel) and other
-   * open transactions (Yes, commit, is the default). It then cancels running queries and waits up to 15 s for them to stop.
+   * open transactions (Yes, commit, is the default). A confirmed SQL tab close hands a pending rollback to the backend.
    * Resolves to how each session ends, or undefined on Cancel or Keep Running. With nothing to ask it returns an empty
    * plan. Varia never commits an executing query's transaction when closing its session. A run still in its
    * checks or prompts has sent nothing, so it is stopped without a question and its idle session is read like any other.
@@ -2290,6 +2332,8 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
       // Stopped without a question: an isolated estimate or parse, and a run of which nothing was sent.
       const quiet = unsent || (operation?.kind === 'estimate' && operation.estimateMode !== 'session') || operation?.kind === 'parse', running = !!operation && !quiet
       const multi = !!document?.multiMode
+      const targets = multi ? this.getSnapshot()[id]?.multiTargets : undefined
+      const bigQueryTargetsOnly = !!targets?.length && targets.every(t => t.provider === 'bigquery')
       // Multi-server tabs use ephemeral per-run sessions (no persistent idle transactions, no detachable BigQuery jobs):
       // running multi-target tabs are always prompted as ordinary executing queries and cancelled via query.cancel.
       const connection = !multi && document?.connectionId ? this.getConnection(document.connectionId) : undefined
@@ -2307,7 +2351,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
       // they go with it to the new connection and are not asked about. A SQL Server connection would re-attach nothing.
       const connecting = action === 'changeConnection' && !!connectingTo?.bigQuery && !running && !this.connected(id)
       const holding = bigQuery && (running || (!connecting && !!this.getSnapshot()[id]?.jobs?.length))
-      return document ? [{ id, name: document.name.slice(0, sessionPromptLimits.name), multi, running, unsent, quiet, operation, bigQuery, holding, job: undefined as SessionJob | undefined, outside: undefined as TransactionState | undefined,
+      return document ? [{ id, name: document.name.slice(0, sessionPromptLimits.name), multi, running, unsent, quiet, operation, bigQuery, bigQueryTargetsOnly, holding, job: undefined as SessionJob | undefined, outside: undefined as TransactionState | undefined,
         connectionId: document.connectionId, generation: connection?.generation, lost: !!connection?.lost, locked: !!document.readOnlyLock, multiHandles, version: this.executionVersions.get(id), sends: this.sends.get(id),
         state: !multi && !running && this.connected(id) ? mayBeOpen : nothingOpen }] : []
     })
@@ -2383,7 +2427,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
       if (!current()) return 'cancel'
       const response = await this.api.confirmSessions({
         action, tabs: asked.map(tab => ({ name: tab.name, running: tab.running, transactions: tab.running ? 0 : tab.state.transactions, ...!tab.running && tab.state.unchecked ? { unchecked: true as const } : {},
-          ...tab.locked && !tab.running && !tab.job ? { readOnlyLock: true as const } : {}, ...tab.bigQuery ? { provider: 'bigquery' as const } : {}, ...tab.job ? { job: tab.job } : {} }))
+          ...tab.locked && !tab.running && !tab.job ? { readOnlyLock: true as const } : {}, ...tab.bigQuery || tab.bigQueryTargetsOnly ? { provider: 'bigquery' as const } : {}, ...tab.job ? { job: tab.job } : {} }))
       })
       if (!response.ok) throw new Error(response.error)
       return response.value !== 'cancel' && sent() ? 'sent' : current() ? response.value : 'cancel'
@@ -2418,7 +2462,12 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     const stopping = [...running.filter(tab => !tab.job), ...candidates.filter(tab => tab.quiet)]
     return {
       plan,
-      stopping: stopping.map(tab => ({ id: tab.id, queryId: tab.operation!.queryId })),
+      stopping: stopping.map(tab => {
+        const targets = this.getSnapshot()[tab.id]?.multiTargets
+        const sql = !tab.bigQuery && !tab.quiet && !tab.operation?.kind && (!tab.multi || !!targets?.length && targets.every(t => t.provider === 'sqlserver'))
+        return { id: tab.id, queryId: tab.operation!.queryId,
+          ...sql && (action === 'close' || action === 'closeAll' || action === 'exit') ? { abandonSql: true as const } : {} }
+      }),
       current
     }
   }
@@ -2437,12 +2486,17 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
         } catch (error) { throw new Error(`Query cancellation failed: ${errorText(error)} The execution outcome may be unknown; no tabs were closed.`) }
       }))
     }
-    const stopped = Promise.all(prepared.stopping.map(tab => this.runs.get(tab.id)?.catch(() => {})))
-    await Promise.race([stopped, this.wait(cancelSettleMs)])
+    // A confirmed close gives up the SQL session. Its reader owns the connection until any rollback ends.
+    // Keep waiting for strict disconnects, mixed-provider jobs and unacknowledged cancellation requests.
+    const waitFor = prepared.stopping.filter(tab => strict || !tab.abandonSql || !this.getSnapshot()[tab.id]?.running?.stopAcknowledged)
+    if (waitFor.length) {
+      const stopped = Promise.all(waitFor.map(tab => this.runs.get(tab.id)?.catch(() => {})))
+      await Promise.race([stopped, this.wait(cancelSettleMs)])
+    }
     // Only a persistent session has a second chance to stop the query through query.session.close.
     for (const tab of prepared.stopping) {
       const state = this.getSnapshot()[tab.id]
-      if (state?.unconfirmedQueryId === tab.queryId || (state?.running?.queryId === tab.queryId && (strict || state.running.multi)))
+      if (state?.unconfirmedQueryId === tab.queryId || (state?.running?.queryId === tab.queryId && (strict || state.running.multi && waitFor.includes(tab))))
         throw new Error('A query has not reported completion after cancellation was requested. It may still be running. No tabs were closed. Check its status on the server before trying again.')
     }
   }

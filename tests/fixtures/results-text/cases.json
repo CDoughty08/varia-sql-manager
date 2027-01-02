@@ -2,6 +2,56 @@
   "fixture": "Copy and Save Results As text (ResultTextWriter in C#, src/shared/results/text-writer.ts in TypeScript). Cells: a string, null (NULL), {error} (read error, NULL), {text, truncated} (a stored prefix), {hex[, truncated]} (binary). Copy uses NULL; save uses the given nullText ('empty' or 'NULL'); rows of 2^53 - 1 run to the end. A copy or save with transposed: true is written as a transposed grid draws it (a line per column, a field per row), its fields named by headerColumn's values when it has one; capped counts the rows left out past the first 4,095.",
   "cases": [
     {
+      "name": "SQL Server date order and variant text",
+      "columns": [
+        {"name":"d","dataType":"datetime","wire":"text"},
+        {"name":"s","dataType":"smalldatetime","wire":"text"},
+        {"name":"d2","dataType":"datetime2(7)","wire":"text"},
+        {"name":"v","dataType":"sql_variant","wire":"text"}
+      ],
+      "rows": [
+        ["2026-02-03 10:00:00.000","2026-02-23 10:00:00","2026-02-03 10:00:00.0000000","0x01FF"]
+      ],
+      "copy": [
+        {"name":"INSERT preserves calendar dates under day-first languages","format":"sqlInsert","headers":true,"eol":"lf","parts":[{"rows":[[0,0]],"columns":[[0,3]]}],"expected":"INSERT INTO [dbo].[TableName] ([d], [s], [d2], [v])\nVALUES\n('2026-02-03T10:00:00.000', '2026-02-23T10:00:00', '2026-02-03 10:00:00.0000000', N'0x01FF');","rows":1,"truncatedCells":0},
+        {"name":"IN datetime","format":"sqlIn","headers":false,"eol":"lf","parts":[{"rows":[[0,0]],"columns":[[0,0]]}],"expected":"IN ('2026-02-03T10:00:00.000')","rows":1,"truncatedCells":0},
+        {"name":"IN smalldatetime","format":"sqlIn","headers":false,"eol":"lf","parts":[{"rows":[[0,0]],"columns":[[1,1]]}],"expected":"IN ('2026-02-23T10:00:00')","rows":1,"truncatedCells":0}
+      ],
+      "save": []
+    },
+    {
+      "name": "BigQuery whole decimals",
+      "columns": [
+        {"name":"n","dataType":"NUMERIC(29,0)","wire":"text","sortKind":"decimal"},
+        {"name":"b","dataType":"BIGNUMERIC","wire":"text","sortKind":"decimal"}
+      ],
+      "rows": [
+        ["99999999999999999999999999999","-9223372036854775809"],
+        ["9223372036854775807","-9223372036854775808"],
+        ["9223372036854775808","1.25"]
+      ],
+      "copy": [
+        {"name":"INSERT typed outside INT64 only","format":"sqlInsert","dialect":"bigquery","headers":true,"eol":"lf","parts":[{"rows":[[0,2]],"columns":[[0,1]]}],"expected":"INSERT INTO `dataset.table_name` (`n`, `b`)\nVALUES\n(NUMERIC '99999999999999999999999999999', BIGNUMERIC '-9223372036854775809'),\n(9223372036854775807, -9223372036854775808),\n(NUMERIC '9223372036854775808', 1.25);","rows":3,"truncatedCells":0},
+        {"name":"IN positive NUMERIC","format":"sqlIn","dialect":"bigquery","headers":false,"eol":"lf","parts":[{"rows":[[0,2]],"columns":[[0,0]]}],"expected":"IN (NUMERIC '99999999999999999999999999999', 9223372036854775807, NUMERIC '9223372036854775808')","rows":3,"truncatedCells":0},
+        {"name":"IN negative BIGNUMERIC","format":"sqlIn","dialect":"bigquery","headers":false,"eol":"lf","parts":[{"rows":[[0,2]],"columns":[[1,1]]}],"expected":"IN (BIGNUMERIC '-9223372036854775809', -9223372036854775808, 1.25)","rows":3,"truncatedCells":0}
+      ],
+      "save": []
+    },
+    {
+      "name": "BigQuery nested type parameters",
+      "columns": [
+        {"name":"tags","dataType":"ARRAY<STRING(20)>","wire":"text","sortKind":"json"},
+        {"name":"price","dataType":"STRUCT<amount NUMERIC(10, 2), currency STRING(3), data ARRAY<BYTES(4)>, extra BIGNUMERIC(30)>","wire":"text","sortKind":"json"}
+      ],
+      "rows": [
+        ["[\"sale\"]","{\"amount\":\"1.20\",\"currency\":\"USD\",\"data\":[\"AQ==\"],\"extra\":\"42\"}"]
+      ],
+      "copy": [
+        {"name":"INSERT strips lengths and precision from constructors","format":"sqlInsert","dialect":"bigquery","headers":true,"eol":"lf","parts":[{"rows":[[0,0]],"columns":[[0,1]]}],"expected":"INSERT INTO `dataset.table_name` (`tags`, `price`)\nVALUES\n(ARRAY<STRING>['sale'], STRUCT<`amount` NUMERIC, `currency` STRING, `data` ARRAY<BYTES>, `extra` BIGNUMERIC>(CAST('1.20' AS NUMERIC), 'USD', ARRAY<BYTES>[FROM_BASE64('AQ==')], CAST('42' AS BIGNUMERIC)));","rows":1,"truncatedCells":0}
+      ],
+      "save": []
+    },
+    {
       "name": "edge values: NULL, read errors, empty strings, line breaks, quotes, BOM, astral, U+FFFD, binary, truncation, blank and duplicate names, typing",
       "columns": [
         {"name": "id", "dataType": "int", "wire": "text"},

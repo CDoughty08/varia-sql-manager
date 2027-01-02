@@ -808,8 +808,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   const recentFiles = new RecentFilesService(api)
   const recovery = new RecoveryService({
     api, documents, queries, files, settings, warn: message => commands.reportWarning(message),
-    server: id => { const connection = connections.get(id); return connection ? connection.displayName || connection.server : undefined },
-    multiServer: id => connections.get(id)?.server,
+    server: id => connections.get(id)?.server,
     ...recoveryTargetBindings(connectionTargets),
     restoredJobs: (tabId, jobs) => queries.restoreJobs(tabId, jobs)
   })
@@ -1063,6 +1062,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     api, documents, panes, groups: editorGroups, live, connections, targetIdOf, explorer, longRuns, suspendSnapshots,
     starts,
     focus: id => focusLater(() => { focusJobActivity(id) }),
+    jobChanged: (connectionId, id, name) => jobDocuments.jobChanged(connectionId, id, name),
     categoriesChanged: connectionId => categoriesChanged(explorer, jobCategories, connectionId)
   })
   const ssisCandidates = new SsisCandidateService({
@@ -1448,6 +1448,8 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   const lifetime = new AbortController()
   const reloadPins = (): ReloadPins | undefined => {
     if (!api.hotExit) return
+    // Beforeunload refreshes this checkpoint even after main's confirmation. A new draft vetoes that reload.
+    if (settings.pendingOptions) throw new Error('Options changed while reloading. Review your changes, then choose Reload Window again.')
     const restoreQueries = settings.get('environment.documents.hotExit')
     const ssisSnap = ssisStudio.getSnapshot()
     const hasOpenSsisWorkspaces = ssisSnap.workspaces.length > 0 || ssisSnap.workspace.kind !== 'none'

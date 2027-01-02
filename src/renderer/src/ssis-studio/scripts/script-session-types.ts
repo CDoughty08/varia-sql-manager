@@ -99,10 +99,6 @@ export function scriptModelUriString(scriptKey: string, projectId: string, relat
   return `inmemory://ssis-script/${encodeURIComponent(scriptKey)}/${encodeURIComponent(projectId)}/${safePath}`
 }
 
-export function scriptModelUriPrefix(scriptKey: string): string {
-  return `inmemory://ssis-script/${encodeURIComponent(scriptKey)}/`
-}
-
 export function mapMarkerSeverity(
   monaco: typeof Monaco,
   severity: ScriptLangDiagnosticItem['severity']

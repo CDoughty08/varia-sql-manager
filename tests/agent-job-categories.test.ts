@@ -310,7 +310,8 @@ describe('Change Category: as many jobs as the list holds', () => {
 
 describe('Job Activity Monitor: Change Category', () => {
   it('reads the categories, previews current → new for every job, then sends one changeJobCategory per job that changes', async () => {
-    const { jobActivity, api, id, commands } = await monitor([row(nightly, 'Nightly'), row(backup, 'Backup', 'Database Maintenance'), row(archive, 'Archive')])
+    const { jobActivity, jobDocuments, api, id, commands } = await monitor([row(nightly, 'Nightly'), row(backup, 'Backup', 'Database Maintenance'), row(archive, 'Archive')])
+    const changed = vi.spyOn(jobDocuments, 'jobChanged')
     api.describeObject.mockImplementation(async () => described as never)
     await commands.execute('agent.changeJobCategory', { tabId: id }, 'api')
     expect(api.describeObject).toHaveBeenLastCalledWith(expect.objectContaining({ connectionId: 'c1', dialog: 'agentJobCategories', target: { kind: 'agent' } }))
@@ -336,6 +337,8 @@ describe('Job Activity Monitor: Change Category', () => {
       : { ok: true, value: { steps: [], messages: [], elapsedMs: 1 } })
     const reads = api.describeObject.mock.calls.length
     await jobActivity.submitForm(id)
+    // Backup required no write and Archive was refused.
+    expect(changed.mock.calls).toEqual([['c1', nightly, 'Nightly']])
     // Filter by category's counts are read again once a job changed.
     expect(api.describeObject.mock.calls.slice(reads).map(([request]) => request.dialog)).toEqual(['agentJobCategories'])
     expect(api.executeObjectAction.mock.calls.map(([request]) => request)).toEqual([nightly, archive].map((jobId, at) => ({

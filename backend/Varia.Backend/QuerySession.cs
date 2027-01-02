@@ -6,6 +6,7 @@ internal sealed class QuerySession(string connectionId, SqlConnection connection
 {
     private readonly SemaphoreSlim gate = new(1, 1);
     private int closed;
+    internal bool IsClosed => Volatile.Read(ref closed) != 0;
     public string ConnectionId { get; } = connectionId;
     public SqlConnection Connection { get; } = connection;
     public bool HasOpened { get; set; }
@@ -38,9 +39,11 @@ internal sealed class QuerySession(string connectionId, SqlConnection connection
         if (Volatile.Read(ref closed) != 0) Close();
     }
 
+    internal void Abandon() => Interlocked.Exchange(ref closed, 1);
+
     public void Close()
     {
-        Interlocked.Exchange(ref closed, 1);
+        Abandon();
         // An active command owns the connection until it observes cancellation and exits.
         if (!gate.Wait(0)) return;
         try { if (!ConnectionFailures.HasPendingAbandonedOpen(Connection)) Connection.Dispose(); }

@@ -109,6 +109,7 @@ export interface SsisEnvMatrixRowView {
   readonly hasLocalDefinition: boolean
   readonly hasRemoteDefinition: boolean
   readonly localDisplayValue?: string | null
+  readonly deployedDesignDefaultValue?: string | null
   readonly referencedVariableName?: string | null
   readonly remoteValueType?: string | null
   readonly cells: readonly SsisEnvMatrixCellView[]

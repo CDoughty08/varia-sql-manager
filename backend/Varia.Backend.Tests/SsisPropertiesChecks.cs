@@ -774,6 +774,58 @@ internal static class SsisPropertiesChecks
             await Send<SsisStudioSaveConnectionResult>("ssisStudio.saveConnection", Add(warning));
             check(!File.ReadAllText(path).Contains("fixture-inline") && DtsxSerializer.Parse(File.ReadAllText(path)).ConnectionManagers.Count == 4,
                 "Only after consent does the save strip inline passwords and add the new connection");
+
+            // A task description edit, like the other designers, rewrites every package connection.
+            const string flow = @"Package\Read", script = @"Package\Transform";
+            var packageEdit = DtsxSerializer.Parse(text);
+            packageEdit.Executables.Add(new DtsxExecutable
+            {
+                ObjectName = "Read", RefId = flow, DtsId = Guid.NewGuid().ToString("B"),
+                CreationName = "Microsoft.Pipeline", ExecutableType = "Microsoft.Pipeline",
+                DataFlow = new DtsxDataFlowPipeline
+                {
+                    Components = { new DtsxPipelineComponent { RefId = "Source", Name = "Source", ComponentClassId = "Microsoft.OLEDBSource" } }
+                }
+            });
+            packageEdit.Executables.Add(new DtsxExecutable
+            {
+                ObjectName = "Transform", RefId = script, DtsId = Guid.NewGuid().ToString("B"),
+                CreationName = "Microsoft.ScriptTask", ExecutableType = "Microsoft.ScriptTask"
+            });
+            text = DtsxSerializer.Write(packageEdit, DtsxSaveMode.CleanGit, stripSensitive: false);
+            File.WriteAllText(path, text, new UTF8Encoding(false));
+            var graph = await Send<SsisStudioLoadPackageGraphResult>("ssisStudio.loadPackageGraph", new SsisStudioLoadPackageGraphArgs(dir, path));
+            var edit = new SsisStudioSavePackageGraphArgs(dir, path,
+                [graph.Executables[0] with { Description = "Read orders" }, graph.Executables[1]], [], [], Layout: graph.Layout, BaseSha256: graph.FileSha256);
+            var filesBefore = Directory.GetFiles(dir, "*", SearchOption.AllDirectories).Order().ToArray();
+            var properties = new SsisStudioSavePackagePropertiesArgs(dir, path, graph.PackageProperties with { Description = "Orders" });
+            const string saveGraph = "ssisStudio.savePackageGraph";
+            (string Method, object Args)[] writes =
+            [
+                (saveGraph, edit),
+                (saveGraph, edit with { ConfirmedPasswordRemoval = "Source" }),
+                ("ssisStudio.savePackageProperties", properties),
+                ("ssisStudio.savePackageProperties", properties with { PackageProperties = graph.PackageProperties with { ProtectionLevel = "ServerStorage" } }),
+                ("ssisStudio.savePackageVariables", new SsisStudioSavePackageVariablesArgs(session, dir, path, null, null, [])),
+                ("ssisStudio.saveDataFlow", new SsisStudioSaveDataFlowArgs(dir, path, flow, [], [])),
+                ("ssisStudio.refreshMetadata", new SsisStudioRefreshMetadataArgs(dir, path, flow, Trusted: true, ComponentId: "Source", PersistToDisk: true)),
+                ("ssisStudio.scripts.ensureExternalized", new SsisStudioScriptsEnsureExternalizedArgs(dir, path, script)),
+                ("ssisStudio.applyPackageXml", new SsisStudioApplyPackageXmlArgs(dir, path, PackageXml: DtsxSerializer.Write(packageEdit)))
+            ];
+            foreach (var (method, args) in writes)
+            {
+                var names = await Ask(method, args);
+                check(names == warning && File.ReadAllText(path) == text
+                    && Directory.GetFiles(dir, "*", SearchOption.AllDirectories).Order().SequenceEqual(filesBefore),
+                    $"{method} requires current password-removal consent before writing the package, layout or script files");
+            }
+            var savedEdit = await Send<SsisStudioSavePackageGraphResult>(saveGraph, edit with { ConfirmedPasswordRemoval = warning });
+            var updated = File.ReadAllText(path);
+            check(savedEdit.Saved && savedEdit.LayoutSaved && !updated.Contains("fixture-inline")
+                && DtsxSerializer.Parse(updated).Executables.Single(t => t.RefId == flow).Description == "Read orders",
+                "Confirming a description edit saves that edit and strips all inline passwords");
+            check(await Ask(saveGraph, edit with { BaseSha256 = savedEdit.FileSha256 }) is null,
+                "Later edits do not prompt for passwords that are no longer on disk");
         }
         finally { TryDeleteDir(dir); }
     }

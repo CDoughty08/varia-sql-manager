@@ -1183,6 +1183,7 @@ internal sealed class SavePackageVariablesHandler(SsisStudioWorkspaceState state
                 throw new SsisCoreException(SsisCryptoErrorCodes.UnsupportedProtectionLevel, "Password encryption provider is unavailable; refusing to write unencrypted package.");
         }
 
+        SsisConnectionSecretHelper.RequirePackagePasswordRemovalConfirmation(canonicalRoot, resolvedPkg, package, args.ConfirmedPasswordRemoval);
         var scopes = SsisStudioExpressionHelpers.CollectScopes(package);
         var scopesById = scopes.ToDictionary(s => s.Id, StringComparer.OrdinalIgnoreCase);
 
@@ -1238,6 +1239,9 @@ internal sealed class SavePackageVariablesHandler(SsisStudioWorkspaceState state
             }
             if (!fileNamespaces.Contains(ns) && SsisDesignValidation.ValidateNamespace(ns) is { } namespaceError)
                 throw RowRefusal.Name(i + 1, $"{ns}::{trimmedName}", namespaceError);
+            // Neither an empty sensitive slot nor a masked scalar is a serialized SSIS Object.
+            if (item.Sensitive && item.DataType == 13 && stored[i]?.Variable is not { Sensitive: true, DataType: 13 })
+                throw RowRefusal.Value(i + 1, $"{ns}::{trimmedName}", "A masked variable cannot change to Object. Add an Object variable instead.");
             if (!item.Sensitive || item.ClearSecret || IsDrivenByExpression(item))
                 continue;
 
@@ -1307,6 +1311,16 @@ internal sealed class SavePackageVariablesHandler(SsisStudioWorkspaceState state
             {
                 foreach (var kv in prev.UnknownAttributes) variable.UnknownAttributes[kv.Key] = kv.Value;
                 variable.UnknownElements.AddRange(prev.UnknownElements);
+                // The grid edits text. A serialized Object is opaque and never travels in the row DTO.
+                if (item.DataType == 13 && prev.DataType == 13 && prev.Sensitive == item.Sensitive)
+                {
+                    variable.DataSubType = prev.DataSubType;
+                    if (!item.Sensitive && string.IsNullOrEmpty(item.Value) && prev.RawEncryptedElement is { } payload)
+                    {
+                        variable.RawEncryptedElement = new System.Xml.Linq.XElement(payload);
+                        foreach (var kv in prev.UnknownValueAttributes) variable.UnknownValueAttributes[kv.Key] = kv.Value;
+                    }
+                }
             }
 
             if (item.Sensitive)

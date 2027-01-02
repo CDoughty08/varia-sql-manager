@@ -2297,6 +2297,16 @@ export function deleteGraphSelection(
   }, rootScopeKey)
 }
 
+// Older packages can identify a destination by its DTSID instead of the path the canvas writes.
+function matchesConstraintTarget(siblings: readonly SsisExecutableDto[], ref: string): (pc: SsisPrecedenceConstraintDto) => boolean {
+  const key = (value: string) => value.trim().toLowerCase()
+  const target = key(ref)
+  const keys = (task: SsisExecutableDto) => [task.refId, task.id, task.dtsId, task.dtsId.replace(/^\{|\}$/g, ''), task.objectName].filter(Boolean).map(key)
+  const task = siblings.find(node => keys(node).includes(target))
+  const aliases = new Set(task ? keys(task) : [target])
+  return pc => aliases.has(key(pc.toRefId))
+}
+
 /**
  * Adds a Precedence Constraint between two sibling executables in the same scope (root or same container).
  * Refuses self-loops, cross-container edges, or duplicate `(from, to)` edges.
@@ -2335,7 +2345,7 @@ export function addPrecedenceConstraint(
       toRefId: toRef,
       value,
       evalOp: 'Constraint',
-      logicalAnd: true,
+      logicalAnd: constraints.find(matchesConstraintTarget(siblings, toRef))?.logicalAnd ?? true,
       disabled: false
     }
     return [...constraints, created]
@@ -2379,27 +2389,14 @@ export function updatePrecedenceConstraint(
   constraintId: string,
   patch: ConstraintPatch
 ): GraphScopeState {
-  const apply = (list: readonly SsisPrecedenceConstraintDto[]): readonly SsisPrecedenceConstraintDto[] =>
-    list.map(pc => pc.id !== constraintId ? pc : {
-      ...pc,
-      ...(patch.value !== undefined ? { value: patch.value } : {}),
-      ...(patch.evalOp !== undefined ? { evalOp: patch.evalOp } : {}),
-      ...(patch.expression !== undefined ? { expression: patch.expression } : {}),
-      ...(patch.logicalAnd !== undefined ? { logicalAnd: patch.logicalAnd } : {}),
-      ...(patch.disabled !== undefined ? { disabled: patch.disabled } : {})
-    })
-
-  const visitExecs = (list: readonly SsisExecutableDto[]): readonly SsisExecutableDto[] => list.map(exec => ({
-    ...exec,
-    precedenceConstraints: apply(exec.precedenceConstraints),
-    executables: visitExecs(exec.executables)
+  return editConstraintInScope(state, constraintId, pc => ({
+    ...pc,
+    ...(patch.value !== undefined ? { value: patch.value } : {}),
+    ...(patch.evalOp !== undefined ? { evalOp: patch.evalOp } : {}),
+    ...(patch.expression !== undefined ? { expression: patch.expression } : {}),
+    ...(patch.logicalAnd !== undefined ? { logicalAnd: patch.logicalAnd } : {}),
+    ...(patch.disabled !== undefined ? { disabled: patch.disabled } : {})
   }))
-
-  return {
-    ...state,
-    executables: visitExecs(state.executables),
-    precedenceConstraints: apply(state.precedenceConstraints)
-  }
 }
 
 /** Replaces an edited executable in the graph scope (re-keying RefId & constraints via renameExecutable when objectName changed). */
@@ -2445,20 +2442,34 @@ export function replaceConstraintInScope(
   state: GraphScopeState,
   updated: SsisPrecedenceConstraintDto
 ): GraphScopeState {
-  const apply = (list: readonly SsisPrecedenceConstraintDto[]): readonly SsisPrecedenceConstraintDto[] =>
-    list.map(pc => pc.id === updated.id ? updated : pc)
+  return editConstraintInScope(state, updated.id, () => updated)
+}
+
+// The dialog, Properties and context menu push one history entry for this whole mutation.
+// Only LogicalAnd belongs to the destination. Each line keeps its own outcome and expression.
+function editConstraintInScope(
+  state: GraphScopeState,
+  id: string,
+  edit: (pc: SsisPrecedenceConstraintDto) => SsisPrecedenceConstraintDto
+): GraphScopeState {
+  const apply = (scope: Pick<GraphScopeState, 'executables' | 'precedenceConstraints'>): readonly SsisPrecedenceConstraintDto[] => {
+    const current = scope.precedenceConstraints.find(pc => pc.id === id)
+    if (!current) return scope.precedenceConstraints
+    const updated = edit(current)
+    const sameTarget = matchesConstraintTarget(scope.executables, updated.toRefId)
+    return scope.precedenceConstraints.map(pc => {
+      if (pc === current) return updated
+      return sameTarget(pc) && pc.logicalAnd !== updated.logicalAnd ? { ...pc, logicalAnd: updated.logicalAnd } : pc
+    })
+  }
 
   const visitExecs = (list: readonly SsisExecutableDto[]): readonly SsisExecutableDto[] => list.map(exec => ({
     ...exec,
-    precedenceConstraints: apply(exec.precedenceConstraints),
+    precedenceConstraints: apply(exec),
     executables: visitExecs(exec.executables)
   }))
 
-  return {
-    ...state,
-    executables: visitExecs(state.executables),
-    precedenceConstraints: apply(state.precedenceConstraints)
-  }
+  return { ...state, executables: visitExecs(state.executables), precedenceConstraints: apply(state) }
 }
 
 /**

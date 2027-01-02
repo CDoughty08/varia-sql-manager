@@ -124,9 +124,9 @@ Connect, Tools › Options, Help › About, and SSIS Studio editors/dialogs (`ss
   app's window.
   A window torn down without its `pagehide` (by the OS, or a crash) is noticed within a second,
   as a popout's is.
-  If you close the main window or quit while Options has unsaved changes, Varia brings Options forward.
-  Choose **Keep Editing** to cancel shutdown and keep your changes, or **Discard Changes** to continue closing.
-  To save the changes, choose **Keep Editing**, then **OK**, and close the main window again.
+  If you close the main window, quit or choose **Reload Window** while Options has unsaved changes, Varia brings
+  Options forward. Choose **Keep Editing** to cancel the close or reload, or **Discard Changes** to continue.
+  To save the changes first, choose **Keep Editing**, then **OK**, and try again.
 - **Their own document.** Code inside a dialog reads its element's `ownerDocument` (or `windows.activeDocument()`), never
   the global `document`, and tests elements with `isElement` and `tagName` (`core/focus.ts`): `instanceof HTMLElement`
   is false for another window's elements, as in popouts.

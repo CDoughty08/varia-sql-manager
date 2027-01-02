@@ -253,6 +253,7 @@ const session = { spid: z.number().int().min(0).max(32767), login: z.string().ma
 /** EVENT bodies for a query.execute, query.executeMulti or results.remoteQuery request. */
 export const queryEventSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('session.opened'), ...session }).strict(),
+  z.object({ type: z.literal('query.stopping'), rollingBack: z.boolean(), closeId: z.uuid().optional(), spid: session.spid.optional(), targetKey: z.string().min(1).max(64).optional() }).strict(),
   z.object({ type: z.literal('resultSet.opened'), descriptor: backendDescriptorSchema }).strict(),
   z.object({ type: z.literal('resultSet.closed'), descriptor: backendDescriptorSchema }).strict(),
   // A BigQuery result switched between memory and windowed (essential): its new descriptor and revision.
