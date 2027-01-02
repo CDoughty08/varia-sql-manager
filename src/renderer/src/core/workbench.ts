@@ -1448,6 +1448,8 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   const lifetime = new AbortController()
   const reloadPins = (): ReloadPins | undefined => {
     if (!api.hotExit) return
+    // Beforeunload refreshes this checkpoint even after main's confirmation. A new draft vetoes that reload.
+    if (settings.pendingOptions) throw new Error('Options changed while reloading. Review your changes, then choose Reload Window again.')
     const restoreQueries = settings.get('environment.documents.hotExit')
     const ssisSnap = ssisStudio.getSnapshot()
     const hasOpenSsisWorkspaces = ssisSnap.workspaces.length > 0 || ssisSnap.workspace.kind !== 'none'

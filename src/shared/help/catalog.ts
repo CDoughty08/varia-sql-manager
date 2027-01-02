@@ -72,7 +72,8 @@ export const guideCatalog = {
       { id: 'editor.nextQueryTrace', context: 'queryEditor' },
       { id: 'editor.previousQueryTrace', context: 'queryEditor' },
       { id: 'editor.returnQueryTrace', context: 'queryEditor' },
-      { id: 'editor.clearQueryTrace', context: 'queryEditor' }
+      { id: 'editor.clearQueryTrace', context: 'queryEditor' },
+      { id: 'developer.reloadWindow', context: 'workbench' }
     ],
     settings: ['textEditor.queryHints.enabled', 'textEditor.queryHints.outputType.mode', 'textEditor.queryHints.nullability.mode',
       'textEditor.queryHints.appearance.hideEditing', 'textEditor.queryHints.typingPause',
