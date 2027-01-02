@@ -42,9 +42,10 @@ tooltip, which stay in place while the plan loads; a narrow pane scrolls it side
   group: out, the percentage (back to 100%), in and **Fit Batch**. Up/Down and Home/End select operators; Left/Right collapse or expand a branch, or move to the
   parent or first child. **Fit Batch** shows the whole batch at any zoom level.
 - A plan opens on the whole batch when it fits at a readable size. Otherwise it shows the selected statement
-  (or the next one with operators). If that statement still needs less than 60% zoom to fit, the view starts at its
-  root operator at 60%. **Fit Statement** uses the same rule. Use the minimap to explore the rest.
-  While a live query runs, the whole batch stays in view until you choose a statement. The plan is fitted
+  (or the next one with operators). If that statement needs less than 45% zoom to fit, the view starts at its
+  root operator at 60%. Use the minimap to explore the rest. **Fit Statement** always shows the entire statement.
+  Linked comparisons use the two statements and their roots to choose the opening view. A single live statement
+  opens the same way. A running batch with several statements stays in view until you choose a statement. The plan is fitted
   again whenever the pane changes size or the graph does, as when you collapse inputs, until you pan or zoom. From then on
   a resize keeps the zoom and what is in the middle of the view. Fit Statement or Fit Batch turns the refitting back on. A fitted statement
   is found again when statements are added or removed around it; when it is gone, the whole batch is fitted.
@@ -84,7 +85,12 @@ tooltip, which stay in place while the plan loads; a narrow pane scrolls it side
 
 Select an operator in the canvas or outline. Hover shows a compact summary. The properties pane lists the selected
 operator's facts first; the statement's are in a closed **Statement properties** section below them, whose heading counts
-the statement's warnings. With no operator selected, the pane shows the statement's facts. The properties pane shows seek ranges and
+the statement's warnings. The statement list and graph heading also show that count. The first root operator carries
+the statement warnings in the graph and outline. **Warnings only** counts each affected operator once, including a root
+with both operator and statement warnings. With no operator selected, the pane shows the statement's facts.
+When SQL Server supplies them, **Query CPU (ms)** and **Query elapsed (ms)** show the statement totals in
+`QueryTimeStats`. Expand **Waits** for the wait type, time in milliseconds and count from each retained `WaitStats`
+record (up to 64 per statement). A missing value is unavailable. The properties pane shows seek ranges and
 residual predicates, output columns, compiled/runtime parameters, memory grants, warning attributes, missing-index
 column usage, spill records, estimated execution mode, parallelism and per-thread runtime, when the plan supplies them.
 Its context menu (right-click, Shift+F10 or the context-menu key in the pane) has **Copy**, which copies facts as

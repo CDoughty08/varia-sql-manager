@@ -15,8 +15,8 @@ import {
 } from '../core/pixi-canvas'
 import type { LabelPool } from './labels'
 import { uiFontFamily } from '../fonts'
-import { SpatialIndex, card, fit, fitStatement, fittedIndex, intersects, namedOperatorScale, openingFit, resizeCamera, revealOperator, sameFit, viewport, zoomAt, type PlanCamera, type PlanLayout, type PlacedNode, type PlacedEdge, type Rect } from './geometry'
-import { allOperatorCosts, batchStatementCostShares, formatCostPercent, type OperatorCostInfo } from './diagnostics'
+import { SpatialIndex, card, fit, fitStatement, fittedIndex, intersects, namedOperatorScale, openingFit, resizeCamera, revealOperator, sameFit, viewport, zoomAt, type PlanCamera, type PlanLayout, type PlacedNode, type PlacedEdge, type Rect, type StatementArea } from './geometry'
+import { allOperatorCosts, batchStatementCostShares, formatCostPercent, statementWarningLabel, type OperatorCostInfo } from './diagnostics'
 import { operatorIcon, rowFlow, rowFlowMetrics } from './presentation'
 
 export interface CanvasColors { background: string; card: string; text: string; muted: string; border: string; accent: string; warning: string; overview: string }
@@ -27,7 +27,7 @@ export interface CanvasOptions {
   root: HTMLElement; statements: readonly PlanStatement[]; layout: PlanLayout; camera?: PlanCamera; colors: CanvasColors
   select(id: string): void
   /** What a plan opens on when its whole batch would be unreadable (openingFit). Undefined: the batch all the same. */
-  openingTarget?(): Rect | undefined
+  openingTarget?(): StatementArea | undefined
   /** `resized`: the pane's size or a new layout moved the camera, not the person. */
   cameraChanged(camera: PlanCamera, resized?: true): void; failed(): void
   /** The graph is on screen for the first time. */
@@ -243,7 +243,7 @@ export class PlanCanvas {
   /** The first measurement recomputes the fit. An explicit camera or a queued operator reveal takes precedence. */
   private moveCamera(camera: PlanCamera, notify = true, resized?: true): boolean {
     if (![camera.x, camera.y, camera.scale].every(Number.isFinite) || camera.scale <= 0) return false
-    if (this.camera.x === camera.x && this.camera.y === camera.y && this.camera.scale === camera.scale && sameFit(this.camera.fitted, camera.fitted)) return true
+    if (this.camera.x === camera.x && this.camera.y === camera.y && this.camera.linkedY === camera.linkedY && this.camera.scale === camera.scale && sameFit(this.camera.fitted, camera.fitted)) return true
     this.dismissHover()
     this.camera = { ...camera, scale: Math.max(0.00001, Math.min(3, camera.scale)) }
     if (notify) { if (resized) this.options.cameraChanged({ ...this.camera }, resized); else this.options.cameraChanged({ ...this.camera }) }
@@ -305,7 +305,12 @@ export class PlanCanvas {
   }
   private fitTo(statement?: number, resized?: true): void {
     const entry = statement === undefined ? undefined : this.options.statements[statement], bounds = statement === undefined ? undefined : this.options.layout.statements[statement]
-    const camera = bounds ? fitStatement(bounds, this.width, this.height) : fit(this.options.layout.bounds, this.width, this.height)
+    let camera = bounds ? fitStatement(bounds, this.width, this.height) : fit(this.options.layout.bounds, this.width, this.height)
+    if (bounds && this.options.minimap && this.overviewState(viewport(camera, this.width, this.height)) === 'shown') {
+      const map = this.minimapPlace, { x, y, scale } = camera
+      if (intersects(map, { x: x + bounds.x * scale, y: y + bounds.y * scale, width: bounds.width * scale, height: bounds.height * scale }))
+        camera = fitStatement(bounds, map.x, this.height)
+    }
     this.moveCamera({ ...camera, fitted: entry && bounds ? { id: entry.id, text: entry.text } : 'batch' }, true, resized)
   }
   private fitOpening(resized?: true): void {
@@ -854,7 +859,8 @@ export class PlanCanvas {
         if (!statement) continue
         const share = this.statementShares.get(statement.id)
         const sharePart = share !== undefined ? (section.width >= 280 ? ` · Est. ${formatCostPercent(share, true)} of batch` : ` · Est. ${formatCostPercent(share, true)}`) : ''
-        const heading = `Statement ${section.index + 1}${sharePart} · ${statement.type} · ${statement.nodes.length} ${statement.nodes.length === 1 ? 'operator' : 'operators'}`
+        const warning = statementWarningLabel(statement)
+        const heading = `Statement ${section.index + 1}${warning && ' · ' + warning}${sharePart} · ${statement.type} · ${statement.nodes.length} ${statement.nodes.length === 1 ? 'operator' : 'operators'}`
         label('section:' + statement.id, this.fitLabel(heading, section.width - 20, this.mutedStyle), section.x + 10, section.y + 7, true)
       }
     }

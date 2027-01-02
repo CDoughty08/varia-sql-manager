@@ -16,6 +16,8 @@ export const operatorDiagnosticsSchema = z.object({
 }).strict()
 const statementDiagnosticsSchema = z.object({
   degreeOfParallelism: number, memoryGrant: properties, warnings: z.array(detail).max(64),
+  cpuMs: number.optional(), elapsedMs: number.optional(),
+  waits: z.array(z.object({ waitType: text, waitTimeMs: number, waitCount: number }).strict()).max(64).optional(),
   parameters: z.array(z.object({ name: text, dataType: text, compiledValue: text.nullable().default(null), runtimeValue: text.nullable().default(null) }).strict()).max(64),
   missingIndexes: z.array(z.object({ database: text, schema: text, table: text, impact: number,
     columns: z.array(z.object({ usage: text, name: text }).strict()).max(64) }).strict()).max(64)
