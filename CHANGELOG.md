@@ -37,6 +37,8 @@
 - **Find in Solution** finds variables in Execute SQL Task parameter and result bindings. **Problems** identifies bindings that refer to a missing variable.
 - Connect now identifies an invalid BigQuery project ID in the footer and button hints before asking for a missing credential.
 - When a failed BigQuery statement leaves a transaction in doubt, **TXN (?)** stays visible in both bars. Commit and Roll Back remain available from the indicator and command palette.
+- BigQuery tabs now warn about idle transactions even when **TXN (?)** means the transaction may still be open.
+- A new BigQuery transaction starts with a fresh age and idle warning interval after an uncertain one.
 - **Edit Script…** and **F7** on a Script Task or Script Component now open its C# editor tab. If the script is already open, they bring its tab forward.
 - In SSIS Studio, **New Connection Manager** now selects the active package in the project when you choose **Package** scope and shows its name beside the scope.
 - Entering or clearing a SQL Server login keeps the Connect form in place. The standard sign-in fields fit at the default window size, and larger text can still scroll.
@@ -44,6 +46,7 @@
 - Options opens with its action buttons in reach even from a query window at the edge of a display. Dialog windows fit inside the usable area when opened or restored.
 - **Document Word Suggestions** now includes words from the current query or other open queries in the same language alongside T-SQL and GoogleSQL IntelliSense.
 - Closing the main window now asks before discarding unsaved changes in **Options**. **Keep Editing** cancels the close and keeps your changes.
+- **SQL Formatting** prevents circular profile inheritance. Choosing an invalid base keeps the previous selection and leaves the workbench open.
 - Options flags a conflict in both **Text Editor › General** and **Shortcuts › Mouse** when **Add a Cursor With** and **Open Definition in Peek Tab** use the same click. Choose different modifiers before saving.
 - **Custom Rules by Environment Tag** now accepts mixed-case categories and the `productionLike` and `destructiveOnly` presets. Options flags an invalid rule, and a malformed saved rule leaves the tag’s usual query confirmations in place.
 - The **Fonts and Colors** and **Monaco Advanced** previews now use the query editor’s ligature setting and operator colors.
@@ -98,8 +101,11 @@
 - **Connection colors** mark a custom selection with a check in Connect and in SSIS Studio’s Solution Color & Alias dialog.
 - In **Connect**, Favorites counts starred connections in folders and shows where to find them, even when the folders are collapsed.
 - In the OLE DB Destination editor, **Auto-Map by Name** skips inputs without a matching saved destination column, reports the count and stays disabled when you change the target in the open data flow.
+- The SSIS Lookup editor shows the saved **No-Match Behavior**. Applying changes keeps this setting on **Lookup Match Output** so SSIS can load the package.
 - **Refresh Metadata** asks you to save a new Data Flow or component before it reads the package. The form closes if you switch tasks or delete the selected component.
-- Repeat **Local Windows** runs in SSIS Studio start faster. Varia reuses the Windows host and its installed component list even when the project targets an SSIS version that isn’t installed.
+- Repeat **Local Windows** runs in SSIS Studio can reuse the Windows host and its installed component list for script-free packages, even when the project targets an SSIS version that isn’t installed.
+- After you edit a Script Task or Script Component, **Save and Run** on Local Windows now runs the current build and reports its result. This also applies when **Auto** selects Local Windows.
+- Changes a script makes to the Windows host’s environment, working directory, culture or web request settings no longer carry over to the next package run.
 - SSIS Studio remembers the execution target for each solution. If that runtime is unavailable when you reopen the solution, the target returns to **Auto**.
 - Reopened SSIS script tabs show their current task or component name and restore the settings, promotion and wrapper actions when the same script is still attached.
 - **Closing a running package tab** in SSIS Studio now asks whether to stop the package, keep it running or cancel. You can see which packages are running and stop them from Solution Explorer, even with their tabs closed.

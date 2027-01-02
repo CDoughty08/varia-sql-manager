@@ -449,6 +449,7 @@ internal static class DataFlowDtoMapper
                 RefId: string.IsNullOrWhiteSpace(o.RefId) ? null : o.RefId,
                 SynchronousInputId: o.SynchronousInputId,
                 ExclusionGroup: o.ExclusionGroup,
+                ErrorRowDisposition: o.UnknownAttributes.GetValueOrDefault("errorRowDisposition"),
                 Properties: ExtractNestedProperties(o.UnknownElements),
                 OutputColumns: o.OutputColumns.Select(MapColumnDetailDto).ToList(),
                 ExternalMetadataColumns: o.ExternalMetadataColumns.Select(MapColumnDetailDto).ToList())).ToList();
@@ -858,6 +859,7 @@ internal sealed class SaveDataFlowHandler(SsisStudioWorkspaceState state) : ISsi
                     SsisStudioLimits.RequireBounded(o.Name, "output.name", SsisDataFlowLimits.MaxNameChars);
                     if (o.RefId is not null) SsisStudioLimits.RequireBounded(o.RefId, "output.refId", SsisDataFlowLimits.MaxRefIdChars, allowEmpty: true);
                     if (o.SynchronousInputId is not null) SsisStudioLimits.RequireBounded(o.SynchronousInputId, "output.synchronousInputId", SsisDataFlowLimits.MaxRefIdChars, allowEmpty: true);
+                    if (o.ErrorRowDisposition is not null) SsisStudioLimits.RequireBounded(o.ErrorRowDisposition, "output.errorRowDisposition", 64, allowEmpty: true);
                     return new DataFlowOutputDetailEdit(
                         o.Id,
                         o.Name,
@@ -867,7 +869,8 @@ internal sealed class SaveDataFlowHandler(SsisStudioWorkspaceState state) : ISsi
                         o.ExclusionGroup,
                         o.Properties is not null ? MapPropertyEdits(o.Properties) : null,
                         MapColumnDetailEdits(o.OutputColumns),
-                        MapColumnDetailEdits(o.ExternalMetadataColumns));
+                        MapColumnDetailEdits(o.ExternalMetadataColumns),
+                        o.ErrorRowDisposition);
                 }).ToList();
             }
 

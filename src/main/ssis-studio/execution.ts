@@ -449,6 +449,11 @@ export class SsisExecutionService {
     const packagePassword = target.projectId ? this.deps.session.getUnlockedProjectPassword?.(target.projectId) : undefined
     using batch = await this.deps.compileScripts?.(target, activeProvider?.kind ?? 'localWindows')
     const compiledScripts = batch?.scripts ?? []
+    // The backend also sees embedded scripts, project children and opaque packages, which
+    // do not necessarily produce a compiled script reference for the entry package. Reuse
+    // the Windows host only when the backend explicitly classified the snapshot as safe.
+    const isolateWindowsHost = (snapshot: { readonly requiresIsolatedWindowsHost?: boolean }) =>
+      isLocalWindows && (compiledScripts.length > 0 || snapshot.requiresIsolatedWindowsHost !== false)
     const targetBand = targetBandFor(batch?.targetServerVersion ?? target.targetServerVersion)
     assertCurrent()
 
@@ -486,6 +491,7 @@ export class SsisExecutionService {
             packageId: target.packageId,
             packageName,
             kind: 'project',
+            isolateWindowsHost: isolateWindowsHost(streamMeta),
             scope: input.scope,
             targetBand,
             ispacBytes,
@@ -526,6 +532,7 @@ export class SsisExecutionService {
       packageId: target.packageId,
       packageName: readRes.packageName,
       kind: 'package',
+      isolateWindowsHost: isolateWindowsHost(readRes),
       scope: input.scope,
       targetBand,
       packageXml: readRes.packageXml,
