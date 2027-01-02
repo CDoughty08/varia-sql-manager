@@ -1,3 +1,4 @@
+using System.Reflection;
 using System.Reflection.Metadata;
 using System.Reflection.PortableExecutable;
 using System.Text;
@@ -899,6 +900,13 @@ public static class TierAProjectStager
             compileGroup.Add(new XElement("Compile", new XAttribute("Include", path.Replace('/', '\\'))));
         }
         root.Add(compileGroup);
+
+        // The same fixed names are embedded as metadata in ScriptLangHost. VSTA HintPath
+        // values and MSBuild expressions never become part of this project.
+        var frameworkReferences = typeof(TierAProjectStager).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
+            .Single(m => m.Key == "TierAFramework").Value!.Split(';', StringSplitOptions.RemoveEmptyEntries);
+        root.Add(new XElement("ItemGroup", frameworkReferences.Select(name =>
+            new XElement("Reference", new XAttribute("Include", name), new XElement("Private", "false")))));
 
         // Explicit SSIS reference assemblies (Private=false so Microsoft.SqlServer.* runtime assemblies are never bundled).
         if (ssisReferences.Count > 0)
