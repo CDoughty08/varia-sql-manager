@@ -123,6 +123,7 @@ internal static class DataViewerTapChecks
         CheckEncryptAllPackageFailClosedAndDecryptReserialize(check);
         CheckDynamicPipelineComponentAndBufferLookup(check);
         CheckDtsEventsBridgeAliasAndLoopIterations(check);
+        CheckNativePathTotals(check);
         CheckDeadlockProofBackpressureAndBounds(check);
         CheckSensitiveWireChunkingAndProtocolZeroing(check);
         CheckViewerControlHandler(check);
@@ -212,6 +213,9 @@ internal static class DataViewerTapChecks
 
         // 1. Clean ServerStorage .ispac splices target .dtsx entry strictly in memory while preserving siblings.
         var cleanIspac = BuildIspac("5", Format8NestedSortedPackageXml);
+        var pathIndex = DataViewerTapInjector.ReadPipelinePaths(null, cleanIspac, cleanIspac.Length, "SalesPipeline.dtsx");
+        check(pathIndex.ToDestination("33333333-3333-3333-3333-333333333333", null, null, "Merge Join Dest")?.Id
+            == @"Package\Batch Loop\Load Orders.Paths[OLE DB Source Output]", "The project stream resolves the original path in the selected package");
         var spec = new DataViewerTapSpec("dv-proj", "{33333333-3333-3333-3333-333333333333}", @"Package\Batch Loop\Load Orders.Paths[OLE DB Source Output]", "OLE DB Source Output");
         var (patchedBytes, result) = DataViewerTapInjector.InjectIntoProjectArchive(cleanIspac, cleanIspac.Length, "SalesPipeline.dtsx", new[] { spec }, "TapType, Asm");
         try
@@ -421,6 +425,97 @@ internal static class DataViewerTapChecks
         }
     }
 
+    private static void CheckNativePathTotals(Action<bool, string> check)
+    {
+        var events = new List<Dictionary<string, object?>>();
+        var droppedFinal = false;
+        using var batcher = new ExecutionEventBatcher("native", (value, droppable) =>
+        {
+            if (value is not Dictionary<string, object?> map) return;
+            events.Add(map);
+            if (droppable && (string?)map["type"] == "execution.rowCounts") droppedFinal = true;
+        }, flushIntervalMs: 0);
+        List<Dictionary<string, object?>> Items(string kind, string key) => events
+            .Where(e => (string?)e["type"] == kind)
+            .SelectMany(e => ((System.Collections.IEnumerable)e[key]!).Cast<Dictionary<string, object?>>()).ToList();
+
+        const string flow = "Load Orders";
+        const string path = @"Package\Batch Loop\Load Orders.Paths[OLE DB Source Output]";
+        var paths = DataViewerTapInjector.ReadPipelinePaths(Format8NestedSortedPackageXml, Array.Empty<byte>(), 0, null);
+        var bridge = new DtsEventsBridge(batcher, () => false, paths: paths);
+        var task = new { ID = "{33333333-3333-3333-3333-333333333333}", Name = flow, CreationName = "Microsoft.Pipeline" };
+        void Wrote(int code, string rows) => bridge.Invoke("OnInformation", new object?[] {
+            task, code, "SSIS.Pipeline", $"\"Merge Join Dest\" wrote {rows} rows.", "", 0, "", true });
+        // SSIS 17 supplied this eight-field layout, and only reported the first buffer.
+        object?[] notification = { task, "OnPipelineRowsSent", "", new object[] {
+            new object(), 69, "OLE DB Source Output", 2, "Merge Join Dest", 3, "OLE DB Destination Input", 10000
+        }, "SSIS.Pipeline", false };
+        bridge.Invoke("OnPreExecute", new object?[] { task, true });
+        bridge.Invoke("OnCustomEvent", notification);
+        Wrote(0, "1234"); // A script's own text is not a pipeline counter.
+        batcher.Flush(true);
+        check(notification[5] is true && !Items("execution.rowCounts", "updates").Any()
+            && Items("execution.log", "entries").All(e => (string?)e["source"] != "69" && !e.ContainsKey("rows")),
+            "SSIS 17 path, component and input IDs and first buffer never appear as a row total");
+
+        Wrote(0x4004300B, "300,000");
+        bridge.Invoke("OnPostExecute", new object?[] { task, true });
+        batcher.Flush(false);
+        check(!droppedFinal, "A timer flush cannot mark a final row count as droppable");
+        var update = Items("execution.rowCounts", "updates").SingleOrDefault();
+        check(update is not null && (long?)update["rows"] == 300_000 && (string?)update["pathId"] == path
+            && (string?)update["sourceName"] == "Sorted Source" && (string?)update["destName"] == "Merge Join Dest",
+            "The final Windows destination count resolves to the package path and named components");
+        check(Items("execution.log", "entries").Any(e => (string?)e["source"] == "Merge Join Dest"
+                && e.TryGetValue("rows", out var rows) && (long?)rows == 300_000)
+            && bridge.GetPerformanceOutcome().Spans.Single().RowsProcessed == 300_000,
+            "Output and Timeline use the final 300,000 rows even when the only notification contained 10,000");
+
+        events.Clear();
+        var injected = DataViewerTapInjector.InjectIntoPackageXml(Format8NestedSortedPackageXml,
+            new[] { new DataViewerTapSpec("count", task.ID, path, "OLE DB Source Output") }, "TestType, TestAssembly").Taps.Single();
+        var viewerBridge = new DtsEventsBridge(batcher, () => false, paths: paths);
+        using var viewer = new DataViewerSession("native", new DataViewerTapSpec("count", task.ID, path, "OLE DB Source Output"),
+            new DataViewerBudgetTracker(), CancellationToken.None, (_, _, _) => { }, maxRows: 1);
+        viewer.CompletedPathRows = rows => viewerBridge.ReportCompletedTap(injected, rows);
+        viewer.OnPreExecute(new[] { new DataViewerColumnMeta("Id", "1", "DT_I4", 0) }, 0);
+        viewer.OnBufferRows(new[] { new string?[] { "1" }, new string?[] { "2" } }, endOfRowset: false);
+        for (var i = 0; i < 29; i++) viewer.OnCappedBuffer(10_000, endOfRowset: false);
+        batcher.Flush(true);
+        check(viewer.IsSamplingCapped && !Items("execution.rowCounts", "updates").Any(),
+            "A partial viewer sample is not published as a completed path");
+        viewer.OnCappedBuffer(9_998, endOfRowset: true);
+        batcher.Flush(true);
+        var sampled = Items("execution.rowCounts", "updates").SingleOrDefault();
+        check(sampled is not null && (long?)sampled["rows"] == 300_000 && (string?)sampled["pathId"] == path
+            && (bool?)sampled["active"] == false && viewer.RowsSampled == 1,
+            "The viewer counts every buffer through end of rowset, independently of the sample limit");
+
+        events.Clear();
+        bridge.Invoke("OnCustomEvent", notification);
+        Wrote(0x4004300B, "0");
+        batcher.Flush(true);
+        check(!Items("execution.rowCounts", "updates").Any(),
+            "A destination's written count cannot label a path that carried a larger buffer");
+
+        events.Clear();
+        Wrote(0x4004300B, "3000000000");
+        batcher.Flush(true);
+        check((long?)Items("execution.rowCounts", "updates").SingleOrDefault()?["rows"] == 3_000_300_000L,
+            "Loop totals crossing the signed 32-bit boundary remain exact");
+
+        var ambiguous = new PipelinePaths();
+        ambiguous.AddFlow(task.ID, null, flow, new[] {
+            new PipelinePath("A", "A", "Source A", "Merge", "left"), new PipelinePath("B", "B", "Source B", "Merge", "right"),
+            new PipelinePath("C", "C", "Source C", "Redirect", "input"), new PipelinePath("D", "D", "Redirect", "Failures", "errors")
+        });
+        check(ambiguous.ToDestination(task.ID, null, flow, "Merge") is null
+            && paths.ToDestination("other", null, flow, "Merge Join Dest") is null,
+            "Neither multiple inputs nor another package's same-named task can claim the component total");
+        check(ambiguous.ToDestination(task.ID, null, flow, "Redirect") is null,
+            "A destination writing an error path cannot supply its incoming path's row total");
+    }
+
     private static void CheckDtsEventsBridgeAliasAndLoopIterations(Action<bool, string> check)
     {
         var events = new List<Dictionary<string, object?>>();
@@ -456,12 +551,15 @@ internal static class DataViewerTapChecks
         bridge.Invoke("OnCustomEvent", new object?[] { "DFT", "OnPipelineRowsSent", "", downstreamArgs, "DFT", fireAgain });
 
         // 3. Synthetic OnInformation "VariaTap_1" wrote 500 rows is SUPPRESSED.
-        bridge.Invoke("OnInformation", new object?[] { "DFT", 0, "DFT", "\"VariaTap_1\" wrote 500 rows.", "", 0, "", fireAgain });
+        bridge.Invoke("OnInformation", new object?[] { "DFT", 0x4004300B, "DFT", "\"VariaTap_1\" wrote 500 rows.", "", 0, "", fireAgain });
 
         batcher.FlushFinal();
 
         var rowEvents = events.Where(e => (string?)e["type"] == "execution.rowCounts").ToList();
-        check(rowEvents.Count == 1, "Suppressed duplicate Source->Tap hop and synthetic VariaTap_1 info row message");
+        check(rowEvents.Count == 1 && events.Where(e => (string?)e["type"] == "execution.log")
+            .SelectMany(e => ((System.Collections.IEnumerable)e["entries"]!).Cast<Dictionary<string, object?>>())
+            .All(e => !((string)e["message"]!).Contains("VariaTap_1")),
+            "Suppressed duplicate Source->Tap hop and synthetic VariaTap_1 info row message");
         var updates = rowEvents[0]["updates"] as List<object?>;
         check(updates is not null && updates.Count == 1, "Emitted exactly 1 remapped path row update");
         var u0 = updates![0] as Dictionary<string, object?>;
