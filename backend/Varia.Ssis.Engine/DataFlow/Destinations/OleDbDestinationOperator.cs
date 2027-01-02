@@ -5,6 +5,7 @@ using System.Data.SqlTypes;
 using System.Threading.Channels;
 using Microsoft.Data.SqlClient;
 using Varia.Ssis.Core;
+using Varia.Ssis.Core.DataFlow;
 using Varia.Ssis.Engine.ControlFlow;
 using Varia.Ssis.Engine.DataFlow.Sources;
 
@@ -486,7 +487,6 @@ public sealed class OleDbDestinationOperator : IPipelineOperator
         var hints = new List<(string ColumnName, SortOrder Order)>();
         if (string.IsNullOrWhiteSpace(raw)) return (options, hints);
 
-        var seenCols = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var parsedOrderClause = false;
         foreach (var token in SplitTopLevelCommaTokens(raw))
         {
@@ -523,10 +523,8 @@ public sealed class OleDbDestinationOperator : IPipelineOperator
                     {
                         break;
                     }
-                    if (seenCols.Add(colName))
-                    {
-                        hints.Add((colName, sortOrder));
-                    }
+                    // Deduplicate after mapping, since ID and id may be two different sort keys.
+                    hints.Add((colName, sortOrder));
                 }
             }
         }
@@ -534,19 +532,21 @@ public sealed class OleDbDestinationOperator : IPipelineOperator
         return (options, hints);
     }
 
-    private static IReadOnlyList<(string ColumnName, SortOrder Order)> ResolveOrderHintsCasing(
+    internal static IReadOnlyList<(string ColumnName, SortOrder Order)> ResolveOrderHintsCasing(
         List<(string ColumnName, SortOrder Order)> hints,
         List<(string SourceColumn, string DestinationColumn, int InputOrdinal)> mappings)
     {
         if (hints.Count == 0) return [];
-        var destByLower = new Dictionary<string, string>(mappings.Count, StringComparer.OrdinalIgnoreCase);
+        var exact = new Dictionary<string, string>(mappings.Count, StringComparer.Ordinal);
         for (var i = 0; i < mappings.Count; i++)
         {
             var rawDest = mappings[i].DestinationColumn;
             var normalized = UnbracketColumnName(rawDest);
-            destByLower.TryAdd(rawDest, rawDest);
-            destByLower.TryAdd(normalized, rawDest);
+            exact.TryAdd(rawDest, normalized);
+            exact.TryAdd(normalized, normalized);
         }
+        var folded = exact.ToLookup(pair => pair.Key, pair => pair.Value, StringComparer.OrdinalIgnoreCase);
+        var seen = new HashSet<string>(StringComparer.Ordinal);
 
         // Only emit the longest contiguous mapped prefix of ColumnOrderHints: skipping a leading/interior unmapped
         // column (e.g., an excluded IDENTITY column) would claim the stream is sorted by trailing columns alone.
@@ -555,8 +555,13 @@ public sealed class OleDbDestinationOperator : IPipelineOperator
         {
             var (col, ord) = hints[i];
             if (col.Length == 0 || col.Length > 128 || HasControlChar(col)) break;
-            if (!destByLower.TryGetValue(col, out var mapped)) break;
-            resolved.Add((UnbracketColumnName(mapped), ord));
+            if (!exact.TryGetValue(col, out var mapped))
+            {
+                var candidates = folded[col];
+                if (candidates.Count() != 1) break;
+                mapped = candidates.Single();
+            }
+            if (seen.Add(mapped)) resolved.Add((mapped, ord));
         }
         return resolved;
     }
@@ -791,31 +796,27 @@ public sealed class OleDbDestinationOperator : IPipelineOperator
 
         if (inputDef is not null && inputDef.InputColumns.Count > 0)
         {
-            var extById = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var ext in inputDef.ExternalMetadataColumns)
-            {
-                if (!string.IsNullOrWhiteSpace(ext.Id)) extById.TryAdd(ext.Id, ext.Name);
-                if (!string.IsNullOrWhiteSpace(ext.RefId)) extById.TryAdd(ext.RefId, ext.Name);
-            }
+            var extById = new ExternalColumnIndex(inputDef.ExternalMetadataColumns);
 
             foreach (var ic in inputDef.InputColumns)
             {
+                // Check even stale inputs before the fallback that maps every source column by name.
+                DtsxPipelineColumn? target = null;
+                if (!string.IsNullOrWhiteSpace(ic.ExternalMetadataColumnId))
+                {
+                    target = extById.Resolve(ic.ExternalMetadataColumnId, out var ambiguous);
+                    if (ambiguous)
+                        throw new SsisEngineException(SsisEngineErrorCodes.DataFlowFailed,
+                            $"OLE DB Destination has an ambiguous column mapping for '{ic.CachedName ?? ic.Name}'. Check Column Mappings before running again.");
+                }
+
                 if (!inputSchema.TryResolveOrdinal(ic.LineageId, ic.CachedName ?? ic.Name, out var inOrd))
                 {
                     continue;
                 }
 
                 var srcCol = inputSchema[inOrd].Name;
-                string? destCol = null;
-                if (!string.IsNullOrWhiteSpace(ic.ExternalMetadataColumnId)
-                    && extById.TryGetValue(ic.ExternalMetadataColumnId!, out var mappedDest))
-                {
-                    destCol = mappedDest;
-                }
-                else
-                {
-                    destCol = !string.IsNullOrWhiteSpace(ic.Name) ? ic.Name : srcCol;
-                }
+                var destCol = target?.Name ?? (!string.IsNullOrWhiteSpace(ic.Name) ? ic.Name : srcCol);
 
                 if (!string.IsNullOrWhiteSpace(destCol))
                 {

@@ -22,6 +22,7 @@ internal static class SsisLineageChecks
         CheckSharedColumnFlow(check);
         CheckPipelineEditorPreservesUnknownXml(check);
         CheckDestinationColumnIdentity(check);
+        CheckDestinationLineageIdentity(check);
         CheckNativeDataFlowMetadata(check);
         CheckAdoNetToolboxMetadata(check);
         await CheckLoadSaveAndCleanGitIsolationAsync(check, json);
@@ -408,6 +409,27 @@ internal static class SsisLineageChecks
             "Unknown component XML attribute preserved verbatim across round-trip");
         check(serialized.Contains("OLE DB Source Customers", StringComparison.Ordinal), "Renamed component persisted in XML");
         check(serialized.Contains("Microsoft.RowCount", StringComparison.Ordinal), "Added component persisted in XML");
+    }
+
+    private static void CheckDestinationLineageIdentity(Action<bool, string> check)
+    {
+        var flow = DtsxSerializer.Parse(BuildRichPipelinePackageXml()).Executables.Single().DataFlow!;
+        var input = flow.Components.Single(c => c.Id == "5").Inputs.Single();
+        var mapped = input.InputColumns.Single(c => c.LineageId == "10");
+        var prefix = input.RefId + ".ExternalColumns";
+        input.ExternalMetadataColumns.Insert(0, new() { RefId = prefix + "[ID]", Name = "ID", DataType = "bool" });
+        var target = input.ExternalMetadataColumns.Single(c => c.Id == "5501");
+        target.RefId = prefix + "[id]";
+        target.Name = "id";
+        mapped.ExternalMetadataColumnId = target.RefId;
+        var trace = DataFlowLineageEngine.Analyze(flow).TracesByLineageId["10"];
+        check(trace.Hops.Any(h => h.ComponentName == "OLE DB Destination" && h.ExternalColumnName == "id"),
+            "UI-707: lineage follows the exact destination reference even when ID precedes id");
+        mapped.ExternalMetadataColumnId = prefix + "[Id]";
+        var graph = DataFlowLineageEngine.Analyze(flow);
+        check(graph.Diagnostics.Any(d => d.Code == "MISSING_EXTERNAL_COLUMN" && d.LineageId == "10" && d.Message.Contains("ambiguous", StringComparison.OrdinalIgnoreCase))
+            && !graph.TracesByLineageId["10"].Hops.Any(h => h.ComponentName == "OLE DB Destination" && h.ExternalColumnName is not null),
+            "UI-707: lineage warns about an ambiguous destination reference without guessing the target");
     }
 
     private static void CheckDestinationColumnIdentity(Action<bool, string> check)

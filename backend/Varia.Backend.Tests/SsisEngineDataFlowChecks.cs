@@ -39,6 +39,7 @@ internal static class SsisEngineDataFlowChecks
     {
         await CheckNullSplitAsync(check);
         await CheckNumericBulkReaderAsync(check);
+        CheckOleDbDestinationMappingIdentity(check);
         await CheckOleDbDestinationConversionsAsync(check);
         CheckOleDbDestinationTypePairs(check);
         CheckLineageIdExpressions(check);
@@ -3654,6 +3655,65 @@ internal static class SsisEngineDataFlowChecks
         return (channel, config, batch);
     }
 
+    private static void CheckOleDbDestinationMappingIdentity(Action<bool, string> check)
+    {
+        var schema = new PipelineSchema([new PipelineColumnDef(0, "Source", "1", 1, SsisDataType.Bool)]);
+        const string prefix = @"Package\Flow\Destination.Inputs[Input].ExternalColumns";
+        var mapped = MakeCol("Source", "1", "bool", extId: prefix + "[id]");
+        var input = new DtsxComponentInput
+        {
+            InputColumns = { mapped },
+            ExternalMetadataColumns =
+            {
+                new() { Id = "10", RefId = prefix + "[ID]", Name = "ID", DataType = "bool" },
+                new() { Id = "11", RefId = prefix + "[id]", Name = "id", DataType = "i4" },
+            },
+        };
+        string Target() => OleDbDestinationOperator.BuildExplicitColumnMappings(input, schema).Single().DestinationColumn;
+        void RejectAmbiguous(string label)
+        {
+            try
+            {
+                Target();
+                check(false, label);
+            }
+            catch (SsisEngineException ex)
+            {
+                check(ex.Code == SsisEngineErrorCodes.DataFlowFailed && ex.Message.Contains("ambiguous", StringComparison.OrdinalIgnoreCase), label);
+            }
+        }
+
+        check(Target() == "id", "UI-707: exact destination id wins over the first ID before target type discovery");
+        mapped.ExternalMetadataColumnId = "11";
+        check(Target() == "id", "UI-707: numeric destination ids still bind to the saved column");
+        mapped.ExternalMetadataColumnId = prefix + "[Id]";
+        RejectAmbiguous("UI-707: ambiguous case-insensitive destination reference fails before writing");
+        mapped.LineageId = "99";
+        mapped.Name = "Removed";
+        RejectAmbiguous("UI-707: a stale input cannot bypass ambiguous destination checks through the name fallback");
+        mapped.LineageId = "1";
+        mapped.Name = "Source";
+        input.ExternalMetadataColumns.RemoveAt(0);
+        input.ExternalMetadataColumns[0].Id = prefix + "[id]";
+        check(Target() == "id", "UI-707: one case-insensitive destination match is valid even when id and refId coincide");
+        input.ExternalMetadataColumns[0].Id = "11";
+        input.ExternalMetadataColumns.Add(new() { Id = prefix + "[id]", Name = "Other" });
+        mapped.ExternalMetadataColumnId = prefix + "[id]";
+        RejectAmbiguous("UI-707: a duplicate exact id across two columns cannot redirect a mapping");
+        mapped.ExternalMetadataColumnId = null;
+        check(Target() == "Source", "UI-707: an input without a destination id still maps by name");
+
+        static IReadOnlyList<(string ColumnName, SortOrder Order)> Hints(string order) =>
+            OleDbDestinationOperator.ResolveOrderHintsCasing(OleDbDestinationOperator.ParseFastLoadOptions(order).OrderHints,
+                [("A", "ID", 0), ("B", "id", 1), ("C", "[Date]", 2)]);
+        check(Hints("ORDER([id] DESC)") is [("id", SortOrder.Descending)],
+            "UI-707: Fast Load ORDER resolves the exact lowercase destination when uppercase appears first");
+        check(Hints("ORDER(ID, id DESC, date)") is [("ID", SortOrder.Ascending), ("id", SortOrder.Descending), ("Date", SortOrder.Ascending)],
+            "UI-707: distinct case-sensitive sort keys survive parsing and an unambiguous bracketed key resolves");
+        check(Hints("ORDER(Date, Id DESC, ID)") is [("Date", SortOrder.Ascending)] && Hints("ORDER(Id, Date)").Count == 0,
+            "UI-707: ambiguous ORDER keys end the usable prefix, including when the first key is ambiguous");
+    }
+
     private static async Task CheckOleDbDestinationConversionsAsync(Action<bool, string> check)
     {
         var (channel, config, batch) = await ConversionInputAsync();
@@ -5333,8 +5393,10 @@ internal static class SsisEngineDataFlowChecks
         // 5b. OleDbDestination FastLoadOptions parses ORDER(...) hints (including multi-column, bracketed, quoted, default ASC, dedup)
         //     without splitting commas inside ORDER(...), recovers after malformed earlier tokens, and propagates canonical destination column casing.
         {
-            var (opts, hints) = OleDbDestinationOperator.ParseFastLoadOptions(
+            var (opts, parsed) = OleDbDestinationOperator.ParseFastLoadOptions(
                 "TABLOCK, ROWS_PER_BATCH=50000, ORDER([Order, Id] ASC, \"Created At\" DESC, Amount, [order, id] DESC, [Esc]]Col] ASC), CHECK_CONSTRAINTS");
+            var hints = OleDbDestinationOperator.ResolveOrderHintsCasing(parsed,
+                [("A", "Order, Id", 0), ("B", "Created At", 1), ("C", "Amount", 2), ("D", "Esc]Col", 3)]);
             var (recoveredOpts, recoveredHints) = OleDbDestinationOperator.ParseFastLoadOptions(
                 "BAD(unclosed, TABLOCK, ORDER(Id DESC)");
             var (unclosedOrderOpts, unclosedOrderHints) = OleDbDestinationOperator.ParseFastLoadOptions(
