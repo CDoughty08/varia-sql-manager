@@ -186,6 +186,31 @@ public static class IlPortabilityScanner
             ScannedBytes: scannedBytes,
             Error: message);
 
+    // A staged package has no sidecar manifest. Identify the Script SDK contract on the
+    // worker selected by Local .NET without loading code or trusting a filename alone.
+    internal static bool ReferencesTierBComponent(byte[] bytes)
+    {
+        if (bytes.Length is 0 or > MaxInspectBytes) return false;
+        try
+        {
+            using var stream = new MemoryStream(bytes, writable: false);
+            using var pe = new PEReader(stream);
+            if (!pe.HasMetadata) return false;
+            var reader = pe.GetMetadataReader();
+            foreach (var handle in reader.TypeReferences)
+            {
+                var type = reader.GetTypeReference(handle);
+                if (type.ResolutionScope.Kind != HandleKind.AssemblyReference
+                    || !reader.StringComparer.Equals(type.Namespace, "Varia.Ssis.ScriptSdk")
+                    || reader.GetString(type.Name) is not ("VariaSourceComponent`1" or "VariaTransformComponent`1" or "VariaDestinationComponent`1")) continue;
+                var assembly = reader.GetAssemblyReference((AssemblyReferenceHandle)type.ResolutionScope);
+                if (reader.StringComparer.Equals(assembly.Name, "Varia.Ssis.ScriptSdk")) return true;
+            }
+        }
+        catch (Exception ex) when (ex is BadImageFormatException or IOException or InvalidOperationException) { }
+        return false;
+    }
+
     public static IlPortabilityScanResult ScanBytes(ReadOnlyMemory<byte> peBytes, string assemblyLabel = "assembly.dll")
     {
         var label = string.IsNullOrWhiteSpace(assemblyLabel) ? "assembly.dll" : assemblyLabel;

@@ -787,6 +787,10 @@ Multi-server and Cross-Engine runs add a **Summary** view (in both Tabs and Stac
 
 ## Reading Messages
 
+If opening **TXN**, committing or rolling back reveals a lost SQL Server or BigQuery session, **Messages** opens
+with the error. **Completed** describes the earlier query. If the server could not confirm a commit, check the
+data before running the work again.
+
 The **Messages** tab holds the run's log. A query that returns results also shows its messages in a strip under
 **Results** when there is something to read beyond row counts:
 

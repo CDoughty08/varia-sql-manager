@@ -15,7 +15,6 @@ public sealed class ScriptSourceOperator : IPipelineOperator
     public async Task<long> ExecuteAsync(PipelineOperatorContext context, CancellationToken cancellationToken)
     {
         var primaryOut = context.GetPrimaryOutput();
-        if (primaryOut is null) return 0;
 
         string? tempDir = null;
         var eventSink = new BufferedSsisEventSink();
@@ -28,7 +27,10 @@ public sealed class ScriptSourceOperator : IPipelineOperator
             var connections = context.TaskContext.RuntimeState.Connections.BuildScriptDescriptors(
                 expr => context.TaskContext.RuntimeState.EvaluateStringExpression(expr, context.TaskContext.Scope));
 
-            var outSchema = primaryOut.Schema;
+            var outSchema = primaryOut?.Schema ?? context.GetOutputSchema(
+                context.Component.Outputs.FirstOrDefault(o => !o.IsErrorOut)
+                ?? throw new SsisEngineException(SsisEngineErrorCodes.DataFlowFailed,
+                    $"Script Source '{context.Component.Name}' has no output definition."));
             var outScriptSchema = outSchema.ToScriptColumnSchemas();
             var batchSize = context.ComputeBatchCapacity(outSchema);
             var compCtx = new SsisComponentContext(
@@ -46,15 +48,16 @@ public sealed class ScriptSourceOperator : IPipelineOperator
             // synchronous [MethodImpl(MethodImplOptions.NoInlining)] frame so WeakReference unload is deterministic.
             void EmitBatch(PipelineBatch batch)
             {
-                primaryOut.WriteBatchAsync(batch, cancellationToken).AsTask().GetAwaiter().GetResult();
+                primaryOut!.WriteBatchAsync(batch, cancellationToken).AsTask().GetAwaiter().GetResult();
             }
 
             cancellationToken.ThrowIfCancellationRequested();
             var rowsEmitted = await Task.Run(
-                () => ExecuteInCollectibleAlc(assemblyPath, context.Component.Name, outSchema, outScriptSchema, compCtx, EmitBatch, context.TaskContext.RuntimeState.Options.ScriptComponentUnloadHook),
+                () => ExecuteInCollectibleAlc(assemblyPath, context.Component.Name, outSchema, outScriptSchema, compCtx, primaryOut is null ? null : EmitBatch, context.TaskContext.RuntimeState.Options.ScriptComponentUnloadHook),
                 CancellationToken.None).ConfigureAwait(false);
 
             ScriptComponentHostHelper.FlushEventsAndSyncVariables(context, eventSink, variableBag, succeeded: true);
+            if (primaryOut is null) return 0;
             await primaryOut.WriteBatchAsync(new PipelineBatch(outSchema, 1) { EndOfRowset = true }, cancellationToken).ConfigureAwait(false);
             return rowsEmitted;
         }
@@ -79,7 +82,7 @@ public sealed class ScriptSourceOperator : IPipelineOperator
         PipelineSchema outSchema,
         IReadOnlyList<SsisColumnSchema> outScriptSchema,
         SsisComponentContext compCtx,
-        Action<PipelineBatch> emitBatch,
+        Action<PipelineBatch>? emitBatch,
         Action<string, WeakReference>? unloadHook)
     {
         var (compType, rowType, alc, weakRef) = ScriptComponentHostHelper.LoadComponentType(
@@ -112,7 +115,7 @@ public sealed class ScriptSourceOperator : IPipelineOperator
         PipelineSchema outSchema,
         IReadOnlyList<SsisColumnSchema> outScriptSchema,
         SsisComponentContext compCtx,
-        Action<PipelineBatch> emitBatch) where TRow : SsisRow, new()
+        Action<PipelineBatch>? emitBatch) where TRow : SsisRow, new()
     {
         if (Activator.CreateInstance(componentType) is not VariaSourceComponent<TRow> instance)
         {
@@ -131,7 +134,7 @@ public sealed class ScriptSourceOperator : IPipelineOperator
             {
                 if (rows.Count == 0) return;
                 compCtx.CancellationToken.ThrowIfCancellationRequested();
-                emitBatch(PipelineBatch.FromScriptRows(outSchema, rows));
+                emitBatch?.Invoke(PipelineBatch.FromScriptRows(outSchema, rows));
                 total += rows.Count;
             });
 
@@ -144,7 +147,7 @@ public sealed class ScriptSourceOperator : IPipelineOperator
             if (buffer.Count > 0)
             {
                 compCtx.CancellationToken.ThrowIfCancellationRequested();
-                emitBatch(PipelineBatch.FromScriptRows(outSchema, buffer.Rows));
+                emitBatch?.Invoke(PipelineBatch.FromScriptRows(outSchema, buffer.Rows));
                 total += buffer.Count;
             }
         }
