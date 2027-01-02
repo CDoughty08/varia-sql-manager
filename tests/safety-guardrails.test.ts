@@ -162,7 +162,10 @@ describe('Environment-aware safety policies & presets', () => {
     expect(resolveSafetyPolicy('QA', settings)).toEqual({ ...defaultEnvironmentSafetyPolicy('Staging'), unparsed: true })
   })
 
-  it.each(['Production=', 'Production=typo', 'Production=destructiveDdl,typo', 'Production=off,', 'Prod=off; Production=typo', 'Production=typo; Prod=off'])(
+  it.each([
+    'Production=', 'Production=typo', 'Production=destructiveDdl,typo', 'Production=off,', 'Prod=off; Production=typo', 'Production=typo; Prod=off',
+    'Production=dmlUnscoped; Production=destructiveDdl', 'Production=destructiveDdl; Prod=off', 'prod=off; Production=allWrites; PROD=off'
+  ])(
     'ignores a malformed saved override (%s) and keeps the normal environment policy', entry => {
       const settings = {
         ...defaultSafetySettings(),

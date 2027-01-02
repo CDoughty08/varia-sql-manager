@@ -97,6 +97,7 @@
 - **SQL Formatting** prevents circular profile inheritance. Choosing an invalid base keeps the previous selection and leaves the workbench open.
 - Options flags a conflict in both **Text Editor › General** and **Shortcuts › Mouse** when **Add a Cursor With** and **Open Definition in Peek Tab** use the same click. Choose different modifiers before saving.
 - **Custom Rules by Environment Tag** now accepts mixed-case categories and the `productionLike` and `destructiveOnly` presets. Options flags an invalid rule, and a malformed saved rule leaves the tag’s usual query confirmations in place.
+- Options flags repeated environment tags, including aliases such as **Production** and **Prod**. A duplicate in saved rules leaves the usual confirmations for that tag in place.
 - The **Fonts and Colors** and **Monaco Advanced** previews now use the query editor’s ligature setting and operator colors.
 - Changing **Auto-indent** now affects the next press of Enter in an open query without switching tabs.
 - Find in Solution keeps same-named SSIS packages in separate groups and shows which solution owns each group when several solutions are open.
