@@ -17,7 +17,7 @@ internal sealed record SsisPreparedMemberCascade(
 /// </summary>
 internal static class SsisProjectProtectionCascade
 {
-    private static readonly StringComparer PathComparer =
+    internal static readonly StringComparer PathComparer =
         OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
             ? StringComparer.OrdinalIgnoreCase
             : StringComparer.Ordinal;
@@ -65,10 +65,12 @@ internal static class SsisProjectProtectionCascade
         string preProjectDir,
         string? paramsPath,
         bool includeMembers,
-        CancellationToken token)
+        CancellationToken token,
+        IEnumerable<string?>? additionalPaths = null)
     {
         var lockTargets = new List<string?> { resolvedDtproj };
         if (!string.IsNullOrWhiteSpace(paramsPath)) lockTargets.Add(paramsPath);
+        if (additionalPaths is not null) lockTargets.AddRange(additionalPaths);
 
         if (includeMembers)
         {
@@ -110,6 +112,8 @@ internal static class SsisProjectProtectionCascade
                     fileLock = await state.AcquireFileLocksAsync(updatedTargets, token).ConfigureAwait(false);
                     (project, canonicalProjectDir, password, needsPassword, locked) = SsisStudioExpressionHelpers.LoadProjectContext(
                         state, sessionId, rootPath, projectPath, projectKey);
+                    if (!locked && EnumerateProjectMemberLockPaths(project, canonicalProjectDir).Any(path => !currentSet.Contains(path)))
+                        throw new RequestException("INVALID_PARAMS", "Project membership changed during the save. Try again.");
                 }
             }
 
@@ -829,6 +833,7 @@ internal sealed class SavePackagePropertiesHandler(SsisStudioWorkspaceState stat
         }
 
         var saveMode = args.CleanGitMode == true ? DtsxSaveMode.CleanGit : DtsxSaveMode.MixedTeam;
+        SsisConnectionSecretHelper.RequirePackagePasswordRemovalConfirmation(canonicalRoot, resolvedPkg, package, args.ConfirmedPasswordRemoval);
         var xml = DtsxSerializer.Write(package, saveMode);
 
         if (SsisProjectInspector.RequiresPassword(package.ProtectionLevel))

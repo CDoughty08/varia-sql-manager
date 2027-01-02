@@ -449,6 +449,7 @@ internal static class DataFlowDtoMapper
                 RefId: string.IsNullOrWhiteSpace(o.RefId) ? null : o.RefId,
                 SynchronousInputId: o.SynchronousInputId,
                 ExclusionGroup: o.ExclusionGroup,
+                ErrorRowDisposition: o.UnknownAttributes.GetValueOrDefault("errorRowDisposition"),
                 Properties: ExtractNestedProperties(o.UnknownElements),
                 OutputColumns: o.OutputColumns.Select(MapColumnDetailDto).ToList(),
                 ExternalMetadataColumns: o.ExternalMetadataColumns.Select(MapColumnDetailDto).ToList())).ToList();
@@ -724,6 +725,7 @@ internal sealed class SaveDataFlowHandler(SsisStudioWorkspaceState state) : ISsi
         if (requiresPassword && string.IsNullOrEmpty(effectivePassword))
             throw new RequestException(SsisErrorCodes.InvalidPassword, "Password-protected package requires an unlocked project session before saving.");
 
+        SsisConnectionSecretHelper.RequirePackagePasswordRemovalConfirmation(canonicalRoot, resolvedPkg, package, args.ConfirmedPasswordRemoval);
         var xml = DtsxSerializer.Write(package, saveMode, stripSensitive: !requiresPassword);
         if (requiresPassword)
         {
@@ -858,6 +860,7 @@ internal sealed class SaveDataFlowHandler(SsisStudioWorkspaceState state) : ISsi
                     SsisStudioLimits.RequireBounded(o.Name, "output.name", SsisDataFlowLimits.MaxNameChars);
                     if (o.RefId is not null) SsisStudioLimits.RequireBounded(o.RefId, "output.refId", SsisDataFlowLimits.MaxRefIdChars, allowEmpty: true);
                     if (o.SynchronousInputId is not null) SsisStudioLimits.RequireBounded(o.SynchronousInputId, "output.synchronousInputId", SsisDataFlowLimits.MaxRefIdChars, allowEmpty: true);
+                    if (o.ErrorRowDisposition is not null) SsisStudioLimits.RequireBounded(o.ErrorRowDisposition, "output.errorRowDisposition", 64, allowEmpty: true);
                     return new DataFlowOutputDetailEdit(
                         o.Id,
                         o.Name,
@@ -867,7 +870,8 @@ internal sealed class SaveDataFlowHandler(SsisStudioWorkspaceState state) : ISsi
                         o.ExclusionGroup,
                         o.Properties is not null ? MapPropertyEdits(o.Properties) : null,
                         MapColumnDetailEdits(o.OutputColumns),
-                        MapColumnDetailEdits(o.ExternalMetadataColumns));
+                        MapColumnDetailEdits(o.ExternalMetadataColumns),
+                        o.ErrorRowDisposition);
                 }).ToList();
             }
 
@@ -1049,6 +1053,10 @@ internal sealed class SsisMetadataRefreshService
         var targetComp = LocateTargetComponent(task.DataFlow, args.ComponentId)
             ?? throw new RequestException("NOT_FOUND", "No Data Flow component was found to refresh metadata.");
 
+        // Ask before probing a data source. Recheck the reloaded file under its lock before writing.
+        if (args.PersistToDisk == true)
+            SsisConnectionSecretHelper.RequirePackagePasswordRemovalConfirmation(canonicalRoot, resolvedPkg, package, args.ConfirmedPasswordRemoval);
+
         var (compKind, _, _) = DataFlowComponentCatalog.Classify(targetComp);
         var engineUsed = "none";
         var updatedCount = 0;
@@ -1201,6 +1209,7 @@ internal sealed class SsisMetadataRefreshService
                 throw new RequestException(SsisErrorCodes.InvalidPassword, "Password-protected package requires an unlocked session.");
 
             var saveMode = package.RawDesignTimeProperties is not null ? DtsxSaveMode.MixedTeam : DtsxSaveMode.CleanGit;
+            SsisConnectionSecretHelper.RequirePackagePasswordRemovalConfirmation(canonicalRoot, resolvedPkg, package, args.ConfirmedPasswordRemoval);
             var xml = DtsxSerializer.Write(package, saveMode, stripSensitive: !requiresPassword);
             if (requiresPassword)
             {
@@ -1341,6 +1350,10 @@ internal sealed class SsisMetadataRefreshService
 
     internal static bool MatchesConnectionRef(ConnectionManagerDocument cm, DtsxComponentConnection connRef)
     {
+        // SSIS writes a scoped path in both pipeline attributes for a package manager.
+        if (connRef.ConnectionManagerId?.Trim() is { } id && id.StartsWith("Package.ConnectionManagers[", StringComparison.OrdinalIgnoreCase))
+            return id.Equals(string.IsNullOrWhiteSpace(cm.RefId) ? $"Package.ConnectionManagers[{cm.ObjectName}]" : cm.RefId,
+                StringComparison.OrdinalIgnoreCase);
         if (!string.IsNullOrWhiteSpace(connRef.ConnectionManagerId) && !string.IsNullOrWhiteSpace(cm.DtsId))
         {
             // When both explicit DTSIDs are present, treat GUID equality as authoritative — never let
@@ -1403,6 +1416,9 @@ internal sealed class SsisMetadataRefreshService
             {
                 return (pkgMatch, false, projectDir);
             }
+            // A missing package binding must never fall through to a same-named project connection.
+            if (connRef.ConnectionManagerId?.Trim().StartsWith("Package.ConnectionManagers[", StringComparison.OrdinalIgnoreCase) == true)
+                return null;
         }
 
         // Check project .conmgr files (decrypting .dtproj first when EncryptAllWithPassword / encrypted).

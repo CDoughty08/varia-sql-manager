@@ -1258,6 +1258,21 @@ describe('P1-33, P1-34, P2-27: SsisCanvasEngine performance, quantized zoom, eng
     }
   }
 
+  it('shows a completed Windows count only on its original path when another flow repeats a name', async () => {
+    perfHooks.texts.length = 0
+    const { engine, sceneAt, draw, dispose } = await dataFlowCanvas(64, { width: 1000, height: 600 }, { x: 10, y: 20, scale: 1 })
+    try {
+      const shown = (pathId: string) => {
+        engine.updateDataFlow(sceneAt(200), new Set(), new Set(), null, null, 'select', {
+          p1: { pathId, pathName: 'p1', sourceName: 'Src', destName: 'Dst', rows: 300_000, active: false }
+        })
+        return draw().texts.some(item => item.text === '300,000 rows')
+      }
+      expect(shown('Package\\Other.Paths[p1]')).toBe(false)
+      expect(shown('p1')).toBe(true)
+    } finally { dispose() }
+  })
+
   it.each([['60,000 rows', { p1: { rows: 60_000, active: false } }], ['Data Viewer', {}]])('draws the "%s" label of a short path clear of both components, where a click selects the path', async (label, rowCounts) => {
     perfHooks.texts.length = 0
     const onSelectPath = vi.fn(), focus = vi.spyOn(HTMLElement.prototype, 'focus')

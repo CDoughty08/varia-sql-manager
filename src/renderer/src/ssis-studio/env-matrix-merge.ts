@@ -69,9 +69,10 @@ export interface SsisMultiServerCellView extends SsisEnvMatrixCellView {
   readonly parameterSensitive: boolean
   /** The local design value as this server's load gave it; the row's is masked when any server says sensitive. */
   readonly localDisplayValue?: string | null
+  readonly deployedDesignDefaultValue?: string | null
 }
 
-export interface SsisMultiServerRowView extends Omit<SsisEnvMatrixRowView, 'cells'> {
+export interface SsisMultiServerRowView extends Omit<SsisEnvMatrixRowView, 'cells' | 'deployedDesignDefaultValue'> {
   readonly cells: readonly SsisMultiServerCellView[]
 }
 
@@ -96,7 +97,7 @@ export function isCellSensitive(cell: Pick<SsisMultiServerCellView, 'parameterSe
 
 /** What a queued sync starts from. A masked placeholder must never become the value that is written. */
 export function initialSyncDraft(cell: SsisMultiServerCellView): string {
-  return isCellSensitive(cell) ? '' : (cell.localDisplayValue ?? cell.displayValue ?? '')
+  return isCellSensitive(cell) ? '' : (cell.localDisplayValue ?? cell.displayValue ?? cell.deployedDesignDefaultValue ?? '')
 }
 
 export type SsisEnvCellAction = 'createVariable' | 'setVariableValue' | 'bindParameterToEnvVar'
@@ -188,7 +189,7 @@ export function refreshQueuedSyncs<T extends {
     }
     const reset = retryBind || isCellSensitive(cell) !== isCellSensitive(before)
     if (reset) resetKeys.push(key)
-    next[key] = { ...item, row, cell, actionKind, ...(reset ? { draftValue: retryBind ? '' : initialSyncDraft(cell) } : {}) }
+    next[key] = { ...item, row, cell, actionKind, ...(reset ? { draftValue: retryBind ? '' : initialSyncDraft(cell), draftEdited: false } : {}) }
   }
   return { queued: next, resetKeys }
 }
@@ -208,7 +209,7 @@ export function envMatrixRowMatches(row: SsisMultiServerRowView, search: string)
       || has(`${c.folderName}/${c.environmentName}`)
       || has(c.projectFolderName)
       || has(c.variableName)
-      || (!isCellSensitive(c) && has(c.displayValue))
+      || (!isCellSensitive(c) && (has(c.displayValue) || has(c.deployedDesignDefaultValue)))
       || has(c.detail)
     )
 }
@@ -389,7 +390,7 @@ export function mergeMultiServerEnvMatrices(
     for (const row of view.rows) {
       if (!rowMetaById.has(row.rowId)) {
         rowOrder.push(row.rowId)
-        const { cells: _cells, ...meta } = row
+        const { cells: _cells, deployedDesignDefaultValue: _deployed, ...meta } = row
         rowMetaById.set(row.rowId, meta)
       } else if (row.sensitive && !rowMetaById.get(row.rowId)!.sensitive) {
         rowMetaById.set(row.rowId, { ...rowMetaById.get(row.rowId)!, sensitive: true, localDisplayValue: row.localDisplayValue })
@@ -414,7 +415,8 @@ export function mergeMultiServerEnvMatrices(
         windowsAuthBlocked: colView.windowsAuthBlocked,
         windowsAuthMessage: colView.windowsAuthMessage,
         parameterSensitive: row.sensitive,
-        localDisplayValue: row.localDisplayValue
+        localDisplayValue: row.localDisplayValue,
+        deployedDesignDefaultValue: row.deployedDesignDefaultValue
       })
     }
   }

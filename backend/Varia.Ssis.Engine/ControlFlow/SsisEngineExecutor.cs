@@ -336,6 +336,7 @@ public sealed class SsisEngineExecutor
 
         var incoming = new List<DtsxPrecedenceConstraint>[executables.Count];
         var incomingSourceIdx = new List<int>[executables.Count];
+        var requireAll = new bool?[executables.Count];
         for (var i = 0; i < executables.Count; i++)
         {
             incoming[i] = [];
@@ -344,12 +345,11 @@ public sealed class SsisEngineExecutor
 
         foreach (var c in constraints)
         {
-            if (c.Disabled) continue;
-            if (!TryResolveExecutableIndex(indexByKey, c.From, out var fromIdx)
-                || !TryResolveExecutableIndex(indexByKey, c.To, out var toIdx))
-            {
-                continue;
-            }
+            if (!TryResolveExecutableIndex(indexByKey, c.To, out var toIdx)) continue;
+            // SSIS uses the first incoming line in package order to choose the destination's join.
+            // Disabled lines contribute no dependency to the scheduler.
+            requireAll[toIdx] ??= c.LogicalAnd == true;
+            if (c.Disabled || !TryResolveExecutableIndex(indexByKey, c.From, out var fromIdx)) continue;
             incoming[toIdx].Add(c);
             incomingSourceIdx[toIdx].Add(fromIdx);
         }
@@ -392,7 +392,7 @@ public sealed class SsisEngineExecutor
                 {
                     if (started[i]) continue;
 
-                    var readiness = EvaluateIncomingReadiness(i, incoming[i], incomingSourceIdx[i], edgeEvalCache[i], nodeOutcomes, scope, state);
+                    var readiness = EvaluateIncomingReadiness(requireAll[i] == true, incoming[i], incomingSourceIdx[i], edgeEvalCache[i], nodeOutcomes, scope, state);
                     if (readiness == NodeReadiness.Waiting)
                     {
                         continue;
@@ -1535,7 +1535,7 @@ public sealed class SsisEngineExecutor
     }
 
     private static NodeReadiness EvaluateIncomingReadiness(
-        int nodeIndex,
+        bool requireAll,
         List<DtsxPrecedenceConstraint> incomingConstraints,
         List<int> sourceIndices,
         bool?[] edgeEvalCache,
@@ -1548,23 +1548,12 @@ public sealed class SsisEngineExecutor
             return NodeReadiness.Ready;
         }
 
-        // SSIS mixed AND/OR precedence semantics:
-        //   (hasAndGroup && allAndSatisfied) || (hasOrGroup && anyOrSatisfied)
-        var hasAndGroup = false;
-        var hasOrGroup = false;
-        var andFailed = false;
-        var andWaiting = false;
-        var orSatisfied = false;
-        var orWaiting = false;
-
+        var waiting = false;
+        var anySatisfied = false;
+        var allSatisfied = true;
         for (var i = 0; i < incomingConstraints.Count; i++)
         {
             var c = incomingConstraints[i];
-            // SSIS omits LogicalAnd for OR constraints. Only an explicit True joins the AND group.
-            var isAnd = c.LogicalAnd == true;
-            if (isAnd) hasAndGroup = true;
-            else hasOrGroup = true;
-
             var srcIdx = sourceIndices[i];
             bool satisfied;
             if (edgeEvalCache[i].HasValue)
@@ -1575,52 +1564,21 @@ public sealed class SsisEngineExecutor
             {
                 if (!outcomes.TryGetValue(srcIdx, out var srcOutcome))
                 {
-                    if (isAnd) andWaiting = true;
-                    else orWaiting = true;
+                    waiting = true;
                     continue;
                 }
 
                 satisfied = !srcOutcome.Skipped && EvaluateConstraint(c, srcOutcome, scope, state);
                 edgeEvalCache[i] = satisfied;
             }
-            if (isAnd)
-            {
-                if (!satisfied)
-                {
-                    andFailed = true;
-                }
-            }
-            else if (satisfied)
-            {
-                orSatisfied = true;
-            }
+            anySatisfied |= satisfied;
+            allSatisfied &= satisfied;
         }
 
-        var andState = !hasAndGroup
-            ? NodeReadiness.Unsatisfied
-            : andFailed
-                ? NodeReadiness.Unsatisfied
-                : andWaiting
-                    ? NodeReadiness.Waiting
-                    : NodeReadiness.Ready;
-
-        var orState = !hasOrGroup
-            ? NodeReadiness.Unsatisfied
-            : orSatisfied
-                ? NodeReadiness.Ready
-                : orWaiting
-                    ? NodeReadiness.Waiting
-                    : NodeReadiness.Unsatisfied;
-
-        if ((hasAndGroup && andState == NodeReadiness.Ready) || (hasOrGroup && orState == NodeReadiness.Ready))
-        {
-            return NodeReadiness.Ready;
-        }
-        if ((hasAndGroup && andState == NodeReadiness.Waiting) || (hasOrGroup && orState == NodeReadiness.Waiting))
-        {
-            return NodeReadiness.Waiting;
-        }
-        return NodeReadiness.Unsatisfied;
+        if (requireAll && !allSatisfied) return NodeReadiness.Unsatisfied;
+        if (!requireAll && anySatisfied) return NodeReadiness.Ready;
+        if (waiting) return NodeReadiness.Waiting;
+        return requireAll ? NodeReadiness.Ready : NodeReadiness.Unsatisfied;
     }
 
     private static bool EvaluateConstraint(

@@ -40,6 +40,7 @@ import { BackendError } from '../src/main/backend/errors'
 import { unwrap } from '../src/renderer/src/ssis-studio/services/types'
 import type { ApiResult, ErrorDetails } from '../src/shared/contracts'
 import { registerSsisStudioIpc } from '../src/main/ssis-studio/ipc'
+import { savePackageXml } from '../src/main/ssis-studio/package-xml-save'
 import { SsisPortabilityService, SsisPortabilityUntrustedError } from '../src/main/ssis-studio/portability'
 import { materializeProjectStream } from '../src/main/ssis-studio/project-stream'
 import { LocalWindowsRemoteHostManager, RemoteHostRegistry } from '../src/main/ssis-studio/remote-hosts'
@@ -447,6 +448,73 @@ describe('PR 3 SSIS Audit Main/Execution/Security Regression Suite', () => {
       expect(await invoke('varia:ssis-studio-save-project-properties', downgrade)).toMatchObject({ ok: true })
       expect(save).toHaveBeenLastCalledWith(downgrade, names)
       expect(confirmPasswordRemoval).toHaveBeenCalledTimes(3)
+    })
+
+    it.each([
+      ['save-package-graph', { executables: [], precedenceConstraints: [], eventHandlers: [] }],
+      ['save-package-properties', { packageProperties: { objectName: 'Orders', protectionLevel: 'DontSaveSensitive', delayValidation: false, disableEventHandlers: false, propertyExpressions: [] } }],
+      ['save-package-variables', { variables: [] }],
+      ['save-data-flow', { taskId: 'Flow', components: [], paths: [] }],
+      ['refresh-metadata', { taskId: 'Flow', persistToDisk: true, preferHost: false }],
+      ['blueprints-reapply', { instanceId: 'Orders' }],
+      ['scripts-ensure-externalized', { targetId: 'Task' }],
+      ['scripts-update-config', { targetId: 'Task' }],
+      ['scripts-link-shared', { targetId: 'Task', sharedSourcePath: 'scripts/Shared' }],
+      ['scripts-promote-to-shared', { targetId: 'Task', sharedName: 'Shared' }],
+      ['scripts-detach', { projectId: randomUUID(), targetId: 'Task', writeUpdatedPackage: true }]
+    ] as const)('requires consent from main for %s and keeps Cancel free of side effects', async (channel, fields) => {
+      const { ipcMain, invoke } = makeIpcHarness()
+      const names = 'Orders.dtsx — Source\nOrders.dtsx — Destination'
+      const packageId = randomUUID()
+      const target = { packageId, canonicalRoot: '/etl', canonicalPath: '/etl/Orders.dtsx', isStandalone: true }
+      const confirmPasswordRemoval = vi.fn(async () => false)
+      const update = vi.fn(async () => {})
+      const save = vi.fn(async (_input: unknown, approved?: string) => {
+        if (approved !== names) throw new BackendError('SSIS_PASSWORD_REMOVAL', names)
+        return { saved: true, dataFlow: {} }
+      })
+      registerSsisStudioIpc({
+        ipcMain, trusted: () => true, getWindow: () => null, confirmPasswordRemoval,
+        trust: { isTrusted: async () => true },
+        session: {
+          savePackageProperties: save, savePackageVariables: save,
+          resolvePackageTarget: () => target, resolveConnectionProject: () => target,
+          resolveScriptPackageTarget: () => ({ rootPath: target.canonicalRoot, packagePath: target.canonicalPath }),
+          getWorkspace: async () => ({ kind: 'none' }),
+          updatePackageMetadata: update, refreshAfterScriptMutation: update,
+          invokeBackend: (_method: string, args: { confirmedPasswordRemoval?: string }) => save(args, args.confirmedPasswordRemoval)
+        } as unknown as SsisStudioSessionService
+      })
+      const submit = (input: unknown) => invoke<ApiResult<unknown>>('varia:ssis-studio-' + channel, input)
+      const input = { packageId, ...fields }
+      expect((await submit({ ...input, confirmedPasswordRemoval: names })).ok).toBe(false)
+      expect(save).not.toHaveBeenCalled()
+      expect(await submit(input)).toMatchObject({ ok: false, code: 'CANCELLED' })
+      expect(confirmPasswordRemoval).toHaveBeenCalledWith(names)
+      expect(update).not.toHaveBeenCalled()
+      expect(save).toHaveBeenCalledTimes(1)
+      confirmPasswordRemoval.mockResolvedValue(true)
+      expect(await submit(input)).toMatchObject({ ok: true })
+      expect(save.mock.calls.map(([, approved]) => approved)).toEqual([undefined, undefined, names])
+    })
+
+    it('keeps the native editor XML and base revision unchanged during password confirmation', async () => {
+      const names = 'Orders.dtsx — Source'
+      const ask = vi.fn(async () => true)
+      const invokeBackend = vi.fn(async (_method: string, args: { confirmedPasswordRemoval?: string }) => {
+        if (args.confirmedPasswordRemoval !== names) throw new BackendError('SSIS_PASSWORD_REMOVAL', names)
+        return { executableCount: 2 }
+      })
+      const baseSha256 = 'a'.repeat(64)
+      await savePackageXml({
+        session: { invokeBackend, updatePackageMetadata: vi.fn() } as never,
+        outsideChanges: { detect: async () => true, ask: vi.fn(), confirmPasswordRemoval: ask }
+      }, { packageId: 'pkg', canonicalRoot: '/etl', canonicalPath: '/etl/Orders.dtsx' } as never, '<edit/>', { baseSha256, cleanGitMode: true })
+      expect(ask).toHaveBeenCalledWith(names)
+      expect(invokeBackend).toHaveBeenCalledTimes(2)
+      expect(invokeBackend).toHaveBeenLastCalledWith('ssisStudio.applyPackageXml', expect.objectContaining({
+        packageXml: '<edit/>', baseSha256, confirmedPasswordRemoval: names
+      }))
     })
 
     it('tells the renderer which row a save was refused for, and nothing else of the details', async () => {

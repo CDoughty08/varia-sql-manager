@@ -23,11 +23,12 @@ import EmptyState from '../kit/EmptyState'
 import ModalPortal from '../kit/ModalPortal'
 import NoticesChip from '../kit/NoticesChip'
 import SearchField from '../kit/SearchField'
+import Summary from '../kit/Summary'
 import ToolbarOverflow, { overflowItem } from './ToolbarOverflow'
 import { trapFocus } from '../trap-focus'
 import { GridReadFailureRow, useGridReadFailure } from './GridReadFailure'
 import { useSsisDocumentToasts } from './use-document-toasts'
-import { EnvMatrixSessionStore } from './env-matrix/EnvMatrixSessionStore'
+import { EnvMatrixSessionStore, type EnvMatrixQueuedCellSync } from './env-matrix/EnvMatrixSessionStore'
 import UnavailableSyncs from './env-matrix/UnavailableSyncs'
 import {
   buildProjectEnvPreview,
@@ -69,13 +70,7 @@ export interface EnvMatrixTabProps {
   readonly sessionStore?: EnvMatrixSessionStore
 }
 
-export interface QueuedCellSync {
-  readonly key: string
-  readonly row: SsisMultiServerRowView
-  readonly cell: SsisMultiServerCellView
-  readonly actionKind: 'createVariable' | 'setVariableValue' | 'bindParameterToEnvVar'
-  readonly draftValue: string
-}
+export type QueuedCellSync = EnvMatrixQueuedCellSync
 
 const publicWarning = 'This value will be stored without Sensitive in SSISDB. Do not enter a secret.'
 
@@ -83,15 +78,20 @@ function catalogSensitive({ cell, actionKind }: QueuedCellSync): boolean {
   return actionKind === 'createVariable' ? cell.parameterSensitive : cell.variableSensitive === true
 }
 
-interface TargetSyncPlan {
+interface PlannedOperations {
+  readonly operations: readonly SsisEnvSyncOperationInput[]
+  readonly createsBeforeBind: ReadonlyMap<number, { index: number; item: QueuedCellSync }>
+  readonly writeOnlyItems: readonly QueuedCellSync[]
+  readonly problems: readonly string[]
+}
+
+interface TargetSyncPlan extends PlannedOperations {
   readonly connectionId: string
   readonly serverLabel: string
   readonly catalogDatabase: string
   readonly windowsAuthBlocked: boolean
   readonly windowsAuthMessage?: string | null
   readonly queuedItems: readonly QueuedCellSync[]
-  readonly operations: readonly SsisEnvSyncOperationInput[]
-  readonly createsBeforeBind: ReadonlyMap<number, QueuedCellSync>
 }
 
 function statusMeta(status: SsisEnvCellStatus): {
@@ -151,82 +151,112 @@ function shownLabel(options: readonly { readonly value: string; readonly label: 
   return (options.find(option => option.value === value) ?? options[0])?.label
 }
 
+function syncTarget({ row, cell }: Pick<QueuedCellSync, 'row' | 'cell'>): string {
+  return `${cell.serverLabel} · ${cell.folderName}/${cell.environmentName} · ${row.objectName}.${row.parameterName}`
+}
+
+function variableKey({ row, cell }: Pick<QueuedCellSync, 'row' | 'cell'>): string {
+  return JSON.stringify([cell.connectionId, cell.folderName.toLowerCase(), cell.environmentName.toLowerCase(), syncVariableName(row, cell).toLowerCase()])
+}
+
+// A Bind changes the parameter for the whole deployed project, not just this environment.
+function missingSiblingVariable(row: SsisMultiServerRowView, cell: SsisMultiServerCellView, covered: (other: SsisMultiServerCellView) => boolean) {
+  return row.cells.find(other => other !== cell && !other.unavailableReason && other.connectionId === cell.connectionId
+    && other.projectFolderName.toLowerCase() === cell.projectFolderName.toLowerCase()
+    && other.projectName.toLowerCase() === cell.projectName.toLowerCase()
+    && other.projectDeployed && !other.hasVariable && !covered(other))
+}
+
+function bulkCandidate(cell: SsisMultiServerCellView): boolean {
+  return !cell.unavailableReason && (cell.status === 'MissingRequired' || cell.status === 'UnreferencedLocalParam' || cell.needsBinding)
+}
+
+function planSyncOperations(
+  queued: readonly QueuedCellSync[],
+  localProjectName: string,
+  sensitiveValues?: Readonly<Record<string, string>>
+): PlannedOperations {
+  const operations: SsisEnvSyncOperationInput[] = []
+  const problems: string[] = []
+  const createsBeforeBind = new Map<number, { index: number; item: QueuedCellSync }>()
+  const writeOnlyItems: QueuedCellSync[] = []
+  const writes = new Map<string, { index: number; item: QueuedCellSync }>()
+  // Package parameters share environment variables. Require one unambiguous value and put
+  // every write before the project-wide bindings, even across several selected environments.
+  for (const item of queued) {
+    const { row, cell, actionKind } = item
+    if (cell.unavailableReason || actionKind === 'bindParameterToEnvVar') continue
+    const writeOnly = isCellSensitive(cell)
+    const sensitive = catalogSensitive(item)
+    const key = variableKey(item)
+    const existing = writes.get(key)?.item
+    if (!writeOnly && !item.draftValue && !(row.dataType === 'String' && item.draftEdited)) {
+      problems.push(`Enter a value for ${syncTarget(item)}.`)
+      continue
+    }
+    if (existing) {
+      if (actionKind !== existing.actionKind || row.dataType !== existing.row.dataType
+        || sensitive !== catalogSensitive(existing) || writeOnly !== isCellSensitive(existing.cell)
+        || (!writeOnly && item.draftValue !== existing.draftValue)) {
+        problems.push(`Conflicting settings for the same variable on ${syncTarget(existing)} and ${syncTarget(item)}. Match the values or select just one.`)
+      }
+      continue
+    }
+    writes.set(key, { index: operations.length, item })
+    if (writeOnly) writeOnlyItems.push(item)
+    const value = writeOnly ? sensitiveValues?.[item.key] : item.draftValue
+    operations.push({
+      kind: actionKind,
+      folderName: cell.folderName,
+      environmentName: cell.environmentName,
+      variableName: syncVariableName(row, cell),
+      dataType: row.dataType,
+      sensitive,
+      ...(writeOnly && !sensitive ? { writeOnly: true } : {}),
+      ...(value !== undefined ? { value } : {}),
+      ...(actionKind === 'createVariable' ? { description: `Synced from ${localProjectName}` } : {})
+    })
+  }
+  const boundKeys = new Set<string>()
+  for (const item of queued) {
+    const { row, cell, actionKind } = item
+    if (cell.unavailableReason || !cell.projectDeployed || actionKind === 'setVariableValue'
+      || (actionKind === 'createVariable' && !createIncludesBind(cell))) continue
+    if (item.selectedAutomatically) {
+      const missing = missingSiblingVariable(row, cell, other => writes.has(variableKey({ row, cell: other })))
+      if (missing) {
+        problems.push(`Cannot bind ${syncTarget(item)}. Create the missing variable in ${missing.folderName}/${missing.environmentName} first.`)
+        continue
+      }
+    }
+    const varName = syncVariableName(row, cell)
+    const bindKey = JSON.stringify([cell.connectionId, cell.projectFolderName, cell.projectName, row.rowId, varName])
+    if (boundKeys.has(bindKey)) continue
+    boundKeys.add(bindKey)
+    if (actionKind === 'createVariable') {
+      const create = writes.get(variableKey(item))
+      if (!create) continue
+      createsBeforeBind.set(operations.length, { index: create.index, item })
+    }
+    operations.push({
+      kind: 'bindParameterToEnvVar',
+      folderName: cell.projectFolderName,
+      projectName: cell.projectName,
+      objectType: row.objectType === 30 ? 30 : 20,
+      ...(row.objectType === 30 ? { objectName: row.objectName } : {}),
+      parameterName: row.parameterName,
+      referencedVariableName: varName
+    })
+  }
+  return { operations: problems.length ? [] : operations, problems, createsBeforeBind, writeOnlyItems }
+}
+
 export function buildSyncOperationsForItems(
   queued: readonly QueuedCellSync[],
   localProjectName: string,
-  sensitiveValues?: Readonly<Record<string, string>>,
-  createsBeforeBind?: Map<number, QueuedCellSync>
-): SsisEnvSyncOperationInput[] {
-  const ops: SsisEnvSyncOperationInput[] = []
-  const boundKeys = new Set<string>()
-
-  for (const item of queued) {
-    const { row, cell, actionKind } = item
-    if (cell.unavailableReason) continue
-    const varName = syncVariableName(row, cell)
-    const writeOnly = isCellSensitive(cell)
-    const sensitive = catalogSensitive(item)
-    const effectiveValue = writeOnly
-      ? sensitiveValues?.[item.key]
-      : item.draftValue
-
-    if (actionKind === 'createVariable') {
-      ops.push({
-        kind: 'createVariable',
-        folderName: cell.folderName,
-        environmentName: cell.environmentName,
-        variableName: varName,
-        dataType: row.dataType,
-        sensitive,
-        ...(writeOnly && !sensitive ? { writeOnly: true } : {}),
-        ...(effectiveValue !== undefined ? { value: effectiveValue } : {}),
-        description: `Synced from ${localProjectName}`
-      })
-      if (createIncludesBind(cell)) {
-        const bindKey = `${cell.connectionId}::${cell.projectFolderName}::${cell.projectName}::${row.rowId}::${varName}`
-        if (!boundKeys.has(bindKey)) {
-          boundKeys.add(bindKey)
-          createsBeforeBind?.set(ops.length - 1, item)
-          ops.push({
-            kind: 'bindParameterToEnvVar',
-            folderName: cell.projectFolderName,
-            projectName: cell.projectName,
-            objectType: row.objectType === 30 ? 30 : 20,
-            ...(row.objectType === 30 ? { objectName: row.objectName } : {}),
-            parameterName: row.parameterName,
-            referencedVariableName: varName
-          })
-        }
-      }
-    } else if (actionKind === 'setVariableValue') {
-      ops.push({
-        kind: 'setVariableValue',
-        folderName: cell.folderName,
-        environmentName: cell.environmentName,
-        variableName: varName,
-        dataType: row.dataType,
-        sensitive,
-        ...(writeOnly && !sensitive ? { writeOnly: true } : {}),
-        ...(effectiveValue !== undefined ? { value: effectiveValue } : {})
-      })
-    } else if (actionKind === 'bindParameterToEnvVar' && cell.projectDeployed) {
-      const bindKey = `${cell.connectionId}::${cell.projectFolderName}::${cell.projectName}::${row.rowId}::${varName}`
-      if (!boundKeys.has(bindKey)) {
-        boundKeys.add(bindKey)
-        ops.push({
-          kind: 'bindParameterToEnvVar',
-          folderName: cell.projectFolderName,
-          projectName: cell.projectName,
-          objectType: row.objectType === 30 ? 30 : 20,
-          ...(row.objectType === 30 ? { objectName: row.objectName } : {}),
-          parameterName: row.parameterName,
-          referencedVariableName: varName
-        })
-      }
-    }
-  }
-
-  return ops
+  sensitiveValues?: Readonly<Record<string, string>>
+): readonly SsisEnvSyncOperationInput[] {
+  return planSyncOperations(queued, localProjectName, sensitiveValues).operations
 }
 
 function buildTargetSyncPlans(
@@ -244,9 +274,8 @@ function buildTargetSyncPlans(
   const plans: TargetSyncPlan[] = []
   for (const [connectionId, items] of byConn.entries()) {
     const first = items[0]!.cell
-    const createsBeforeBind = new Map<number, QueuedCellSync>()
-    const operations = buildSyncOperationsForItems(items, localProjectName, sensitiveValues, createsBeforeBind)
-    if (operations.length === 0) continue
+    const planned = planSyncOperations(items, localProjectName, sensitiveValues)
+    if (!planned.operations.length && !planned.problems.length) continue
     plans.push({
       connectionId,
       serverLabel: first.serverLabel,
@@ -254,20 +283,21 @@ function buildTargetSyncPlans(
       windowsAuthBlocked: first.windowsAuthBlocked,
       windowsAuthMessage: first.windowsAuthMessage,
       queuedItems: items,
-      createsBeforeBind,
-      operations
+      ...planned
     })
   }
   return plans
 }
 
-/** SSISDB stops at the first failure. Only an adjacent pair emitted for one cell proves its Bind is pending. */
+/** Several packages can share a Create. Only retry the failed Bind with a confirmed Create for its cell. */
 function failedBindAfterCreate(plan: TargetSyncPlan, result: SsisEnvApplySyncView): QueuedCellSync | undefined {
-  const index = result.appliedCount - 1
-  const created = result.steps?.[index], failed = result.steps?.[index + 1]
-  if (created?.operationIndex !== index || !created.ok || created.kind.toLowerCase() !== 'createvariable'
-    || failed?.operationIndex !== index + 1 || failed.ok !== false || failed.kind.toLowerCase() !== 'bindparametertoenvvar') return
-  return plan.createsBeforeBind.get(index)
+  const bind = result.appliedCount
+  const create = plan.createsBeforeBind.get(bind)
+  if (!create) return
+  const created = result.steps?.[create.index], failed = result.steps?.[bind]
+  if (created?.operationIndex !== create.index || !created.ok || created.kind.toLowerCase() !== 'createvariable'
+    || failed?.operationIndex !== bind || failed.ok !== false || failed.kind.toLowerCase() !== 'bindparametertoenvvar') return
+  return create.item
 }
 
 const DRAFT_COMMIT_DEBOUNCE_MS = 250
@@ -307,10 +337,8 @@ const EnvDraftInput = memo(function EnvDraftInput({
       clearTimeout(timerRef.current)
       timerRef.current = null
     }
-    if (value !== lastCommittedRef.current) {
-      lastCommittedRef.current = value
-      onCommit(cellKey, value)
-    }
+    lastCommittedRef.current = value
+    onCommit(cellKey, value)
   }
 
   return <input
@@ -326,10 +354,8 @@ const EnvDraftInput = memo(function EnvDraftInput({
       if (timerRef.current !== null) clearTimeout(timerRef.current)
       timerRef.current = setTimeout(() => {
         timerRef.current = null
-        if (next !== lastCommittedRef.current) {
-          lastCommittedRef.current = next
-          onCommit(cellKey, next)
-        }
+        lastCommittedRef.current = next
+        onCommit(cellKey, next)
       }, DRAFT_COMMIT_DEBOUNCE_MS)
     }}
     onBlur={() => flushCommit(localValue)}
@@ -503,6 +529,7 @@ export default function EnvMatrixTab({
   const [applyModalOpen, setApplyModalOpen] = useState(false)
   // SECURITY: Write-only sensitive drafts stay strictly transient in React local state and never enter EnvMatrixSessionStore.
   const [sensitiveDrafts, setSensitiveDrafts] = useState<Readonly<Record<string, string>>>({})
+  const [skipped, setSkipped] = useState<readonly { key: string; reason: string }[]>([])
   const sectionRef = useRef<HTMLElement | null>(null)
   const packageToggleRef = useRef<HTMLInputElement | null>(null)
   const pickerSeqRef = useRef(0)
@@ -934,6 +961,7 @@ export default function EnvMatrixTab({
     if (columnSpecs.length === 0) return null
     return mergeMultiServerEnvMatrices(columnSpecs, resultsByGroup)
   }, [columnSpecs, resultsByGroup])
+  useEffect(() => { setSkipped([]) }, [mergedMatrix])
 
   // Auto-publish the pinned/first valid column preview to Project.params whenever matrix data refreshes.
   useEffect(() => {
@@ -1079,8 +1107,8 @@ export default function EnvMatrixTab({
     overrides.delete(key)
     editQueue(prev => {
       const existing = prev[key]
-      if (!existing || existing.cell.unavailableReason || existing.draftValue === value) return prev
-      return { ...prev, [key]: { ...existing, draftValue: value } }
+      if (!existing || existing.cell.unavailableReason || (existing.draftValue === value && existing.draftEdited)) return prev
+      return { ...prev, [key]: { ...existing, draftValue: value, draftEdited: true } }
     })
   }, [activeStore, projectId, editQueue])
 
@@ -1089,37 +1117,47 @@ export default function EnvMatrixTab({
     if (!overrides || overrides.size === 0) return items
     return items.map(item => {
       const live = overrides.get(item.key)
-      return live !== undefined && live !== item.draftValue
-        ? { ...item, draftValue: live }
+      return live !== undefined
+        ? { ...item, draftValue: live, draftEdited: true }
         : item
     })
   }
 
   const selectAllSyncableIssues = () => {
     if (!mergedMatrix) return
+    const omissions: { key: string; reason: string }[] = []
     editQueue(prev => {
       const next: Record<string, QueuedCellSync> = { ...prev }
       for (const row of filteredRows) {
         if (row.rowKind !== 'parameter' || !row.isSupportedType) continue
         for (const cell of row.cells) {
-          if (cell.unavailableReason) continue
-          if (cell.status !== 'MissingRequired' && cell.status !== 'UnreferencedLocalParam' && !cell.needsBinding) continue
+          if (!bulkCandidate(cell)) continue
           const actionKind = defaultActionForCell(row, cell)
           if (!actionKind) continue
           const key = cellSyncKey(row.rowId, cell.columnKey)
           // Preserve existing queued entries & custom draft overrides instead of wiping them.
           if (next[key]) continue
-          next[key] = {
-            key,
-            row,
-            cell,
-            actionKind,
-            draftValue: initialSyncDraft(cell)
+          const draftValue = initialSyncDraft(cell)
+          if (actionKind !== 'bindParameterToEnvVar' && !draftValue) {
+            omissions.push({ key, reason: `Skipped ${syncTarget({ row, cell })}. Select the cell and enter a value.` })
+            continue
           }
+          if (actionKind === 'bindParameterToEnvVar' || createIncludesBind(cell)) {
+            const missing = missingSiblingVariable(row, cell, other =>
+              !!prev[cellSyncKey(row.rowId, other.columnKey)]
+              || (bulkCandidate(other) && defaultActionForCell(row, other) === 'createVariable' && !!initialSyncDraft(other)))
+            if (missing) {
+              omissions.push({ key, reason: `Skipped ${syncTarget({ row, cell })}. The binding also needs a variable in ${missing.folderName}/${missing.environmentName}.` })
+              continue
+            }
+          }
+          next[key] = { key, row, cell, actionKind, draftValue, selectedAutomatically: true }
         }
       }
       return next
     })
+    setSkipped(omissions)
+    if (omissions.length) setNotice(`Skipped ${omissions.length} cells. Open Matrix notices for details.`)
   }
 
   const { queuedList, unavailable } = useMemo(() => {
@@ -1150,7 +1188,7 @@ export default function EnvMatrixTab({
   const sensitiveQueuedItems = useMemo(
     () => targetSyncPlans
       .filter(p => !p.windowsAuthBlocked)
-      .flatMap(p => p.queuedItems.filter(item => isCellSensitive(item.cell) && item.actionKind !== 'bindParameterToEnvVar')),
+      .flatMap(p => p.writeOnlyItems),
     [targetSyncPlans]
   )
 
@@ -1167,6 +1205,11 @@ export default function EnvMatrixTab({
       ? resolvedPlans.filter(p => p.connectionId === onlyConnectionId)
       : resolvedPlans
     if (plans.length === 0) return
+    const problems = plans.flatMap(p => p.problems)
+    if (problems.length) {
+      setError(problems.join(' '))
+      return
+    }
     setScripting(true)
     setError('')
     setNotice('')
@@ -1182,6 +1225,7 @@ export default function EnvMatrixTab({
         readonly sensitivePlaceholderCount: number
       }[] = []
       const scriptErrors: string[] = []
+      const omissions: string[] = []
       for (const plan of plans) {
         if (!mountedRef.current) return
         if (!scriptStillQueued(plan)) continue
@@ -1191,10 +1235,12 @@ export default function EnvMatrixTab({
             catalogDatabase: plan.catalogDatabase
           })
           if (!mountedRef.current) return
-          if (result.refusals.length > 0 && result.operationCount === 0) {
-            scriptErrors.push(`${plan.serverLabel}: ${result.refusals.map(r => r.message).join(' ')}`)
+          const refused = result.refusals.map(r => `${plan.serverLabel}: ${r.message}`)
+          if (refused.length && result.operationCount === 0) {
+            scriptErrors.push(...refused)
             continue
           }
+          omissions.push(...refused)
           const safeServer = plan.serverLabel.replace(/[^A-Za-z0-9._-]+/g, '_')
           const title = `Sync_${projectName}_${safeServer}.sql`
           generated.push({
@@ -1227,7 +1273,8 @@ export default function EnvMatrixTab({
       const placeholderNote = totalPlaceholders > 0
         ? ` — ${totalPlaceholders} write-only TODO placeholder(s) included`
         : ''
-      setNotice(`Opened ${openedTitles.join(', ')} in SQL Workbench (${totalOps} operations${placeholderNote}).`)
+      const omittedNote = omissions.length ? ` Skipped ${omissions.length} operations. ${omissions.join(' ')}` : ''
+      setNotice(`Opened ${openedTitles.join(', ')} in SQL Workbench (${totalOps} operations${placeholderNote}).${omittedNote}`)
     } catch (err) {
       if (mountedRef.current) {
         setError(err instanceof Error ? err.message : 'Failed to generate sync T-SQL script.')
@@ -1266,7 +1313,7 @@ export default function EnvMatrixTab({
       setApplyModalError('The sync queue changed. Review the matrix before applying again.')
       return
     }
-    const neededSensitive = items.filter(item => isCellSensitive(item.cell) && item.actionKind !== 'bindParameterToEnvVar')
+    const neededSensitive = plansToRun.flatMap(p => p.writeOnlyItems)
     const missingSensitive = neededSensitive.filter(item => !(sensitiveDrafts[item.key]?.length))
     if (missingSensitive.length > 0) {
       setApplyModalError(`Supply replacement values for ${missingSensitive.map(i => `${i.cell.serverLabel}/${i.row.parameterName}`).join(', ')} before applying.`)
@@ -1281,6 +1328,11 @@ export default function EnvMatrixTab({
       projectName,
       sensitiveDrafts
     )
+    const problems = hydratedPlans.flatMap(p => p.problems)
+    if (problems.length) {
+      setApplyModalError(problems.join(' '))
+      return
+    }
     // Scrub only the dispatched server(s)' write-only drafts immediately before IPC dispatch.
     const dispatchedKeys = new Set(items.map(item => item.key))
     setSensitiveDrafts(prev => {
@@ -1462,15 +1514,20 @@ export default function EnvMatrixTab({
     [mergedMatrix]
   )
   const readyPlansCount = useMemo(
-    () => targetSyncPlans.filter(p => !p.windowsAuthBlocked).length,
+    () => targetSyncPlans.filter(p => !p.windowsAuthBlocked && !p.problems.length).length,
     [targetSyncPlans]
   )
+  const planProblems = targetSyncPlans.flatMap(plan => plan.problems)
+  const omittedCells = skipped.filter(item => !queuedMap[item.key])
   const applyBlocked = applying ? undefined
+    : planProblems.length ? 'Correct the queued values before applying.'
     : totalQueuedOperations === 0 ? 'No operations remain. Close this dialog and review the matrix.'
     : !trusted ? 'Trust this folder to apply SSISDB environment changes.'
     : readyPlansCount === 0 ? 'Direct sync requires Windows Authentication.' : undefined
   const summary = mergedMatrix?.summary
   const matrixNotices = [
+    ...omittedCells.map(item => item.reason),
+    ...planProblems,
     ...(blockedServerColumns.length > 0 ? [`Direct Apply Sync requires Windows Authentication (Error 27123) on ${[...new Set(blockedServerColumns.map(c => c.serverLabel))].join(', ')}. Generate Sync T-SQL remains available for SQL Workbench.`] : []),
     ...(mergedMatrix?.warnings ?? [])
   ]
@@ -1543,7 +1600,7 @@ export default function EnvMatrixTab({
         else toggle?.focus()
       }} />}
       {/* Before the spacer, which gives it room: the buttons after it stay where they are when notices come. */}
-      {matrixNotices.length > 0 && <NoticesChip notices={matrixNotices} about="Matrix" warning={blockedServerColumns.length > 0} foldWord={1} />}
+      {matrixNotices.length > 0 && <NoticesChip notices={matrixNotices} about="Matrix" warning={!!(blockedServerColumns.length || omittedCells.length || planProblems.length)} foldWord={1} />}
 
       <div className="ssis-toolbar-grow" />
 
@@ -1552,7 +1609,7 @@ export default function EnvMatrixTab({
         {...overflowItem}
         className="ui-button"
         data-control-variant="secondary"
-        disabled={loading || applying || scripting || totalQueuedOperations === 0}
+        disabled={loading || applying || scripting || queuedList.length === 0}
         onClick={() => { void handleGenerateScripts() }}
       >
         <Icon name="code" />
@@ -1562,8 +1619,8 @@ export default function EnvMatrixTab({
       <button
         type="button"
         className="ui-button primary"
-        disabled={loading || applying || totalQueuedOperations === 0 || !mergedMatrix}
-        onClick={() => { setApplyResultsByConn({}); setApplyModalError(''); setApplyModalOpen(true) }}
+        disabled={loading || applying || queuedList.length === 0 || !mergedMatrix}
+        onClick={() => { activeStore.flushDraftOverrides(projectId); setApplyResultsByConn({}); setApplyModalError(''); setApplyModalOpen(true) }}
       >
         <Icon name={applying ? 'loading' : 'sync'} spin={applying} />
         <span>Apply Sync{queuedList.length > 0 ? ` (${queuedList.length})` : ''}…</span>
@@ -1836,6 +1893,9 @@ export default function EnvMatrixTab({
                       ? <span className="ssis-muted-cell"><Icon name="lock" /> Masked</span>
                       : <span className="ssis-env-value-text">{cell.displayValue || '(empty)'}</span>}
                   </div>}
+                  {!isCellSensitive(cell) && cell.deployedDesignDefaultValue != null && <div className="ssis-env-cell-val">
+                    <span className="ssis-env-value-text" title={cell.deployedDesignDefaultValue}>Deployed default · {cell.deployedDesignDefaultValue || '(empty)'}</span>
+                  </div>}
                   {queued && !isCellSensitive(cell) && queued.actionKind !== 'bindParameterToEnvVar' && <EnvDraftInput
                     cellKey={key}
                     committedValue={queued.draftValue}
@@ -1896,6 +1956,10 @@ export default function EnvMatrixTab({
           <p className="ssis-env-apply-intro">
             Review {totalQueuedOperations} planned catalog {totalQueuedOperations === 1 ? 'operation' : 'operations'} across {targetSyncPlans.length} target {targetSyncPlans.length === 1 ? 'server' : 'servers'}:
           </p>
+          {omittedCells.length > 0 && <details>
+            <Summary>Skipped {omittedCells.length} {omittedCells.length === 1 ? 'cell' : 'cells'}</Summary>
+            <ul>{omittedCells.map(item => <li key={item.key}>{item.reason}</li>)}</ul>
+          </details>}
 
           {targetSyncPlans.map(plan => {
             const connRes = applyResultsByConn[plan.connectionId]
@@ -1910,7 +1974,7 @@ export default function EnvMatrixTab({
                   type="button"
                   className="ui-button ssis-mini-btn"
                   data-control-variant="secondary"
-                  disabled={loading || applying || scripting}
+                  disabled={loading || applying || scripting || plan.problems.length > 0}
                   onClick={() => { closeApplyModal(); void handleGenerateScripts(plan.connectionId) }}
                 >
                   <Icon name="code" />
@@ -1919,7 +1983,7 @@ export default function EnvMatrixTab({
                 {targetSyncPlans.length > 1 && <button
                   type="button"
                   className="ui-button primary ssis-mini-btn"
-                  disabled={loading || applying || !trusted || plan.windowsAuthBlocked}
+                  disabled={loading || applying || !trusted || plan.windowsAuthBlocked || plan.problems.length > 0}
                   onClick={() => { void handleApplyPlans(plan.connectionId) }}
                 >
                   Apply Target
@@ -1931,13 +1995,14 @@ export default function EnvMatrixTab({
                 <span>{plan.windowsAuthMessage}</span>
               </div>}
 
+              {plan.problems.length > 0 && <div role="alert">{plan.problems.join(' ')}</div>}
               <ul className="ssis-env-op-list" aria-label={`Planned sync operations for ${plan.serverLabel}`}>
                 {plan.operations.map((op, idx) => <li key={idx} className="ssis-env-op-item">
                   <span className="ssis-pill info">{actionLabel(op.kind)}</span>
                   <span className="ssis-cell-mono">
                     {op.kind === 'bindParameterToEnvVar'
-                      ? `${op.folderName}/${op.projectName} :: ${op.parameterName} = Ref(${op.referencedVariableName})`
-                      : `${op.folderName}/${op.environmentName} :: ${op.variableName ?? op.parameterName} (${op.dataType ?? 'String'})`}
+                      ? `${op.folderName}/${op.projectName}${op.objectName ? '/' + op.objectName : ''} :: ${op.parameterName} = Ref(${op.referencedVariableName})`
+                      : `${op.folderName}/${op.environmentName} :: ${op.variableName ?? op.parameterName} (${op.dataType ?? 'String'})${op.value === undefined ? '' : ' = ' + (op.value || '(empty string)')}`}
                   </span>
                   {op.sensitive && <span className="ssis-pill warn"><Icon name="lock" /><span>Sensitive</span></span>}
                 </li>)}
@@ -1977,7 +2042,7 @@ export default function EnvMatrixTab({
             type="button"
             className="ui-button"
             data-control-variant="secondary"
-            disabled={loading || applying || scripting || totalQueuedOperations === 0}
+            disabled={loading || applying || scripting || totalQueuedOperations === 0 || planProblems.length > 0}
             onClick={() => { closeApplyModal(); void handleGenerateScripts() }}
           >
             <Icon name="code" />
@@ -1998,7 +2063,7 @@ export default function EnvMatrixTab({
           <button
             type="button"
             className="ui-button primary"
-            disabled={loading || applying || !trusted || readyPlansCount === 0}
+            disabled={loading || applying || !trusted || readyPlansCount === 0 || planProblems.length > 0}
             title={applyBlocked}
             aria-describedby={applyBlocked ? applyBlockedId : undefined}
             onClick={() => { void handleApplyPlans() }}
