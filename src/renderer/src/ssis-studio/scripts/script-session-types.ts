@@ -39,6 +39,8 @@ export interface ScriptSessionStoreHost {
 }
 
 export interface DurableScriptSession {
+  /** Display only. An Explorer source folder does not authorize package operations. */
+  observedPackageId?: string | null
   readonly key: string
   session: SsisScriptEditorSession
   api?: ScriptStoreApi

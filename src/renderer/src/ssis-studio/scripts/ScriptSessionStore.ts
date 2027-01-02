@@ -254,6 +254,14 @@ export class ScriptSessionStore implements Disposable {
 
     // Re-key dirty registrations and resync dirty buffers if sessionId changed (e.g., Tier A <-> Tier B switch).
     if (previousSessionId && previousSessionId !== session.sessionId) {
+      // A new Roslyn project has different references and generated files. Invalidate even an
+      // in-flight clean result before the editor asks for diagnostics on this session.
+      record.diagEpoch++
+      record.diagnostics = []
+      record.diagnosticsLoaded = false
+      record.diagnosticsLoading = false
+      record.diagnosticsTruncated = false
+      this.applyDiagnosticsMarkers(record.key, [])
       for (const fKey of [...record.dirtyKeys]) {
         const file = record.fileByKey.get(fKey)
         record.dirtyDisposers.get(fKey)?.dispose()

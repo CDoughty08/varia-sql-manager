@@ -11,6 +11,12 @@
 - Multi-Server Query and Cross-Engine Query now show **Completed with errors** on the server card and tab when a later batch succeeds after an error. The success count excludes that server.
 - Activity Monitor counts ongoing waits in Waiting Tasks and Resource Waits. A long block now appears while it is happening, without a spike when the sessions resume.
 - SSIS Expression Editor and Local .NET now preserve numeric scale, round integer casts, compare text using the package locale and flag strings that exceed their cast length.
+- Switching SSIS script tiers rechecks the code immediately. Tier B hides Tier A wrappers and disables **Sync Wrappers**.
+- Script Component wrappers use SSDT names such as `Input0Buffer` for **Input 0**.
+- Tier B build errors distinguish local scripts from linked scripts.
+- Local .NET explains when an Execute Process Task needs the full path to an executable in an allowed folder.
+- Local Windows shows **Skipped** for SSIS tasks that never started, including disabled tasks and untaken branches.
+- Open SSIS scripts show **Package removed** after deletion so you can still save your edits.
 - Document headers keep the end of long server names visible as space narrows. Hover over the title to check the connection and subtitle before acting.
 - Query Server, Search Objects and page headings show the SQL Server login when connection names match. If the login also matches, they show the database.
 - Object Explorer and Query Server distinguish BigQuery connections by billing limit, location or impersonated account. Hover over a connection to check its Maximum Bytes Billed setting.

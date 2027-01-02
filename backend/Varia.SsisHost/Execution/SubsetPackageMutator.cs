@@ -2,6 +2,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Xml;
@@ -146,6 +147,26 @@ internal static class SubsetPackageMutator
         return new SubsetMutationResult(sb.ToString(), selectedOut, skippedOut);
     }
 
+    internal static IEnumerable<(object Exec, object? Parent, string? Id, string? RefId, string? Name)> RuntimeExecutables(
+        object container, int depth = 0)
+    {
+        if (depth > MaxDepth) yield break;
+        var execs = container.GetType().GetProperty("Executables")?.GetValue(container) as IEnumerable;
+        if (execs is null) yield break;
+        foreach (var item in execs)
+        {
+            if (item is null) continue;
+            var t = item.GetType();
+            var id = t.GetProperty("ID")?.GetValue(item)?.ToString();
+            var refId = t.GetProperty("RefId")?.GetValue(item)?.ToString()
+                ?? t.GetProperty("PackagePath")?.GetValue(item)?.ToString();
+            var name = t.GetProperty("Name")?.GetValue(item)?.ToString();
+            yield return (item, depth == 0 ? null : container, id, refId, name);
+            foreach (var child in RuntimeExecutables(item, depth + 1))
+                yield return child;
+        }
+    }
+
     /// <summary>
     /// Applies partial subset disabling directly to a runtime ManagedDTS Package object (used for in-memory
     /// Project.OpenProject(MemoryStream) runs where the package was not loaded via LoadFromXml).
@@ -158,40 +179,25 @@ internal static class SubsetPackageMutator
         if (selectedIds is null || selectedIds.Count == 0)
             throw new RequestException("INVALID_PARAMS", "Partial subset execution requires at least one selected executable.");
 
-        var all = new List<(object Exec, object? Parent, string? Id, string? RefId, string? Name)>();
+        var all = RuntimeExecutables(package).ToList();
         var refComparer = ReferenceEqualityComparer.Instance;
         var parentMap = new Dictionary<object, object?>(refComparer);
         var childrenMap = new Dictionary<object, List<object>>(refComparer);
 
-        void Walk(object container, object? parentExec, int depth)
+        foreach (var (item, parentExec, _, _, _) in all)
         {
-            if (depth > MaxDepth) return;
-            var execs = container.GetType().GetProperty("Executables")?.GetValue(container) as IEnumerable;
-            if (execs is null) return;
-            foreach (var item in execs)
+            parentMap[item] = parentExec;
+            if (parentExec is not null)
             {
-                if (item is null) continue;
-                var t = item.GetType();
-                var id = t.GetProperty("ID")?.GetValue(item)?.ToString();
-                var refId = t.GetProperty("RefId")?.GetValue(item)?.ToString()
-                    ?? t.GetProperty("PackagePath")?.GetValue(item)?.ToString();
-                var name = t.GetProperty("Name")?.GetValue(item)?.ToString();
-                all.Add((item, parentExec, id, refId, name));
-                parentMap[item] = parentExec;
-                if (parentExec is not null)
+                if (!childrenMap.TryGetValue(parentExec, out var kids))
                 {
-                    if (!childrenMap.TryGetValue(parentExec, out var kids))
-                    {
-                        kids = new List<object>();
-                        childrenMap[parentExec] = kids;
-                    }
-                    kids.Add(item);
+                    kids = new List<object>();
+                    childrenMap[parentExec] = kids;
                 }
-                Walk(item, item, depth + 1);
+                kids.Add(item);
             }
         }
 
-        Walk(package, null, 0);
         if (all.Count == 0)
             throw new RequestException("NOT_FOUND", "The package contains no control flow executables to run.");
 

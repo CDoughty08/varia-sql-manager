@@ -200,9 +200,10 @@ public static class ScriptScaffoldTemplates
         sb.Append("        }\n");
 
         var hasInputs = component.Inputs.Count > 0;
+        var ports = WrapperGenerator.BuildPortNames(component);
         var firstAsyncOutput = component.Outputs.FirstOrDefault(o => !o.IsErrorOut && IsAsyncOutput(o));
         var asyncOutBufferName = firstAsyncOutput is not null
-            ? WrapperGenerator.SanitizeIdentifier(firstAsyncOutput.Name, "Output0") + "Buffer"
+            ? ports[firstAsyncOutput].Buffer
             : "Output0Buffer";
 
         if (role == ScriptComponentRole.Source && !hasInputs && firstAsyncOutput is not null)
@@ -217,9 +218,9 @@ public static class ScriptScaffoldTemplates
         }
         else if (hasInputs)
         {
-            var primaryInput = component.Inputs[0];
-            var inputPrefix = WrapperGenerator.SanitizeIdentifier(primaryInput.Name, "Input0");
-            var bufferClass = inputPrefix + "Buffer";
+            var primaryInput = ports[component.Inputs[0]];
+            var inputPrefix = primaryInput.Prefix;
+            var bufferClass = primaryInput.Buffer;
 
             sb.Append('\n');
             sb.Append("        public override void ").Append(inputPrefix).Append("_ProcessInputRow(").Append(bufferClass).Append(" Row)\n");

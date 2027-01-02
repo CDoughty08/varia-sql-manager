@@ -152,8 +152,9 @@ public static class WrapperGenerator
         var safeNs = SanitizeNamespace(string.IsNullOrWhiteSpace(@namespace) ? project.VstaProjectName : @namespace);
         var varLookup = BuildVariableLookup(availableVariables);
 
-        var bufferCode = GenerateBufferWrapper(component, safeNs);
-        var componentCode = GenerateComponentWrapper(component, project, varLookup, safeNs);
+        var ports = BuildPortNames(component);
+        var bufferCode = GenerateBufferWrapper(component, ports, safeNs);
+        var componentCode = GenerateComponentWrapper(component, ports, project, varLookup, safeNs);
 
         return
         [
@@ -341,9 +342,9 @@ public static class WrapperGenerator
         var targetType = FormatFullTypeName(sharedNs, scanned.DeclaringClassName ?? "SharedScriptComponent");
 
         // Resolve primary input buffer class & method prefix matching WrapperGenerator.GenerateComponentWrapper.
-        var inputName = component?.Inputs.FirstOrDefault()?.Name;
-        var inputPrefix = SanitizeIdentifier(string.IsNullOrWhiteSpace(inputName) ? "Input0" : inputName, "Input0");
-        var bufferClassName = inputPrefix + "Buffer";
+        var inputPort = component is { Inputs.Count: > 0 } ? BuildPortNames(component)[component.Inputs[0]] : null;
+        var inputPrefix = inputPort?.Prefix ?? "Input0";
+        var bufferClassName = inputPort?.Buffer ?? "Input0Buffer";
 
         // Map component input/output column lineageId OR name -> generated BufferWrapper property identifier.
         var inputColPropMap = BuildComponentColumnPropMap(component, isOutput: false);
@@ -1055,14 +1056,9 @@ public static class WrapperGenerator
 
         var cols = new List<(DtsxPipelineColumn Col, bool IsInput)>();
         foreach (var c in primaryInput.InputColumns) cols.Add((c, true));
-        foreach (var o in component.Outputs)
+        foreach (var o in SynchronousOutputs(component, primaryInput))
         {
-            if (!string.IsNullOrWhiteSpace(o.SynchronousInputId)
-                && (o.SynchronousInputId.Equals(primaryInput.Id, StringComparison.OrdinalIgnoreCase)
-                    || o.SynchronousInputId.Equals(primaryInput.RefId, StringComparison.OrdinalIgnoreCase)))
-            {
-                foreach (var c in o.OutputColumns) cols.Add((c, false));
-            }
+            foreach (var c in o.OutputColumns) cols.Add((c, false));
         }
 
         for (var i = 0; i < cols.Count; i++)
@@ -1102,7 +1098,70 @@ public static class WrapperGenerator
         return SanitizeIdentifier(bound, SanitizeIdentifier(slotName, "Column"));
     }
 
-    private static string GenerateBufferWrapper(DtsxPipelineComponent component, string safeNs)
+    // SSDT removes spaces from port names. Keep the old Varia spelling as a forwarding
+    // alias when free, so regenerating wrappers never requires rewriting an existing script.
+    private static string PortIdentifier(string raw, string fallback) =>
+        SanitizeIdentifier(raw.Replace(" ", string.Empty, StringComparison.Ordinal), fallback);
+
+    private static string RedirectName(string identifier) => "DirectRowTo" + identifier.TrimStart('@');
+
+    private static IEnumerable<DtsxComponentOutput> SynchronousOutputs(DtsxPipelineComponent component, DtsxComponentInput input) =>
+        component.Outputs.Where(o => !string.IsNullOrWhiteSpace(o.SynchronousInputId)
+            && (o.SynchronousInputId.Equals(input.Id, StringComparison.OrdinalIgnoreCase)
+                || o.SynchronousInputId.Equals(input.RefId, StringComparison.OrdinalIgnoreCase)));
+
+    // A C# class cannot have a member with its own name. Keeping the port's original
+    // spelling preserves the column and redirect names that existing scripts use.
+    private static bool MatchesBufferMember(DtsxPipelineComponent component, object port, string buffer)
+    {
+        var name = buffer.TrimStart('@');
+        bool MatchesColumn(DtsxPipelineColumn column) =>
+            SanitizeIdentifier(string.IsNullOrWhiteSpace(column.Name) ? column.CachedName ?? "" : column.Name, "Column") == name;
+        if (port is DtsxComponentOutput output) return output.OutputColumns.Any(MatchesColumn);
+        var input = (DtsxComponentInput)port;
+        return input.InputColumns.Any(MatchesColumn) || SynchronousOutputs(component, input).Any(o =>
+            o.OutputColumns.Any(MatchesColumn)
+            || (((o.ExclusionGroup ?? 0) > 0 || o.IsErrorOut)
+                && (RedirectName(SanitizeIdentifier(o.Name, "Output")) == name || RedirectName(PortIdentifier(o.Name, "Output")) == name)));
+    }
+
+    internal sealed record PortName(string Buffer, string Prefix, string? Legacy);
+
+    internal static Dictionary<object, PortName> BuildPortNames(DtsxPipelineComponent component)
+    {
+        var names = new Dictionary<object, PortName>(ReferenceEqualityComparer.Instance);
+        var classes = new HashSet<string>(StringComparer.Ordinal) { "ScriptBuffer", "PipelineBuffer" };
+        var methods = new HashSet<string>(StringComparer.Ordinal);
+        var spaced = new List<(object Port, string Old, string Modern)>();
+        void Add(object port, string name, string fallback)
+        {
+            // Reserve the previous assignments first, including duplicate suffixes. In
+            // particular, "Input 1" must never take over an existing "Input1" override.
+            var old = SanitizeIdentifier(name, fallback);
+            var buffer = MakeUniqueIdentifier(old + "Buffer", classes);
+            var prefix = port is DtsxComponentInput ? MakeUniqueIdentifier(old, methods) : old;
+            names[port] = new PortName(buffer, prefix, null);
+            if (name.Contains(' ') && buffer == old + "Buffer" && prefix == old)
+                spaced.Add((port, old, PortIdentifier(name, fallback)));
+        }
+        for (var i = 0; i < component.Inputs.Count; i++)
+            Add(component.Inputs[i], component.Inputs[i].Name, $"Input{i}");
+        for (var i = 0; i < component.Outputs.Count; i++)
+            if (IsAsyncOutput(component.Outputs[i]))
+                Add(component.Outputs[i], component.Outputs[i].Name, $"Output{i}");
+
+        foreach (var (port, old, modern) in spaced)
+        {
+            var buffer = modern + "Buffer";
+            if (methods.Contains(modern) || classes.Contains(buffer) || MatchesBufferMember(component, port, buffer)) continue;
+            classes.Add(buffer);
+            if (port is DtsxComponentInput) methods.Add(modern);
+            names[port] = new PortName(buffer, modern, old);
+        }
+        return names;
+    }
+
+    private static string GenerateBufferWrapper(DtsxPipelineComponent component, Dictionary<object, PortName> ports, string safeNs)
     {
         var sb = new StringBuilder(4096);
         sb.Append("// <auto-generated by Varia SSIS Studio — do not edit manually />\n");
@@ -1113,20 +1172,14 @@ public static class WrapperGenerator
         sb.Append("namespace ").Append(safeNs).Append('\n');
         sb.Append("{\n");
 
-        var usedClassNames = new HashSet<string>(StringComparer.Ordinal);
-
         // Emit one ScriptBuffer subclass per component input.
         for (var inputIdx = 0; inputIdx < component.Inputs.Count; inputIdx++)
         {
             var input = component.Inputs[inputIdx];
-            var bufferClassName = MakeUniqueIdentifier(SanitizeIdentifier(input.Name, $"Input{inputIdx}") + "Buffer", usedClassNames);
+            var bufferClassName = ports[input].Buffer;
 
             // Synchronous outputs attached to this input share its buffer and contribute writable output columns.
-            var syncOutputs = component.Outputs
-                .Where(o => !string.IsNullOrWhiteSpace(o.SynchronousInputId)
-                    && (o.SynchronousInputId.Equals(input.Id, StringComparison.OrdinalIgnoreCase)
-                        || o.SynchronousInputId.Equals(input.RefId, StringComparison.OrdinalIgnoreCase)))
-                .ToList();
+            var syncOutputs = SynchronousOutputs(component, input).ToList();
 
             var columns = new List<(DtsxPipelineColumn Column, bool Writable)>();
             foreach (var col in input.InputColumns)
@@ -1153,9 +1206,17 @@ public static class WrapperGenerator
             {
                 continue;
             }
-            var bufferClassName = MakeUniqueIdentifier(SanitizeIdentifier(output.Name, $"Output{outIdx}") + "Buffer", usedClassNames);
+            var bufferClassName = ports[output].Buffer;
             var columns = output.OutputColumns.Select(c => (c, true)).ToList();
             EmitBufferClass(sb, bufferClassName, columns, [], isAsyncOutput: true);
+        }
+
+        foreach (var port in ports.Values)
+        {
+            if (port.Legacy is not { } alias) continue;
+            sb.Append("    public class ").Append(alias).Append("Buffer : ").Append(port.Buffer).Append("\n    {\n");
+            sb.Append("        public ").Append(alias).Append("Buffer(PipelineBuffer buffer, int[] indexes, OutputNameMap map)\n");
+            sb.Append("            : base(buffer, indexes, map) { }\n    }\n\n");
         }
 
         sb.Append("}\n");
@@ -1228,15 +1289,21 @@ public static class WrapperGenerator
         }
 
         // DirectRow helpers for synchronous outputs participating in an exclusion group.
-        foreach (var syncOut in syncOutputs.Where(o => (o.ExclusionGroup ?? 0) > 0 || o.IsErrorOut))
+        // A C# keyword is ordinary text after the prefix. '@' is only legal at the start.
+        var redirects = syncOutputs.Where(o => (o.ExclusionGroup ?? 0) > 0 || o.IsErrorOut)
+            .Select(o => (Output: o, Method: MakeUniqueIdentifier(RedirectName(SanitizeIdentifier(o.Name, "Output")), usedMembers))).ToList();
+        foreach (var (syncOut, oldMethod) in redirects)
         {
-            var directMethod = MakeUniqueIdentifier("DirectRowTo" + SanitizeIdentifier(syncOut.Name, "Output"), usedMembers);
+            var modern = RedirectName(PortIdentifier(syncOut.Name, "Output"));
+            var directMethod = usedMembers.Add(modern) ? modern : oldMethod;
             var escapedOutputName = EscapeCSharpString(syncOut.Name);
             sb.Append('\n');
             sb.Append("        public void ").Append(directMethod).Append("()\n");
             sb.Append("        {\n");
             sb.Append("            DirectRow(\"").Append(escapedOutputName).Append("\");\n");
             sb.Append("        }\n");
+            if (oldMethod != directMethod)
+                sb.Append("        public void ").Append(oldMethod).Append("() => ").Append(directMethod).Append("();\n");
         }
 
         if (isAsyncOutput)
@@ -1255,6 +1322,7 @@ public static class WrapperGenerator
 
     private static string GenerateComponentWrapper(
         DtsxPipelineComponent component,
+        Dictionary<object, PortName> ports,
         ScriptComponentProject project,
         Dictionary<string, DtsxVariable> varLookup,
         string safeNs)
@@ -1360,38 +1428,19 @@ public static class WrapperGenerator
         sb.Append("        public Connections Connections { get; private set; }\n");
         sb.Append("        public Variables Variables { get; private set; }\n");
 
-        var usedClassNames = new HashSet<string>(StringComparer.Ordinal);
-        var usedMethodPrefixes = new HashSet<string>(StringComparer.Ordinal);
-        var inputSpecs = new List<(DtsxComponentInput Input, string BufferClass, string MethodPrefix, int InputIndex, List<DtsxComponentOutput> SyncOutputs)>();
-        for (var i = 0; i < component.Inputs.Count; i++)
-        {
-            var input = component.Inputs[i];
-            var baseName = SanitizeIdentifier(input.Name, $"Input{i}");
-            var bufferClass = MakeUniqueIdentifier(baseName + "Buffer", usedClassNames);
-            var methodPrefix = MakeUniqueIdentifier(baseName, usedMethodPrefixes);
-            var syncOutputs = component.Outputs
-                .Where(o => !string.IsNullOrWhiteSpace(o.SynchronousInputId)
-                    && (o.SynchronousInputId.Equals(input.Id, StringComparison.OrdinalIgnoreCase)
-                        || o.SynchronousInputId.Equals(input.RefId, StringComparison.OrdinalIgnoreCase)))
-                .ToList();
-            inputSpecs.Add((input, bufferClass, methodPrefix, i, syncOutputs));
-        }
-
-        var asyncOutputs = new List<(DtsxComponentOutput Output, string BufferClass, int OutputIndex)>();
-        for (var i = 0; i < component.Outputs.Count; i++)
-        {
-            var output = component.Outputs[i];
-            if (!IsAsyncOutput(output)) continue;
-            var baseName = SanitizeIdentifier(output.Name, $"Output{i}");
-            var bufferClass = MakeUniqueIdentifier(baseName + "Buffer", usedClassNames);
-            asyncOutputs.Add((output, bufferClass, i));
-        }
+        var inputSpecs = component.Inputs.Select((input, i) => (Port: ports[input], Index: i)).ToList();
+        var asyncOutputs = component.Outputs.Select((output, i) => (Output: output, Index: i))
+            .Where(o => IsAsyncOutput(o.Output)).Select(o => (Port: ports[o.Output], o.Index)).ToList();
 
         if (asyncOutputs.Count > 0)
         {
-            foreach (var (_, bufferClass, _) in asyncOutputs)
+            foreach (var (port, _) in asyncOutputs)
             {
+                var bufferClass = port.Buffer;
                 sb.Append("        public ").Append(bufferClass).Append(' ').Append(bufferClass).Append(" { get; private set; }\n");
+                if (port.Legacy is { } alias)
+                    sb.Append("        public ").Append(alias).Append("Buffer ").Append(alias).Append("Buffer => (").Append(alias)
+                        .Append("Buffer)").Append(bufferClass).Append(";\n");
             }
         }
 
@@ -1406,8 +1455,10 @@ public static class WrapperGenerator
         {
             sb.Append("        public override void ProcessInput(int InputID, string InputName, PipelineBuffer Buffer, OutputNameMap OutputMap)\n");
             sb.Append("        {\n");
-            foreach (var (input, bufferClass, methodPrefix, idx, _) in inputSpecs)
+            foreach (var (port, idx) in inputSpecs)
             {
+                var bufferClass = port.Legacy is null ? port.Buffer : port.Legacy + "Buffer";
+                var methodPrefix = port.Legacy ?? port.Prefix;
                 sb.Append("            if (ComponentMetaData.InputCollection.Count > ").Append(idx.ToString(CultureInfo.InvariantCulture))
                     .Append(" && ComponentMetaData.InputCollection[").Append(idx.ToString(CultureInfo.InvariantCulture)).Append("].ID == InputID)\n");
                 sb.Append("            {\n");
@@ -1419,8 +1470,15 @@ public static class WrapperGenerator
             }
             sb.Append("        }\n\n");
 
-            foreach (var (_, bufferClass, methodPrefix, _, _) in inputSpecs)
+            foreach (var ((bufferClass, methodPrefix, legacy), _) in inputSpecs)
             {
+                if (legacy is not null)
+                {
+                    sb.Append("        public virtual void ").Append(legacy).Append("_ProcessInput(").Append(legacy)
+                        .Append("Buffer Buffer) => ").Append(methodPrefix).Append("_ProcessInput(Buffer);\n");
+                    sb.Append("        public virtual void ").Append(legacy).Append("_ProcessInputRow(").Append(legacy)
+                        .Append("Buffer Row) { }\n\n");
+                }
                 sb.Append("        public virtual void ").Append(methodPrefix).Append("_ProcessInput(").Append(bufferClass).Append(" Buffer)\n");
                 sb.Append("        {\n");
                 sb.Append("            while (Buffer.NextRow())\n");
@@ -1431,6 +1489,8 @@ public static class WrapperGenerator
 
                 sb.Append("        public virtual void ").Append(methodPrefix).Append("_ProcessInputRow(").Append(bufferClass).Append(" Row)\n");
                 sb.Append("        {\n");
+                if (legacy is not null)
+                    sb.Append("            if (Row is ").Append(legacy).Append("Buffer oldRow) ").Append(legacy).Append("_ProcessInputRow(oldRow);\n");
                 sb.Append("        }\n\n");
             }
         }
@@ -1441,13 +1501,14 @@ public static class WrapperGenerator
             sb.Append("        {\n");
             sb.Append("            for (var i = 0; i < Outputs; i++)\n");
             sb.Append("            {\n");
-            foreach (var (_, bufferClass, outIdx) in asyncOutputs)
+            foreach (var (port, outIdx) in asyncOutputs)
             {
                 sb.Append("                if (ComponentMetaData.OutputCollection.Count > ").Append(outIdx.ToString(CultureInfo.InvariantCulture))
                     .Append(" && ComponentMetaData.OutputCollection[").Append(outIdx.ToString(CultureInfo.InvariantCulture)).Append("].ID == OutputIDs[i])\n");
                 sb.Append("                {\n");
                 sb.Append("                    var indexes = GetColumnIndexes(OutputIDs[i]);\n");
-                sb.Append("                    ").Append(bufferClass).Append(" = new ").Append(bufferClass).Append("(Buffers[i], indexes, OutputMap);\n");
+                sb.Append("                    ").Append(port.Buffer).Append(" = new ")
+                    .Append(port.Legacy is null ? port.Buffer : port.Legacy + "Buffer").Append("(Buffers[i], indexes, OutputMap);\n");
                 sb.Append("                }\n");
             }
             sb.Append("            }\n");
@@ -1456,9 +1517,9 @@ public static class WrapperGenerator
                 // Script Source: populate outputs inside PrimeOutput and signal EndOfRowset once complete.
                 // Asynchronous transforms (inputSpecs.Count > 0) populate async output buffers during ProcessInput instead.
                 sb.Append("            CreateNewOutputRows();\n");
-                foreach (var (_, bufferClass, _) in asyncOutputs)
+                foreach (var (port, _) in asyncOutputs)
                 {
-                    sb.Append("            ").Append(bufferClass).Append("?.SetEndOfRowset();\n");
+                    sb.Append("            ").Append(port.Buffer).Append("?.SetEndOfRowset();\n");
                 }
             }
             sb.Append("        }\n\n");

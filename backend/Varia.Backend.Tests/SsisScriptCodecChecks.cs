@@ -300,7 +300,7 @@ static class SsisScriptCodecChecks
         var bufFile = wrappers.First(w => w.RelativePath == "BufferWrapper.g.cs");
         var compFile = wrappers.First(w => w.RelativePath == "ComponentWrapper.g.cs");
 
-        check(bufFile.Content.Contains("public class Input_0Buffer : ScriptBuffer", StringComparison.Ordinal)
+        check(bufFile.Content.Contains("public class Input0Buffer : ScriptBuffer", StringComparison.Ordinal)
             && bufFile.Content.Contains("public int CustomerId", StringComparison.Ordinal)
             && !bufFile.Content.Contains("Buffer.SetInt32(BufferColumnIndexes[0]", StringComparison.Ordinal)
             && bufFile.Content.Contains("Buffer.SetString(BufferColumnIndexes[1], value)", StringComparison.Ordinal)
@@ -308,12 +308,19 @@ static class SsisScriptCodecChecks
             && bufFile.Content.Contains("public DateTime ProcessedAt", StringComparison.Ordinal)
             && bufFile.Content.Contains("public byte[] PayloadBlob", StringComparison.Ordinal)
             && bufFile.Content.Contains("if (rawLen > int.MaxValue) throw new OverflowException(", StringComparison.Ordinal)
-            && bufFile.Content.Contains("DirectRowToError_Output()", StringComparison.Ordinal)
+            && bufFile.Content.Contains("DirectRowToErrorOutput()", StringComparison.Ordinal)
             && bufFile.Content.Contains("DirectRow(\"Error Output\");", StringComparison.Ordinal)
             && bufFile.Content.Contains("public new bool NextRow()", StringComparison.Ordinal)
-            && bufFile.Content.Contains("public class Audit_OutputBuffer : ScriptBuffer", StringComparison.Ordinal)
+            && bufFile.Content.Contains("public class AuditOutputBuffer : ScriptBuffer", StringComparison.Ordinal)
             && bufFile.Content.Contains("public new void AddRow()", StringComparison.Ordinal),
             "WrapperGenerator emits BufferWrapper.g.cs with readOnly/readWrite columns, string DirectRow helpers, public NextRow, and async AddRow");
+
+        check(compFile.Content.Contains("public virtual void Input0_ProcessInputRow(Input0Buffer Row)", StringComparison.Ordinal)
+            && bufFile.Content.Contains("public class Input_0Buffer : Input0Buffer", StringComparison.Ordinal)
+            && compFile.Content.Contains("Input_0_ProcessInput(Input_0Buffer Buffer) => Input0_ProcessInput(Buffer)", StringComparison.Ordinal)
+            && compFile.Content.Contains("if (Row is Input_0Buffer oldRow) Input_0_ProcessInputRow(oldRow)", StringComparison.Ordinal)
+            && compFile.Content.Contains("Audit_OutputBuffer => (Audit_OutputBuffer)AuditOutputBuffer", StringComparison.Ordinal),
+            "Script Component exposes SSDT port names and routes earlier Varia overrides to the same buffer");
 
         // Async Transform (inputs > 0 AND async outputs > 0): matches real SQL Server ScriptComponent overrides
         // (GetColumnIndexes, 4-arg ProcessInput & PrimeOutput, zero nonexistent BufferManager/BufferType) and MUST NOT call CreateNewOutputRows/SetEndOfRowset!
@@ -351,10 +358,10 @@ static class SsisScriptCodecChecks
         var sourceWrappers = WrapperGenerator.GenerateScriptComponentWrappers(sourceComp, variables, scProj);
         var sourceCompCode = sourceWrappers.First(w => w.RelativePath == "ComponentWrapper.g.cs").Content;
         check(sourceCompCode.Contains("CreateNewOutputRows();", StringComparison.Ordinal)
-            && sourceCompCode.Contains("Output_0Buffer?.SetEndOfRowset();", StringComparison.Ordinal),
+            && sourceCompCode.Contains("Output0Buffer?.SetEndOfRowset();", StringComparison.Ordinal),
             "WrapperGenerator emits CreateNewOutputRows and SetEndOfRowset in PrimeOutput for Script Sources");
 
-        // Duplicate sanitized input names ("Input 1" vs "Input_1") must deduplicate method prefixes (no CS0111),
+        // Duplicate sanitized input names ("Input 1" vs "Input1") must deduplicate method prefixes (no CS0111),
         // AND inner-scope variables must shadow outer package variables!
         var dupInputComp = new DtsxPipelineComponent
         {
@@ -364,13 +371,69 @@ static class SsisScriptCodecChecks
             {
                 new DtsxComponentInput { Id = "1", Name = "Input 1" },
                 new DtsxComponentInput { Id = "2", Name = "Input_1" },
+                new DtsxComponentInput { Id = "3", Name = "Input1" },
+            },
+            Outputs =
+            {
+                new DtsxComponentOutput { Id = "4", Name = "Input1", SynchronousInputId = "0" },
+                new DtsxComponentOutput { Id = "5", Name = "Route A", SynchronousInputId = "1", ExclusionGroup = 1 },
+                new DtsxComponentOutput { Id = "6", Name = "RouteA", SynchronousInputId = "1", ExclusionGroup = 1 },
+                new DtsxComponentOutput { Id = "7", Name = "read only", SynchronousInputId = "1", ExclusionGroup = 1 },
             }
         };
-        var dupCompCode = WrapperGenerator.GenerateScriptComponentWrappers(dupInputComp, variables, scProj)
-            .First(w => w.RelativePath == "ComponentWrapper.g.cs").Content;
-        check(dupCompCode.Contains("Input_1_ProcessInput(", StringComparison.Ordinal)
-            && dupCompCode.Contains("Input_12_ProcessInput(", StringComparison.Ordinal),
-            "WrapperGenerator deduplicates colliding sanitized input method prefixes");
+        var dupWrappers = WrapperGenerator.GenerateScriptComponentWrappers(dupInputComp, variables, scProj);
+        var dupCompCode = dupWrappers.First(w => w.RelativePath == "ComponentWrapper.g.cs").Content;
+        var dupBufCode = dupWrappers.First(w => w.RelativePath == "BufferWrapper.g.cs").Content;
+        check(dupCompCode.Contains("Input1_ProcessInput(Input1Buffer Buffer)", StringComparison.Ordinal)
+            && dupCompCode.Contains("Input_12_ProcessInput(Input_1Buffer2 Buffer)", StringComparison.Ordinal)
+            && dupCompCode.Contains("Input_1_ProcessInput(Input_1Buffer Buffer)", StringComparison.Ordinal)
+            && !dupCompCode.Contains("Input_1Buffer oldRow", StringComparison.Ordinal),
+            "WrapperGenerator preserves callbacks when removing spaces would bind an existing override to a different input");
+        check(dupBufCode.Contains("DirectRowToRouteA()\n        {\n            DirectRow(\"RouteA\");", StringComparison.Ordinal)
+            && dupBufCode.Contains("DirectRowToRoute_A()\n        {\n            DirectRow(\"Route A\");", StringComparison.Ordinal),
+            "DirectRow helpers remain bound to the same output when space removal would collide");
+        check(dupBufCode.Contains("DirectRowToreadonly()", StringComparison.Ordinal)
+            && dupBufCode.Contains("DirectRowToread_only() => DirectRowToreadonly();", StringComparison.Ordinal)
+            && !dupBufCode.Contains("DirectRowTo@", StringComparison.Ordinal),
+            "DirectRow helpers do not embed a C# keyword escape in the middle of a method name");
+        var starter = ScriptScaffoldTemplates.GenerateScriptComponentStarter("ST_Component", dupInputComp).Single().Content;
+        check(dupCompCode.Contains("public Input1Buffer2 Input1Buffer2", StringComparison.Ordinal)
+            && starter.Contains("Input1Buffer2.AddRow()", StringComparison.Ordinal)
+            && starter.Contains("Input_1_ProcessInputRow(Input_1Buffer Row)", StringComparison.Ordinal),
+            "The Script Component starter uses the same unique output identifier when spaces collapse onto an input name");
+
+        var collisions = new DtsxPipelineComponent
+        {
+            ComponentClassId = "Microsoft.ScriptComponent", Name = "BufferNames",
+            Inputs =
+            {
+                new DtsxComponentInput { Id = "1", Name = "Input 0", InputColumns = { new DtsxPipelineColumn { CachedName = "Input0Buffer", DataType = "i4" } } },
+                new DtsxComponentInput { Id = "2", RefId = "incoming", Name = "Input 1" },
+                new DtsxComponentInput { Id = "3", Name = "Direct RowToRoute" },
+                new DtsxComponentInput { Id = "4", Name = "Pipe line" },
+            },
+            Outputs =
+            {
+                new DtsxComponentOutput { Name = "Sync", SynchronousInputId = "incoming", OutputColumns = { new DtsxPipelineColumn { Name = "Input1Buffer", DataType = "i4" } } },
+                new DtsxComponentOutput { Name = "Output 0", OutputColumns = { new DtsxPipelineColumn { Name = "Output0Buffer", DataType = "i4" } } },
+                new DtsxComponentOutput { Name = "RouteBuffer", SynchronousInputId = "3", ExclusionGroup = 1 },
+                new DtsxComponentOutput { Name = "Scr ipt" },
+            },
+        };
+        var collisionCode = WrapperGenerator.GenerateScriptComponentWrappers(collisions, variables, scProj)
+            .First(w => w.RelativePath == "BufferWrapper.g.cs").Content;
+        check(new[] { "Input0Buffer", "Input1Buffer", "Output0Buffer" }.All(name =>
+                collisionCode.Contains("public int " + name + "\n", StringComparison.Ordinal)
+                && !collisionCode.Contains("public class " + name + " ", StringComparison.Ordinal))
+            && collisionCode.Contains("public void DirectRowToRouteBuffer()", StringComparison.Ordinal)
+            && !collisionCode.Contains("public class DirectRowToRouteBuffer ", StringComparison.Ordinal)
+            && !collisionCode.Contains("public class PipelineBuffer ", StringComparison.Ordinal)
+            && !collisionCode.Contains("public class ScriptBuffer ", StringComparison.Ordinal),
+            "Removing spaces cannot shadow a Script Component buffer member or an SSIS base or constructor type");
+        var collisionStarter = ScriptScaffoldTemplates.GenerateScriptComponentStarter("ST_Component", collisions).Single().Content;
+        check(collisionStarter.Contains("Input_0_ProcessInputRow(Input_0Buffer Row)", StringComparison.Ordinal)
+            && collisionStarter.Contains("Output_0Buffer.AddRow()", StringComparison.Ordinal),
+            "The Script Component starter preserves the original callbacks and output properties when columns collide");
 
         var shadowedVars = new List<DtsxVariable>
         {
@@ -1344,9 +1407,9 @@ static class SsisScriptCodecChecks
             check(srcRes.Created && srcRes.WrittenFiles.Contains("BufferWrapper.g.cs") && srcRes.WrittenFiles.Contains("ComponentWrapper.g.cs")
                 && srcMain.Contains("CreateNewOutputRows()", StringComparison.Ordinal),
                 "EnsureExternalized scaffolds Tier A ScriptComponent Source with wrappers");
-            check(syncRes.Created && syncMain.Contains("Input_0_ProcessInputRow(Input_0Buffer Row)", StringComparison.Ordinal),
+            check(syncRes.Created && syncMain.Contains("Input0_ProcessInputRow(Input0Buffer Row)", StringComparison.Ordinal),
                 "EnsureExternalized scaffolds Tier A ScriptComponent Sync Transform matching WrapperGenerator identifiers");
-            check(asyncRes.Created && asyncMain.Contains("Output_0Buffer.AddRow()", StringComparison.Ordinal),
+            check(asyncRes.Created && asyncMain.Contains("Output0Buffer.AddRow()", StringComparison.Ordinal),
                 "EnsureExternalized scaffolds Tier A ScriptComponent Async Transform referencing async output buffer");
             check(destRes.Created && destRes.Tier == "tierB"
                 && destMain.Contains("VariaDestinationComponent<SsisRow>", StringComparison.Ordinal)

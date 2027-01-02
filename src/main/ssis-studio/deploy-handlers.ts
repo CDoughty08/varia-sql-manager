@@ -533,7 +533,7 @@ export class SsisDeployCoordinator {
           if (!buildResult.ok) {
             throw makeCodedError(
               buildResult.code ?? 'BUILD_FAILED',
-              `Failed to build linked Tier B script '${script.displayName}' for package '${pkgFileName}': ${buildResult.error ?? 'build failed'}`
+              `Failed to build ${script.isLinked ? 'linked' : 'local'} Tier B script '${script.displayName}' for package '${pkgFileName}': ${buildResult.error ?? 'build failed'}`
             )
           }
 

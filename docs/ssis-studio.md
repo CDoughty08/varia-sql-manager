@@ -116,6 +116,8 @@ SSDT embeds volatile layout coordinates (`<DTS:DesignTimeProperties>`) and compi
 
 On the Control Flow canvas, double-click an Execute Process Task to open its properties. Packages saved by SSIS 17
 use `Microsoft.ExecuteProcess` for this task. Varia also recognizes the older `STOCK:ExecuteProcessTask` name.
+When Local .NET restricts file access to allowed folders, it does not search the system `PATH`.
+Specify the executable's full path inside an allowed folder if the task cannot resolve a bare name such as `cmd.exe`.
 
 Opening a `.dtsx` package launches a hardware-accelerated PixiJS designer with three sub-tabs:
 
@@ -227,6 +229,9 @@ Select any Script Task or Data Flow Script Component and click **Edit Script…*
 - Live compiler diagnostics, squiggles, IntelliSense completion, hover tooltips, and cross-project **Go to Definition (F12)** into solution-local shared C# class libraries.
 - For Tier A, the script editor, **Build Script** and **Local Windows** Run and Validate prefer the requested SQL Server version. If its SSIS runtime is missing, they can use the newest one installed on Windows. **Build Output** names the fallback version and any missing assemblies. Varia keeps the script and project targets and uses references from only one version per build. Remote runs and `.ispac` builds still need matching references, so verify against the deployment version before publishing.
 - In a Script Task, type `Dts.` to see members such as `Variables` and `TaskResult`. If the references are missing, you can still edit the files. Reopen the script after installing them to refresh diagnostics and completions.
+- Switching tiers starts a fresh Roslyn check. **Sync Wrappers** applies to Tier A. Tier B omits those generated files from the editor and compiler but keeps them on disk for switching back. A Tier B build error identifies whether the script is local to the package or linked.
+- Script Component wrappers omit spaces in port names, as in SSDT. For **Input 0**, override `Input0_ProcessInputRow(Input0Buffer Row)`. **Output 0** uses `Output0Buffer`. Earlier Varia names such as `Input_0Buffer` remain available. If removing spaces would clash with another port, a buffer member or an SSIS type, Varia keeps the existing names. Check the generated wrappers when a component has both **Input 0** and **Input0**.
+- If you delete a package, its open script shows **Package removed**. You can still save edits to the external files. Actions that require the deleted package are unavailable.
 - **Project Files (`+ File`) & References (`+ NuGet`, `+ Lib`):** Create additional `.cs` files directly from the left sidebar (enforcing safe single-segment names and blocking `.g.cs` / Windows reserved names), add or remove NuGet package references (`ID + Version` offline anytime, plus explicit Trusted-Mode **Verify** against NuGet.org for version existence and TFM compatibility; NuGet packages restore strictly at build time via `ScriptBuildRunner`, never loaded into Roslyn), and link solution `.csproj` shared libraries with immediate live Roslyn F12 reload. Unsaved in-memory Monaco buffers are preserved and re-synced automatically across reloads.
 - **Header workflow actions:** Jump directly back to **Task Settings…** / **Component Settings…**, click **Sync Wrappers** to regenerate `DtsVariables.g.cs` / `BufferWrapper.g.cs` / `ComponentWrapper.g.cs` from current package metadata, or click **Promote…** to flush dirty buffers and promote a package-local script into `shared-scripts/<Name>/` (failing closed with `ALREADY_EXISTS` on name collisions).
 - Runs in a bounded Roslyn `AdhocWorkspace` with allowlisted metadata references only (analyzers disabled, `#r`/`#load` directives refused, zero SQL/Entra/BigQuery credentials).
@@ -418,6 +423,8 @@ For predominantly cross-platform packages containing one or more Windows-only **
 ## Local, Remote & Hybrid Execution Telemetry: Live Data Viewers, Heat Map & Gantt Timeline
 
 **Local Windows** uses the SSIS version targeted by the project when available, otherwise the newest installed version that Varia supports. Repeat runs on the same runtime can reuse the Windows host and its installed component list. Restart Varia after installing a new SSIS component.
+
+After execution, **Local Windows** marks control flow tasks that never started as **Skipped**, as **Local .NET** does. This includes disabled tasks and untaken branches in the run scope. Varia needs execution events to identify those tasks. Cancelling a run leaves unreported tasks alone.
 
 When **Auto** selects **Local Windows** or you choose it directly, Varia starts a fresh Windows host for each run if the package or its project contains a Script Task or Script Component. **Save and Run** uses the current build, and changes a script makes to the host’s environment, working directory, culture or web request settings end with that process. Varia also starts a fresh host for Execute Package tasks and packages that only Windows can decrypt in full.
 

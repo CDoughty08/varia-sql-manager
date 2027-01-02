@@ -220,7 +220,13 @@ public sealed class ExecuteProcessTaskRunner : ISsisTaskRunner
         // (e.g. "cmd.exe", "powershell.exe") unless the executable resolves inside AllowedFileRoots.
         if (!Path.IsPathRooted(trimmed) && hasExplicitAllowedRoots)
         {
-            return context.RuntimeState.ResolveSafeEnginePath(trimmed, label, allowRoot: false);
+            var resolved = context.RuntimeState.ResolveSafeEnginePath(trimmed, label, allowRoot: false);
+            if (!File.Exists(resolved))
+            {
+                throw new SsisEngineException(SsisEngineErrorCodes.PathSecurityError,
+                    $"{label} cannot use a bare executable name from PATH. Supply the full path to the executable inside an allowed folder.");
+            }
+            return resolved;
         }
 
         return trimmed;

@@ -62,6 +62,7 @@ internal static class ExecutionHandlerChecks
         CheckDispatcherRegistration(check);
         CheckSubsetMutationPreservesVariablesConnectionsAndAncestors(check, checkThrows);
         CheckSingleContainerAndFullExecutionWithEvents(check);
+        CheckSkippedControlFlowNodes(check);
         CheckPauseAtStartGateAndPids(check);
         CheckCancelStopsPausedAndRunningExecution(check);
         CheckBoundedEventQueueUnderBurst(check);
@@ -178,7 +179,8 @@ internal static class ExecutionHandlerChecks
                 ["runId"] = "run-container-1",
                 ["scope"] = "container",
                 ["targetExecutableId"] = "{22222222-2222-2222-2222-222222222222}",
-                ["packageXmlBase64"] = Convert.ToBase64String(Encoding.UTF8.GetBytes(SamplePackageXml)),
+                ["packageXmlBase64"] = Convert.ToBase64String(Encoding.UTF8.GetBytes(SamplePackageXml.Replace(
+                    "DTS:ObjectName=\"Rebuild Indexes\"", "DTS:ObjectName=\"Rebuild Indexes\" DTS:Disabled=\"True\""))),
                 ["targetBand"] = "16.0"
             }, ctx).GetAwaiter().GetResult();
 
@@ -188,9 +190,44 @@ internal static class ExecutionHandlerChecks
                 && e["entries"] is List<object?> list
                 && list.OfType<Dictionary<string, object?>>().Any(l => ((string?)l["message"] ?? "").Contains("ETL Sequence")));
             check(executedContainer, "Single container execution ran target container 'ETL Sequence'");
+            var skipped = SkippedIds(containerEvents);
+            check(skipped.SequenceEqual(new[] { "{22222222-2222-2222-2222-222222222224}" }),
+                "ManagedDTS run reports the disabled child as skipped without touching out-of-scope siblings");
         }
 
         _ = mockDts;
+    }
+
+    private static List<string?> SkippedIds(IEnumerable<Dictionary<string, object?>> events) =>
+        events.Where(e => (string?)e["type"] == "execution.nodeStatus")
+            .SelectMany(e => ((List<object?>)e["updates"]!).OfType<Dictionary<string, object?>>())
+            .Where(u => (string?)u["status"] == "skipped")
+            .Select(u => (string?)u["executableId"]).ToList();
+
+    private static void CheckSkippedControlFlowNodes(Action<bool, string> check)
+    {
+        var emitted = new List<Dictionary<string, object?>>();
+        using var batcher = new ExecutionEventBatcher("run-unvisited", (payload, _) =>
+        {
+            if (payload is Dictionary<string, object?> update) emitted.Add(update);
+        }, flushIntervalMs: 0);
+        var nested = new MockComEqualExecutable { ID = "seq", Name = "Sequence" };
+        nested.Executables.Add(new MockComEqualExecutable { ID = "ran", Name = "Task" });
+        nested.Executables.Add(new MockComEqualExecutable { ID = "untaken", Name = "Task" });
+        nested.Executables.Add(new MockComEqualExecutable { ID = "subset", Name = "Other" });
+        var package = new MockComEqualExecutable { Executables = { nested } };
+        batcher.EnqueueNodeStatus("subset", "subset", null, "skipped");
+        batcher.ReportSkippedExecutables(package);
+        batcher.Flush(essential: true);
+        check(SkippedIds(emitted).SequenceEqual(new[] { "subset" }),
+            "Missing execution callbacks do not mark every task skipped");
+        batcher.EnqueueNodeStatus("seq", null, "Sequence", "running");
+        batcher.EnqueueNodeStatus("ran", null, "Task", "failed");
+        batcher.Flush(essential: true);
+        batcher.ReportSkippedExecutables(package);
+        batcher.FlushFinal();
+        check(SkippedIds(emitted).SequenceEqual(new[] { "subset", "untaken" }),
+            "Only untaken branches are added after a flush, even with a failed same-name task and explicit subset skips");
     }
 
     private static void CheckPauseAtStartGateAndPids(Action<bool, string> check)
