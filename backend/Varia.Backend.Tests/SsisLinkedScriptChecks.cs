@@ -1242,6 +1242,13 @@ static class SsisLinkedScriptChecks
     private static async Task RunRenamedTaskChecksAsync(Action<bool, string> check, string tempRoot, JsonSerializerOptions json)
     {
         var solRoot = Path.Combine(tempRoot, "rename-task-sol");
+        // Exercise the same ancestor alias as macOS's /var -> /private/var on Linux too.
+        if (OperatingSystem.IsLinux())
+        {
+            var physical = Directory.CreateDirectory(Path.Combine(tempRoot, "rename-task-root"));
+            var alias = Directory.CreateSymbolicLink(Path.Combine(tempRoot, "rename-task-alias"), physical.FullName);
+            solRoot = Path.Combine(alias.FullName, "rename-task-sol");
+        }
         var projDir = Path.Combine(solRoot, "Proj");
         Directory.CreateDirectory(projDir);
         foreach (var name in new[] { "Audit", "Notify", "Clean" })
@@ -1299,8 +1306,12 @@ static class SsisLinkedScriptChecks
         var changedOutside = SsisFileRevisions.HashFile(pkgPath)!;
         await Link(@"Package\One", "Audit");
         var afterLink = SsisFileRevisions.HashFile(pkgPath)!;
-        check(afterLink != changedOutside && SsisFileRevisions.IsOwnRevision(pkgPath, changedOutside, afterLink) && !SsisFileRevisions.IsOwnRevision(pkgPath, openedVersion, afterLink),
-            "A designer that keeps its version over a link can save on top of the link, but not over what another program changed before it");
+        // Ask through the designer's entry point. The link writer records the resolved path, not the caller's spelling.
+        var revisions = await Send<SsisStudioCheckPackageFilesResult>("checkPackageFiles", new SsisStudioCheckPackageFilesArgs(
+            [new(solRoot, pkgPath, [changedOutside]), new(solRoot, pkgPath, [openedVersion])]));
+        check(afterLink != changedOutside && revisions.Files is [{ State: "unchanged" } own, { State: "changed" } external]
+            && own.FileSha256 == afterLink && external.FileSha256 == afterLink,
+            "A designer can save over a shared script link and still detects an earlier outside change through an aliased workspace path");
         await Link(@"Package\Two", "Notify");
         await Link(@"Package\Box\Inner", "Clean");
         await CheckLinks("One=Audit, Two=Notify, Three=none, Inner=Clean", "Script Tasks without a DTSID are linked");

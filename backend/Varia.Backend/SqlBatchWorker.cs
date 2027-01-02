@@ -49,31 +49,32 @@ internal sealed class SqlBatchWorker : IDisposable
 }
 
 /// <summary>Only for a user batch on an unpooled SQL connection. StatementStop still handles PRINT/RAISERROR
-/// on the reader thread. Neither a blocked attention nor closing the connection may hold up the control lane.</summary>
+/// on the reader thread. A slow attention (including statement rollback) is progress, never a reason to
+/// race SqlClient's reader with Close. Only an explicit user request can end the session from another connection.</summary>
 internal sealed class SqlBatchStop
 {
-    internal const string Unconfirmed = "SQL Server did not confirm cancellation. Varia is closing the connection. Check the session and any changes on the server before retrying.";
     private readonly SqlConnection connection;
     private readonly ActionService.StatementStop stop;
     private readonly CancellationTokenRegistration registration;
-    private readonly Timer watchdog;
+    private readonly Timer progress;
     private readonly Lock gate = new();
-    private readonly Action warn;
-    private readonly Action close;
+    private readonly Func<SqlBatchStop, Action?> delayed;
+    private Action? unregister;
+    private bool notified;
     private bool ended;
-    private Task? closing;
+    private bool closed;
+    private TaskCompletionSource? closing;
 
-    public SqlBatchStop(SqlCommand command, CancellationToken token, Action warn)
-        : this(command.Connection!, token, () => SqlService.Attention(command), command.Connection!.Close, warn) { }
+    public SqlBatchStop(SqlCommand command, CancellationToken token, Func<SqlBatchStop, Action?> delayed)
+        : this(command.Connection!, token, () => SqlService.Attention(command), delayed) { }
 
-    internal SqlBatchStop(SqlConnection connection, CancellationToken token, Action cancel, Action close, Action warn)
+    internal SqlBatchStop(SqlConnection connection, CancellationToken token, Action cancel, Func<SqlBatchStop, Action?> delayed)
     {
         this.connection = connection;
-        this.close = close;
-        this.warn = warn;
+        this.delayed = delayed;
         stop = new ActionService.StatementStop(cancel, token);
         stop.Attach(connection);
-        watchdog = new Timer(_ => Escalate());
+        progress = new Timer(_ => NotifyDelayed());
         registration = token.UnsafeRegister(static state => ((SqlBatchStop)state!).Request(), this);
     }
 
@@ -82,7 +83,7 @@ internal sealed class SqlBatchStop
 
     private void Request()
     {
-        watchdog.Change(TimeSpan.FromSeconds(3), Timeout.InfiniteTimeSpan);
+        progress.Change(TimeSpan.FromSeconds(3), Timeout.InfiniteTimeSpan);
         _ = OffThread(stop.FromOtherThread);
     }
 
@@ -92,17 +93,41 @@ internal sealed class SqlBatchStop
         return stop.AttentionFinished;
     }
 
-    internal void Escalate()
+    internal void NotifyDelayed()
     {
         lock (gate)
         {
-            if (ended || closing is not null) return;
-            closing = OffThread(() =>
+            if (ended || notified) return;
+            notified = true;
+            unregister = delayed(this);
+        }
+    }
+
+    internal void IfWaiting(Action report)
+    {
+        lock (gate) if (!ended && !closed && closing is null) report();
+    }
+
+    /// <summary>Check again after confirmation and opening the observer. Keep ownership until its guarded
+    /// KILL has answered, so it cannot act on a later run even if the reader finishes in the meantime.</summary>
+    internal async Task<bool> CloseFromObserverAsync(Func<Task<bool>> close)
+    {
+        TaskCompletionSource claimed;
+        lock (gate)
+        {
+            if (ended || closed || !notified || closing is not null) return false;
+            closing = claimed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
+        var accepted = false;
+        try { return accepted = await close(); }
+        finally
+        {
+            lock (gate)
             {
-                try { close(); }
-                catch (Exception error) when (error is SqlException or InvalidOperationException or IOException) { }
-            });
-            warn();
+                closed = accepted;
+                closing = null;
+                claimed.SetResult();
+            }
         }
     }
 
@@ -117,14 +142,15 @@ internal sealed class SqlBatchStop
             registration.Dispose();
             stop.Detach(connection);
             await stop.AttentionFinished;
-            lock (gate) ended = true;
-            watchdog.Dispose();
-            if (closing is not null)
+            Task? pending;
+            lock (gate)
             {
-                // A queued close must win or be disarmed before the next batch can acquire this connection.
-                await closing;
-                throw new RequestException("CANCEL_UNCONFIRMED", Unconfirmed);
+                ended = true;
+                unregister?.Invoke();
+                pending = closing?.Task;
             }
+            progress.Dispose();
+            if (pending is not null) await pending;
         }
     }
 }
