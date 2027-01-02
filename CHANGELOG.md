@@ -246,6 +246,7 @@
 - Narrow Object Explorer and Connect lists keep the last characters of long server names visible. The disconnected badge leaves space before the name, and pinned server headers keep their folder indentation.
 - Foreign keys and their columns use an outline key with an arrow. SQL Server Agent proxy folders now match the folders beside them.
 - **Run button moving in the multi-server Execute dialog:** It now stays in place when you switch between Coordinated Transaction and Fire and Forget.
+- In **Coordinated Transaction**, a SQL Server batch that rolls back automatically after you cancel now shows **Canceled**. A target that rolls back because another server failed shows **Rolled back**.
 - **"No rollback" missing from Sequential rollout:** The label in the multi-server Execute dialog now says it.
 - **Internal codes in multi-server errors:** The card of a failed server now shows only the server's message.
 - **Server names cut on Cross-Engine targets:** A server name now shows whole before any database gets room, and a database that could not be read is left out. The tooltip has both, and screen readers still read the database.
