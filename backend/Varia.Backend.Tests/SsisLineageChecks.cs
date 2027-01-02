@@ -24,6 +24,7 @@ internal static class SsisLineageChecks
         CheckDestinationColumnIdentity(check);
         CheckNativeDataFlowMetadata(check);
         CheckAdoNetToolboxMetadata(check);
+        CheckToolboxAdapters(check);
         await CheckLoadSaveAndCleanGitIsolationAsync(check, json);
         await CheckMetadataRefreshTrustProvidersFlatFileAndEncryptionAsync(check, json);
         await CheckRound1RegressionsAsync(check, json);
@@ -495,6 +496,115 @@ internal static class SsisLineageChecks
                     .SequenceEqual(["1", "2"])),
                 "ADO.NET toolbox adapters have a single native connection slot and flagged error columns");
         }
+    }
+
+    private static void CheckToolboxAdapters(Action<bool, string> check)
+    {
+        var package = DtsxSerializer.Parse(BuildRichPipelinePackageXml());
+        var task = package.Executables.Single();
+        task.DataFlow!.Components.Clear();
+        task.DataFlow.Paths.Clear();
+        const string root = @"Package\DFT Load Customers\";
+        const string read = root + "Read", split = root + "Route", lookup = root + "Find", aggregate = root + "Total", write = root + "Write";
+        const string output = read + ".Outputs[Flat File Source Output]", line = output + ".Columns[Amount]";
+        const string branch = split + ".Outputs[Positive]", fallback = split + ".Outputs[Others]";
+        const string input = write + ".Inputs[Flat File Destination Input]", external = input + ".ExternalColumns[Amount]";
+        const string count = aggregate + ".Outputs[Aggregate Output]";
+        DataFlowComponentEdit[] edits =
+        [
+            new(read, read, "Read", "Microsoft.FlatFileSource", null, OutputDetails: [
+                new(output, "Flat File Source Output", false, output, OutputColumns: [new("Amount", LineageId: line, DataType: "i4")]),
+                new(read + ".Outputs[Errors]", "Errors", true, OutputColumns: [new("ErrorCode", DataType: "i4"), new("ErrorColumn", DataType: "i4")])]),
+            new(split, split, "Route", "Microsoft.ConditionalSplit", null, OutputDetails: [
+                new(branch, "Positive", false, branch, Properties: [
+                    new("Expression", "#{" + line + "} > 0", "System.String"), new("FriendlyExpression", "[Amount] > 0", "System.String"),
+                    new("EvaluationOrder", "0", "System.Int32")]),
+                new(fallback, "Others", false, fallback, Properties: [new("IsDefaultOut", "true", "System.Boolean")]),
+                new(split + ".Outputs[Conditional Split Error Output]", "Conditional Split Error Output", true,
+                    OutputColumns: [new("ErrorCode", DataType: "i4"), new("ErrorColumn", DataType: "i4")])]),
+            new(lookup, lookup, "Find", "Microsoft.Lookup", null, Properties: [
+                    new("CacheType", "0", "System.Int32"), new("SqlCommand", "SELECT 10 AS Amount", "System.String")],
+                InputDetails: [new(lookup + ".Inputs[Lookup Input]", "Lookup Input",
+                    InputColumns: [new("Amount", LineageId: line, Properties: [new("JoinToReferenceColumn", "Amount", "System.String")])])]),
+            new(aggregate, aggregate, "Total", "Microsoft.Aggregate", null, OutputDetails: [
+                new(count, "Aggregate Output", false, count, OutputColumns: [new("RowCount", DataType: "ui8", Properties: [new("AggregationType", "2", "System.UInt32")])])]),
+            new(write, write, "Write", "Microsoft.FlatFileDestination", null, InputDetails: [
+                new(input, "Flat File Destination Input", input, InputColumns: [new("Amount", LineageId: line, ExternalMetadataColumnId: external)],
+                    ExternalMetadataColumns: [new("Amount", RefId: external)])])
+        ];
+        DataFlowPathEdit[] paths =
+        [
+            new("P1", "P1", "Read", output, split + ".Inputs[Conditional Split Input]"),
+            new("P2", "P2", "Route", branch, input),
+            new("P3", "P3", "Other", fallback, lookup + ".Inputs[Lookup Input]"),
+            new("P4", "P4", "Matched", lookup + ".Outputs[Lookup Match Output]", aggregate + ".Inputs[Aggregate Input]")
+        ];
+        DataFlowPipelineEditor.MergePipelineEdits(task, edits, paths);
+        var xml = DtsxSerializer.Write(package);
+        var components = XDocument.Parse(xml).Descendants("component").ToDictionary(c => (string)c.Attribute("name")!);
+        static XElement Prop(XElement parent, string name) => parent.Element("properties")!.Elements("property").Single(p => (string?)p.Attribute("name") == name);
+        var source = components["Read"];
+        var amount = source.Descendants("outputColumn").Single(c => (string?)c.Attribute("name") == "Amount");
+        var error = source.Descendants("output").Single(o => (string?)o.Attribute("isErrorOut") == "true");
+        check((string?)source.Attribute("version") == "1" && amount.Attribute("externalMetadataColumnId") is not null
+            && Prop(amount, "FastParse").Value == "false" && Prop(amount, "UseBinaryFormat").Value == "false"
+            && error.Descendants("outputColumn").Select(c => (string?)c.Attribute("specialFlags")).SequenceEqual([null, "1", "2"]),
+            "Flat File Source binds its external column and reports a single raw error line with native error flags");
+        var route = components["Route"];
+        var positive = route.Descendants("output").Single(o => (string?)o.Attribute("name") == "Positive");
+        check((string?)positive.Attribute("errorOrTruncationOperation") == "Computation"
+            && (string?)Prop(positive, "Expression").Attribute("containsID") == "true"
+            && (string?)route.Descendants("inputColumn").Single().Attribute("cachedDataType") == "i4",
+            "Conditional Split carries the input used in the expression and the native branch dispositions");
+        var find = components["Find"];
+        var reference = XElement.Parse(Prop(find, "ReferenceMetadataXml").Value).Descendants("referenceColumn").Single();
+        check((string?)reference.Attribute("name") == "Amount" && (string?)reference.Attribute("dataType") == "DT_I4"
+            && (string?)reference.Attribute("length") == "0" && (string?)reference.Attribute("codePage") == "0",
+            "A Lookup has offline reference metadata for the mapped join column");
+        check((string?)find.Attribute("version") == "6" && Prop(find, "SqlCommand").Value == "SELECT 10 AS Amount"
+            && (string?)find.Descendants("output").Single(o => (string?)o.Attribute("name") == "Lookup Match Output").Attribute("errorRowDisposition") == "FailComponent"
+            && (string?)find.Descendants("inputColumn").Single().Attribute("cachedName") == "Amount"
+            && Prop(find, "MaxMemoryUsage64").Value == "25" && (string?)Prop(find, "ParameterMap").Attribute("containsID") == "true"
+            && find.Descendants("output").All(o => (string?)o.Attribute("exclusionGroup") == "1"),
+            "Lookup keeps the configured query and adds native properties, input metadata and the match disposition");
+        var total = components["Total"];
+        var rowCount = total.Descendants("outputColumn").Single();
+        check((string?)total.Attribute("version") == "3" && Prop(total, "AutoExtendFactor").Value == "25"
+            && Prop(rowCount, "AggregationType").Value == "2" && Prop(rowCount, "IsBig").Value == "1",
+            "Aggregate writes a native count of all rows");
+        var destination = components["Write"];
+        check((string?)destination.Attribute("version") == "1" && !destination.Descendants("output").Any()
+            && (string?)source.Attribute("localeId") == "1033" && (string?)destination.Attribute("localeId") == "1033"
+            && (string?)destination.Descendants("inputColumn").Single().Attribute("cachedName") == "Amount"
+            && (string?)destination.Descendants("externalMetadataColumn").Single().Attribute("dataType") == "i4"
+            && Prop(destination, "EscapeQualifier").Value == "false", "Flat File Destination keeps just its input and typed external metadata");
+        var reopened = DtsxSerializer.Parse(xml).Executables.Single();
+        reopened.DataFlow!.Components.Single(c => c.Name == "Write").UnknownAttributes.Remove("localeId");
+        DataFlowPipelineEditor.MergePipelineEdits(reopened, edits, paths, packageLocaleId: 1031);
+        check(reopened.DataFlow.Components.Single(c => c.Name == "Write").UnknownAttributes["localeId"] == "1031"
+            && reopened.DataFlow.Components.Single(c => c.Name == "Read").UnknownAttributes["localeId"] == "1033",
+            "Missing flat file locales use the package locale without replacing a configured locale");
+        check(reopened.DataFlow!.Components.Single(c => c.Name == "Read").Outputs.Single(o => o.IsErrorOut).OutputColumns.Count == 3,
+            "Saving again does not duplicate the raw error column");
+        check(!DataFlowLineageEngine.Analyze(reopened.DataFlow).Diagnostics.Any(d => d.Code == "DANGLING_PROPERTY_LINEAGE_ID" && d.ComponentId == aggregate)
+            && !DataFlowSchemaPropagator.Plan(reopened.DataFlow).Changes.Any(c => c.ComponentId == aggregate && c.ChangeKind == SchemaPropagationChangeKinds.BreakingRemovedColumn),
+            "Count All has no upstream column and its native placeholder is not a broken relationship");
+        var legacy = reopened.DataFlow.Components.Single(c => c.Name == "Find");
+        const string original = "<referenceMetadata><referenceColumns><referenceColumn name='Native'/></referenceColumns></referenceMetadata>";
+        legacy.Properties.Single(p => p.Name == "ReferenceMetadataXml").Value = original;
+        legacy.Properties.RemoveAll(p => p.Name == "NoMatchBehavior");
+        reopened.DataFlow.Paths.Single(p => p.Name == "Matched").StartId = lookup + ".Outputs[Lookup No Match Output]";
+        DataFlowNativeMetadata.Complete(reopened.DataFlow);
+        check(DataFlowComponentCatalog.GetPropertyValue(legacy, "NoMatchBehavior") == "1",
+            "A wired legacy No Match output keeps redirecting when native defaults are added");
+        check(DataFlowComponentCatalog.GetPropertyValue(legacy, "ReferenceMetadataXml") == original,
+            "Lookups keep their existing native reference metadata");
+        var operation = reopened.DataFlow.Components.Single(c => c.Name == "Total").Outputs.Single().OutputColumns.Single()
+            .UnknownElements.Elements("property").Single(p => (string?)p.Attribute("name") == "AggregationType");
+        operation.Value = "4";
+        check(DataFlowLineageEngine.Analyze(reopened.DataFlow).Diagnostics.Any(d => d.Code == "DANGLING_PROPERTY_LINEAGE_ID" && d.ComponentId == aggregate)
+            && DataFlowSchemaPropagator.Plan(reopened.DataFlow).Changes.Any(c => c.ComponentId == aggregate && c.ChangeKind == SchemaPropagationChangeKinds.BreakingRemovedColumn),
+            "A Sum still needs a real input column");
     }
 
     private static void CheckNativeDataFlowMetadata(Action<bool, string> check)

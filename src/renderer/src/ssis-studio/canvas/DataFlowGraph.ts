@@ -1327,6 +1327,8 @@ export function addDataFlowComponentFromToolbox(
   if (spec.role !== 'Destination') {
     const outName = kind === 'Lookup'
       ? 'Lookup Match Output'
+      : kind === 'ConditionalSplit'
+        ? 'Conditional Split Default Output'
       : kind === 'Multicast'
         ? 'Multicast Output 1'
         : `${spec.defaultName} Output`
@@ -1336,7 +1338,7 @@ export function addDataFlowComponentFromToolbox(
       name: outName,
       isErrorOut: false,
       ...(syncInputId ? { synchronousInputId: syncInputId } : {}),
-      columnCount: 0
+      columnCount: kind === 'Aggregate' ? 1 : 0
     })
     // H-17: Lookup from toolbox includes both Match and No Match outputs so secondary branches wire cleanly.
     if (kind === 'Lookup') {
@@ -1350,7 +1352,7 @@ export function addDataFlowComponentFromToolbox(
       })
     }
   }
-  if (!['Multicast', 'UnionAll', 'RowCount', 'CopyColumn', 'Sort', 'Aggregate', 'MergeJoin'].includes(kind)) {
+  if (!['Multicast', 'UnionAll', 'RowCount', 'CopyColumn', 'Sort', 'Aggregate', 'MergeJoin', 'FlatFileDestination'].includes(kind)) {
     const errName = `${spec.defaultName} Error Output`
     outputs.push({
       id: `${refId}.Outputs[${errName}]`,
@@ -1364,7 +1366,17 @@ export function addDataFlowComponentFromToolbox(
 
   // C-07: Populate inputDetails & outputDetails on creation so toComponentEdits() persists exact endpoints on Save.
   const inputDetails = buildInputDetailsFromEndpoints(inputs, spec.role === 'Destination')
-  const outputDetails = buildOutputDetailsFromEndpoints(outputs)
+  const outputDetails = buildOutputDetailsFromEndpoints(outputs).map(out => {
+    if (out.isErrorOut) return out
+    if (kind === 'ConditionalSplit') return { ...out, properties: [{ name: 'IsDefaultOut', dataType: 'System.Boolean', value: 'true' }] }
+    // SSIS requires an aggregation. Count all rows needs no selected input column.
+    if (kind === 'Aggregate') {
+      const id = `${out.refId}.Columns[RowCount]`
+      return { ...out, outputColumns: [{ id, refId: id, lineageId: id, name: 'RowCount', dataType: 'ui8',
+        properties: [{ name: 'AggregationType', dataType: 'System.UInt32', value: '2' }] }] }
+    }
+    return out
+  })
   const columns = columnsOnCard({ id: refId, name, inputDetails, outputDetails })
 
   const created: SsisDataFlowComponentDto = {

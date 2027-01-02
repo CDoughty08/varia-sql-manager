@@ -161,7 +161,8 @@ public static class DataFlowPipelineEditor
     public static void MergePipelineEdits(
         DtsxExecutable task,
         IReadOnlyList<DataFlowComponentEdit> incomingComponents,
-        IReadOnlyList<DataFlowPathEdit> incomingPaths)
+        IReadOnlyList<DataFlowPathEdit> incomingPaths,
+        int? packageLocaleId = null)
     {
         ArgumentNullException.ThrowIfNull(task);
         ArgumentNullException.ThrowIfNull(incomingComponents);
@@ -392,7 +393,7 @@ public static class DataFlowPipelineEditor
         {
             CascadePathEndpointsOnce(pipeline.Components, pathCascadeEntries, renamePairs);
         }
-        DataFlowNativeMetadata.Complete(pipeline);
+        DataFlowNativeMetadata.Complete(pipeline, packageLocaleId);
     }
 
     /// <summary>
@@ -629,6 +630,7 @@ public static class DataFlowPipelineEditor
             var outName = kind switch
             {
                 "Lookup" => "Lookup Match Output",
+                "ConditionalSplit" => "Conditional Split Default Output",
                 "Multicast" => "Multicast Output 1",
                 _ => $"{displayLabel} Output",
             };
@@ -656,7 +658,7 @@ public static class DataFlowPipelineEditor
         }
 
         // Standard Error Output for sources, destinations, and error-capable transforms
-        if (kind is not ("Multicast" or "UnionAll" or "RowCount" or "CopyColumn" or "Sort" or "Aggregate" or "MergeJoin"))
+        if (kind is not ("Multicast" or "UnionAll" or "RowCount" or "CopyColumn" or "Sort" or "Aggregate" or "MergeJoin" or "FlatFileDestination"))
         {
             var errName = $"{displayLabel} Error Output";
             var errRef = $"{refId}.Outputs[{errName}]";

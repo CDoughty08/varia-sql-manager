@@ -702,7 +702,7 @@ internal sealed class SaveDataFlowHandler(SsisStudioWorkspaceState state) : ISsi
         var pathEdits = MapPathEdits(args.Paths);
 
         var scripts = new ScriptBindingTracker(package);
-        DataFlowPipelineEditor.MergePipelineEdits(task, compEdits, pathEdits);
+        DataFlowPipelineEditor.MergePipelineEdits(task, compEdits, pathEdits, package.LocaleId);
 
         var saveMode = args.CleanGitMode switch
         {
@@ -1722,7 +1722,7 @@ internal static class SchemaPropagationDtoMapper
         {
             var compEdits = SaveDataFlowHandler.MapComponentEdits(components);
             var pathEdits = SaveDataFlowHandler.MapPathEdits(paths);
-            DataFlowPipelineEditor.MergePipelineEdits(task, compEdits, pathEdits);
+            DataFlowPipelineEditor.MergePipelineEdits(task, compEdits, pathEdits, package.LocaleId);
         }
 
         var sidecar = VariaLayoutSerializer.LoadOrSeedFile(canonicalRoot, resolvedPkg, package, persistIfSeeded: false);
