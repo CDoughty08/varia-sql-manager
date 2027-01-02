@@ -76,6 +76,7 @@
 - **Edit Script…** and **F7** on a Script Task or Script Component now open its C# editor tab. If the script is already open, they bring its tab forward.
 - Script Tasks and Script Components show completion suggestions and hover details when their source is in a subfolder.
 - In SSIS Studio, **New Connection Manager** now selects the active package in the project when you choose **Package** scope and shows its name beside the scope.
+- Tier A scripts use .NET Framework 4.7.2 references in the editor. Build Script includes Windows Forms, System.Configuration and other common VSTA framework references.
 - Entering or clearing a SQL Server login keeps the Connect form in place. The standard sign-in fields fit at the default window size, and larger text can still scroll.
 - **Reconnect** puts the cursor in Password when the server and login are filled in and you only need to enter the password.
 - When **Reconnect All** is unavailable because servers need you to sign in, the command palette names those servers and explains how to reconnect.

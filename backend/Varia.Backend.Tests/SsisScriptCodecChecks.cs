@@ -683,6 +683,15 @@ static class SsisScriptCodecChecks
 
             var nugetXml = File.ReadAllText(staged.NuGetConfigPath, Encoding.UTF8);
             var mainCsproj = File.ReadAllText(staged.ProjectFilePath, Encoding.UTF8);
+            var references = XDocument.Parse(mainCsproj).Descendants("Reference").Select(r => (string?)r.Attribute("Include")).ToArray();
+            check(references.Contains("System.Configuration") && references.Contains("System.Windows.Forms")
+                && references.Contains("System.Data"), "Tier A stages the framework references used in VSTA templates");
+            var framework = new Varia.Ssis.ScriptLangHost.DefaultScriptReferenceProvider()
+                .ResolveReferences(new("tierA", "net472", null, []));
+            check(framework.ReferenceNames.Contains("System.Management.dll")
+                && framework.ReferenceNames.Where(n => n is not ("mscorlib.dll" or "netstandard.dll"))
+                    .All(n => references.Contains(Path.GetFileNameWithoutExtension(n))),
+                "Every framework assembly the editor offers is available to the staged build");
             var bootstrapperPath = Path.Combine(staged.StagingDir, "src", "VariaAssemblyResolveBootstrapper.g.cs");
             var bootstrapperCode = File.ReadAllText(bootstrapperPath, Encoding.UTF8);
 
