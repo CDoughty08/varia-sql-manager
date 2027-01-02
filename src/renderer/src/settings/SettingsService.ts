@@ -111,13 +111,15 @@ export class SettingsService extends SnapshotStore<SettingsSnapshot> implements 
     if (this.disposed) return
     const current = this.getSnapshot()
     const parsed = value === undefined ? undefined : settingsStateSchema.safeParse(value)
+    const warning = parsed?.success && parsed.data.revision >= current.revision ? parsed.data.warning : undefined
     const state = parsed?.success && parsed.data.revision > current.revision ? parsed.data : undefined
     if (state) this.stored = Object.freeze(state.values)
     const values = this.session.size ? { ...this.stored, ...Object.fromEntries(this.session) } as SettingsValues : this.stored
-    const next = { ...current, ...extra, values, revision: state?.revision ?? current.revision }
+    const next = { ...current, ...extra, ...warning ? { warning } : {}, values, revision: state?.revision ?? current.revision }
     const changed = next.revision !== current.revision || next.loaded !== current.loaded || next.warning !== current.warning
       || Object.keys(values).some(key => values[key as SettingKey] !== current.values[key as SettingKey])
     if (changed) this.publish(next)
+    if (warning) this.notify(warning, 'warning')
   }
   /** Saves a patch through main and publishes main's answer; throws main's error, leaving the snapshot as it was. */
   async update(patch: SettingsPatch, expected?: SettingsExpected): Promise<void> {
