@@ -31,9 +31,35 @@ internal static partial class QueryRunEvidence
     // 16 ASCII job ids of up to 1,024 bytes plus the shared 256-column allowance fit the 256 KiB envelope.
     internal const int MaxParts = 16;
 
-    private static RunStatement? ParseBatches(string sql, List<SqlBatch> batches, CancellationToken token, bool failedSelectOnly)
+    // A server syntax error may also have come from a nested EXEC. Require our own parse to
+    // fail, and accept only a single SELECT name list, never another command or a write.
+    private static bool RefusedSelect(IList<TSqlParserToken> tokens)
+    {
+        var select = false;
+        var ended = false;
+        foreach (var token in tokens)
+        {
+            var type = token.TokenType;
+            if (type is TSqlTokenType.WhiteSpace or TSqlTokenType.MultilineComment or TSqlTokenType.SingleLineComment or TSqlTokenType.EndOfFile) continue;
+            if (type == TSqlTokenType.Semicolon) { ended = select; continue; }
+            if (ended) return false;
+            if (!select)
+            {
+                if (type != TSqlTokenType.Select) return false;
+                select = true;
+                continue;
+            }
+            if (type is not (TSqlTokenType.Identifier or TSqlTokenType.QuotedIdentifier or TSqlTokenType.AsciiStringOrQuotedIdentifier
+                or TSqlTokenType.Dot or TSqlTokenType.Comma or TSqlTokenType.Star or TSqlTokenType.Integer or TSqlTokenType.As
+                or TSqlTokenType.Distinct or TSqlTokenType.From)) return false;
+        }
+        return select;
+    }
+
+    private static RunStatement? ParseBatches(string sql, List<SqlBatch> batches, CancellationToken token, bool failedSelectOnly, bool syntaxRejected)
     {
         var projections = new List<RunProjection>();
+        var failedSelect = false;
         var resettingStatistics = false;
         int? start = null;
         var end = 0;
@@ -49,6 +75,8 @@ internal static partial class QueryRunEvidence
             var tokens = parser.GetTokenStream(reader, out var lexical);
             if (lexical.Count > 0 || !Language.TsqlDiagnosticService.BoundedDiagnosticSyntax(tokens)) return null;
             var fragment = parser.Parse(tokens, out var errors);
+            if (failedSelectOnly && syntaxRejected && errors.Count != 0 && !token.IsCancellationRequested
+                && batches.Count == 1 && RefusedSelect(tokens)) return new("session", 0, sql.Length);
             if (errors.Count != 0 || token.IsCancellationRequested || fragment is not TSqlScript { Batches: [var script] }
                 || script.Statements.Count == 0) return null;
             var single = batches.Count == 1 && batch.Sql == sql && script.Statements.Count == 1;
@@ -61,8 +89,11 @@ internal static partial class QueryRunEvidence
                 // A read-only SELECT preserves the session chain but supplies no successful-run observations.
                 if (failedSelectOnly)
                 {
+                    if (statement is DeclareVariableStatement variables && variables.Declarations.All(d =>
+                        d.DataType is SqlDataTypeReference && d.Value is null or Literal)) continue;
                     if (statement is not SelectStatement || ResultNames.Classify(statement).Class != StatementClass.One
                         || MultiQuery.ReadOnlySqlValidator.InspectSubtree(statement, 1).Count != 0) return null;
+                    failedSelect = true;
                     continue;
                 }
                 if (single && statement is InsertStatement or UpdateStatement or DeleteStatement or MergeStatement)
@@ -98,7 +129,7 @@ internal static partial class QueryRunEvidence
                 projections.Add(new(from, end, b + 1, names, projections.Count));
             }
         }
-        if (failedSelectOnly) return new("session", 0, sql.Length);
+        if (failedSelectOnly) return failedSelect ? new("session", 0, sql.Length) : null;
         // The result range ends at the final SELECT even if the batch switches statistics back off.
         return start is not null && projections.Count != 0
             ? new("batch", start.Value, projections[^1].End, Batches: batches.Count, Projections: [.. projections]) : null;

@@ -925,7 +925,13 @@ public static class IspacBuilder
                 IReadOnlyList<SsisScriptSourceItem> items = script.Kind == SsisScriptKind.ScriptTask
                     ? [new("ScriptMain.cs", "// Compiled for this run.")]
                     : [];
-                InjectCompiledScriptIntoStagedPackage(canonicalRoot, packagePath, package, compiled with { Sources = items });
+                // VSTA loads every BinaryItem as a .NET Framework assembly. Only the .NET runner
+                // consumes a separate modern worker. ManagedDTS gets the proxy under the VSTA key.
+                InjectCompiledScriptIntoStagedPackage(canonicalRoot, packagePath, package, compiled with
+                {
+                    Sources = items,
+                    TierBWorkerBytes = target == ScriptExecutionTarget.LocalDotNet ? compiled.TierBWorkerBytes : null,
+                });
             }
             else if (compiled is not null || script.Externalized || script.IsLinked || !script.HasBinary
                 || !string.IsNullOrWhiteSpace(script.Binding?.SourcePath))

@@ -82,7 +82,8 @@ internal static class TsqlDiagnosticService
         var lines = new LineIndex(text);
         var collector = new DiagnosticCollector(lines);
 
-        var parser = new TSql180Parser(initialQuotedIdentifiers: true);
+        var quotedIdentifiers = true;
+        var parser = new TSql180Parser(initialQuotedIdentifiers: quotedIdentifiers);
         var allTokens = parser.GetTokenStream(new StringReader(text), out var allLexErrors);
         if (allTokens.Count == 0)
             return (new(request.Version, [], false, AttachSequence: attachSequence), coldTiers);
@@ -143,6 +144,12 @@ internal static class TsqlDiagnosticService
             {
                 var binder = new BindingVisitor(lookup, state, batchBaseOffset, collector, cancellationToken);
                 script.Accept(binder);
+                // GO starts another parse on the same connection.
+                if (binder.QuotedIdentifiers is { } nextMode && nextMode != quotedIdentifiers)
+                {
+                    quotedIdentifiers = nextMode;
+                    parser = new TSql180Parser(initialQuotedIdentifiers: quotedIdentifiers);
+                }
             }
             else if (parseErrors.Count > 0)
             {
@@ -851,6 +858,18 @@ internal static class TsqlDiagnosticService
             }
         }
 
+        private string? creatingSchema;
+
+        public bool? QuotedIdentifiers { get; private set; }
+
+        public override void ExplicitVisit(PredicateSetStatement node)
+        {
+            // The last SET in the ad hoc batch applies at parse time, including inside a block.
+            // Defining a procedure, function or trigger does not change the caller's parser.
+            if (moduleChanges is null && (node.Options & SetOptions.QuotedIdentifier) != 0)
+                QuotedIdentifiers = node.IsOn;
+        }
+
         public override void ExplicitVisit(CreateSchemaStatement node)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -859,6 +878,10 @@ internal static class TsqlDiagnosticService
                 if (state.ForDatabase(state.ActiveDatabase).CreatedSchemas.Add(schemaName))
                     state.TotalCreatedSchemas++;
             }
+            var previous = creatingSchema;
+            creatingSchema = NormalizePart(node.Name);
+            try { base.ExplicitVisit(node); }
+            finally { creatingSchema = previous; }
         }
 
         public override void ExplicitVisit(CreateTableStatement node)
@@ -893,7 +916,7 @@ internal static class TsqlDiagnosticService
             else if (state.TotalCreatedObjects < MaxScriptObjects)
             {
                 var targetDb = db ?? state.ActiveDatabase;
-                var schema = NormalizePart(node.SchemaObjectName?.SchemaIdentifier);
+                var schema = NormalizePart(node.SchemaObjectName?.SchemaIdentifier) ?? creatingSchema;
                 var dbState = state.ForDatabase(targetDb);
                 var pair = ScriptState.ObjectPair(schema, name);
                 if (dbState.CreatedObjects.Add(pair)) state.TotalCreatedObjects++;
@@ -1054,7 +1077,7 @@ internal static class TsqlDiagnosticService
             var name = NormalizePart(objName?.BaseIdentifier);
             if (name is null || state.TotalCreatedObjects >= MaxScriptObjects) return;
             var db = NormalizePart(objName?.DatabaseIdentifier) ?? state.ActiveDatabase;
-            var schema = NormalizePart(objName?.SchemaIdentifier);
+            var schema = NormalizePart(objName?.SchemaIdentifier) ?? creatingSchema;
             if (state.ForDatabase(db).CreatedObjects.Add(ScriptState.ObjectPair(schema, name)))
                 state.TotalCreatedObjects++;
         }
@@ -1165,13 +1188,14 @@ internal static class TsqlDiagnosticService
         public override void ExplicitVisit(ExecuteSpecification node)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (lookup is null || node.LinkedServer is not null) return;
+            if (node.LinkedServer is not null || lookup is null && state.TempTables.Count == 0) return;
             if (node.ExecutableEntity is ExecutableStringList batch)
             {
                 var changes = ChangesFor(state.ForDatabase(state.ActiveDatabase));
-                if (changes.UnknownDatabase) return;
-                changes.UnknownDatabase = !batch.Strings.All(part => part is StringLiteral)
-                    || !IsConstantSelect(string.Concat(batch.Strings.Cast<StringLiteral>().Select(part => part.Value)));
+                if (changes.UnknownDatabase && state.TempTables.Count == 0) return;
+                if (!batch.Strings.All(part => part is StringLiteral)
+                    || !IsConstantSelect(string.Concat(batch.Strings.Cast<StringLiteral>().Select(part => part.Value))))
+                    UnknownSql(changes);
                 return;
             }
             if (node.ExecutableEntity is not ExecutableProcedureReference procedure
@@ -1182,10 +1206,18 @@ internal static class TsqlDiagnosticService
             var rename = procedureName.Equals("sp_rename", StringComparison.OrdinalIgnoreCase);
             if (!rename && !procedureName.Equals("sp_executesql", StringComparison.OrdinalIgnoreCase)) return;
             var target = ChangesFor(state.ForDatabase(NormalizePart(name.DatabaseIdentifier) ?? state.ActiveDatabase));
-            if (target.UnknownDatabase) return;
+            if (target.UnknownDatabase && state.TempTables.Count == 0) return;
             if (rename) MarkRename(procedure, target);
             else if (Argument(procedure, 0, "@stmt") is not StringLiteral sql || !IsConstantSelect(sql.Value))
-                target.UnknownDatabase = true;
+                UnknownSql(target);
+        }
+
+        private void UnknownSql(CatalogChanges changes)
+        {
+            changes.UnknownDatabase = true;
+            // Local temporary tables belong to the session, even in a different database.
+            // A later CREATE can establish fresh metadata until another dynamic statement.
+            state.TempTables.Clear();
         }
 
         private bool IsConstantSelect(string sql) => TsqlScopeReader.RunOnBackgroundParseThread(() =>
@@ -2218,14 +2250,15 @@ internal static class TsqlDiagnosticService
                         collector.AddFragment(
                             (TSqlFragment?)objName.SchemaIdentifier ?? objName,
                             batchBaseOffset,
-                            $"Unknown schema '{schema}' in database '{db.Database}'.",
+                            $"Schema '{schema}' was not found in database '{db.Database}', or you do not have permission to see it.",
                             "SQL2760");
                         return new BoundSource(exposure, alias is not null, objName, db.Database, schema, baseName, false, new HashSet<string>(dbComp), dbComp, aliasFrag);
                     }
                 }
 
                 var displayName = FormatDisplayObjectName(objName);
-                collector.AddFragment(objName, batchBaseOffset, $"Invalid object name '{displayName}'.", "SQL208");
+                collector.AddFragment(objName, batchBaseOffset,
+                    $"Object '{displayName}' was not found, or you do not have permission to see it.", "SQL208");
             }
 
             return new BoundSource(exposure, alias is not null, objName, db.Database, schema, baseName, false, new HashSet<string>(dbComp), dbComp, aliasFrag);

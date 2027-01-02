@@ -114,6 +114,8 @@ static class SsisScriptCodecChecks
         var comp = dfTask.DataFlow!.Components.First(c => c.Name == "Normalize Customer");
 
         check(ScriptComponentCodec.IsScriptComponent(comp), "ScriptComponentCodec identifies Microsoft.ScriptComponentHost component");
+        comp.ComponentClassId = "Microsoft.ManagedComponentHost";
+        comp.Version = null;
 
         var project = ScriptComponentCodec.Read(comp);
         check(project.VstaProjectName == "SC_0123456789abcdef0123456789abcdef"
@@ -136,6 +138,11 @@ static class SsisScriptCodecChecks
         var reparsed = DtsxSerializer.Parse(xml1);
         var reparsedComp = reparsed.Executables.First(e => e.ObjectName == "Transform Orders").DataFlow!.Components.First(c => c.Name == "Normalize Customer");
         var reparsedProj = ScriptComponentCodec.Read(reparsedComp);
+        check(reparsedComp.Version == "14", "Script Components without a version save as native version 14");
+        comp.Version = "12";
+        var imported = DtsxSerializer.Parse(DtsxSerializer.Write(pkg, DtsxSaveMode.CleanGit));
+        check(imported.Executables.First(e => e.ObjectName == "Transform Orders").DataFlow!.Components
+            .First(c => c.Name == "Normalize Customer").Version == "12", "Imported Script Component versions are preserved");
         var xml2 = DtsxSerializer.Write(reparsed, DtsxSaveMode.CleanGit);
 
         var writtenSourceElems = reparsedComp.Properties.First(p => p.Name == "SourceCode").RawElement!
@@ -746,6 +753,15 @@ static class SsisScriptCodecChecks
 
             var nugetXml = File.ReadAllText(staged.NuGetConfigPath, Encoding.UTF8);
             var mainCsproj = File.ReadAllText(staged.ProjectFilePath, Encoding.UTF8);
+            var references = XDocument.Parse(mainCsproj).Descendants("Reference").Select(r => (string?)r.Attribute("Include")).ToArray();
+            check(references.Contains("System.Configuration") && references.Contains("System.Windows.Forms")
+                && references.Contains("System.Data"), "Tier A stages the framework references used in VSTA templates");
+            var framework = new Varia.Ssis.ScriptLangHost.DefaultScriptReferenceProvider()
+                .ResolveReferences(new("tierA", "net472", null, []));
+            check(framework.ReferenceNames.Contains("System.Management.dll")
+                && framework.ReferenceNames.Where(n => n is not ("mscorlib.dll" or "netstandard.dll"))
+                    .All(n => references.Contains(Path.GetFileNameWithoutExtension(n))),
+                "Every framework assembly the editor offers is available to the staged build");
             var bootstrapperPath = Path.Combine(staged.StagingDir, "src", "VariaAssemblyResolveBootstrapper.g.cs");
             var bootstrapperCode = File.ReadAllText(bootstrapperPath, Encoding.UTF8);
 

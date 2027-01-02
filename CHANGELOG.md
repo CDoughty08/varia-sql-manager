@@ -48,6 +48,7 @@
 - On Local .NET, Derived Column now keeps shortened text when you set truncation to **IgnoreFailure**, even when other errors stop the component.
 - SSIS can load Data Flows saved with package connections, including those chosen in Script Component. Varia also saves the column and error metadata SSIS needs for OLE DB sources, Derived Column and OLE DB destinations.
 - Renaming, promoting or demoting an SSIS connection manager now updates Data Flow references so SSIS can still load the affected packages.
+- SSIS Studio now supplies the native metadata for Lookup, Conditional Split, Flat File Source and Destination, and Aggregate. A new Aggregate counts all rows until you configure another operation.
 - SSIS can now load packages with **ADO.NET Source** or **ADO.NET Destination** added from the Data Flow Toolbox.
 - SSIS can load SMTP connections created or edited in Varia. HTTP connections keep the URL and user name in separate fields in both project and package files.
 - BigQuery connections show the exact saved **Maximum Bytes Billed** limit, including fractions of a MiB.
@@ -62,7 +63,9 @@
 - When a database action closes a SQL Server session, the query tab clears its session number and transaction indicator and explains the closure in Messages.
 - Recent Deadlocks now shows events for names containing `&` or `<`. If a report still cannot be read, you can inspect its XML.
 - Log File Viewer keeps reading SQL Server and Agent logs when a filter finds no matches. An empty archive no longer hides entries from other logs.
-- Results sort SQL Server `_BIN2` text by code point. Filters and comparisons distinguish values that differ by a soft hyphen or a zero-width space.
+- Results honor SQL Server `_BIN2` when sorting, filtering and comparing text. Filters and comparisons distinguish values that differ by a soft hyphen or a zero-width space.
+- Binary sorts in Results and Column Profile use UTF-16 units for Unicode `_BIN2` text and the column’s code page for `varchar` under `_BIN` or `_BIN2`. Shorter values compare as if padded with spaces.
+- Results distinguishes `m2` from `m²` in `SQL_Latin1_General_CP1_CI_AS` varchar columns. On Windows, other ordinary SQL Server text uses Windows collation rules in sorting, selected-value filters, Compare and Column Profile. Compare explains when equality can differ and how to use **Exact text**.
 - The selected result’s row and column counts stay beside its view tabs when both rows of tabs share a line.
 - Search Objects checks the database and repeats your search when another connection with the same SQL Server login updates the saved index. Columns, indexes and statistics no longer disappear from the older connection’s results.
 - Connect points to **Server Name** before loading databases, testing, saving or connecting when a SQL Server name is missing.
@@ -81,6 +84,7 @@
 - **Edit Script…** and **F7** on a Script Task or Script Component now open its C# editor tab. If the script is already open, they bring its tab forward.
 - Script Tasks and Script Components show completion suggestions and hover details when their source is in a subfolder.
 - In SSIS Studio, **New Connection Manager** now selects the active package in the project when you choose **Package** scope and shows its name beside the scope.
+- Tier A scripts use .NET Framework 4.7.2 references in the editor. Build Script includes Windows Forms, System.Configuration and other common VSTA framework references.
 - Entering or clearing a SQL Server login keeps the Connect form in place. The standard sign-in fields fit at the default window size, and larger text can still scroll.
 - **Reconnect** puts the cursor in Password when the server and login are filled in and you only need to enter the password.
 - When **Reconnect All** is unavailable because servers need you to sign in, the command palette names those servers and explains how to reconnect.
@@ -98,6 +102,7 @@
 - Changing **Auto-indent** now affects the next press of Enter in an open query without switching tabs.
 - Find in Solution keeps same-named SSIS packages in separate groups and shows which solution owns each group when several solutions are open.
 - **Duplicate** gives a package its own local Script Task and Script Component files and project names. Deliberate Solution Library links stay shared.
+- SSIS Studio asks to save the selected project’s unsaved changes before building, exporting, comparing or deploying it. Git Diff identifies when it reads saved files, and Deploy rebuilds after edits.
 - In SSIS Studio, the migration preview points to **Restricted Mode** on the status bar. Solution Explorer shows the warning button even when only one untrusted solution is open.
 - Find in Solution clears old matches when you open or close an SSIS solution. It keeps the search text so you can press Enter to search again.
 - In SSIS Studio, console output from an Execute Process Task no longer interrupts a Windows run. Failed launches clear the old result. If the Windows host stops repeatedly, use **Restart Windows Host** on the Run Bar.
@@ -119,6 +124,10 @@
 - SQL Server query hints now show the decimal precision and scale of `ABS`, `CASE`, `COALESCE`, addition and subtraction more accurately. Inserting a matching decimal value no longer triggers a false **Precision risk** warning.
 - Environment Matrix excludes unavailable targets from generated scripts and Apply. Open **Unavailable** to remove an entry. When a target returns, select it again to start with current values.
 - **Query Hints** shows timing and row counts again after you fix a read-only SQL Server SELECT that raised an error. **Format Selection** explains when you need to select a complete statement.
+- SQL Server query hints continue after `UPDATE`, `DELETE` and `MERGE` without tracing changed temporary data back to its original values.
+- After-run hints can return in the same tab after you fix a mistyped SQL Server `SELECT` list or a missing column after a simple `DECLARE`.
+- SQL Server error checking follows `SET QUOTED_IDENTIFIER` across batches, recognizes tables inside `CREATE SCHEMA` and stops relying on temporary columns after dynamic SQL.
+- SQL Server schema and object diagnostics now explain that a missing name may reflect the login’s permissions.
 - SSIS Studio saves Foreach File, ADO and Nodelist settings in the format SSIS expects. To repair a loop saved by an earlier version, open it, choose **Apply Changes** and save the package.
 - SSIS Studio now reads and saves the transaction isolation level that SSIS uses for tasks and containers.
 - Editing a Foreach variable mapping keeps Data Lake Storage Gen2 and other custom enumerators intact.
@@ -147,6 +156,7 @@
 - **Build Script** can use another installed SSIS version for a local Tier A build. **Build Output** identifies that version or names the missing installation. The project and deployment targets stay unchanged.
 - Local .NET runs Tier B Script Components even without a connected output. The portability badge now identifies Tier A Script Components as requiring Windows SSIS.
 - Selecting an SSISDB Operations tile clears the **Kind** filter so deployments, validations and executions can all appear in the list.
+- SSIS Studio saves Script Components with their native version. Tier B components build against the SSIS connection interface. Local Windows and Hybrid Split can run a default Tier B task or component without a separate worker installation.
 - The SSISDB task timeline shows elapsed time in **This run** when the catalog recorded start and end events without task statistics.
 - SQL Server scripts reopened from **Query History** start in the original database. If SQL Server reports a different final database, the details show it too.
 - In **Query History**, press Enter or double-click an entry to open it in a new tab. Press Delete to remove it from history.
@@ -285,6 +295,8 @@
 - **Find covering a match on the first line of a query:** The text now moves down when the current match is behind the Find box, and moves back when Find closes.
 - **Hover cards covering the query bar:** A card for one of the first lines of a query now opens below the line.
 - Read-Only messages now name statements in SQL words, such as **CREATE TABLE** and **DISABLE TRIGGER**.
+- Read-Only now names the SQL operation when it blocks changes such as **ALTER TABLE DROP COLUMN**. A query on one server no longer refers to Cross-Engine.
+- The query status bar now shows **End Time** in the same 24-hour format as the results header.
 - **Plan, Client Statistics and Read-Only showing "on" in different ways:** The three buttons on the query bar now look the same when they are on.
 - **Query bar buttons moving when a server connects:** The server and database boxes were as wide as the longest connected name. They now fit what the query itself uses.
 - **Execute off without saying which server is disconnected:** With several targets, its tooltip now names the disconnected ones.

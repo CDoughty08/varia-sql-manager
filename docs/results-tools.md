@@ -2,6 +2,10 @@
 
 ## Output travels with the query
 
+With **Display Execution Time** set to **End**, the query status bar uses the same 24-hour clock as the results header.
+While the query runs, it shows elapsed time. When **Read-Only** blocks a statement, the query bar names the SQL
+operation, such as **ALTER TABLE DROP COLUMN**, so you can locate it in the script.
+
 Open two queries in separate [editor groups](editor-groups.md) and execute both. Each shows its own rows,
 messages and plans. You can keep one grid visible while you read the other query's messages. Moving a query
 to another group or window takes its output with it.
@@ -125,8 +129,16 @@ to column commands in Tools > Options > Environment > Shortcuts.
 - **Sort Text By** orders text by value (the column's collation, NULL first ascending), character count or byte count.
   Byte count also applies to binary columns. Changing this choice re-sorts affected in-memory grids in the current
   query tab. It leaves windowed BigQuery results alone. Sorting those grids directly runs a billed query after an estimate.
-- SQL Server `_BIN2` columns sort by code point when sorted by value. For example, `#`, `A`, `B`, `_`, `a`, `b` are in
-  ascending order. Filtering for `ab` excludes rows with a soft hyphen or a zero-width space between the letters.
+- SQL Server `_BIN2` sorts Unicode text by UTF-16 units. For example, an emoji can precede a full-width A.
+  For `varchar`, `char` and `text`, both `_BIN2` and `_BIN` sort the bytes in the column’s code page.
+  The shorter value compares as if padded with spaces, so `a` followed by a tab sorts before `a`.
+  Filtering for `ab` excludes rows with a soft hyphen or a zero-width space between the letters.
+- With `SQL_Latin1_General_CP1_CI_AS`, sorting, filtering by selected values, Compare and Column Profile
+  use SQL Server's dictionary order for `varchar`, `char` and `text`. For example, `m²` differs from `m2`
+  in `varchar` even though SQL Server treats them as equal in `nvarchar`.
+- Other ordinary text comparisons use Windows NLS on Windows and ICU on other platforms. These local
+  rules can differ from the server's collation version or SQL sort order. Use SQL Server's `ORDER BY`
+  or `WHERE` in the query when you need the server's result.
 - **White Space** marks spaces and tabs or all white space, including line breaks, without changing copied or saved
   values. The results toolbar changes the marks only in that query tab. Other grids, including live grids, share
   the setting in Options.
@@ -430,6 +442,7 @@ with " (exact text)" after them when Exact text is on.
   are listed (with both types when the kind differs) and named on the strip.
 - Compare uses the first result's collation for text. Under a case-insensitive collation, it underlines the difference
   between `A` and `a` and counts them as equal. Under a SQL Server `_BIN2` collation, it marks them as changed.
+  With other collations, local equality rules (Windows NLS or ICU) can differ from SQL Server's.
   **Exact text** compares every character, including trailing spaces. When long values were compared by the part
   Varia keeps, the strip says so.
 - A column whose kind changed compares by the old result's kind. Numbers compare by value (2.0 is 2.00); text that is

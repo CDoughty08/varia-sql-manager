@@ -336,7 +336,7 @@ noted where it matters.
 | `ssisStudio.scripts.extract` | main only (`varia:ssis-studio-*`) | unary | ssisStudio | 30 s. Extracts a Script Task or Script Component into its `SsisPathGuard`-validated solution-relative `sourcePath` folder with generated `*.g.cs` wrappers and `varia.script.json`. |
 | `ssisStudio.scripts.stageTierA` | main only (`varia:ssis-studio-*`) | unary | ssisStudio | 30 s. Stages a Tier A (`net472`) build directory (`NuGet.config`, hardened `.csproj`s, embedded-resource `AssemblyResolve` bootstrapper, validated solution-local shared C# libraries) without spawning MSBuild. Only the editor and Local Windows runs and validation set `allowInstalledFallback`. The result’s `targetBand` identifies the references selected. |
 | `ssisStudio.scripts.finalizeTierA` | main only (`varia:ssis-studio-*`) | unary | ssisStudio | 30 s. Inspects Tier A build outputs purely via `PEReader` (flagging native/mixed-mode DLL warnings) and optionally injects the compiled binary via `ScriptTaskProjectCodec` / `ScriptComponentCodec`. |
-| `ssisStudio.scripts.stageTierB` | main only (`varia:ssis-studio-*`) | unary | ssisStudio | 30 s. Purely stages an ephemeral Tier B (`.NET 11` Script Proxy) build directory with offline `resources/ssis-sdk` `NuGet.config`, hardened worker `.csproj` (defaulting to `<VariaScriptSdkTargetFramework>` = `net11.0` from `backend/Directory.Build.props`), validated shared libraries, and thin `net472` `ScriptMain.g.cs` / `ComponentProxy.g.cs` shim glue; never spawns `dotnet` or MSBuild. |
+| `ssisStudio.scripts.stageTierB` | main only (`varia:ssis-studio-*`) | unary | ssisStudio | 30 s. Stages the worker and proxy projects with the offline SDK, hardened MSBuild settings and validated shared libraries. The editor and Local Windows set `allowInstalledFallback` for proxy references. Local Windows and Hybrid Split set `bundleWorker` for Run and Validate to include the framework-dependent worker in the proxy. Hybrid Split requires exact references and a separate build cache key. The trusted local runner reads only the project’s worker DLL from the shared proxy and checks its SHA-256 against the compiled digest. |
 | `ssisStudio.scripts.finalizeTierB` | main only (`varia:ssis-studio-*`) | unary | ssisStudio | 30 s. Inspects compiled Tier B worker and optional thin shim assemblies purely via `PEReader` and returns the worker SHA-256 digest and companion file count. |
 | `ssisStudio.scripts.discoverRefs` | main only (`varia:ssis-studio-*`) | unary | ssisStudio | 30 s. Discovers SSIS `15.0`/`16.0`/`17.0` references (configured directory, local cache, or Windows GAC/SQL). With `allowInstalledFallback`, Windows discovery may substitute the newest installed ManagedDTS version when the requested one is unavailable. Metadata-only stub extraction always uses the exact version. |
 | `ssisStudio.scripts.indexShared` | main only (`varia:ssis-studio-*`) | unary | ssisStudio | 30 s. Scans loaded projects' `.varia/*.varia.json` sidecars and `shared-scripts/` / `scripts/_shared/` folders (strictly contained via `SsisPathGuard`) to compute cross-package and cross-project usage counts ("Used by N packages across M projects") and declared binding contracts. |
@@ -1036,7 +1036,10 @@ server changes, or it is lost.
   database context has changed. BigQuery requires `estimateEpoch` from the approved dry run to match the
   current context. SQL Server rejects `estimateEpoch`.
   A SQL Server `SQL_ERROR` on an open, verified session can return `runProof` with `kind: "session"` when
-  the entire submission parses as read-only SELECTs. Its offsets span the full SQL. The renderer keeps
+  the entire submission parses as read-only SELECTs with optional literal or uninitialized scalar declarations.
+  An isolated malformed SELECT list also qualifies when SQL Server reports only top-level syntax errors
+  (102 or 156, severity 15), there are no results or affected rows, and a bounded local parse fails on
+  a single simple SELECT with no other commands. Its offsets span the full SQL. The renderer keeps
   the epoch for the next run without attaching results, timing, counts or history links to the failed run.
   A successful single statement can return `runProof` with the same `queryId` and `session`, a `contextEpoch`,
   `kind` (`select` or `dml`) and half-open UTF-16 offsets `start` and `end` into the submitted SQL. An exact
@@ -1656,8 +1659,13 @@ view is an order of some or all of a result's base rows, read through the result
 - **Order.** Stable, as ORDER BY: NULL and unreadable cells lowest; exact numerics by value, real/float as doubles,
   uniqueidentifier in SQL Server's byte order, datetimeoffset by UTC instant, other date/time types by fixed-width text,
   binary bytewise, character columns by collation (non-Unicode `SQL_*` collations with string sort, Unicode and Windows
-  collations with word sort, legacy Unicode `_BIN` in SQL Server's legacy binary order, `_BIN2` by code points) ignoring
-  trailing spaces, other types by display text code points. `chars`/`bytes` order character, xml, json (and binary, for
+  collations with word sort, legacy Unicode `_BIN` in SQL Server's legacy binary order, Unicode `_BIN2` by UTF-16 units,
+  non-Unicode `_BIN` and `_BIN2` by code-page bytes). For `_BIN2` and non-Unicode `_BIN`, shorter text compares
+  as if padded with spaces.
+  Non-Unicode SQL sort order 52 uses code page 1252 dictionary weights. Other ordinary collations use
+  NLS on Windows and ICU elsewhere. The backend retains the TDS version locally to distinguish original
+  Latin weights from later versions for soft hyphens and squared units. Text comparisons ignore trailing spaces.
+  Other types sort by display text code points. `chars`/`bytes` order character, xml, json (and binary, for
   `bytes`) by cell length
   ([Cell lengths and row sizes](#cell-lengths-and-row-sizes)); other columns ignore the mode.
 - **Progress (`op.progress`).** `results.view`, `.profile`, `.distinct` (open), `.pivot` and `.diff` send droppable

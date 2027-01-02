@@ -1401,6 +1401,7 @@ export class SsisScriptEditorHost {
           sourcePath: session.sourcePath,
           bundledSdkDir: this.deps.bundledSdkDir,
           targetServerVersion: session.targetServerVersion,
+          allowInstalledFallback: true,
           proxyDeliveryMode: deliveryMode,
           runtimeDeployment,
           ...(session.isLinked ? { vstaProjectNameOverride: session.vstaProjectName } : {})
@@ -1409,6 +1410,7 @@ export class SsisScriptEditorHost {
         if (isBuildAborted()) return cancelledOutcome()
 
         const effectiveRuntimeDeployment: SsisRuntimeDeploymentMode = staged.runtimeDeployment ?? runtimeDeployment
+        const referenceNote = tierAReferenceNote(session.targetServerVersion, staged)
         const buildShim = staged.missingReferences.length === 0
         const buildResult = await this.deps.buildRunner.runTierBBuild({
           buildId,
@@ -1437,6 +1439,7 @@ export class SsisScriptEditorHost {
             outputTruncated: buildResult.outputTruncated,
             diagnostics: buildResult.diagnostics,
             warnings: [],
+            referenceNote,
             missingReferences: staged.missingReferences,
             tier: 'tierB',
             deliveryMode: staged.deliveryMode,
@@ -1465,6 +1468,7 @@ export class SsisScriptEditorHost {
           warnings: finalized.warnings,
           assemblyName: finalized.workerAssemblyName,
           assemblyByteLength: finalized.workerAssemblyByteLength,
+          referenceNote,
           missingReferences: staged.missingReferences,
           tier: 'tierB',
           workerSha256Hex: finalized.workerSha256Hex,

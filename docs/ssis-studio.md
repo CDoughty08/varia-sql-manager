@@ -132,6 +132,13 @@ Opening a `.dtsx` package launches a hardware-accelerated PixiJS designer with t
 - **Lookup.** In a Data Flow, open a Lookup to check **No-Match Behavior**. Varia reads the error setting from **Lookup Match Output** and preserves it when you apply without changes. If an older version saved the setting on the input and SSIS rejects the package, choose **Apply Changes** and save the Data Flow to repair it. Check the selected behavior before saving. The match output takes priority if both settings exist.
 - **Data Flow connections.** Choose a package or project connection in a component editor, apply the change and save the package. This also works on the **Connections** tab of Script Component. Varia saves package connections by name and keeps project connections external. If SSIS cannot find a package connection after a save in an older version of Varia, open the Data Flow, reselect the connection and save again. Save the package and data flow before using **Refresh Metadata** on a new source. In the OLE DB Destination editor, open **Column Mappings** and choose **Auto-Map by Name**. Varia matches against the saved or refreshed destination columns. It does not query the live table. Exact names take priority, and Varia ignores case only for unambiguous matches. The count shows how many inputs matched. If none matched, existing mappings stay in place. Changing the destination disables Auto-Map until you refresh the new target. You can also map its columns manually. When you reopen a package, check that its saved column names still match the table. Varia uses the saved column types to build the error output, link Derived Column expressions to their inputs and fill in missing types on destination mappings.
 - **Data Flow & Interactive Column Lineage:** Renders Sources, Transforms, Destinations, and Data vs. Error Output paths. A component without columns of its own, such as a Row Count, Multicast or Sort, shows those that arrive as soon as it is connected, and makes room for them then. The column count on a path follows in the same way. Editing a component, refreshing metadata and saving leave the components where they are. Only one that gets taller and has no room moves to a free place nearby, or its neighbors make a little room when that place is far from its paths. The selected component’s columns and the full pipeline list both show how many components each column passes through. Click any column in the **Column Lineage Inspector** to highlight its full upstream origin and downstream hops across the canvas — tracking renames, Derived Column expressions, Data Conversion type casts, error branches, and diagnostics (`CYCLE_DETECTED`, `BROKEN_LINEAGE_ID`, `DANGLING_PROPERTY_LINEAGE_ID`, `MISSING_EXTERNAL_COLUMN`). The inspector says when the Data Flow is still loading or could not be loaded.
+- **Toolbox defaults.** Varia builds a new **Lookup**’s offline reference columns from its join and copy
+  mappings. Saving a remapped column refreshes that generated list when it still matches the previous
+  mappings. Additional or customized reference metadata stays intact. A new **Conditional Split**
+  starts with a default output. Add conditions for the other
+  branches. **Flat File Destination** takes a single input. Map its columns to the file before running.
+  A new **Aggregate** counts all input rows in a single `RowCount` column. Use the Windows designer to choose
+  additional input or output columns. Adding defaults does not replace the operations of existing Aggregates.
 - **Contrast themes:** While a Windows contrast theme or other forced colors are on, both canvases, the minimap and the package comparison are drawn in the system colors. The selection has a ring in the highlight color, and disabled items and everything beside a traced column are gray. Every constraint line then has the same color, so **Failure** and **Completion** are written on it; a line without a word is **Success**. Their badges stay at every zoom, so zoom in where they are too small to read. A running task shows its **Running** badge and a frame in the text color.
 - **Refresh Metadata** runs only on request in a trusted workspace. Save new components and connection changes first. Choose **Auto / Local SSIS Host or Flat File** to use the saved package or project connection, or choose a SQL Workbench connection. Varia uses the Windows host’s `ReinitializeMetaData`, SQL Server’s `sp_describe_first_result_set` or Flat File column inference. You can apply a new source query and refresh its columns before saving. Undo restores the previous columns and keeps the applied query.
 - **Destination metadata.** Refresh updates the input’s external columns and preserves the mapped inputs and error output. If a mapped column has disappeared, change or remove its mapping, save the package and refresh again. After changing an OLE DB destination, save and refresh it to use **Auto-Map by Name** for the new table. Undo and Redo keep the columns with the table or query that supplied them.
@@ -249,6 +256,7 @@ Select any Script Task or Data Flow Script Component and click **Edit Script…*
 
 - Live compiler diagnostics, squiggles, IntelliSense completion, hover tooltips, and cross-project **Go to Definition (F12)** into solution-local shared C# class libraries.
 - In a script, press **Ctrl+Space** for suggestions or point at a name to see its type and signature.
+- The Tier A editor uses .NET Framework 4.7.2 reference assemblies. Build Script includes Windows Forms and System.Configuration by default. Both include a common set of VSTA framework references such as System.Management and System.Web. Custom assembly paths and MSBuild instructions stay out of the generated project.
 - For Tier A, the script editor, **Build Script** and **Local Windows** Run and Validate prefer the requested SQL Server version. If its SSIS runtime is missing, they can use the newest one installed on Windows. **Build Output** names the fallback version and any missing assemblies. Varia keeps the script and project targets and uses references from only one version per build. Remote runs and `.ispac` builds still need matching references, so verify against the deployment version before publishing.
 - In a Script Task, type `Dts.` to see members such as `Variables` and `TaskResult`. If the references are missing, you can still edit the files. Reopen the script after installing them to refresh diagnostics and completions.
 - Switching tiers starts a fresh Roslyn check. **Sync Wrappers** applies to Tier A. Tier B omits those generated files from the editor and compiler but keeps them on disk for switching back. A Tier B build error identifies whether the script is local to the package or linked.
@@ -270,6 +278,12 @@ A Windows Tier B proxy checks that the deployed worker matches the one built wit
 | Dependencies | Pure-managed NuGet packages & solution-local shared C# libraries bundled via zero-GAC embedded-resource `AssemblyResolve` | Full modern `.NET 11` NuGet ecosystem, native DLLs, modern `HttpClient`, `System.Text.Json`, etc. |
 | IPC & Data Flow throughput | Direct in-process | Secured Named Pipe (`CurrentUser`-only protected DACL, CSPRNG pipe name, Windows Job Object `KILL_ON_JOB_CLOSE`), 10,000-row `PipelineBuffer` batching |
 | Server prerequisite | None (zero SQL Server GAC installs; warns on native/mixed-mode DLLs via `PEReader`) | Matching `.NET 11` runtime on the SSIS host (framework-dependent default), or opt-in **Self-Contained (`win-x64`)** publish requiring no target `.NET` install; delivery via `$Project::ProxyPath` (enterprise pre-deployed read-only folder) or SHA-256 Verified Cache (`VARIA_SSIS_PROXY_CACHE`) |
+
+**Local Windows** loads only the .NET Framework proxy into SSIS. For the default framework-dependent worker, Varia includes the worker, its top-level DLLs and runtime files in the temporary proxy. If neither the proxy path parameter nor `VARIA_SSIS_PROXY_PATH` is set, the proxy extracts them to the current user's cache and verifies them before launch. The proxy assembly has a 32 MiB limit. For self-contained workers or dependencies in subdirectories such as `runtimes/`, set the proxy path to the published folder with its subdirectories intact. **Local .NET** runs the worker directly. **Hybrid Split** requires matching SSIS references and a framework-dependent worker. It sends both hosts the same proxy. The local runner verifies and reads the worker from that proxy, while Windows loads only the proxy into SSIS.
+
+For **Local .NET** and local tasks in **Hybrid Split**, Varia stages only the worker DLL. If the worker needs private dependencies such as a shared library or an extra NuGet DLL, run the whole package on **Local Windows** or **Remote Windows**. On a remote host, set the proxy path to the published folder with the matching worker and its dependencies.
+
+**Build Proxy** and Local Windows can use another installed SSIS version if the project version is unavailable. Build Output identifies the version used. Deployment still requires matching references. Saving a Script Component without a version supplies the native version 14 and preserves existing version numbers.
 
 All script builds execute in Electron Main's Trust-gated `ScriptBuildRunner` inside a clean staging folder with an explicit `NuGet.config` policy and MSBuild hardening (`/p:ImportDirectoryBuildProps=false /p:ImportDirectoryBuildTargets=false /p:RunAnalyzers=false`).
 
@@ -332,6 +346,10 @@ Open **Env Matrix** from a project card on the Start Page or from `Project.param
 
 ## Git Diff
 
+**Working Tree** and **Local File** read saved files. Save and refresh to include new edits in the
+changed-file list. When you compare an open package or project, Varia asks to save its pending edits.
+Comparing two files you picked from disk or two Git revisions leaves open drafts alone.
+
 Compare SSIS packages, `.dtproj` projects, `Project.params`, `.conmgr` connection managers, and externalized `.cs` scripts semantically without wading through raw XML noise, in a document tab of its own:
 
 - **Four comparison modes:**
@@ -371,6 +389,11 @@ The package designer's **Problems** tab combines instant cross-platform static a
 ---
 
 ## Build `.ispac`, Pre-Deploy Diff, `SSISDB` Deploy & Import
+
+Build, Package Deployment export, Pre-Deploy Diff and Deploy use the selected project's saved files.
+Varia names unsaved documents and asks to save them first, including shared scripts used by the project.
+Cancel leaves the drafts open and stops the operation. If saving fails, fix the problem and try again.
+After an edit, Pre-Deploy Diff reads the saved project again and Deploy builds a fresh archive.
 
 Both **Build & Deploy** and **Import from SSISDB / .ispac** open in resizable, maximizable OS dialog windows:
 

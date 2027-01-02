@@ -158,6 +158,7 @@ const promptSamples: { readonly [P in ActionPromptRequest['prompt']]: Extract<Ac
   disableLogin: { login: 'app_user', sessions: 2, service: 'SQL Server Agent (MSSQLSERVER)', sysadmin: false, connections: ['Reporting (sql01)'] },
   disableChangeTracking: { schema: 'Sales', table: 'Orders', reenable: false },
   ssisSaveScripts: { action: 'run', count: 1, names: ['Import/ScriptMain.cs'] },
+  ssisSaveInputs: { action: 'build', count: 1, names: ['Import.dtsx'] },
   ssisCloseRunningTab: { name: 'LoadOrders.dtsx' },
   ssisStopRuns: { count: 2, names: ['LoadOrders.dtsx', 'LoadCustomers.dtsx'] }
 }

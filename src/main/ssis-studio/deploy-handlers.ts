@@ -428,10 +428,14 @@ export class SsisDeployCoordinator {
       const targetServerVersion = version ?? 'SQLServer2022'
       for (const script of scripts) {
         const tier = script.tier === 'tierB' ? 'tierB' : 'tierA'
-        const allowInstalledFallback = kind === 'localWindows' && tier === 'tierA'
+        const allowInstalledFallback = kind === 'localWindows'
         const runtimeDeployment: SsisRuntimeDeploymentMode = script.runtimeDeployment === 'selfContained'
           ? 'selfContained'
           : 'frameworkDependent'
+        const hybridWorker = tier === 'tierB' && kind === 'hybridSplit'
+        if (hybridWorker && runtimeDeployment === 'selfContained') {
+          throw makeCodedError('BUILD_FAILED', 'Hybrid Split requires a framework-dependent Tier B worker. Change the script deployment mode or run the package on Windows.')
+        }
         const { sourceContentHash, sharedLibsContentHash } = await hashScriptSourceTree(
           canonicalRoot,
           script.sourcePath,
@@ -448,8 +452,10 @@ export class SsisDeployCoordinator {
           vstaProjectName: script.vstaProjectName,
           // Staged variable and pipeline wrappers depend on package metadata as well as the sidecar.
           bindingHash: JSON.stringify([script.bindingHash, inspected.fileSha256]),
-          // An assembly built with local fallback references cannot enter a deployment or a remote run.
-          targetServerVersion: allowInstalledFallback ? `${targetServerVersion}/localWindows` : targetServerVersion,
+          // The shared hybrid snapshot needs exact SSIS references and a bundled worker.
+          targetServerVersion: allowInstalledFallback ? `${targetServerVersion}/localWindows`
+            : hybridWorker ? `${targetServerVersion}/hybridSplit`
+            : tier === 'tierB' && kind === 'localCrossPlatform' ? `${targetServerVersion}/localDotNet` : targetServerVersion,
           tier,
           runtimeDeployment
         })
@@ -459,7 +465,7 @@ export class SsisDeployCoordinator {
         const cached = completed.get(cacheKey) ?? this.scriptBuildCache.get(cacheKey)
         if (cached
           && cached.canonicalRoot === canonicalRoot
-          && !(kind && kind !== 'localCrossPlatform' && cached.tier === 'TierB' && cached.assemblyPath === cached.tierBWorkerPath)
+          && !(kind !== 'localCrossPlatform' && cached.tier === 'TierB' && cached.assemblyPath === cached.tierBWorkerPath)
           && await isCurrentArtifact(cached)) {
           // Bump LRU order on hit.
           completed.set(cacheKey, cached)
@@ -496,6 +502,8 @@ export class SsisDeployCoordinator {
             sourcePath: script.sourcePath,
             bundledSdkDir: this.deps.bundledSdkDir,
             targetServerVersion,
+            ...(allowInstalledFallback ? { allowInstalledFallback } : {}),
+            ...(allowInstalledFallback || hybridWorker ? { bundleWorker: true } : {}),
             ...packageContext,
             targetId: script.targetId,
             vstaProjectNameOverride: script.vstaProjectName,
@@ -505,7 +513,11 @@ export class SsisDeployCoordinator {
           }, requestId)
 
           const effectiveRuntime: SsisRuntimeDeploymentMode = staged.runtimeDeployment ?? runtimeDeployment
-          const buildShim = staged.missingReferences.length === 0
+          if (hybridWorker && effectiveRuntime !== runtimeDeployment) throw changed()
+          if (hybridWorker && staged.missingReferences.length > 0) {
+            throw makeCodedError('BUILD_FAILED', 'Hybrid Split requires a Windows SSIS proxy. Install the matching SSIS references and rebuild the script.')
+          }
+          const buildShim = kind !== 'localCrossPlatform' && staged.missingReferences.length === 0
           const scriptBuildId = randomUUID()
           if (requestId && this.deps.session.isRequestCancelled?.(requestId)) {
             throw makeCodedError('BUILD_CANCELLED', 'SSIS script build was canceled.')

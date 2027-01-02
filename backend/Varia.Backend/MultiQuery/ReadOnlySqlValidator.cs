@@ -223,7 +223,7 @@ internal sealed class ReadOnlySqlValidator : IReadOnlySqlValidator
     internal static IReadOnlyList<ReadOnlySqlViolation> InspectSubtree(TSqlFragment fragment, int firstLine)
     {
         var violations = new List<ReadOnlySqlViolation>();
-        fragment.Accept(new SubtreeVisitor(firstLine, violations));
+        fragment.Accept(new SubtreeVisitor(firstLine, violations, "Read-Only mode"));
         return violations;
     }
 
@@ -314,7 +314,7 @@ internal sealed class ReadOnlySqlValidator : IReadOnlySqlValidator
             : fallback;
     }
 
-    private sealed class SubtreeVisitor(int firstLine, List<ReadOnlySqlViolation> violations) : TSqlFragmentVisitor
+    private sealed class SubtreeVisitor(int firstLine, List<ReadOnlySqlViolation> violations, string mode = "cross-engine read-only mode") : TSqlFragmentVisitor
     {
         private readonly HashSet<TSqlFragment> suppressedSpecs = [];
 
@@ -325,38 +325,38 @@ internal sealed class ReadOnlySqlValidator : IReadOnlySqlValidator
                 case DataModificationTableReference dmlRef:
                     if (dmlRef.DataModificationSpecification is not null)
                         suppressedSpecs.Add(dmlRef.DataModificationSpecification);
-                    Add(dmlRef, "DML_TABLE_SOURCE", "Composable DML (INSERT/UPDATE/DELETE/MERGE ... OUTPUT) is not allowed in cross-engine read-only mode.");
+                    Add(dmlRef, "DML_TABLE_SOURCE", $"Composable DML (INSERT/UPDATE/DELETE/MERGE ... OUTPUT) is not allowed in {mode}.");
                     break;
                 case DataModificationSpecification dmlSpec when !suppressedSpecs.Contains(dmlSpec):
-                    Add(dmlSpec, "DML", "Data modification statements are not allowed in cross-engine read-only mode.");
+                    Add(dmlSpec, "DML", $"Data modification statements are not allowed in {mode}.");
                     break;
                 case OpenRowsetTableReference or BulkOpenRowset or OpenRowsetCosmos or InternalOpenRowset:
-                    Add(node, "OPENROWSET", "OPENROWSET is not allowed in cross-engine read-only mode.");
+                    Add(node, "OPENROWSET", $"OPENROWSET is not allowed in {mode}.");
                     break;
                 case OpenQueryTableReference:
-                    Add(node, "OPENQUERY", "OPENQUERY is not allowed in cross-engine read-only mode.");
+                    Add(node, "OPENQUERY", $"OPENQUERY is not allowed in {mode}.");
                     break;
                 case AdHocTableReference:
-                    Add(node, "OPENDATASOURCE", "OPENDATASOURCE is not allowed in cross-engine read-only mode.");
+                    Add(node, "OPENDATASOURCE", $"OPENDATASOURCE is not allowed in {mode}.");
                     break;
                 case OpenXmlTableReference:
-                    Add(node, "OPENXML", "OPENXML is not allowed in cross-engine read-only mode.");
+                    Add(node, "OPENXML", $"OPENXML is not allowed in {mode}.");
                     break;
                 case NextValueForExpression:
-                    Add(node, "NEXT VALUE FOR", "NEXT VALUE FOR mutates sequence state and is not allowed in cross-engine read-only mode.");
+                    Add(node, "NEXT VALUE FOR", $"NEXT VALUE FOR mutates sequence state and is not allowed in {mode}.");
                     break;
                 case SelectSetVariable:
-                    Add(node, "SELECT_ASSIGNMENT", "Variable assignment (SELECT @var = ...) is not allowed in cross-engine read-only mode.");
+                    Add(node, "SELECT_ASSIGNMENT", $"Variable assignment (SELECT @var = ...) is not allowed in {mode}.");
                     break;
                 case InvokeExternalApiFunctionCall:
                 case FunctionCall fc when IsBuiltInOrSysCall(fc) && string.Equals(fc.FunctionName?.Value, "INVOKE_EXTERNAL_API", StringComparison.OrdinalIgnoreCase):
-                    Add(node, "INVOKE_EXTERNAL_API", "INVOKE_EXTERNAL_API is not allowed in cross-engine read-only mode.");
+                    Add(node, "INVOKE_EXTERNAL_API", $"INVOKE_EXTERNAL_API is not allowed in {mode}.");
                     break;
                 case AIGenerateEmbeddingsFunctionCall or AIGenerateResponseFunctionCall or AIAnalyzeSentimentFunctionCall
                     or AIClassifyFunctionCall or AIExtractFunctionCall or AIFixGrammarFunctionCall
                     or AISummarizeFunctionCall or AITranslateFunctionCall:
                 case FunctionCall aiFc when IsBuiltInOrSysCall(aiFc) && ExternalAiFunctionNames.Contains(aiFc.FunctionName?.Value ?? ""):
-                    Add(node, "EXTERNAL_AI_CALL", "External AI model calls are not allowed in cross-engine read-only mode.");
+                    Add(node, "EXTERNAL_AI_CALL", $"External AI model calls are not allowed in {mode}.");
                     break;
             }
         }

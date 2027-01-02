@@ -28,7 +28,15 @@
     <Compile Include="../Varia.Backend/Protocol/Outbound.cs" Link="Protocol/Outbound.cs" />
   </ItemGroup>
 
+  <Import Project="../TierAFramework.props" />
   <ItemGroup>
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp.Workspaces" />
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies.net472" GeneratePathProperty="true" ExcludeAssets="all" PrivateAssets="all" />
+    <!-- Metadata only. These files must never be considered runtime dependencies. -->
+    <TierAMetadata Include="mscorlib;@(TierAFramework)" />
+    <EmbeddedResource Include="@(TierAMetadata->'$(PkgMicrosoft_NETFramework_ReferenceAssemblies_net472)/build/.NETFramework/v4.7.2/%(Identity).dll')"
+                      LogicalName="TierA.%(Filename).dll" WithCulture="false" />
+    <EmbeddedResource Include="$(PkgMicrosoft_NETFramework_ReferenceAssemblies_net472)/build/.NETFramework/v4.7.2/Facades/netstandard.dll"
+                      LogicalName="TierA.netstandard.dll" WithCulture="false" />
   </ItemGroup>
 </Project>

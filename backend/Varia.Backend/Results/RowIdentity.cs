@@ -299,6 +299,7 @@ internal sealed class CellHasher
 
     private readonly Kind[] kinds;
     private readonly (CompareInfo Info, CompareOptions Options)?[] cultures;
+    private readonly ViewSorter.TextOrder[] textOrders;
     private readonly bool[] hidden;
     // Columns whose cells may keep an exact value beside their text (float and real).
     private readonly bool[] exacts;
@@ -313,6 +314,7 @@ internal sealed class CellHasher
         Count = other.Count;
         kinds = other.kinds;
         cultures = other.cultures;
+        textOrders = other.textOrders;
         hidden = other.hidden;
         exacts = other.exacts;
         booleans = other.booleans;
@@ -326,6 +328,7 @@ internal sealed class CellHasher
         Count = columns.Count;
         kinds = new Kind[Count];
         cultures = new (CompareInfo, CompareOptions)?[Count];
+        textOrders = new ViewSorter.TextOrder[Count];
         hidden = new bool[Count];
         exacts = new bool[Count];
         booleans = new bool[Count];
@@ -339,6 +342,9 @@ internal sealed class CellHasher
             if (column.Collation is not null && column.SortKind == ColumnTypes.Text)
             {
                 cultures[c] = ViewSorter.Culture(column.Collation);
+                textOrders[c] = ViewSorter.OrderFor(column);
+                if (OperatingSystem.IsWindows() && cultures[c] is { } culture && !ViewSorter.UseWordSort(column))
+                    cultures[c] = (culture.Info, culture.Options | CompareOptions.StringSort);
                 kinds[c] = cultures[c] is null ? Kind.Trimmed : Kind.Collated;
                 continue;
             }
@@ -449,6 +455,13 @@ internal sealed class CellHasher
             case Kind.Collated:
             {
                 var (info, options) = cultures[column]!.Value;
+                var order = textOrders[column];
+                if (OperatingSystem.IsWindows() || order == ViewSorter.TextOrder.SqlLatin)
+                {
+                    var left = ViewSorter.SortKey(info, options, Decode(ViewSorter.TrimEnd(a)), ref sortKey, order: order);
+                    var right = ViewSorter.SortKey(info, options, other.Decode(ViewSorter.TrimEnd(b)), ref other.sortKey, order: order);
+                    return sortKey.AsSpan(0, left).SequenceEqual(other.sortKey.AsSpan(0, right));
+                }
                 return info.Compare(Decode(ViewSorter.TrimEnd(a)), other.Decode(ViewSorter.TrimEnd(b)), options) == 0;
             }
             case Kind.Trimmed: return ViewSorter.TrimEnd(a).SequenceEqual(ViewSorter.TrimEnd(b));
@@ -533,7 +546,7 @@ internal sealed class CellHasher
             {
                 var (info, options) = cultures[column]!.Value;
                 var text = Decode(ViewSorter.TrimEnd(cell));
-                var written = ViewSorter.SortKey(info, options, text, ref sortKey);
+                var written = ViewSorter.SortKey(info, options, text, ref sortKey, order: textOrders[column]);
                 return Bytes(hash, sortKey.AsSpan(0, written));
             }
             case Kind.Trimmed: return Bytes(hash, ViewSorter.TrimEnd(cell));

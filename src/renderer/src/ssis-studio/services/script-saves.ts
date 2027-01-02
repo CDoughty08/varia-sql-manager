@@ -1,16 +1,18 @@
 import { promptLimits } from '../../../../shared/actions/prompts'
+import type { SsisDirtyDocument } from '../../services/files'
 import { unwrap, type SsisServiceHost, type SsisStudioSnapshot } from './types'
 import {
   activeWorkspacesFromSnapshot, packageIdsForSolution, projectIdsForSolution, sharedScriptsForSolution,
-  solutionForPackage, solutionKeyOf
+  solutionForPackage, solutionForProject, solutionKeyOf
 } from './workspace-collection'
 
 /** Run and Validate build the project, including scripts linked from another project in the solution. */
-function scriptInputs(snapshot: SsisStudioSnapshot, packageId: string) {
-  const solution = solutionForPackage(activeWorkspacesFromSnapshot(snapshot), packageId)
+export function scriptInputs(snapshot: SsisStudioSnapshot, packageId: string, selectedProjectId?: string) {
+  const workspaces = activeWorkspacesFromSnapshot(snapshot)
+  const solution = selectedProjectId ? solutionForProject(workspaces, selectedProjectId) : solutionForPackage(workspaces, packageId)
   const solutionId = solution && solutionKeyOf(solution)
-  const project = solution?.projects.find(project => project.packages.some(pkg => pkg.id === packageId))
-  const projectId = project?.id ?? snapshot.openPackages?.find(pkg => pkg.id === packageId)?.projectId ?? packageId
+  const project = solution?.projects.find(project => selectedProjectId ? project.id === selectedProjectId : project.packages.some(pkg => pkg.id === packageId))
+  const projectId = project?.id ?? selectedProjectId ?? snapshot.openPackages?.find(pkg => pkg.id === packageId)?.projectId ?? packageId
   const handles = new Set([projectId, packageId, ...(project?.packages.map(pkg => pkg.id) ?? [])])
   const peers = new Set(solution ? [...projectIdsForSolution(solution), ...packageIdsForSolution(solution)] : [])
   const shared = sharedScriptsForSolution(snapshot, solutionId)
@@ -34,12 +36,8 @@ export function requireSavedScripts(snapshot: SsisStudioSnapshot, packageId: str
   if (scriptInputs(snapshot, packageId).files.length) throw new Error(changed)
 }
 
-export async function confirmScriptSaves(
-  host: SsisServiceHost, packageId: string, action: 'run' | 'validate', current: () => boolean
-): Promise<boolean> {
-  const { files, projectId, solutionId } = scriptInputs(host.getSnapshot(), packageId)
-  if (!files.length) return true
-  if (!host.api.confirmAction) throw new Error('Save the unsaved script files before continuing.')
+/** Never authorize competing writes to the same script. Include only bounded display names in the native prompt. */
+export function saveInputNames(host: SsisServiceHost, files: readonly SsisDirtyDocument[]): string[] {
   const paths = new Set<string>()
   for (const doc of files) {
     const path = doc.scriptFile?.path
@@ -48,8 +46,17 @@ export async function confirmScriptSaves(
     if (paths.has(key)) throw new Error(`Two editors have unsaved changes to ${path}. Resolve the edits before continuing.`)
     paths.add(key)
   }
-  const names = files.slice(0, promptLimits.tabs).map(doc =>
-    (doc.scriptFile?.path || doc.name).slice(0, promptLimits.tabName).replace(/[\uD800-\uDBFF]$/, ''))
+  return files.slice(0, promptLimits.tabs).map(doc =>
+    (doc.scriptFile?.path || doc.name).slice(0, promptLimits.tabName).replace(/[\uD800-\uDBFF]$/, '') || 'SSIS document')
+}
+
+export async function confirmScriptSaves(
+  host: SsisServiceHost, packageId: string, action: 'run' | 'validate', current: () => boolean
+): Promise<boolean> {
+  const { files, projectId, solutionId } = scriptInputs(host.getSnapshot(), packageId)
+  if (!files.length) return true
+  if (!host.api.confirmAction) throw new Error('Save the unsaved script files before continuing.')
+  const names = saveInputNames(host, files)
   const answer = unwrap(await host.api.confirmAction({ prompt: 'ssisSaveScripts', facts: { action, count: files.length, names } }))
   if (answer !== 'save') return false
   const approved = new Set(files)

@@ -5,7 +5,9 @@
     <Nullable>enable</Nullable>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
   </PropertyGroup>
+  <Import Project="../TierAFramework.props" />
   <ItemGroup>
+    <AssemblyMetadata Include="TierAFramework" Value="@(TierAFramework)" />
     <InternalsVisibleTo Include="Varia.Backend.Tests" />
   </ItemGroup>
 </Project>

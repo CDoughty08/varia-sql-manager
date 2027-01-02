@@ -21,5 +21,8 @@
     <Reference Include="System.Windows.Forms" />
     <ProjectReference Include="../Varia.Ssis.ScriptProxyShim/Varia.Ssis.ScriptProxyShim.csproj" />
     <ProjectReference Include="../Varia.SsisHost/Varia.SsisHost.csproj" />
+    <!-- Inert bytes to exercise the real proxy resource reader and verified cache without running a worker. -->
+    <EmbeddedResource Include="SsisScriptProxyWindowsChecks.cs" LogicalName="Varia.Worker.Sample.Worker.dll" />
+    <EmbeddedResource Include="Program.cs" LogicalName="Varia.Worker.Sample.Worker.runtimeconfig.json" />
   </ItemGroup>
 </Project>

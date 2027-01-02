@@ -162,7 +162,8 @@ public static class DataFlowPipelineEditor
     public static void MergePipelineEdits(
         DtsxExecutable task,
         IReadOnlyList<DataFlowComponentEdit> incomingComponents,
-        IReadOnlyList<DataFlowPathEdit> incomingPaths)
+        IReadOnlyList<DataFlowPathEdit> incomingPaths,
+        int? packageLocaleId = null)
     {
         ArgumentNullException.ThrowIfNull(task);
         ArgumentNullException.ThrowIfNull(incomingComponents);
@@ -170,6 +171,7 @@ public static class DataFlowPipelineEditor
 
         task.DataFlow ??= new DtsxDataFlowPipeline { Version = "1" };
         var pipeline = task.DataFlow;
+        var generatedLookupReferences = DataFlowNativeMetadata.CaptureGeneratedLookupReferences(pipeline);
         var taskRef = string.IsNullOrWhiteSpace(task.RefId) ? $"Package\\{task.ObjectName}" : task.RefId;
 
         var existingByRefId = new Dictionary<string, DtsxPipelineComponent>(StringComparer.OrdinalIgnoreCase);
@@ -393,7 +395,7 @@ public static class DataFlowPipelineEditor
         {
             CascadePathEndpointsOnce(pipeline.Components, pathCascadeEntries, renamePairs);
         }
-        DataFlowNativeMetadata.Complete(pipeline);
+        DataFlowNativeMetadata.Complete(pipeline, packageLocaleId, generatedLookupReferences);
     }
 
     /// <summary>
@@ -425,6 +427,7 @@ public static class DataFlowPipelineEditor
             component.Outputs.Insert(0, primaryOutput);
         }
 
+        var firstDescription = primaryOutput.OutputColumns.Count == 0 && primaryOutput.ExternalMetadataColumns.Count == 0;
         var existingByName = primaryOutput.OutputColumns.ToLookup(c => c.Name, StringComparer.OrdinalIgnoreCase);
         var existingExtByName = primaryOutput.ExternalMetadataColumns.ToLookup(c => c.Name, StringComparer.OrdinalIgnoreCase);
         var claimed = new HashSet<DtsxPipelineColumn>();
@@ -469,7 +472,7 @@ public static class DataFlowPipelineEditor
         primaryOutput.OutputColumns.AddRange(updatedOutputCols);
         primaryOutput.ExternalMetadataColumns.Clear();
         primaryOutput.ExternalMetadataColumns.AddRange(updatedExtCols);
-        DataFlowNativeMetadata.CompleteSource(component);
+        DataFlowNativeMetadata.CompleteSource(component, firstDescription);
         return updatedOutputCols.Count;
     }
 
@@ -685,6 +688,7 @@ public static class DataFlowPipelineEditor
             var outName = kind switch
             {
                 "Lookup" => "Lookup Match Output",
+                "ConditionalSplit" => "Conditional Split Default Output",
                 "Multicast" => "Multicast Output 1",
                 _ => $"{displayLabel} Output",
             };
@@ -712,7 +716,7 @@ public static class DataFlowPipelineEditor
         }
 
         // Standard Error Output for sources, destinations, and error-capable transforms
-        if (kind is not ("Multicast" or "UnionAll" or "RowCount" or "CopyColumn" or "Sort" or "Aggregate" or "MergeJoin"))
+        if (kind is not ("Multicast" or "UnionAll" or "RowCount" or "CopyColumn" or "Sort" or "Aggregate" or "MergeJoin" or "FlatFileDestination"))
         {
             var errName = $"{displayLabel} Error Output";
             var errRef = $"{refId}.Outputs[{errName}]";
@@ -1174,6 +1178,11 @@ public static class DataFlowPipelineEditor
                 existing.Value = item.Value ?? string.Empty;
                 if (!string.IsNullOrWhiteSpace(item.DataType) && existing.Attribute("dataType") is null)
                     existing.Add(new XAttribute("dataType", item.DataType));
+                // Lookup bindings switch between System.Null and System.String with the mapping.
+                else if (item.Name is "JoinToReferenceColumn" or "CopyFromReferenceColumn"
+                    && ((string?)existing.Attribute("dataType") is "System.String" or "System.Null")
+                    && item.DataType == (string.IsNullOrEmpty(item.Value) ? "System.Null" : "System.String"))
+                    existing.SetAttributeValue("dataType", item.DataType);
             }
             else if (item.Value is not null)
             {
