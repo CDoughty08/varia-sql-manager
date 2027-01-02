@@ -1278,7 +1278,33 @@ it('keeps the zoom in view beside another plan, where half the room is enough fo
   } finally { width.mockRestore(); await act(async () => localRoot.unmount()); preparation.dispose(); localHost.remove() }
 })
 
-it('tells the graph which statement to open on, except while a live query runs, or what a comparison opens both plans on', async () => {
+it('marks a statement conversion warning on its root, in the statement list and in Warnings only without mutating the capture', async () => {
+  const preparation = new PlanPreparationCache(), wb = { ...workbench, planPreparation: preparation } as unknown as Workbench
+  const source = model.statements[0], root = source.nodes[0]
+  const prepared = { notices: [], statements: [{ ...source, sourceKey: 'document', warnings: ['PlanAffectingConvert'],
+    nodes: [{ ...root, physicalOp: 'Child', id: 'child', parentId: root.id, nodeId: '1' }, root] }] }
+  const localHost = document.body.appendChild(document.createElement('div')), localRoot = createRoot(localHost)
+  vi.stubGlobal('Worker', LayoutWorker)
+  mocks.canvas.mockClear()
+  try {
+    await act(async () => localRoot.render(createElement(WorkbenchProvider, { workbench: wb, children: createElement(PlanViewer,
+      { identity: 'statement-warnings', scope: 'statement-warnings', sources: [], prepared }) })))
+    await act(async () => mocks.observe?.(true))
+    await vi.waitFor(() => expect(mocks.canvas).toHaveBeenCalled())
+    const cards = (mocks.canvas.mock.lastCall![0] as { statements: PlanDocument['statements'] }).statements[0].nodes
+    expect(cards[1].warnings).toEqual(['Statement · PlanAffectingConvert'])
+    expect(cards[0].warnings).toEqual([])
+    expect(root.warnings).toEqual([])
+    expect(localHost.querySelector('[aria-label="Plan Statement"] option')?.textContent).toContain('1 warning')
+    expect(localHost.querySelector('.plan-warning-filter')?.textContent).toContain('Warnings only (1)')
+    await act(async () => localHost.querySelector<HTMLInputElement>('.plan-warning-filter input')!.click())
+    expect(localHost.querySelectorAll('.plan-operator-item')).toHaveLength(1)
+    expect(localHost.querySelector('.plan-operator-item')?.getAttribute('title')).toContain('PlanAffectingConvert')
+    expect(localHost.querySelector('.plan-operator-warning')).not.toBeNull()
+  } finally { await act(async () => localRoot.unmount()); preparation.dispose(); localHost.remove() }
+})
+
+it('opens on the lone running statement, keeps a live batch together and accepts comparison targets', async () => {
   const preparation = new PlanPreparationCache(), wb = { ...workbench, planPreparation: preparation } as unknown as Workbench
   const statements = ['a', 'b', 'c'].map(id => ({ ...model.statements[0], id, sourceKey: 'document', nodes: [{ ...model.statements[0].nodes[0], id: id + 'n' }] }))
   const prepared = { notices: [], statements }, places = layoutPlans(statements).statements, handle = createRef<PlanViewerHandle>()
@@ -1304,6 +1330,10 @@ it('tells the graph which statement to open on, except while a live query runs, 
     expect(target()).toBe(both)
     await act(async () => localRoot.render(null))
     const live: QueryPlanState = { queryId: 'q', running: true, note: '', model: { ...emptyLivePlan, statements } }
+    await show({ identity: 'single-live', scope: 'single-live', live: { ...live, model: { ...live.model, statements: statements.slice(0, 1) } } })
+    await drawn()
+    expect(target()).toEqual(layoutPlans(statements.slice(0, 1)).statements[0])
+    await act(async () => localRoot.render(null))
     await show({ identity: 'opening-live', scope: 'opening-live', live })
     await drawn()
     expect(target()).toBeUndefined()

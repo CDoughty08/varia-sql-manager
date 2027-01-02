@@ -5,6 +5,7 @@ namespace Varia.Backend.Plans;
 internal sealed record PlanDetail(string Kind, List<PlanProperty> Properties);
 internal sealed record PlanThread(double? Thread, double? Rows, double? RowsRead, double? Executions, double? CpuMs, double? ElapsedMs, string ExecutionMode, List<PlanProperty> Properties);
 internal sealed record PlanParameter(string Name, string DataType, string? CompiledValue, string? RuntimeValue);
+internal sealed record PlanWait(string WaitType, double? WaitTimeMs, double? WaitCount);
 internal sealed record PlanIndexColumn(string Usage, string Name);
 internal sealed record PlanMissingIndex(string Database, string Schema, string Table, double? Impact, List<PlanIndexColumn> Columns);
 internal sealed record PlanPredicate(string Kind, string Comparison, List<string> Columns, List<string> Expressions);
@@ -23,6 +24,9 @@ internal sealed class OperatorDiagnostics
 internal sealed class StatementDiagnostics
 {
     public double? DegreeOfParallelism { get; set; }
+    public double? CpuMs { get; set; }
+    public double? ElapsedMs { get; set; }
+    public List<PlanWait> Waits { get; } = [];
     public List<PlanProperty> MemoryGrant { get; } = [];
     public List<PlanParameter> Parameters { get; } = [];
     public List<PlanMissingIndex> MissingIndexes { get; } = [];
@@ -87,6 +91,14 @@ internal sealed class PlanDiagnostics(Func<string?, int, string> bound, Action o
                 if (xml.GetAttribute("MemoryGrant") is { } grant) Add(data.MemoryGrant, () => new("MemoryGrant", bound(grant, 1024)));
             }
             if (name == "MemoryGrantInfo") foreach (var property in Attributes(xml)) Add(data.MemoryGrant, () => property);
+            if (name == "QueryTimeStats" && In("QueryPlan"))
+            {
+                data.CpuMs = PlanParser.Number(xml.GetAttribute("CpuTime"));
+                data.ElapsedMs = PlanParser.Number(xml.GetAttribute("ElapsedTime"));
+            }
+            if (name == "Wait" && In("WaitStats") && In("QueryPlan"))
+                Add(data.Waits, () => new(Field("WaitType", 256), PlanParser.Number(xml.GetAttribute("WaitTimeMs")),
+                    PlanParser.Number(xml.GetAttribute("WaitCount"))));
             if (name == "ColumnReference" && In("ParameterList")) Add(data.Parameters, () => new(Field("Column"), Field("ParameterDataType"),
                 OptionalField("ParameterCompiledValue"), OptionalField("ParameterRuntimeValue")));
             if (name == "MissingIndexGroup") value = new Impact(PlanParser.Number(xml.GetAttribute("Impact")));
@@ -176,6 +188,8 @@ internal sealed class PlanDiagnostics(Func<string?, int, string> bound, Action o
             shortened = false;
             Properties(data.MemoryGrant);
             Details(data.Warnings);
+            for (var i = 0; i < data.Waits.Count; i++)
+                data.Waits[i] = data.Waits[i] with { WaitType = Text(data.Waits[i].WaitType) };
             for (var i = 0; i < data.Parameters.Count; i++)
             {
                 var parameter = data.Parameters[i];
