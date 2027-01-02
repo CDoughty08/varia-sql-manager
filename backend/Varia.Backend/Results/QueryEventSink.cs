@@ -41,6 +41,12 @@ internal sealed class QueryEventSink : IDisposable
         lock (gate) Emit(new { Type = "session.opened", Spid = spid, Login = login }, false);
     }
 
+    public void Stopping(string? targetKey, string? closeId, int? spid, bool rollingBack)
+    {
+        lock (gate)
+            if (!stopped) Emit(new { Type = "query.stopping", TargetKey = targetKey, CloseId = closeId, Spid = spid, RollingBack = rollingBack }, false);
+    }
+
     /// <summary>query.job: a BigQuery request's top-level job as it starts and finishes (essential, never dropped).</summary>
     public void Job(object body)
     {

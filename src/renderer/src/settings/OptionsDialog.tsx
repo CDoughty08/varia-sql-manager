@@ -27,7 +27,7 @@ import {
 import { applicableOptions, editHints, editOptions, followOptions, optionsWrite, resolveOptionsConflict, startOptionsEdit } from './options-edit'
 import { effectiveModeSummary, HintActions, hintGroupHeading, HintPicker, HintPresets, OptionsConflict } from './QueryHintOptions'
 import { appearanceHint, appearanceResults, defaultHintText, hintAppearancePage, MatchingHints, otherHintLayout, QueryHintAppearance, type AppearanceMatches, type LabelId } from './QueryHintAppearance'
-import type { QueryHintDraft } from './query-hint-draft'
+import { hiddenHintPrerequisite, type QueryHintDraft } from './query-hint-draft'
 import { controlId } from './PropertyGrid'
 import { focusBesideReset } from './reset-focus'
 import MonacoAdvancedPreview from './MonacoAdvancedPreview'
@@ -447,7 +447,7 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
   const [section, setSection] = useState<string>('all')
   const [showMonacoPreview, setShowMonacoPreview] = useState(true)
   const [appearanceId, setAppearanceId] = useState<LabelId>(() => appearanceHint(setting) ?? 'outputType')
-  const [focused, setFocused] = useState<string>()
+  const [focused, setFocused] = useState<string | undefined>(setting)
   // The cards and palette share one description, but dismissing an error returns to the individual control.
   const themeFocus = useRef<HTMLElement | null>(null)
   const [hoverStore] = useState(createHoverStore)
@@ -474,7 +474,8 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
   const setError = useCallback((text: string, gesture?: string) => setFailure({ text, gesture }), [])
   const [conflicts, setConflicts] = useState<readonly SettingKey[]>([])
   /** The gesture Shortcuts is to scroll to and focus, once: it would take the focus again on every later visit. */
-  const [revealGesture, setRevealGesture] = useState<string>()
+  const request = useServiceSnapshot(settings.dialog)
+  const [revealGesture, setRevealGesture] = useState<string | undefined>(request.gesture)
   const gestureRevealed = useCallback(() => setRevealGesture(undefined), [])
   /** A greyed or hidden field stays open while its invalid value is being corrected: the first valid character would close it. */
   const [correcting, setCorrecting] = useState<SettingKey>()
@@ -486,7 +487,6 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
   const [returnFocus] = useState(focusToReturn)
   const search = useRef<HTMLInputElement>(null), tree = useRef<HTMLUListElement>(null), focusSetting = useRef<string | undefined>(setting)
   const previewSeq = useRef(0), previewing = useRef(false)
-  const request = useServiceSnapshot(settings.dialog)
   const [formElement, setForm] = useState<HTMLFormElement | null>(null)
   const savingFocus = useRef<HTMLElement | null>(null), okButton = useRef<HTMLButtonElement>(null), modifiedPill = useRef<HTMLButtonElement>(null)
   useEffect(() => {
@@ -631,10 +631,20 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
   useEffect(() => {
     const key = focusSetting.current
     if (!key || !formElement) return
+    focusSetting.current = undefined
+    const prerequisite = hiddenHintPrerequisite(key, hints.values)
+    if (prerequisite) {
+      showPage(settingDef(prerequisite).page)
+      focusSetting.current = prerequisite
+      setFocused(prerequisite)
+      setFocusSeq(seq => seq + 1)
+      return
+    }
     const target = formElement.ownerDocument.getElementById(controlId(key))
     if (!target) return
-    focusSetting.current = undefined
-    target.focus()
+    target.scrollIntoView?.({ block: 'center' })
+    const control = target.querySelector<HTMLElement>('[role="radio"][aria-checked="true"]') ?? target
+    control.focus({ preventScroll: true })
   }, [formElement, page, section, showingUnified, focusSeq])
 
   const clearPreview = () => {
@@ -657,6 +667,7 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
     if (request === firstRequest.current || !request.open) return
     firstRequest.current = request
     if (request.page && pageById(request.page)) showPage(request.page)
+    if (request.gesture) setRevealGesture(request.gesture)
     if (request.setting) { setSection('all'); focusSetting.current = request.setting; setFocusSeq(seq => seq + 1); focusRow(request.setting) }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [request])

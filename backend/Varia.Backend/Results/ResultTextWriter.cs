@@ -86,7 +86,8 @@ internal sealed partial class ResultTextWriter
     private readonly TextOptions options;
     private readonly IReadOnlyList<ResultColumn> columns;
     private readonly ValueKind[] kinds;
-    private readonly bool[] temporals;
+    private enum SqlStyle { Ordinary, Temporal, LegacyDate, Numeric, BigNumeric }
+    private readonly SqlStyle[] sqlStyles;
     private readonly InsertType?[]? insertTypes;
     /// <summary>Each column's pair when it is a previous-value column (role old), else -1.</summary>
     private readonly int[] olds;
@@ -116,7 +117,16 @@ internal sealed partial class ResultTextWriter
         kinds = [.. columns.Select(Kind)];
         if (options is { Dialect: SqlDialect.BigQuery, Format: TextFormat.SqlInsert })
             insertTypes = [.. columns.Select(InsertType.ForColumn)];
-        temporals = [.. columns.Select(column => column.SortKind is ColumnTypes.Date or ColumnTypes.Time or ColumnTypes.DateTime or ColumnTypes.Timestamp)];
+        sqlStyles = [.. columns.Select(column => column.SortKind switch
+        {
+            ColumnTypes.DateTime when ColumnTypes.BaseName(column.DataType) is "datetime" or "smalldatetime" => SqlStyle.LegacyDate,
+            ColumnTypes.Date or ColumnTypes.Time or ColumnTypes.DateTime or ColumnTypes.Timestamp => SqlStyle.Temporal,
+            ColumnTypes.Decimal => ColumnTypes.BaseName(column.DataType) switch
+            {
+                "numeric" => SqlStyle.Numeric, "bignumeric" => SqlStyle.BigNumeric, _ => SqlStyle.Ordinary
+            },
+            _ => SqlStyle.Ordinary
+        })];
         olds = [.. columns.Select(column => column is { Role: "old", Of: { } of } ? of : -1)];
         if (options.Format == TextFormat.Json) keys = JsonKeys(columns);
         maxInsertRows = options.Dialect == SqlDialect.SqlServer ? 1000 : int.MaxValue;
@@ -441,7 +451,7 @@ internal sealed partial class ResultTextWriter
         if (options.Format == TextFormat.SqlInsert)
         {
             BeginInsertRow();
-            WriteSqlValue(output, name, ValueKind.Text, temporal: false);
+            WriteSqlValue(output, name, ValueKind.Text, SqlStyle.Ordinary);
             return;
         }
         if (options.Format == TextFormat.Markdown)
@@ -586,7 +596,7 @@ internal sealed partial class ResultTextWriter
     private void WriteSqlCell(IBufferWriter<byte> destination, in PageView page, int row, int column)
     {
         if (kinds[column] == ValueKind.Number && WriteExactNumber(destination, page, row, column)) return;
-        WriteSqlValue(destination, page.Span(column, row), kinds[column], temporals[column]);
+        WriteSqlValue(destination, page.Span(column, row), kinds[column], sqlStyles[column]);
     }
 
     // Probe with reusable scratch, keeping the original ordinal UTF-16 keys. A UTF-8 copy of
@@ -907,7 +917,7 @@ internal sealed partial class ResultTextWriter
         }
     }
 
-    private void WriteSqlValue(IBufferWriter<byte> dest, ReadOnlySpan<byte> value, ValueKind kind, bool temporal)
+    private void WriteSqlValue(IBufferWriter<byte> dest, ReadOnlySpan<byte> value, ValueKind kind, SqlStyle style)
     {
         if (kind == ValueKind.Binary)
         {
@@ -952,23 +962,39 @@ internal sealed partial class ResultTextWriter
                 }
                 if (IsSqlNumber(trimmed))
                 {
+                    if (options.Dialect == SqlDialect.BigQuery && style is SqlStyle.Numeric or SqlStyle.BigNumeric
+                        && trimmed.Length >= 19 && trimmed.IndexOfAny((byte)'.', (byte)'E', (byte)'e') < 0
+                        && !long.TryParse(trimmed, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out _))
+                    {
+                        WriteTo(dest, style == SqlStyle.Numeric ? "NUMERIC '"u8 : "BIGNUMERIC '"u8);
+                        WriteTo(dest, trimmed);
+                        WriteTo(dest, "'"u8);
+                        return;
+                    }
                     WriteTo(dest, trimmed);
                     return;
                 }
             }
         }
         if (options.Dialect == SqlDialect.BigQuery) WriteBigQueryString(dest, value);
-        else WriteSqlServerString(dest, value, !temporal);
+        else WriteSqlServerString(dest, value, style);
     }
 
-    private void WriteSqlServerString(IBufferWriter<byte> dest, ReadOnlySpan<byte> text, bool national)
+    private void WriteSqlServerString(IBufferWriter<byte> dest, ReadOnlySpan<byte> text, SqlStyle style)
     {
-        WriteTo(dest, national ? "N'"u8 : "'"u8);
+        WriteTo(dest, style is SqlStyle.Temporal or SqlStyle.LegacyDate ? "'"u8 : "N'"u8);
         var start = 0;
         for (var i = 0; i < text.Length; i++)
         {
             var b = text[i];
-            if (b == '\'')
+            if (i == 10 && b == ' ' && style == SqlStyle.LegacyDate)
+            {
+                // The ISO separator keeps datetime and smalldatetime independent of SET DATEFORMAT.
+                WriteTo(dest, text[start..i]);
+                WriteTo(dest, "T"u8);
+                start = i + 1;
+            }
+            else if (b == '\'')
             {
                 WriteTo(dest, text[start..i]);
                 WriteTo(dest, "''"u8);

@@ -1810,6 +1810,7 @@ public static partial class SsisPortabilityAnalyzer
 
             // Classify the component itself, then ALWAYS walk comp.Connections below for RetainSameConnection & connection tier propagation.
             if (ScriptComponentCodec.IsScriptComponent(comp)
+                || classId.Equals("Microsoft.ScriptComponent", StringComparison.OrdinalIgnoreCase)
                 || classId.Equals("Microsoft.ScriptComponentHost", StringComparison.OrdinalIgnoreCase)
                 || classId.Equals("Microsoft.SqlServer.Dts.Pipeline.ScriptComponentHost", StringComparison.OrdinalIgnoreCase))
             {
@@ -2024,9 +2025,18 @@ public static partial class SsisPortabilityAnalyzer
         }
         else if (pipelineComponent is not null)
         {
+            if (scriptEntry?.Manifest is null && !string.IsNullOrWhiteSpace(
+                DataFlow.DataFlowComponentCatalog.GetPropertyValue(pipelineComponent, "TierBAssemblyPath"))) return;
             try
             {
                 var compProj = ScriptComponentCodec.Read(pipelineComponent);
+                if (scriptEntry?.Manifest is null)
+                {
+                    var worker = compProj.BinaryItems.FirstOrDefault(item =>
+                        item.Name.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)
+                        && !Path.GetFileName(item.Name.Replace('\\', '/')).Equals("Varia.Ssis.ScriptSdk.dll", StringComparison.OrdinalIgnoreCase));
+                    if (worker is not null && IlPortabilityScanner.ReferencesTierBComponent(worker.Bytes)) return;
+                }
                 if (!string.IsNullOrWhiteSpace(compProj.Language))
                 {
                     scriptLanguage = compProj.Language;
@@ -2114,6 +2124,19 @@ public static partial class SsisPortabilityAnalyzer
         }
 
         var isCSharp = string.Equals(scriptLanguage, "CSharp", StringComparison.OrdinalIgnoreCase);
+        if (pipelineComponent is not null)
+        {
+            // The .NET facade can execute a Tier A Script Task, but Data Flow operators
+            // invoke the Script SDK's Tier B component interface directly.
+            addFinding("PORT007", SsisPortabilityTier.WindowsRequired, "script", surface, displayName,
+                "Tier A Script Component requires Windows SSIS",
+                $"Local .NET cannot run Tier A Script Component '{displayName}'. Use a Windows SSIS host or build a Tier B Script Component.",
+                nodeId, dataFlowTaskId, "TierA-Component",
+                isCSharp && scriptEntry?.Externalized == true
+                    ? new SsisPortabilityRemediation("migrateTierB", "Migrate to Tier B (.NET)…", NodeId: nodeId, ScriptSourcePath: scriptEntry.SourcePath)
+                    : new SsisPortabilityRemediation("switchTarget", "Run on Windows Host", NodeId: nodeId));
+            return;
+        }
         addFinding(
             "PORT008",
             SsisPortabilityTier.TranslatedCrossPlatform,

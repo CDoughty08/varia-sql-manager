@@ -588,10 +588,10 @@ describe('query orchestration', () => {
     const settings: { -readonly [K in keyof SettingsValues]?: SettingsValues[K] } = { 'queryResults.grid.discardResults': true }
     const f = fixture(undefined, undefined, settings)
     await f.queries.execute()
-    expect(f.results.begin.mock.calls[0][3]).toEqual({ discard: true })
+    expect(f.results.begin.mock.calls[0][3]).toEqual({ discard: true, onStopping: expect.any(Function) })
     settings['queryResults.grid.discardResults'] = false
     await f.queries.execute()
-    expect(f.results.begin.mock.calls[1][3]).toEqual({ discard: false })
+    expect(f.results.begin.mock.calls[1][3]).toEqual({ discard: false, onStopping: expect.any(Function) })
     expect(f.queryApi.execute.mock.calls[1][0]).not.toHaveProperty('discardResults')
   })
   it('delivers events to later listeners when an earlier one throws', () => {
@@ -900,7 +900,7 @@ describe('query orchestration', () => {
     const run = queries.execute()
     queryApi.confirmSessions.mockResolvedValueOnce({ ok: true, value: 'proceed' })
     expect(await queries.confirmSessions('close', [tab.id])).toEqual(new Map([[tab.id, 'rollback']]))
-    expect(waited).toEqual([cancelSettleMs])
+    expect(waited).toEqual([])
     await documents.runTask(() => documents.close(tab.id, 'rollback'))
     queries.forget(tab.id)
     const late = output({ status: 'cancelled', resultSets: [{ resultId: 7, generation: 1, index: 0, columns: [], rowsRead: 1, rowsStored: 1, rowsAvailable: 1, bytesStored: 1, truncatedCells: 0, state: 'complete' }] as unknown as QueryResult['resultSets'] })
@@ -1171,7 +1171,7 @@ describe('query orchestration', () => {
         }] } })
         await run
       }
-      return { ok: true, value: { cancelled: true } }
+      return { ok: true, value: { cancelled: outcome !== 'pending' } }
     })
     await expect(queries.confirmSessions('close', [tab.id])).rejects.toThrow('may still be running')
     expect(queryApi.cancel).toHaveBeenCalledOnce()
@@ -1179,15 +1179,59 @@ describe('query orchestration', () => {
     if (outcome === 'pending') pending.resolve({ ok: true, value: { ...output(), mode, status: 'cancelled', targets: [] } })
     await run
   })
-  it('stops waiting for a query that does not stop, so the backend can close its persistent session', async () => {
+  it('hands an acknowledged SQL multi-server cancellation to its readers without waiting on rollback', async () => {
+    const { queries, queryApi, documents, connection, results } = fixture(undefined, async () => { throw new Error('unexpected wait') })
+    const pending = deferred<ApiResult<QueryMultiResult>>(), targetKey = crypto.randomUUID()
+    const tab = documents.openMultiQuery({ mode: 'same', sql: 'SELECT 1', targets: [
+      { targetId: targetKey, connectionId: connection.id, database: 'master', enabled: true, provider: 'sqlserver', attachWanted: true }
+    ] })
+    Object.assign(queryApi, { executeMulti: () => pending.promise })
+    const run = queries.executeMulti(tab.id, { mode: 'fireAndForget' })
+    const stop = results.begin.mock.calls[0][3]!.onStopping!
+    stop({ type: 'query.stopping', targetKey, rollingBack: true, spid: 61, closeId: crypto.randomUUID() })
+    // A single target's timeout must leave Cancel available for the rest.
+    expect(queries.getSnapshot()[tab.id].running?.canceling).toBeUndefined()
+    expect(queries.getSnapshot()[tab.id].running?.sqlStops?.[0].targetKey).toBe(targetKey)
+    queryApi.confirmSessions.mockResolvedValueOnce({ ok: true, value: 'proceed' })
+    expect(await queries.confirmSessions('close', [tab.id])).toEqual(new Map())
+    expect(queryApi.cancel).toHaveBeenCalledOnce()
+    pending.resolve({ ok: true, value: { ...output(), mode: 'fireAndForget', status: 'cancelled', targets: [] } })
+    await run
+  })
+  it('limits Close Connection to the offered SQL batch and ignores an old event after a new execution', async () => {
+    const { queries, queryApi, results, tab } = fixture()
+    const pending = deferred<ApiResult<QueryResult>>()
+    queryApi.execute.mockReturnValueOnce(pending.promise)
+    const run = queries.execute()
+    const [, queryId, , options] = results.begin.mock.calls[0]
+    const closeId = crypto.randomUUID()
+    const event = { type: 'query.stopping' as const, rollingBack: true, closeId, spid: 61 }
+    options!.onStopping!(event)
+    expect(queries.getSnapshot()[tab.id].running).toMatchObject({ canceling: true, sqlStops: [event] })
+    await queries.closeStoppingConnection(tab.id, crypto.randomUUID())
+    expect(queryApi.cancel).not.toHaveBeenCalled()
+    queryApi.cancel.mockResolvedValueOnce({ ok: true, value: { cancelled: false } })
+    await queries.closeStoppingConnection(tab.id, closeId)
+    expect(queryApi.cancel).toHaveBeenCalledExactlyOnceWith(queryId, { closeId })
+    expect(queries.getSnapshot()[tab.id].running?.sqlStops).toEqual([event])
+    await queries.closeStoppingConnection(tab.id, closeId)
+    expect(queries.getSnapshot()[tab.id].running?.sqlStops).toEqual([])
+    pending.resolve({ ok: true, value: output({ status: 'timedOut' }) })
+    await run
+    const next = queries.execute()
+    options!.onStopping!(event)
+    expect(queries.getSnapshot()[tab.id].running?.canceling).toBeUndefined()
+    await next
+  })
+  it.each(['close', 'closeAll', 'exit'] as const)('hands an acknowledged pending SQL rollback to the backend on %s', async action => {
     const waited: number[] = []
     const { queries, queryApi, tab } = fixture(undefined, async ms => { waited.push(ms) })
     const pending = deferred<ApiResult<QueryResult>>()
     queryApi.execute.mockReturnValueOnce(pending.promise)
     const run = queries.execute()
     queryApi.confirmSessions.mockResolvedValueOnce({ ok: true, value: 'proceed' })
-    expect(await queries.confirmSessions('close', [tab.id])).toEqual(new Map([[tab.id, 'rollback']]))
-    expect(waited).toEqual([cancelSettleMs])
+    expect(await queries.confirmSessions(action, [tab.id])).toEqual(new Map([[tab.id, 'rollback']]))
+    expect(waited).toEqual([])
     expect(queries.isRunning(tab.id)).toBe(true)
     pending.resolve({ ok: true, value: output({ status: 'cancelled' }) }); await run
   })

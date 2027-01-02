@@ -168,10 +168,10 @@ async function mountDesigner(designer: 'Control Flow' | 'Data Flow', graph = nig
   let mounted = true
   const unmount = () => { if (mounted) { mounted = false; act(() => root.unmount()); host.remove() } }
   cleanups.push(unmount)
-  let view: object = { packageGraph: graph, dataFlowTasks: [loadTask], activeTaskId: flowId, onSelectTask: vi.fn(), getAuthoritativeSidecar: () => graph.layout, onSidecarLayoutUpdated: vi.fn(), ...more.view }
+  let view: object = designer === 'Control Flow' ? more.view ?? {} : { packageGraph: graph, dataFlowTasks: [loadTask], activeTaskId: flowId, onSelectTask: vi.fn(), getAuthoritativeSidecar: () => graph.layout, onSidecarLayoutUpdated: vi.fn(), ...more.view }
   const render = () => act(() => root.render(createElement(WorkbenchProvider, {
     workbench, children: [
-      designer === 'Control Flow' ? createElement(PackageDesignerTab, { key: 'designer', packageId, packageName: 'Nightly.dtsx', ...more.view }) : createElement(DataFlowView, { key: 'designer', ...view as Parameters<typeof DataFlowView>[0] }),
+      designer === 'Control Flow' ? createElement(PackageDesignerTab, { key: 'designer', packageId, packageName: 'Nightly.dtsx', ...view }) : createElement(DataFlowView, { key: 'designer', ...view as Parameters<typeof DataFlowView>[0] }),
       more.pane && createElement(SsisPropertiesPane, { key: 'pane', onRequestClose: () => {} })
     ]
   })))
@@ -2356,6 +2356,55 @@ describe('what the designers pass on', () => {
     changeView({ active: false })
     pick({ kind: 'dfComponent', ...inFlow, componentId: 'b', componentName: 'b' })
     expect(selection()).toEqual([[], []])
+  })
+
+  it.each(['Control Flow', 'Data Flow'] as const)('restores the visible %s selection only when its document becomes current', async designer => {
+    const { properties, engine, changeView } = await mountDesigner(designer)
+    const other = { kind: 'package', packageId: 'other', packageName: 'Other' } as const
+    changeView({ currentDocument: false })
+    act(() => properties.select(other))
+    await act(async () => {
+      if (engine.options.dataFlow) engine.options.dataFlow.onSelectComponents(new Set(['a']))
+      else engine.options.onSelectNodes(new Set(['a']))
+    })
+    expect(properties.target).toEqual(other)
+    changeView({ currentDocument: true })
+    expect(properties.target).toMatchObject(designer === 'Data Flow'
+      ? { packageId, kind: 'dfComponent', componentId: 'a' }
+      : { packageId, kind: 'executable', executableId: 'a' })
+    changeView({ currentDocument: false })
+    act(() => { properties.select(other); properties.setPinned(true) })
+    changeView({ currentDocument: true })
+    expect(properties.target).toEqual(other)
+  })
+
+  it('publishes the task or package when an activated Data Flow has no single component', async () => {
+    const { properties, engine, changeView } = await mountDesigner('Data Flow')
+    const other = { kind: 'package', packageId: 'other', packageName: 'Other' } as const
+    changeView({ currentDocument: false })
+    act(() => properties.select(other))
+    await act(async () => { engine.options.dataFlow!.onSelectComponents(new Set(['a', 'b'])) })
+    changeView({ currentDocument: true })
+    expect(properties.target).toMatchObject({ kind: 'executable', packageId, executableId: flowId })
+    changeView({ currentDocument: false, dataFlowTasks: [], activeTaskId: null })
+    act(() => properties.select(other))
+    changeView({ currentDocument: true })
+    expect(properties.target).toMatchObject({ kind: 'package', packageId })
+  })
+
+  it('offers only the inspected package and shared project connections when names match', async () => {
+    const same = { ...connections[0], name: 'C1', projectId: packageId }
+    const { host } = await mountDesigner('Control Flow', nightly, 2, {
+      pane: true,
+      snapshot: { connectionsByProject: { [packageId]: [
+        { ...same, id: 'wrong', packageId: 'other' },
+        { ...same, id: 'mine', packageId },
+        { ...same, id: 'shared', scope: 'project', packageId: undefined }
+      ] } }
+    })
+    const picker = host.querySelector<HTMLSelectElement>('select[aria-label="Inspected SSIS Object"]')!
+    expect([...picker.options].filter(o => o.textContent?.includes('C1')).map(o => o.value))
+      .toEqual([`conn:${packageId}:mine`, `conn:${packageId}:shared`])
   })
 
   it('offers the package\'s connections in Properties', async () => {

@@ -212,6 +212,7 @@ export interface SsisDataFlowSlotProps {
   readonly activeTaskId: string | null
   /** The Data Flow that Properties was following when the page of a failed read took this view's place; read when the view is mounted. */
   readonly followedTaskId?: string | null
+  readonly currentDocument?: boolean
   readonly onSelectTask: (taskId: string) => void
   readonly active?: boolean
   readonly packageDirty?: boolean

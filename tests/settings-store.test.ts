@@ -10,10 +10,12 @@ import { defaultSettings, settingsLimits, type SettingsValues } from '../src/sha
 import { SettingsConflictError, type SettingsState } from '../src/shared/settings/schema'
 
 // Writes fail while `failWrites` is set, as they do when the user-data folder cannot be written.
-let failWrites = false
+let failWrites: boolean | string = false
 vi.mock('../src/main/json-file', async importOriginal => {
   const actual = await importOriginal<typeof import('../src/main/json-file')>()
-  return { ...actual, writeJsonAtomic: (...args: Parameters<typeof actual.writeJsonAtomic>) => failWrites ? Promise.reject(new Error('EACCES')) : actual.writeJsonAtomic(...args) }
+  return { ...actual, writeJsonAtomic: (...args: Parameters<typeof actual.writeJsonAtomic>) => failWrites
+    ? Promise.reject(Object.assign(new Error('rename private.tmp -> private/settings.json'), { code: failWrites === true ? 'EACCES' : failWrites }))
+    : actual.writeJsonAtomic(...args) }
 })
 
 let directory: string
@@ -242,6 +244,64 @@ describe('migration from scripting-options.json', () => {
 
 describe('guarded settings updates', () => {
   const size = 'textEditor.sql.tabSize', wrap = 'textEditor.sql.wordWrap', timeout = 'queryExecution.executionTimeout'
+  it('saves over a broken hand edit using the last good content and warns the running workbench once', async () => {
+    const settings = store()
+    const loaded = { [size]: 8, 'environment.autoRecover.intervalMinutes': 2, 'future.flag': true }
+    await writeFile(path(), file(loaded))
+    const service = await SettingsService.create({
+      getSettings: async () => ({ ok: true, value: await settings.load() }),
+      onSettingsChanged: listener => settings.onDidChange(listener),
+      updateSettings: async (patch, expected) => ({ ok: true, value: await settings.update(expected ? { patch, expected } : patch) })
+    })
+    const report = vi.fn()
+    service.setReporter(report)
+    try {
+      await service.update({ [timeout]: 30 })
+      const broken = '{"version":1,"values":{},}'
+      await writeFile(path(), broken)
+      await expect(settings.update({ patch: { [timeout]: 10 }, expected: { [timeout]: 0 } })).rejects.toBeInstanceOf(SettingsConflictError)
+      expect(await readFile(path(), 'utf8')).toBe(broken)
+      await service.update({ [wrap]: true }, { [wrap]: false })
+      expect((await onDisk()).values).toEqual({ ...loaded, [wrap]: true, [timeout]: 30 })
+      expect(settings.wasReset(size)).toBe(false)
+      expect(service.get(size)).toBe(8)
+      expect(service.get(wrap)).toBe(true)
+      const [kept] = await quarantined('settings.json')
+      expect(await readFile(join(directory, kept), 'utf8')).toBe(broken)
+      expect(report).toHaveBeenCalledWith(expect.stringContaining('last known settings'), 'warning')
+      await service.update({ [timeout]: 60 })
+      expect(report).toHaveBeenCalledTimes(1)
+    } finally { service.dispose() }
+  })
+  it('can retry a failed replacement without losing the good base or silently applying the failed patch', async () => {
+    const settings = store(), changes: SettingsState[] = []
+    await writeFile(path(), file({ [size]: 8, 'future.flag': true }))
+    await settings.load()
+    settings.onDidChange(value => changes.push(value))
+    await writeFile(path(), '{')
+    failWrites = true
+    await expect(settings.update({ [timeout]: 30 })).rejects.toThrow('could not save settings.json')
+    expect(changes).toEqual([])
+    failWrites = false
+    await settings.update({ patch: { [size]: 8 }, expected: { [size]: 8 } })
+    expect((await onDisk()).values).toEqual({ [size]: 8, 'future.flag': true })
+    expect(changes.map(c => c.warning)).toEqual([expect.stringContaining('last known settings')])
+  })
+  it.each(['EPERM', 'EACCES', 'EBUSY', 'EROFS', 'ENOSPC'])('explains %s when saving without exposing a temporary path, then permits retry', async code => {
+    const settings = store()
+    await settings.update({ [size]: 8 })
+    const before = await readFile(path(), 'utf8')
+    failWrites = code
+    const patch = { [wrap]: true }
+    await expect(settings.update(patch)).rejects.toThrow(code === 'ENOSPC'
+      ? 'Varia could not save settings.json. Free up disk space and try again.'
+      : 'Varia could not save settings.json. Check that you can write to the file and that it is not open in another program.')
+    expect(settings.current()[wrap]).toBe(false)
+    expect(await readFile(path(), 'utf8')).toBe(before)
+    failWrites = false
+    await settings.update(patch)
+    expect((await onDisk()).values).toEqual({ [size]: 8, [wrap]: true })
+  })
   it('rejects an oversized merge without truncating future settings or publishing an unsaved draft', async () => {
     const settings = store(), seen: SettingsState[] = []
     // Use two-byte characters so each value is legal while the pretty-printed file has just seven bytes free.
@@ -430,7 +490,7 @@ describe('settings updates', () => {
     // When the write after that quarantine fails, the next update still has what the file held, without the failed patch.
     await writeFile(path(), file({ 'textEditor.sql.tabSize': 0, 'queryExecution.executionTimeout': 30 }))
     failWrites = true
-    await expect(settings.update({ 'textEditor.sql.wordWrap': true })).rejects.toThrow('EACCES')
+    await expect(settings.update({ 'textEditor.sql.wordWrap': true })).rejects.toThrow('could not save settings.json')
     failWrites = false
     await settings.update({ 'textEditor.sql.lineNumbers': false })
     expect(await onDisk()).toEqual({ version: 1, values: { 'queryExecution.executionTimeout': 30, 'textEditor.sql.lineNumbers': false } })

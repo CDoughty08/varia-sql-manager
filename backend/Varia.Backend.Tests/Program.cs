@@ -924,6 +924,10 @@ if (liveGroup is null)
     var late = messages.Snapshot();
     Check(late.Count == QueryMessages.MaxMessages + 1 + QueryMessages.MaxLateErrors && late[QueryMessages.MaxMessages].Text.StartsWith("Messages were truncated") && late.Skip(QueryMessages.MaxMessages + 1).All(entry => entry.Kind == "error" && entry.Text.Length == 16_384),
         "after the 20,000 message cap, up to 20 errors are still kept (cut at 16,384 characters), after the truncation note");
+    var loss = SqlService.ExecutionMessages(messages, sessionDropped: true);
+    Check(loss.Count == late.Count + 1 && loss[^1] == new MessageEntry(SqlService.SessionDropped, QueryMessages.Error)
+        && SqlService.ExecutionMessages(messages, sessionDropped: false).Count == late.Count,
+        "losing the session is reported once even after exhausting the reserved late-error budget");
     // Multi-byte Unicode respects the 4 MiB wire byte budget without splitting UTF-16 surrogate pairs, and keeps the encoded summary well below 16 MiB.
     messages = new QueryMessages();
     var emojiChunk = string.Concat(Enumerable.Repeat("😀", 100_000)); // 200,000 UTF-16 chars, 400,000 UTF-8 bytes
