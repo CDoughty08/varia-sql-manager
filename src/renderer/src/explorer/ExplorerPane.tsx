@@ -161,7 +161,7 @@ function ExplorerFooter({ servers, live, children }: { readonly servers: number;
   const fresh = explorer.listingFreshness(selected)
   const own = fresh?.serverName && displayText(fresh.serverName.name)
   const scope = !fresh ? undefined
-    : own !== undefined && (fresh.serverName?.domain || nameEnds(own).end)
+    : own !== undefined
       ? <MiddleEllipsis {...nameEnds(own)} spoken />
       : displayText(fresh.label)
   // The selected row's server, else the first: Object Explorer's live views there are slowed or waiting (docs/object-explorer.md).
@@ -186,7 +186,7 @@ function ExplorerFooter({ servers, live, children }: { readonly servers: number;
   const words = health ? explorerLiveWords(health, root?.label, footerWidth < 300) : undefined
   return <div className="explorer-footer" ref={footer} onMouseDown={keepTreeFocus}>
     {fresh && <span className="explorer-freshness" title={displayText(fresh.label)}>
-      <bdi className="explorer-freshness-scope">{scope}</bdi>
+      <bdi className="explorer-freshness-scope" aria-label={displayText(fresh.label)}>{scope}</bdi>
       <span className="explorer-freshness-separator" aria-hidden="true">·</span>
       <StaleBadge updatedAt={fresh.updatedAt} {...(fresh.staleSince !== undefined ? { stale: { since: fresh.staleSince } } : {})} />
     </span>}

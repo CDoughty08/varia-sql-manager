@@ -2884,11 +2884,16 @@ try {
   await outputMenu.getByRole('menuitem', { name: 'Filter', exact: true }).click()
   await page.getByRole('menu', { name: 'Filter', exact: true }).getByRole('menuitem', { name: 'Exclude Selected Values', exact: true }).click()
   await expect(caption).toContainText('99 of 100 rows')
-  const namedAt = await captionAt(namedToggle, narrowing)
+  // The count can arrive while the chip still says "name: filtering…". Measure the actual excluded value,
+  // including widths either side of 300px where the row count gives its room to the filter on Windows.
+  await expect(caption.getByRole('button', { name: "Remove Filter name ≠ 'Customer 0000000000 GmbH'", exact: true })).toBeVisible()
+  const namedAt = await captionAt(namedToggle, narrowing.flatMap(width => width === 300 ? [310, 305, 300, 295, 290] : width))
   expect(namedAt.filter(({ nameCut, wordsCut }) => nameCut && !wordsCut)).toEqual([])
   expect(namedAt.some(({ nameCut, wordsCut }) => wordsCut && !nameCut)).toBe(true)
   expect(namedAt.filter(({ drawn }) => drawn && !drawn.includes('99 of 100 rows'))).toEqual([])
   expect(namedAt.some(({ drawn }) => drawn.startsWith('99 of 100 rows'))).toBe(true)
+  expect(await captionButtonsCut(namedToggle, 300)).toEqual([])
+  expect(await tabThroughFilters(namedToggle, 300)).toMatchObject({ hidden: [], after: 0 })
   await run('-- varia-fake: sets=W1*100')
   await settled()
   await expect(anyResultGrid(page)).toHaveCount(1)

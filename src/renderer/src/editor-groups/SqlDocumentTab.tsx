@@ -20,7 +20,7 @@ import { useCanceling } from '../results/use-canceling'
 import { checkingRun } from '../results/query-status'
 import { useRunLook } from '../results/use-running-look'
 import { multiTargetTriggerSummary, resolveMultiTargets } from '../MultiTargetPopover'
-import { queryConnectionPresentation } from '../query-connection'
+import { queryConnectionLabels, queryConnectionPresentation } from '../query-connection'
 import type { LiveConnection } from '../services/connections'
 import { liveQuerySession } from '../services/queries'
 import TabRenameBox from '../TabRenameBox'
@@ -72,15 +72,15 @@ function useTabConnection(workbench: Workbench, tab: QueryTab | undefined) {
   const connRev = useServiceSelector(workbench.connections, list => {
     if (!tab) return ''
     if (!isMulti) {
-      const conn = tab.connectionId ? list.find(value => value.id === tab.connectionId) : undefined
-      return conn ? tabConnectionKey(conn) : ''
+      const conn = list.find(value => tab.connectionId ? value.id === tab.connectionId : tab.targetId && value.targetId === tab.targetId)
+      return conn ? tabConnectionKey(conn) + queryConnectionLabels(list).get(conn.id)?.shortLabel : ''
     }
     const multiTargets = tab.multiTargets ?? []
     const connIds = new Set(multiTargets.map(target => target.connectionId).filter((value): value is string => !!value))
     const targetIds = new Set(multiTargets.map(target => target.targetId).filter((value): value is string => !!value))
     return list
       .filter(conn => connIds.has(conn.id) || (!!conn.targetId && targetIds.has(conn.targetId)))
-      .map(tabConnectionKey)
+      .map(conn => tabConnectionKey(conn) + queryConnectionLabels(list).get(conn.id)?.shortLabel)
       .join('|')
   })
   const targetRev = useServiceSelector(workbench.targets, list => {
@@ -96,7 +96,7 @@ function useTabConnection(workbench: Workbench, tab: QueryTab | undefined) {
     const connections = workbench.connections.getSnapshot()
     const rememberedTargets = workbench.targets.getSnapshot()
     const conn = tab?.connectionId ? connections.find(value => value.id === tab.connectionId) : undefined
-    const pres = queryConnectionPresentation(tab ?? {}, conn, tab?.targetId ? rememberedTargets.find(target => target.id === tab.targetId) : undefined)
+    const pres = queryConnectionPresentation(tab ?? {}, conn, tab?.targetId ? rememberedTargets.find(target => target.id === tab.targetId) : undefined, connections)
     const summary = isMulti && tab ? multiTargetTriggerSummary(tab, connections, rememberedTargets) : undefined
     const resolved = isMulti && tab ? resolveMultiTargets(tab, connections, rememberedTargets).filter(item => item.target.enabled) : []
     return { connection: conn, presentation: pres, multiSummary: summary, multiResolved: resolved }
@@ -181,7 +181,7 @@ export function DocumentTab({ api, containerApi }: IDockviewPanelHeaderProps) {
     return () => layout.dispose()
   }, [containerApi, description, tooltip])
   const name = tab?.name
-  const rememberedServer = tab && !isMulti && isQueryDocument(tab) && presentation.disconnected ? presentation.displayName || presentation.server : undefined
+  const rememberedServer = tab && !isMulti && isQueryDocument(tab) && presentation.disconnected ? presentation.shortLabel : undefined
   // On the only line such a tab has, so its name stays where it is.
   const lostPage = tab && marksLostServer(tab) && presentation.disconnected
   const sidText = tab && isQueryDocument(tab) ? String(spid ?? '') : undefined

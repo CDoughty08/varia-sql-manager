@@ -625,6 +625,18 @@ internal sealed class DatabaseIndex
         }
     }
 
+    /// <summary>Search counts names and children once across memory and disk. When a disk copy is gone only the
+    /// entries still in memory are searchable. The stub's Objects field counts just the top-level objects.</summary>
+    public int SearchableEntries
+    {
+        get
+        {
+            if (DiskCopy != IndexDiskCopy.Saved || Generation <= 0) return Table.Count;
+            var counts = Stub;
+            return counts.NamesEntries + counts.ChildEntries;
+        }
+    }
+
     /// <summary>Whether the store holds this copy's generation, its disk copy is gone, or it has none.</summary>
     public IndexDiskCopy DiskCopy => (IndexDiskCopy)Volatile.Read(ref diskCopy);
     /// <summary>The store generation this copy is (loaded from, or saved as), or -1.</summary>
@@ -1484,7 +1496,16 @@ internal sealed class ConnectionIndex(IndexBudget budget, ResourceCatalog? resou
     public ResourceSet? Resource { get { lock (gate) return resource; } }
     /// <summary>The server's own objects, whose refs name no database.</summary>
     public DatabaseIndex? Server { get { lock (gate) return server; } }
-    public int Objects { get { lock (gate) return databases.Values.Sum(value => value.Table.Count) + (resource?.Table.Count ?? 0) + (server?.Table.Count ?? 0) + (agent?.Table.Count ?? 0) + (ssis?.Table.Count ?? 0); } }
+    public int Objects
+    {
+        get
+        {
+            lock (gate)
+                return ObjectSearchService.Total(databases.Values.Select(value => value.SearchableEntries)
+                    .Append(resource?.Table.Count ?? 0).Append(server?.SearchableEntries ?? 0)
+                    .Append(agent?.SearchableEntries ?? 0).Append(ssis?.SearchableEntries ?? 0));
+        }
+    }
     /// <summary>SQL Server Agent's objects (jobs, steps, schedules, alerts, operators, proxies, categories), read apart from the server's, whose refs name no database.</summary>
     public DatabaseIndex? Agent { get { lock (gate) return agent; } }
     /// <summary>SSIS Catalog (SSISDB) objects (folders, projects, packages, environments, parameters, variables), read apart from SSISDB's relational schema, whose refs name no database.</summary>

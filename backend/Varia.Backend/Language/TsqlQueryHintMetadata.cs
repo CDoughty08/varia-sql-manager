@@ -12,7 +12,7 @@ internal sealed partial class TsqlQueryHintCatalog
     private Owner? Detail(string? current, SchemaObjectName path, bool qualify)
     {
         var name = path.DatabaseIdentifier?.Value ?? current;
-        var schema = path.SchemaIdentifier?.Value ?? (qualify || name != home ? null : defaultSchema);
+        var schema = Schema(current, path, qualify);
         var table = path.BaseIdentifier.Value;
         if (path.ServerIdentifier is not null || name is null || schema is null || table.StartsWith('#') ||
             contained && (name != home || current != home) || !IdentifierOk(name) || !IdentifierOk(schema) ||

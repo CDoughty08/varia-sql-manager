@@ -1,11 +1,51 @@
 import type { SsisBlueprintSummaryView } from '../../../../shared/ssis-studio/blueprints'
 import type { SsisConnectionManagerView } from '../../../../shared/ssis-studio/connections'
 import type { SsisProjectSummary, SsisWorkspaceSnapshot } from '../../../../shared/ssis-studio/contracts'
+import type { SsisExecutionTargetSelection, SsisExecutionTargetsSnapshot } from '../../../../shared/ssis-studio/portability'
 import type { SsisSharedScriptIndexEntry } from '../../../../shared/ssis-studio/scripts'
 import { emptySsisWorkspace, type SsisSolutionClosedEvent, type SsisStudioSnapshot } from './types'
 
 export function solutionKeyOf(ws: SsisWorkspaceSnapshot): string {
   return ws.solutionId ?? (ws.kind === 'none' ? '' : `${ws.kind}:${ws.name}:${ws.displayLocation}`)
+}
+
+function targetSelection(snapshot: SsisExecutionTargetsSnapshot | null, solutionId?: string): SsisExecutionTargetSelection | null {
+  return snapshot?.solutionTargets?.find(item => item.solutionId === solutionId) ?? snapshot
+}
+
+/** A designer can stay visible while the router switches to another solution. */
+export function executionTargetsForSolution(
+  snapshot: SsisExecutionTargetsSnapshot | null,
+  solutionId: string | undefined
+): SsisExecutionTargetsSnapshot | null {
+  const owner = targetSelection(snapshot, solutionId)
+  if (!snapshot || !owner || (snapshot.selectedTargetId === owner.selectedTargetId && snapshot.resolvedTargetId === owner.resolvedTargetId)) return snapshot
+  return {
+    ...snapshot, selectedTargetId: owner.selectedTargetId, resolvedTargetId: owner.resolvedTargetId,
+    targets: snapshot.targets.map(target => ({ ...target, isDefault: target.targetId === owner.resolvedTargetId }))
+  }
+}
+
+/** Changing focus alone must not invalidate another solution's portability reports. */
+export function packagesWithTargetChanges(current: SsisStudioSnapshot, next: SsisExecutionTargetsSnapshot): string[] {
+  const changed: string[] = []
+  for (const pkg of current.openPackages) {
+    if (!current.portabilityByPackage[pkg.id]) continue
+    const owner = pkg.solutionId ?? solutionForPackage(activeWorkspacesFromSnapshot(current), pkg.id)?.solutionId
+    const before = targetSelection(current.executionTargets, owner)
+    const after = targetSelection(next, owner)
+    if (before?.selectedTargetId !== after?.selectedTargetId || before?.resolvedTargetId !== after?.resolvedTargetId) changed.push(pkg.id)
+  }
+  return changed
+}
+
+export function portabilityTarget(current: SsisStudioSnapshot, packageId: string, override?: string) {
+  const owner = current.openPackages.find(pkg => pkg.id === packageId)?.solutionId
+    ?? solutionForPackage(activeWorkspacesFromSnapshot(current), packageId)?.solutionId
+  const targets = targetSelection(current.executionTargets, owner)
+  const requestedTargetId = override ?? targets?.selectedTargetId
+  const effectiveTargetId = requestedTargetId === targets?.selectedTargetId ? targets?.resolvedTargetId ?? requestedTargetId : requestedTargetId
+  return { requestedTargetId, effectiveTargetId }
 }
 
 /** The one name an open solution is shown under: its alias or name, with main's label while another open one has the same. */

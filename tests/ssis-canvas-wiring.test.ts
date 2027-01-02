@@ -264,6 +264,35 @@ describe('a row of the Problems panel', () => {
 })
 
 describe('a run of the package designer', () => {
+  it('keeps the visible designer’s own target and portability badge when another solution takes focus (UI-770)', async () => {
+    const owner = {
+      kind: 'standalone', solutionId: 'A', name: 'Nightly.dtsx', standalonePackage: { id: packageId },
+      trusted: true, projects: [], hostState: { supported: true }
+    }
+    const other = { ...owner, solutionId: 'B', name: 'Other.dtsx', standalonePackage: { id: 'other' } }
+    const dotnet = { solutionId: 'A', selectedTargetId: 'local-dotnet', resolvedTargetId: 'local-dotnet' }
+    const windows = { solutionId: 'B', selectedTargetId: 'local-windows', resolvedTargetId: 'local-windows' }
+    const targets = [
+      { targetId: dotnet.selectedTargetId, available: true, kind: 'localCrossPlatform', label: 'Local .NET', shortLabel: '.NET' },
+      { targetId: windows.selectedTargetId, available: true, kind: 'localWindows', label: 'Local Windows', shortLabel: 'Windows' }
+    ]
+    const active = (workspace: typeof owner, selection: typeof dotnet) => ({
+      workspace, activeSolutionId: workspace.solutionId,
+      executionTargets: { selectedTargetId: selection.selectedTargetId, resolvedTargetId: selection.resolvedTargetId, targets, solutionTargets: [dotnet, windows] }
+    })
+    const report = { ...dotnet, nodeTiers: {}, findings: [], overallTier: 'translatedCrossPlatform', summary: { translatedCount: 1 } }
+    let publish!: (change: object) => void
+    const { host } = await mountDesigner('Control Flow', nightly, 2, {
+      bind: next => { publish = next }, studio: { analyzePortability: vi.fn() },
+      snapshot: { ...active(owner, dotnet), workspaces: [owner, other], portabilityByPackage: { [packageId]: { report } } }
+    })
+    const target = () => host.querySelector('[data-testid="ssis-target-selector-btn"]')?.getAttribute('aria-label')
+    expect(target()).toBe('Execution Target: Local .NET')
+    act(() => publish(active(other, windows)))
+    expect(target()).toBe('Execution Target: Local .NET')
+    expect(host.querySelector('[aria-label="Portability: 1 Translated"]')).not.toBeNull()
+  })
+
   it('offers its properties to the Properties pane once the package is loaded, not before', async () => {
     const offered: unknown[] = [], register = SsisPropertiesStore.prototype.registerLiveSource
     vi.spyOn(SsisPropertiesStore.prototype, 'registerLiveSource').mockImplementation(function (this: SsisPropertiesStore, source) {

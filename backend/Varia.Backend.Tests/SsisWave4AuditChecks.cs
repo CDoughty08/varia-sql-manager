@@ -1178,18 +1178,18 @@ internal static class SsisWave4AuditChecks
         check(!overflow.Valid && overflow.Diagnostics.Any(d => d.Code == SsisExpressionDiagnosticCodes.ArithmeticOverflow),
             "H-39(2): negating Int64.MinValue emits an overflow diagnostic");
 
-        // 3. DATEDIFF("ms"/"mcs") boundary crossings (not elapsed time)
+        // 3. SSIS truncates a precise clock difference to whole milliseconds.
         var msCross = SsisExpressionEngine.Evaluate(
             "DATEDIFF(\"ms\", (DT_DBTIMESTAMP2, 7)\"2026-01-01 00:00:00.0009000\", (DT_DBTIMESTAMP2, 7)\"2026-01-01 00:00:00.0011000\")",
             ctx);
-        check(msCross.Valid && msCross.Value is { IsNull: false, RawValue: 1 },
-            "H-39(3): DATEDIFF(\"ms\") counts millisecond boundary crossings (0.0009 -> 0.0011 == 1)");
+        check(msCross.Valid && msCross.Value is { IsNull: false, RawValue: 0 },
+            "H-39(3): DATEDIFF(\"ms\") truncates a 0.2 ms clock difference to zero");
 
         var mcsCross = SsisExpressionEngine.Evaluate(
-            "DATEDIFF(\"mcs\", (DT_DBTIMESTAMP2, 7)\"2026-01-01 00:00:00.0000009\", (DT_DBTIMESTAMP2, 7)\"2026-01-01 00:00:00.0000011\")",
+            "DATEDIFF(\"microsecond\", (DT_DBTIMESTAMP2, 7)\"2026-01-01 00:00:00.0000009\", (DT_DBTIMESTAMP2, 7)\"2026-01-01 00:00:00.0000011\")",
             ctx);
         check(mcsCross.Valid && mcsCross.Value is { IsNull: false, RawValue: 1 },
-            "H-39(3): DATEDIFF(\"mcs\") counts microsecond boundary crossings (0.0000009 -> 0.0000011 == 1)");
+            "H-39(3): DATEDIFF(\"microsecond\") counts microsecond boundary crossings (0.0000009 -> 0.0000011 == 1)");
     }
 
     private static async Task CheckH40MetadataRefreshResolutionAsync(Action<bool, string> check)

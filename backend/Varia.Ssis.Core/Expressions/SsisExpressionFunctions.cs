@@ -43,16 +43,16 @@ internal static class SsisExpressionFunctions
             "LEFT" => EvalLeft(call, evaluated, state),
             "LEN" => EvalLen(call, evaluated, state),
             "LOWER" => EvalSingleString(call, evaluated, state, static s => s.ToLowerInvariant()),
-            "LTRIM" => EvalSingleString(call, evaluated, state, static s => s.TrimStart()),
+            "LTRIM" => EvalSingleString(call, evaluated, state, static s => s.TrimStart(' ')),
             "REPLACE" => EvalReplace(call, evaluated, state),
             "REPLICATE" => EvalReplicate(call, evaluated, state),
             "REVERSE" => EvalSingleString(call, evaluated, state, static s => new string(s.Reverse().ToArray())),
             "RIGHT" => EvalRight(call, evaluated, state),
-            "RTRIM" => EvalSingleString(call, evaluated, state, static s => s.TrimEnd()),
+            "RTRIM" => EvalSingleString(call, evaluated, state, static s => s.TrimEnd(' ')),
             "SUBSTRING" => EvalSubstring(call, evaluated, state),
             "TOKEN" => EvalToken(call, evaluated, state),
             "TOKENCOUNT" => EvalTokenCount(call, evaluated, state),
-            "TRIM" => EvalSingleString(call, evaluated, state, static s => s.Trim()),
+            "TRIM" => EvalSingleString(call, evaluated, state, static s => s.Trim(' ')),
             "UPPER" => EvalSingleString(call, evaluated, state, static s => s.ToUpperInvariant()),
 
             // Date/Time functions
@@ -114,7 +114,10 @@ internal static class SsisExpressionFunctions
         if (first is null) return null;
         var second = state.Evaluate(call.Arguments[1]);
         if (second is null) return null;
-        return first.Value.IsNull ? second.Value : first.Value;
+        if (!first.Value.IsNull) return first.Value;
+        return first.Value.DataType.Kind == SsisDataTypeKind.Unknown
+            ? second.Value
+            : state.CastValue(second.Value, first.Value.DataType, call);
     }
 
     // ---- String functions ----
@@ -396,7 +399,8 @@ internal static class SsisExpressionFunctions
         var num = RequireInt(args[1], call.Arguments[1], state);
         var dt = RequireDateTime(args[2], call.Arguments[2], state);
         if ((!args[0].IsNull && part is null) || (!args[1].IsNull && num is null) || (!args[2].IsNull && dt is null)) return null;
-        if (args[0].IsNull || args[1].IsNull || args[2].IsNull) return SsisValue.Null(SsisDataType.DbTimestamp);
+        var type = IsPrecise(args[2]) ? args[2].DataType : SsisDataType.DbTimestamp;
+        if (args[0].IsNull || args[1].IsNull || args[2].IsNull) return SsisValue.Null(type);
 
         try
         {
@@ -412,7 +416,7 @@ internal static class SsisExpressionFunctions
                 "hh" or "hour" => d.AddHours(n),
                 "mi" or "n" or "minute" => d.AddMinutes(n),
                 "ss" or "s" or "second" => d.AddSeconds(n),
-                "ms" or "millisecond" => d.AddMilliseconds(n),
+                "ms" or "millisecond" => IsPrecise(args[2]) ? d.AddMilliseconds(n) : AddSqlMilliseconds(d, n),
                 "mcs" or "microsecond" => d.AddTicks(checked((long)n * 10L)),
                 "ns" or "nanosecond" => d.AddTicks(n / 100L),
                 _ => null
@@ -422,9 +426,15 @@ internal static class SsisExpressionFunctions
                 state.AddError(SsisExpressionDiagnosticCodes.InvalidArgumentValue, $"Unrecognized DATEADD specifier '{part}'.", call.Arguments[0]);
                 return null;
             }
-            return SsisValue.FromDateTime(next.Value, SsisDataType.DbTimestamp);
+            var result = next.Value;
+            if (!IsPrecise(args[2])) return SsisValue.FromDateTime(new SqlDateTime(result).Value, type);
+            if (type.Scale is >= 0 and < 7)
+                result = result.AddTicks(-(result.Ticks % (long)Math.Pow(10, 7 - type.Scale.Value)));
+            return args[2].RawValue is DateTimeOffset dto
+                ? new SsisValue(type, new DateTimeOffset(result, dto.Offset))
+                : SsisValue.FromDateTime(result, type);
         }
-        catch (Exception ex) when (ex is ArgumentOutOfRangeException or OverflowException)
+        catch (Exception ex) when (ex is ArgumentException or OverflowException or SqlTypeException)
         {
             state.AddError(SsisExpressionDiagnosticCodes.ArithmeticOverflow, "DATEADD result is outside the valid DateTime range.", call);
             return null;
@@ -442,10 +452,24 @@ internal static class SsisExpressionFunctions
 
         var s = start!.Value;
         var e = end!.Value;
+        // SSIS accepts earlier calendar dates as values, but DATEDIFF needs SQL datetime range.
+        if (s < SqlDateTime.MinValue.Value || e < SqlDateTime.MinValue.Value)
+        {
+            state.AddError(SsisExpressionDiagnosticCodes.ArithmeticOverflow, "DATEDIFF needs dates on or after 1753-01-01.", call);
+            return null;
+        }
         long? diff;
         try
         {
-            diff = part!.Trim().ToLowerInvariant() switch
+            var unit = part!.Trim().ToLowerInvariant();
+            // Whole clock fields use the SQL datetime clock, including rollover at .999.
+            // Calendar fields and precise subsecond differences retain the supplied dates.
+            if (unit is "hh" or "hour" or "mi" or "n" or "minute" or "ss" or "s" or "second")
+            {
+                s = new SqlDateTime(s).Value;
+                e = new SqlDateTime(e).Value;
+            }
+            diff = unit switch
             {
                 "yy" or "yyyy" or "year" => (long)e.Year - s.Year,
                 "qq" or "q" or "quarter" => (((long)e.Year - s.Year) * 4L) + (((e.Month - 1) / 3) - ((s.Month - 1) / 3)),
@@ -455,13 +479,16 @@ internal static class SsisExpressionFunctions
                 "hh" or "hour" => (long)(new DateTime(e.Year, e.Month, e.Day, e.Hour, 0, 0) - new DateTime(s.Year, s.Month, s.Day, s.Hour, 0, 0)).TotalHours,
                 "mi" or "n" or "minute" => (long)(new DateTime(e.Year, e.Month, e.Day, e.Hour, e.Minute, 0) - new DateTime(s.Year, s.Month, s.Day, s.Hour, s.Minute, 0)).TotalMinutes,
                 "ss" or "s" or "second" => (long)(new DateTime(e.Year, e.Month, e.Day, e.Hour, e.Minute, e.Second) - new DateTime(s.Year, s.Month, s.Day, s.Hour, s.Minute, s.Second)).TotalSeconds,
-                "ms" or "millisecond" => (e.Ticks / TimeSpan.TicksPerMillisecond) - (s.Ticks / TimeSpan.TicksPerMillisecond),
-                "mcs" or "microsecond" => (e.Ticks / 10L) - (s.Ticks / 10L),
+                "ms" or "millisecond" => IsPrecise(args[1]) || IsPrecise(args[2])
+                    ? (e.Date - s.Date).Ticks / TimeSpan.TicksPerMillisecond
+                        + (e.TimeOfDay - s.TimeOfDay).Ticks / TimeSpan.TicksPerMillisecond
+                    : SqlMillisecondDifference(s, e),
+                "microsecond" => (e.Ticks / 10L) - (s.Ticks / 10L),
                 "ns" or "nanosecond" => checked((e.Ticks - s.Ticks) * 100L),
                 _ => null
             };
         }
-        catch (Exception ex) when (ex is OverflowException or ArgumentOutOfRangeException)
+        catch (Exception ex) when (ex is OverflowException or ArgumentOutOfRangeException or SqlTypeException)
         {
             state.AddError(SsisExpressionDiagnosticCodes.ArithmeticOverflow, "DATEDIFF result overflows DT_I4.", call);
             return null;
@@ -594,67 +621,37 @@ internal static class SsisExpressionFunctions
         if (args[0].IsNull || args[1].IsNull) return SsisValue.Null(args[0].DataType);
 
         var digits = length!.Value;
+        var source = args[0];
         try
         {
-            if (args[0].DataType.IsDecimalLike)
+            // DT_NUMERIC keeps its declared scale and rounds halfway magnitudes up. Only this
+            // path accepts a negative length, rounding to the left of the decimal point.
+            if (source.DataType.Kind == SsisDataTypeKind.Numeric)
             {
-                if (args[0].RawValue is SqlDecimal sd)
-                {
-                    if (digits < -38)
-                    {
-                        var zeroType = args[0].DataType with { Scale = 0 };
-                        return new SsisValue(zeroType, new SqlDecimal(0m));
-                    }
-                    var clampedSqlDigits = Math.Clamp(digits, -38, 38);
-                    var rounded = SqlDecimal.Round(sd, clampedSqlDigits);
-                    var nextScale = clampedSqlDigits >= 0 ? clampedSqlDigits : 0;
-                    var nextType = args[0].DataType with { Scale = nextScale };
-                    return new SsisValue(nextType, rounded);
-                }
-
-                var m = Convert.ToDecimal(args[0].RawValue, CultureInfo.InvariantCulture);
-                if (digits >= 0)
-                {
-                    var targetScale = Math.Min(digits, 28);
-                    var nextType = args[0].DataType with { Scale = targetScale };
-                    return new SsisValue(nextType, Math.Round(m, targetScale, MidpointRounding.AwayFromZero));
-                }
-
-                var negDigits = -(long)digits;
-                var zeroScaleType = args[0].DataType with { Scale = 0 };
-                if (negDigits > 28)
-                {
-                    return new SsisValue(zeroScaleType, 0m);
-                }
-                var factor = DecimalPow10((int)negDigits);
-                return new SsisValue(zeroScaleType, checked(Math.Round(m / factor, 0, MidpointRounding.AwayFromZero) * factor));
+                if (digits < -38) return new SsisValue(source.DataType, 0m);
+                var value = SsisExpressionEngine.EvaluatorState.ToSqlDecimal(source);
+                if (digits >= value.Scale) return source;
+                var rounded = SqlDecimal.Round(value, digits);
+                return rounded.Precision <= 28
+                    ? new SsisValue(source.DataType, rounded.Value)
+                    : new SsisValue(source.DataType, rounded);
             }
-
-            var d = ToDouble(args[0]);
-            if (digits >= 0)
+            if (digits < 0)
             {
-                var roundedDouble = Math.Round(d, Math.Min(digits, 15), MidpointRounding.AwayFromZero);
-                if (!double.IsFinite(roundedDouble))
-                {
-                    state.AddError(SsisExpressionDiagnosticCodes.ArithmeticOverflow, "ROUND result overflowed DT_R8.", call);
-                    return null;
-                }
-                return SsisValue.FromR8(roundedDouble);
-            }
-
-            var negD = -(long)digits;
-            if (negD > 308)
-            {
-                return SsisValue.FromR8(0.0);
-            }
-            var dFactor = Math.Pow(10.0, (double)negD);
-            var scaled = Math.Round(d / dFactor, 0, MidpointRounding.AwayFromZero) * dFactor;
-            if (!double.IsFinite(scaled))
-            {
-                state.AddError(SsisExpressionDiagnosticCodes.ArithmeticOverflow, "ROUND result overflowed DT_R8.", call);
+                state.AddError(SsisExpressionDiagnosticCodes.InvalidArgumentValue,
+                    $"ROUND length must be non-negative for {source.DataType.ToSsisString()}.", call.Arguments[1]);
                 return null;
             }
-            return SsisValue.FromR8(scaled);
+            if (source.DataType.IsIntegral) return source;
+            if (source.DataType.IsDecimalLike)
+            {
+                var number = source.RawValue is SqlDecimal sql ? sql.Value : Convert.ToDecimal(source.RawValue, CultureInfo.InvariantCulture);
+                return new SsisValue(source.DataType, Math.Round(number, Math.Min(digits, 28), MidpointRounding.ToEven));
+            }
+            var result = Math.Round(ToDouble(source), Math.Min(digits, 15), MidpointRounding.ToEven);
+            return source.DataType.Kind == SsisDataTypeKind.R4
+                ? new SsisValue(source.DataType, (float)result)
+                : SsisValue.FromR8(result);
         }
         catch (Exception ex) when (ex is OverflowException or SqlTruncateException or SqlTypeException or DivideByZeroException)
         {
@@ -670,16 +667,6 @@ internal static class SsisExpressionFunctions
         var startWeekAnchor = startDays - (int)start.DayOfWeek;
         var endWeekAnchor = endDays - (int)end.DayOfWeek;
         return (endWeekAnchor - startWeekAnchor) / 7L;
-    }
-
-    private static decimal DecimalPow10(int exp)
-    {
-        var result = 1m;
-        for (var i = 0; i < exp; i++)
-        {
-            result *= 10m;
-        }
-        return result;
     }
 
     private static SsisValue? EvalSign(SsisFunctionCallNode call, List<SsisValue> args, SsisExpressionEngine.EvaluatorState state)
@@ -753,21 +740,55 @@ internal static class SsisExpressionFunctions
         return true;
     }
 
+    private static bool IsPrecise(SsisValue value) =>
+        value.DataType.Kind is SsisDataTypeKind.DbTimestamp2 or SsisDataTypeKind.DbTimestampOffset;
+
+    // Legacy date functions work in SQL datetime units (300 ticks per second).
+    // DATEADD rounds the increment independently of the starting time.
+    private static DateTime AddSqlMilliseconds(DateTime date, int milliseconds)
+    {
+        const int perDay = 24 * 60 * 60 * 300;
+        var sql = new SqlDateTime(date);
+        var ticks = sql.TimeTicks + Math.Sign(milliseconds) * ((Math.Abs((long)milliseconds) * 3 + 5) / 10);
+        var days = Math.DivRem(ticks, perDay, out var remainder);
+        if (remainder < 0) { remainder += perDay; days--; }
+        return new SqlDateTime(checked(sql.DayTicks + (int)days), (int)remainder).Value;
+    }
+
+    private static long SqlMillisecondDifference(DateTime start, DateTime end)
+    {
+        var from = new SqlDateTime(start);
+        var to = new SqlDateTime(end);
+        // Subtract the time-of-day ticks before truncating to whole milliseconds.
+        // SSIS counts days separately, so .007 to .010 is 3 ms and 23:59:59.997 to midnight is 4 ms.
+        return (to.DayTicks - from.DayTicks) * 86_400_000L + (to.TimeTicks - from.TimeTicks) * 10L / 3;
+    }
+
     private static DateTime? RequireDateTime(SsisValue value, SsisExprNode node, SsisExpressionEngine.EvaluatorState state)
     {
         if (value.IsNull)
         {
-            if (value.DataType.Kind != SsisDataTypeKind.Unknown && !value.DataType.IsDateTime && !value.DataType.IsString)
+            if (value.DataType.Kind != SsisDataTypeKind.Unknown && !value.DataType.IsDateTime)
             {
                 state.AddError(SsisExpressionDiagnosticCodes.InvalidArgumentType, $"Expected date/time argument, got {value.DataType.ToSsisString()}.", node);
             }
             return null;
         }
-        if (value.RawValue is DateTime dt) return dt;
         if (value.RawValue is DateTimeOffset dto) return dto.DateTime;
-        if (value.RawValue is string s && DateTime.TryParse(s.Trim(), CultureInfo.InvariantCulture, DateTimeStyles.AllowWhiteSpaces, out var parsed))
-            return parsed;
-
+        if (value.RawValue is DateTime dt)
+        {
+            if (IsPrecise(value)) return dt;
+            try
+            {
+                if (value.DataType.Kind == SsisDataTypeKind.Date) dt = SsisExpressionConversion.AutomationSeconds(dt);
+                return new SqlDateTime(dt).Value;
+            }
+            catch (Exception ex) when (ex is SqlTypeException or ArgumentOutOfRangeException or OverflowException)
+            {
+                state.AddError(SsisExpressionDiagnosticCodes.ArithmeticOverflow, "Value is outside the SQL datetime range.", node);
+                return null;
+            }
+        }
         state.AddError(SsisExpressionDiagnosticCodes.InvalidArgumentType, $"Expected date/time argument, got {value.DataType.ToSsisString()}.", node);
         return null;
     }

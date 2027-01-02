@@ -132,6 +132,15 @@ describe('the query status bar', () => {
     const end = { ...off, 'textEditor.statusBar.executionTime': 'end' } as const
     expect(texts(queryStatusModel(input({ settings: end, run: run('completed', { summary: { status: 'completed', elapsedMs: 2500 } }) })))).toEqual(['End Time: at 3500'])
     expect(texts(queryStatusModel(input({ settings: end, running: true, run: run('running'), now: 4000 })))).toEqual(['Elapsed Time: 00:00:03'])
+    const completedAt = '2026-12-05T00:30:20.000-05:00'
+    const finished = run('completed', { summary: { status: 'completed', elapsedMs: 2500, completedAt } })
+    expect(texts(queryStatusModel(input({ settings: end, run: finished })))).toEqual(['End Time: 00:30:20'])
+    expect(texts(queryStatusModel(input({ settings: end, run: finished, multiMode: 'same', multiStatus: 'completed',
+      multiTargets: [{ provider: 'sqlserver', connected: true, enabled: true }] })))).toEqual(['End Time: 00:30:20'])
+    const parsed = run('completed', { parseOnly: true, parseSummary: { elapsedMs: 5, completedAt } })
+    expect(texts(queryStatusModel(input({ settings: end, run: parsed })))).toEqual(['End Time: 00:30:20'])
+    const lost = run('lost', { startedAt: new Date(2026, 11, 5, 15, 0, 0).getTime(), endedAt: new Date(2026, 11, 5, 15, 0, 7).getTime() })
+    expect(texts(queryStatusModel(input({ settings: end, formatTime: undefined, run: lost })))).toEqual(['End Time: 15:00:07'])
   })
   it('names the server as SSMS does, and a lost connection as lost', () => {
     expect(versionLabel({ productVersion: '16.0.4135.4' })).toBe('16.0')

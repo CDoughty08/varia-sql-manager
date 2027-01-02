@@ -532,13 +532,19 @@ internal sealed class LiveSubscription : IDisposable
                         probe.DueAt = item.TakenAt + PeriodOf(probe);
                     }
                     Guard(probe, sample.CostMs, item.TakenAt);
+                    // Recent Expensive Queries has a useful initial list. Keep it for a full
+                    // interval from the actual read, even after a delayed opening or resume.
+                    var starting = sample.Gap is "baseline" or "resumed";
+                    var recent = probe.Spec.Id == "activity.queries";
+                    if (starting && recent) probe.DueAt = item.TakenAt + PeriodOf(probe);
                     // A refresh asked for while this sample ran (new filters, F5) still comes when it was asked for.
                     if (probe.AskedAt is { } asked) probe.DueAt = Math.Min(probe.DueAt, asked);
                     if (Sampler.Hurry(probe.Spec.Id)) probe.DueAt = Math.Min(probe.DueAt, now);
                     // Rates need two samples: the second comes within a second, then the probe settles on its interval. The sample
                     // says whether it has rates: a source also starts again from a baseline after a failed first attempt or a lost
                     // connection, which the schedule cannot see. A baseline has no earlier slots to have skipped.
-                    if (sample.Gap is "baseline" or "resumed" && Sampler.HasRates) probe.DueAt = Math.Min(probe.DueAt, item.TakenAt + Math.Min(PeriodOf(probe), QuickMs));
+                    if (starting && Sampler.HasRates && !recent)
+                        probe.DueAt = Math.Min(probe.DueAt, item.TakenAt + Math.Min(PeriodOf(probe), QuickMs));
                     // An update that came while this sample was read is answered by a later one, unless the rows read answer it too.
                     var answers = Math.Max(probe.Answers, item.Rereads);
                     if (sample.Tables is not null || sample.Append is not null) probe.Answers = answers;

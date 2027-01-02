@@ -80,7 +80,7 @@ public sealed class CompositeScriptReferenceProvider : IScriptReferenceProvider
 
 /// <summary>
 /// Default strictly allowlisted metadata reference provider:
-/// - Loads only core .NET BCL assemblies from <c>TRUSTED_PLATFORM_ASSEMBLIES</c> (never Roslyn, SQL, Entra, or BigQuery DLLs).
+/// - Uses .NET Framework 4.7.2 metadata for Tier A and selected platform assemblies for Tier B.
 /// - Loads only explicitly allowlisted SSIS reference assembly stub DLLs when supplied via
 ///   <see cref="ScriptReferenceRequest.AllowlistedReferencePaths"/>.
 /// </summary>
@@ -153,6 +153,7 @@ public sealed class DefaultScriptReferenceProvider : IScriptReferenceProvider
 
     private readonly ConcurrentDictionary<string, CachedReferenceEntry> referenceCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly Lazy<IReadOnlyList<(string FileName, MetadataReference Reference)>> cachedBcl;
+    private static readonly Lazy<IReadOnlyList<(string FileName, MetadataReference Reference)>> FrameworkReferences = new(LoadFrameworkReferences);
 
     public DefaultScriptReferenceProvider()
     {
@@ -183,7 +184,8 @@ public sealed class DefaultScriptReferenceProvider : IScriptReferenceProvider
         var names = new List<string>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        foreach (var (fileName, reference) in cachedBcl.Value)
+        var platform = request.Tier == "tierA" ? FrameworkReferences.Value : cachedBcl.Value;
+        foreach (var (fileName, reference) in platform)
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (seen.Add(fileName))
@@ -347,6 +349,21 @@ public sealed class DefaultScriptReferenceProvider : IScriptReferenceProvider
             ms.Write(buffer, 0, read);
         }
         return ms.ToArray();
+    }
+
+    private static IReadOnlyList<(string FileName, MetadataReference Reference)> LoadFrameworkReferences()
+    {
+        const string prefix = "TierA.";
+        var assembly = typeof(DefaultScriptReferenceProvider).Assembly;
+        var references = new List<(string, MetadataReference)>();
+        foreach (var resource in assembly.GetManifestResourceNames().Order(StringComparer.Ordinal))
+        {
+            if (!resource.StartsWith(prefix, StringComparison.Ordinal) || !resource.EndsWith(".dll", StringComparison.Ordinal)) continue;
+            var fileName = resource[prefix.Length..];
+            using var stream = assembly.GetManifestResourceStream(resource)!;
+            references.Add((fileName, MetadataReference.CreateFromStream(stream, filePath: fileName)));
+        }
+        return references;
     }
 
     private static IReadOnlyList<(string FileName, MetadataReference Reference)> LoadBclReferences()

@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Text;
 using Varia.Backend;
 using Varia.Backend.Results;
@@ -6,7 +7,7 @@ using Varia.Backend.Results;
 namespace Varia.Backend.Tests;
 
 /// <summary>Ranked keys: a text, date or binary key whose values repeat compares them by rank, and must order and group
-/// exactly as the comparison it replaces: by collation, by code point for _BIN2 and types without a collation, ignoring
+/// exactly as the comparison it replaces: by collation, by code page for varchar _BIN2, ignoring
 /// trailing spaces, NULL lowest; a key whose values are each a row's own is held another way and orders the same. Checked
 /// against the runtime's own comparison, pair by pair, and through a sorted view, a filtered one and a pivot.</summary>
 internal static class RankChecks
@@ -33,6 +34,14 @@ internal static class RankChecks
     private const int RowCount = 3000;
 
     private static string? Name(int row) => Names[row * 11 % Names.Length];
+    private static readonly Encoding CodePage = CodePagesEncodingProvider.Instance.GetEncoding(1252)!;
+    private static readonly string?[] Codes = ["a", "a\t", "a ", "a  !", "a  \t", "€", "Ž", "™", "£", "é", "", " ", null];
+    private static string? Code(int row) => Codes[row % Codes.Length];
+
+    // Compare the strings directly with the platform's collation API, independently of LCMapStringEx sort keys.
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+    private static extern int CompareStringEx(string locale, uint flags, string left, int leftLength, string right,
+        int rightLength, nint version, nint reserved, nint sortHandle);
     private static string Day(int row) => new DateTime(2026, 1, 1).AddDays(row * 11 % 40).ToString("yyyy-MM-dd HH:mm:ss.fffffff", CultureInfo.InvariantCulture);
     private static byte[] Blob(int row) => [1, 2, 3, 4, 5, 6, 7, 8, 9, (byte)(row * 5 % 30), .. new byte[row % 3]];
 
@@ -47,7 +56,7 @@ internal static class RankChecks
             var builder = set.BeginRow()!;
             foreach (var column in new[] { 0, 1, 2 })
             {
-                if (Name(row + column) is { } name) builder.AppendText(name);
+                if ((column == 2 ? Code(row) : Name(row + column)) is { } name) builder.AppendText(name);
                 else builder.AppendNull();
             }
             builder.AppendText(Day(row));
@@ -69,6 +78,16 @@ internal static class RankChecks
         static bool Ranked(ViewSorter.Key key) => key.Layout.StartsWith("ranked", StringComparison.Ordinal) || key.Layout == "ticks";
         var culture = CultureInfo.GetCultureInfo(1033).CompareInfo;
         const CompareOptions insensitive = CompareOptions.IgnoreCase | CompareOptions.IgnoreKanaType | CompareOptions.IgnoreWidth;
+        int Linguistic(string x, string y, bool ignoreAccents)
+        {
+            if (!OperatingSystem.IsWindows())
+                return Math.Sign(culture.Compare(x, y, ignoreAccents ? insensitive | CompareOptions.IgnoreNonSpace : insensitive));
+            // Ignore case, kana and width, use linguistic casing, optionally ignore accents.
+            var flags = 0x08000001u | 0x10000u | 0x20000u | (ignoreAccents ? 2u : 0u);
+            var result = CompareStringEx(culture.Name, flags, x, -1, y, -1, 0, 0, 0);
+            if (result == 0) throw new System.ComponentModel.Win32Exception(Marshal.GetLastPInvokeError());
+            return result - 2;
+        }
         // What each column's comparison is, from the values themselves (never from a key).
         int Expected(int column, int a, int b)
         {
@@ -77,11 +96,12 @@ internal static class RankChecks
                 case 0 or 1:
                     var (x, y) = (Name(a + column), Name(b + column));
                     if (x is null || y is null) return x is null ? y is null ? 0 : -1 : 1;
-                    return Math.Sign(culture.Compare(Trim(x), Trim(y), column == 0 ? insensitive : insensitive | CompareOptions.IgnoreNonSpace));
+                    return Linguistic(Trim(x), Trim(y), column == 1);
                 case 2:
-                    var (left, right) = (Name(a + 2), Name(b + 2));
+                    var (left, right) = (Code(a), Code(b));
                     if (left is null || right is null) return left is null ? right is null ? 0 : -1 : 1;
-                    return Math.Sign(Encoding.UTF8.GetBytes(Trim(left)).AsSpan().SequenceCompareTo(Encoding.UTF8.GetBytes(Trim(right))));
+                    var width = Math.Max(left.Length, right.Length);
+                    return Math.Sign(CodePage.GetBytes(left.PadRight(width)).AsSpan().SequenceCompareTo(CodePage.GetBytes(right.PadRight(width))));
                 case 3: return Math.Sign(string.CompareOrdinal(Day(a), Day(b)));
                 default: return Math.Sign(Blob(a).AsSpan().SequenceCompareTo(Blob(b)));
             }
@@ -104,7 +124,7 @@ internal static class RankChecks
             var ranked = Ranked(key);
             if (!ranked || pair.Length > 0) wrong.Add(names[column] + (ranked ? ": rows " + pair : ": not ranked (" + key.Layout + ")"));
         }
-        check(wrong.Count == 0, "a key of repeated text, dates or bytes compares by rank exactly as the values compare (collation, trailing spaces, code points, NULL lowest): " + string.Join("; ", wrong));
+        check(wrong.Count == 0, "a key of repeated text, dates or bytes compares by rank exactly as the values compare (collation, padding, code page, NULL lowest): " + string.Join("; ", wrong));
 
         // A view sorted by a ranked key is the stable sort of the same comparison, and so is one through a filter's kept rows.
         var (order, _) = ViewSorter.Sort(set, pages, [new ViewKey(0, false, SortMode.Value)], CancellationToken.None);
@@ -128,7 +148,7 @@ internal static class RankChecks
         approximate = false;
         var withLong = Key(7);
         var byLong = ViewSorter.Sort(set, pages, [new ViewKey(7, false, SortMode.Value)], CancellationToken.None).Order;
-        int Long(int a, int b) => Math.Sign(culture.Compare(Trim(a == 1500 ? longValue : Name(a) ?? ""), Trim(b == 1500 ? longValue : Name(b) ?? ""), insensitive));
+        int Long(int a, int b) => Linguistic(Trim(a == 1500 ? longValue : Name(a) ?? ""), Trim(b == 1500 ? longValue : Name(b) ?? ""), false);
         var longOrder = Enumerable.Range(0, RowCount).ToArray();
         Array.Sort(longOrder, (a, b) => Long(a, b) is var c && c != 0 ? c : a.CompareTo(b));
         check(!Ranked(unique) && ascending.SequenceEqual(Enumerable.Range(0, RowCount)) && Ranked(withLong) && approximate && byLong.SequenceEqual(longOrder),
@@ -139,8 +159,8 @@ internal static class RankChecks
         var model = ResultPivoter.Build(set, pages, null, spec, CancellationToken.None, _ => true);
         var groups = stable.Where((row, at) => at == 0 || Expected(0, stable[at - 1], row) != 0).ToArray();
         var counts = groups.Select(first => Enumerable.Range(0, RowCount).Count(row => Expected(0, row, first) == 0)).ToArray();
-        var codes = groups.Select(first => (long)Enumerable.Range(0, RowCount).Where(row => Expected(0, row, first) == 0 && Name(row + 2) is not null)
-            .Select(row => Convert.ToHexString(Encoding.UTF8.GetBytes(Trim(Name(row + 2)!)))).Distinct().Count()).ToArray();
+        var codes = groups.Select(first => (long)Enumerable.Range(0, RowCount).Where(row => Expected(0, row, first) == 0 && Code(row) is not null)
+            .Select(row => Convert.ToHexString(CodePage.GetBytes(Trim(Code(row)!)))).Distinct().Count()).ToArray();
         var highest = groups.Select(first => Enumerable.Range(0, RowCount).Where(row => Expected(0, row, first) == 0 && Name(row + 1) is not null)
             .Aggregate(-1, (best, row) => best < 0 || Expected(1, row, best) > 0 ? row : best)).ToArray();
         var total = model.ColumnReps.Length;

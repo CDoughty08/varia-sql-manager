@@ -186,6 +186,30 @@ internal static class ProfileChecks
             && parity.Columns[2] is { Min: "a\u0100", Max: "a\u0001" },
             "Column Profile Min/Max agrees with ViewSorter on SQL_* varchar string sort, nvarchar word sort, and legacy Unicode _BIN: "
             + string.Join(" | ", parity.Columns.Select(Describe)));
+        var binaryParity = Fill(store, [new("v", "varchar", "text", Collation: Bin2), new("n", "nvarchar", "text", Collation: Bin2)],
+            [["€", "Ａ"], ["£", "😀"], ["£ ", "😀 "]]);
+        var binary = Profile(binaryParity, null, 0, 1);
+        check(binary.Columns[0] is { Min: "€", Max: "£", Distinct: 2 } && binary.Columns[1] is { Min: "😀", Max: "Ａ", Distinct: 2 },
+            "UI-728: profile extrema use code-page bytes or UTF-16 units and ignore trailing spaces");
+        if (OperatingSystem.IsWindows())
+        {
+            void CheckPair(string name, string left, string right, int expected, ResultCollation? collation = null)
+            {
+                var pair = Fill(store, [new(name, "nvarchar", "text", Collation: collation ?? sqlCiAs)], [[left], [right]]);
+                var distinct = Profile(pair, null, 0).Columns[0].Distinct;
+                check(distinct == expected, $"UI-729: Windows nvarchar profile for {name} expected {expected} distinct, got {distinct}");
+            }
+            CheckPair("fraction", "½", "1⁄2", 2);
+            CheckPair("unit", "㎏", "kg", 2);
+            CheckPair("power", "m²", "m2", 1);
+            CheckPair("sharp s", "ss", "ß", 1);
+            CheckPair("ligature", "ae", "æ", 1);
+            CheckPair("soft hyphen position", "a\u00adbc", "ab\u00adc", 2);
+            CheckPair("long equivalent segment", new string('s', 512) + "\u00ad", new string('ß', 256) + "\u00ad", 1);
+            var newer = sqlCiAs with { SortId = 0, Version = 2 };
+            CheckPair("version 100 units", "㎏", "kg", 1, newer);
+            CheckPair("version 100 soft hyphen", "ab", "a\u00adb", 1, newer);
+        }
     }
 
     private static void SparsePages(Action<bool, string> check)

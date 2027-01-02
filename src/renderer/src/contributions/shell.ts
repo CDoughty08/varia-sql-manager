@@ -1,4 +1,5 @@
 import { isCommandId, type CommandId } from '../../../shared/commands/catalog'
+import { targetServerName, targetUsesPassword } from '../../../shared/connection-targets'
 import type { VariaApi } from '../../../shared/contracts'
 import { canPopOut, paneIds, type PaneId } from '../../../shared/layouts'
 import { popoutLimits } from '../../../shared/popouts'
@@ -409,6 +410,15 @@ export function shellContribution(
         if (!startupReconnect) return true
         const state = backend?.getSnapshot().state
         return state?.status === 'ready' && startupReconnect.canReconnectAll()
+      },
+      unavailable: () => {
+        if (!startupReconnect || backend?.getSnapshot().state.status !== 'ready' || startupReconnect.canReconnectAll()) return
+        const targets = startupReconnect.interactiveReconnectTargets()
+        if (!targets.length) return
+        const names = targets.slice(0, 3).map(target => target.details.displayName ?? targetServerName(target.options))
+        const list = names.join(', ') + (targets.length > names.length ? ` and ${targets.length - names.length} more` : '')
+        const action = targets.every(target => targetUsesPassword(target.options) && !target.credential) ? 'a password' : 'interactive sign-in'
+        return `${list} ${targets.length === 1 ? 'requires' : 'require'} ${action}. Select a server and choose Reconnect…`
       },
       run: () => {
         const state = backend?.getSnapshot().state

@@ -6,7 +6,7 @@ import { multiQueryTargetStatuses } from '../../../shared/contracts'
 import type { ProviderId } from '../../../shared/providers'
 import type { SettingsValues } from '../../../shared/settings/catalog'
 import type { RunStatus } from './ResultsService'
-import { cancelingLabel, cancelingLead, endedStatus, formatCount, formatElapsed, multiRowsText, parseStatusLeads, plural, statusLeads } from './status'
+import { cancelingLabel, cancelingLead, endedStatus, formatCount, formatElapsed, multiRowsText, parseStatusLeads, plural, statusLeads, timeOfDay } from './status'
 
 /** What a run waits for while Varia checks its safety or estimates its cost, before anything is sent. */
 export const checkingRun = 'Checking the query'
@@ -26,7 +26,7 @@ export interface MultiQueryStatusTarget {
 }
 /** The parts of a tab's results the bar reads. */
 export interface QueryStatusRun {
-  readonly status: RunStatus; readonly startedAt: number; readonly rowsRead: number; readonly summary?: { readonly status: Exclude<RunStatus, 'running' | 'lost' | 'closed'>; readonly elapsedMs: number }
+  readonly status: RunStatus; readonly startedAt: number; readonly rowsRead: number; readonly summary?: { readonly status: Exclude<RunStatus, 'running' | 'lost' | 'closed'>; readonly elapsedMs: number; readonly completedAt?: string }
   /** A multi-server run's servers, whose statements may change rows and return none. */
   readonly multi?: { readonly targets: readonly { readonly rowsAffected: number }[] }
   /** When a run without a summary ended, and how a run whose results were closed had ended (ResultsService). */
@@ -157,6 +157,15 @@ const multiOutcomeDisplay: Readonly<Record<QueryMultiStatus, { readonly tone: Qu
   timedOut: { tone: 'error', icon: 'watch', text: statusLeads.timedOut }
 }
 
+function endTime(run: QueryStatusRun, elapsed: number, formatTime: QueryStatusInput['formatTime']): string {
+  const time = timeOfDay(run.summary?.completedAt ?? run.parseSummary?.completedAt)
+  if (time) return time
+  const end = run.startedAt + elapsed
+  if (formatTime) return formatTime(end)
+  const local = new Date(end)
+  return [local.getHours(), local.getMinutes(), local.getSeconds()].map(value => String(value).padStart(2, '0')).join(':')
+}
+
 export function queryStatusModel(input: QueryStatusInput): QueryStatusModel {
   const { connection, run, settings } = input
   const bar = input.variant !== 'segment'
@@ -197,7 +206,7 @@ export function queryStatusModel(input: QueryStatusInput): QueryStatusModel {
     const timed = bar && (!!run || multi.ready), mode = settings['textEditor.statusBar.executionTime']
     if (timed && mode !== 'none') {
       const elapsed = !run ? 0 : input.running ? input.now - run.startedAt : run.summary?.elapsedMs ?? Math.max(0, (run.endedAt ?? input.now) - run.startedAt)
-      if (mode === 'end' && run && !input.running) segments.push({ key: 'time', label: 'End Time', text: (input.formatTime ?? (time => new Date(time).toLocaleTimeString()))(run.startedAt + elapsed) })
+      if (mode === 'end' && run && !input.running) segments.push({ key: 'time', label: 'End Time', text: endTime(run, elapsed, input.formatTime) })
       else segments.push({ key: 'time', label: 'Elapsed Time', text: formatElapsed(elapsed) })
     }
     if (timed && settings['textEditor.statusBar.showRowCount']) {
@@ -232,7 +241,7 @@ export function queryStatusModel(input: QueryStatusInput): QueryStatusModel {
   if (timed && mode !== 'none') {
     const elapsed = !run ? 0 : input.running ? input.now - run.startedAt : run.summary?.elapsedMs ?? run.parseSummary?.elapsedMs ?? Math.max(0, (run.endedAt ?? input.now) - run.startedAt)
     // End is the time of day the last run ended; a run still going shows how long it has taken.
-    if (mode === 'end' && run && !input.running) segments.push({ key: 'time', label: 'End Time', text: (input.formatTime ?? (time => new Date(time).toLocaleTimeString()))(run.startedAt + elapsed) })
+    if (mode === 'end' && run && !input.running) segments.push({ key: 'time', label: 'End Time', text: endTime(run, elapsed, input.formatTime) })
     else segments.push({ key: 'time', label: 'Elapsed Time', text: formatElapsed(elapsed) })
   }
   if (timed && !run?.parseOnly && settings['textEditor.statusBar.showRowCount']) {

@@ -251,6 +251,15 @@ function history(settings: Record<string, unknown> = {}) {
 }
 
 describe('Job History documents', () => {
+  it('distinguishes billing caps on existing and newly opened job tabs', () => {
+    const { service, documents, connections } = history()
+    const first = service.open('bq1')
+    connections.add(bigQueryInfo('bq2'), { ...options(), maximumBytesBilled: 10 * 2 ** 30 })
+    const second = service.open('bq2')
+    expect(documents.get(first)?.name).toContain('varia-alpha (Use Options)')
+    expect(documents.get(second)?.name).toContain('varia-alpha (10 GiB)')
+    expect(service.get(second)).toMatchObject({ project: 'varia-alpha', connectionId: 'bq2' })
+  })
   const own = { connectionId: 'bq1', jobId: 'job_1', project: 'varia-alpha', location: 'US' }
   it('opens only the verified top-level job in My jobs, even with an All users document', async () => {
     const { service, api, handle, documents } = history()
