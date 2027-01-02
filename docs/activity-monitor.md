@@ -265,6 +265,8 @@ expanded, and the first two are expanded on first open. The **Memory Grants Pend
 | `wait.<category>` | Wait category | ms/s | `msPerSecond` | msPerSecond | One per wait category (24): wait time less signal wait, per second. |
 
 Resource Waits shows the wait categories in a grid, not a chart, and hides benign waits (Idle) until **Hide Benign Waits** is off.
+Waiting Tasks and Resource Waits count active waits only for tasks with a session. Each task contributes its longest
+current wait once, even with several blockers. Separate tasks in a parallel query still count individually.
 A rate has no value on the first sample, after Resume, after a reconnect, or when SQL Server restarted or its statistics
 were cleared; charts draw a gap there.
 
@@ -439,6 +441,8 @@ Probe `activity.resources`; key `databaseId`, `fileId`; at most 10,000 rows. Def
 | Size (MB) | `sizeMb` | decimal | MB | Yes | size_on_disk_bytes, in MB. |
 
 ### Recent Expensive Queries (`recentQueries`)
+
+The first list stays visible for one full query statistics interval, including after you resume sampling.
 
 Probe `activity.queries`; key `queryHash`; at most 200 rows. Default order: CPU (ms/sec) descending.
 
@@ -669,7 +673,9 @@ Varia's benign list:
 | `PARALLEL_REDO_TRAN_LIST` | Parallel redo waiting on a secondary replica. |
 | `PARALLEL_REDO_WORKER_SYNC` | Parallel redo waiting on a secondary replica. |
 | `PARALLEL_REDO_WORKER_WAIT_WORK` | A parallel redo worker waiting for log to redo. |
+| `POPULATE_LOCK_ORDINALS` | A background task waiting to populate lock ordinals. |
 | `PREEMPTIVE_XE_GETTARGETSTATE` | Extended Events reading a target's state. |
+| `PVS_PREALLOCATE` | A persisted version store worker waiting to preallocate space. |
 | `PWAIT_ALL_COMPONENTS_INITIALIZED` | Startup waiting for its components. |
 | `PWAIT_DIRECTLOGCONSUMER_GETNEXT` | A log consumer waiting for log records. |
 | `PWAIT_EXTENSIBILITY_CLEANUP_TASK` | The external scripts cleanup task. |
@@ -689,6 +695,7 @@ Varia's benign list:
 | `WAIT_XTP_RECOVERY` | In-Memory OLTP recovery of a database. |
 | `XE_DISPATCHER_JOIN` | An Extended Events dispatcher thread waiting. |
 | `XE_LIVE_TARGET_TVF` | An Extended Events live target waiting for events. |
+| `XTP_PREEMPTIVE_TASK` | An In-Memory OLTP background task waiting for work. |
 
 ## Varia's own sessions
 

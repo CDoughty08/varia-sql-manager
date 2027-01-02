@@ -342,6 +342,8 @@ export function renderActivityMonitorDocs(): string {
     }).concat([[code('wait.<category>'), 'Wait category', 'ms/s', code('msPerSecond'), 'msPerSecond', `One per wait category (${probeSeries('activity.resources').length - 1}): wait time less signal wait, per second.`]])),
     '',
     `Resource Waits shows the wait categories in a grid, not a chart, and hides benign waits (${benignLabels}) until **${waitToggles.hideBenign.title}** is off.`,
+    'Waiting Tasks and Resource Waits count active waits only for tasks with a session. Each task contributes its longest',
+    'current wait once, even with several blockers. Separate tasks in a parallel query still count individually.',
     'A rate has no value on the first sample, after Resume, after a reconnect, or when SQL Server restarted or its statistics',
     'were cleared; charts draw a gap there.',
     '',
@@ -355,7 +357,10 @@ export function renderActivityMonitorDocs(): string {
         spec.tones ? `Row tones: ${spec.tones.map(tone => `${tone} (${rowTones[tone]})`).join(', ')}.` : '',
         spec.departedLinger ? 'A selected row whose session ended stays one more sample, toned departed, and leaves the selection.' : ''
       ].filter(Boolean).join(' ')
-      return [`### ${spec.title} (${code(id)})`, '', facts, '', columnsTable(spec.columns), '', ...id === 'recentQueries' ? [...recentQueriesNotes, ''] : []]
+      const initialSample = id === 'recentQueries'
+        ? ['The first list stays visible for one full query statistics interval, including after you resume sampling.', '']
+        : []
+      return [`### ${spec.title} (${code(id)})`, '', ...initialSample, facts, '', columnsTable(spec.columns), '', ...id === 'recentQueries' ? [...recentQueriesNotes, ''] : []]
     }),
     '## Filters',
     '',
