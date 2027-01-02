@@ -77,7 +77,7 @@ export interface SendOptions {
   credit?: number
   stream?: StreamSink
   /** Each EVENT for this request, with its body's length; returning false rejects it as invalid (a contained violation). */
-  onEvent?: (event: unknown, bytes: number) => boolean | void
+  onEvent?: (event: unknown, bytes: number) => boolean | void | 'stopping'
   sensitive?: boolean
 }
 
@@ -107,7 +107,8 @@ interface Pending {
   readonly resolve: (value: unknown) => void
   readonly reject: (error: BackendError) => void
   readonly stream?: StreamSink
-  readonly onEvent?: (event: unknown, bytes: number) => boolean | void
+  readonly onEvent?: SendOptions['onEvent']
+  stopping?: boolean
   /** Live subscriptions: EVENTs count against credit, one unacknowledged at a time (`initialCredit` all back). */
   readonly creditedEvents: boolean
   readonly sensitiveResponse: boolean
@@ -382,7 +383,14 @@ export class BackendConnection {
       const body = decoded(frame.body)
       if (!body) return this.contained(pending)
       if (frame.kind === FrameKind.EVENT) {
-        if (pending.onEvent?.(body.value, frame.body.length) === false) this.contained(pending)
+        const disposition = pending.onEvent?.(body.value, frame.body.length)
+        if (disposition === false) this.contained(pending)
+        // The backend has observed the deadline or cancellation. SQL Server can still be rolling back
+        // when the lost-answer backstop fires. Keep receiving this run until its answer or transport loss.
+        else if (disposition === 'stopping' && (pending.method === 'query.execute' || pending.method === 'query.executeMulti')) {
+          pending.stopping = true
+          this.clock.clearTimeout(pending.timer)
+        }
         return
       }
       const value = body.value
@@ -452,7 +460,7 @@ export class BackendConnection {
 
   private backstop(pending: Pending, ms: number): void {
     this.yieldTurn(() => {
-      if (this.pending.get(pending.id) !== pending) return
+      if (this.pending.get(pending.id) !== pending || pending.stopping) return
       this.settle(pending)
       this.abandon(pending.id)
       if (!this.unqueue(pending.id)) this.write(encodeFrame(FrameKind.CANCEL, pending.id, cancelReasons.deadline), false)

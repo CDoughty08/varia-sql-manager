@@ -15,6 +15,22 @@ static class TransactionObserverChecks
     {
         // 1. TxnObserverSql lint, TSql180Parser syntax check, & 3-way permission scope selection.
         var parser = new TSql180Parser(initialQuotedIdentifiers: true);
+        parser.Parse(new StringReader(SqlService.RollingBackSql), out var progressErrors);
+        parser.Parse(new StringReader(SqlService.CloseBatchSql), out var closeErrors);
+        check(progressErrors.Count == 0 && TxnObserverSql.Lint(SqlService.RollingBackSql).Count == 0 &&
+            SqlService.RollingBackSql.Contains("sys.dm_exec_requests", StringComparison.Ordinal) &&
+            SqlService.RollingBackSql.Contains("KILLED/ROLLBACK", StringComparison.Ordinal),
+            "the delayed cancellation observer is a linted read of the matching session and connection");
+        using (var observer = new SqlConnection())
+        using (var close = SqlService.StopCommand(observer, SqlService.CloseBatchSql, 61, Guid.NewGuid()))
+        {
+            check(closeErrors.Count == 0 && close.Parameters.Count == 2 &&
+                close.Parameters["@spid"].SqlDbType == System.Data.SqlDbType.Int &&
+                close.Parameters["@client"].SqlDbType == System.Data.SqlDbType.UniqueIdentifier &&
+                close.CommandText.Contains("c.session_id = @spid AND c.connection_id = @client", StringComparison.Ordinal) &&
+                close.CommandText.Contains("N'KILL ' + CONVERT(nvarchar(11), @spid)", StringComparison.Ordinal),
+                "only a checked server connection with the original GUID can be closed, using a bound integer SPID");
+        }
         var parsedAll = TxnObserverSql.All.All(sql =>
         {
             parser.Parse(new StringReader(sql), out var errors);

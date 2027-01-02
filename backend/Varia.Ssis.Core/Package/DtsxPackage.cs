@@ -257,6 +257,14 @@ public sealed class DtsxPackage
 
 public static class DtsxSerializer
 {
+    // Earlier Varia builds wrote the property label. SSIS reads only ISOLevel.
+    // A native value wins even if the obsolete attribute occurs later in the file.
+    private static void NormalizeIsolationLevel(Dictionary<XName, string> attributes)
+    {
+        if (attributes.Remove(SsisNamespaces.Dts + "IsolationLevel", out var legacy))
+            attributes.TryAdd(SsisNamespaces.Dts + "ISOLevel", legacy);
+    }
+
     public static DtsxPackage LoadFile(string rootPath, string packagePath, SsisXmlLimits? limits = null)
     {
         var doc = SsisXml.LoadFile(rootPath, packagePath, limits);
@@ -464,6 +472,7 @@ public static class DtsxSerializer
                 package.UnknownAttributes[attr.Name] = attr.Value;
             }
         }
+        NormalizeIsolationLevel(package.UnknownAttributes);
 
         foreach (var child in root.Elements())
         {
@@ -559,6 +568,7 @@ public static class DtsxSerializer
                 exec.UnknownAttributes[attr.Name] = attr.Value;
             }
         }
+        NormalizeIsolationLevel(exec.UnknownAttributes);
 
         foreach (var child in el.Elements())
         {
@@ -940,6 +950,23 @@ public static class DtsxSerializer
         }
     }
 
+    // SSIS saves a new Object variable as a serialized System.Object. An empty text node
+    // cannot be loaded. Construct the fixed envelope without deserializing any package data.
+    private static XElement EmptyObjectEnvelope()
+    {
+        XNamespace soap = "http://schemas.xmlsoap.org/soap/envelope/";
+        XNamespace xsd = "http://www.w3.org/2001/XMLSchema";
+        const string encoding = "http://schemas.xmlsoap.org/soap/encoding/";
+        return new XElement(soap + "Envelope",
+            new XAttribute(XNamespace.Xmlns + "clr", "http://schemas.microsoft.com/soap/encoding/clr/1.0"),
+            new XAttribute(XNamespace.Xmlns + "SOAP-ENC", encoding),
+            new XAttribute(XNamespace.Xmlns + "SOAP-ENV", soap.NamespaceName),
+            new XAttribute(XNamespace.Xmlns + "xsd", xsd.NamespaceName),
+            new XAttribute(XNamespace.Xmlns + "xsi", "http://www.w3.org/2001/XMLSchema-instance"),
+            new XAttribute(soap + "encodingStyle", encoding),
+            new XElement(soap + "Body", new XElement(xsd + "anyType", new XAttribute("id", "ref-1"), string.Empty)));
+    }
+
     private static XElement WriteVariables(List<DtsxVariable> variables, bool stripSensitive)
     {
         var container = new XElement(SsisNamespaces.Dts + "Variables");
@@ -965,9 +992,19 @@ public static class DtsxSerializer
             var valueEl = new XElement(
                 SsisNamespaces.Dts + "VariableValue",
                 new XAttribute(SsisNamespaces.Dts + "DataType", v.DataType.ToString(CultureInfo.InvariantCulture)));
-            if (!string.IsNullOrEmpty(v.DataSubType))
+            // Decide from the value left after stripping, as StripSensitiveFromVariable does.
+            // An unmarked encrypted payload can be removed even if the variable isn't sensitive.
+            var stripPayload = stripSensitive && !v.Sensitive && v.RawEncryptedElement is not null
+                && DtsxDataFlowPipeline.IsSensitiveRootElement(v.RawEncryptedElement);
+            var rawPayload = stripPayload ? null : v.RawEncryptedElement;
+            var plainValue = stripPayload ? string.Empty : v.Value;
+            var emptyObject = v.DataType == 13 && !v.Sensitive && rawPayload is null && string.IsNullOrEmpty(plainValue)
+                && !SsisCiphertext.Is(rawPayload, v.Salt, v.Iv, v.UnknownValueAttributes)
+                && v.DataSubType is null or "" or "ManagedSerializable";
+            var subType = emptyObject ? "ManagedSerializable" : v.DataSubType;
+            if (!string.IsNullOrEmpty(subType))
             {
-                valueEl.Add(new XAttribute(SsisNamespaces.Dts + "DataSubType", v.DataSubType));
+                valueEl.Add(new XAttribute(SsisNamespaces.Dts + "DataSubType", subType));
             }
 
             if (v.Sensitive && stripSensitive)
@@ -1001,37 +1038,20 @@ public static class DtsxSerializer
                     }
                 }
             }
-            else if (v.RawEncryptedElement is not null)
-            {
-                foreach (var (attrName, attrVal) in v.UnknownValueAttributes.OrderBy(pair => pair.Key.ToString(), StringComparer.Ordinal))
-                {
-                    if (valueEl.Attribute(attrName) is null) valueEl.Add(new XAttribute(attrName, attrVal));
-                }
-                var cloned = new XElement(v.RawEncryptedElement);
-                if (stripSensitive)
-                {
-                    if (!DtsxDataFlowPipeline.IsSensitiveRootElement(cloned))
-                    {
-                        ConnectionManagerDocument.StripSensitiveFromElement(cloned);
-                        valueEl.Add(cloned);
-                    }
-                    else
-                    {
-                        valueEl.Value = string.Empty;
-                    }
-                }
-                else
-                {
-                    valueEl.Add(cloned);
-                }
-            }
             else
             {
                 foreach (var (attrName, attrVal) in v.UnknownValueAttributes.OrderBy(pair => pair.Key.ToString(), StringComparer.Ordinal))
                 {
                     if (valueEl.Attribute(attrName) is null) valueEl.Add(new XAttribute(attrName, attrVal));
                 }
-                valueEl.Value = v.Value;
+                if (rawPayload is not null)
+                {
+                    var cloned = new XElement(rawPayload);
+                    if (stripSensitive) ConnectionManagerDocument.StripSensitiveFromElement(cloned);
+                    valueEl.Add(cloned);
+                }
+                else if (emptyObject) valueEl.Add(EmptyObjectEnvelope());
+                else valueEl.Value = plainValue;
             }
 
             el.Add(valueEl);
@@ -1169,6 +1189,7 @@ public static class DtsxSerializer
                     handler.UnknownAttributes[attr.Name] = attr.Value;
                 }
             }
+            NormalizeIsolationLevel(handler.UnknownAttributes);
 
             foreach (var child in ehEl.Elements())
             {

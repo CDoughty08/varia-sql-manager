@@ -359,6 +359,7 @@ internal sealed class SqlServerMultiRunner(
         var batchNumber = 0;
         var iteration = 0;
         int? spid = null;
+        Guid? serverConnectionId = null;
         string? login = null;
         var status = "succeeded";
         var commitInDoubt = false;
@@ -514,6 +515,7 @@ internal sealed class SqlServerMultiRunner(
                 if (await reader.ReadAsync(CancellationToken.None).ConfigureAwait(false))
                 {
                     login = reader.FieldCount >= 1 && !reader.IsDBNull(0) ? reader.GetString(0) : null;
+                    serverConnectionId = reader.FieldCount >= 2 && !reader.IsDBNull(1) ? reader.GetGuid(1) : null;
                 }
                 token.ThrowIfCancellationRequested();
                 spid = connection.ServerProcessId;
@@ -592,8 +594,8 @@ internal sealed class SqlServerMultiRunner(
                         await using var command = connection.CreateCommand();
                         command.CommandText = batch.Sql;
                         command.CommandTimeout = 0;
-                        var stop = new SqlBatchStop(command, token, () =>
-                            target.Messages.Add(SqlBatchStop.Unconfirmed, MessageKind.Error, targetKey: targetKey, dialect: dialect));
+                        var stop = service.BatchStop(command, token, target.QueryId, target.Target.ConnectionId, endedDatabase,
+                            spid, serverConnectionId, target.Events, target.Messages, targetKey);
                         SqlDataReader? reader = null;
                         var cutShort = false;
                         try
@@ -1042,7 +1044,7 @@ internal sealed class SqlServerMultiRunner(
             var unconfirmed = error.Code == "CANCEL_UNCONFIRMED";
             commitInDoubt = unconfirmed && isTransaction;
             status = commitInDoubt ? "commitInDoubt" : "failed";
-            if (!unconfirmed) target.Messages.Add(error.Message, MessageKind.Error, targetKey: targetKey, dialect: dialect);
+            target.Messages.Add(error.Message, MessageKind.Error, targetKey: targetKey, dialect: dialect);
             failure = new MultiTargetError(error.Code, error.Message, batchNumber > 0 ? batchNumber : null, iteration > 0 ? iteration : null);
         }
         catch (SqlException error)

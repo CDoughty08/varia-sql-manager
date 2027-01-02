@@ -1194,7 +1194,10 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
   - **Saves never replace outside changes unasked.** Every load of a package or `.conmgr` returns the file's SHA-256, the
     editor keeps it with the state it adopted, and every save sends it back as `baseSha256`. The backend compares inside the
     file lock and refuses with `SSIS_FILE_CHANGED`; `SsisFileRevisions` (fed by `SsisAtomicFile`) lets editors that are only
-    behind Varia's own writes through. An editor takes over a newer version only together with the content read from it: a
+    behind Varia's own writes through. When a connection rename or scope change rewrites a package's Data Flow references,
+    `RequireReload` breaks that chain so saving a stale canvas cannot silently restore the old references. Project renames
+    and scope changes use `SsisProjectProtectionCascade` to lock and prepare the affected files together before writing.
+    An editor takes over a newer version only together with the content read from it: a
     canvas that keeps its own model over a shared-script link keeps its version too (`packageChangedOutside` tells it
     whether another program changed the file). In the renderer every such save goes through `saveUnlessChanged`; a new
     editor of a package adds its version to `SsisDocumentService.checkExternalChanges` and reloads on

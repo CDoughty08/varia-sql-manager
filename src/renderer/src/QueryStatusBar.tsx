@@ -167,6 +167,7 @@ export default function QueryStatusBar({ tab, connection, versions, variant = 's
     const override = connection?.providerId === 'bigquery' && !presentation.disconnected && !runsFresh(tab, values['queryExecution.bigQuery.queryMode']) ? datasetOverride(liveBigQuerySession(query, connection), billing, tab.database) : undefined
     model = queryStatusModel({ connection: statusConnection, database: override?.text ?? tab.database, session, run, running, canceling, waiting, now, settings: values, variant })
   }
+  if (running && query?.running?.sqlStops?.some(stop => stop.rollingBack)) model = { ...model, text: 'SQL Server is rolling back…' }
   if (starting && said.current?.tabId === tab.id) model = said.current.model
   saying.current = model
 
