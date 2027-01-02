@@ -17,6 +17,7 @@ import {
   type SsisVariableSaveItem
 } from '../src/shared/ssis-studio/expressions'
 import { expressionOverrides } from '../src/shared/ssis-studio/expression-overrides'
+import { ssisProjectParamType, ssisVariableType } from '../src/shared/ssis-studio/data-types'
 import { expressionVariableRefs, nearestScopeId, removedVariables, scopeItemsAround, scopePosition, type SsisExpressionScope } from '../src/shared/ssis-studio/expression-scope'
 import { validateSsisName } from '../src/shared/ssis-studio/variable-validation'
 import { ProjectParamsSessionStore } from '../src/renderer/src/ssis-studio/params/ProjectParamsSessionStore'
@@ -1151,6 +1152,18 @@ describe('Unsaved variables in an expression', () => {
     expect(evaluate(renamed, { '@[User::StagingRowCount]': { value: 'test' } })).toEqual({ '@[User::StagingRowCount]': { value: 'test' } })
   })
 
+  it('previews DateTime variables and parameters as DT_DATE and retains a database timestamp column', () => {
+    expect(ssisVariableType(7).ssisType).toBe('DT_DATE')
+    expect(ssisProjectParamType(16).ssisType).toBe('DT_DATE')
+    const variables = [
+      { scope: 'User', name: 'At', dataType: 'DateTime', valuePreview: '2024-03-05 07:08:09' },
+      { scope: 'Column', name: 'Stamp', dataType: 'dbTimeStamp', valuePreview: '2024-03-05 07:08:09' }
+    ]
+    const { overrides } = expressionOverrides({ expression: '@At == [Stamp]', variables, savedPackage: false })
+    expect(overrides['@[User::At]']?.dataType).toBe('DT_DATE')
+    expect(overrides['[Stamp]']?.dataType).toBe('DT_DBTIMESTAMP')
+  })
+
   it('lets a test value win however the variable is spelled, and stays within the limits of a request', () => {
     const variable = (name: string, valuePreview = '1') => ({ scope: 'User', name, dataType: 'DT_I4', valuePreview, unsaved: true as const })
     for (const token of ['@[user::x]', '@X', '@[X]']) {
@@ -1613,7 +1626,7 @@ describe('UI-009: SSIS variable and Project.params validation', () => {
     const base = { scopeId: 'Package', scopeName: 'DailyWarehouseLoad', scopeKind: 'package' as const, namespace: 'Contoso.Etl', readOnly: false, raiseChangedEvent: false, evaluateAsExpression: false, expression: '', evaluationError: null }
     const loaded: SsisPackageVariablesSnapshot = { ...varsSnapshot, variables: [
       { ...base, id: 'v1', dtsId: '{V1}', name: 'Order Count', dataType: 3, dataTypeName: 'Int32', ssisType: 'DT_I4', value: '5', hasValue: true, sensitive: false, evaluatedPreview: '5' },
-      { ...base, id: 'v2', dtsId: '{V2}', name: 'RunAt', dataType: 7, dataTypeName: 'DateTime', ssisType: 'DT_DBTIMESTAMP', value: '2026-12-28', hasValue: true, sensitive: false, evaluatedPreview: '2026-12-28' },
+      { ...base, id: 'v2', dtsId: '{V2}', name: 'RunAt', dataType: 7, dataTypeName: 'DateTime', ssisType: 'DT_DATE', value: '2026-12-28', hasValue: true, sensitive: false, evaluatedPreview: '2026-12-28' },
       { ...base, id: 'v3', dtsId: '{V3}', name: 'Port', dataType: 3, dataTypeName: 'Int32', ssisType: 'DT_I4', value: null, hasValue: true, sensitive: true, evaluatedPreview: '[SENSITIVE]' }
     ] }
     const saveVariables = vi.fn<Host['saveVariables']>(async () => loaded)
@@ -1630,12 +1643,12 @@ describe('UI-009: SSIS variable and Project.params validation', () => {
 
     saveVariables.mockRejectedValueOnce(refusal(2, 'value'))
     await save()
-    expect(runAt.title).toBe('Value is not a valid DateTime (DT_DBTIMESTAMP).')
+    expect(runAt.title).toBe('Value is not a valid DateTime (DT_DATE).')
     expect(runAt.getAttribute('aria-invalid')).toBe('true')
     expect(document.activeElement).toBe(runAt)
     expect(row.querySelector('.ssis-eval-preview-text')).toBeNull()
     expect(host.querySelector('.ssis-inline-banner')).toBeNull()
-    expect(store.get('k')!.error).toBe('Cannot save package variables: Contoso.Etl::RunAt — Value is not a valid DateTime (DT_DBTIMESTAMP).')
+    expect(store.get('k')!.error).toBe('Cannot save package variables: Contoso.Etl::RunAt — Value is not a valid DateTime (DT_DATE).')
 
     // Another row's edit keeps the mark, and the next save asks the backend again.
     act(() => { setInputValue(host.querySelector<HTMLInputElement>('input[aria-label="Value for Order Count"]')!, '6') })

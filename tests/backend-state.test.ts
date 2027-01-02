@@ -266,6 +266,30 @@ describe('backend context keys and commands', () => {
     await commands.execute('backend.restart', undefined, 'palette')
     expect(commands.getSnapshot().error).toContain('Untrusted IPC sender.')
   })
+  it('names the restored servers missing passwords and points to Reconnect in the command palette', async () => {
+    const { commands, api, connections, quickInput } = fixture()
+    api.push(readyBackend())
+    const sql = (n: number) => ({
+      id: `00000000-0000-4000-8000-00000000000${n}`,
+      options: { server: `sql-${n}`, database: 'master', authentication: 'sql' as const, username: 'reader', trustServerCertificate: false },
+      details: { autoReconnect: 'inherit' as const }, inExplorer: true, resumeWanted: true,
+      expectedPrincipal: { provider: 'sqlserver' as const, authentication: 'sql' as const, id: 'sid:reader' }
+    })
+    const named = { ...sql(2), details: { ...sql(2).details, displayName: 'Payroll' } }
+    connections.connectionTargets.restore({ version: 1, targets: [sql(1), named, { ...sql(3), resumeWanted: false }, { ...sql(4), inExplorer: false }] })
+    expect(commands.isEnabled('connection.reconnectAll')).toBe(false)
+    await commands.execute('workbench.showCommands', undefined, 'keybinding')
+    quickInput.filter('>Reconnect All')
+    const item = quickInput.getSnapshot().rows.find(row => row.item.id === 'connection.reconnectAll')?.item
+    expect(item).toMatchObject({ disabled: true, disabledHint: 'sql-1, Payroll require a password. Select a server and choose Reconnect…' })
+    quickInput.hide('cancel')
+    connections.connectionTargets.restore({ version: 1, targets: [{
+      ...sql(1), options: { server: 'sql-1', database: 'master', authentication: 'windows', trustServerCertificate: false }, expectedPrincipal: undefined
+    }] })
+    expect(commands.unavailableReason('connection.reconnectAll')).toBe('sql-1 requires interactive sign-in. Select a server and choose Reconnect…')
+    connections.connectionTargets.restore({ version: 1, targets: [{ ...sql(1), resumeWanted: false }] })
+    expect(commands.unavailableReason('connection.reconnectAll')).toBeUndefined()
+  })
   it('enables Reconnect All only when lost Explorer servers keep resume intent on a ready backend', async () => {
     const { commands, context, api, connections, startupReconnect } = fixture()
     api.push(readyBackend(1))

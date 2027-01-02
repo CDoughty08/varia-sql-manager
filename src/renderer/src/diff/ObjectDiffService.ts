@@ -8,6 +8,7 @@ import { isSearchOnlyKind, objectSearchLimits, searchKindFilters, type ObjectSea
 import type { IconId } from '../../../shared/icons'
 import { jumpLookupLimits, languageLookupLimits, type LanguageLookupItem } from '../../../shared/language-lookup'
 import type { ProviderId } from '../../../shared/providers'
+import { connectionLabels } from '../connection-labels'
 import { scriptMenuState } from '../../../shared/scripting/catalog'
 import { defaultScriptingOptions, type ScriptingOptions } from '../../../shared/scripting/options'
 import { onUnexpectedError } from '../core/errors'
@@ -319,6 +320,7 @@ export class ObjectDiffService extends SnapshotStore<ObjectDiffSnapshot> impleme
    */
   async findSameObjectMatches(left: DiffObjectTarget, signal?: AbortSignal): Promise<{ readonly items: readonly DiffObjectTarget[]; readonly unindexedServers: number }> {
     const live = this.o.connections.live().filter(conn => (isBigQueryConnection(conn) ? 'bigquery' : 'sqlserver') === left.provider)
+    const labels = connectionLabels(this.o.connections.getSnapshot())
     const leftKey = diffTargetKey(left)
     const found = new Map<string, DiffObjectTarget>()
     let unindexedServers = 0
@@ -327,7 +329,7 @@ export class ObjectDiffService extends SnapshotStore<ObjectDiffSnapshot> impleme
       if (!candidate) return
       const key = diffTargetKey(candidate)
       if (key === leftKey || found.has(key)) return
-      found.set(key, candidate)
+      found.set(key, { ...candidate, serverLabel: labels.get(candidate.connectionId)?.shortLabel ?? candidate.serverLabel })
     }
 
     const name = left.ref.name?.trim()
@@ -462,13 +464,14 @@ export class ObjectDiffService extends SnapshotStore<ObjectDiffSnapshot> impleme
     const trimmed = query.trim()
     if (!trimmed) return []
     const live = this.o.connections.live()
+    const labels = connectionLabels(this.o.connections.getSnapshot())
     const leftKey = diffTargetKey(left)
     const found = new Map<string, DiffObjectTarget>()
     const add = (candidate: DiffObjectTarget | undefined) => {
       if (!candidate) return
       const key = diffTargetKey(candidate)
       if (key === leftKey || found.has(key)) return
-      found.set(key, candidate)
+      found.set(key, { ...candidate, serverLabel: labels.get(candidate.connectionId)?.shortLabel ?? candidate.serverLabel })
     }
 
     await Promise.all(live.map(async connection => {
@@ -526,7 +529,8 @@ export class ObjectDiffService extends SnapshotStore<ObjectDiffSnapshot> impleme
       return
     }
     const connection = this.o.connections.get(sourceNode.connectionId)
-    const left = connection ? diffTargetFromNode(sourceNode, connection) : undefined
+    const initial = connection ? diffTargetFromNode(sourceNode, connection) : undefined
+    const left = initial && connection ? this.rebindTarget(initial, connection) : undefined
     if (!left) {
       this.o.notifications?.notify({ severity: 'warning', message: 'This object cannot be compared.' })
       return
@@ -670,6 +674,33 @@ export class ObjectDiffService extends SnapshotStore<ObjectDiffSnapshot> impleme
     this.setView(document.id, initial)
     void this.loadBoth(document.id, 'initial')
     return document.id
+  }
+
+  /** Rebind each SQL side independently, including one reconnected through its original target. */
+  databaseRenamed(connections: ReadonlySet<string>, database: string, newName: string): void {
+    const move = (side: DiffSideState): DiffSideState => {
+      const { target } = side
+      if (isBigQueryTarget(target) || !connections.has(this.resolveLiveConnection(target)?.id ?? target.connectionId)) return side
+      const isDatabase = target.ref.kind === 'database'
+      if ((isDatabase ? target.ref.name : target.ref.database) !== database) return side
+      const ref = isDatabase ? { ...target.ref, name: newName } : { ...target.ref, database: newName }
+      return { ...side, target: { ...target, ref, database: displayText(newName), displayName: qualifiedObjectName(ref) } }
+    }
+    for (const view of Object.values(this.getSnapshot().views)) {
+      const { id } = view
+      const left = move(view.left), right = move(view.right)
+      if (left === view.left && right === view.right) continue
+      this.stopFlight(id)
+      this.setView(id, {
+        ...view, left, right, version: view.version + 1, refreshing: false,
+        status: view.status === 'loading' ? 'cancelled' : view.status
+      })
+      if (this.o.documents.get(id)) {
+        this.o.documents.update(id, { name: tabTitleFor(left.target, right.target), ...this.documentContextFor(left.target) })
+      }
+      // A SQL rename must never request another billed script from a BigQuery counterpart.
+      if (!isBigQueryTarget(left.target) && !isBigQueryTarget(right.target)) void this.refresh(id)
+    }
   }
 
   /** Re-scripts both sides (still routing billed BigQuery table DDL through `billedGate`). */
@@ -862,11 +893,12 @@ export class ObjectDiffService extends SnapshotStore<ObjectDiffSnapshot> impleme
   }
 
   private rebindTarget(target: DiffObjectTarget, connection: LiveConnection): DiffObjectTarget {
-    if (connection.id === target.connectionId) return target
+    const serverLabel = connectionLabels(this.o.connections.getSnapshot()).get(connection.id)?.shortLabel ?? serverLabelOf(connection)
+    if (connection.id === target.connectionId && serverLabel === target.serverLabel) return target
     return {
       ...target,
       connectionId: connection.id,
-      serverLabel: serverLabelOf(connection),
+      serverLabel,
       ...(connection.environment ? { environment: connection.environment } : {})
     }
   }

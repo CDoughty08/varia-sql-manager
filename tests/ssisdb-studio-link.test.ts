@@ -850,7 +850,9 @@ describe('SSISDB to SSIS Studio deep link & Heat Map bridge', () => {
         get: (id?: string) => id === 'runs-tab' ? { id, connectionId: connection.id } : undefined, connected: () => true,
         place: () => ({ kind: 'package', key: 'package-1' }), actionPlace: () => ({ kind: 'package', key: 'package-1' }), openCompare
       },
-      ssisPlaces: { package: () => ({ model: { runs: [{ id: 48213, status: 4 }, { id: 48210, status: 7 }] } }) }
+      ssisPlaces: { package: () => ({ model: { runs: [
+        { id: 48213, status: 4, started: '2026-01-01T10:00:00Z', ended: '2026-01-01T10:00:12Z' }, { id: 48210, status: 7 }
+      ] } }) }
     } as never)
     try {
       await commands.run('ssis.compareExecutions', { tabId: 'runs-tab' })
@@ -862,6 +864,18 @@ describe('SSISDB to SSIS Studio deep link & Heat Map bridge', () => {
       quickInput.setValue('48209 48213', 'end')
       quickInput.accept(0)
       expect(openCompare.mock.calls.at(-1)).toEqual(['handle-1', 48209, 48213, 'runs-tab'])
+      await commands.run('ssis.compareExecutions', { tabId: 'runs-tab' })
+      quickInput.setValue('48', 'end')
+      expect(quickInput.getSnapshot().rows.map(row => row.item.id)).toEqual(['48', '48213', '48210'])
+      quickInput.setValue('12', 'end')
+      expect(quickInput.getSnapshot().rows.map(row => row.item.id)).toEqual(['12'])
+      quickInput.accept()
+      quickInput.setValue('12', 'end')
+      expect(quickInput.getSnapshot().rows).toHaveLength(0)
+      quickInput.setValue('048210', 'end')
+      expect(quickInput.getSnapshot().rows.map(row => row.item.id)).toEqual(['48210'])
+      quickInput.accept()
+      expect(openCompare.mock.calls.at(-1)).toEqual(['handle-1', 12, 48210, 'runs-tab'])
     } finally {
       disposable.dispose()
       quickInput.dispose()
@@ -964,6 +978,8 @@ describe('SSISDB to SSIS Studio deep link & Heat Map bridge', () => {
     expect(s1.quickInput.getSnapshot().loading).toBe(true)
     expect(s1.quickInput.getSnapshot().busy).toBe(true)
     expect(apiOk).toHaveBeenCalledWith(expect.objectContaining({ connectionId: connId, folder: 'Finance', project: 'DailyETL', package: 'LoadFacts.dtsx' }))
+    s1.quickInput.setValue('12', 'end')
+    expect(s1.quickInput.getSnapshot().rows.map(row => row.item.id)).toEqual(['12'])
 
     resolveRuns({
       ok: true,
@@ -987,6 +1003,8 @@ describe('SSISDB to SSIS Studio deep link & Heat Map bridge', () => {
       expect(s1.quickInput.getSnapshot().loading).toBe(false)
     })
     expect(s1.quickInput.getSnapshot().busy).toBe(false)
+    expect(s1.quickInput.getSnapshot().rows.map(row => row.item.id)).toEqual(['12'])
+    s1.quickInput.setValue('', 'end')
     // Excludes the selected target #48213 and offers the remaining candidate runs #48210 and #48209.
     expect(s1.quickInput.getSnapshot().rows.map(row => row.item.id)).toEqual(['48210', '48209'])
     s1.cleanup()

@@ -107,6 +107,7 @@ describe('docking guide drag cleanup', () => {
     expect(f.popOut).not.toHaveBeenCalled()
     expect(f.moveTo).not.toHaveBeenCalled()
     expect(f.ended).toHaveBeenCalledOnce()
+    expect(f.ended).toHaveBeenCalledWith('query-1')
     // Dockview can still deliver a queued native drop after our drag was cancelled.
     expect(f.overlay()).toHaveBeenCalledOnce()
     expect(f.drop()).toHaveBeenCalledOnce()
@@ -482,11 +483,12 @@ describe('cross-window docking guides', () => {
       tearOff: vi.fn()
     }
     const failed = vi.fn()
-    const guides = new DockingGuides(api as unknown as DockviewApi, root, failed, () => false, () => {}, host)
+    const ended = vi.fn()
+    const guides = new DockingGuides(api as unknown as DockviewApi, root, failed, () => false, ended, host)
     cleanups.push(() => { guides.dispose(); root.remove() })
     const pointer = (type: string, buttons = 1, clientX = 400, clientY = 300) => new PointerEvent(type, { bubbles: true, pointerId: 1, clientX, clientY, buttons })
     const start = (x = 400, y = 300) => dragPanel({ panel: source, nativeEvent: pointer('pointerdown', 1, x, y) } as Parameters<typeof dragPanel>[0])
-    return { root, guides, host, failed, pointer, start }
+    return { root, guides, host, failed, pointer, start, ended }
   }
 
   const flushMicrotasks = async () => { for (let i = 0; i < 8; i++) await Promise.resolve() }
@@ -530,6 +532,7 @@ describe('cross-window docking guides', () => {
     vi.advanceTimersByTime(0)
     // Pressing Escape during the in-flight await cancels the pending drop.
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    expect(f1.ended).toHaveBeenCalledWith('q1')
     resolveEscape(snapOf([winRect('main', 100, 100, 800, 600, 1)]))
     await flushMicrotasks()
     expect(f1.host.tearOff).not.toHaveBeenCalled()
@@ -613,6 +616,7 @@ describe('cross-window docking guides', () => {
     f.root.dispatchEvent(f.pointer('pointerup', 0, 200, -10))
     vi.runAllTimers()
     await flushMicrotasks()
+    expect(f.ended).toHaveBeenCalledExactlyOnceWith('q1')
     expect(f.host.dropOnWindow).not.toHaveBeenCalled()
     expect(f.host.tearOff).not.toHaveBeenCalled()
   })

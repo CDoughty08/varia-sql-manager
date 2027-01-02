@@ -137,73 +137,13 @@ public sealed class DerivedColumnOperator : IPipelineOperator
 
                 for (var i = 0; i < rules.Count; i++)
                 {
-                    var rule = rules[i];
-                    var eval = exprScope.Evaluate(rule.Parsed);
-                    if (!eval.Valid || eval.Value is null)
+                    var decision = EvaluateRule(exprScope, rules[i], context.Component.Name, hasErrorOutput: true, out computed![i]);
+                    if (decision.Action == ErrorRowAction.RedirectToError)
                     {
-                        var errMsg = eval.Diagnostics.FirstOrDefault(d => d.Severity == SsisExpressionDiagnosticSeverity.Error)?.Message
-                            ?? "Expression evaluation failed.";
-                        var decision = ErrorDispositionEngine.Evaluate(
-                            rule.ErrorDisp,
-                            isTruncation: false,
-                            ErrorDispositionEngine.ExpressionEvalErrorCode,
-                            rule.TargetColumnLineageId,
-                            context.Component.Name,
-                            errMsg,
-                            hasErrorOutput: errorOut is not null);
-                        if (decision.Action == ErrorRowAction.RedirectToError)
-                        {
-                            redirected = true;
-                            errCode = decision.ErrorCode;
-                            errCol = decision.ErrorColumn;
-                            break;
-                        }
-                        computed![i] = null;
-                        continue;
-                    }
-
-                    var conv = PipelineTypeConverter.ConvertValue(eval.Value.Value, rule.TargetType);
-                    if (!conv.Succeeded)
-                    {
-                        var decision = ErrorDispositionEngine.Evaluate(
-                            rule.ErrorDisp,
-                            isTruncation: false,
-                            conv.ErrorCode,
-                            rule.TargetColumnLineageId,
-                            context.Component.Name,
-                            conv.ErrorMessage ?? "Derived column conversion failed.",
-                            hasErrorOutput: errorOut is not null);
-                        if (decision.Action == ErrorRowAction.RedirectToError)
-                        {
-                            redirected = true;
-                            errCode = decision.ErrorCode;
-                            errCol = decision.ErrorColumn;
-                            break;
-                        }
-                        computed![i] = null;
-                    }
-                    else if (conv.Truncated)
-                    {
-                        var decision = ErrorDispositionEngine.Evaluate(
-                            rule.TruncDisp,
-                            isTruncation: true,
-                            ErrorDispositionEngine.TruncationErrorCode,
-                            rule.TargetColumnLineageId,
-                            context.Component.Name,
-                            $"Derived column truncated to {rule.TargetType.ToSsisString()}.",
-                            hasErrorOutput: errorOut is not null);
-                        if (decision.Action == ErrorRowAction.RedirectToError)
-                        {
-                            redirected = true;
-                            errCode = decision.ErrorCode;
-                            errCol = decision.ErrorColumn;
-                            break;
-                        }
-                        computed![i] = conv.Value;
-                    }
-                    else
-                    {
-                        computed![i] = conv.Value;
+                        redirected = true;
+                        errCode = decision.ErrorCode;
+                        errCol = decision.ErrorColumn;
+                        break;
                     }
                 }
 
@@ -251,49 +191,60 @@ public sealed class DerivedColumnOperator : IPipelineOperator
         string componentName)
     {
         exprScope.BindRow(inBatch, row);
-        var eval = exprScope.Evaluate(rule.Parsed);
+        EvaluateRule(exprScope, rule, componentName, hasErrorOutput: false, out var value);
+        if (value is null) dstCol.SetNull(row);
+        else dstCol.SetValueDirect(row, value);
+    }
+
+    // Redirectable rows and retries from the compiled fast path must apply the same per-column settings.
+    private static ErrorRowDecision EvaluateRule(
+        RowExpressionScope exprScope,
+        CompiledRule rule,
+        string componentName,
+        bool hasErrorOutput,
+        out object? value)
+    {
+        value = null;
+        var eval = exprScope.Evaluate(rule.Parsed, allowStringCastTruncation: rule.TruncDisp == PipelineErrorDisposition.IgnoreFailure);
         if (!eval.Valid || eval.Value is null)
         {
-            var errMsg = eval.Diagnostics.FirstOrDefault(d => d.Severity == SsisExpressionDiagnosticSeverity.Error)?.Message
-                ?? "Expression evaluation failed.";
-            ErrorDispositionEngine.Evaluate(
-                rule.ErrorDisp,
-                isTruncation: false,
-                ErrorDispositionEngine.ExpressionEvalErrorCode,
+            var error = eval.Diagnostics.FirstOrDefault(d => d.Severity == SsisExpressionDiagnosticSeverity.Error);
+            var truncated = error?.Code == SsisExpressionDiagnosticCodes.CastTruncation;
+            return ErrorDispositionEngine.Evaluate(
+                truncated ? rule.TruncDisp : rule.ErrorDisp,
+                truncated,
+                truncated ? ErrorDispositionEngine.TruncationErrorCode : ErrorDispositionEngine.ExpressionEvalErrorCode,
                 rule.TargetColumnLineageId,
                 componentName,
-                errMsg,
-                hasErrorOutput: false);
-            dstCol.SetNull(row);
-            return;
+                error?.Message ?? "Expression evaluation failed.",
+                hasErrorOutput);
         }
 
         var conv = PipelineTypeConverter.ConvertValue(eval.Value.Value, rule.TargetType);
         if (!conv.Succeeded)
         {
-            ErrorDispositionEngine.Evaluate(
+            return ErrorDispositionEngine.Evaluate(
                 rule.ErrorDisp,
                 isTruncation: false,
                 conv.ErrorCode,
                 rule.TargetColumnLineageId,
                 componentName,
                 conv.ErrorMessage ?? "Derived column conversion failed.",
-                hasErrorOutput: false);
-            dstCol.SetNull(row);
-            return;
+                hasErrorOutput);
         }
+        value = conv.Value;
         if (conv.Truncated)
         {
-            ErrorDispositionEngine.Evaluate(
+            return ErrorDispositionEngine.Evaluate(
                 rule.TruncDisp,
                 isTruncation: true,
                 ErrorDispositionEngine.TruncationErrorCode,
                 rule.TargetColumnLineageId,
                 componentName,
                 $"Derived column truncated to {rule.TargetType.ToSsisString()}.",
-                hasErrorOutput: false);
+                hasErrorOutput);
         }
-        dstCol.SetValueDirect(row, conv.Value);
+        return default;
     }
 
     private static List<CompiledRule> CompileRules(PipelineOperatorContext context, PipelineSchema inputSchema, PipelineSchema outSchema)

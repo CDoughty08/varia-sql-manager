@@ -8,6 +8,9 @@ type Connection = ConnectionInfo & { readonly options?: LiveConnection['options'
 export interface ConnectionLabel {
   readonly shortLabel: string
   readonly label: string
+  /** The part a SQL Server row can show separately below its name. */
+  readonly sqlIdentity?: string
+  readonly sharedAlias?: boolean
   readonly detail?: string
 }
 
@@ -68,7 +71,12 @@ export function connectionLabels(connections: readonly Connection[]): ReadonlyMa
         options?.location && `Location: ${options.location}`,
         options?.impersonateServiceAccount && `Impersonated account: ${options.impersonateServiceAccount}`
       ].filter(Boolean).join(' · ')
-      labels.set(connection.id, { shortLabel: short + extra, label: full + extra, ...detail ? { detail: displayText(detail) } : {} })
+      const sqlIdentity = !bigQuery && peers.length > 1 && displayText((qualifiers.join(', ') + extra).trim())
+      labels.set(connection.id, {
+        shortLabel: short + extra, label: full + extra,
+        ...sqlIdentity ? { sqlIdentity, sharedAlias: differentHosts } : {},
+        ...detail ? { detail: displayText(detail) } : {}
+      })
     }
   }
   return labels

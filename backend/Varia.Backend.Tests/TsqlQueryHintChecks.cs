@@ -332,6 +332,13 @@ internal static partial class TsqlQueryHintChecks
         var two = StarCatalog("Two", ("T", "external", 201), ("U", "boundary", 200));
         index.Put(one);
         index.Put(two);
+        index.Put(StarCatalogIn("Elsewhere", "dbo", ("U", "remote", 2)));
+        check(await Bind(service, "SELECT t.* FROM One..T AS t", id, ["starAction"]) is
+            { Projections: [{ Path: ["One", "app", "T"], Columns: ["id1", "id2", "id3"] }] }
+            && await Bind(service, "SELECT * FROM Elsewhere..U", id, ["starAction"]) is
+            { Projections: [{ Path: ["Elsewhere", "dbo", "U"], Columns: ["remote1", "remote2"] }] }
+            && await Bind(service, "SELECT * FROM Two..U", id, ["starAction"]) is { Projections: null },
+            "database..object uses the home default or a unique indexed dbo object, never another database's guessed default");
         var before = (one.Recency.NamesStamp, one.Recency.ChildrenStamp);
         const string text = "SELECT x.*, y.*, *, x.* FROM T AS x JOIN app.t AS y ON 1 = 1";
         var separateCast = await Bind(service, "SELECT CAST('abcdef' AS varchar(2)); SELECT * FROM app.T", id, ["narrowing"]);
@@ -459,16 +466,19 @@ internal static partial class TsqlQueryHintChecks
             "a stale database cannot supply expansion data");
     }
 
-    private static DatabaseIndex StarCatalog(string database, params (string Name, string Prefix, int Count)[] definitions)
+    private static DatabaseIndex StarCatalog(string database, params (string Name, string Prefix, int Count)[] definitions) =>
+        StarCatalogIn(database, "app", definitions);
+
+    private static DatabaseIndex StarCatalogIn(string database, string schema, params (string Name, string Prefix, int Count)[] definitions)
     {
         var b = new ObjectTable.Builder();
         b.Details.IncludeSqlMetadata = true;
-        b.Text("app");
+        b.Text(schema);
         var type = b.Details.AddType(b.Text("int"), -1, 56, 56, false, false);
         var tables = definitions.Select(definition =>
         {
             b.Text(definition.Name);
-            return b.Add("table", "Tables", null, "app", definition.Name, null, false);
+            return b.Add("table", "Tables", null, schema, definition.Name, null, false);
         }).ToArray();
         for (int i = 0; i < definitions.Length; i++)
         {

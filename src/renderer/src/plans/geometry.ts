@@ -4,7 +4,11 @@ export interface Camera { x: number; y: number; scale: number }
 export interface FittedStatement { readonly id: string; readonly text: string }
 /** `fitted` marks a camera that shows the whole batch, or one statement: it is worked out again when the pane is resized or the graph changes.
  * `opening` is the view a plan opens with, which each time chooses between the two (openingFit). */
-export interface PlanCamera extends Camera { fitted?: 'opening' | 'batch' | FittedStatement }
+export interface PlanCamera extends Camera {
+  fitted?: 'opening' | 'batch' | FittedStatement
+  /** Only during opening: a linked root too far away for a common viewport. */
+  linkedY?: number
+}
 /** Where the fitted statement is now, or -1 when it is gone. A live plan may learn a statement's text later, so an empty one matches by id. */
 export function fittedIndex(fitted: FittedStatement, statements: readonly FittedStatement[]): number {
   const at = statements.findIndex(entry => entry.id === fitted.id && (entry.text === fitted.text || !entry.text || !fitted.text))
@@ -14,7 +18,7 @@ export function fittedIndex(fitted: FittedStatement, statements: readonly Fitted
 }
 export const sameFit = (a: PlanCamera['fitted'], b: PlanCamera['fitted']): boolean => a === b || typeof a === 'object' && typeof b === 'object' && a.id === b.id && a.text === b.text
 export interface PlacedNode extends Rect { id: string; statement: number; index: number }
-export interface StatementArea extends Rect { root?: Rect }
+export interface StatementArea extends Rect { root?: Rect; linkedRoot?: Rect }
 export interface PlacedStatement extends StatementArea { index: number }
 export interface PlacedEdge extends Rect { points: { x: number; y: number }[]; childId?: string; statement?: number; index?: number }
 export interface PlanLayout { nodes: PlacedNode[]; edges: PlacedEdge[]; statements: PlacedStatement[]; bounds: Rect }
@@ -37,13 +41,24 @@ export function fit(rect: Rect, width: number, height: number, margin = 24): Cam
 export const namedOperatorScale = 0.35
 // Leave some room above the point where labels disappear, including for the object caption.
 const readableScale = 0.6
+// Keep an everyday plan whole whenever its operator names are still easy to read.
+const wholeStatementScale = 0.45
 const contains = (outer: Rect, inner: Rect) => inner.x >= outer.x && inner.y >= outer.y && inner.x + inner.width <= outer.x + outer.width && inner.y + inner.height <= outer.y + outer.height
-/** Show the statement at once when possible. Otherwise start at its first root, leaving room for inputs to its right. */
+/** Fit Statement is an explicit request for the whole graph, even at overview scale. */
 export function fitStatement(statement: StatementArea, width: number, height: number): Camera {
-  const camera = fit(statement, width, height), root = statement.root
-  if (!root || camera.scale >= readableScale) return camera
+  return fit(statement, width, height)
+}
+/** Only the opening view can crop a wide statement to start at its first root. */
+function openStatement(statement: StatementArea, width: number, height: number): PlanCamera {
+  const camera = fit(statement, width, height), { root, linkedRoot } = statement
+  if (!root || camera.scale >= wholeStatementScale) return camera
   const left = Math.min(24, (width - root.width * readableScale) / 2)
-  return { scale: readableScale, x: left - root.x * readableScale, y: height / 2 - (root.y + root.height / 2) * readableScale }
+  const center = (area: Rect) => height / 2 - (area.y + area.height / 2) * readableScale
+  const both = linkedRoot && union([root, linkedRoot])
+  const origin = { scale: readableScale, x: left - root.x * readableScale }
+  if (linkedRoot && both && both.height * readableScale > height)
+    return { ...origin, y: center(root), linkedY: center(linkedRoot) }
+  return { ...origin, y: center(both ?? root) }
 }
 /** Reveal a selected operator, retaining a manual zoom when the operator already has a name. */
 export function revealOperator(camera: Camera, node: Rect, width: number, height: number, map?: Rect): Camera {
@@ -68,13 +83,13 @@ export function statementToOpen(layout: Pick<PlanLayout, 'nodes' | 'statements'>
  * statement of the other plan. The minimap (`map`, its place in the canvas) then shows the rest, and the target is beside it
  * where it would be under it and there is room to read it.
  */
-export function openingFit(bounds: Rect, target: StatementArea | undefined, width: number, height: number, map?: Rect): Camera {
+export function openingFit(bounds: Rect, target: StatementArea | undefined, width: number, height: number, map?: Rect): PlanCamera {
   const batch = fit(bounds, width, height)
   if (!target) return batch
   const shown = contains(viewport(batch, width, height), target)
-  const minimum = target.root ? readableScale : namedOperatorScale
+  const minimum = target.root ? wholeStatementScale : namedOperatorScale
   if (shown && batch.scale >= minimum) return batch
-  const alone = fitStatement(target, width, height)
+  const alone = openStatement(target, width, height)
   if (shown && alone.scale <= batch.scale) return batch
   if (!map || !intersects(map, { x: alone.x + target.x * alone.scale, y: alone.y + target.y * alone.scale, width: target.width * alone.scale, height: target.height * alone.scale })) return alone
   const beside = fit(target, map.x, height)

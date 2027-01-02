@@ -172,7 +172,12 @@ export class EditorAreaController implements EditorGroupHost, EditorPopoutWindow
       root,
       error => this.workbench.commands.reportError(error instanceof Error ? error.message : 'The editor could not move.'),
       () => false,
-      () => {},
+      unmoved => {
+        if (!unmoved || api.activePanel?.id !== unmoved || this.paneFor(windowId)?.api !== api) return
+        const active = root.ownerDocument.activeElement
+        if (active && root.contains(active) && active.matches('.dv-tab[data-document-tab]')
+          && active.querySelector('[data-tab-id]')?.getAttribute('data-tab-id') === unmoved) this.focusLater(root.ownerDocument)
+      },
       crossWindow,
       this.adapter.workspace
     )

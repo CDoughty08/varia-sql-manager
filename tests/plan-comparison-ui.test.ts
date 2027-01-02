@@ -6,7 +6,7 @@ import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import PlanComparison from '../src/renderer/src/plans/PlanComparison'
 import type { PlanNavigation, PlanViewerHandle, PlanViewerProps } from '../src/renderer/src/plans/PlanViewer'
-import type { Camera, PlanCamera, Rect } from '../src/renderer/src/plans/geometry'
+import { openingFit, viewport, type Camera, type PlanCamera, type StatementArea } from '../src/renderer/src/plans/geometry'
 import { PlanReservation } from '../src/renderer/src/plans/mounted-plans'
 import { PlanPreparationCache } from '../src/renderer/src/plans/preparation'
 import { PlanHistoryService } from '../src/renderer/src/plans/PlanHistoryService'
@@ -26,7 +26,7 @@ const viewers = vi.hoisted(() => ({
   renders: [0, 0] as [number, number],
   graphs: [true, true] as [boolean, boolean],
   /** Each statement's place in its graph, by id. */
-  areas: {} as Record<string, Rect>,
+  areas: {} as Record<string, StatementArea>,
   opened: [] as number[]
 }))
 vi.mock('../src/renderer/src/plans/PlanViewer', () => ({ default: (props: { pairedView?: PlanViewerProps['pairedView']; navigation?: PlanNavigation; identity: string; scope?: string; controllerRef?: Ref<PlanViewerHandle> }) => {
@@ -529,7 +529,26 @@ it('opens linked plans on the chosen pair in both, also one that only the side t
   // SET has no operators. The next pair is at another height in each plan, and both places are in the view.
   expect(list().selectedOptions[0].text).toContain('SET NOCOUNT ON')
   expect(target()).toEqual([{ x: 0, y: 60, width: 500, height: 320 }, { x: 0, y: 60, width: 500, height: 320 }])
-  await act(async () => viewers.navigation[0]!.cameraChanged!({ x: 1, y: 2, scale: 0.5, fitted: 'opening' }))
+  const roots = [90, 306].map(y => ({ x: 12, y, width: 192, height: 66 }))
+  viewers.areas['a:1'] = { ...viewers.areas['a:1'], width: 2_500, root: roots[0] }
+  viewers.areas['b:2'] = { ...viewers.areas['b:2'], width: 25_000, root: roots[1] }
+  for (const area of target()) {
+    const camera = openingFit(area!, area, 640, 300)
+    expect(camera.scale).toBeCloseTo(0.6)
+    const visible = viewport(camera, 640, 300)
+    for (const root of roots) {
+      expect(root.x).toBeGreaterThanOrEqual(visible.x)
+      expect(root.y).toBeGreaterThanOrEqual(visible.y)
+      expect(root.y + root.height).toBeLessThanOrEqual(visible.y + visible.height)
+    }
+  }
+  // When earlier statements push one root far below the other, centering their union would miss both.
+  viewers.areas['b:2'] = { ...viewers.areas['b:2'], y: 1530, root: { ...roots[1], y: 1560 } }
+  const anchor = target()[0]!
+  const opening = openingFit(anchor, anchor, 640, 300)
+  await act(async () => viewers.navigation[0]!.cameraChanged!({ ...opening, fitted: 'opening' }))
+  expect(opening.y + (roots[0].y + 33) * opening.scale).toBeCloseTo(150)
+  expect(viewers.cameras[1]!.y + (1560 + 33) * opening.scale).toBeCloseTo(150)
   viewers.opened = []
   // The other plan's graph can come later.
   await act(async () => viewers.navigation[1]!.layoutChanged!())

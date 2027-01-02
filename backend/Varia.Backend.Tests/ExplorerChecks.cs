@@ -412,6 +412,19 @@ internal static class ExplorerChecks
         var wrong = expected.Where(item => ExplorerErrors.Classify(item.Number, item.Class, item.Phase) != item.Code).Select(item => item.Number + " " + item.Phase).ToList();
         check(wrong.Count == 0, "SQL error numbers map to Object Explorer codes by phase: " + string.Join(", ", wrong));
         var notFound = ExplorerErrors.Create("NOT_FOUND", "dbo.Orders", "Sales");
+        var denied = ExplorerErrors.Create("PERMISSION_DENIED", "dbo.Orders", "Sales", 229);
+        var level = PeekSql.Level("table", new SqlRender(16), null, usedBy: true);
+        var dependencies = ExplorerErrors.DependencyRead(denied, "dbo.Orders", level);
+        check(dependencies is { Code: "PERMISSION_DENIED", Retryable: true }
+            && dependencies.Message.Contains("dependencies for dbo.Orders", StringComparison.Ordinal)
+            && dependencies.Message.Contains("SELECT on sys.sql_expression_dependencies", StringComparison.Ordinal)
+            && dependencies.Message.Contains("VIEW DEFINITION on the database", StringComparison.Ordinal)
+            && denied.Message == "You do not have permission to view dbo.Orders."
+            && ExplorerErrors.DependencyRead(notFound, "dbo.Orders", level) == notFound,
+            "A dependency permission failure names the catalog rights without changing ordinary denials or missing objects");
+        var synonym = PeekSql.Level("synonym", new SqlRender(16), null, usedBy: false);
+        check(!ExplorerErrors.DependencyRead(denied, "dbo.Synonym", synonym).Message.Contains("sys.sql_expression_dependencies", StringComparison.Ordinal),
+            "A listing that does not read the expression catalog does not request access to it");
         var sql = ExplorerErrors.Create("SQL_ERROR", "Tables", "Sales", 50000, new string('x', 600));
         var unavailable = ExplorerErrors.Create("DATABASE_UNAVAILABLE", "Tables", "Sales", 942, "Database 'Sales' cannot be opened because it is offline.");
         check(notFound is { Retryable: false, Action: "refreshParent", Message: "dbo.Orders no longer exists." } && sql.Message.StartsWith("Msg 50000: xxx") && sql.Message.Length == 512 && sql.Retryable

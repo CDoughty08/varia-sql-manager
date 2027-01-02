@@ -5,6 +5,7 @@ using System.Xml.Linq;
 using Varia.Ssis.Core;
 using Varia.Ssis.Core.Crypto;
 using Varia.Ssis.Core.Packaging;
+using Varia.Ssis.Core.Scripts;
 
 namespace Varia.Backend.SsisStudio;
 
@@ -668,29 +669,37 @@ internal sealed class DuplicatePackageHandler(SsisStudioWorkspaceState state) : 
         var newVersionGuid = "{" + Guid.NewGuid().ToString("D").ToUpperInvariant() + "}";
         var (decryptedXml, wasPasswordEncrypted) = SsisPackageCrudHelpers.ReadPackageXmlDecrypted(state, canonicalProjectDir, resolvedSrcPkg, password);
         var pkgDoc = SsisXml.Parse(decryptedXml);
-        if (pkgDoc.Root is not null)
-        {
-            pkgDoc.Root.SetAttributeValue(SsisNamespaces.Dts + "ObjectName", newBaseName);
-            pkgDoc.Root.SetAttributeValue(SsisNamespaces.Dts + "DTSID", newDtsId);
-            pkgDoc.Root.SetAttributeValue(SsisNamespaces.Dts + "VersionGUID", newVersionGuid);
-        }
-        var duplicatedXml = SsisXml.WriteCanonical(pkgDoc);
-        if ((encryptWithPassword || wasPasswordEncrypted) && !string.IsNullOrEmpty(password))
-        {
-            var level = SsisPackageCrudHelpers.ResolvePackageEncryptionLevel(project, encryptWithPassword, pkgDoc);
-            duplicatedXml = state.PasswordCrypto.EncryptPackageXml(duplicatedXml, password.AsSpan(), level);
-        }
-
-        PackageGraphMapper.WriteTextAtomic(canonicalProjectDir, resolvedDestPkg, duplicatedXml);
+        // The script editor looks beside the package, including for packages in subfolders.
+        var srcSidecar = VariaLayoutSerializer.GetSidecarContainedPath(canonicalProjectDir, resolvedSrcPkg);
+        var destSidecar = VariaLayoutSerializer.GetSidecarContainedPath(canonicalProjectDir, resolvedDestPkg);
+        if (File.Exists(destSidecar) || Directory.Exists(destSidecar))
+            throw new RequestException("ALREADY_EXISTS", $"A layout file already exists for '{newFileName}'. Choose a different package name.");
+        var srcSidecarText = SsisPackageCrudHelpers.TryReadBoundedSidecarText(canonicalProjectDir, srcSidecar);
+        var createdFolders = new List<string>();
+        var createdPackage = false;
         string? createdSidecarPath = null;
         try
         {
-            var srcSidecar = SsisPackageCrudHelpers.ResolveSidecarPath(canonicalProjectDir, srcRel);
-            var srcSidecarText = SsisPackageCrudHelpers.TryReadBoundedSidecarText(canonicalProjectDir, srcSidecar);
-            if (srcSidecarText is not null)
+            var sidecar = ExternalizedScriptStore.CopyPackageScripts(canonicalRoot, pkgDoc,
+                srcSidecarText is null ? null : VariaLayoutSerializer.ParseJson(srcSidecarText),
+                newBaseName, project.TargetServerVersion, createdFolders, token);
+            if (pkgDoc.Root is not null)
             {
-                var destSidecar = SsisPackageCrudHelpers.ResolveSidecarPath(canonicalProjectDir, newRel);
-                var sidecar = VariaLayoutSerializer.ParseJson(srcSidecarText);
+                pkgDoc.Root.SetAttributeValue(SsisNamespaces.Dts + "ObjectName", newBaseName);
+                pkgDoc.Root.SetAttributeValue(SsisNamespaces.Dts + "DTSID", newDtsId);
+                pkgDoc.Root.SetAttributeValue(SsisNamespaces.Dts + "VersionGUID", newVersionGuid);
+            }
+            var duplicatedXml = SsisXml.WriteCanonical(pkgDoc);
+            if ((encryptWithPassword || wasPasswordEncrypted) && !string.IsNullOrEmpty(password))
+            {
+                var level = SsisPackageCrudHelpers.ResolvePackageEncryptionLevel(project, encryptWithPassword, pkgDoc);
+                duplicatedXml = state.PasswordCrypto.EncryptPackageXml(duplicatedXml, password.AsSpan(), level);
+            }
+            token.ThrowIfCancellationRequested();
+            PackageGraphMapper.WriteTextAtomic(canonicalProjectDir, resolvedDestPkg, duplicatedXml);
+            createdPackage = true;
+            if (sidecar is not null)
+            {
                 sidecar.PackageName = newBaseName;
                 PackageGraphMapper.WriteTextAtomic(canonicalProjectDir, destSidecar, VariaLayoutSerializer.WriteJson(sidecar));
                 createdSidecarPath = destSidecar;
@@ -707,7 +716,11 @@ internal sealed class DuplicatePackageHandler(SsisStudioWorkspaceState state) : 
         }
         catch
         {
-            try { if (File.Exists(resolvedDestPkg)) File.Delete(resolvedDestPkg); } catch { }
+            try { if (createdPackage && File.Exists(resolvedDestPkg)) File.Delete(resolvedDestPkg); } catch { }
+            foreach (var folder in createdFolders)
+            {
+                try { Directory.Delete(SsisPathGuard.ResolveContainedPath(canonicalRoot, folder), recursive: true); } catch { }
+            }
             if (createdSidecarPath is not null)
             {
                 try { if (File.Exists(createdSidecarPath)) File.Delete(createdSidecarPath); } catch { }

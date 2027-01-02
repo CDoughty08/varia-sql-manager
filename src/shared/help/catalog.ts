@@ -22,7 +22,7 @@ export const guideCatalog = {
     title: 'Connect to SQL Server', summary: 'Choose a server and sign-in method, then find your databases.',
     keywords: ['connection', 'authentication', 'login', 'password', 'Entra', 'TLS', 'pins', 'pinned', 'favorites', 'folders', 'connection folders'],
     sections: [{ id: 'prepare', title: 'Before you connect' }, { id: 'sign-in', title: 'Choose your sign-in' }, { id: 'next', title: 'Connect and explore' }, { id: 'trouble', title: 'If connecting fails' }],
-    related: ['run-query', 'bigquery'], commands: [{ id: 'connection.connect', context: 'workbench' }, { id: 'connection.reconnect', context: 'workbench' }, { id: 'connection.removeFromExplorer', context: 'workbench' }, { id: 'explorer.groupConnectionsByFolder', context: 'workbench' }, { id: 'explorer.pinObject', context: 'workbench' }, { id: 'explorer.unpinObject', context: 'workbench' }, { id: 'explorer.clearPinnedObjects', context: 'workbench' }], settings: ['environment.connections.autoReconnect', 'objectExplorer.search.saveIndex', 'objectExplorer.groupConnectionsByFolder'], gestures: [],
+    related: ['run-query', 'bigquery'], commands: [{ id: 'connection.connect', context: 'workbench' }, { id: 'connection.reconnect', context: 'workbench' }, { id: 'connection.reconnectAll', context: 'workbench' }, { id: 'connection.removeFromExplorer', context: 'workbench' }, { id: 'explorer.groupConnectionsByFolder', context: 'workbench' }, { id: 'explorer.pinObject', context: 'workbench' }, { id: 'explorer.unpinObject', context: 'workbench' }, { id: 'explorer.clearPinnedObjects', context: 'workbench' }, { id: 'explorer.viewDependencies', context: 'workbench' }], settings: ['environment.connections.autoReconnect', 'objectExplorer.search.saveIndex', 'objectExplorer.groupConnectionsByFolder'], gestures: [],
     sourceAreas: ['src/renderer/src/ConnectDialog.tsx', 'src/renderer/src/search/', 'backend/Varia.Backend/Search/', 'src/renderer/src/explorer/', 'src/renderer/src/services/connections.ts', 'src/shared/auth.ts', 'src/renderer/src/services/startup-reconnect.ts', 'src/shared/explorer/pins.ts', 'src/shared/connection-folders.ts', 'src/main/explorer-pins-store.ts', 'src/main/connection-folders-store.ts']
   },
   bigquery: {
@@ -72,7 +72,8 @@ export const guideCatalog = {
       { id: 'editor.nextQueryTrace', context: 'queryEditor' },
       { id: 'editor.previousQueryTrace', context: 'queryEditor' },
       { id: 'editor.returnQueryTrace', context: 'queryEditor' },
-      { id: 'editor.clearQueryTrace', context: 'queryEditor' }
+      { id: 'editor.clearQueryTrace', context: 'queryEditor' },
+      { id: 'developer.reloadWindow', context: 'workbench' }
     ],
     settings: ['textEditor.queryHints.enabled', 'textEditor.queryHints.outputType.mode', 'textEditor.queryHints.nullability.mode',
       'textEditor.queryHints.appearance.hideEditing', 'textEditor.queryHints.typingPause',

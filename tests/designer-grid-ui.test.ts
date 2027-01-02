@@ -66,6 +66,13 @@ describe('Table Designer UI fixes (H6b, M21, M22, M25, P12)', () => {
     return { fixture, id, state: () => fixture.designers.get(id)! }
   }
 
+  it('keeps the server and database in the designer location even when the tab is narrow', async () => {
+    const { state } = await mountDesigner(['Id'])
+    const path = host.querySelector('nav[aria-label="Location"]')
+    expect(path?.textContent).toContain(state().server)
+    expect(path?.textContent).toContain(state().database)
+  })
+
   function setInputValue(input: HTMLInputElement, value: string) {
     const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
     setter.call(input, value)
@@ -128,13 +135,13 @@ describe('Table Designer UI fixes (H6b, M21, M22, M25, P12)', () => {
     expect([shown(), state().error]).toEqual([[], undefined])
   })
 
-  it('shows a running save, Stop and why a created table is read-only on the toolbar, with nothing added above the grid', async () => {
+  it('keeps the location header and grid in place while the toolbar shows save progress, Stop and read-only status', async () => {
     const { fixture, id } = await mountDesigner(['Id'])
     const parts = () => [...host.querySelector('.table-designer')!.children].map(element => element.className)
     const toolbar = host.querySelector('.table-designer-toolbar')!
     const button = (text: string) => [...toolbar.querySelectorAll('button')].find(item => item.textContent === text)
     const status = toolbar.querySelector('[role="status"]')!
-    const still = ['table-designer-toolbar', 'table-designer-main']
+    const still = ['document-header', 'table-designer-toolbar', 'table-designer-main']
     expect([parts(), status.textContent, button('Stop')]).toEqual([still, '', undefined])
     let answer!: (reply: Awaited<ReturnType<typeof fixture.api.executeObjectAction>>) => void
     fixture.api.executeObjectAction.mockReturnValueOnce(new Promise(resolve => { answer = resolve }))

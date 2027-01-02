@@ -97,7 +97,7 @@ export default function QueryStatusBar({ tab, connection, versions, variant = 's
   const { settings, queries, results, targets, connections: connectionService } = useWorkbench()
   const rememberedTargets = useServiceSnapshot(targets)
   const allConnections = useServiceSnapshot(connectionService)
-  const presentation = queryConnectionPresentation(tab, connection, rememberedTargets.find(target => target.id === tab.targetId))
+  const presentation = queryConnectionPresentation(tab, connection, rememberedTargets.find(target => target.id === tab.targetId), allConnections)
   const values = useServiceSnapshot(settings).values
   const query = useServiceSnapshot(queries)[tab.id]
   // One that was sent and is not seen running yet leaves what the bar said before it, also where that was what it waited for.
@@ -161,7 +161,7 @@ export default function QueryStatusBar({ tab, connection, versions, variant = 's
     })
   } else {
     const session = liveQuerySession(query, presentation.disconnected ? undefined : connection)
-    const statusConnection = presentation.server ? { ...connection, server: presentation.server, displayName: presentation.displayName, disconnected: presentation.disconnected } : undefined
+    const statusConnection = presentation.server ? { ...connection, server: presentation.server, displayName: presentation.shortLabel, disconnected: presentation.disconnected } : undefined
     // A BigQuery session's own default project or dataset is what applies, so the Dataset segment says that (Session defaults).
     const billing = connection?.options?.provider === 'bigquery' ? connection.options.project : undefined
     const override = connection?.providerId === 'bigquery' && !presentation.disconnected && !runsFresh(tab, values['queryExecution.bigQuery.queryMode']) ? datasetOverride(liveBigQuerySession(query, connection), billing, tab.database) : undefined

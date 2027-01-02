@@ -441,12 +441,21 @@ export function ssisContribution({ commands, explorer, ssisProperties, ssisCatal
             if (pair) {
               return [{ id: `pair:${pair[0]}:${pair[1]}`, label: `Compare Execution #${pair[0]} vs #${pair[1]}`, description: 'Baseline vs Target', icon: 'git-compare' }]
             }
-            const parsed = /^\d+$/.test(trimmed) ? Number.parseInt(trimmed, 10) : NaN
-            if (isExecutionId(parsed) && parsed !== excludeId && !loadedItems.some(item => item.id === String(parsed))) {
-              return [{ id: String(parsed), label: `Execution #${parsed}`, description: 'Enter execution ID directly', icon: 'git-compare' }]
-            }
-            return []
+            if (!/^\d+$/.test(trimmed)) return []
+            const parsed = Number.parseInt(trimmed, 10)
+            if (!isExecutionId(parsed) || parsed === excludeId) return []
+            const id = String(parsed)
+            const exact = loadedItems.find(item => item.id === id)
+            return [
+              exact ?? { id, label: `Execution #${id}`, description: 'Enter execution ID directly', icon: 'git-compare' },
+              ...loadedItems.filter(item => item.id !== id && item.id.includes(trimmed))
+            ]
           }
+
+          const answer = (raw: string) => quickInput.setAnswer({
+            items: manualItemsFor(raw), busy: loading,
+            replaceItems: /^\d+$/.test(raw.trim()) || excludeId === undefined && !!parsePair(raw)
+          })
 
           const items: readonly QuickPickItem[] | ((signal: AbortSignal) => Promise<readonly QuickPickItem[]>) = loadRuns
             ? async (signal: AbortSignal) => {
@@ -454,7 +463,7 @@ export function ssisContribution({ commands, explorer, ssisProperties, ssisCatal
                   if (!loading) return
                   loading = false
                   if (pickerOpen && typeof quickInput.setAnswer === 'function') {
-                    quickInput.setAnswer({ items: manualItemsFor(latestQuery), busy: false })
+                    answer(latestQuery)
                   }
                 }
                 signal.addEventListener('abort', clearBusy, { once: true })
@@ -482,7 +491,7 @@ export function ssisContribution({ commands, explorer, ssisProperties, ssisCatal
             items,
             onDidChangeValue: raw => {
               latestQuery = raw
-              quickInput.setAnswer({ items: manualItemsFor(raw), ...(loading ? { busy: true } : {}) })
+              answer(raw)
             },
             onDidHide: () => {
               pickerOpen = false

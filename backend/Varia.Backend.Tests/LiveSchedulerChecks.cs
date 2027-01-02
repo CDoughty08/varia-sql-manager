@@ -427,6 +427,30 @@ internal static class LiveSchedulerChecks
             check(late.Probes.All(probe => probe.DueAt == 1249) && early.Probes[0].DueAt == 1000, "a subscription starts within a random quarter of its first second, one phase for all its probes, so they share ticks");
         }
 
+        // Recent Expensive Queries has a complete initial list and a costlier cache read.
+        foreach (var period in new[] { 15_000, 30_000, 60_000 })
+        {
+            var catalog = LiveCatalog.Current;
+            var probe = new LiveProbeState(catalog.Probes["activity.queries"], period);
+            var context = new RequestContext(1, "live.subscribe", RequestLane.Live, 0, Credit, sendCreditedEvent: (_, _) => 10);
+            using var queries = new LiveSubscription(Guid.NewGuid().ToString(), Guid.NewGuid().ToString(), "server:X",
+                catalog.Sources["activity"], [probe], sql, context, catalog.Limits, () => 0);
+            queries.Opened([], 0);
+            foreach (var at in new[] { 0, 100_000 })
+            {
+                if (at > 0)
+                {
+                    queries.SetPaused(true, at - 1);
+                    queries.SetPaused(false, at);
+                }
+                var taken = at + (period == 30_000 ? 29_000 : 0);
+                var initial = queries.TakeDue(taken);
+                queries.Complete(initial, Echo(initial), taken + 10);
+                check(initial.Count == 1 && queries.TakeDue(taken + 1000).Count == 0 && queries.TakeDue(taken + period - 1).Count == 0
+                    && queries.TakeDue(taken + period).Count == 1, "Recent Expensive Queries keeps its opening and resumed rows for " + period + " ms");
+            }
+        }
+
         // Fixed rate, the quick second sample, and late slots skipped rather than replayed.
         using (var subscription = Subscription(sql, () => 0, ("fx.b", 2000)))
         {
