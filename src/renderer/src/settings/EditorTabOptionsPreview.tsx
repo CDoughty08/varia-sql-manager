@@ -432,6 +432,7 @@ export default function EditorTabOptionsPreview({
         </div>
       </div>
       <RadioCards
+        id={controlId('textEditor.editorTab.activeTabEmphasis')}
         label="Active Tab Emphasis Style"
         className="tab-style-gallery"
         value={presentation.styleId}

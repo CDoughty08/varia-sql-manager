@@ -189,8 +189,10 @@ export function keptSession(documents: Pick<DocumentService, 'getSnapshot' | 'ge
     if (isKeptCustomKind(document.kind)) {
       const targetId = document.targetId && targetIds.has(document.targetId) ? document.targetId : undefined
       if (!document.dirty || !targetId || documents.closeRefusal?.(document.id)) continue
+      const copy = recoveryId?.(document.id)
       const meta: SessionDocumentWrite = {
         name: document.name.slice(0, sessionLimits.nameChars), kind: document.kind, eol: 'lf', dirty: true,
+        ...copy ? { recoveryId: copy } : {},
         ...document.pinned ? { pinned: true } : {},
         targetId, attachWanted: true, database: document.database.slice(0, sessionLimits.databaseChars)
       }
@@ -402,7 +404,7 @@ export async function restoreSession({ api, documents, files, groups, connection
             let id: string
             try { id = documents.reopenKept(document.kind, { name: document.name, state: document.text, targetId: document.targetId, database: document.database }).id } catch { problems.push(text.unreadable(document.name)); continue }
             if (document.pinned) documents.setPinned(id, true)
-            if (document.recoveryId) resumeRecovery?.(id, document.recoveryId)
+            if (document.recoveryId) resumeRecovery?.(id, document.recoveryId, document.recoveryState)
             opened++
             ids[index] = id
             if (index === restored.activeIndex) active = id

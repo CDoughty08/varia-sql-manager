@@ -29,9 +29,11 @@ import {
 } from '../../shared/ssis-studio/blueprints.ts'
 import { isPathContained, SsisPathViolationError } from '../ssis-workspace-registry'
 import type { SsisStudioSessionService } from './session'
+import { withPasswordRemovalConfirmation } from './connections'
 import { asFailure } from './failure'
 
 export interface SsisStudioBlueprintsIpcDeps {
+  readonly confirmPasswordRemoval?: (names: string) => Promise<boolean>
   readonly ipcMain: Pick<IpcMain, 'handle'>
   readonly trusted: (event: IpcMainInvokeEvent) => boolean
   readonly session: SsisStudioSessionService
@@ -425,7 +427,8 @@ export async function previewSsisBlueprintReapply(
 
 export async function reapplySsisBlueprint(
   session: SsisStudioSessionService,
-  input: SsisBlueprintReapplyInput
+  input: SsisBlueprintReapplyInput,
+  confirmedPasswordRemoval?: string
 ): Promise<SsisBlueprintReapplyResult> {
   const target = session.resolvePackageTarget(input.packageId)
   const effectiveRoot = await resolveEffectiveBlueprintRoot(session, target)
@@ -442,6 +445,7 @@ export async function reapplySsisBlueprint(
   }
 
   const result = await session.invokeBackend('ssisStudio.blueprints.reapply', {
+    ...(confirmedPasswordRemoval ? { confirmedPasswordRemoval } : {}),
     rootPath: effectiveRoot,
     packagePath: target.canonicalPath,
     instanceId: input.instanceId,
@@ -522,6 +526,6 @@ export function registerSsisStudioBlueprintsIpc(deps: SsisStudioBlueprintsIpcDep
 
   register('varia:ssis-studio-blueprints-reapply', async arg => {
     const input = ssisBlueprintReapplySchema.parse(arg)
-    return reapplySsisBlueprint(session, input)
+    return withPasswordRemovalConfirmation(deps.confirmPasswordRemoval, names => reapplySsisBlueprint(session, input, names))
   }, 'Could not re-apply SSIS blueprint.')
 }

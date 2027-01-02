@@ -1918,7 +1918,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     const live = liveConnectionOn(this.options.connections, this.options.targetIdOf, kept.targetId)
     const server = live ? (live.displayName || live.server) : value.server
     const login = live ? live.login : value.login
-    const document = this.options.documents.openKeptCustom('agentJob', agentJobTabName(value.target.kind === 'agentJob' ? value.target.name : undefined), kept.database ?? 'msdb', kept.targetId)
+    const document = this.options.documents.openKeptCustom('agentJob', agentJobTabName(value.target.kind === 'agentJob' ? value.target.name : undefined), kept.database ?? 'msdb', kept.targetId, kept.replaceId)
     if (kept.targetId) this.targetBindings.bindTarget(document.id, kept.targetId)
     this.put({
       id: document.id, target: value.target, server, ...login ? { login } : {}, phase: 'ready', model, draft, revision: 1, edits: 0, changes: 0, restored: true,

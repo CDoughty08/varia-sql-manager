@@ -15,7 +15,7 @@ import { isKeptCustomKind, keptCustomKinds, keptCustomMaxChars, type KeptCustomK
 const fits = (value: { kind: DocumentKind | KeptCustomKind; text: string }) => value.text.length <= (isKeptCustomKind(value.kind) ? keptCustomMaxChars(value.kind) : fileKinds[value.kind].maxChars)
 /** A kept custom document's copy (Agent document or Table Designer) is its state: never a file, a provider or a job key. */
 const customShaped = (value: { kind: string; fileId?: string; path?: string; fileSha256?: string; provider?: string; jobKey?: string; targetId?: string; target?: unknown; multiMode?: string; multiTargets?: readonly unknown[]; crossView?: string }) => !isKeptCustomKind(value.kind)
-  ? (value.targetId === undefined && value.target === undefined)
+  ? (value.target === undefined && (value.targetId === undefined || (value.kind === 'sql' && !value.multiMode)))
   : ((!value.target || value.targetId !== undefined) && value.fileId === undefined && value.path === undefined && value.fileSha256 === undefined && value.provider === undefined && value.jobKey === undefined && value.multiMode === undefined && value.multiTargets === undefined && value.crossView === undefined)
 const keptKind = z.enum([...documentKinds, ...keptCustomKinds])
 const eol = z.enum(['crlf', 'lf'])
@@ -78,6 +78,12 @@ function matchesSession(record: RecoveryRecord, document: RestoredDocument): boo
   if (record.kind !== document.kind || record.name !== document.name || record.path !== document.file?.path
     || record.text !== document.text || record.eol !== document.eol || record.jobKey !== document.jobKey
     || (record.provider ?? 'sqlserver') !== (document.provider ?? 'sqlserver') || record.multiMode !== document.multiMode) return false
+  if (isKeptCustomKind(document.kind)) return record.targetId === document.targetId && record.database === document.database
+  // A deliberately disconnected tab keeps the workspace association but its recovery
+  // copy must not authorize retaining a live connection from an earlier session.
+  if (record.targetId !== (document.attachWanted === false ? undefined : document.targetId)) return false
+  if (record.kind === 'sql' && !record.multiMode && record.server
+    && (record.server !== document.server || (record.database ?? '') !== (document.database ?? ''))) return false
   const targets = record.multiTargets ?? []
   return targets.length === (document.multiTargets?.length ?? 0) && targets.every((target, index) => {
     const other = document.multiTargets?.[index]

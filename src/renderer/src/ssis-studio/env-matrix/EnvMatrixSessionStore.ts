@@ -17,6 +17,9 @@ export interface EnvMatrixQueuedCellSync {
   readonly cell: SsisMultiServerCellView
   readonly actionKind: 'createVariable' | 'setVariableValue' | 'bindParameterToEnvVar'
   readonly draftValue: string
+  /** Only an explicit edit may sync an empty String, never a missing design value. */
+  readonly draftEdited?: boolean
+  readonly selectedAutomatically?: boolean
 }
 
 export interface EnvMatrixSession {
@@ -148,8 +151,8 @@ export class EnvMatrixSessionStore implements Disposable {
     const nextQueued: Record<string, EnvMatrixQueuedCellSync> = { ...session.queuedMap }
     for (const [key, value] of session.draftOverrides.entries()) {
       const existing = nextQueued[key]
-      if (existing && !isCellSensitive(existing.cell) && existing.draftValue !== value) {
-        nextQueued[key] = { ...existing, draftValue: value }
+      if (existing && !isCellSensitive(existing.cell) && (existing.draftValue !== value || !existing.draftEdited)) {
+        nextQueued[key] = { ...existing, draftValue: value, draftEdited: true }
         changed = true
       }
     }

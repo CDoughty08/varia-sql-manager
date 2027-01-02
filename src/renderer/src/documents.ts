@@ -18,6 +18,8 @@ export interface MultiDocumentTarget {
 
 export interface QueryDocument {
   readonly id: string
+  /** Replace a recovered draft's mounted controls without moving its tab or changing the tab ID. */
+  readonly draftGeneration?: number
   readonly name: string
   readonly dirty: boolean
   readonly pinned?: boolean

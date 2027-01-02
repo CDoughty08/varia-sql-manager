@@ -1,4 +1,5 @@
 import type { VariaApi } from '../../../shared/contracts'
+import { isGestureId, type GestureId } from '../../../shared/commands/gestures'
 import { defaultSettings, settingDefs, type BooleanSettingKey, type SettingKey, type SettingsValues, type SettingValue } from '../../../shared/settings/catalog'
 import { guardedSettingsPatchSchema, SettingsConflictError, settingsPatchSchema, settingsStateSchema, type SettingsExpected, type SettingsPatch, type SettingsState } from '../../../shared/settings/schema'
 import { onUnexpectedError } from '../core/errors'
@@ -15,7 +16,7 @@ export interface SettingsSnapshot {
   readonly warning?: string
 }
 export type SettingsApi = Pick<VariaApi, 'getSettings' | 'updateSettings' | 'onSettingsChanged'>
-export interface OptionsDialogState { readonly open: boolean; readonly page?: string; readonly setting?: SettingKey }
+export interface OptionsDialogState { readonly open: boolean; readonly page?: string; readonly setting?: SettingKey; readonly gesture?: GestureId }
 type Report = (message: string, kind: 'error' | 'warning') => void
 
 class DialogStore extends SnapshotStore<OptionsDialogState> {
@@ -111,13 +112,15 @@ export class SettingsService extends SnapshotStore<SettingsSnapshot> implements 
     if (this.disposed) return
     const current = this.getSnapshot()
     const parsed = value === undefined ? undefined : settingsStateSchema.safeParse(value)
+    const warning = parsed?.success && parsed.data.revision >= current.revision ? parsed.data.warning : undefined
     const state = parsed?.success && parsed.data.revision > current.revision ? parsed.data : undefined
     if (state) this.stored = Object.freeze(state.values)
     const values = this.session.size ? { ...this.stored, ...Object.fromEntries(this.session) } as SettingsValues : this.stored
-    const next = { ...current, ...extra, values, revision: state?.revision ?? current.revision }
+    const next = { ...current, ...extra, ...warning ? { warning } : {}, values, revision: state?.revision ?? current.revision }
     const changed = next.revision !== current.revision || next.loaded !== current.loaded || next.warning !== current.warning
       || Object.keys(values).some(key => values[key as SettingKey] !== current.values[key as SettingKey])
     if (changed) this.publish(next)
+    if (warning) this.notify(warning, 'warning')
   }
   /** Saves a patch through main and publishes main's answer; throws main's error, leaving the snapshot as it was. */
   async update(patch: SettingsPatch, expected?: SettingsExpected): Promise<void> {
@@ -179,7 +182,11 @@ export class SettingsService extends SnapshotStore<SettingsSnapshot> implements 
 
   /** Opens Options on `page`, else the page last shown in this session, else Environment › General; with a known `setting`,
    *  on that setting's page with its control focused. */
-  openDialog(page?: string, setting?: string): void {
+  openDialog(page?: string, setting?: string, gesture?: GestureId): void {
+    if (isGestureId(gesture)) {
+      this.dialogStore.set({ open: true, page: 'environment.shortcuts', gesture })
+      return
+    }
     const def = setting === undefined ? undefined : settingDefs.find(candidate => candidate.key === setting)
     this.dialogStore.set(def ? { open: true, page: def.page, setting: def.key as SettingKey } : { open: true, page: page ?? this.lastPage ?? 'environment.general' })
   }

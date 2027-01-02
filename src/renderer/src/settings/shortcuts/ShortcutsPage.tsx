@@ -48,7 +48,7 @@ interface Props {
   readonly onOpenPage?: (page: string) => void
   /** Says in the dialog's footer what an action here did. */
   readonly onStatus?: (text: string) => void
-  /** Switches to the Mouse view, scrolls this clashing gesture's row into view and focuses it, then says so: a request holds once. */
+  /** Reveal a gesture requested by a guide or a shortcut conflict once, then acknowledge it. */
   readonly revealGesture?: string
   readonly onGestureRevealed?: () => void
   /** Floating save/conflict alert anchored inside the Shortcuts page so it never shifts the table or depends on rail width. */
@@ -117,7 +117,7 @@ export default function ShortcutsPage({ draft, stored, onChange, platform, files
     }
     onGestureRevealed?.()
     // The control, not its row: in a low window a row is taller than the room above the message.
-    const control = row?.querySelector<HTMLElement>('select') ?? row
+    const control = row?.querySelector<HTMLElement>('select:not(:disabled), button.mouse-link') ?? row
     control?.scrollIntoView?.({ block: 'center' })
     control?.focus({ preventScroll: true })
   }, [revealGesture, onGestureRevealed, view, query])

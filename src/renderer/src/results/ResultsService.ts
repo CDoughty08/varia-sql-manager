@@ -917,6 +917,8 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
         if (this.runs.get(tabId) === run && run.status === 'running') onSession?.(event)
       } else if (event.type === 'query.job') {
         if (this.runs.get(tabId) === run && run.status === 'running') o.onJob?.(event)
+      } else if (event.type === 'query.stopping') {
+        if (this.runs.get(tabId) === run && run.status === 'running') o.onStopping?.(event)
       } else if (event.type === 'multiQuery.targetState') {
         if (this.runs.get(tabId) === run && run.status === 'running') {
           this.updateMultiTargetState(tabId, queryId, event)
@@ -2364,9 +2366,13 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
         this.notify(tabId, sentence, current)
         return undefined
       }
+      const variant = format === 'sqlInsert' && options?.dialect !== 'bigquery' && set.descriptor.columns.some((column, i) =>
+        column.dataType.toLowerCase() === 'sql_variant' && !isHiddenColumn(column)
+          && parts.some(part => part.columns.some(([first, last]) => first <= i && i <= last)))
       const sentence = `Copied ${formatCount(rows)} ${plural(rows, 'row')}${turned ? ' as columns' : ''}${partial ? '; the query is still running.' : '.'}${truncatedClause(truncatedCells)}${cappedClause(capped)}`
+        + (variant ? ' Non-NULL sql_variant values are copied as text and lose their original types.' : '')
       // Values cut where they were stored are copied cut, and rows past those drawn are left out: that is shown, not only read out.
-      if (truncatedCells > 0 || capped > 0) this.notify(tabId, sentence, current)
+      if (variant || truncatedCells > 0 || capped > 0) this.notify(tabId, sentence, current)
       else this.announce(tabId, sentence, false, current)
       return undefined
     }
