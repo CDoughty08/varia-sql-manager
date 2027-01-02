@@ -276,6 +276,7 @@ internal static class ColumnProfiler
         private readonly Basis basis;
         private readonly (CompareInfo Info, CompareOptions Options)? culture;
         private readonly bool wordSort;
+        private readonly ViewSorter.TextOrder textOrder;
         private readonly bool legacyBinary;
         private readonly Encoding? binaryText;
         private readonly bool trim;
@@ -310,6 +311,7 @@ internal static class ColumnProfiler
             legacyBinary = ViewSorter.UseLegacyBinarySort(meta);
             binaryText = kind == ViewSorter.Kind.Collated ? ViewSorter.BinaryTextEncoding(meta) : null;
             wordSort = kind == ViewSorter.Kind.Collated && ViewSorter.UseWordSort(meta);
+            textOrder = ViewSorter.OrderFor(meta);
             if (kind == ViewSorter.Kind.Collated && ViewSorter.Culture(meta.Collation) is { } resolved)
                 culture = (resolved.Info, wordSort ? resolved.Options : resolved.Options | CompareOptions.StringSort);
             trim = meta.Collation is not null;
@@ -497,7 +499,7 @@ internal static class ColumnProfiler
                     }
                     var text = chars.AsSpan(0, Encoding.UTF8.GetChars(trimmed, chars));
                     // Asked for once; a longer key than the buffer grows it, charged as any growth is.
-                    var written = ViewSorter.WriteCollatedSortKey(compare.Info, compare.Options, wordSort, text, ref stripped, ref key, grown => charges.Add(grown));
+                    var written = ViewSorter.WriteCollatedSortKey(compare.Info, compare.Options, wordSort, text, ref stripped, ref key, textOrder, grown => charges.Add(grown));
                     return key.AsSpan(0, written);
                 }
                 default:

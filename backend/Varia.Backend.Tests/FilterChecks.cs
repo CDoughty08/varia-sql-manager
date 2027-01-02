@@ -87,12 +87,11 @@ internal static class FilterChecks
     private static void Filtering(Action<bool, string> check)
     {
         var store = new ResultStore(1L << 30, 1L << 29);
-        if (OperatingSystem.IsWindows())
-        {
-            var powers = Fill(store, [["0", "m2", "a", "1"], ["1", "m²", "b", "2"], ["2", "M2 ", "c", "3"]]);
-            check(Show(Build(powers, [], Cells(FilterOp.In, 1, null, (0, 1))).Order) == "0,2",
-                "UI-729: Windows Filter for Selected Values keeps case and space variants of m2, excluding m²");
-        }
+        var sqlCiAs = new ResultCollation(1033, 52, 1252, false, 1 | 8 | 16);
+        var powers = Fill(store, [["m2"], ["m²"], ["M2  "]], [new("unit", "varchar", "text", Collation: sqlCiAs)]);
+        check(Show(Build(powers, [], Cells(FilterOp.In, 0, null, (0, 1))).Order) == "0,2"
+            && Show(Build(powers, [], Cells(FilterOp.In, 0, null, (1, 1))).Order) == "1",
+            "UI-729: SQL_Latin1_General_CP1_CI_AS varchar Filter for Selected Values keeps case and space variants of m2 separate from m²");
         var set = Fill(store, Rows);
         var (inCi, resolved) = Build(set, [], Cells(FilterOp.In, 1, null, (0, 1)));
         check(Show(inCi) == "0,2,5" && resolved[0] is { Cells: null, Nulls: false, Rows: [0] },

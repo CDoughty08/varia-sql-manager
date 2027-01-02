@@ -12,8 +12,29 @@ internal static partial class ViewSorter
     private static extern int LCMapStringEx(string locale, uint flags, in ushort source, int sourceLength,
         ref byte destination, int destinationBytes, nint version, nint reserved, nint sortHandle);
 
+    // The original Latin1_General collation distinguishes soft hyphens and squared units where
+    // modern NLS (and Latin1_General_100) can fold them. Break only such ties, after NLS's null
+    // terminator. Use the key of the preceding segment for position, so equal spellings of different
+    // lengths (such as ss and ß) stay equal. Each segment is processed at most once more.
+    private static int LegacyDistinctions(CompareInfo info, CompareOptions options, ReadOnlySpan<char> text,
+        ref byte[] buffer, int end, Action<int>? growing)
+    {
+        var start = 0;
+        for (var i = 0; i < text.Length; i++)
+        {
+            var ch = text[i];
+            if (ch != '\u00ad' && ch is not (>= '\u3380' and <= '\u33df')) continue;
+            if (buffer.Length - end < 2) GrowKey(ref buffer, checked(end + 2), growing);
+            buffer[end++] = (byte)(ch >> 8);
+            buffer[end++] = (byte)ch;
+            end += WindowsSortKey(info, options, text[start..i], ref buffer, growing, end);
+            start = i + 1;
+        }
+        return end;
+    }
+
     private static int WindowsSortKey(CompareInfo info, CompareOptions options, ReadOnlySpan<char> text,
-        ref byte[] buffer, Action<int>? growing)
+        ref byte[] buffer, Action<int>? growing, int offset = 0)
     {
         uint flags = 0x00000400 | 0x08000000; // LCMAP_SORTKEY | NORM_LINGUISTIC_CASING
         if ((options & CompareOptions.IgnoreCase) != 0) flags |= 0x1;
@@ -27,18 +48,16 @@ internal static partial class ViewSorter
         var length = text.IsEmpty ? -1 : text.Length;
         if (text.IsEmpty) text = "\0";
         ref var source = ref MemoryMarshal.GetReference(MemoryMarshal.Cast<char, ushort>(text));
-        if (buffer.Length > 0)
+        if (buffer.Length > offset)
         {
-            var written = LCMapStringEx(info.Name, flags, in source, length, ref buffer[0], buffer.Length, 0, 0, 0);
+            var written = LCMapStringEx(info.Name, flags, in source, length, ref buffer[offset], buffer.Length - offset, 0, 0, 0);
             if (written > 0) return written;
         }
         byte unused = 0;
         var needed = LCMapStringEx(info.Name, flags, in source, length, ref unused, 0, 0, 0, 0);
         if (needed == 0) throw new Win32Exception(Marshal.GetLastPInvokeError());
-        var grown = Math.Max(needed, 2 * buffer.Length);
-        growing?.Invoke(grown - buffer.Length);
-        buffer = new byte[grown];
-        var result = LCMapStringEx(info.Name, flags, in source, length, ref buffer[0], buffer.Length, 0, 0, 0);
+        GrowKey(ref buffer, checked(needed + offset), growing);
+        var result = LCMapStringEx(info.Name, flags, in source, length, ref buffer[offset], buffer.Length - offset, 0, 0, 0);
         if (result == 0) throw new Win32Exception(Marshal.GetLastPInvokeError());
         return result;
     }

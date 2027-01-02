@@ -22,6 +22,9 @@ internal static partial class DiffChecks
     public static void Run(Action<bool, string> check)
     {
         Keyed(check);
+        SqlTextDifferences(check, "varchar", "~0:0 ~1:1 ~2:2 ~3:3", 0);
+        if (OperatingSystem.IsWindows())
+            SqlTextDifferences(check, "nvarchar", "=0:0 ~1:1 =2:2 =3:3", 3);
         WholeRows(check);
         Context(check);
         CellMemory(check);
@@ -305,18 +308,36 @@ internal static partial class DiffChecks
         check(bytes is [20, 20, 18], "a diff row's bytes are its shared values' (the source row's), without the marker, row numbers and tone: " + string.Join(",", bytes));
     }
 
+    // SQL_Latin1_General_CP1_CI_AS uses different weights for varchar and nvarchar even with identical collation metadata.
+    private static void SqlTextDifferences(Action<bool, string> check, string type, string expected, int soft)
+    {
+        var sqlCiAs = new ResultCollation(1033, 52, 1252, false, 1 | 8 | 16);
+        ResultColumn[] columns = [Columns[0], new("Name", type, "text", Collation: sqlCiAs)];
+        var store = new ResultStore(1L << 30, 1L << 29);
+        var (left, right) = Pair(store,
+            [["1", "m2"], ["2", "ab"], ["3", "ss"], ["4", "ae"]],
+            [["1", "m²"], ["2", "a\u00adb"], ["3", "ß"], ["4", "æ"]], columns, columns);
+        var compared = ResultDiffer.Compare(left, left.SealedSnapshot(), right, right.SealedSnapshot(), false, CancellationToken.None);
+        check(Entries(compared) == expected && compared.Counts() == (soft, 4 - soft, 0, 0, soft),
+            $"UI-729: {type} Compare distinguishes changes from collation differences for superscript, soft hyphen, sharp s and ligature: {Entries(compared)}");
+        var exact = ResultDiffer.Compare(left, left.SealedSnapshot(), right, right.SealedSnapshot(), true, CancellationToken.None);
+        check(Entries(exact) == "~0:0 ~1:1 ~2:2 ~3:3" && exact.Counts() == (0, 4, 0, 0, 0),
+            $"UI-729: {type} Exact Compare counts all four spelling differences as changes: {Entries(exact)}");
+        if (type == "varchar")
+        {
+            ResultColumn[] unicode = [columns[0], columns[1] with { DataType = "nvarchar" }];
+            var (a, b) = Pair(store, [["1", "?"], ["2", "A"]], [["1", "漢"], ["2", "Ａ"]], unicode, columns);
+            var mixed = ResultDiffer.Compare(a, a.SealedSnapshot(), b, b.SealedSnapshot(), false, CancellationToken.None);
+            check(mixed.Counts() == (0, 2, 0, 0, 0),
+                "UI-729: comparing SQL varchar to Unicode never equates a substitution with its original text");
+        }
+    }
+
     /// <summary>A key both results share aligns moved and changed rows; removed rows follow the row they followed; a value
     /// equal only by collation is a soft difference, which leaves its row unchanged, unless Exact.</summary>
     private static void Keyed(Action<bool, string> check)
     {
         var store = new ResultStore(1L << 30, 1L << 29);
-        if (OperatingSystem.IsWindows())
-        {
-            var (oldText, newText) = Pair(store, [["1", "m2", "1"], ["2", "ss", "2"]], [["1", "m²", "1"], ["2", "ß", "2"]]);
-            var comparison = ResultDiffer.Compare(oldText, oldText.SealedSnapshot(), newText, newText.SealedSnapshot(), false, CancellationToken.None);
-            check(Entries(comparison) == "~0:0 =1:1" && comparison.Counts() == (1, 1, 0, 0, 1),
-                "UI-729: Windows Compare counts m2 versus m² as a change and ss versus ß as a collation difference");
-        }
         var (left, right) = Pair(store,
             [["1", "apple", "1.50"], ["2", "pear", "2.00"], ["3", "plum", "3.00"], ["4", "fig", "4.00"], ["6", "lime", "6.00"]],
             [["2", "PEAR", "2.0"], ["1", "apple", "1.75"], ["5", "kiwi", "5.00"], ["4", "fig", NULL], ["6", "lime", "6.00"]]);

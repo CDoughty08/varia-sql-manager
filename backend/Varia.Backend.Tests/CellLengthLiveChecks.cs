@@ -135,6 +135,31 @@ internal static class CellLengthLiveChecks
                 check(ranks.Length == 7 && ranks.SequenceEqual(ranks.Order()), "UI-728: binary grid order agrees with DENSE_RANK for column " + column);
             }
 
+            var ordinary = await Run("""
+                SET NOCOUNT ON;
+                DECLARE @v TABLE (id int IDENTITY PRIMARY KEY, v varchar(20) COLLATE SQL_Latin1_General_CP1_CI_AS);
+                INSERT @v VALUES ('_a'), (',a'), ('!a'), ('.a'), ('"a'), ('(a'), ('@a'), ('/a'), ('#a'), ('a'),
+                    ('m2'), (N'm²'), ('M2 '), ('ab'), (N'a'+NCHAR(173)+N'b'), ('a'+CHAR(9)), ('a  '+CHAR(9)),
+                    ('ae'), (N'æ'), ('ss'), (N'ß'), (N'éa'), ('ez'), (N'ÀE'), (N'AË'), ('st'), ('af');
+                SELECT v, DENSE_RANK() OVER (ORDER BY v) AS r, CONVERT(nvarchar(20),v) AS u,
+                    v COLLATE Latin1_General_100_CI_AS AS newer FROM @v ORDER BY id;
+                """);
+            check(ordinary.Status == "completed" && ordinary.ResultSets.Count == 1, "UI-729: SQL sort 52 batch runs: " + ordinary.Error?.Message);
+            var latin = ordinary.ResultSets[0];
+            check(latin.Columns[0].Collation is { SortId: 52, Version: 0 } && latin.Columns[2].Collation is { SortId: 52, Version: 0 }
+                && latin.Columns[3].Collation is { SortId: 0, Version: > 0 }, "UI-729: TDS distinguishes legacy and newer Latin collations");
+            var words = store.Find(latin.ResultId)!;
+            var dictionary = LiveResultChecks.RowsOf(store, latin);
+            check(dictionary[14][0] == "a\u00adb", "UI-729: the varchar test data includes the soft hyphen");
+            var order52 = ViewSorter.Sort(words, words.SealedSnapshot(), [new ViewKey(0, false, SortMode.Value)], CancellationToken.None);
+            var ranks52 = order52.Order.Select(i => int.Parse(dictionary[i][1]!, CultureInfo.InvariantCulture)).ToArray();
+            check(ranks52.Length == 27 && ranks52.SequenceEqual(ranks52.Order()),
+                "UI-729: SQL varchar punctuation, accents, ligatures and spaces follow DENSE_RANK: " + string.Join(",", ranks52));
+            var selected = new ViewFilter(FilterOp.In, 0, null, false, new ViewCells(null, [(10, 1)]), []);
+            var kept = ViewSorter.Build(words, words.SealedSnapshot(), [], [selected], CancellationToken.None).Order;
+            check(kept.SequenceEqual(dictionary.Select((row, index) => (row, index)).Where(pair => pair.row[1] == dictionary[10][1]).Select(pair => pair.index)),
+                "UI-729: selected m2 keeps exactly its SQL varchar rank");
+
             // Base types SqlClient does not tell apart give estimates, marked so, and the row's sum carries the same figure
             // (docs/ipc.md): a varchar arrives as an nvarchar's SqlString (DATALENGTH 2, counted 4), smallmoney as money
             // (4, counted 8), and a date with no scale (3, counted 8 as datetime2(7)).

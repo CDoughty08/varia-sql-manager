@@ -129,9 +129,11 @@ to column commands in Tools > Options > Environment > Shortcuts.
   For `varchar`, `char` and `text`, both `_BIN2` and `_BIN` sort the bytes in the column’s code page.
   The shorter value compares as if padded with spaces, so `a` followed by a tab sorts before `a`.
   Filtering for `ab` excludes rows with a soft hyphen or a zero-width space between the letters.
-- For ordinary SQL Server collations, sorting, filtering by selected values, Compare and Column Profile use
-  Windows NLS on Windows and ICU on other platforms. The local rules can differ from the server's collation
-  version or SQL sort order. For example, ICU can count `m²` and `m2` as equal. Use SQL Server's `ORDER BY`
+- With `SQL_Latin1_General_CP1_CI_AS`, sorting, filtering by selected values, Compare and Column Profile
+  use SQL Server's dictionary order for `varchar`, `char` and `text`. For example, `m²` differs from `m2`
+  in `varchar` even though SQL Server treats them as equal in `nvarchar`.
+- Other ordinary text comparisons use Windows NLS on Windows and ICU on other platforms. These local
+  rules can differ from the server's collation version or SQL sort order. Use SQL Server's `ORDER BY`
   or `WHERE` in the query when you need the server's result.
 - **White Space** marks spaces and tabs or all white space, including line breaks, without changing copied or saved
   values. The results toolbar changes the marks only in that query tab. Other grids, including live grids, share

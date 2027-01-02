@@ -1659,7 +1659,9 @@ view is an order of some or all of a result's base rows, read through the result
   collations with word sort, legacy Unicode `_BIN` in SQL Server's legacy binary order, Unicode `_BIN2` by UTF-16 units,
   non-Unicode `_BIN` and `_BIN2` by code-page bytes). For `_BIN2` and non-Unicode `_BIN`, shorter text compares
   as if padded with spaces.
-  Ordinary collations use NLS on Windows and ICU elsewhere. Text comparisons ignore trailing spaces.
+  Non-Unicode SQL sort order 52 uses code page 1252 dictionary weights. Other ordinary collations use
+  NLS on Windows and ICU elsewhere. The backend retains the TDS version locally to distinguish original
+  Latin weights from later versions for soft hyphens and squared units. Text comparisons ignore trailing spaces.
   Other types sort by display text code points. `chars`/`bytes` order character, xml, json (and binary, for
   `bytes`) by cell length
   ([Cell lengths and row sizes](#cell-lengths-and-row-sizes)); other columns ignore the mode.
