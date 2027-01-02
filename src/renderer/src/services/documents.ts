@@ -179,7 +179,7 @@ export interface CustomDocumentProvider {
   attachesOnReconnect?(id: string): boolean
 }
 /** A kept custom document as hot exit or AutoRecover give it back: its tab name, state, target and database. */
-export interface KeptCustomDocument { readonly name: string; readonly state: string; readonly targetId?: string; readonly database?: string }
+export interface KeptCustomDocument { readonly name: string; readonly state: string; readonly targetId?: string; readonly database?: string; readonly replaceId?: string }
 /** A model's indentation and bracket pair colorization, from Tools › Options. */
 export interface ModelOptions {
   readonly tabSize: number
@@ -542,9 +542,20 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
     return document
   }
   /** A kept custom document reopened (AG-6g): active, unsaved, on its connection target with no live connection until that target connects. */
-  openKeptCustom(kind: CustomDocumentKind, name: string, database: string, targetId: string | undefined): QueryDocument {
+  openKeptCustom(kind: CustomDocumentKind, name: string, database: string, targetId: string | undefined, replaceId?: string): QueryDocument {
     if (this.disposed) throw new Error('The document service is disposed.')
     if (!this.providers.has(kind)) throw new Error(`No ${kind} provider is registered.`)
+    // Providers call here after decoding the new draft. Retire outstanding reads, bindings and
+    // mounted control state before the provider installs the replacement under the same tab ID.
+    if (replaceId) {
+      const existing = this.get(replaceId)
+      if (existing?.kind !== kind || this.closeRefusal(replaceId)) throw new Error('This draft cannot be replaced.')
+      this.provider(replaceId)!.closed(replaceId)
+      this.replace(replaceId, { name, database, targetId, connectionId: undefined, dirty: true,
+        draftGeneration: (existing.draftGeneration ?? 0) + 1 })
+      this.activate(replaceId)
+      return this.get(replaceId)!
+    }
     const document: QueryDocument = { id: crypto.randomUUID(), name, database, ...targetId ? { targetId } : {}, dirty: true, savedVersionId: null, kind }
     this.customs.set(document.id, kind)
     this.changed({ ...this.getSnapshot(), documents: [...this.getSnapshot().documents, document] })
@@ -1450,15 +1461,21 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
     const { kind, file, name, text, eol, jobKey, multiMode, multiTargets } = recovered
     if ((document.kind ?? 'sql') !== kind || document.file?.id !== file?.id) return false
     if (document.multiMode === 'cross' && !this.switchCrossView(id, 'file').ok) return false
-    // As for a newly recovered tab, never pair later text with the session's earlier live targets.
-    // Detach before editing so even automatic dry runs cannot use the old connection.
+    // Keep only the existing verified association, never attach from a server hint. Detach first so
+    // automatic dry runs cannot use an earlier target after a switch of server, account or database.
     if (kind === 'sql') {
       const provider = recovered.provider ?? (multiMode === 'same' ? multiTargets?.[0]?.provider : undefined) ?? 'sqlserver'
+      const server = document.connectionId ? this.options.server?.(document.connectionId) : document.lastServer
+      const database = multiMode ? '' : recovered.database ?? (provider === 'bigquery' ? '' : 'master')
+      const sameTarget = !multiMode && !document.multiMode && provider === (document.provider ?? 'sqlserver')
+        && recovered.targetId && recovered.targetId === document.targetId && recovered.server && recovered.server === server
+        && (!document.connectionId || this.options.target?.(document.connectionId) === document.targetId)
+        && (recovered.database ?? '') === document.database
       if (provider !== (document.provider ?? 'sqlserver')) this.options.setLanguage?.(entry.model, queryLanguages[provider])
       this.replace(id, {
-        connectionId: undefined, targetId: undefined, attachWanted: undefined, lastServer: undefined, sessionNotice: undefined,
+        ...sameTarget ? {} : { connectionId: undefined, targetId: undefined, attachWanted: undefined, lastServer: multiMode ? undefined : recovered.server, sessionNotice: undefined },
         provider: provider === 'sqlserver' ? undefined : provider, jobKey, bigQueryMode: undefined,
-        database: multiMode || provider === 'bigquery' ? '' : 'master', multiMode, multiTargets: multiMode ? multiTargets ?? [] : undefined,
+        database, multiMode, multiTargets: multiMode ? multiTargets ?? [] : undefined,
         crossView: multiMode === 'cross' ? 'file' : undefined, activePane: multiMode === 'cross' ? 'primary' : undefined,
         includeActualPlan: undefined, includeLivePlan: undefined, includeClientStatistics: undefined
       })

@@ -80,7 +80,7 @@ export interface RecoveryWrite {
   readonly provider?: ProviderId
   /** A BigQuery query's job key, so a recovered copy re-attaches to its jobs. */
   readonly jobKey?: string
-  /** A kept custom document's connection target, which the recovered document follows once it connects (only on those copies). */
+  /** An existing association, never a live handle. A query can only compare it with its restored tab's target. */
   readonly targetId?: string
   /** Non-secret SQL Server target registration for `targetId` (kept custom documents only; never passwords or tokens). */
   readonly target?: RecoveryTarget
@@ -107,12 +107,15 @@ export interface RecoveredDocument {
   readonly kind: KeptDocumentKind
   readonly eol: LineEnding
   readonly file?: SqlFile
-  /** The query's engine as kept (absent: SQL Server): it reopens in that engine's language, with no connection. */
+  /** Last destination shown in Recover. These hints alone cannot attach a connection. */
+  readonly server?: string
+  readonly database?: string
+  /** The query's engine as kept (absent: SQL Server). */
   readonly provider?: ProviderId
   /** Its job key, and the jobs main still has records of under it (docs/bigquery.md, Re-attaching to jobs). */
   readonly jobKey?: string
   readonly jobs?: readonly RestoredJob[]
-  /** A kept custom document's connection target, as kept. */
+  /** A kept document's connection target, as kept. */
   readonly targetId?: string
   /** Non-secret SQL Server target registration for `targetId`, when kept. */
   readonly target?: RecoveryTarget
