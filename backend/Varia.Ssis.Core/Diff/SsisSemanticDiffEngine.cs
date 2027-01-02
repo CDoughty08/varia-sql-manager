@@ -787,7 +787,9 @@ public static class SsisSemanticDiffEngine
         var map = new Dictionary<string, NormalizedValue>(StringComparer.OrdinalIgnoreCase);
         foreach (var attrName in new[] { "ObjectName", "CreationName", "Description", "Disabled", "DelayValidation", "TransactionOption", "IsolationLevel", "ForceExecutionResult", "FailPackageOnFailure" })
         {
-            var val = GetDtsAttr(el, attrName);
+            var val = attrName == "IsolationLevel"
+                ? GetDtsAttr(el, "ISOLevel") ?? GetDtsAttr(el, attrName)
+                : GetDtsAttr(el, attrName);
             if (val is not null)
             {
                 map[attrName] = PlainValue(val, attrName);

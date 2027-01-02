@@ -655,6 +655,7 @@ export interface ForEachLoopConfig {
   readonly rootAttributes?: Readonly<Record<string, string>>
   readonly extraRootChildren?: readonly XmlElementNode[]
   readonly preservedEnumeratorObjectData?: readonly XmlElementNode[]
+  readonly customEnumerator?: { readonly node: XmlElementNode; readonly expressions: readonly SsisPropertyExpressionDto[] }
   /** Set when incoming Foreach XML failed to parse; `rawForEachXml` is preserved untouched on save. */
   readonly parseError?: string
   readonly rawForEachXml?: string
@@ -675,16 +676,16 @@ const enumeratorCreationNames: Readonly<Record<ForEachStandardEnumeratorKind, st
 function classifyForEachEnumerator(creationName: string): ForEachEnumeratorKind {
   const lower = creationName.trim().toLowerCase()
   if (!lower) return 'File'
-  // Non-standard enumerators whose names contain "ado" (e.g. ForEachADOSchemaRowsetEnumerator) must stay Custom.
-  if (lower.includes('adoschemarowset') || lower.includes('schemarowset') || lower.includes('smoenumerator')) {
-    return 'Custom'
+  // Only the built-in names select an editable codec. ForEachBlobFsFileEnumerator
+  // and third-party enumerators can end with the same words as a built-in.
+  switch (lower.replace(/^microsoft\./, '')) {
+    case 'file': case 'fileenumerator': case 'foreachfileenumerator': return 'File'
+    case 'ado': case 'adoenumerator': case 'foreachadoenumerator': return 'ADO'
+    case 'variable': case 'fromvar': case 'foreachfromvarenumerator': case 'foreachvariableenumerator': return 'Variable'
+    case 'item': case 'itemenumerator': case 'foreachitemenumerator': return 'Item'
+    case 'nodelist': case 'nodelistenumerator': case 'foreachnodelistenumerator': return 'Nodelist'
+    default: return 'Custom'
   }
-  if (lower === 'file' || lower.includes('foreachfileenumerator') || lower.includes('fileenumerator')) return 'File'
-  if (lower === 'ado' || lower.includes('foreachadoenumerator') || lower.includes('adoenumerator')) return 'ADO'
-  if (lower === 'variable' || lower.includes('fromvar') || lower.includes('foreachvariable')) return 'Variable'
-  if (lower === 'item' || lower.includes('foreachitemenumerator') || lower.includes('itemenumerator')) return 'Item'
-  if (lower === 'nodelist' || lower.includes('nodelist')) return 'Nodelist'
-  return 'Custom'
 }
 
 function parseRetrieveMode(raw: string | undefined): ForEachFileRetrieveMode {
@@ -925,6 +926,7 @@ export function parseForEachLoopConfigResult(forEachXml?: string): ParseForEachL
     config: {
       enumeratorKind,
       creationName,
+      ...(enumeratorKind === 'Custom' && enumNode ? { customEnumerator: { node: enumNode, expressions: enumeratorPropertyExpressions } } : {}),
       directory,
       fileSpec,
       retrieveFileName,
@@ -1071,7 +1073,14 @@ export function serializeForEachLoopConfig(config: ForEachLoopConfig): string {
     text: ''
   }
 
-  const children: XmlElementNode[] = [enumeratorNode]
+  // Mapping edits are siblings of the enumerator. Keep the entire extension-owned
+  // subtree, including the order of unknown children and any missing ObjectData.
+  const original = config.enumeratorKind === 'Custom' ? config.customEnumerator : undefined
+  const expressions = config.enumeratorPropertyExpressions ?? []
+  const unchanged = original && creationName === getAttrByLocal(original.node.attributes, 'CreationName')?.trim()
+    && expressions.length === original.expressions.length
+    && expressions.every((expr, i) => expr.name === original.expressions[i].name && expr.expression === original.expressions[i].expression)
+  const children: XmlElementNode[] = [unchanged ? original.node : enumeratorNode]
 
   if (config.variableMappings.length > 0 || (config.unknownVariableMappingsChildren && config.unknownVariableMappingsChildren.length > 0)) {
     children.push({
@@ -1189,7 +1198,7 @@ export const standardExecutableAttributes: readonly StandardExecutableAttributeS
   { key: 'DTS:FailParentOnFailure', label: 'FailParentOnFailure', category: 'Execution', type: 'boolean', defaultValue: 'False', description: 'Fail the immediate parent container on failure.', expressionName: 'FailParentOnFailure' },
   { key: 'DTS:ForceExecutionResult', label: 'ForceExecutionResult', category: 'Execution', type: 'enum', options: ['-1 (None)', '0 (Success)', '1 (Failure)', '2 (Completion)'], defaultValue: '-1 (None)', description: 'Optionally force the execution result for testing.', expressionName: 'ForceExecutionResult' },
   { key: 'DTS:TransactionOption', label: 'TransactionOption', category: 'Transactions', type: 'enum', options: ['0 (NotSupported)', '1 (Supported)', '2 (Required)'], defaultValue: '1 (Supported)', description: 'MSDTC transaction participation mode.' },
-  { key: 'DTS:IsolationLevel', label: 'IsolationLevel', category: 'Transactions', type: 'enum', options: ['1048576 (Serializable)', '65536 (RepeatableRead)', '4096 (ReadCommitted)', '256 (ReadUncommitted)', '16777216 (Snapshot)'], defaultValue: '1048576 (Serializable)', description: 'Transaction isolation level.' }
+  { key: 'DTS:ISOLevel', label: 'IsolationLevel', category: 'Transactions', type: 'enum', options: ['1048576 (Serializable)', '65536 (RepeatableRead)', '4096 (ReadCommitted)', '256 (ReadUncommitted)', '16777216 (Snapshot)'], defaultValue: '1048576 (Serializable)', description: 'Transaction isolation level.' }
 ]
 
 export function extractGenericExecutableState(exec: SsisExecutableDto): {
