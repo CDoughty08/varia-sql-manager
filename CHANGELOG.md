@@ -155,6 +155,7 @@
 - **Closing a running package tab** in SSIS Studio now asks whether to stop the package, keep it running or cancel. You can see which packages are running and stop them from Solution Explorer, even with their tabs closed.
 - Local .NET follows a Conditional Split output’s error setting when its condition evaluates to NULL.
 - Local .NET can write numeric values to SQL Server float and real columns through OLE DB Destination Fast Load.
+- Local .NET now uses the SQL Server destination type when writing OLE DB values, including true bits, floating-point midpoints, currency and timestamps. It distinguishes saved column IDs that differ only by case, stops on ambiguous mappings and names the column for unsupported conversions.
 - **Close All But This stays in its editor group:** With the editor split, it closed the tabs of every group and of separate query windows. It now closes only the tabs beside the one you clicked, as Close to the Right does. Close All still closes everything.
 
 ### Fixes
