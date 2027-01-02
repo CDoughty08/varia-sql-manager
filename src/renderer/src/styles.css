@@ -8406,6 +8406,7 @@ button.fleet-server-chip[data-issue], .fleet-server-chip[data-issue]:hover:not(:
 .lfv-tools > .activity-filter-box { flex: 1 1 76px; min-width: 72px; max-width: 240px; margin-left: 0; }
 .lfv-step { width: 80px; }
 .lfv-grid { border: 0; flex: 1 1 88px; min-height: 88px; }
+.lfv-filtering { position: absolute; z-index: 4; top: var(--varia-space-2); right: var(--varia-space-3); pointer-events: none; }
 .lfv-main > .lfv-note { padding: var(--varia-space-1) var(--varia-space-3); border-top: 1px solid var(--varia-panel-border); }
 /* Removed last runs: one warning line under the filters, wrapping on narrow panes; the action keeps its size at the line's end. */
 .lfv-removed { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-1) var(--varia-space-2); padding: var(--varia-space-1) var(--varia-space-3); border-bottom: 1px solid var(--varia-panel-border); background: var(--varia-banner-warningBackground); color: var(--varia-banner-warningForeground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }

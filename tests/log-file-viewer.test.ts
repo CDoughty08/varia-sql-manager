@@ -201,12 +201,21 @@ describe('Unified LogFileViewer (SQL Server, Agent, Job History & Express)', () 
     expect(details.textContent).toContain('Logon')
     expect(details.textContent).toContain('Error: 18456, Login failed.')
 
+    // The old rows stay visible while the new SQL read waits for its next slot.
+    await act(async () => {
+      fixture.logViewer.setText(id, 'NoSuchLine')
+      serverHandle.set({ status: 'live' })
+      serverHandle.argsWait(serverErrorLogProbe, true)
+    })
+    expect(host.querySelector('[aria-label="SQL Server error log"] .lfv-filtering[role="status"]')?.textContent).toContain('Filtering…')
+    expect(host.textContent).not.toContain('No log rows match the filters')
     // The old selected row can outlive the grid until its next selection notification.
     await act(async () => {
       serverHandle.tables.set(`${serverErrorLogProbe}:0`, serverLogTableOf([]))
-      fixture.logViewer.setText(id, 'NoSuchLine')
+      serverHandle.argsWait(serverErrorLogProbe, false)
       await settled()
     })
+    expect(host.textContent).not.toContain('Filtering…')
     expect(host.textContent).toContain('No log rows match the filters')
     expect(host.querySelector('[aria-label="SQL Server log row details"]')).toBeNull()
     expect(serverHandle.disposed).toBe(false)
@@ -585,6 +594,21 @@ describe('Unified LogFileViewer (SQL Server, Agent, Job History & Express)', () 
     })
     expect(host.querySelectorAll('.lfv-empty')).toHaveLength(1)
     expect(host.querySelector('.rg-overlay')).toBeNull()
+
+    // A merged view can finish one source while the other still shows rows from the previous filter.
+    await act(async () => {
+      fixture.logViewer.setText(id, 'login')
+      serverHandle.argsWait(serverErrorLogProbe, true)
+      agentHandle.argsWait(agentErrorLogProbe, true)
+    })
+    expect(host.querySelector('.lfv-empty')).toBeNull()
+    expect(host.textContent).toContain('Filtering…')
+    await act(async () => { serverHandle.argsWait(serverErrorLogProbe, false) })
+    expect(host.textContent).toContain('Filtering…')
+    await act(async () => { agentHandle.argsWait(agentErrorLogProbe, false) })
+    expect(host.textContent).not.toContain('Filtering…')
+    expect(host.querySelectorAll('.lfv-empty')).toHaveLength(1)
+    await act(async () => { fixture.logViewer.setText(id, '') })
 
     // Deliver toned rows from both sources and select row 1 (Agent warning line) -> details pane displays its content.
     const serverTable1 = serverLogTableOf([

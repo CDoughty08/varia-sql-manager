@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type RefObject } from 'react'
-import { formatDeadlockSummary, resourceKindLabel } from '../../../shared/deadlocks/parser'
-import type { DeadlockGraph, DeadlockProcess, DeadlockResource } from '../../../shared/deadlocks/schema'
+import { formatDeadlockSummary, resourceKindLabel, type LabeledProcess } from '../../../shared/deadlocks/parser'
+import type { DeadlockGraph, DeadlockResource } from '../../../shared/deadlocks/schema'
 import { resolveBuiltin } from '../../../shared/theme/resolve'
 import { useOptionalWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
@@ -24,10 +24,6 @@ export interface DeadlockViewerProps {
 }
 
 const fallbackColors: DeadlockCanvasColors = deadlockCanvasColors(resolveBuiltin('dark').colors)
-
-function formatProcessTitle(proc: DeadlockProcess): string {
-  return proc.spid !== undefined ? `SPID ${proc.spid}` : proc.id
-}
 
 /** Structural identity check so re-parsed copies of the same deadlock graph do not reset canvas zoom/pan. */
 function sameDeadlockGraph(a: DeadlockGraph, b: DeadlockGraph): boolean {
@@ -202,7 +198,7 @@ export default function DeadlockViewer({ graph, timestampUtc, sourceLabel, onOpe
     void copyText(formatDeadlockSummary(graph, timestampUtc), 'Deadlock graph summary')
   }, [copyText, graph, timestampUtc])
 
-  const procById = useMemo(() => new Map(graph.processes.map(p => [p.id, p])), [graph.processes])
+  const procById = useMemo(() => new Map(layout.processes.map(p => [p.id, p])), [layout.processes])
   const resById = useMemo(() => new Map(graph.resources.map(r => [r.id, r])), [graph.resources])
   const selectedProcess = procById.get(selectedId)
   const selectedResource = resById.get(selectedId)
@@ -246,7 +242,7 @@ export default function DeadlockViewer({ graph, timestampUtc, sourceLabel, onOpe
     <div className="deadlock-workspace">
       <div className="deadlock-canvas-pane">
         <DeadlockNodeStrip
-          processes={graph.processes}
+          processes={layout.processes}
           resources={graph.resources}
           selectedId={selectedId}
           onSelect={selectAndReveal}
@@ -256,7 +252,7 @@ export default function DeadlockViewer({ graph, timestampUtc, sourceLabel, onOpe
 
         {webglFailed ? (
           <DeadlockFallbackGrid
-            processes={graph.processes}
+            processes={layout.processes}
             resources={graph.resources}
             selectedId={selectedId}
             onSelect={setSelectedId}
@@ -313,7 +309,7 @@ function ProcessInspector({
   onSelectResource,
   onCopySql
 }: {
-  readonly process: DeadlockProcess
+  readonly process: LabeledProcess
   readonly graph: DeadlockGraph
   readonly resById: ReadonlyMap<string, DeadlockResource>
   readonly onSelectResource: (id: string) => void
@@ -321,7 +317,7 @@ function ProcessInspector({
 }) {
   const procEdges = useMemo(() => graph.edges.filter(e => e.processId === process.id), [graph.edges, process.id])
   const facts: readonly [string, string | undefined][] = [
-    ['SPID', process.spid !== undefined ? `${process.spid}${process.ecid ? ` (ECID ${process.ecid})` : ''}` : undefined],
+    ['SPID', process.spid !== undefined ? `${process.spid}${process.ecid !== undefined ? ` (ECID ${process.ecid})` : ''}` : undefined],
     ['Login', process.loginName],
     ['Host', process.hostName ? `${process.hostName}${process.hostPid ? ` (PID ${process.hostPid})` : ''}` : undefined],
     ['Application', process.clientApp],
@@ -342,7 +338,7 @@ function ProcessInspector({
   return <div className="deadlock-inspector-section">
     <div className="deadlock-inspector-header">
       <div className="deadlock-inspector-title">
-        <strong>{formatProcessTitle(process)}</strong>
+        <strong>{process.title}</strong>
         {process.isVictim ? <VictimPill /> : <SurvivorPill />}
       </div>
       <span className="deadlock-inspector-id">{process.id}</span>
@@ -417,7 +413,7 @@ function ResourceInspector({
 }: {
   readonly resource: DeadlockResource
   readonly graph: DeadlockGraph
-  readonly procById: ReadonlyMap<string, DeadlockProcess>
+  readonly procById: ReadonlyMap<string, LabeledProcess>
   readonly onSelectProcess: (id: string) => void
 }) {
   const resEdges = useMemo(() => graph.edges.filter(e => e.resourceId === resource.id), [graph.edges, resource.id])
@@ -459,7 +455,7 @@ function ResourceInspector({
       <ul className="deadlock-edge-list">
         {resEdges.map(edge => {
           const proc = procById.get(edge.processId)
-          const label = proc ? formatProcessTitle(proc) : edge.processId
+          const label = proc?.title ?? edge.processId
           return <li key={edge.id}>
             <button type="button" className="deadlock-edge-link" onClick={() => onSelectProcess(edge.processId)}>
               <StatusPill tone={edge.kind === 'waiter' ? 'warning' : 'info'} size="small" icon={null} label={`${edge.kind === 'waiter' ? 'WAITS' : 'OWNS'} ${edge.mode}`} />
@@ -517,7 +513,7 @@ const DeadlockNodeStrip = memo(function DeadlockNodeStrip({
   onKeyDown,
   registerRef
 }: {
-  readonly processes: readonly DeadlockProcess[]
+  readonly processes: readonly LabeledProcess[]
   readonly resources: readonly DeadlockResource[]
   readonly selectedId: string
   readonly onSelect: (id: string) => void
@@ -530,7 +526,7 @@ const DeadlockNodeStrip = memo(function DeadlockNodeStrip({
         <NodeChip
           key={proc.id}
           id={proc.id}
-          label={formatProcessTitle(proc)}
+          label={proc.title}
           kind="process"
           isVictim={proc.isVictim}
           selected={selectedId === proc.id}
@@ -560,7 +556,7 @@ const FallbackProcessCard = memo(function FallbackProcessCard({
   selected,
   onSelect
 }: {
-  readonly proc: DeadlockProcess
+  readonly proc: LabeledProcess
   readonly selected: boolean
   readonly onSelect: (id: string) => void
 }) {
@@ -572,7 +568,7 @@ const FallbackProcessCard = memo(function FallbackProcessCard({
     data-victim={proc.isVictim ? '' : undefined}
     onClick={handleClick}>
     <div className="deadlock-fallback-head">
-      <strong>{formatProcessTitle(proc)}</strong>
+      <strong>{proc.title}</strong>
       {proc.isVictim ? <VictimPill /> : <SurvivorPill />}
     </div>
     <div className="deadlock-fallback-meta">{[proc.loginName, proc.hostName, proc.clientApp].filter(Boolean).join(' · ')}</div>
@@ -609,7 +605,7 @@ const DeadlockFallbackGrid = memo(function DeadlockFallbackGrid({
   selectedId,
   onSelect
 }: {
-  readonly processes: readonly DeadlockProcess[]
+  readonly processes: readonly LabeledProcess[]
   readonly resources: readonly DeadlockResource[]
   readonly selectedId: string
   readonly onSelect: (id: string) => void
@@ -697,7 +693,7 @@ const LockMatrix = memo(function LockMatrix({
   onSelect
 }: {
   readonly graph: DeadlockGraph
-  readonly procById: ReadonlyMap<string, DeadlockProcess>
+  readonly procById: ReadonlyMap<string, LabeledProcess>
   readonly resById: ReadonlyMap<string, DeadlockResource>
   readonly selectedId: string
   readonly onSelect: (id: string) => void
@@ -722,7 +718,7 @@ const LockMatrix = memo(function LockMatrix({
         mode: edge.mode,
         processId: edge.processId,
         resourceId: edge.resourceId,
-        procTitle: proc ? formatProcessTitle(proc) : edge.processId,
+        procTitle: proc?.title ?? edge.processId,
         procIsVictim: proc?.isVictim ?? false,
         resName: res?.displayName ?? edge.resourceId
       })
