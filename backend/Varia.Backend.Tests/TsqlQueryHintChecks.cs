@@ -881,6 +881,7 @@ internal static partial class TsqlQueryHintChecks
             free.Items.Count(i => i.Kind == "expression") == 3 && free.Items.Where(i => i.SourceFree == true).All(i => i.Origin is null),
             "source-free literals and local leaves never survive an unknown assignment or a failed sibling");
         foreach (var assignment in new[] { "SELECT @n=t.n FROM dbo.T t", "SELECT @N=t.n FROM dbo.T t", "SET @N=(SELECT n FROM dbo.T)",
+            "UPDATE dbo.T SET @n=n",
             "SELECT @ń=t.n FROM dbo.T t", "SET @ｎ=(SELECT n FROM dbo.T)" })
         {
             var script = "DECLARE @n int=0; " + assignment + "; SELECT a.x+@n AS total, a.y FROM dbo.A a";
@@ -900,6 +901,13 @@ internal static partial class TsqlQueryHintChecks
             !changed.Edges.Any(e => e.From == values[0].Id && e.To == values[^1].Id) &&
             changed.Edges.Any(e => e.From == values[^1].Relation && e.To == values[^1].Id),
             "a later insert stops lineage at the temporary table rather than claiming only its original rows");
+        foreach (var tempWrite in new[] { "UPDATE t SET a = 1 FROM #t t", "DELETE FROM #t", "DELETE dbo.T OUTPUT deleted.a INTO #t" })
+        {
+            var flow = await Bind(service, "SELECT a INTO #t FROM dbo.Original; " + tempWrite + "; SELECT a FROM #t;", families: ["trace"]);
+            var columns = Outputs(flow);
+            check(columns.Length == 2 && !flow.Edges.Any(e => e.From == columns[0].Id && e.To == columns[1].Id),
+                "a write invalidates prior temporary-table provenance: " + tempWrite);
+        }
         foreach (var writtenAs in new[] { "#resume", "#Ｒésumé", "#re\u0301sume\u0301" })
         {
             var changedName = await Bind(service, "SELECT a INTO [#Résumé] FROM dbo.Original; INSERT [" + writtenAs +
@@ -1191,6 +1199,15 @@ internal static partial class TsqlQueryHintChecks
         index.Put(one);
         index.Put(two);
         index.Put(Catalog("Objects", "app", "Thing", inspection: true));
+        foreach (var write in new[] { "UPDATE app.Thing SET Id = 1 WHERE 1 = 0;", "DELETE app.Thing WHERE 1 = 0;",
+            "MERGE app.Thing AS t USING (VALUES(1)) s(Id) ON s.Id=t.Id WHEN MATCHED THEN DELETE;" })
+        {
+            const string read = "SELECT t.Id FROM app.Thing t;";
+            var hints = await Bind(service, read + write + read, id, ["outputType", "lineage", "objectPeek"]);
+            check(Outputs(hints) is [{ Type.Value.Base: "int" }, { Type.Value.Base: "int" }]
+                && hints.Items.Count(item => item.Object?.Kind == "table") >= 2,
+                "UI-747: typed projections and object hints survive data changes: " + write);
+        }
         const string xmlCall = "app.value('(/a)[1]', 'int')";
         const string xmlSource = "(SELECT CAST('<a>1</a>' AS xml) AS app)";
         foreach (var families in new string[][] { ["argument"], ["outputType"], ["argument", "outputType", "objectPeek"] })

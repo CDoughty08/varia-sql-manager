@@ -50,7 +50,7 @@ internal static class QueryRunEvidenceChecks
         static Task<RunStatement?> Failed(string source) =>
             QueryRunEvidence.SqlAsync(source, SqlScript.Parse(source), CancellationToken.None, failedSelectOnly: true);
         foreach (var source in new[] { "SELECT id, typo FROM dbo.T;", "SELECT 1/0", "SELECT * FROM t; SELECT 1/0;",
-            "SELECT 1;\nGO\nSELECT 1/0;" })
+            "SELECT 1;\nGO\nSELECT 1/0;", "DECLARE @x int; SELECT missing FROM dbo.T;", "DECLARE @a int = 1; SELECT @a, missing FROM dbo.T;" })
         {
             var receipt = QueryRunEvidence.Finish(args with { Sql = source }, epoch, await Failed(source), [], 0, null);
             check(receipt is { Kind: "session", Start: 0, Schema: null, ResultId: null, Parts: null }
@@ -61,6 +61,19 @@ internal static class QueryRunEvidenceChecks
             "SELECT 1/0;\nGO\nDELETE FROM dbo.T", "SELECT 1 INTO #t", "SELECT @x = 1", "SELECT NEXT VALUE FOR dbo.s",
             "UPDATE t SET id = 1", "EXEC p", "SELECT 1/0\nGO 2", "SELECT FROM" })
             check(await Failed(source) is null, "UI-662 refuses unverified session continuity: " + source);
+        static Task<RunStatement?> Rejected(string source) => QueryRunEvidence.SqlAsync(source, SqlScript.Parse(source),
+            CancellationToken.None, failedSelectOnly: true, syntaxRejected: true);
+        const string typo = "SELECT Name,, Country FROM sales.Customer;";
+        var retry = QueryRunEvidence.Finish(args with { Sql = typo }, epoch, await Rejected(typo), [], 0, null);
+        check(await Failed(typo) is null && retry is { Kind: "session", ResultId: null, Schema: null, Parts: null }
+            && retry.End == typo.Length && QueryRunEvidence.Begin(reuse, true, retry.ContextEpoch) == epoch
+            && QueryRunEvidence.Finish(reuse, retry.ContextEpoch, await Parse(sql), [], 0, null)?.Kind == "select",
+            "UI-748: a confirmed SELECT list syntax error preserves only the session, enabling hints on the next good run");
+        foreach (var source in new[] { "SET NOCOUNT ON; " + typo, typo + " USE other;", "EXEC('SELECT a,,b')",
+            "SELECT a,,b INTO #temp FROM dbo.T", typo + "\nGO\nSELECT 1;", "DELETE FROM dbo.T; " + typo, "SELECT @x = a,, b FROM t" })
+            check(await Rejected(source) is null, "even a syntax error cannot vouch for a mixed or changing batch: " + source);
+        check(await Failed("DECLARE @n int = NEXT VALUE FOR dbo.s; SELECT missing FROM dbo.T;") is null
+            && await Failed("DECLARE @n int;") is null, "a nonliteral declaration or declaration alone is not a failed selection");
         check(epoch is not null && QueryRunEvidence.Begin(reuse, true, epoch) == epoch && QueryRunEvidence.Begin(reuse, false, epoch) is null
             && QueryRunEvidence.Begin(reuse, true, Guid.NewGuid().ToString()) is null && QueryRunEvidence.Begin(args, true, null) is null
             && QueryRunEvidence.Begin(args with { Parameters = [] }, false, null) is null

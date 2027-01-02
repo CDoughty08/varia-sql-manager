@@ -118,6 +118,10 @@
 - SQL Server query hints now show the decimal precision and scale of `ABS`, `CASE`, `COALESCE`, addition and subtraction more accurately. Inserting a matching decimal value no longer triggers a false **Precision risk** warning.
 - Environment Matrix excludes unavailable targets from generated scripts and Apply. Open **Unavailable** to remove an entry. When a target returns, select it again to start with current values.
 - **Query Hints** shows timing and row counts again after you fix a read-only SQL Server SELECT that raised an error. **Format Selection** explains when you need to select a complete statement.
+- SQL Server query hints continue after `UPDATE`, `DELETE` and `MERGE` without tracing changed temporary data back to its original values.
+- After-run hints can return in the same tab after you fix a mistyped SQL Server `SELECT` list or a missing column after a simple `DECLARE`.
+- SQL Server error checking follows `SET QUOTED_IDENTIFIER` across batches, recognizes tables inside `CREATE SCHEMA` and stops relying on temporary columns after dynamic SQL.
+- SQL Server schema and object diagnostics now explain that a missing name may reflect the login’s permissions.
 - SSIS Studio saves Foreach File, ADO and Nodelist settings in the format SSIS expects. To repair a loop saved by an earlier version, open it, choose **Apply Changes** and save the package.
 - SSIS Studio now reads and saves the transaction isolation level that SSIS uses for tasks and containers.
 - Editing a Foreach variable mapping keeps Data Lake Storage Gen2 and other custom enumerators intact.
