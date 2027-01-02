@@ -323,7 +323,7 @@ export function Label({ text }: { text: string }) {
 /** A server's name: its own name keeps its end when cut and leaves its domain to the second line; a custom name shows as given. */
 function ServerLabel({ node }: { readonly node: TreeNode }) {
   const own = node.serverName && displayText(node.serverName.name)
-  if (own === undefined || !node.serverName?.domain && !nameEnds(own).end) return <Label text={node.label} />
+  if (own === undefined || own === displayText(node.label) && !nameEnds(own).end) return <Label text={node.label} />
   // `data-name` is the whole name, for what looks a row up by it.
   return <bdi className="oe-label" data-name={displayText(node.label)}><MiddleEllipsis {...nameEnds(own)} /></bdi>
 }
@@ -379,7 +379,7 @@ function ServerBandContent({ node, twistie, sublabel, active, environment, tag, 
       </RowEnd>
     </span>
     <span className="oe-server-sub">
-      {sublabel && <span className="oe-sublabel">{displayText(status ? [domain, status.label].filter(Boolean).join(' · ') : sublabel)}</span>}
+      {sublabel && <span className="oe-sublabel">{displayText(status ? [node.sqlIdentity ? node.brief : domain, status.label].filter(Boolean).join(' · ') : sublabel)}</span>}
       {!node.lost && node.note && <span className="oe-sublabel">{displayText(node.note.label)}</span>}
       <span className="oe-server-sub-end">
         {incompatible && lockedProvider && <span className="oe-lock-tag" aria-hidden="true">

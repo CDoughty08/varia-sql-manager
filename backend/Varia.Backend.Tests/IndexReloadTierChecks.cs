@@ -259,6 +259,7 @@ internal static class IndexReloadTierChecks
         var host = new FakeSqlHost();
         var (sync, print) = MakeSqlSync(10, "sales");
         var syncBytes = sync.ToBytes();
+        int beforeRestart;
 
         using (var first = NewService(folder, host))
         {
@@ -267,6 +268,7 @@ internal static class IndexReloadTierChecks
             var idx = first.IndexForChecks(c1, scope);
             var db = BuildRichSqlUnit(first.Budget, first.Pool, "SalesDb", "sales", tables: 6, columnsPerTable: 4, syncBytes, first.Store.ReadNumber());
             idx.Put(db);
+            beforeRestart = idx.Objects;
             await first.Store.Idle();
             check(first.Store.Find(scope, IndexUnitKind.Database, "SalesDb") is not null,
                 "T-4.1 setup: SQL Server database saved to store");
@@ -301,6 +303,9 @@ internal static class IndexReloadTierChecks
             check(hotTable.Hits.Count == 1 && hotTable.Hits[0].Object.Name == "tbl_sales_000",
                 "T-4.1: hot Names search finds SQL Server table immediately after tiered reload");
 
+            check(beforeRestart == 31 && result.Status.Objects == beforeRestart && hotTable.Index.Objects == beforeRestart,
+                $"Search Objects keeps all 6 tables, 24 columns and 1 procedure after restart ({beforeRestart} → {result.Status.Objects}, search {hotTable.Index.Objects})");
+
             // Cold search (T-5) finds cold columns and cold definitions on disk without warming tiers.
             var coldCol = await SearchWithColdAsync(second, c2, "col_sales_000_02", "tab:t4-sql-col", database: "SalesDb");
             var coldDef = await SearchWithColdAsync(second, c2, "def_marker_sales", "tab:t4-sql-def", database: "SalesDb");
@@ -316,6 +321,7 @@ internal static class IndexReloadTierChecks
                 var dbLookup = lookup?.Database("SalesDb");
                 var colsHot = dbLookup?.Held is not null && unit!.IsHot(IndexLedgerTier.Children)
                     && dbLookup.Held.Table.Rows().Count(r => r.Kind == "column" && r.ParentName == "tbl_sales_000") == 4;
+                check(second.IndexOf(c2)?.Objects == beforeRestart, "Loading columns into memory does not count them twice");
                 check(colsHot,
                     $"T-4.1: on-demand editor lookup loads cold SQL Server Children (hot={unit?.HotTiers}, colsHot={colsHot})");
             }
@@ -403,6 +409,8 @@ internal static class IndexReloadTierChecks
                 && oldestUnit is { StubOnly: true } && !oldestUnit.IsHot(IndexLedgerTier.Names) && oldestUnit.Bytes == IndexStub.Bytes,
                 $"T-4.2: SQL over-cap prioritizes active tab (DbTab) then recency (DbRecent), leaving DbMiddle/DbOldest stub-only (reloads={second.SqlReloads}, tab={tabUnit?.HotTiers}, recent={recentUnit?.HotTiers}, mid={middleUnit?.StubOnly}, old={oldestUnit?.StubOnly})");
 
+            check(second.IndexOf(c2)?.Objects == dbNames.Length * (200 + 400 + 1),
+                "A database saved entirely on disk contributes all its names and children to the index count");
             check(!openedSet.Contains(middleHex) && !openedSet.Contains(oldestHex),
                 "T-4.2: over-cap stub-only SQL Server databases never open or decrypt any block at connect");
 
@@ -418,6 +426,11 @@ internal static class IndexReloadTierChecks
             var hotAfterWake = second.Search(new(c2, Guid.NewGuid().ToString(), "tbl_DbOldest_005", false, false, false, "all", Database: "DbOldest"), CancellationToken.None);
             check(wake == PartLoadOutcome.Attached && oldestUnit!.IsHot(IndexLedgerTier.Names) && !oldestUnit.StubOnly && hotAfterWake.Hits.Count == 1,
                 $"T-4.2: waking stub-only SQL Server DB loads Names cleanly and serves hot search (wake={wake}, hot={oldestUnit?.HotTiers}, hits={hotAfterWake.Hits.Count})");
+
+            middleUnit!.MarkDiskGone(IndexLeftOutCause.DiskSpace);
+            tabUnit!.MarkDiskGone(IndexLeftOutCause.DiskSpace);
+            check(second.IndexOf(c2)?.Objects == (dbNames.Length - 2) * (200 + 400 + 1) + middleUnit.Table.Count + tabUnit.Table.Count,
+                "Losing the saved copy removes only the entries no longer in memory from the count");
 
             second.Forget(c2);
             await second.Store.Idle();

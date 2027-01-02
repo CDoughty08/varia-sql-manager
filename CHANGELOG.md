@@ -24,7 +24,13 @@
 - SSIS Expression Editor and Local .NET now preserve numeric scale, round integer casts, compare text using the package locale and flag strings that exceed their cast length.
 - Document headers keep the end of long server names visible as space narrows. Hover over the title to check the connection and subtitle before acting.
 - Query Server, Search Objects and page headings show the SQL Server login when connection names match. If the login also matches, they show the database.
+- Search Objects keeps the same index count after restart, including names and columns still on disk.
+- When SQL Server denies a dependency lookup, View Dependencies and Peek now identify the read that failed and the permissions to check.
 - Object Explorer and Query Server distinguish BigQuery connections by billing limit, location or impersonated account. Hover over a connection to check its Maximum Bytes Billed setting.
+- In narrow Object Explorer panes, server names and ports stay on the first line and logins appear below them. The footer keeps the server name readable too.
+- Query Targets, Compare With, Disconnect, the status bar and disconnected pages distinguish logins. Table Designer shows the server and database above the grid.
+- Cross-Engine targets, results and Job History tabs distinguish BigQuery connections with different billing limits.
+- A Table Designer tab now shows the disconnected mark until its server reconnects.
 - **Split Editor Down** and the shortcuts for moving focus between editor groups now work from Object Explorer and the SSIS package canvas.
 - After a crash, **Recover Selected** restores later edits in the matching query tab and keeps its file link. You can undo the replacement in one step. AutoRecover skips identical copies.
 - Recovered queries keep their connection when the target, server and database match. Otherwise, Connect offers the last server and database for review.
@@ -61,6 +67,8 @@
 - Script Tasks and Script Components show completion suggestions and hover details when their source is in a subfolder.
 - In SSIS Studio, **New Connection Manager** now selects the active package in the project when you choose **Package** scope and shows its name beside the scope.
 - Entering or clearing a SQL Server login keeps the Connect form in place. The standard sign-in fields fit at the default window size, and larger text can still scroll.
+- **Reconnect** puts the cursor in Password when the server and login are filled in and you only need to enter the password.
+- When **Reconnect All** is unavailable because servers need you to sign in, the command palette names those servers and explains how to reconnect.
 - **Keep tabs** uses **Tab Size** for indentation. Options disables **Indent Size** until you select **Insert spaces** and remembers your last value.
 - If settings.json becomes invalid while Varia is open, saving keeps your previous settings, preserves the damaged file and shows a warning.
 - Options explains how to retry a save when settings.json is read-only, another program holds it open or the disk is full.
@@ -131,6 +139,7 @@
 - SQL Server error checking no longer flags names changed earlier in a migration by `sp_rename`, `ALTER SCHEMA … TRANSFER` or dynamic SQL.
 - Connecting to a server or refreshing Object Explorer no longer tries to sign in to a missing or inaccessible SSISDB for background status updates.
 - After a restart, entering an unsaved SQL login password in **Connect** reconnects the matching server in Object Explorer and its query tabs without adding a second server.
+- SQL Server **Connect** also finds restored query tabs after **Disconnect and Keep Tabs**, a change in server name capitalization, a password saved later or duplicate server entries.
 - **Environment Matrix** removes a queued Create if another session created the variable. If your own Create succeeds and Bind fails, you can retry just the Bind even when you applied immediately after typing. Edits made while another server responds stay queued for review.
 - **Add Variable** and **Edit Value** require a fresh sensitive value after you leave the tab. To save a blank String, select **Use an empty string**.
 - Query Store plots plan samples at the start of each interval. A single interval shows its observed duration, multi-day charts include dates, and the tooltip gives the full interval.

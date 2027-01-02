@@ -78,6 +78,8 @@ export interface TreeNode {
   descendants: number
   /** What a server row shows after its name ("16.0 · sa"); `sublabel` keeps SSMS's full text for its name and tooltip. */
   brief?: string
+  /** Which SQL Server login or database this row represents, even while disconnected. */
+  sqlIdentity?: string
   /** A server's own name in the parts its row shows apart; undefined where the label is a custom name. */
   serverName?: ServerNameParts
   /** When the first page of the children shown now arrived (epoch ms). */
