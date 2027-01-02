@@ -46,6 +46,48 @@ describe('the AutoRecover store', () => {
     await expect(restarted.write(changed, 2)).rejects.toThrow()
   })
 
+  it.each(['tableDesigner', 'agentJob'] as const)('adopts an identical %s draft but offers a newer draft on its own ID', async kind => {
+    const store = new RecoveryStore(folder)
+    const targetId = randomUUID(), state = '{"version":1,"name":"same"}'
+    const same = query({ kind, targetId, database: 'Sales', text: state })
+    const newer = { ...same, id: randomUUID(), text: '{"version":1,"name":"newer"}' }
+    for (const copy of [same, newer]) await store.write(recoveryWriteSchema.parse(copy), 1)
+    const restarted = new RecoveryStore(folder)
+    const restored = await restarted.bindSession([same, newer].map(copy => ({
+      recoveryId: copy.id, kind, name: copy.name, text: state, dirty: true, eol: copy.eol, database: 'Sales', targetId
+    })), 2)
+    expect(restored.map(doc => doc.recoveryState)).toEqual(['current', 'pending'])
+    expect((await restarted.list(2)).map(entry => entry.id)).toEqual([newer.id])
+  })
+
+  it('keeps only a single query target ID and offers a changed target or database even when text is unchanged', async () => {
+    const store = new RecoveryStore(folder)
+    const targetId = randomUUID(), server = 'sql01', database = 'Reporting'
+    const copies = [query({ server, database, targetId }), query({ server, database, targetId })]
+    for (const copy of copies) await store.write(recoveryWriteSchema.parse(copy), 1)
+    const restarted = new RecoveryStore(folder)
+    const restored = await restarted.bindSession(copies.map((copy, index) => ({
+      recoveryId: copy.id, kind: 'sql', name: copy.name, text: copy.text, dirty: true, eol: copy.eol, server,
+      database: index === 0 ? database : 'reporting', targetId: index === 0 ? randomUUID() : targetId
+    })), 2)
+    expect(restored.map(doc => doc.recoveryState)).toEqual(['pending', 'pending'])
+    expect(await restarted.list(2)).toHaveLength(2)
+    expect(await restarted.take(copies[0].id, 2)).toMatchObject({ server, database, targetId })
+  })
+
+  it('does not offer an identical copy for a deliberately disconnected query with a saved target', async () => {
+    const store = new RecoveryStore(folder)
+    const copy = query({ server: 'sql01', database: 'Reporting' })
+    await store.write(copy, 1)
+    const restarted = new RecoveryStore(folder)
+    const [tab] = await restarted.bindSession([{
+      recoveryId: copy.id, kind: 'sql', name: copy.name, text: copy.text, dirty: true, eol: copy.eol,
+      server: copy.server, database: copy.database, targetId: randomUUID(), attachWanted: false
+    }], 2)
+    expect(tab).toMatchObject({ recoveryState: 'current', attachWanted: false })
+    expect(await restarted.list(2)).toEqual([])
+  })
+
   it('offers changes to the provider, BigQuery job or multi-server targets even when text is unchanged', async () => {
     const store = new RecoveryStore(folder)
     const previous = query({ provider: 'bigquery', jobKey: randomUUID() })

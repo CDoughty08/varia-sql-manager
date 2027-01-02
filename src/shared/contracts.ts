@@ -54,7 +54,7 @@ import type { RecentFile } from './files/recent'
 import type { UpdateState } from './updates'
 import type { ProductDocument, ProductLink } from './product'
 import type { RecoveredDocument, RecoveryEntry, RecoveryWrite } from './files/recovery'
-import type { ReloadPins, RestoredSession, SessionWrite } from './files/session'
+import type { ReloadPins, RestoredSession, SessionQueryBinding, SessionWrite } from './files/session'
 import type { LiveEnd, LiveSubscribeParams, LiveUpdateParams, LiveUpdateResult } from './live/schema'
 import type {
   ActivityBufferPoolSnapshotRequest, ActivityBufferPoolSnapshotResult, ActivityDetailsRequest, ActivityDetailsResult, ActivityKillRequest, ActivityKillResult,
@@ -1899,6 +1899,8 @@ export interface VariaApi {
   /** The tabs the last close kept, opened again; files that are gone are named in `problems`. */
   takeSession(): Promise<ApiResult<RestoredSession>>
   finishSessionRestore(generation: number): Promise<ApiResult<void>>
+  /** A restored tab was saved/reloaded (registered file ID), or explicitly closed (no file). */
+  settleSessionDocument(update: { recoveryId: string; fileId?: string; query?: SessionQueryBinding }): Promise<ApiResult<void>>
   /** Drops the BigQuery job records kept under a tab's job key (docs/bigquery.md, Re-attaching to jobs): its tab closed, or
    *  its job was left running or cancelled, so no tab will re-attach to them. */
   dropJobRecords(jobKey: string): Promise<ApiResult<void>>

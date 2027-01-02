@@ -62,6 +62,22 @@ describe('plan diagnostics', () => {
     expect(markup).toContain('Runtime value</dt><dd>Unavailable')
     expect(markup).toContain('Degree of parallelism</dt><dd>0')
   })
+  it('shows captured query CPU, elapsed time and waits under statement properties, independent of operator timing', () => {
+    const { statements: [statement] } = planDocumentSchema.parse({ version: '', build: '', notices: [], statements: [{ id: 's', text: '', type: '', warnings: [], nodes: [], diagnostics: {
+      degreeOfParallelism: 4, memoryGrant: [], warnings: [], missingIndexes: [], parameters: [], cpuMs: 307, elapsedMs: 94,
+      waits: [{ waitType: 'CXPACKET', waitTimeMs: 57, waitCount: 4 }, { waitType: '<wait>', waitTimeMs: 0, waitCount: null }] } }] })
+    const html = renderToStaticMarkup(properties({ statement: { ...statement, sourceKey: 'a' }, node: node('a') }))
+    const section = html.slice(html.indexOf('Statement properties'))
+    expect(section).toContain('Query CPU (ms)</dt><dd>307')
+    expect(section).toContain('Query elapsed (ms)</dt><dd>94')
+    expect(section).toContain('Waits (2)')
+    expect(section).toContain('CXPACKET')
+    expect(section).toContain('Wait time (ms)</dt><dd>57')
+    expect(section).toContain('Wait count</dt><dd>4')
+    expect(section).toContain('&lt;wait&gt;')
+    expect(section).toContain('Wait time (ms)</dt><dd>0')
+    expect(section).toContain('Wait count</dt><dd>Unavailable')
+  })
   it('puts the selected operator\'s facts first, with the statement\'s in a collapsed section after them', () => {
     const { statements: [statement] } = planDocumentSchema.parse({ version: '', build: '', notices: [], statements: [{ id: 's', text: '', type: '', warnings: ['No join predicate'], nodes: [node('a')], diagnostics: {
       degreeOfParallelism: 4, memoryGrant: [], warnings: [], missingIndexes: [], parameters: [] } }] })

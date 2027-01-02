@@ -54,7 +54,7 @@ import { useCommandEnabled } from './core/useCommand'
 import EditorArea from './editor-groups/EditorArea'
 import DockWorkspace, { type WorkspaceHandle } from './DockWorkspace'
 import ConnectDialog from './ConnectDialog'
-import { busyRequestNotice, keptServerNamed, nextConnectReconnecting, planKeptConnect, planConnectFollowUp, planConnectRequest, type ConnectIncomingRequest, type ConnectRequestTrigger } from './connect-form'
+import { busyRequestNotice, keptServerNamed, nextConnectReconnecting, planKeptConnect, planConnectFollowUp, planConnectRequest, queryConnectHints, type ConnectIncomingRequest, type ConnectRequestTrigger } from './connect-form'
 import ConnectionDetailsDialog from './ConnectionDetailsDialog'
 import DisconnectDialog from './disconnect/DisconnectDialog'
 import { QueryRunReview } from './editor/QueryRunReview'
@@ -622,7 +622,8 @@ export default function App() {
         triggerConnect({
           kind: 'execute', pendingExecute, reconnecting: remembered?.targetId,
           targetId: remembered && workbench.connectionTargets.get(remembered.targetId ?? '') ? remembered.targetId : undefined,
-          options: remembered?.options, engine: documentProvider(tab) || undefined, autoReconnect: remembered ? workbench.connections.details(remembered.id)?.autoReconnect : undefined
+          options: remembered?.options ?? queryConnectHints(tab, connectionDefaults(workbench.platform)),
+          engine: documentProvider(tab) || undefined, autoReconnect: remembered ? workbench.connections.details(remembered.id)?.autoReconnect : undefined
         })
       }
       if (event.type === 'activity.connectRequested') triggerConnect({ kind: 'monitor', engine: 'sqlserver' })

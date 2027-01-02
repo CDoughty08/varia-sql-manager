@@ -6,7 +6,7 @@ import { encodeReloadSession, legacyBigQueryExtraProjects, restoreSessionDocumen
 import { ConnectionWorkspaceSealer } from '../src/main/connection-workspace-seal'
 import { testCipher } from '../src/main/secret-cipher'
 import * as jsonFile from '../src/main/json-file'
-import { maxSqlFileBytes } from '../src/main/sql-files'
+import { maxSqlFileBytes, SqlFileStore } from '../src/main/sql-files'
 import { saveDefaultPath } from '../src/main/file-names'
 import { cleanTabName, documentMaxChars, sessionLimits, tabNameChars } from '../src/shared/files/session'
 import { connectionDefaults } from '../src/shared/connections'
@@ -36,6 +36,50 @@ const tabs: SessionInput = {
 }
 
 describe('the hot exit session store', () => {
+  it('a save supersedes kept text and closing another restored tab retires just its slot after a crash', async () => {
+    const session = new SessionStore(folder), saved = randomUUID(), closed = randomUUID()
+    const path = join(directory, 'changed.sql')
+    const groups = { root: { type: 'branch' as const, children: [{ type: 'leaf' as const, views: [0, 1, 2], active: 1 }] },
+      orientation: 'HORIZONTAL' as const, width: 800, height: 600, activeGroup: 0 }
+    const documents = [
+      { ...tabs.documents[1], recoveryId: closed, dirty: true },
+      { ...tabs.documents[0], recoveryId: saved, path, fileSha256: 'a'.repeat(64) },
+      tabs.documents[3]
+    ]
+    await session.write({ documents, activeIndex: 1, groups }, 1)
+    await session.take(true)
+    session.restored()
+    await writeFile(path, 'SELECT 42')
+    await session.settleDocument(saved, { path, name: 'changed.sql' })
+    await session.settleDocument(closed)
+    const restarted = (await new SessionStore(folder).take(true))!
+    expect(restarted.documents).toHaveLength(2)
+    expect(restarted.documents[0]).toMatchObject({ name: 'changed.sql', path, recoveryId: saved, dirty: false, pinned: true })
+    expect(restarted.documents[0].text).toBeUndefined()
+    expect(restarted.documents[0].fileSha256).toBeUndefined()
+    expect((await new SqlFileStore().read(restarted.documents[0].path!)).content).toBe('SELECT 42')
+    expect(restarted.documents[1]).toEqual(tabs.documents[3])
+    expect(restarted).toMatchObject({ activeIndex: 0, groups: { root: { children: [{ views: [0, 1], active: 0 }] } } })
+  })
+
+  it('warns about a changed file while retaining unsaved text and the original overwrite check', async () => {
+    const path = join(directory, 'changed.sql'), files = new SqlFileStore()
+    await writeFile(path, 'SELECT 1')
+    const first = new SqlFileStore()
+    const baseline = first.sessionFile((await first.read(path)).id)!
+    await writeFile(path, 'SELECT 3')
+    const file = (await files.register(path, 'sql', { baseSha256: baseline.fileSha256 }))!
+    const document: SessionRecordDocument = { kind: 'sql', eol: 'lf', dirty: true, name: file.name, text: 'SELECT 2', ...baseline }
+    const restored = await restoreSessionDocuments({
+      activeIndex: 0, documents: [document],
+      reopen: async () => ({ ...document, text: 'SELECT 2', file }),
+      changedOnDisk: fileId => files.changedAtRestore(fileId)
+    })
+    expect(restored.problems[0]).toContain('changed.sql has changed on disk')
+    expect(restored.documents[0].text).toBe('SELECT 2')
+    expect(await files.changedOnDisk(file.id)).toBe(true)
+  })
+
   it('keeps each text tab’s own AutoRecover id through a normal start and a crash restart', async () => {
     const ids = [randomUUID(), randomUUID()]
     const documents = ids.map(recoveryId => ({ ...tabs.documents[0], recoveryId }))
@@ -219,6 +263,35 @@ describe('the hot exit session store', () => {
     { id: randomUUID(), options: { ...connectionDefaults('win32'), server: 'sql01' }, details: { displayName: 'Production', environment: 'Production', autoReconnect: 'off' }, inExplorer: true, resumeWanted: false },
     { id: randomUUID(), options: { ...connectionDefaults('win32'), server: 'sql01' }, details: {}, inExplorer: false, resumeWanted: true }
   ] })
+
+  it('never reopens a file saved for another target on its previous connection after a crash', async () => {
+    const targets = workspace(), [first, second] = targets.targets
+    const store = new SessionStore(folder)
+    const original = { targetId: first.id, attachWanted: true, database: 'Sales' }
+    const multi = { provider: 'sqlserver' as const, ...original, enabled: true }
+    const same = randomUUID(), changed = randomUUID(), group = randomUUID(), switched = randomUUID()
+    const path = join(directory, 'saved.sql')
+    await store.write({ activeIndex: 0, workspace: targets, documents: [
+      { ...tabs.documents[0], ...original, recoveryId: same },
+      { ...tabs.documents[2], ...original, path, recoveryId: changed },
+      { ...tabs.documents[1], multiMode: 'same', multiTargets: [multi], recoveryId: group },
+      { ...tabs.documents[0], ...original, recoveryId: switched }
+    ] }, 1)
+    await store.take(true)
+    store.restored()
+    await store.settleDocument(same, { path: join(directory, 'same.sql'), name: 'same.sql' }, original)
+    await store.settleDocument(changed, { path, name: 'saved.sql' }, { ...original, targetId: second.id })
+    await store.settleDocument(group, { path: join(directory, 'multi.sql'), name: 'multi.sql' },
+      { multiMode: 'same', multiTargets: [{ ...multi, database: 'Reports' }] })
+    await store.settleDocument(switched, { path: join(directory, 'bq.sql'), name: 'bq.sql' }, { provider: 'bigquery' })
+    const restarted = (await new SessionStore(folder).take(true))!
+    expect(restarted.documents[0]).toMatchObject(original)
+    expect(restarted.documents[1].targetId).toBeUndefined()
+    expect(restarted.documents[1].attachWanted).toBeUndefined()
+    expect(restarted.documents[2]).toMatchObject({ multiMode: 'same', multiTargets: [] })
+    expect(restarted.documents[3].targetId).toBeUndefined()
+    expect(restarted.documents[3].provider).toBe('bigquery')
+  })
 
   it('round-trips distinct unresolved targets, per-query databases and deliberate query disconnects across repeated starts', async () => {
     const targets = workspace(), [first, second] = targets.targets

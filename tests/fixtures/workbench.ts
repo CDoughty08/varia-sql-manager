@@ -376,6 +376,7 @@ export function workbenchFixture(options: { placeFocus?: (place: () => void) => 
     cancel: vi.fn<VariaApi['cancel']>(async () => ({ ok: true, value: { cancelled: true } })),
     openSqlFiles: vi.fn<VariaApi['openSqlFiles']>(async () => ({ ok: true, value: { files: [], errors: [] } })),
     releaseSqlFile: vi.fn<VariaApi['releaseSqlFile']>(async () => ({ ok: true, value: undefined })),
+    settleSessionDocument: vi.fn<VariaApi['settleSessionDocument']>(async () => ({ ok: true, value: undefined })),
     confirmClose: vi.fn<VariaApi['confirmClose']>(async () => ({ ok: true, value: 'discard' })),
     confirmOpenConnections: vi.fn<VariaApi['confirmOpenConnections']>(async () => ({ ok: true, value: false })),
     hotExit: false,
@@ -625,7 +626,7 @@ export function workbenchFixture(options: { placeFocus?: (place: () => void) => 
   const starts = createAgentJobStarts({ launchCapacity, api, status: agentJobs, connections, notifications, workspace }, documents, () => jobActivity)
   const stopTargetMigration = followMergedTargets(targets, starts, () => fleetJobActivity)
   const suspendSnapshots = new SuspendSnapshotService(api)
-  const jobActivity = new JobActivityService({ api, documents, panes, live, connections, targetIdOf, explorer, longRuns, suspendSnapshots, starts, focus: id => { if (typeof document !== 'undefined') focusWhenDrawn(placeFocus, () => focusJobActivity(id)) }, categoriesChanged: connectionId => categoriesChanged(explorer, jobCategories, connectionId) })
+  const jobActivity = new JobActivityService({ api, documents, panes, live, connections, targetIdOf, explorer, longRuns, suspendSnapshots, starts, focus: id => { if (typeof document !== 'undefined') focusWhenDrawn(placeFocus, () => focusJobActivity(id)) }, jobChanged: (connectionId, id, name) => jobDocuments.jobChanged(connectionId, id, name), categoriesChanged: connectionId => categoriesChanged(explorer, jobCategories, connectionId) })
   const ssisCandidates = new SsisCandidateService({
     api, documents, panes, groups: editorGroups, connections, targetIdOf,
     notify: toast => { notifications.notify(toast) }
@@ -746,7 +747,10 @@ export function workbenchFixture(options: { placeFocus?: (place: () => void) => 
   })
   const commands = new CommandService({ state: (ws, documentId) => context.getState(ws, documentId), modalOpen: options.modal, held: (id, args) => outputHeld({ documents, menuTargets }, id, args), workspace: () => workspace.active })
   const stopConnectionBindings = api.onConnectionBindingsChanged(update => { if (connections.bindingsChanged(update) && update.warning) commands.reportWarning(update.warning) })
-  const databaseHooks = databaseRenameHooks({ documents, queries, connections, targets, properties, followers: [designers, tableProperties, objectSearch] })
+  const bigQueryCost = { getSnapshot: () => new Map(), subscribe: (_listener: () => void) => () => {}, status: (_id: string) => undefined, asksAboveThreshold: (_id: string) => true, thresholdFor: (_id: string) => 10, connectedWith: (_options: unknown, _saved?: boolean) => {}, beforeScript: vi.fn(async (_connectionId: string, _estimate: unknown, _signal?: AbortSignal) => ({ run: true })) }
+  const objectDiff = new ObjectDiffService({ api, documents, connections, quickInput, scriptingOptions, notifications, billedGate: (connectionId, estimate, signal) => bigQueryCost.beforeScript(connectionId, estimate, signal), timers: options.timers })
+  const queryStore = new QueryStoreService({ documents, connections, targetIdOf, notifications, files, api })
+  const databaseHooks = databaseRenameHooks({ documents, queries, connections, targets, properties, followers: [designers, tableProperties, objectSearch, queryStore, objectDiff, explorer] })
   const actions = new ObjectActionService({
     api, explorer, documents, queries, connections, jobDocuments, selectTopCount: () => settings.get('objectExplorer.selectTopRows'),
     report: { error: message => commands.reportError(message), warning: message => commands.reportWarning(message), clear: message => commands.clearError(message), notice: message => notifications.notify({ severity: 'info', message, key: objectActionNoticeKey }) },
@@ -781,9 +785,6 @@ export function workbenchFixture(options: { placeFocus?: (place: () => void) => 
   const indexCompletion = { refreshCache: vi.fn(async (_id?: string) => true) }
   const sqlDiagnostics = { getSnapshot: () => ({ documents: new Map() }), subscribe: (_listener: () => void) => () => {}, status: (_id: string) => undefined }
   // BigQuery's estimate chip: no estimates (the cost service's own tests cover it).
-  const bigQueryCost = { getSnapshot: () => new Map(), subscribe: (_listener: () => void) => () => {}, status: (_id: string) => undefined, asksAboveThreshold: (_id: string) => true, thresholdFor: (_id: string) => 10, connectedWith: (_options: unknown, _saved?: boolean) => {}, beforeScript: vi.fn(async (_connectionId: string, _estimate: unknown, _signal?: AbortSignal) => ({ run: true })) }
-  const objectDiff = new ObjectDiffService({ api, documents, connections, quickInput, scriptingOptions, notifications, billedGate: (connectionId, estimate, signal) => bigQueryCost.beforeScript(connectionId, estimate, signal), timers: options.timers })
-  const queryStore = new QueryStoreService({ documents, connections, targetIdOf, notifications, files, api })
   const jobDiff = new JobDiffService({ api, documents, connections, quickInput, notifications, focus: focusJobDiff, onPromote: (sourceConnectionId, sourceJobName, destConnectionId, sourceModel, updateDestJobName) => { if (updateDestJobName) jobDocuments.promoteUpdateJob(sourceConnectionId, sourceJobName, destConnectionId, updateDestJobName, sourceModel); else jobDocuments.promoteJob(sourceConnectionId, sourceJobName, destConnectionId, sourceModel) } })
   const sqlFormatting = new SqlFormattingService(
     api,

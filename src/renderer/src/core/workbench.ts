@@ -808,8 +808,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   const recentFiles = new RecentFilesService(api)
   const recovery = new RecoveryService({
     api, documents, queries, files, settings, warn: message => commands.reportWarning(message),
-    server: id => { const connection = connections.get(id); return connection ? connection.displayName || connection.server : undefined },
-    multiServer: id => connections.get(id)?.server,
+    server: id => connections.get(id)?.server,
     ...recoveryTargetBindings(connectionTargets),
     restoredJobs: (tabId, jobs) => queries.restoreJobs(tabId, jobs)
   })
@@ -1064,6 +1063,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     api, documents, panes, groups: editorGroups, live, connections, targetIdOf, explorer, longRuns, suspendSnapshots,
     starts,
     focus: id => focusLater(() => { focusJobActivity(id) }),
+    jobChanged: (connectionId, id, name) => jobDocuments.jobChanged(connectionId, id, name),
     categoriesChanged: connectionId => categoriesChanged(explorer, jobCategories, connectionId)
   })
   const ssisCandidates = new SsisCandidateService({
@@ -1436,7 +1436,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   const shortcutsBinding = userShortcuts.bind({ keybindings, gestures: gesturesFor(platform) })
   if (!shortcuts) void userShortcuts.load()
   const menuState = new MenuStatePublisher({ commands, context, mainWorkspace: () => windows.workspaceOf(windows.main), commandArgs: (id, ws) => windowGroupArgs(id, ws, true), send: state => api.setMenuState(state) })
-  const databaseHooks = databaseRenameHooks({ documents, queries, connections, targets, properties, followers: [designers, tableProperties, objectSearch] })
+  const databaseHooks = databaseRenameHooks({ documents, queries, connections, targets, properties, followers: [designers, tableProperties, objectSearch, queryStore, objectDiff, explorer] })
   const actions = new ObjectActionService({
     api, explorer, documents, queries, connections, jobDocuments, selectTopCount: () => settings.get('objectExplorer.selectTopRows'),
     report: { error: message => commands.reportError(message), warning: message => commands.reportWarning(message), clear: message => commands.clearError(message), notice: message => notifications.notify({ severity: 'info', message, key: objectActionNoticeKey }) },
@@ -1449,6 +1449,8 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   const lifetime = new AbortController()
   const reloadPins = (): ReloadPins | undefined => {
     if (!api.hotExit) return
+    // Beforeunload refreshes this checkpoint even after main's confirmation. A new draft vetoes that reload.
+    if (settings.pendingOptions) throw new Error('Options changed while reloading. Review your changes, then choose Reload Window again.')
     const restoreQueries = settings.get('environment.documents.hotExit')
     const ssisSnap = ssisStudio.getSnapshot()
     const hasOpenSsisWorkspaces = ssisSnap.workspaces.length > 0 || ssisSnap.workspace.kind !== 'none'

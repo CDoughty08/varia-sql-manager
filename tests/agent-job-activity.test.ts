@@ -490,6 +490,42 @@ describe('Job Activity Monitor', () => {
     expect(jobActivity.get(reopened)?.bulk?.lines).toHaveLength(1)
     expect(api.executeObjectAction).toHaveBeenCalledTimes(2)
   })
+  it('rereads the matching Job Properties after Disable and compares unsaved edits after Enable', async () => {
+    const { jobActivity, jobDocuments, api } = monitor()
+    let enabled = true, version = 1
+    api.describeObject.mockImplementation(async () => ({ ok: true, value: { elapsedMs: 1, agentJobDocument: {
+      job: { jobId: nightly, name: 'Nightly', enabled, version, owner: 'sa', category: 'ETL', description: 'Original',
+        emailLevel: 0, emailOperator: '', pageLevel: 0, pageOperator: '', netSendLevel: 0, netSendOperator: '', eventLogLevel: 0, deleteLevel: 0,
+        created: '2026-01-02T03:04:05', modified: '2026-11-20T14:32:07.123', startStepId: 1 },
+      login: 'sa', sysadmin: true, platform: 'windows', categories: ['ETL'], steps: [{ id: 1, name: 'Load', subsystem: 'TSQL' }],
+      alertsEditable: false, mail: { checked: false, sysadmin: true }
+    } } }))
+    const tab = jobDocuments.openJob('c1', 'Nightly')
+    await settled()
+    expect(jobDocuments.get(tab)?.draft?.enabled).toBe(true)
+    const id = jobActivity.open('c1')
+    const grid = new FakeGrid({ newRows: 0, following: true, lost: false })
+    jobActivity.attachGrid(id, grid as unknown as LiveGrid)
+    const selected = row(nightly, 'Nightly')
+    grid.select([selected])
+    await settled()
+    enabled = false
+    version++
+    await jobActivity.runBulk(id, 'disable')
+    await settled()
+    expect(jobDocuments.get(tab)).toMatchObject({ model: { job: { version: 2 } }, draft: { enabled: false } })
+
+    jobDocuments.updateDraft(tab, { description: 'Unsaved' })
+    grid.select([[selected[0]!, 'No', ...selected.slice(2)]])
+    await settled()
+    enabled = true
+    version++
+    await jobActivity.runBulk(id, 'enable')
+    await settled()
+    expect(jobDocuments.get(tab)).toMatchObject({ draft: { description: 'Unsaved' }, stale: { current: { job: { enabled: true, version: 3 } } } })
+    expect(jobDocuments.canSave(tab)).toBe(false)
+    expect(api.executeObjectAction.mock.calls.map(([request]) => request.action)).toEqual(['disable', 'enable'])
+  })
   it('Stop sends no more after the job on its way; more than the cap selected offers no verb', async () => {
     const { jobActivity, api } = monitor()
     const id = jobActivity.open('c1')

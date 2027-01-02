@@ -601,7 +601,7 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
   const totalPending = pendingSettings + (themePatch ? 1 : 0) + stagedShortcuts
   useEffect(() => { if (totalPending === 0) setConfirmClose(false) }, [totalPending])
 
-  // Main-window close shares the ordinary discard question. Editing again, losing the
+  // Main-window close and reload share the ordinary discard question. Editing again, losing the
   // dialog or dismissing that question cancels shutdown, even after a shell fault.
   const windowClose = useRef<((discard: boolean) => void) | null>(null)
   const answerWindowClose = useCallback((discard: boolean) => {
@@ -613,7 +613,8 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
     if (!guardClose) return
     const remove = settings.guardDialogClose(() => {
       formElement?.ownerDocument.defaultView?.focus()
-      if (saving) return false
+      // Only the first command may consume Discard Changes. A second request must not replace its resolver.
+      if (saving || windowClose.current) return false
       setConfirmClose(true)
       return new Promise<boolean>(resolve => { windowClose.current = resolve })
     })

@@ -2,9 +2,11 @@ import { describe, expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
 import type { RecoveryEntry } from '../src/shared/contracts'
 import { savedAgo } from '../src/renderer/src/services/recovery'
+import { queryConnectHints } from '../src/renderer/src/connect-form'
+import { connectionDefaults } from '../src/shared/connections'
 import { keptSession } from '../src/renderer/src/services/session'
 import { deferred } from './fixtures/documents'
-import { connectionInfo, workbenchFixture } from './fixtures/workbench'
+import { connectionInfo, connectionOptions, workbenchFixture } from './fixtures/workbench'
 
 const minute = 60_000
 const entry = (id: string, name: string, patch: Partial<RecoveryEntry> = {}): RecoveryEntry => ({ id, name, kind: 'sql', savedAt: '2026-10-19T09:00:00.000Z', characters: 10, ...patch })
@@ -206,6 +208,53 @@ describe('AutoRecover in the workbench', () => {
     } finally { fixture.dispose() }
   })
 
+  it.each(['match', 'different account', 'server', 'database', 'legacy copy'])('only keeps the restored association on an exact target match (%s)', async change => {
+    const id = crypto.randomUUID(), targetId = crypto.randomUUID(), handle = crypto.randomUUID(), name = 'Orders.sql'
+    const fixture = workbenchFixture({ recovery: [entry(id, name)] })
+    try {
+      const { api, documents, recovery } = fixture
+      const attempt = fixture.connections.beginConnect(connectionOptions, 1, targetId)!
+      expect(fixture.connections.accept({ ...connectionInfo(handle), server: connectionOptions.server }, connectionOptions, targetId,
+        { principal: { provider: 'sqlserver', authentication: 'sql', id: 'reader' } }, attempt).status).toBe('accepted')
+      const tab = documents.reopen({ kind: 'sql', name, text: 'old', dirty: true, eol: 'lf' })
+      documents.update(tab.id, { connectionId: handle, targetId, database: 'Sales', attachWanted: true })
+      const server = change === 'server' ? 'other.example' : connectionOptions.server
+      const database = change === 'database' ? 'sales' : 'Sales'
+      recovery.resumeSession(tab.id, id, 'pending')
+      api.texts.set(id, { text: 'latest', server, database,
+        targetId: change === 'different account' ? crypto.randomUUID() : change === 'legacy copy' ? undefined : targetId })
+      await recovery.recover([id])
+      const recovered = documents.get(tab.id)!
+      expect(documents.getText(tab.id)).toBe('latest')
+      expect(recovered.database).toBe(database)
+      if (change === 'match') {
+        expect(recovered).toMatchObject({ connectionId: handle, targetId, attachWanted: true })
+        expect(queryConnectHints(recovered, connectionDefaults('win32'))).toBeUndefined()
+      } else {
+        expect(recovered.connectionId).toBeUndefined()
+        expect(recovered.targetId).toBeUndefined()
+        expect(recovered.lastServer).toBe(server)
+        expect(queryConnectHints(recovered, connectionDefaults('win32'))).toEqual({ ...connectionDefaults('win32'), server, database })
+      }
+      await recovery.flush()
+      expect(api.written.get(id)).toMatchObject({ server, database })
+      expect(api.written.get(id)?.targetId).toBe(change === 'match' ? targetId : undefined)
+    } finally { fixture.dispose() }
+  })
+
+  it('offers the project and dataset on a standalone recovered BigQuery query without attaching it', async () => {
+    const id = crypto.randomUUID(), name = 'Warehouse.sql'
+    const fixture = workbenchFixture({ recovery: [entry(id, name)] })
+    try {
+      const { api, documents, recovery } = fixture
+      api.texts.set(id, { provider: 'bigquery', targetId: crypto.randomUUID(), server: 'my-project', database: 'Sales' })
+      await recovery.recover([id])
+      const tab = documents.get(documents.getSnapshot().activeId)!
+      expect(tab.targetId).toBeUndefined()
+      expect(queryConnectHints(tab, connectionDefaults('win32'))).toMatchObject({ provider: 'bigquery', project: 'my-project', dataset: 'Sales' })
+    } finally { fixture.dispose() }
+  })
+
   it('keeps the same file after an engine change without running recovered text on the old connection', async () => {
     const id = crypto.randomUUID(), name = 'Orders.sql', jobKey = crypto.randomUUID()
     const file = { id: crypto.randomUUID(), path: 'C:/Queries/Orders.sql', name, encoding: 'utf8' as const, readOnly: false }
@@ -261,6 +310,29 @@ describe('AutoRecover in the workbench', () => {
       expect(documents.getSnapshot().documents).toHaveLength(1)
       expect(documents.get(tab.id)?.multiTargets).toEqual(hints)
       expect(documents.getText(tab.id)).toBe('new')
+    } finally { fixture.dispose() }
+  })
+
+  it('updates the restored session only after Save or explicit Close, including Don’t Save', async () => {
+    const fixture = workbenchFixture()
+    try {
+      const { api, documents, recovery, files } = fixture
+      const recoveryId = crypto.randomUUID(), name = 'saved.sql'
+      const file = { id: crypto.randomUUID(), path: 'C:/saved.sql', name, encoding: 'utf8' as const, readOnly: false }
+      const tab = documents.reopen({ kind: 'sql', name, text: 'earlier', dirty: true, file, eol: 'lf' })
+      recovery.resumeSession(tab.id, recoveryId, 'new')
+      fixture.model(tab.id).edit('later')
+      api.saveSqlFile.mockResolvedValueOnce({ ok: true, value: null })
+      await files.save(tab.id)
+      expect(api.settleSessionDocument).not.toHaveBeenCalled()
+      api.saveSqlFile.mockResolvedValueOnce({ ok: true, value: { ...file } })
+      await files.save(tab.id)
+      const saved = { recoveryId, fileId: file.id, query: { database: 'master' } }
+      expect(api.settleSessionDocument.mock.calls).toEqual([[saved]])
+      fixture.model(tab.id).edit('discard')
+      api.confirmClose.mockResolvedValueOnce({ ok: true, value: 'discard' })
+      await files.close(tab.id)
+      expect(api.settleSessionDocument.mock.calls).toEqual([[saved], [{ recoveryId }]])
     } finally { fixture.dispose() }
   })
 

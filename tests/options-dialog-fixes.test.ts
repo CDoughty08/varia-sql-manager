@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CommandService } from '../src/renderer/src/core/commands'
 import { windowCloseContribution } from '../src/renderer/src/contributions/shell'
+import { windowContribution } from '../src/renderer/src/contributions/window'
 import { modalOpen } from '../src/renderer/src/core/modal'
 import { createFakeShortcutsService } from '../src/renderer/src/core/ShortcutsService.fake'
 import { ShortcutsProvider } from '../src/renderer/src/core/ShortcutsContext'
@@ -479,6 +480,41 @@ describe('OptionsDialog & PropertyGrid fixes (H25, M18, M24, P13b)', () => {
 
   const treeItem = (id: string) => host.querySelector<HTMLElement>(`[role="treeitem"][data-page="${id}"]`)!
   const footerButton = (name: string) => [...host.querySelectorAll<HTMLButtonElement>('button')].find(item => item.textContent?.trim() === name)
+
+  it('asks about an Options draft before Reload Window and captures the session only after Discard Changes', async () => {
+    const { settings, updateSettings } = await mountOptions('queryExecution.sqlServer.general')
+    const input = host.querySelector<HTMLInputElement>('input[data-setting="queryExecution.executionTimeout"]')!
+    await act(async () => { setInputValue(input, '45') })
+    const value = workbenchFixture()
+    const commands = new CommandService({ state: () => value.context.getState(), modalOpen: () => false })
+    const capture = vi.fn(() => undefined)
+    const registration = windowContribution({ ...value, settings, commands }, value.api, capture)
+    const reload = () => commands.execute('developer.reloadWindow', undefined, 'palette')
+    try {
+      let first!: Promise<boolean>, second!: Promise<boolean>
+      await act(async () => { first = reload(); second = reload() })
+      expect(capture).not.toHaveBeenCalled()
+      expect(value.api.runRole).not.toHaveBeenCalled()
+      expect(host.textContent).toContain('You have 1 unsaved change')
+      await act(async () => { footerButton('Keep Editing')!.click() })
+      await Promise.all([first, second])
+      expect(value.api.runRole).not.toHaveBeenCalled()
+      expect(input.value).toBe('45')
+      expect(settings.pendingOptions).toBe(true)
+
+      await act(async () => { first = reload() })
+      await act(async () => { footerButton('Discard Changes')!.click() })
+      await first
+      expect(settings.dialog.getSnapshot().open).toBe(false)
+      expect(updateSettings).not.toHaveBeenCalled()
+      expect(capture).toHaveBeenCalledOnce()
+      expect(value.api.runRole).toHaveBeenCalledExactlyOnceWith('reload')
+    } finally {
+      registration.dispose()
+      commands.dispose()
+      value.dispose()
+    }
+  })
 
   it('asks before closing the main window with an Options draft and resumes shutdown only after Discard Changes', async () => {
     const { settings, updateSettings } = await mountOptions('queryExecution.sqlServer.general')
