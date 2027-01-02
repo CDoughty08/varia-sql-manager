@@ -53,6 +53,7 @@ internal static class SsisStudioChecks
         await CheckConnectionReferencesAsync(check, json);
         await CheckConstraintJoinsAsync(check, json);
         await CheckPackageGraphAndCleanGitSeparationAsync(check, json);
+        await CheckNetworkConnectionsAsync(check, json);
         await CheckOutsideChangesAsync(check, json);
         await CheckWinFormsPackageXmlHandlersAsync(check, json);
         await CheckNativeEditorXmlRoundTripAsync(check, json);
@@ -436,6 +437,90 @@ internal static class SsisStudioChecks
         {
             try { Directory.Delete(temp3des, recursive: true); } catch { }
         }
+    }
+
+    private static async Task CheckNetworkConnectionsAsync(Action<bool, string> check, JsonSerializerOptions json)
+    {
+        var root = Directory.CreateTempSubdirectory("varia-ssis-network-");
+        try
+        {
+            using var dispatcher = new SsisStudioDispatcher();
+            async Task<T> Send<T>(string method, object args) =>
+                (T)await dispatcher.DispatchAsync(method, JsonSerializer.SerializeToElement(args, json), json, CancellationToken.None);
+            var project = await Send<SsisStudioCreateProjectResult>("ssisStudio.createProject", new SsisStudioCreateProjectArgs(
+                root.FullName, "Network", "Project", "SQLServer2022", "DontSaveSensitive", CleanGitMode: true, SolutionName: "Network"));
+            var folder = Path.GetDirectoryName(project.ProjectPath)!;
+            var list = new SsisStudioListConnectionsArgs(project.SolutionSessionId, root.FullName, project.ProjectPath, project.ProjectGuid);
+            var dts = SsisNamespaces.Dts;
+            foreach (var scope in new[] { "package", "project" })
+            {
+                var mail = "Mail" + scope;
+                var web = "Web" + scope;
+                string PathOf(string name) => Path.Combine(folder, scope == "package" ? "Package.dtsx" : name + ".conmgr");
+                SsisStudioSaveConnectionArgs Draft(string name, string kind, string value, SsisStudioConnectionDetailDto? previous = null) =>
+                    new(list.SolutionSessionId, list.RootPath, list.ProjectPath, list.ProjectKey, scope, name, kind, false, false, value, [],
+                        PackageRelativePath: scope == "package" ? "Package.dtsx" : null,
+                        OriginalDtsId: previous?.DtsId, OriginalRelativePath: previous?.RelativePath, BaseSha256: previous?.FileSha256);
+                async Task<SsisStudioConnectionDetailDto> Reload(string name) =>
+                    (await Send<SsisStudioListConnectionsResult>("ssisStudio.listConnections", list)).Connections.Single(c => c.Name == name);
+                System.Xml.Linq.XElement Payload(string name) =>
+                    SsisXml.Parse(File.ReadAllText(PathOf(name))).Descendants(dts + "ConnectionManager")
+                        .Single(cm => cm.Attribute(dts + "ObjectName")?.Value == name).Element(dts + "ObjectData")!;
+
+                // Shapes captured from an SSIS 17 package with SMTP and HTTP connection managers.
+                const string original = "SmtpServer=smtp.example.invalid;UseWindowsAuthentication=True;EnableSsl=True;Timeout=25;";
+                await Send<SsisStudioSaveConnectionResult>("ssisStudio.saveConnection", Draft(mail, "SMTP", original));
+                var smtp = Payload(mail).Elements().Single();
+                check(smtp.Name == "SmtpConnectionManager" && smtp.Attribute("ConnectionString")?.Value == original,
+                    $"{scope} SMTP uses the unqualified native payload and connection string");
+                smtp.SetAttributeValue("ConnectByProxy", "False");
+                File.WriteAllText(PathOf(mail), SsisXml.WriteCanonical(smtp.Document!));
+                var currentMail = await Reload(mail);
+                check(currentMail.SanitizedConnectionString == original, $"{scope} native SMTP server and options reopen in the editor");
+                var changed = original.Replace("smtp.example", "relay.example", StringComparison.Ordinal);
+                await Send<SsisStudioSaveConnectionResult>("ssisStudio.saveConnection", Draft(mail, "SMTP", changed, currentMail));
+                var edited = Payload(mail).Element("SmtpConnectionManager");
+                check(edited is not null && edited.Attribute("ConnectionString")?.Value == changed && edited.Attribute("ConnectByProxy")?.Value == "False",
+                    $"{scope} editing native SMTP changes the host without losing proxy or timeout settings");
+
+                check(ConnectionStringSanitizer.StripSensitiveKeys(" https://user:fixture@example.invalid/ ").Length == 0
+                    && ConnectionStringSanitizer.StripSensitiveKeys(" https://example.invalid/?sig=fixture ").Length == 0,
+                    "HTTP connection details with whitespace still redact credentials and signed URLs");
+                const string url = "https://example.invalid/orders;;batch?item=1&part=2";
+                await Send<SsisStudioSaveConnectionResult>("ssisStudio.saveConnection",
+                    Draft(web, "HTTP", url) with { HttpServerUserName = "fixtureUser" });
+                var inner = Payload(web).Element(dts + "ConnectionManager")!;
+                var http = inner.Element(dts + "HttpConnection");
+                check(inner.Attribute(dts + "ConnectionString")?.Value == url && http is not null && http.Attribute(dts + "ServerURL")?.Value == url
+                    && http.Attribute(dts + "ServerUserName")?.Value == "fixtureUser"
+                    && http.Attribute(dts + "UseServerCredentials")?.Value == "True",
+                    $"{scope} HTTP stores the URL and user name separately for SSIS");
+                http!.SetAttributeValue(dts + "TimeOut", "29");
+                File.WriteAllText(PathOf(web), SsisXml.WriteCanonical(inner.Document!));
+                var currentWeb = await Reload(web);
+                check(currentWeb.SanitizedConnectionString == url && currentWeb.HttpServerUserName == "fixtureUser",
+                    $"{scope} HTTP reopens with the same URL and user name");
+                const string nextUrl = "https://example.invalid/new";
+                await Send<SsisStudioSaveConnectionResult>("ssisStudio.saveConnection", Draft(web, "HTTP", nextUrl, currentWeb));
+                var again = Payload(web).Element(dts + "ConnectionManager")!.Element(dts + "HttpConnection")!;
+                check(again.Attribute(dts + "ServerURL")?.Value == nextUrl && again.Attribute(dts + "TimeOut")?.Value == "29"
+                    && again.Attribute(dts + "ServerUserName")?.Value == "fixtureUser", $"{scope} HTTP preserves fields omitted by Properties");
+                await Send<SsisStudioSaveConnectionResult>("ssisStudio.saveConnection",
+                    Draft(web, "HTTP", nextUrl, await Reload(web)) with { HttpServerUserName = "" });
+                check(string.IsNullOrEmpty((await Reload(web)).HttpServerUserName), $"{scope} HTTP can clear the user name");
+
+                var before = File.ReadAllBytes(PathOf(web));
+                foreach (var bad in new[] { ("HTTP", "ServerURL=https://example.invalid/;"), ("HTTP", "https://example.invalid/?token=fixture"), ("SMTP", original) })
+                {
+                    string? code = null;
+                    try { await Send<object>("ssisStudio.saveConnection", Draft(web, bad.Item1, bad.Item2, await Reload(web))); }
+                    catch (RequestException ex) { code = ex.Code; }
+                    check(code == "INVALID_PARAMS" && File.ReadAllBytes(PathOf(web)).SequenceEqual(before),
+                        $"{scope} rejects invalid URLs and incompatible connection types without a write");
+                }
+            }
+        }
+        finally { root.Delete(true); }
     }
 
     private static async Task CheckPathGuardDefenseInDepthAsync(Action<bool, string> check, JsonSerializerOptions json)
