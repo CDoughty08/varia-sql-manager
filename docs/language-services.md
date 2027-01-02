@@ -83,7 +83,9 @@ the query would drop its settings.
 
 You can leave `SET STATISTICS TIME, IO ON` above a query while inspecting its output types and
 common table expressions. Local hints also work after `SET XACT_ABORT`, `SET TRANSACTION ISOLATION LEVEL`
-and common lock timeout and deadlock priority settings. **Run Statement** still requires a statement
+and common lock timeout and deadlock priority settings. Analysis continues after `UPDATE`, `DELETE`
+and `MERGE`. A write can stop a column trace at a temporary table without losing its known column types.
+**Run Statement** still requires a statement
 that can run on its own.
 
 Try `DECLARE @price decimal(12,2), @rate decimal(10,4)` followed by `SELECT @price * @rate AS total`.
@@ -348,7 +350,8 @@ SELECT you might see `Ran just now`, `Elapsed 42 ms`, `1 row returned` and **Vie
 visibility, level of detail and priority separately. The **Appearance** page limits how many fit on one line.
 
 If SQL Server reports an unknown column or a division by zero, correct the SELECT and run it again in the same tab.
-When Varia can verify that every statement was a read-only SELECT, the next successful run can show its own hints.
+The next successful run can show its own hints after a read-only SELECT, including one with simple scalar
+declarations, or after SQL Server rejects a single SELECT with a typing error such as a doubled comma in the list.
 The failed run shows no counts or timings. If a command such as `SET` or `USE` may have changed the session,
 choose **Inspect Query Hints** for an explanation. Run the query in a new tab to start a fresh session.
 
@@ -879,7 +882,13 @@ Editor › Transact-SQL › IntelliSense › Enable error checking**.
 - After `sp_rename` or `ALTER SCHEMA … TRANSFER`, Varia skips checks against the old and new object names for
   the rest of the script, including later `GO` batches. A column rename affects its table. Dynamic `EXEC(…)`
   and `sp_executesql` pause catalog checks for the target database unless the command text is a constant
-  `SELECT` without `INTO`. Syntax checks and checks against other databases continue.
+  `SELECT` without `INTO`. Dynamic SQL can change session temporary tables, so Varia also stops
+  checking their previous column lists. Syntax checks and checks against other databases continue.
+- Diagnostics remember tables and views created inside `CREATE SCHEMA` under that schema, and carry a
+  parsed batch’s final `SET QUOTED_IDENTIFIER` across `GO`. Settings in ordinary statement blocks count,
+  while settings inside module definitions stay local.
+  If the index cannot find a schema or object, check both the spelling and whether the connected login
+  can see that name.
 
 ### Refresh Local Cache
 

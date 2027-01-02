@@ -378,7 +378,8 @@ public sealed class TierBScriptTaskRunner : ISsisTaskRunner
         {
             // SSIS names the embedded assembly after the VSTA project. In a Tier B package
             // that key is the Windows proxy, so the .NET worker takes precedence.
-            SsisScriptBinaryItem? Named(string suffix) => scriptProject.BinaryItems.FirstOrDefault(item =>
+            var binaries = HybridScriptWorker.LocalItems(context.RuntimeState.Options, scriptProject.ProjectName, scriptProject.BinaryItems);
+            SsisScriptBinaryItem? Named(string suffix) => binaries.FirstOrDefault(item =>
                 item.Bytes.Length > 0 && SanitizeBinaryItemFileName(item.Name).Equals(scriptProject.ProjectName + suffix, StringComparison.OrdinalIgnoreCase));
             var dllBinary = Named(".Worker.dll");
             if (dllBinary is null && Named(".Worker.exe") is not null)
@@ -386,7 +387,7 @@ public sealed class TierBScriptTaskRunner : ISsisTaskRunner
                     $"Script Task '{context.Executable.ObjectName}' needs a framework-dependent worker for Local .NET. Run the self-contained worker on Windows.");
             dllBinary ??= Named(".dll") ?? Named("");
             // Older packages can have a separately named entry point.
-            dllBinary ??= scriptProject.BinaryItems.FirstOrDefault(item =>
+            dllBinary ??= binaries.FirstOrDefault(item =>
             {
                 var name = SanitizeBinaryItemFileName(item.Name);
                 return name.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)
@@ -404,7 +405,7 @@ public sealed class TierBScriptTaskRunner : ISsisTaskRunner
                 {
                     DataFlow.EncryptedSpillStore.CreateOwnerOnlyDirectory(tempDir);
 
-                    foreach (var item in scriptProject.BinaryItems)
+                    foreach (var item in binaries)
                     {
                         var safeName = ReferenceEquals(item, dllBinary) ? dllSafeFileName : SanitizeBinaryItemFileName(item.Name);
                         // Never stage a duplicate copy of Varia.Ssis.ScriptSdk.dll or Microsoft DtsFacade shims next to the worker DLL.

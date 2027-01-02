@@ -70,6 +70,7 @@ export const actionPromptRequestSchema = z.discriminatedUnion('prompt', [
   z.object({ prompt: z.literal('disableLogin'), facts: disableLoginFactsSchema }).strict(),
   z.object({ prompt: z.literal('disableChangeTracking'), facts: disableChangeTrackingFactsSchema }).strict(),
   z.object({ prompt: z.literal('ssisSaveScripts'), facts: ssisStopRunsFactsSchema.extend({ action: z.enum(['run', 'validate']) }) }).strict(),
+  z.object({ prompt: z.literal('ssisSaveInputs'), facts: ssisStopRunsFactsSchema.extend({ action: z.enum(['build', 'compare', 'deploy']) }) }).strict(),
   z.object({ prompt: z.literal('ssisCloseRunningTab'), facts: z.object({ name: z.string().min(1).max(promptLimits.tabName) }).strict() }).strict(),
   z.object({ prompt: z.literal('ssisStopRuns'), facts: ssisStopRunsFactsSchema }).strict()
 ])
@@ -89,6 +90,8 @@ export interface ActionPromptSpec<P extends ActionPromptId, A extends string> {
 }
 const plural = (value: number, one: string, many: string) => `${value.toLocaleString('en-US')} ${value === 1 ? one : many}`
 const show = (text: string) => displayText(text)
+const ssisFiles = ({ names, count }: FactsOf<'ssisSaveInputs'> | FactsOf<'ssisSaveScripts'>) =>
+  names.map(show).join(', ') + (count > names.length ? `, and ${count - names.length} more` : '')
 /** Varia's connections that sign in as a login, and what a change to the login does to them (critic D4-3). */
 export const loginConnectionsText = (labels: readonly string[], consequence: string): string =>
   labels.length === 1 ? `Varia's connection ${show(labels[0])} signs in as this login, and ${consequence}.` : `Varia's connections ${labels.map(show).join(', ')} sign in as this login, and ${consequence}.`
@@ -155,13 +158,25 @@ export const actionPrompts = {
     title: 'Unsaved SSIS Scripts',
     message: facts => `Save ${plural(facts.count, 'script file', 'script files')} before ${facts.action === 'run' ? 'running' : 'validating'} the package?`,
     detail: facts => [
-      `${facts.names.map(show).join(', ')}${facts.count > facts.names.length ? `, and ${facts.count - facts.names.length} more` : ''}`,
+      ssisFiles(facts),
       'The build uses saved files. Changes to shared scripts and libraries also apply to other packages that use them.'
     ],
     buttons: facts => [{ answer: 'save' as const, label: facts.action === 'run' ? 'Save and Run' : 'Save and Validate' }, { answer: 'cancel', label: 'Cancel' }],
     defaultAnswer: () => 'cancel',
     cancelAnswer: 'cancel'
   } satisfies ActionPromptSpec<'ssisSaveScripts', 'save' | 'cancel'>,
+  ssisSaveInputs: {
+    title: 'Unsaved SSIS Changes',
+    message: facts => facts.action === 'build' ? 'Save changes before building the project?'
+      : facts.action === 'deploy' ? 'Save changes before deploying the project?' : 'Save changes before comparing saved files?',
+    detail: facts => [ssisFiles(facts), 'Only saved changes are included. Shared script changes also apply to other packages that use them.'],
+    buttons: facts => [
+      { answer: 'save' as const, label: facts.action === 'build' ? 'Save and Build' : facts.action === 'deploy' ? 'Save and Deploy' : 'Save and Compare' },
+      { answer: 'cancel', label: 'Cancel' }
+    ],
+    defaultAnswer: () => 'cancel',
+    cancelAnswer: 'cancel'
+  } satisfies ActionPromptSpec<'ssisSaveInputs', 'save' | 'cancel'>,
   ssisCloseRunningTab: {
     title: 'Close Running Package',
     message: facts => `Close the tab for ${show(facts.name)} while the package is running?`,

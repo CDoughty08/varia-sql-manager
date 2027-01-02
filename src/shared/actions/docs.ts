@@ -158,6 +158,7 @@ const promptSamples: { readonly [P in ActionPromptRequest['prompt']]: Extract<Ac
   disableLogin: { login: 'app_user', sessions: 2, service: 'SQL Server Agent (MSSQLSERVER)', sysadmin: false, connections: ['Reporting (sql01)'] },
   disableChangeTracking: { schema: 'Sales', table: 'Orders', reenable: false },
   ssisSaveScripts: { action: 'run', count: 1, names: ['Import/ScriptMain.cs'] },
+  ssisSaveInputs: { action: 'build', count: 1, names: ['Import.dtsx'] },
   ssisCloseRunningTab: { name: 'LoadOrders.dtsx' },
   ssisStopRuns: { count: 2, names: ['LoadOrders.dtsx', 'LoadCustomers.dtsx'] }
 }
@@ -1519,6 +1520,10 @@ function restoreDocs(): string[] {
     'RESTORE\'s STATS percent (`action.progress`), an overall percent (the sets done and the running set\'s percent, each set',
     'alike) and the time. Answering moves focus to the Run panel\'s title (Restore, Stop) or back to the verb (Cancel,',
     'Keep restoring).',
+    '',
+    'When the restore requests **Close existing connections**, Varia checks idle query sessions in the destination',
+    'afterwards, even on failure or Stop. A query whose session closed clears its session number and transaction mark',
+    'and reports the closure in Messages.',
     '',
     'For a new destination, a login can restore with `CREATE DATABASE` in master, `CREATE ANY DATABASE` on the server,',
     'or membership in dbcreator or sysadmin.',

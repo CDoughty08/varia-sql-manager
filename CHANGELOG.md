@@ -55,8 +55,13 @@
 - **Expand \*** and `EXEC` now follow indexed SQL Server synonyms. Unqualified procedure calls prefer `dbo` when several schemas match.
 - Built-in SQL Server functions that return a table now appear after `FROM`, `JOIN` and `APPLY` and stay out of scalar expressions.
 - When a database action closes a SQL Server session, the query tab clears its session number and transaction indicator and explains the closure in Messages.
+- Restore Database now checks for closed query sessions after **Close existing connections**, even if the restore fails or stops.
+- A quiet **TXN (?)** indicator lets you check a SQL Server transaction when your login cannot read its status automatically.
+- BigQuery’s **TXN (?)** menu now offers **End Session** if BigQuery refuses to commit or roll back because the transaction already ended.
 - Recent Deadlocks now shows events for names containing `&` or `<`. If a report still cannot be read, you can inspect its XML.
 - Log File Viewer keeps reading SQL Server and Agent logs when a filter finds no matches. An empty archive no longer hides entries from other logs.
+- Log File Viewer shows **Filtering…** while it waits for SQL Server or Agent log entries that match a changed filter.
+- Deadlock graphs show the execution context ID (ECID) on cards and chips when parallel workers share a session ID.
 - Results honor SQL Server `_BIN2` when sorting, filtering and comparing text. Filters and comparisons distinguish values that differ by a soft hyphen or a zero-width space.
 - Binary sorts in Results and Column Profile use UTF-16 units for Unicode `_BIN2` text and the column’s code page for `varchar` under `_BIN` or `_BIN2`. Shorter values compare as if padded with spaces.
 - Results distinguishes `m2` from `m²` in `SQL_Latin1_General_CP1_CI_AS` varchar columns. On Windows, other ordinary SQL Server text uses Windows collation rules in sorting, selected-value filters, Compare and Column Profile. Compare explains when equality can differ and how to use **Exact text**.
@@ -97,6 +102,7 @@
 - Changing **Auto-indent** now affects the next press of Enter in an open query without switching tabs.
 - Find in Solution keeps same-named SSIS packages in separate groups and shows which solution owns each group when several solutions are open.
 - **Duplicate** gives a package its own local Script Task and Script Component files and project names. Deliberate Solution Library links stay shared.
+- SSIS Studio asks to save the selected project’s unsaved changes before building, exporting, comparing or deploying it. Git Diff identifies when it reads saved files, and Deploy rebuilds after edits.
 - In SSIS Studio, the migration preview points to **Restricted Mode** on the status bar. Solution Explorer shows the warning button even when only one untrusted solution is open.
 - Find in Solution clears old matches when you open or close an SSIS solution. It keeps the search text so you can press Enter to search again.
 - In SSIS Studio, console output from an Execute Process Task no longer interrupts a Windows run. Failed launches clear the old result. If the Windows host stops repeatedly, use **Restart Windows Host** on the Run Bar.
@@ -118,6 +124,10 @@
 - SQL Server query hints now show the decimal precision and scale of `ABS`, `CASE`, `COALESCE`, addition and subtraction more accurately. Inserting a matching decimal value no longer triggers a false **Precision risk** warning.
 - Environment Matrix excludes unavailable targets from generated scripts and Apply. Open **Unavailable** to remove an entry. When a target returns, select it again to start with current values.
 - **Query Hints** shows timing and row counts again after you fix a read-only SQL Server SELECT that raised an error. **Format Selection** explains when you need to select a complete statement.
+- SQL Server query hints continue after `UPDATE`, `DELETE` and `MERGE` without tracing changed temporary data back to its original values.
+- After-run hints can return in the same tab after you fix a mistyped SQL Server `SELECT` list or a missing column after a simple `DECLARE`.
+- SQL Server error checking follows `SET QUOTED_IDENTIFIER` across batches, recognizes tables inside `CREATE SCHEMA` and stops relying on temporary columns after dynamic SQL.
+- SQL Server schema and object diagnostics now explain that a missing name may reflect the login’s permissions.
 - SSIS Studio saves Foreach File, ADO and Nodelist settings in the format SSIS expects. To repair a loop saved by an earlier version, open it, choose **Apply Changes** and save the package.
 - SSIS Studio now reads and saves the transaction isolation level that SSIS uses for tasks and containers.
 - Editing a Foreach variable mapping keeps Data Lake Storage Gen2 and other custom enumerators intact.
@@ -146,6 +156,7 @@
 - **Build Script** can use another installed SSIS version for a local Tier A build. **Build Output** identifies that version or names the missing installation. The project and deployment targets stay unchanged.
 - Local .NET runs Tier B Script Components even without a connected output. The portability badge now identifies Tier A Script Components as requiring Windows SSIS.
 - Selecting an SSISDB Operations tile clears the **Kind** filter so deployments, validations and executions can all appear in the list.
+- SSIS Studio saves Script Components with their native version. Tier B components build against the SSIS connection interface. Local Windows and Hybrid Split can run a default Tier B task or component without a separate worker installation.
 - The SSISDB task timeline shows elapsed time in **This run** when the catalog recorded start and end events without task statistics.
 - SQL Server scripts reopened from **Query History** start in the original database. If SQL Server reports a different final database, the details show it too.
 - In **Query History**, press Enter or double-click an entry to open it in a new tab. Press Delete to remove it from history.

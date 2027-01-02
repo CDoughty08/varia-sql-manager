@@ -69,6 +69,7 @@ export default function SsisStudioGuide({ documentId }: GuideProps) {
       <p>When a script tab reopens, Varia checks whether the original Script Task or Script Component still uses that source. If so, the tab shows its current name and provides its package actions.</p>
       <p>For a Data Flow with a Tier A Script Component, choose a Windows SSIS host. <strong>Local .NET</strong> requires a compiled Tier B component. Its script runs even when no output is connected, so a transformation can finish its work in <code>PostExecute</code>.</p>
       <p>In a Tier A Script Task, type <code>Dts.</code> to see available members. If the target SSIS runtime is missing, the editor, <strong>Build Script</strong> and Local Windows runs can use the newest one installed on this computer. Check <strong>Build Output</strong> for the version used or the one to install. Reopen the script after installing references. Use matching references for deployment.</p>
+      <p>For a Tier B Script Task or Script Component, use <strong>Build Proxy</strong> to check the worker and its SSIS proxy. Local Windows can run the default worker with the matching .NET runtime installed. Varia verifies the worker in a private cache when no proxy path is set. Hybrid Split needs matching SSIS references and a framework-dependent worker. Local .NET and the local side of Hybrid Split stage only the worker DLL. If it needs private libraries, run the whole package on Windows. For remote or self-contained workers, set <code>$Project::ProxyPath</code> to the folder with the published worker and its dependencies.</p>
       <p>Type a period after a name in a script to see members, or point at the name to see its type or signature.</p>
       <p>Tier A checks your code against .NET Framework 4.7.2. You can use Windows Forms and <code>ConfigurationManager</code> without adding a package. The editor and Build Script include the same set of supported VSTA framework references.</p>
       <ul className="help-ssis-action-list">
@@ -107,6 +108,8 @@ export default function SsisStudioGuide({ documentId }: GuideProps) {
       <SsisAnalyzeTrioVisual />
     </>,
     deploy: <>
+      <p>Build, export, Pre-Deploy Diff and Deploy use saved files. Varia asks to save pending changes in the selected project first, including shared scripts it uses. Cancel to keep editing. After edits, Deploy builds a fresh archive.</p>
+      <p>Git Diff also reads saved files. In Working Tree, save and refresh to update the list. When comparing a workspace file in Working Tree or Local File, you can save changes before comparing. Picking two files from disk leaves drafts alone.</p>
       <p>Open <strong>Build &amp; Deploy</strong> to build a deterministic <code>.ispac</code> or Package Deployment export cleanly into <code>bin/</code>, review a redacted <strong>Pre-deploy diff</strong> against live <code>SSISDB</code>, stream straight to <code>SSISDB.catalog.deploy_project</code>, or unpack an existing server project with <strong>Import from SSISDB / .ispac</strong>.</p>
       <SsisDeployPipelineVisual />
     </>,

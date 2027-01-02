@@ -364,6 +364,24 @@ internal static class SsisDeployChecks
         check(stRead.BinaryItems.Count == 1 && stRead.BinaryItems[0].Bytes.SequenceEqual(fakeTierADll)
             && scRead.BinaryItems.Count == 2 && scRead.BinaryItems.Any(b => b.Bytes.SequenceEqual(fakeTierBWorker)),
             "Built .ispac carries both injected Tier A ScriptTask binary and Tier B ScriptComponent shim + worker binaries");
+
+        foreach (var target in new[] { ScriptExecutionTarget.Windows, ScriptExecutionTarget.LocalDotNet })
+        {
+            var package = DtsxSerializer.Parse(File.ReadAllText(pkgPath));
+            var inputs = ExternalizedScriptStore.InspectPackageScripts(root, pkgPath, package).Select(script =>
+                new IspacCompiledScriptInput("DailyLoad.dtsx", script.TargetId, "TierB", fakeTierBShim, script.VstaProjectName,
+                    TierBWorkerBytes: fakeTierBWorker, TierBWorkerFileName: script.VstaProjectName + ".Worker.dll")).ToArray();
+            IspacBuilder.PrepareScriptsForExecution(root, pkgPath, package, inputs, target);
+            var snapshot = DtsxSerializer.Parse(DtsxSerializer.Write(package, DtsxSaveMode.CleanGit));
+            var task = ScriptTaskProjectCodec.Read(snapshot.Executables.First(e => e.ObjectName == "FetchPartnerCsv"));
+            var component = ScriptComponentCodec.Read(snapshot.Executables.First(e => e.ObjectName == "TransformFlow").DataFlow!.Components[0]);
+            bool Valid(List<SsisScriptBinaryItem> items, string name) =>
+                items.Count == (target == ScriptExecutionTarget.Windows ? 1 : 2)
+                && items.Any(i => i.Name == name && i.Bytes.SequenceEqual(fakeTierBShim))
+                && (target == ScriptExecutionTarget.Windows || items.Any(i => i.Name == name + ".Worker.dll" && i.Bytes.SequenceEqual(fakeTierBWorker)));
+            check(Valid(task.BinaryItems, task.ProjectName) && Valid(component.BinaryItems, component.VstaProjectName),
+                $"{target} execution snapshot supplies a separate Tier B worker only to the .NET engine");
+        }
     }
 
     private static void TestTierBWarningsAndProxyPath(Action<bool, string> check, string root)

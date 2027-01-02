@@ -2001,7 +2001,9 @@ internal sealed record SsisStudioScriptsStageTierBArgs(
     string? TargetServerVersionOverride = null,
     string? SolutionSessionId = null,
     string? ProjectKey = null,
-    bool AllowUserKeyForLocalHost = false);
+    bool AllowUserKeyForLocalHost = false,
+    bool AllowInstalledFallback = false,
+    bool BundleWorker = false);
 internal sealed record SsisStudioScriptsStageTierBResult(
     string StagingDir,
     string WorkerProjectFilePath,

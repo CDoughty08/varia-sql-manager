@@ -413,6 +413,7 @@ choose its default. Database Properties' Open Connections prompt keeps its own c
 | `disableLogin` | Disable Login | Disable, **Cancel** | Disable the login app_user? New connections will be refused. 2 sessions connected as this login stay connected until they end; Activity Monitor can end them. SQL Server Agent (MSSQLSERVER) runs as this account, and cannot connect while it is disabled. Varia's connection Reporting (sql01) signs in as this login, and cannot reconnect while it is disabled. |
 | `disableChangeTracking` | Change Tracking | Turn Off, **Cancel** | Turn off change tracking on Sales.Orders? SQL Server discards the changes it has tracked for the table. Applications that synchronize from those changes must start again from a full copy of the table. |
 | `ssisSaveScripts` | Unsaved SSIS Scripts | Save and Run, **Cancel** | Save 1 script file before running the package? Import/ScriptMain.cs The build uses saved files. Changes to shared scripts and libraries also apply to other packages that use them. |
+| `ssisSaveInputs` | Unsaved SSIS Changes | Save and Build, **Cancel** | Save changes before building the project? Import.dtsx Only saved changes are included. Shared script changes also apply to other packages that use them. |
 | `ssisCloseRunningTab` | Close Running Package | Stop and Close, Keep Running and Close, **Cancel** | Close the tab for LoadOrders.dtsx while the package is running? If you keep the package running, output and the timeline continue to update. You can stop the run from Solution Explorer. |
 | `ssisStopRuns` | Stop Running SSIS Packages | Stop All and Continue, **Cancel** | Stop 2 running SSIS packages and continue? Running packages: LoadOrders.dtsx, LoadCustomers.dtsx. Continuing will stop active SSIS package executions and clear live Data Viewer buffers. |
 
@@ -867,6 +868,10 @@ SQL Backend are refused until it ends: Stop it first) on the long gate, and the 
 RESTORE's STATS percent (`action.progress`), an overall percent (the sets done and the running set's percent, each set
 alike) and the time. Answering moves focus to the Run panel's title (Restore, Stop) or back to the verb (Cancel,
 Keep restoring).
+
+When the restore requests **Close existing connections**, Varia checks idle query sessions in the destination
+afterwards, even on failure or Stop. A query whose session closed clears its session number and transaction mark
+and reports the closure in Messages.
 
 For a new destination, a login can restore with `CREATE DATABASE` in master, `CREATE ANY DATABASE` on the server,
 or membership in dbcreator or sysadmin.

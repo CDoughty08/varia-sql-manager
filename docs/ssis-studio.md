@@ -274,6 +274,12 @@ A Windows Tier B proxy checks that the deployed worker matches the one built wit
 | IPC & Data Flow throughput | Direct in-process | Secured Named Pipe (`CurrentUser`-only protected DACL, CSPRNG pipe name, Windows Job Object `KILL_ON_JOB_CLOSE`), 10,000-row `PipelineBuffer` batching |
 | Server prerequisite | None (zero SQL Server GAC installs; warns on native/mixed-mode DLLs via `PEReader`) | Matching `.NET 11` runtime on the SSIS host (framework-dependent default), or opt-in **Self-Contained (`win-x64`)** publish requiring no target `.NET` install; delivery via `$Project::ProxyPath` (enterprise pre-deployed read-only folder) or SHA-256 Verified Cache (`VARIA_SSIS_PROXY_CACHE`) |
 
+**Local Windows** loads only the .NET Framework proxy into SSIS. For the default framework-dependent worker, Varia includes the worker, its top-level DLLs and runtime files in the temporary proxy. If neither the proxy path parameter nor `VARIA_SSIS_PROXY_PATH` is set, the proxy extracts them to the current user's cache and verifies them before launch. The proxy assembly has a 32 MiB limit. For self-contained workers or dependencies in subdirectories such as `runtimes/`, set the proxy path to the published folder with its subdirectories intact. **Local .NET** runs the worker directly. **Hybrid Split** requires matching SSIS references and a framework-dependent worker. It sends both hosts the same proxy. The local runner verifies and reads the worker from that proxy, while Windows loads only the proxy into SSIS.
+
+For **Local .NET** and local tasks in **Hybrid Split**, Varia stages only the worker DLL. If the worker needs private dependencies such as a shared library or an extra NuGet DLL, run the whole package on **Local Windows** or **Remote Windows**. On a remote host, set the proxy path to the published folder with the matching worker and its dependencies.
+
+**Build Proxy** and Local Windows can use another installed SSIS version if the project version is unavailable. Build Output identifies the version used. Deployment still requires matching references. Saving a Script Component without a version supplies the native version 14 and preserves existing version numbers.
+
 All script builds execute in Electron Main's Trust-gated `ScriptBuildRunner` inside a clean staging folder with an explicit `NuGet.config` policy and MSBuild hardening (`/p:ImportDirectoryBuildProps=false /p:ImportDirectoryBuildTargets=false /p:RunAnalyzers=false`).
 
 On Windows, SSIS reference assemblies (`15.0` / `16.0` / `17.0`) are resolved from the local SQL Server / GAC installation; on Linux and macOS (or Windows without SSIS installed), configure a reference assembly directory to compile Tier A scripts. Offline Tier B SDK assets (`Varia.Ssis.ScriptSdk.nupkg` and `Varia.Ssis.ScriptProxyShim.dll`) ship bundled with Varia under `resources/ssis-sdk/`.
@@ -335,6 +341,10 @@ Open **Env Matrix** from a project card on the Start Page or from `Project.param
 
 ## Git Diff
 
+**Working Tree** and **Local File** read saved files. Save and refresh to include new edits in the
+changed-file list. When you compare an open package or project, Varia asks to save its pending edits.
+Comparing two files you picked from disk or two Git revisions leaves open drafts alone.
+
 Compare SSIS packages, `.dtproj` projects, `Project.params`, `.conmgr` connection managers, and externalized `.cs` scripts semantically without wading through raw XML noise, in a document tab of its own:
 
 - **Four comparison modes:**
@@ -374,6 +384,11 @@ The package designer's **Problems** tab combines instant cross-platform static a
 ---
 
 ## Build `.ispac`, Pre-Deploy Diff, `SSISDB` Deploy & Import
+
+Build, Package Deployment export, Pre-Deploy Diff and Deploy use the selected project's saved files.
+Varia names unsaved documents and asks to save them first, including shared scripts used by the project.
+Cancel leaves the drafts open and stops the operation. If saving fails, fix the problem and try again.
+After an edit, Pre-Deploy Diff reads the saved project again and Deploy builds a fresh archive.
 
 Both **Build & Deploy** and **Import from SSISDB / .ispac** open in resizable, maximizable OS dialog windows:
 

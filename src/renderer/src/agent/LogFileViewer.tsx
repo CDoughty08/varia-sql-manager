@@ -20,6 +20,7 @@ import InlineError from '../kit/InlineError'
 import { listFocus } from '../core/focus'
 import { useHeldFocus } from '../kit/held-focus'
 import { LivePill, StaleBadge } from '../kit/LivePill'
+import StatusPill from '../kit/StatusPill'
 import ResizableSplit from '../kit/ResizableSplit'
 import Segmented from '../kit/Segmented'
 import Skeleton from '../kit/Skeleton'
@@ -383,11 +384,20 @@ export function ServerRecycleDialog({ documentId, state }: { readonly documentId
   </SubDialog>
 }
 
+// Keep the previous grid in place until the backend supplies rows for the new arguments.
+function filteringLog(live: LiveSnapshot, probe: string): boolean {
+  return live.status === 'live' && !!live.probes[probe]?.argsWait
+}
+
+function LogFiltering() {
+  return <div role="status" className="lfv-filtering"><StatusPill tone="running" label="Filtering…" /></div>
+}
+
 /** The checked SQL Server error logs' rows and the selected row's message (QOL-15). */
 function ServerLogPane({ documentId, state }: { readonly documentId: string; readonly state: LogViewerState }) {
   const service = useWorkbench().logViewer
   const handle = service.serverErrorLogHandle(documentId)
-  useSyncExternalStore(handle?.subscribe ?? noSubscribe, handle?.getSnapshot ?? noLiveSnapshot, handle?.getSnapshot ?? noLiveSnapshot)
+  const live = useSyncExternalStore(handle?.subscribe ?? noSubscribe, handle?.getSnapshot ?? noLiveSnapshot, handle?.getSnapshot ?? noLiveSnapshot)
   const [copied, setCopied] = useState(false)
   const entryKey = state.serverEntry?.key
   const activeEntryKeyRef = useRef(entryKey)
@@ -420,7 +430,8 @@ function ServerLogPane({ documentId, state }: { readonly documentId: string; rea
       {failed ? <InlineError role="status" message={failed.message} code={failed.code} actions={[{ label: 'Retry', run: () => service.refresh(documentId) }]} />
         : <>
           <LiveGridPane live={handle} probe={serverErrorLogProbe} label="SQL Server log" fillColumn={serverColIndex.logMessage} toneLabel={toneLabel} state={service.gridState(documentId, 'serverLog')} onGrid={grid => service.attachServerEntries(documentId, grid)} />
-          {rows === 0 && <EmptyState className="lfv-empty" icon="output" title={state.text.trim() ? 'No log rows match the filters' : 'No log rows'}
+          {filteringLog(live, serverErrorLogProbe) ? <LogFiltering />
+            : rows === 0 && <EmptyState className="lfv-empty" icon="output" title={state.text.trim() ? 'No log rows match the filters' : 'No log rows'}
             detail={state.text.trim() || state.days !== undefined ? 'Widen the window or clear the message text to see more of the log.' : 'The checked SQL Server logs are empty.'} />}
         </>}
     </div>
@@ -459,7 +470,7 @@ function ErrorLogPane({ documentId, state }: { readonly documentId: string; read
   const service = useWorkbench().logViewer
   const handle = service.errorLogHandle(documentId)
   // Redraws on every snapshot: the failure, the table and its truncation all read from the handle.
-  useSyncExternalStore(handle?.subscribe ?? noSubscribe, handle?.getSnapshot ?? noLiveSnapshot, handle?.getSnapshot ?? noLiveSnapshot)
+  const live = useSyncExternalStore(handle?.subscribe ?? noSubscribe, handle?.getSnapshot ?? noLiveSnapshot, handle?.getSnapshot ?? noLiveSnapshot)
   const [copied, setCopied] = useState(false)
   const entryKey = state.entry?.key
   const activeEntryKeyRef = useRef(entryKey)
@@ -493,7 +504,8 @@ function ErrorLogPane({ documentId, state }: { readonly documentId: string; read
       {failed ? <InlineError role="status" message={failed.message} code={failed.code} actions={[{ label: 'Retry', run: () => service.refresh(documentId) }]} />
         : <>
           <LiveGridPane live={handle} probe={agentErrorLogProbe} label="Agent log" fillColumn={agentColIndex.logMessage} toneLabel={toneLabel} state={service.gridState(documentId, 'log')} onGrid={grid => service.attachEntries(documentId, grid)} />
-          {rows === 0 && <EmptyState className="lfv-empty" icon="output" title={state.text.trim() ? 'No log rows match the filters' : 'No log rows'}
+          {filteringLog(live, agentErrorLogProbe) ? <LogFiltering />
+            : rows === 0 && <EmptyState className="lfv-empty" icon="output" title={state.text.trim() ? 'No log rows match the filters' : 'No log rows'}
             detail={state.text.trim() || state.days !== undefined ? 'Widen the window or clear the message text to see more of the log.' : 'The checked logs are empty.'} />}
         </>}
     </div>
@@ -518,8 +530,8 @@ function MergedLogPane({ documentId, state }: { readonly documentId: string; rea
   const service = useWorkbench().logViewer
   const serverHandle = service.serverErrorLogHandle(documentId)
   const agentHandle = service.errorLogHandle(documentId)
-  useSyncExternalStore(serverHandle?.subscribe ?? noSubscribe, serverHandle?.getSnapshot ?? noLiveSnapshot, serverHandle?.getSnapshot ?? noLiveSnapshot)
-  useSyncExternalStore(agentHandle?.subscribe ?? noSubscribe, agentHandle?.getSnapshot ?? noLiveSnapshot, agentHandle?.getSnapshot ?? noLiveSnapshot)
+  const serverLive = useSyncExternalStore(serverHandle?.subscribe ?? noSubscribe, serverHandle?.getSnapshot ?? noLiveSnapshot, serverHandle?.getSnapshot ?? noLiveSnapshot)
+  const agentLive = useSyncExternalStore(agentHandle?.subscribe ?? noSubscribe, agentHandle?.getSnapshot ?? noLiveSnapshot, agentHandle?.getSnapshot ?? noLiveSnapshot)
   const serverTable = serverHandle?.table(serverErrorLogProbe, 0)
   const agentTable = agentHandle?.table(agentErrorLogProbe, 0)
   const serverFailed = service.serverErrorLogFailure(documentId)
@@ -647,7 +659,8 @@ function MergedLogPane({ documentId, state }: { readonly documentId: string; rea
         : <>
           <LocalGrid table={merged.table} label="Error logs" preset="page" state={service.gridState(documentId, 'mergedLog')}
             toneLabel={toneLabel} rowKeys={merged.keys} fillColumn={messageColumn(mergedLogColumns)} onActiveRow={handleActiveRow} empty="" />
-          {merged.loaded && merged.entries.length === 0 && <EmptyState className="lfv-empty" icon="output" title={state.text.trim() ? 'No log rows match the filters' : 'No log rows'}
+          {(!serverFailed && filteringLog(serverLive, serverErrorLogProbe)) || (!agentFailed && filteringLog(agentLive, agentErrorLogProbe)) ? <LogFiltering />
+            : merged.loaded && merged.entries.length === 0 && <EmptyState className="lfv-empty" icon="output" title={state.text.trim() ? 'No log rows match the filters' : 'No log rows'}
             detail={state.text.trim() || state.days !== undefined ? 'Widen the window or clear the message text to see more of the log.' : 'The checked error logs are empty.'} />}
         </>}
     </div>
