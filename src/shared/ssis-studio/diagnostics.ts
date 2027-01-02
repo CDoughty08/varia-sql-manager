@@ -216,6 +216,7 @@ export interface BackendSsisLintPackageResult {
 export interface BackendSsisBuildValidationProjectStreamResult {
   readonly projectName: string
   readonly packageEntryName: string
+  readonly requiresIsolatedWindowsHost?: boolean
   readonly targetServerVersion: string
   readonly totalBytes: number
   readonly sha256: string

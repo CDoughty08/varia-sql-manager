@@ -18,6 +18,7 @@ internal static class SsisSemanticDiffChecks
         {
             TestLayer1AndCanvasOverlays(check);
             TestConstraintLogicalAnd(check);
+            TestNativeIsolationLevel(check);
             TestLayer2RedactionAndLayer3LanguageDetection(check);
             TestQuotedConnectionStringAndVariableExpressionRedaction(check);
             TestLayer4ComponentHintsAndSecurityBounds(check, tempRoot);
@@ -192,18 +193,42 @@ internal static class SsisSemanticDiffChecks
             "Layer 1 detects Data Flow lineageId column metadata change (len 50 -> 200)");
     }
 
+    private static void TestNativeIsolationLevel(Action<bool, string> check)
+    {
+        static string Package(string attributes) => $"""
+            <DTS:Executable xmlns:DTS="www.microsoft.com/SqlServer/Dts" DTS:ExecutableType="Microsoft.Package" DTS:ObjectName="Order">
+              <DTS:Executables>
+                <DTS:Executable DTS:refId="Package\Load" DTS:ObjectName="Load" DTS:CreationName="STOCK:SEQUENCE" {attributes} />
+              </DTS:Executables>
+            </DTS:Executable>
+            """;
+        const string legacy = "DTS:IsolationLevel=\"4096\"";
+        const string native = "DTS:ISOLevel=\"16777216\"";
+        foreach (var attrs in new[] { legacy, native, native + " " + legacy, legacy + " " + native })
+        {
+            var expected = attrs == legacy ? "4096" : "16777216";
+            var saved = DtsxSerializer.Write(DtsxSerializer.Parse(Package(attrs)));
+            var task = DtsxSerializer.Parse(saved).Executables.Single();
+            check(task.UnknownAttributes.GetValueOrDefault(SsisNamespaces.Dts + "ISOLevel") == expected
+                && !saved.Contains("IsolationLevel", StringComparison.Ordinal), "Save writes only native ISOLevel with native values preferred");
+        }
+        var diff = SsisSemanticDiffEngine.Compare(SemanticDiffFileKinds.Dtsx, Package(legacy), Package(native), "Order.dtsx");
+        check(diff.Items.Any(item => item.Properties?.Any(p => p.Path == "IsolationLevel" && p.BeforeValue == "4096" && p.AfterValue == "16777216") == true),
+            "Changing the native isolation level appears in the task comparison");
+    }
+
     private static void TestConstraintLogicalAnd(Action<bool, string> check)
     {
-        static string Package(string attribute) => $"""
+        static string Package(string attribute, string? second = null, string destination = @"Package\Target") => $$"""
             <DTS:Executable xmlns:DTS="www.microsoft.com/SqlServer/Dts" DTS:ExecutableType="Microsoft.Package" DTS:ObjectName="Join">
               <DTS:Executables>
                 <DTS:Executable DTS:refId="Package\A" DTS:ObjectName="A" />
                 <DTS:Executable DTS:refId="Package\B" DTS:ObjectName="B" />
-                <DTS:Executable DTS:refId="Package\Target" DTS:ObjectName="Target" />
+                <DTS:Executable DTS:refId="Package\Target" DTS:DTSID="{00000000-1111-2222-3333-444444444444}" DTS:ObjectName="Target" />
               </DTS:Executables>
               <DTS:PrecedenceConstraints>
-                <DTS:PrecedenceConstraint DTS:From="Package\A" DTS:To="Package\Target" {attribute} />
-                <DTS:PrecedenceConstraint DTS:From="Package\B" DTS:To="Package\Target" {attribute} />
+                <DTS:PrecedenceConstraint DTS:From="Package\A" DTS:To="Package\Target" {{attribute}} />
+                <DTS:PrecedenceConstraint DTS:From="Package\B" DTS:To="{{destination}}" {{second ?? attribute}} />
               </DTS:PrecedenceConstraints>
             </DTS:Executable>
             """;
@@ -219,6 +244,14 @@ internal static class SsisSemanticDiffChecks
                 && item.Properties is [{ Path: "LogicalAnd", BeforeValue: "False", AfterValue: "True" }]),
                 $"Constraint diff reports only a change of join semantics when LogicalAnd becomes {value}");
         }
+        const string andJoin = "DTS:LogicalAnd=\"True\"";
+        var byId = Package(andJoin, "", "00000000-1111-2222-3333-444444444444");
+        var mixed = SsisSemanticDiffEngine.Compare(SemanticDiffFileKinds.Dtsx, Package(andJoin), byId, "Join.dtsx");
+        check(mixed.Items.Count == 0 && mixed.ControlFlowCanvas!.Edges.Count == 2 && mixed.ControlFlowCanvas.Edges.All(edge => edge.LogicalAnd),
+            "A later conflicting incoming line leaves the destination's AND condition unchanged in the comparison");
+        var changed = SsisSemanticDiffEngine.Compare(SemanticDiffFileKinds.Dtsx, Package(andJoin), Package("", andJoin), "Join.dtsx");
+        check(changed.Items.Count == 2 && changed.ControlFlowCanvas!.Edges.All(edge => !edge.LogicalAnd),
+            "Changing just the first incoming line changes both edges to OR in the comparison");
     }
 
     private static void TestLayer2RedactionAndLayer3LanguageDetection(Action<bool, string> check)

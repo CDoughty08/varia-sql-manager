@@ -257,6 +257,14 @@ public sealed class DtsxPackage
 
 public static class DtsxSerializer
 {
+    // Earlier Varia builds wrote the property label. SSIS reads only ISOLevel.
+    // A native value wins even if the obsolete attribute occurs later in the file.
+    private static void NormalizeIsolationLevel(Dictionary<XName, string> attributes)
+    {
+        if (attributes.Remove(SsisNamespaces.Dts + "IsolationLevel", out var legacy))
+            attributes.TryAdd(SsisNamespaces.Dts + "ISOLevel", legacy);
+    }
+
     public static DtsxPackage LoadFile(string rootPath, string packagePath, SsisXmlLimits? limits = null)
     {
         var doc = SsisXml.LoadFile(rootPath, packagePath, limits);
@@ -464,6 +472,7 @@ public static class DtsxSerializer
                 package.UnknownAttributes[attr.Name] = attr.Value;
             }
         }
+        NormalizeIsolationLevel(package.UnknownAttributes);
 
         foreach (var child in root.Elements())
         {
@@ -559,6 +568,7 @@ public static class DtsxSerializer
                 exec.UnknownAttributes[attr.Name] = attr.Value;
             }
         }
+        NormalizeIsolationLevel(exec.UnknownAttributes);
 
         foreach (var child in el.Elements())
         {
@@ -1169,6 +1179,7 @@ public static class DtsxSerializer
                     handler.UnknownAttributes[attr.Name] = attr.Value;
                 }
             }
+            NormalizeIsolationLevel(handler.UnknownAttributes);
 
             foreach (var child in ehEl.Elements())
             {

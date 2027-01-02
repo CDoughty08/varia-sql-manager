@@ -363,6 +363,8 @@ refused, or whose request never left the machine, holds nothing; nor does one cu
   could not all be listed or a finished job's statements could not all be read. When the transaction state is unknown,
   the query bar and status bar show **TXN (?)**. Open the indicator or command palette to commit or roll back
   once the query stops. A Read-Only tab allows only a rollback.
+  The idle warning still applies while the state is unknown. A successful new `BEGIN TRANSACTION` starts
+  the displayed age and the warning interval over, even if the previous transaction was uncertain.
   `QueryResult` carries `{ tranCount, tranState, xactState, tranOpenedAt }` from `BigQueryTabSession.Transaction`, and `query.session.state` answers from this, with no request to BigQuery: open is
   `{ transactionCount: 1, checked: true }` (plus `xactState` when `inspectXactState: true`), unknown or a stopped job not yet DONE is `checked: false`, and a running query
   answers `SESSION_BUSY`. `query.transactionAction` runs `BigQuerySql.Commit` (`COMMIT TRANSACTION`) or `BigQuerySql.Rollback` (`ROLLBACK TRANSACTION`) serialized through `BigQueryTabSession.Queue` (guarded against `Active`, `HoldsJob`, and `Tail`, and rejecting nested `commitAll` with `INVALID_PARAMS`).
@@ -1232,7 +1234,7 @@ The profile summary shows bytes scanned and, when reported, bytes billed for the
 | `LEGACY_SQL` | `#legacySQL` before any statement | "Varia runs GoogleSQL only." |
 | `NOT_FOUND` | `notFound`, HTTP 404 | Google's text, and to check the project id |
 | `BACKEND_ERROR` | HTTP 5xx, `backendError`, `internalError` | Try again |
-| `CONNECTION_LOST` | Google cannot be reached | Check the network connection and proxy settings |
+| `CONNECTION_LOST` | Google cannot be reached | Check the network connection, then the BigQuery route, bypass list and proxy sign-in in **Environment › Network** |
 | `TIMEOUT` | Connect's or a pre-connect method's budget passed, or a job BigQuery stopped at its timeout | Try again |
 | `SQL_ERROR` | `invalidQuery`, or a job error with no other row | BigQuery's text, with its line and column |
 | `LOCATION_MISMATCH` | A query's dataset or a `bigquery.copyToTable` destination dataset is in another location | Names both locations |

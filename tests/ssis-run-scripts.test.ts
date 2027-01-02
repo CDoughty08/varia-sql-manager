@@ -205,6 +205,7 @@ describe('SSIS Run and Validate script builds', () => {
     expect(f.build).toHaveBeenCalledTimes(1)
     f.provider.mockReturnValue({ kind: 'remoteWindows', targetId: 'remote' })
     await f.run()
+    expect(f.send.mock.calls.at(-1)?.[0]).toMatchObject({ isolateWindowsHost: false })
     const stages = f.invokeBackend.mock.calls.filter(([method]) => method === 'ssisStudio.scripts.stageTierA')
     expect(stages.map(([, params]) => params.allowInstalledFallback)).toEqual([true, undefined])
     expect(f.build).toHaveBeenCalledTimes(2)
@@ -226,6 +227,8 @@ describe('SSIS Run and Validate script builds', () => {
     await f.run()
     expect(f.build).toHaveBeenCalledTimes(2)
     expect(f.received).toEqual(['first', 'first', 'edited', 'edited'])
+    expect(f.send.mock.calls[0]?.[0]).toMatchObject({ isolateWindowsHost: true })
+    expect(f.send.mock.calls[3]?.[0]).toMatchObject({ isolateWindowsHost: true })
     const snapshot = kind === 'project' ? 'ssisStudio.diagnostics.buildValidationProjectStream' : 'ssisStudio.readPackageXml'
     expect(f.invokeBackend.mock.calls.filter(([method]) => method === snapshot)).toHaveLength(4)
     expect(readdirSync(join(f.root, '.varia', 'build-staging'))).toEqual([])

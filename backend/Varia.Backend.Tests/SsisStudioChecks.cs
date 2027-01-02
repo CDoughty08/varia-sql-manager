@@ -50,8 +50,10 @@ internal static class SsisStudioChecks
         await CheckRealGoldenEncryptedProjectsAsync(check, json);
         await CheckPathGuardDefenseInDepthAsync(check, json);
         await CheckConnectionsAndTestServiceAsync(check, json);
+        await CheckConnectionReferencesAsync(check, json);
         await CheckConstraintJoinsAsync(check, json);
         await CheckPackageGraphAndCleanGitSeparationAsync(check, json);
+        await CheckNetworkConnectionsAsync(check, json);
         await CheckOutsideChangesAsync(check, json);
         await CheckWinFormsPackageXmlHandlersAsync(check, json);
         await CheckNativeEditorXmlRoundTripAsync(check, json);
@@ -435,6 +437,90 @@ internal static class SsisStudioChecks
         {
             try { Directory.Delete(temp3des, recursive: true); } catch { }
         }
+    }
+
+    private static async Task CheckNetworkConnectionsAsync(Action<bool, string> check, JsonSerializerOptions json)
+    {
+        var root = Directory.CreateTempSubdirectory("varia-ssis-network-");
+        try
+        {
+            using var dispatcher = new SsisStudioDispatcher();
+            async Task<T> Send<T>(string method, object args) =>
+                (T)await dispatcher.DispatchAsync(method, JsonSerializer.SerializeToElement(args, json), json, CancellationToken.None);
+            var project = await Send<SsisStudioCreateProjectResult>("ssisStudio.createProject", new SsisStudioCreateProjectArgs(
+                root.FullName, "Network", "Project", "SQLServer2022", "DontSaveSensitive", CleanGitMode: true, SolutionName: "Network"));
+            var folder = Path.GetDirectoryName(project.ProjectPath)!;
+            var list = new SsisStudioListConnectionsArgs(project.SolutionSessionId, root.FullName, project.ProjectPath, project.ProjectGuid);
+            var dts = SsisNamespaces.Dts;
+            foreach (var scope in new[] { "package", "project" })
+            {
+                var mail = "Mail" + scope;
+                var web = "Web" + scope;
+                string PathOf(string name) => Path.Combine(folder, scope == "package" ? "Package.dtsx" : name + ".conmgr");
+                SsisStudioSaveConnectionArgs Draft(string name, string kind, string value, SsisStudioConnectionDetailDto? previous = null) =>
+                    new(list.SolutionSessionId, list.RootPath, list.ProjectPath, list.ProjectKey, scope, name, kind, false, false, value, [],
+                        PackageRelativePath: scope == "package" ? "Package.dtsx" : null,
+                        OriginalDtsId: previous?.DtsId, OriginalRelativePath: previous?.RelativePath, BaseSha256: previous?.FileSha256);
+                async Task<SsisStudioConnectionDetailDto> Reload(string name) =>
+                    (await Send<SsisStudioListConnectionsResult>("ssisStudio.listConnections", list)).Connections.Single(c => c.Name == name);
+                System.Xml.Linq.XElement Payload(string name) =>
+                    SsisXml.Parse(File.ReadAllText(PathOf(name))).Descendants(dts + "ConnectionManager")
+                        .Single(cm => cm.Attribute(dts + "ObjectName")?.Value == name).Element(dts + "ObjectData")!;
+
+                // Shapes captured from an SSIS 17 package with SMTP and HTTP connection managers.
+                const string original = "SmtpServer=smtp.example.invalid;UseWindowsAuthentication=True;EnableSsl=True;Timeout=25;";
+                await Send<SsisStudioSaveConnectionResult>("ssisStudio.saveConnection", Draft(mail, "SMTP", original));
+                var smtp = Payload(mail).Elements().Single();
+                check(smtp.Name == "SmtpConnectionManager" && smtp.Attribute("ConnectionString")?.Value == original,
+                    $"{scope} SMTP uses the unqualified native payload and connection string");
+                smtp.SetAttributeValue("ConnectByProxy", "False");
+                File.WriteAllText(PathOf(mail), SsisXml.WriteCanonical(smtp.Document!));
+                var currentMail = await Reload(mail);
+                check(currentMail.SanitizedConnectionString == original, $"{scope} native SMTP server and options reopen in the editor");
+                var changed = original.Replace("smtp.example", "relay.example", StringComparison.Ordinal);
+                await Send<SsisStudioSaveConnectionResult>("ssisStudio.saveConnection", Draft(mail, "SMTP", changed, currentMail));
+                var edited = Payload(mail).Element("SmtpConnectionManager");
+                check(edited is not null && edited.Attribute("ConnectionString")?.Value == changed && edited.Attribute("ConnectByProxy")?.Value == "False",
+                    $"{scope} editing native SMTP changes the host without losing proxy or timeout settings");
+
+                check(ConnectionStringSanitizer.StripSensitiveKeys(" https://user:fixture@example.invalid/ ").Length == 0
+                    && ConnectionStringSanitizer.StripSensitiveKeys(" https://example.invalid/?sig=fixture ").Length == 0,
+                    "HTTP connection details with whitespace still redact credentials and signed URLs");
+                const string url = "https://example.invalid/orders;;batch?item=1&part=2";
+                await Send<SsisStudioSaveConnectionResult>("ssisStudio.saveConnection",
+                    Draft(web, "HTTP", url) with { HttpServerUserName = "fixtureUser" });
+                var inner = Payload(web).Element(dts + "ConnectionManager")!;
+                var http = inner.Element(dts + "HttpConnection");
+                check(inner.Attribute(dts + "ConnectionString")?.Value == url && http is not null && http.Attribute(dts + "ServerURL")?.Value == url
+                    && http.Attribute(dts + "ServerUserName")?.Value == "fixtureUser"
+                    && http.Attribute(dts + "UseServerCredentials")?.Value == "True",
+                    $"{scope} HTTP stores the URL and user name separately for SSIS");
+                http!.SetAttributeValue(dts + "TimeOut", "29");
+                File.WriteAllText(PathOf(web), SsisXml.WriteCanonical(inner.Document!));
+                var currentWeb = await Reload(web);
+                check(currentWeb.SanitizedConnectionString == url && currentWeb.HttpServerUserName == "fixtureUser",
+                    $"{scope} HTTP reopens with the same URL and user name");
+                const string nextUrl = "https://example.invalid/new";
+                await Send<SsisStudioSaveConnectionResult>("ssisStudio.saveConnection", Draft(web, "HTTP", nextUrl, currentWeb));
+                var again = Payload(web).Element(dts + "ConnectionManager")!.Element(dts + "HttpConnection")!;
+                check(again.Attribute(dts + "ServerURL")?.Value == nextUrl && again.Attribute(dts + "TimeOut")?.Value == "29"
+                    && again.Attribute(dts + "ServerUserName")?.Value == "fixtureUser", $"{scope} HTTP preserves fields omitted by Properties");
+                await Send<SsisStudioSaveConnectionResult>("ssisStudio.saveConnection",
+                    Draft(web, "HTTP", nextUrl, await Reload(web)) with { HttpServerUserName = "" });
+                check(string.IsNullOrEmpty((await Reload(web)).HttpServerUserName), $"{scope} HTTP can clear the user name");
+
+                var before = File.ReadAllBytes(PathOf(web));
+                foreach (var bad in new[] { ("HTTP", "ServerURL=https://example.invalid/;"), ("HTTP", "https://example.invalid/?token=fixture"), ("SMTP", original) })
+                {
+                    string? code = null;
+                    try { await Send<object>("ssisStudio.saveConnection", Draft(web, bad.Item1, bad.Item2, await Reload(web))); }
+                    catch (RequestException ex) { code = ex.Code; }
+                    check(code == "INVALID_PARAMS" && File.ReadAllBytes(PathOf(web)).SequenceEqual(before),
+                        $"{scope} rejects invalid URLs and incompatible connection types without a write");
+                }
+            }
+        }
+        finally { root.Delete(true); }
     }
 
     private static async Task CheckPathGuardDefenseInDepthAsync(Action<bool, string> check, JsonSerializerOptions json)
@@ -870,7 +956,196 @@ internal static class SsisStudioChecks
         }
     }
 
-    /// <summary>Every save of a package refuses to replace another program's change, and only that.</summary>
+    /// <summary>Exercise the actual save handlers, then resolve each Data Flow binding from the files on disk.</summary>
+    private static async Task CheckConnectionReferencesAsync(Action<bool, string> check, JsonSerializerOptions json)
+    {
+        var root = Directory.CreateTempSubdirectory("varia-ssis-rebind-");
+        try
+        {
+            const string managerId = "{60000000-0000-0000-0000-000000000011}";
+            const string localId = "{60000000-0000-0000-0000-000000000022}";
+            const string save = "ssisStudio.saveConnection", move = "ssisStudio.moveConnectionScope";
+            string FileAt(string file) => Path.Combine(root.FullName, file);
+            var projectPath = FileAt("Sales.dtproj");
+            var packagePath = FileAt("Sales.dtsx");
+            var otherPath = FileAt("Other.dtsx");
+            var project = new SsisProject { Name = "Sales" };
+            foreach (var file in new[] { "Sales.dtsx", "Other.dtsx", "Unused.dtsx" })
+                project.Packages.Add(new SsisProjectPackageEntry { Name = file, RelativePath = file });
+            File.WriteAllText(projectPath, SsisProjectSerializer.Write(project));
+            File.WriteAllText(FileAt("Unused.dtsx"), DtsxSerializer.Write(new DtsxPackage { ObjectName = "Unused" }) + "\n\n");
+            var unused = File.ReadAllBytes(FileAt("Unused.dtsx"));
+
+            static ConnectionManagerDocument Manager(string name, string id) => new()
+            {
+                ObjectName = name, CreationName = "OLEDB", DtsId = id, RefId = $"Package.ConnectionManagers[{name}]",
+                ConnectionString = "Provider=MSOLEDBSQL.1;Data Source=example;"
+            };
+            static DtsxExecutable Flow(string name, string id, string? path) => new()
+            {
+                ObjectName = name, RefId = @"Package\" + name, CreationName = "Microsoft.Pipeline",
+                DataFlow = new DtsxDataFlowPipeline
+                {
+                    Components =
+                    {
+                        new DtsxPipelineComponent
+                        {
+                            Name = "Source", ComponentClassId = "Microsoft.OLEDBSource",
+                            Connections = { new DtsxComponentConnection { Name = "OleDbConnection", ConnectionManagerId = id, ConnectionManagerRefId = path } }
+                        }
+                    }
+                }
+            };
+
+            var shop = Manager("Shop", managerId);
+            var package = new DtsxPackage
+            {
+                ObjectName = "Sales", ConnectionManagers = { shop },
+                Executables =
+                {
+                    Flow("Top", shop.RefId, shop.RefId),
+                    new DtsxExecutable
+                    {
+                        ObjectName = "Container", CreationName = "STOCK:SEQUENCE",
+                        Executables = { Flow("Nested", shop.RefId, null) },
+                        EventHandlers = { new DtsxEventHandler { EventName = "OnError", Executables = { Flow("Nested handler", managerId, shop.RefId) } } }
+                    }
+                },
+                EventHandlers = { new DtsxEventHandler { EventName = "OnWarning", Executables = { Flow("Package handler", shop.RefId, shop.RefId) } } }
+            };
+            File.WriteAllText(packagePath, DtsxSerializer.Write(package));
+            File.WriteAllText(otherPath, DtsxSerializer.Write(new DtsxPackage { ObjectName = "Other" }));
+
+            var state = new SsisStudioWorkspaceState();
+            using var dispatcher = new SsisStudioDispatcher(state);
+            async Task Send(string method, object args) =>
+                _ = await dispatcher.DispatchAsync(method, JsonSerializer.SerializeToElement(args, args.GetType(), json), json, CancellationToken.None);
+            async Task<string> Refused(string method, object args, string code)
+            {
+                var original = Directory.GetFiles(root.FullName).ToDictionary(p => p, File.ReadAllBytes);
+                try { await Send(method, args); }
+                catch (RequestException ex) when (ex.Code == code)
+                {
+                    check(Directory.GetFiles(root.FullName).Length == original.Count && original.All(p => File.ReadAllBytes(p.Key).SequenceEqual(p.Value)),
+                        $"{method} leaves every file intact on {code}");
+                    return ex.Message;
+                }
+                throw new InvalidOperationException($"{method} should have stopped with {code}.");
+            }
+
+            // Check the actual serialized attributes against the managers in the saved package and project.
+            void Resolves(string file, string expected, bool projectScope, int count, int local = 0)
+            {
+                var path = FileAt(file);
+                var saved = DtsxSerializer.Parse(File.ReadAllText(path));
+                var manifest = SsisProjectSerializer.Parse(File.ReadAllText(projectPath));
+                var manager = projectScope
+                    ? ConnectionManagerSerializer.Parse(File.ReadAllText(FileAt(manifest.ConnectionManagers.Single().RelativePath)))
+                    : saved.ConnectionManagers.Single(c => c.DtsId == managerId);
+                var reference = (projectScope ? "Project" : "Package") + $".ConnectionManagers[{expected}]";
+                var id = projectScope ? managerId + ":external" : reference;
+                var bindings = SsisXml.LoadFile(root.FullName, path).Descendants().Where(e => e.Name.LocalName == "connection").ToArray();
+                var savedBindings = DataFlowPipelineEditor.AllExecutables(saved)
+                    .SelectMany(t => t.DataFlow?.Components ?? [])
+                    .SelectMany(c => c.Connections).ToArray();
+                check(savedBindings.Count(b => SsisMetadataRefreshService.MatchesConnectionRef(manager, b)) == count,
+                    $"Refresh Metadata resolves {count} persisted connections in {file} to {reference}");
+                check(manager.DtsId == managerId && manager.ObjectName == expected && manager.RefId == reference
+                    && bindings.Length == count + local
+                    && bindings.Count(e => (string?)e.Attribute("connectionManagerID") == id && (string?)e.Attribute("connectionManagerRefId") == reference) == count
+                    && saved.ConnectionManagers.All(c => c.DtsId != managerId) == projectScope
+                    && manifest.ConnectionManagers.Count == (projectScope ? 1 : 0),
+                    $"{file} resolves all {count} saved Data Flow connections to {reference}, including event handlers");
+                if (local != 0)
+                {
+                    var preserved = saved.ConnectionManagers.Single(c => c.DtsId == localId);
+                    check(preserved.ObjectName == "Renamed" && bindings.Count(e =>
+                        (string?)e.Attribute("connectionManagerID") == preserved.RefId
+                        && (string?)e.Attribute("connectionManagerRefId") == preserved.RefId) == local,
+                        "same-named package connections survive a project rename");
+                }
+            }
+
+            var before = SsisFileRevisions.HashFile(packagePath)!;
+            var rename = new SsisStudioSaveConnectionArgs("s", root.FullName, projectPath, "p", "package", "Renamed", "OLEDB",
+                false, false, shop.ConnectionString!, [], PackageRelativePath: "Sales.dtsx", OriginalDtsId: managerId);
+            await Send(save, rename);
+            Resolves("Sales.dtsx", "Renamed", false, 4);
+            var checkedFiles = (SsisStudioCheckPackageFilesResult)await dispatcher.DispatchAsync("ssisStudio.checkPackageFiles",
+                JsonSerializer.SerializeToElement(new SsisStudioCheckPackageFilesArgs([new(root.FullName, packagePath, [before])]), json),
+                json, CancellationToken.None);
+            check(checkedFiles.Files.Single().State == "changed",
+                "an older Data Flow editor cannot silently save obsolete connection references over a rename");
+
+            var promote = new SsisStudioMoveConnectionScopeArgs("s", root.FullName, projectPath, "p", "package", "project",
+                SourcePackageRelativePath: "Sales.dtsx", DtsId: managerId);
+            var packageSlot = SsisConnectionSecretHelper.SecretSlotOwnerId("package", managerId, "Sales.dtsx");
+            var projectSlot = SsisConnectionSecretHelper.SecretSlotOwnerId("project", managerId);
+            bool HasPassword(string slot) => state.HasSecret("s", "p", "connectionPassword", slot, "Password");
+            state.SetSecret("s", "p", "connectionPassword", packageSlot, "Password", "synthetic");
+            File.WriteAllText(FileAt("Renamed.conmgr"), "<malformed>");
+            await Refused(move, promote, SsisErrorCodes.InvalidXml);
+            check(HasPassword(packageSlot) && !HasPassword(projectSlot), "failed promotion retains the package password slot");
+            File.Delete(FileAt("Renamed.conmgr"));
+            await Send(move, promote);
+            check(!HasPassword(packageSlot) && HasPassword(projectSlot), "successful promotion transfers the package password slot");
+            Resolves("Sales.dtsx", "Renamed", true, 4);
+
+            var localManager = Manager("Renamed", localId);
+            localManager.ConnectionString += "User ID=test;Password=synthetic;";
+            var sibling = new DtsxPackage
+            {
+                ObjectName = "Other", ConnectionManagers = { localManager },
+                Executables = { Flow("Local", localManager.RefId, localManager.RefId) },
+                EventHandlers = { new DtsxEventHandler { EventName = "OnError",
+                    Executables = { Flow("Remote", managerId + ":external", "Project.ConnectionManagers[Renamed]") } } }
+            };
+            File.WriteAllText(otherPath, DtsxSerializer.Write(sibling, stripSensitive: false));
+            var projectRename = rename with { Scope = "project", PackageRelativePath = null, OriginalRelativePath = "Renamed.conmgr", Name = "Warehouse" };
+            var warning = await Refused(save, projectRename, "SSIS_PASSWORD_REMOVAL");
+            check(warning.Contains("Other.dtsx", StringComparison.Ordinal) && !warning.Contains("synthetic", StringComparison.Ordinal),
+                "a project rename warns about a package password before touching any file, without disclosing it");
+            await Send(save, projectRename with { ConfirmedPasswordRemoval = warning });
+            Resolves("Sales.dtsx", "Warehouse", true, 4);
+            Resolves("Other.dtsx", "Warehouse", true, 1, local: 1);
+            check(!File.Exists(FileAt("Renamed.conmgr")) && File.ReadAllBytes(FileAt("Unused.dtsx")).SequenceEqual(unused),
+                "project rename removes the old manager and leaves an unreferenced package byte-for-byte intact");
+
+            await Send(save, projectRename with { OriginalRelativePath = "Warehouse.conmgr", Name = "WAREHOUSE" });
+            Resolves("Sales.dtsx", "WAREHOUSE", true, 4);
+            check(Directory.GetFiles(root.FullName, "*.conmgr").Length == 1,
+                "a case-only rename leaves exactly one project manager file on case-sensitive systems");
+            var demote = new SsisStudioMoveConnectionScopeArgs("s", root.FullName, projectPath, "p", "project", "package",
+                TargetPackageRelativePath: "Sales.dtsx", RelativePath: "WAREHOUSE.conmgr", DtsId: managerId);
+            check((await Refused(move, demote, "INVALID_PARAMS")).Contains("Other.dtsx", StringComparison.Ordinal),
+                "a reference in a sibling package event handler blocks demotion");
+            sibling.EventHandlers.Clear();
+            sibling.Executables.Add(new DtsxExecutable
+            {
+                ObjectName = "Query", CreationName = "Microsoft.ExecuteSQLTask",
+                RawObjectData = System.Xml.Linq.XElement.Parse($"""
+                    <DTS:ObjectData xmlns:DTS="www.microsoft.com/SqlServer/Dts">
+                      <SQLTask:SqlTaskData xmlns:SQLTask="www.microsoft.com/sqlserver/dts/tasks/sqltask" SQLTask:Connection="{managerId}" />
+                    </DTS:ObjectData>
+                    """)
+            });
+            File.WriteAllText(otherPath, DtsxSerializer.Write(sibling));
+            check((await Refused(move, demote, "INVALID_PARAMS")).Contains("Other.dtsx", StringComparison.Ordinal),
+                "a sibling Execute SQL task also blocks demotion");
+            sibling.Executables.RemoveAt(1);
+            File.WriteAllText(otherPath, DtsxSerializer.Write(sibling));
+            await Send(move, demote);
+            Resolves("Sales.dtsx", "WAREHOUSE", false, 4);
+            check(!File.Exists(FileAt("WAREHOUSE.conmgr")) && HasPassword(packageSlot) && !HasPassword(projectSlot),
+                "successful demotion removes the former project manager and restores the package password slot");
+
+            await Send(save, rename with { ProjectPath = packagePath, IsStandalone = true, Name = "Standalone" });
+            Resolves("Sales.dtsx", "Standalone", false, 4);
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    /// <summary>Every save of a package refuses to replace another program's change.</summary>
     private static async Task CheckOutsideChangesAsync(Action<bool, string> check, JsonSerializerOptions json)
     {
         var tempDir = Path.Combine(Path.GetTempPath(), "varia-ssis-outside-" + Guid.NewGuid().ToString("N"));
@@ -1031,6 +1306,20 @@ internal static class SsisStudioChecks
             var constraints = DtsxSerializer.Parse(File.ReadAllText(path)).PrecedenceConstraints;
             check(constraints.Count == 4 && constraints.All(c => c.To == @"Package\Either" ? c.LogicalAnd == true : c.LogicalAnd is null),
                 "changing the joins writes explicit True for AND and omits LogicalAnd for OR");
+
+            // Interleave the two targets as in the SSIS 17 file and invert only their second lines.
+            var mixed = DtsxSerializer.Parse(File.ReadAllText(path));
+            foreach (var pc in mixed.PrecedenceConstraints.Where(c => c.From == @"Package\Right"))
+                pc.LogicalAnd = pc.To == @"Package\Both" ? true : null;
+            File.WriteAllText(path, DtsxSerializer.Write(mixed));
+            var opened = await Load();
+            check(opened.PrecedenceConstraints.Count == 4 && opened.PrecedenceConstraints.All(c => c.LogicalAnd == (c.ToRefId == @"Package\Either")),
+                "The canvas uses the first incoming line of each destination even when later lines disagree");
+            await Save(opened);
+            var saved = DtsxSerializer.Parse(File.ReadAllText(path));
+            check(saved.PrecedenceConstraints.Count == 4
+                && saved.PrecedenceConstraints.All(c => c.To == @"Package\Either" ? c.LogicalAnd == true : c.LogicalAnd is null),
+                "Graph save writes a consistent join at each destination without changing its effective condition");
         }
         finally { root.Delete(recursive: true); }
     }

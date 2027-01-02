@@ -226,6 +226,7 @@ export default function DataFlowView({
   dataFlowTasks,
   activeTaskId,
   followedTaskId = null,
+  currentDocument = true,
   onSelectTask,
   active = true,
   packageDirty = false,
@@ -3577,26 +3578,33 @@ export default function DataFlowView({
   useEffect(() => {
     const prev = prevSelectionTriggerRef.current
     prevSelectionTriggerRef.current = {
-      active,
+      active: active && currentDocument,
       taskId: resolvedTaskId,
       comps: selectedComponents,
       paths: selectedPaths
     }
-    if (!active || !resolvedTaskId) return
+    if (!active || !currentDocument) return
     const entered = !prev.active || prev.taskId !== resolvedTaskId
     if (entered) keptSelectionRef.current = null
+    if (!resolvedTaskId) {
+      if (entered) ssisDocuments.properties.select({
+        kind: 'package', packageId: packageGraph.packageId, packageName: packageGraph.packageName,
+        ...(packageGraph.projectId ? { projectId: packageGraph.projectId } : {})
+      })
+      return
+    }
     const kept = keptSelectionRef.current
     const liveModel = currentSessionTaskIdRef.current === resolvedTaskId ? (historyRef.current?.current ?? model) : null
     // Until the Data Flow just entered is read, the selection is still that of the one before, so it stands for its task.
-    const unread = entered && !liveModel
+    const useTask = entered && (!liveModel || selectedComponents.size + selectedPaths.size > 1)
     const nextTarget = resolveDataFlowPropertySelection({
       packageId: packageGraph.packageId,
       ...(packageGraph.projectId ? { projectId: packageGraph.projectId } : {}),
       taskId: resolvedTaskId,
       taskName: resolvedTaskName,
       model: liveModel,
-      selectedComponents: unread ? new Set() : selectedComponents,
-      selectedPaths: unread ? new Set() : selectedPaths
+      selectedComponents: useTask ? new Set() : selectedComponents,
+      selectedPaths: useTask ? new Set() : selectedPaths
     })
     if (!nextTarget) return
     const selectionChanged = entered
@@ -3607,7 +3615,9 @@ export default function DataFlowView({
     }
   }, [
     active,
+    currentDocument,
     packageGraph.packageId,
+    packageGraph.packageName,
     packageGraph.projectId,
     resolvedTaskId,
     resolvedTaskName,

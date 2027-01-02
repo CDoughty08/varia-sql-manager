@@ -1,7 +1,7 @@
 import type { ProviderId } from '../../../shared/providers'
 import { queryHintCatalog, type QueryHintId } from '../../../shared/query-hints/catalog'
 import { resolveHintMode } from '../../../shared/query-hints/visibility'
-import { hintModeKey, type HintKey, type HintMode, type HintOverrides, type HintRow, type HintValues } from '../../../shared/settings/query-hints'
+import { hintModeKey, type ActiveHintKey, type HintKey, type HintMode, type HintOverrides, type HintRow, type HintValues } from '../../../shared/settings/query-hints'
 import { valueSchema } from '../../../shared/settings/schema'
 import { normalizeQuery, settingMatches } from './search'
 
@@ -19,14 +19,17 @@ function applies(row: HintRow, filter: Filter) {
 }
 
 /** Same applicability in Options, Search and Modified. Leave disabled hints configurable while the master is off. */
-function applicable(row: HintRow, values: HintOverrides) {
-  switch (row.def.key) {
-    case 'textEditor.queryHints.typingPause': return values['textEditor.queryHints.appearance.hideEditing'] !== false
-    case 'textEditor.queryHints.appearance.maxGap': return (values['textEditor.queryHints.appearance.align'] ?? 'off') !== 'off'
-    case 'textEditor.queryHints.describeSchema.inline': return values['textEditor.queryHints.describedSchema']
-    case 'textEditor.queryHints.ordinal.maxLength': return values['textEditor.queryHints.ordinal.expression'] === 'expression'
-    default: return true
+export function hiddenHintPrerequisite(key: string, values: HintOverrides): ActiveHintKey | undefined {
+  switch (key) {
+    case 'textEditor.queryHints.typingPause': return values['textEditor.queryHints.appearance.hideEditing'] === false ? 'textEditor.queryHints.appearance.hideEditing' : undefined
+    case 'textEditor.queryHints.appearance.maxGap': return (values['textEditor.queryHints.appearance.align'] ?? 'off') === 'off' ? 'textEditor.queryHints.appearance.align' : undefined
+    case 'textEditor.queryHints.describeSchema.inline': return values['textEditor.queryHints.describedSchema'] ? undefined : 'textEditor.queryHints.describedSchema'
+    case 'textEditor.queryHints.ordinal.maxLength': return values['textEditor.queryHints.ordinal.expression'] === 'expression' ? undefined : 'textEditor.queryHints.ordinal.expression'
   }
+}
+
+function applicable(row: HintRow, values: HintOverrides) {
+  return !hiddenHintPrerequisite(row.def.key, values)
 }
 
 export class QueryHintDraft {

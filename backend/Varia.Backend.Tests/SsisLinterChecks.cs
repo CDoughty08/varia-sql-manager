@@ -700,18 +700,27 @@ SELECT OrderId, 'SELECT * FROM fake' AS Note FROM dbo.Orders</property>
         var compiled = new SsisStudioCompiledScriptRefDto("Main.dtsx", id, assembly, "TierA", name,
             AssemblySha256: Convert.ToHexStringLower(SHA256.HashData(payload)));
 
-        async Task<string> Snapshot(bool project, SsisStudioCompiledScriptRefDto[] inputs, bool forLocalDotNet = false)
+        async Task<string> Snapshot(bool project, SsisStudioCompiledScriptRefDto[] inputs, bool forLocalDotNet = false,
+            bool expectIsolation = true, bool? expectChild = null)
         {
             if (!project)
             {
                 var args = JsonSerializer.SerializeToElement(new { rootPath = root, packagePath, forLocalDotNet, compiledScripts = inputs }, json);
-                return ((SsisStudioReadPackageXmlResult)await dispatcher.DispatchAsync(
-                    "ssisStudio.readPackageXml", args, json, CancellationToken.None)).PackageXml;
+                var read = (SsisStudioReadPackageXmlResult)await dispatcher.DispatchAsync(
+                    "ssisStudio.readPackageXml", args, json, CancellationToken.None);
+                check(read.RequiresIsolatedWindowsHost == expectIsolation,
+                    $"Standalone snapshot identifies whether to start a fresh Windows host ({expectIsolation})");
+                return read.PackageXml;
             }
             var build = JsonSerializer.SerializeToElement(new { rootPath = root, packagePath, projectPath, forLocalDotNet, compiledScripts = inputs }, json);
             var result = (SsisStudioBuildValidationProjectStreamResult)await dispatcher.DispatchAsync(
                 "ssisStudio.diagnostics.buildValidationProjectStream", build, json, CancellationToken.None);
+            check(result.RequiresIsolatedWindowsHost == expectIsolation,
+                $"Project snapshot identifies whether to start a fresh Windows host ({expectIsolation})");
             using var zip = new ZipArchive(new MemoryStream(Convert.FromBase64String(result.IspacBase64!)), ZipArchiveMode.Read);
+            if (expectChild is { } included)
+                check((zip.GetEntry("Child.dtsx") is not null) == included,
+                    $"The Windows snapshot includes the scripted sibling only when called ({included})");
             using var reader = new StreamReader(zip.GetEntry("Main.dtsx")!.Open());
             return reader.ReadToEnd();
         }
@@ -764,6 +773,75 @@ SELECT OrderId, 'SELECT * FROM fake' AS Note FROM dbo.Orders</property>
         File.WriteAllText(packagePath, mixed);
         check((await Snapshot(false, [])).Contains("BinaryItem", StringComparison.Ordinal),
             "An embedded Script Task with no external source can still run");
+
+        // An in-process child can run a script in its event handler even if the entry package
+        // has no script and no external DLLs were passed to either snapshot handler.
+        var safe = new DtsxPackage { ObjectName = "Main" };
+        File.WriteAllText(packagePath, DtsxSerializer.Write(safe));
+        await Snapshot(false, [], expectIsolation: false);
+        await Snapshot(true, [], expectIsolation: false);
+        var child = new DtsxPackage { ObjectName = "Child" };
+        child.EventHandlers.Add(new DtsxEventHandler
+        {
+            EventName = "OnPostExecute",
+            Executables = [DtsxSerializer.Parse(mixed).Executables.Single()]
+        });
+        var childPath = Path.Combine(Path.GetDirectoryName(packagePath)!, "Child.dtsx");
+        File.WriteAllText(childPath, DtsxSerializer.Write(child, DtsxSaveMode.MixedTeam));
+        var originalProject = File.ReadAllText(projectPath);
+        var manifest = XDocument.Parse(originalProject);
+        var entry = manifest.Descendants().Single(e => e.Name.LocalName == "Package");
+        var ns = entry.Name.Namespace;
+        entry.AddAfterSelf(new XElement(entry.Name, new XAttribute(ns + "Name", "Child.dtsx"), new XAttribute(ns + "EntryPoint", "0")));
+        File.WriteAllText(projectPath, manifest.ToString());
+        await Snapshot(true, [], expectIsolation: false, expectChild: false);
+        await Snapshot(false, [], expectIsolation: false);
+
+        // Check the handler alone as well. An Execute Package Task itself requires isolation.
+        File.WriteAllText(packagePath, File.ReadAllText(childPath));
+        await Snapshot(false, []);
+        var caller = new DtsxPackage { ObjectName = "Main" };
+        caller.Executables.Add(new DtsxExecutable
+        {
+            ObjectName = "Run child", CreationName = "Microsoft.ExecutePackageTask",
+            RawObjectData = new XElement(SsisNamespaces.Dts + "ObjectData",
+                new XElement("ExecutePackageTask", new XAttribute("UseProjectReference", "True"),
+                    new XAttribute("PackageName", "Child.dtsx")))
+        });
+        File.WriteAllText(packagePath, DtsxSerializer.Write(caller));
+        await Snapshot(true, [], expectChild: true);
+        File.WriteAllText(projectPath, originalProject);
+        File.Delete(childPath);
+
+        // The editor's graph traversal stops after 32 containers, but the runtime can go deeper.
+        var nested = safe.Executables;
+        for (var depth = 0; depth < 36; depth++)
+        {
+            var sequence = new DtsxExecutable { ObjectName = $"Level {depth}", CreationName = "STOCK:SEQUENCE" };
+            nested.Add(sequence);
+            nested = sequence.Executables;
+        }
+        nested.Add(new DtsxExecutable { ObjectName = "Run external child", CreationName = "Microsoft.ExecutePackageTask" });
+        File.WriteAllText(packagePath, DtsxSerializer.Write(safe));
+        await Snapshot(false, []);
+
+        var component = new DtsxPipelineComponent
+        {
+            Id = "4", RefId = @"Package\Flow\Script", Name = "Script", ComponentClassId = "Microsoft.ManagedComponentHost"
+        };
+        const string componentName = "SC_8c77ef920384441fa19a61815f446af9";
+        var scriptComponent = new ScriptComponentProject { VstaProjectName = componentName, Language = "CSharp" };
+        scriptComponent.BinaryItems.Add(new SsisScriptBinaryItem(componentName + ".dll", payload));
+        ScriptComponentCodec.Write(component, scriptComponent);
+        var flow = new DtsxExecutable
+        {
+            ObjectName = "Flow", CreationName = "Microsoft.Pipeline", ExecutableType = "Microsoft.Pipeline",
+            DataFlow = new DtsxDataFlowPipeline { Components = [component] }
+        };
+        var pipeline = new DtsxPackage { ObjectName = "Main", Executables = [flow] };
+        File.WriteAllText(packagePath, DtsxSerializer.Write(pipeline, DtsxSaveMode.MixedTeam));
+        await Snapshot(false, []);
+
         var unrelated = XDocument.Parse(mixed);
         unrelated.Descendants().Single(e => e.Name.LocalName == "BinaryItem").SetAttributeValue("Name", "Helper.dll");
         unrelated.Descendants().Single(e => e.Name.LocalName == "ProjectItem").Remove();
