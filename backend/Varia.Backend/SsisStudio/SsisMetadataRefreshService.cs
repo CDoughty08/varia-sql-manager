@@ -1344,6 +1344,10 @@ internal sealed class SsisMetadataRefreshService
 
     internal static bool MatchesConnectionRef(ConnectionManagerDocument cm, DtsxComponentConnection connRef)
     {
+        // SSIS writes a scoped path in both pipeline attributes for a package manager.
+        if (connRef.ConnectionManagerId?.Trim() is { } id && id.StartsWith("Package.ConnectionManagers[", StringComparison.OrdinalIgnoreCase))
+            return id.Equals(string.IsNullOrWhiteSpace(cm.RefId) ? $"Package.ConnectionManagers[{cm.ObjectName}]" : cm.RefId,
+                StringComparison.OrdinalIgnoreCase);
         if (!string.IsNullOrWhiteSpace(connRef.ConnectionManagerId) && !string.IsNullOrWhiteSpace(cm.DtsId))
         {
             // When both explicit DTSIDs are present, treat GUID equality as authoritative — never let
@@ -1406,6 +1410,9 @@ internal sealed class SsisMetadataRefreshService
             {
                 return (pkgMatch, false, projectDir);
             }
+            // A missing package binding must never fall through to a same-named project connection.
+            if (connRef.ConnectionManagerId?.Trim().StartsWith("Package.ConnectionManagers[", StringComparison.OrdinalIgnoreCase) == true)
+                return null;
         }
 
         // Check project .conmgr files (decrypting .dtproj first when EncryptAllWithPassword / encrypted).
