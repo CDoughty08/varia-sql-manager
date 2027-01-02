@@ -917,6 +917,8 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
         if (this.runs.get(tabId) === run && run.status === 'running') onSession?.(event)
       } else if (event.type === 'query.job') {
         if (this.runs.get(tabId) === run && run.status === 'running') o.onJob?.(event)
+      } else if (event.type === 'query.stopping') {
+        if (this.runs.get(tabId) === run && run.status === 'running') o.onStopping?.(event)
       } else if (event.type === 'multiQuery.targetState') {
         if (this.runs.get(tabId) === run && run.status === 'running') {
           this.updateMultiTargetState(tabId, queryId, event)

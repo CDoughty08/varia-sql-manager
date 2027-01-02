@@ -692,6 +692,7 @@ describe('PR 7B — Interactive Live Data Viewers', () => {
       if (method === 'ssisStudio.diagnostics.buildValidationProjectStream') {
         return {
           packageEntryName: 'Orders.dtsx',
+          requiresIsolatedWindowsHost: false,
           totalBytes: fakeIspac.byteLength,
           sha256: fakeSha256,
           chunked: false,

@@ -1208,7 +1208,10 @@ _No settings yet._
   strictly; main reads the file again before each write, merges, and writes atomically. A change that changes nothing
   writes nothing.
 - An invalid file (too large, not UTF-8, not JSON, or not that shape) is renamed to
-  `settings.json.invalid-<uuid>.json` and an empty file replaces it, so the defaults apply, with a warning. A file with
+  `settings.json.invalid-<uuid>.json`. Varia warns you and starts with defaults if the file was invalid at startup.
+  If it becomes invalid after loading, Varia applies your changes to the last good settings and keeps a copy of the
+  damaged file. If saving fails, check file permissions, close other programs using the file or free up disk space,
+  then retry in Options. A file with
   values this version does not support is salvaged: the original is kept the same way, the other values are written
   back, and the warning names the affected settings. For custom environment rules with a typo, Varia keeps valid
   rules for other tags. When that write fails, the values stay in memory and the next change

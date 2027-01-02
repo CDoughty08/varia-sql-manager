@@ -101,7 +101,7 @@ internal sealed record SessionCloseNote(string Code, [property: JsonIgnore(Condi
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? JobId = null);
 /// <summary>query.cancel. Detach (BigQuery only) ends the request with status detached and leaves its job running in
 /// BigQuery, holding the tab's session (Close Results' Leave it running).</summary>
-internal sealed record CancelArgs(string QueryId, bool? Detach = null);
+internal sealed record CancelArgs(string QueryId, bool? Detach = null, string? CloseId = null);
 /// <summary>connections.disconnect's answer: FailedAborts counts the idle BigQuery sessions whose ABORT_SESSION failed.</summary>
 internal sealed record DisconnectResult(bool Disconnected, [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? FailedAborts = null);
 /// <summary>A database, or for BigQuery a dataset with its location (absent when BigQuery names none).</summary>
@@ -2743,7 +2743,8 @@ internal sealed record SsisStudioReadPackageXmlResult(
     string ProtectionLevel,
     bool CleanGitMode,
     string PackageXml,
-    string? FileSha256 = null);
+    string? FileSha256 = null,
+    bool RequiresIsolatedWindowsHost = false);
 internal sealed record SsisStudioApplyPackageXmlArgs(
     string RootPath,
     string PackagePath,
@@ -2837,7 +2838,8 @@ internal sealed record SsisStudioDataFlowOutputDetailDto(
     int? ExclusionGroup = null,
     List<SsisStudioDataFlowPropertyDto>? Properties = null,
     List<SsisStudioDataFlowColumnDetailDto>? OutputColumns = null,
-    List<SsisStudioDataFlowColumnDetailDto>? ExternalMetadataColumns = null);
+    List<SsisStudioDataFlowColumnDetailDto>? ExternalMetadataColumns = null,
+    string? ErrorRowDisposition = null);
 internal sealed record SsisStudioDataFlowComponentDto(
     string Id,
     string RefId,
@@ -3278,7 +3280,8 @@ internal sealed record SsisStudioBuildValidationProjectStreamResult(
     string? StreamId,
     int? ChunkCount,
     int? ChunkBytes,
-    List<string> Warnings);
+    List<string> Warnings,
+    bool RequiresIsolatedWindowsHost);
 internal sealed record SsisStudioReadValidationStreamChunkArgs(
     string StreamId,
     int ChunkIndex,

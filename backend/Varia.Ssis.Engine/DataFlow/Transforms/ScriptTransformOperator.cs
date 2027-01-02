@@ -14,28 +14,17 @@ namespace Varia.Ssis.Engine.DataFlow.Transforms;
 /// </summary>
 public sealed class ScriptTransformOperator : IPipelineOperator
 {
-    private sealed record OutputTargetInfo(int NumericId, PipelineChannel Channel, PipelineSchema Schema);
+    private sealed record OutputTargetInfo(int NumericId, PipelineChannel? Channel, PipelineSchema Schema);
 
     public async Task<long> ExecuteAsync(PipelineOperatorContext context, CancellationToken cancellationToken)
     {
-        var input = context.GetPrimaryInput();
-        if (input is null) return 0;
-
-        var primaryOut = context.GetPrimaryOutput();
+        var input = context.GetPrimaryInput() ?? throw new SsisEngineException(
+            SsisEngineErrorCodes.DataFlowFailed, $"Script Transform '{context.Component.Name}' needs a connected input.");
         var errorOut = context.GetErrorOutput();
-        if (primaryOut is null && errorOut is null)
-        {
-            await context.DrainAllInputsAsync(cancellationToken).ConfigureAwait(false);
-            return 0;
-        }
-
         var nonErrorTargets = BuildOutputTargets(context);
-        var effectivePrimary = primaryOut ?? (nonErrorTargets.Count > 0 ? nonErrorTargets[0].Channel : null);
-        if (effectivePrimary is null)
-        {
-            await context.DrainAllInputsAsync(cancellationToken).ConfigureAwait(false);
-            return 0;
-        }
+        if (nonErrorTargets.Count == 0)
+            throw new SsisEngineException(SsisEngineErrorCodes.DataFlowFailed,
+                $"Script Transform '{context.Component.Name}' has no output definition.");
 
         var errorOutputNumericId = TryParseOutputNumericId(context.Outputs.FirstOrDefault(o => o.Output.IsErrorOut)?.Output);
 
@@ -58,7 +47,7 @@ public sealed class ScriptTransformOperator : IPipelineOperator
                 && !string.IsNullOrWhiteSpace(primaryOutDef.SynchronousInputId)
                 && !primaryOutDef.SynchronousInputId.Equals("0", StringComparison.Ordinal);
 
-            var outSchema = effectivePrimary.Schema;
+            var outSchema = nonErrorTargets[0].Schema;
             var errSchema = errorOut?.Schema ?? outSchema.WithErrorOutputColumns();
             var inScriptSchema = isSynchronous ? outSchema.ToScriptColumnSchemas() : input.Schema.ToScriptColumnSchemas();
             var outScriptSchema = outSchema.ToScriptColumnSchemas();
@@ -92,7 +81,7 @@ public sealed class ScriptTransformOperator : IPipelineOperator
 
             void EmitOutputBatch(int targetIdx, PipelineBatch batch)
             {
-                nonErrorTargets[targetIdx].Channel.WriteBatchAsync(batch, cancellationToken).AsTask().GetAwaiter().GetResult();
+                nonErrorTargets[targetIdx].Channel!.WriteBatchAsync(batch, cancellationToken).AsTask().GetAwaiter().GetResult();
             }
 
             var errorWritten = false;
@@ -128,6 +117,7 @@ public sealed class ScriptTransformOperator : IPipelineOperator
             for (var tIdx = 0; tIdx < nonErrorTargets.Count; tIdx++)
             {
                 var target = nonErrorTargets[tIdx];
+                if (target.Channel is null) continue;
                 eosTasks.Add(target.Channel.WriteBatchAsync(new PipelineBatch(target.Schema, 1) { EndOfRowset = true }, cancellationToken).AsTask());
             }
             if (errorOut is not null && errorWritten)
@@ -154,22 +144,24 @@ public sealed class ScriptTransformOperator : IPipelineOperator
 
     private static List<OutputTargetInfo> BuildOutputTargets(PipelineOperatorContext context)
     {
-        var nonErrorOutputs = new List<(ConnectedOutput Output, int? ExplicitId)>();
+        var nonErrorOutputs = new List<(Core.DtsxComponentOutput Output, PipelineChannel? Channel, int? ExplicitId)>();
         var usedIds = new HashSet<int>();
-        foreach (var co in context.Outputs)
+        void Add(Core.DtsxComponentOutput output, PipelineChannel? channel)
         {
-            if (co.Output.IsErrorOut) continue;
-            var parsed = TryParseOutputNumericId(co.Output);
-            if (parsed.HasValue)
-            {
-                usedIds.Add(parsed.Value);
-            }
-            nonErrorOutputs.Add((co, parsed));
+            if (output.IsErrorOut) return;
+            var parsed = TryParseOutputNumericId(output);
+            if (parsed.HasValue) usedIds.Add(parsed.Value);
+            nonErrorOutputs.Add((output, channel, parsed));
         }
+        foreach (var co in context.Outputs) Add(co.Output, co.Channel);
+        // A terminal script still owns its declared columns and can perform work in every
+        // callback. Keep routing (including errors) but never create an unread channel.
+        if (nonErrorOutputs.Count == 0)
+            foreach (var output in context.Component.Outputs) Add(output, null);
 
         var list = new List<OutputTargetInfo>(nonErrorOutputs.Count);
         var nextFallbackId = 1;
-        foreach (var (co, explicitId) in nonErrorOutputs)
+        foreach (var (output, channel, explicitId) in nonErrorOutputs)
         {
             int numericId;
             if (explicitId.HasValue)
@@ -185,7 +177,7 @@ public sealed class ScriptTransformOperator : IPipelineOperator
                 numericId = nextFallbackId++;
                 usedIds.Add(numericId);
             }
-            list.Add(new OutputTargetInfo(numericId, co.Channel, co.Channel.Schema));
+            list.Add(new OutputTargetInfo(numericId, channel, channel?.Schema ?? context.GetOutputSchema(output)));
         }
         return list;
     }
@@ -322,6 +314,7 @@ public sealed class ScriptTransformOperator : IPipelineOperator
                         $"Script Transform '{componentName}' directed row to unknown output ID {row.DirectedOutputId}.");
                 }
 
+                if (nonErrorTargets[targetIdx].Channel is null) continue;
                 routedBuckets[targetIdx] ??= new List<TRow>();
                 routedBuckets[targetIdx]!.Add(row);
             }

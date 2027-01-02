@@ -23,6 +23,7 @@ import {
   STYLE_CLASS_BADGES,
   styleClasses,
   toggleRuleDialectSplit,
+  validateProfileInheritance,
   type DialectValue,
   type FolderFormatResolution,
   formatProfileLimits,
@@ -704,16 +705,19 @@ export default function SqlFormattingStudio({ draft, theme, onDescribeRule }: Sq
   const editing = useRef(selectedProfile)
   editing.current = selectedProfile
 
-  const resolvedProfile = useMemo(() => {
+  const { resolvedProfile, overrideDiff } = useMemo(() => {
     try {
-      return resolveProfile(selectedProfile.id, allProfiles)
+      return {
+        resolvedProfile: resolveProfile(selectedProfile.id, allProfiles),
+        overrideDiff: diffProfileAgainstBase(selectedProfile, allProfiles)
+      }
     } catch {
-      return resolveProfile('varia-calm', allProfiles)
+      return { resolvedProfile: resolveProfile('varia-calm'), overrideDiff: null }
     }
-  }, [selectedProfile.id, allProfiles])
+  }, [selectedProfile, allProfiles])
 
-  const overrideDiff = useMemo(
-    () => diffProfileAgainstBase(selectedProfile, allProfiles),
+  const baseChoices = useMemo(
+    () => allProfiles.filter(base => validateProfileInheritance({ ...selectedProfile, extends: base.id }, allProfiles).ok),
     [selectedProfile, allProfiles]
   )
 
@@ -757,6 +761,12 @@ export default function SqlFormattingStudio({ draft, theme, onDescribeRule }: Sq
   }, [draft])
 
   const persistProfile = useCallback(async (profile: SqlFormatProfile, message?: string, keepKeywordNotice = !message) => {
+    // Validate the replacement, including queued edits, before it reaches the preview or the save queue.
+    const check = validateProfileInheritance(profile, allProfiles)
+    if (!check.ok) {
+      reportError(check.error ?? 'Choose a different base profile.')
+      return false
+    }
     let clean: SqlFormatProfile
     try {
       clean = stripNoOpOverrides(profile, allProfiles)
@@ -1262,7 +1272,7 @@ export default function SqlFormattingStudio({ draft, theme, onDescribeRule }: Sq
               </span>
             )}
             <span className="sql-fmt-meta-pill" title={`Inheritance chain: ${resolvedProfile.inheritanceChain.join(' → ')}`}>
-              {overrideDiff.totalOverrides} override{overrideDiff.totalOverrides === 1 ? '' : 's'}
+              {overrideDiff ? `${overrideDiff.totalOverrides} override${overrideDiff.totalOverrides === 1 ? '' : 's'}` : 'Invalid base profile'}
             </span>
             <span className="sql-fmt-meta-pill" title="Profile edits and scoped defaults save immediately. Engine Behavior settings below apply on OK.">
               Saved immediately
@@ -1403,7 +1413,7 @@ export default function SqlFormattingStudio({ draft, theme, onDescribeRule }: Sq
               onChange={event => handleExtendsChange(event.target.value)}
             >
               <option value="">Calm Pro Defaults (Root)</option>
-              {allProfiles.filter(p => p.id !== selectedProfile.id).map(p => (
+              {baseChoices.map(p => (
                 <option key={p.id} value={p.id}>{p.name}</option>
               ))}
             </select>
@@ -1639,7 +1649,7 @@ export default function SqlFormattingStudio({ draft, theme, onDescribeRule }: Sq
             title="Show only rules overriding this profile's extends base"
             onClick={() => setModifiedOnly(v => !v)}
           >
-            {modifiedOnly && <Icon name="check" />}<span>Mod {overrideDiff.overriddenOptionKeys.length}</span>
+            {modifiedOnly && <Icon name="check" />}<span>Mod {overrideDiff?.overriddenOptionKeys.length ?? '—'}</span>
           </button>
 
           <SearchField

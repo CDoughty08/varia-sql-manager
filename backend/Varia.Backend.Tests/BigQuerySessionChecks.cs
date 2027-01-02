@@ -823,6 +823,23 @@ internal static partial class BigQuerySessionChecks
             bq.ReleaseStep = 1;
         }
 
+        var ageTab = Tab();
+        var ageSession = harness.BigQuery.Session(ageTab, harness.BigQuery.Find(harness.ConnectionId)!);
+        long? Observe(string statement, long now, bool failed = false)
+        {
+            ageSession.ObserveTransaction(BigQueryService.Apply(ageSession.Transaction, statement, failed), now);
+            return ageSession.TranOpenedAt;
+        }
+        check(Observe("BEGIN_TRANSACTION", 100) == 100 && Observe("SELECT", 110) == 100
+            && Observe("INSERT", 120, failed: true) == 100 && Observe("BEGIN_TRANSACTION", 130, failed: true) == 100
+            && Observe("BEGIN_TRANSACTION", 140) == 140 && Observe("UPDATE", 150) == 140 && Observe("ROLLBACK_TRANSACTION", 160) is null,
+            "The transaction age survives uncertainty and failed BEGIN, starts over on successful BEGIN and clears on rollback");
+        ageSession.Id = "sess-age";
+        ageSession.ObserveTransaction(BigQueryTransaction.Open, 170);
+        bq.Scripts["SCRIPT reopen"] = [("COMMIT_TRANSACTION", null), ("BEGIN_TRANSACTION", null)];
+        var reopened = await harness.Execute(ageTab, "SCRIPT reopen");
+        check(reopened.Result is { TranState: "open", TranOpenedAt: > 170 }, "A script ending the old transaction and starting a new one resets the displayed age");
+
         var failed = await harness.Execute(tab, "SCRIPT fails", args => { args["startLine"] = 10; args["startColumn"] = 3; });
         var error = failed.Result?.Messages.FirstOrDefault(message => message.Kind == "error" && message.Text.Contains("Syntax error", StringComparison.Ordinal));
         check(failed.Result is { Status: "failed" } && error is { Line: 11 } && error.Text.Contains("[11:5]", StringComparison.Ordinal)

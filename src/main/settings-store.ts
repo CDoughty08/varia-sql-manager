@@ -54,7 +54,7 @@ const sameOverrides = (a: Overrides, b: Overrides) => Object.keys(a).length === 
  * never replaced and hand edits made meanwhile are merged, not lost.
  *
  * Only while settings.json has never been seen, an earlier version's scripting-options.json is imported; it is left as
- * it was. A quarantined file is replaced at once (an invalid one by an empty file), so the legacy file is not imported
+ * it was. A quarantined file is replaced at once (with the last good settings if available), so the legacy file is not imported
  * again, now or on the next start; when that write fails, the next update writes the values held instead.
  *
  * `current()` is the last values known, synchronously: the defaults until the first load. It is only for menu titles.
@@ -73,6 +73,9 @@ export class SettingsStore {
   private established = false
   /** What the store moved settings.json away from (quarantine, salvage) and could not write back. */
   private unsaved?: Content
+  /** Keep the exact overrides, including explicit defaults and unknown keys, for a damaged file at save time. */
+  private lastGood?: Content
+  private pendingWarning?: string
   /** Settings that were reset or repaired, including every setting when the file itself was invalid.
    *  A value the user then sets is theirs again. */
   private reset = new Set<SettingKey>()
@@ -139,18 +142,33 @@ export class SettingsStore {
     const keys = Object.keys(patch) as SettingKey[]
     return this.serial(async () => {
       let content: Content, rewrite = false
+      let invalidFile: string | undefined
       let damaged: readonly SettingKey[] = []
       try {
         const read = await readJsonFile(this.path, settingsLimits.fileBytes)
         if (read.kind === 'missing') {
           content = this.unsaved ?? (this.established ? empty : await this.legacyContent())
           rewrite = !!this.unsaved
+          if (!this.unsaved) this.lastGood = undefined
         } else {
           this.established = true
           const parsed = read.kind === 'ok' ? parseStoredSettings(read.value) : undefined
-          damaged = parsed?.invalidKeys ?? settingKeys
-          if (!damaged.length) this.unsaved = undefined
-          content = parsed ? { overrides: parsed.overrides, unknown: parsed.unknown } : empty
+          if (parsed) {
+            damaged = parsed.invalidKeys
+            content = { overrides: parsed.overrides, unknown: parsed.unknown }
+            if (!damaged.length) {
+              this.lastGood = content
+              this.unsaved = undefined
+            }
+          } else {
+            const known = this.unsaved ?? this.lastGood
+            content = known ?? empty
+            if (!known) damaged = settingKeys
+            const reason = reasons(settingsLimits.fileBytes)[read.kind === 'invalid' ? read.reason ?? 'json' : 'values']
+            invalidFile = known
+              ? `Settings were invalid (${reason}). Varia used the last known settings and kept the original file.`
+              : `Settings were invalid (${reason}). Varia used the defaults and kept the original file.`
+          }
         }
       } catch { throw new Error(unreadableSettings) }
       if (expected) {
@@ -165,8 +183,9 @@ export class SettingsStore {
           throw new SettingsConflictError(conflicts)
         }
       }
-      if (damaged.length) {
+      if (invalidFile || damaged.length) {
         try { await quarantine(this.path) } catch { throw new Error(unreadableSettings) }
+        this.pendingWarning = invalidFile ?? salvageWarning(damaged)
         rewrite = true
         this.lost(damaged)
       }
@@ -178,16 +197,19 @@ export class SettingsStore {
       }
       for (const key of keys) this.reset.delete(key)
       this.loading = Promise.resolve({})
-      return this.publish(next)
+      const warning = this.pendingWarning
+      this.pendingWarning = undefined
+      return this.publish(next, warning)
     })
   }
 
-  private publish(content: Content): SettingsState {
-    if (!this.apply(content)) return this.state()
-    this.revision++
+  private publish(content: Content, warning?: string): SettingsState {
+    if (this.apply(content)) this.revision++
+    else if (!warning) return this.state()
     const state = this.state()
+    const event = warning ? { ...state, warning } : state
     // A listener's failure must not report the update as failed.
-    for (const listener of [...this.listeners]) { try { listener(state) } catch (error) { console.error(error) } }
+    for (const listener of [...this.listeners]) { try { listener(event) } catch (error) { console.error(error) } }
     return state
   }
 
@@ -204,8 +226,18 @@ export class SettingsStore {
     return changed
   }
   private async write(content: Content): Promise<void> {
-    await writeJsonAtomic(this.path, storedSettings(content.overrides, content.unknown), settingsLimits.fileBytes, 'Settings exceed their size limit.')
+    try {
+      await writeJsonAtomic(this.path, storedSettings(content.overrides, content.unknown), settingsLimits.fileBytes, 'Settings exceed their size limit.')
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code
+      if (code === 'ENOSPC') throw new Error('Varia could not save settings.json. Free up disk space and try again.')
+      if (code === 'EPERM' || code === 'EACCES' || code === 'EBUSY' || code === 'EROFS') {
+        throw new Error('Varia could not save settings.json. Check that you can write to the file and that it is not open in another program.')
+      }
+      throw error
+    }
     this.established = true
+    this.lastGood = content
   }
   /** Replaces a file the store quarantined; a failed write leaves the content for the next update. */
   private async writeBack(content: Content): Promise<void> {
@@ -233,7 +265,10 @@ export class SettingsStore {
     }
     const content: Content = { overrides: parsed.overrides, unknown: parsed.unknown }
     this.apply(content)
-    if (!parsed.invalidKeys.length) return {}
+    if (!parsed.invalidKeys.length) {
+      this.lastGood = content
+      return {}
+    }
     await quarantine(this.path)
     this.lost(parsed.invalidKeys)
     await this.writeBack(content)

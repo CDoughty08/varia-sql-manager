@@ -142,6 +142,18 @@ function makeProjectProps(overrides: Partial<SsisProjectPropertiesDto> = {}): Ss
 }
 
 describe('SSIS Studio Unified Property Engine', () => {
+  it('edits the native ISOLevel of tasks and containers without a duplicate custom attribute', () => {
+    const id = 'attr:DTS:ISOLevel'
+    const task = makeExec({ attributes: { 'DTS:ISOLevel': '4096' } })
+    const descriptors = buildExecutablePropertyDescriptors(task)
+    expect(descriptors.filter(d => d.xmlKey === 'DTS:ISOLevel')).toMatchObject([{ id, label: 'IsolationLevel', value: '4096' }])
+    const snapshot = applyExecutablePropertyChange(task, id, '16777216 (Snapshot)')
+    expect(snapshot.attributes).toEqual({ 'DTS:ISOLevel': '16777216' })
+    expect(buildMultiExecutablePropertyDescriptors([task, snapshot]).find(d => d.id === id)?.isMixed).toBe(true)
+    expect(applyMultiExecutablePropertyChange([task, snapshot], id, '65536').map(e => e.attributes?.['DTS:ISOLevel'])).toEqual(['65536', '65536'])
+    expect(validateCustomAttributeKey('DTS:IsolationLevel', 'executable')).toMatch(/already managed/i)
+  })
+
   it('defines canonical standard executable attributes including numeric TransactionOption codes', () => {
     expect(standardExecutableAttributes.map(a => a.key)).toEqual([
       'DTS:MaxErrorCount',
@@ -149,7 +161,7 @@ describe('SSIS Studio Unified Property Engine', () => {
       'DTS:FailParentOnFailure',
       'DTS:ForceExecutionResult',
       'DTS:TransactionOption',
-      'DTS:IsolationLevel'
+      'DTS:ISOLevel'
     ])
     const txSpec = standardExecutableAttributes.find(a => a.key === 'DTS:TransactionOption')!
     expect(txSpec.options).toEqual(['0 (NotSupported)', '1 (Supported)', '2 (Required)'])
