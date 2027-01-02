@@ -87,6 +87,12 @@ internal static class FilterChecks
     private static void Filtering(Action<bool, string> check)
     {
         var store = new ResultStore(1L << 30, 1L << 29);
+        if (OperatingSystem.IsWindows())
+        {
+            var powers = Fill(store, [["0", "m2", "a", "1"], ["1", "m²", "b", "2"], ["2", "M2 ", "c", "3"]]);
+            check(Show(Build(powers, [], Cells(FilterOp.In, 1, null, (0, 1))).Order) == "0,2",
+                "UI-729: Windows Filter for Selected Values keeps case and space variants of m2, excluding m²");
+        }
         var set = Fill(store, Rows);
         var (inCi, resolved) = Build(set, [], Cells(FilterOp.In, 1, null, (0, 1)));
         check(Show(inCi) == "0,2,5" && resolved[0] is { Cells: null, Nulls: false, Rows: [0] },

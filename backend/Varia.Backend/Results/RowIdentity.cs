@@ -339,6 +339,8 @@ internal sealed class CellHasher
             if (column.Collation is not null && column.SortKind == ColumnTypes.Text)
             {
                 cultures[c] = ViewSorter.Culture(column.Collation);
+                if (OperatingSystem.IsWindows() && cultures[c] is { } culture && !ViewSorter.UseWordSort(column))
+                    cultures[c] = (culture.Info, culture.Options | CompareOptions.StringSort);
                 kinds[c] = cultures[c] is null ? Kind.Trimmed : Kind.Collated;
                 continue;
             }
@@ -449,6 +451,12 @@ internal sealed class CellHasher
             case Kind.Collated:
             {
                 var (info, options) = cultures[column]!.Value;
+                if (OperatingSystem.IsWindows())
+                {
+                    var left = ViewSorter.SortKey(info, options, Decode(ViewSorter.TrimEnd(a)), ref sortKey);
+                    var right = ViewSorter.SortKey(info, options, other.Decode(ViewSorter.TrimEnd(b)), ref other.sortKey);
+                    return sortKey.AsSpan(0, left).SequenceEqual(other.sortKey.AsSpan(0, right));
+                }
                 return info.Compare(Decode(ViewSorter.TrimEnd(a)), other.Decode(ViewSorter.TrimEnd(b)), options) == 0;
             }
             case Kind.Trimmed: return ViewSorter.TrimEnd(a).SequenceEqual(ViewSorter.TrimEnd(b));

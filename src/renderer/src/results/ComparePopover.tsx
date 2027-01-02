@@ -327,6 +327,10 @@ function CompareResultsPopover({ tabId, tab, picker }: { tabId: string; tab: Tab
   // Show It on the run's comparison of the pair applies Exact text (D13): Update when that would change it.
   const update = !!shown && compare.stateOf(tabId, shown)?.exact !== picker.exact
   const crossEngine = !!sides && (sides.crossEngine ?? (sides.oldSide.kind === 'sameTab' && sides.newSide.kind === 'sameTab' && isCrossEnginePair(tab, sides.old, sides.neu)))
+  const localCollation = !picker.exact && sides?.pairing.pairs.some(([old]) => {
+    const collation = sides.oldSide.entry.descriptor.columns[old]?.collation
+    return collation && !(collation.options & (16384 | 32768)) // BinarySort2 and BinarySort
+  })
   const canPinActive = !!active && compare.canPinBaseline(tabId, active.key).ok
 
   // Placed under its anchor when it fits, else above it; clamped to the window, scrolling inside when short. Measured
@@ -632,6 +636,10 @@ function CompareResultsPopover({ tabId, tab, picker }: { tabId: string; tab: Tab
           <span>{picker.exact
             ? 'Cross-engine comparison defaults to Exact text so SQL Server and BigQuery compare symmetrically.'
             : 'Collation comparison follows the left (−) engine; enable Exact text for symmetric SQL Server and BigQuery comparison.'}</span>
+        </p>}
+        {localCollation && <p className="compare-note compare-local-collation">
+          <Icon name="info" />
+          <span>{workbench.platform === 'win32' ? 'Windows NLS' : 'ICU'} can treat different text as equal when SQL Server would count a change, or vice versa. Choose Exact text to compare every character, including trailing spaces.</span>
         </p>}
         {sides && matching && <p className="compare-note compare-matching">Match rows by: {matching.text}{matching.remembered && <span className="compare-remembered"> (remembered)</span>}</p>}
         {left.length > 0 && <section className="compare-unpaired" aria-labelledby={ids + 'unpaired'}>

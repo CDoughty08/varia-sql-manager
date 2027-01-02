@@ -310,6 +310,13 @@ internal static partial class DiffChecks
     private static void Keyed(Action<bool, string> check)
     {
         var store = new ResultStore(1L << 30, 1L << 29);
+        if (OperatingSystem.IsWindows())
+        {
+            var (oldText, newText) = Pair(store, [["1", "m2", "1"], ["2", "ss", "2"]], [["1", "m²", "1"], ["2", "ß", "2"]]);
+            var comparison = ResultDiffer.Compare(oldText, oldText.SealedSnapshot(), newText, newText.SealedSnapshot(), false, CancellationToken.None);
+            check(Entries(comparison) == "~0:0 =1:1" && comparison.Counts() == (1, 1, 0, 0, 1),
+                "UI-729: Windows Compare counts m2 versus m² as a change and ss versus ß as a collation difference");
+        }
         var (left, right) = Pair(store,
             [["1", "apple", "1.50"], ["2", "pear", "2.00"], ["3", "plum", "3.00"], ["4", "fig", "4.00"], ["6", "lime", "6.00"]],
             [["2", "PEAR", "2.0"], ["1", "apple", "1.75"], ["5", "kiwi", "5.00"], ["4", "fig", NULL], ["6", "lime", "6.00"]]);

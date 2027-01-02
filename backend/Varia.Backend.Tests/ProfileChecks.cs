@@ -186,6 +186,19 @@ internal static class ProfileChecks
             && parity.Columns[2] is { Min: "a\u0100", Max: "a\u0001" },
             "Column Profile Min/Max agrees with ViewSorter on SQL_* varchar string sort, nvarchar word sort, and legacy Unicode _BIN: "
             + string.Join(" | ", parity.Columns.Select(Describe)));
+        var binaryParity = Fill(store, [new("v", "varchar", "text", Collation: Bin2), new("n", "nvarchar", "text", Collation: Bin2)],
+            [["€", "Ａ"], ["£", "😀"], ["£ ", "😀 "]]);
+        var binary = Profile(binaryParity, null, 0, 1);
+        check(binary.Columns[0] is { Min: "€", Max: "£", Distinct: 2 } && binary.Columns[1] is { Min: "😀", Max: "Ａ", Distinct: 2 },
+            "UI-728: profile extrema use code-page bytes or UTF-16 units and ignore trailing spaces");
+        if (OperatingSystem.IsWindows())
+        {
+            var equivalents = Fill(store, [new("v", "nvarchar", "text", Collation: sqlCiAs), new("w", "nvarchar", "text", Collation: sqlCiAs)],
+                [["½", "ss"], ["1⁄2", "ß"], ["㎏", "ae"], ["kg", "æ"]]);
+            var figures = Profile(equivalents, null, 0, 1);
+            check(figures.Columns[0].Distinct == 4 && figures.Columns[1].Distinct == 2,
+                "UI-729: Windows collation separates fractions and units and folds sharp s and ligatures");
+        }
     }
 
     private static void SparsePages(Action<bool, string> check)

@@ -277,6 +277,7 @@ internal static class ColumnProfiler
         private readonly (CompareInfo Info, CompareOptions Options)? culture;
         private readonly bool wordSort;
         private readonly bool legacyBinary;
+        private readonly Encoding? binaryText;
         private readonly bool trim;
         private readonly bool timeOnly;
         private readonly Charges charges;
@@ -307,6 +308,7 @@ internal static class ColumnProfiler
             kind = ViewSorter.KindOf(meta, wire);
             basis = BasisOf(meta, wire, kind);
             legacyBinary = ViewSorter.UseLegacyBinarySort(meta);
+            binaryText = kind == ViewSorter.Kind.Collated ? ViewSorter.BinaryTextEncoding(meta) : null;
             wordSort = kind == ViewSorter.Kind.Collated && ViewSorter.UseWordSort(meta);
             if (kind == ViewSorter.Kind.Collated && ViewSorter.Culture(meta.Collation) is { } resolved)
                 culture = (resolved.Info, wordSort ? resolved.Options : resolved.Options | CompareOptions.StringSort);
@@ -505,7 +507,7 @@ internal static class ColumnProfiler
                             return TaggedEight(0, (ulong)ticks ^ 0x8000_0000_0000_0000UL);
                         return Tagged(1, cell);
                     }
-                    if (legacyBinary)
+                    if (legacyBinary || binaryText is not null)
                     {
                         var trimmed = ViewSorter.TrimEnd(cell);
                         if (chars.Length < trimmed.Length)
@@ -515,7 +517,9 @@ internal static class ColumnProfiler
                             chars = new char[grown];
                         }
                         var text = chars.AsSpan(0, Encoding.UTF8.GetChars(trimmed, chars));
-                        var written = ViewSorter.WriteLegacyBinaryKey(text, ref key, grown => charges.Add(grown));
+                        var written = binaryText is null
+                            ? ViewSorter.WriteLegacyBinaryKey(text, ref key, grown => charges.Add(grown))
+                            : ViewSorter.WriteBinaryTextKey(text, binaryText, ref key, grown => charges.Add(grown));
                         return key.AsSpan(0, written);
                     }
                     return trim ? ViewSorter.TrimEnd(cell) : cell;

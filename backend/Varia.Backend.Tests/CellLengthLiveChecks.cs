@@ -117,6 +117,24 @@ internal static class CellLengthLiveChecks
                 SELECT id FROM @codes WHERE v = N'ab' ORDER BY id;
                 """));
 
+            var ranked = await Run("""
+                SET NOCOUNT ON;
+                DECLARE @v TABLE (id int PRIMARY KEY, cp varchar(16) COLLATE Latin1_General_BIN2,
+                    u nvarchar(16) COLLATE Latin1_General_100_BIN2);
+                INSERT @v VALUES (1, N'£', N'Ａ'), (2, N'€', N'😀'), (3, N'Ž', N'a'), (4, N'™', N'a '),
+                    (5, 'a', N'a' + NCHAR(9)), (6, 'a' + CHAR(9), N'a  ' + NCHAR(9)), (7, N'é', N'a!');
+                SELECT id, cp, u, DENSE_RANK() OVER(ORDER BY cp), DENSE_RANK() OVER(ORDER BY u) FROM @v ORDER BY id;
+                """);
+            check(ranked.Status == "completed" && ranked.ResultSets.Count == 1, "UI-728: DENSE_RANK batch runs: " + ranked.Error?.Message);
+            var codes = store.Find(ranked.ResultSets[0].ResultId)!;
+            var rankedRows = LiveResultChecks.RowsOf(store, ranked.ResultSets[0]);
+            foreach (var column in new[] { 1, 2 })
+            {
+                var sorted = ViewSorter.Sort(codes, codes.SealedSnapshot(), [new ViewKey(column, false, SortMode.Value)], CancellationToken.None);
+                var ranks = sorted.Order.Select(i => int.Parse(rankedRows[i][column + 2]!, CultureInfo.InvariantCulture)).ToArray();
+                check(ranks.Length == 7 && ranks.SequenceEqual(ranks.Order()), "UI-728: binary grid order agrees with DENSE_RANK for column " + column);
+            }
+
             // Base types SqlClient does not tell apart give estimates, marked so, and the row's sum carries the same figure
             // (docs/ipc.md): a varchar arrives as an nvarchar's SqlString (DATALENGTH 2, counted 4), smallmoney as money
             // (4, counted 8), and a date with no scale (3, counted 8 as datetime2(7)).

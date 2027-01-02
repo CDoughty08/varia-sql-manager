@@ -540,7 +540,7 @@ internal static class ViewChecks
         check(Show(Order(set, (4, false, SortMode.Value))) == "2,1,4,3,0", "uniqueidentifier sorts in SQL Server's byte order (its last six bytes first)");
         check(Show(Order(set, (5, false, SortMode.Value))) == "4,1,2,0,3",
             "a case-insensitive collation sorts A and 'a  ' together (trailing spaces ignored) in row order, then b and B");
-        check(Show(Order(set, (6, false, SortMode.Value))) == "4,1,3,2,0", "a _BIN2 collation sorts by code point: capitals first");
+        check(Show(Order(set, (6, false, SortMode.Value))) == "4,1,3,2,0", "a _BIN2 collation sorts capitals first");
         // SQL_Latin1_General_CP1_CI_AS (SortId 52): varchar uses string sort (a-c < ab), nvarchar uses word sort (ab < a-c);
         // legacy Unicode _BIN compares trailing UTF-16 code units byte-by-byte in little-endian order, reversing a\u0100 vs a\u0001 against _BIN2.
         var sqlCiAs = new ResultCollation(1033, 52, 1252, false, 1);
@@ -564,6 +564,23 @@ internal static class ViewChecks
             && TextOrder("nvarchar(20)", legacyBin, "a\u0100", "a\u0001") == "0,1"
             && TextOrder("nvarchar(20)", bin2, "a\u0100", "a\u0001") == "1,0",
             "SQL_Latin1_General_CP1_CI_AS sorts varchar (a-c, ab) and nvarchar (ab, a-c) as SQL Server does, and legacy Unicode _BIN differs from _BIN2");
+        foreach (var binary in new[] { bin2, legacyBin })
+        {
+            check(TextOrder("varchar(20)", binary, "a", "£", "é", "Ž", "€", "™") == "0,4,3,5,1,2"
+                && TextOrder("char(10)", binary with { CodePage = 850 }, "a", "Ä", "ß", "é", "ü") == "0,4,3,1,2"
+                && TextOrder("varchar", binary with { CodePage = 1251 }, "А", "Ё", "Б") == "1,0,2"
+                && TextOrder("varchar", binary with { CodePage = 932 }, "亜", "ｱ", "あ") == "2,0,1",
+                "UI-728: non-Unicode binary sort follows the column code page (1252, 850, 1251, 932)");
+        }
+        check(TextOrder("nvarchar", bin2, "Ａ", "😀") == "1,0"
+            && TextOrder("varchar", bin2 with { CodePage = 0, Utf8 = true }, "Ａ", "😀") == "0,1",
+            "UI-728: binary UTF-16 unit order and UTF-8 byte order differ for supplementary text");
+        foreach (var type in new[] { "nvarchar", "varchar" })
+            check(TextOrder(type, bin2, "a", "a ", "a\t", "a  \t", "a !", "a!", "a \0", "a \t") == "2,6,7,3,0,1,4,5",
+                "UI-728: a shorter binary value compares as space-padded, even past interior spaces (" + type + ")");
+        if (OperatingSystem.IsWindows())
+            check(TextOrder("nvarchar", sqlCiAs, "_a", ",a", "!a", ".a", "\"a", "(a", "@a", "/a", "#a", "a")
+                == "2,4,8,5,1,3,7,6,0,9", "UI-729: Windows collation orders punctuation as SQL Server does");
         check(Show(Order(set, (7, false, SortMode.Value))) == "2,3,1,4,0", "varbinary sorts byte by byte, a prefix first");
         check(Show(Order(set, (8, false, SortMode.Chars))) == "2,3,1,0,4" && Show(Order(set, (8, false, SortMode.Bytes))) == "2,3,1,0,4"
             && Show(Order(set, (8, false, SortMode.Value))) == "2,0,1,3,4",
