@@ -3692,6 +3692,13 @@ function isBqReadPipe(tokens: readonly BqSigToken[], index: number): boolean {
       if (!isBqPipeName(tokens[i++]) || tokens[i++]?.text !== '=') return false
       break
     case 'AS': return isBqPipeName(tokens[i])
+    case 'CALL':
+      if (!isBqPipeName(tokens[i++])) return false
+      while (tokens[i]?.text === '.') {
+        if (!isBqPipeName(tokens[i + 1])) return false
+        i += 2
+      }
+      return tokens[i]?.text === '('
     case 'SELECT': case 'EXTEND': case 'WHERE': case 'AGGREGATE': case 'JOIN':
     case 'LIMIT': case 'TABLESAMPLE': case 'WITH': case 'PIVOT': case 'UNPIVOT': case 'MATCH_RECOGNIZE':
       break
