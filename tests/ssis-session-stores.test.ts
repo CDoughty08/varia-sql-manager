@@ -728,13 +728,13 @@ describe('PR 3 — Durable SSIS Session Stores', () => {
   })
 
   describe('ScriptSessionStore + ScriptEditorTab + Main SsisScriptEditorHost', () => {
-    function scriptPreparation(kind: SsisScriptEditorSession['kind'] = 'scriptTask') {
+    function scriptPreparation(kind: SsisScriptEditorSession['kind'] = 'scriptTask', executionScriptSources?: SsisStudioApi['executionScriptSources']) {
       const confirmAction = vi.fn<VariaApi['confirmAction']>().mockResolvedValue({ ok: true, value: 'save' })
       const startExecution = vi.fn(), validatePackage = vi.fn()
       const studio = new SsisStudioService({
         platform: 'win32', confirmClose: vi.fn(), confirmAction,
         ssisStudio: {
-          startExecution, validatePackage,
+          startExecution, validatePackage, executionScriptSources,
           onWorkspaceChanged: () => () => {}, onRecentChanged: () => () => {}
         } as unknown as SsisStudioApi
       })
@@ -798,6 +798,49 @@ describe('PR 3 — Durable SSIS Session Stores', () => {
       })
       await expect(studio.confirmScriptSaves('pkg-1', 'run', () => true)).rejects.toThrow('Script files changed')
       expect(studio.getSnapshot().dirtyDocuments).toHaveLength(1)
+    })
+
+    it.each(['run', 'validate'] as const)('limits %s save prompts and final checks to reachable scripts and libraries', async action => {
+      const sources = vi.fn().mockResolvedValue({ ok: true, value: ['Scripts/Child', 'Shared/Utilities'] })
+      const { studio, store, save, confirmAction, startExecution, validatePackage } = scriptPreparation('scriptTask', sources)
+      for (const path of ['Scripts/Child', 'Shared/Utilities', 'Scripts/ChildOther']) {
+        const session = makeScriptSession({ sourcePath: path, packageId: 'pkg-2', sessionId: path })
+        store.ensureSession(session).models.get(scriptFileKey('proj-1', 'ScriptMain.cs'))!.setValue(path)
+      }
+      expect(await studio.confirmScriptSaves('pkg-1', action, () => true)).toBe(true)
+      expect(save.mock.calls.map(([input]) => input.content)).toEqual(['Scripts/Child', 'Shared/Utilities'])
+      expect(studio.getSnapshot().dirtyDocuments).toHaveLength(2)
+      expect(await studio.confirmScriptSaves('pkg-1', action, () => true)).toBe(true)
+      expect(confirmAction).toHaveBeenCalledTimes(1)
+      const api = action === 'run' ? startExecution : validatePackage
+      api.mockResolvedValue({ ok: true, value: { supported: false, reason: 'host-unavailable', message: 'Test host' } })
+      const dispatch = () => action === 'run' ? studio.startLocalExecution({ packageId: 'pkg-1', scope: 'package' }, 'Main.dtsx') : studio.validatePackage('pkg-1')
+      await dispatch()
+      expect(api).toHaveBeenCalledTimes(1)
+      sources.mockResolvedValue({ ok: true, value: ['Scripts/ScriptA'] })
+      await expect(dispatch()).rejects.toThrow('Script files changed')
+      expect(api).toHaveBeenCalledTimes(1)
+    })
+
+    it.each(['run', 'validate'] as const)('retains the compiler errors from %s until the next attempt', async action => {
+      const { studio, startExecution, validatePackage } = scriptPreparation('scriptTask', vi.fn().mockResolvedValue({ ok: true, value: [] }))
+      const api = action === 'run' ? startExecution : validatePackage
+      const previous = { runId: 'old', packageId: 'pkg-1' }
+      studio.applyExecutionEvent({ type: 'started', ...previous, packageName: 'Main.dtsx', scope: 'package', targetBand: '16.0', ssisHostPid: 1, skippedExecutableIds: [] })
+      studio.applyExecutionEvent({ type: 'log', ...previous, entries: [{ seq: 1, timestamp: '2026-12-06T03:00:01.000Z', level: 'info', source: 'Task', message: 'Previous run' }] })
+      studio.applyExecutionEvent({ type: 'completed', ...previous, status: 'succeeded', elapsedMs: 5, errorCount: 0, warningCount: 0, droppedEvents: 0, message: 'Done' })
+      const diagnostic = { source: 'build', severity: 'error', code: 'CS1002', message: 'Bad.cs(8,3) Semicolon expected.' }
+      api.mockResolvedValueOnce({ ok: false, error: 'Compile failed', details: { scriptDiagnostics: [diagnostic] } })
+        .mockResolvedValueOnce({ ok: true, value: { supported: false, reason: 'host-unavailable', message: 'Test host' } })
+      const dispatch = () => action === 'run' ? studio.startLocalExecution({ packageId: 'pkg-1', scope: 'package' }, 'Main.dtsx') : studio.validatePackage('pkg-1')
+      await expect(dispatch()).rejects.toThrow('Compile failed')
+      expect(studio.getSnapshot().diagnosticsByPackage['pkg-1']?.buildFailure?.items).toEqual([diagnostic])
+      studio.clearExecutionOutput('pkg-1')
+      expect(studio.getSnapshot().diagnosticsByPackage['pkg-1']?.buildFailure).toMatchObject({ outputCleared: true, items: [diagnostic] })
+      // Failed starts already reset prior executions. Validation leaves the last run intact.
+      if (action === 'validate') expect(studio.getSnapshot().executionsByPackage['pkg-1']?.logs.some(entry => entry.message === 'Previous run')).toBe(true)
+      await dispatch()
+      expect(studio.getSnapshot().diagnosticsByPackage['pkg-1']?.buildFailure).toBeUndefined()
     })
 
     it('includes linked sources used by this project, excluding private files, other links and other solutions', async () => {

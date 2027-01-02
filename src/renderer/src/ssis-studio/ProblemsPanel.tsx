@@ -142,7 +142,8 @@ export default function ProblemsPanel({
   const sources = [
     { value: 'all', label: 'All Sources' },
     counted('linter', 'Linter', counts.linterCount),
-    counted('validate', 'Validate', counts.validateCount)
+    counted('validate', 'Validate', counts.validateCount),
+    counted('build', 'Build', combined.filter(item => item.sources.includes('build')).length)
   ]
   const chooseSeverity = (next: string) => setSeverityFilter(next as ProblemSeverityFilter)
   const chooseSource = (next: string) => setSourceFilter(next as ProblemSourceFilter)
@@ -278,7 +279,7 @@ export default function ProblemsPanel({
           </span>
           <span className="ssis-problem-sources">
             {entry.sources.map(src => <span key={src} className={`ssis-problem-source is-${src}`}>
-              {src === 'linter' ? 'Linter' : 'Validate'}
+              {src === 'build' ? 'Build' : src === 'linter' ? 'Linter' : 'Validate'}
             </span>)}
           </span>
           <span className="ssis-problem-target" title={targetLabel}>

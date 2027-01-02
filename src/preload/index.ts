@@ -551,6 +551,7 @@ const api: VariaApi = {
     updateScriptBindings: input => ipcRenderer.invoke('varia:ssis-studio-scripts-update-bindings', input),
     detachSharedScript: input => ipcRenderer.invoke('varia:ssis-studio-scripts-detach', input),
     inspectScriptTarget: input => ipcRenderer.invoke('varia:ssis-studio-scripts-inspect-target', input),
+    executionScriptSources: input => ipcRenderer.invoke('varia:ssis-studio-execution-script-sources', input),
     ensureScriptExternalized: input => ipcRenderer.invoke('varia:ssis-studio-scripts-ensure-externalized', input),
     updateScriptConfig: input => ipcRenderer.invoke('varia:ssis-studio-scripts-update-config', input),
     syncScriptWrappers: input => ipcRenderer.invoke('varia:ssis-studio-scripts-sync-wrappers', input),

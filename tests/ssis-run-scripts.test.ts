@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { SsisDeployCoordinator } from '../src/main/ssis-studio/deploy-handlers'
+import { asFailure } from '../src/main/ssis-studio/failure'
 import { SsisDiagnosticsService } from '../src/main/ssis-studio/diagnostics'
 import { SsisExecutionService } from '../src/main/ssis-studio/execution'
 import type { SsisStudioSessionService } from '../src/main/ssis-studio/session'
@@ -38,12 +39,19 @@ function setup(standalone: boolean, tier: 'tierA' | 'tierB' = 'tierA', targetSer
     ...(!standalone ? { projectId: 'etl', projectKey: 'etl-key' } : {})
   }
   const projectKey = target.projectKey ?? 'standalone:daily'
+  const packages = [{ id: target.packageId, name: packageName, relativePath: target.relativePath }]
+  const calls = new Map<string, string[] | null>([[packageName, []]])
+  const addPackage = (name: string, children: string[]) => {
+    packages.unshift({ id: name, name, relativePath: name })
+    calls.set(name, children)
+    writeFileSync(join(dir, name), '<Executable />')
+  }
   const resolveConnectionProject = (projectId: string) => {
     expect(projectId).toBe(standalone ? target.packageId : target.projectId)
     return {
       ...target, canonicalPath: standalone ? packagePath : projectPath, isStandalone: standalone,
       projectId, projectKey,
-      packages: [{ id: target.packageId, name: packageName, relativePath: target.relativePath }]
+      packages
     }
   }
   const scripts = [{ targetId: 'task', displayName: 'Audit', externalized: true, sourcePath, vstaProjectName, tier, targetServerVersion }]
@@ -65,13 +73,19 @@ function setup(standalone: boolean, tier: 'tierA' | 'tierB' = 'tierA', targetSer
     return Buffer.concat(refs.map(ref => readFileSync(ref.assemblyPath)))
   })
   const invokeBackend = vi.fn(async (method: string, params: Record<string, unknown>, _requestId?: string) => {
+    if (method === 'ssisStudio.scripts.inspect' && params.packagePath !== packagePath) {
+      const file = basename(String(params.packagePath))
+      if (file === 'Broken.dtsx') throw new Error('Unbuildable sibling')
+      return { scripts: [], projectCalls: calls.get(file) }
+    }
     if (method === 'ssisStudio.scripts.inspect' || method.startsWith('ssisStudio.scripts.stage')) {
       expect(params).toMatchObject({ packagePath, projectKey, solutionSessionId: target.solutionSessionId })
     }
     switch (method) {
       case 'ssisStudio.portability.analyze': return { summary: { hybridEligible: true, hybridLeafNodeIds: ['windows-only'] } }
       case 'ssisStudio.scripts.inspect':
-        return { scripts, fileSha256: createHash('sha256').update(readFileSync(packagePath)).digest('hex') }
+        return { scripts: scripts.map(script => ({ ...script, kind: 'scriptTask', sharedLibraries: [] })),
+          projectCalls: calls.get(packageName), fileSha256: createHash('sha256').update(readFileSync(packagePath)).digest('hex') }
       case 'ssisStudio.scripts.stageTierA':
       case 'ssisStudio.scripts.stageTierB': {
         const stagingDir = join(String(params.stagingRoot), String(params.targetId))
@@ -134,11 +148,59 @@ function setup(standalone: boolean, tier: 'tierA' | 'tierB' = 'tierA', targetSer
   return {
     buildProject: () => coordinator.buildIspac({ projectId: 'etl' }),
     run, validate, provider, build, source, root, materialize, received, invokeBackend, compileScripts, target, trust,
-    requests, cancelBuild, references, scripts, onStage, resolvePackageTarget, send
+    requests, cancelBuild, references, scripts, onStage, resolvePackageTarget, send, coordinator, calls, addPackage
   }
 }
 
 describe('SSIS Run and Validate script builds', () => {
+  it.each(['localWindows', 'localCrossPlatform'])('builds only called packages for Run and Validate on %s', async kind => {
+    const f = setup(false)
+    f.provider.mockReturnValue({ kind, targetId: 'local' })
+    f.addPackage('Broken.dtsx', [])
+    f.addPackage('Child.dtsx', ['Leaf.dtsx'])
+    f.addPackage('Leaf.dtsx', ['Daily.dtsx'])
+    f.calls.set('Daily.dtsx', ['CHILD.dtsx', 'Child.dtsx'])
+    await f.run()
+    await f.validate()
+    expect(f.send).toHaveBeenCalledTimes(2)
+    expect(f.invokeBackend.mock.calls.filter(([m, p]) =>
+      m === 'ssisStudio.scripts.inspect' && basename(String(p.packagePath)) === 'Leaf.dtsx')).toHaveLength(2)
+    expect(await f.coordinator.executionScriptSources('daily')).toEqual(['scripts/Task'])
+    f.calls.set('Leaf.dtsx', ['Broken.dtsx'])
+    await expect(f.run()).rejects.toThrow('Unbuildable sibling')
+    f.calls.set('Daily.dtsx', null)
+    await expect(f.validate()).rejects.toThrow('Unbuildable sibling')
+    expect(f.send).toHaveBeenCalledTimes(2)
+  })
+
+  it.each(['tierA', 'tierB'] as const)('returns compiler diagnostics for a failed %s build before Run or Validate', async tier => {
+    const f = setup(false, tier)
+    f.references.available = false
+    f.build.mockImplementation(async ({ buildId, stagingDir }) => ({
+      ok: false, buildId, code: 'BUILD_FAILED', error: 'Exit code 1', durationMs: 1, stdout: 'private log',
+      stderr: '', outputTruncated: false, diagnostics: [
+        { severity: 'warning', code: 'CS0168', message: 'Unused variable.' },
+        { severity: 'error', code: 'CS1002', file: join(stagingDir, tier === 'tierB' ? 'worker' : '', 'src', 'Nested', 'src', 'Bad.cs'), line: 13, column: 7, message: 'Semicolon expected.' },
+        { severity: 'error', code: 'CS1002', file: 'src/src/Bad.cs', line: 1, message: 'Expected.' },
+        { severity: 'error', code: 'CS1002', file: 'shared/lib0_name/src/src/Lib.cs', line: 5, message: 'Expected.' }
+      ]
+    }))
+    for (const action of [f.run, f.validate]) {
+      const reply = await action().then(() => { throw new Error('Expected a build failure') }, error => asFailure(error, 'Failed'))
+      expect(reply).toMatchObject({
+        ok: false, error: expect.stringMatching(/CS1002.*Nested\/src\/Bad.cs.*13,7.*Semicolon expected/),
+        details: { scriptDiagnostics: [{ severity: 'warning' }, {
+          source: 'build', severity: 'error', code: 'CS1002', scriptLocation: {
+            file: 'Nested/src/Bad.cs', line: 13, column: 7,
+            script: { packageId: 'daily', projectId: 'etl', sourcePath: 'scripts/Task', targetId: 'task' }
+          }
+        }, { scriptLocation: { file: 'src/Bad.cs' } }, { scriptLocation: { file: 'src/Lib.cs' } }] }
+      })
+      expect(JSON.stringify(reply)).not.toMatch(/private log|build-staging|Install SQL Server|Exit code/)
+    }
+    expect(f.send).not.toHaveBeenCalled()
+  })
+
   it('allows local Windows fallback without sharing those DLLs with an exact-target build', async () => {
     const f = setup(false)
     await f.run()

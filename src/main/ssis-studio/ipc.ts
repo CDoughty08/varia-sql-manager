@@ -492,6 +492,11 @@ export function registerSsisStudioIpc(deps: SsisStudioIpcDeps): { readonly deplo
     return detached
   }, 'Could not detach linked shared script to a local copy.')
 
+  register('varia:ssis-studio-execution-script-sources', async arg => {
+    const { packageId } = ssisPackageTargetSchema.pick({ packageId: true }).parse(arg)
+    return deployCoordinator.executionScriptSources(packageId)
+  }, 'Could not identify the script files used by this package.')
+
   register('varia:ssis-studio-scripts-inspect-target', async arg => {
     const input = ssisScriptInspectTargetSchema.parse(arg)
     const resolved = session.resolveScriptPackageTarget(input.packageId, input.projectId)

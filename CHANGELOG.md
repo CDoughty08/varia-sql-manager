@@ -73,6 +73,8 @@
 - With SSIS packages side by side, switching tabs now updates **Properties** to the active package's selection unless you pinned the pane.
 - Renaming a database in Object Explorer keeps Table Designer and Table Properties edits attached to the new name and updates the database filter in Search Objects.
 - SSIS Studio now uses the SQL Server password you entered for a connection or saved in an encrypted project when you run or validate a package.
+- SSIS Studio now builds scripts for the selected package and the packages it calls. An unrelated script error no longer blocks **Run** or **Validate**.
+- When a script fails to compile before **Run** or **Validate**, **Output** and **Problems** show the compiler errors with links to the reported source lines.
 - In SSIS Studio, **Find All References** highlights the variable name and leaves unrelated task text unmarked.
 - SSIS can load packages after you add an **Object** variable. Saving other variables preserves existing serialized objects.
 - **Find in Solution** finds variables in Execute SQL Task parameter and result bindings. **Problems** identifies bindings that refer to a missing variable.

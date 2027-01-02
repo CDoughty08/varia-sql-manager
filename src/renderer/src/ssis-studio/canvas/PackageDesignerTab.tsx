@@ -2250,7 +2250,10 @@ export default function PackageDesignerTab({
     ssisStudio.scrubDataViewers(packageId)
   }, [ssisStudio, packageId])
   const linterDiagnostics = diagState?.linterDiagnostics ?? []
-  const validationDiagnostics = diagState?.validationDiagnostics ?? []
+  const buildFailure = diagState?.buildFailure
+  const validationDiagnostics = useMemo(() => buildFailure
+    ? [...buildFailure.items, ...(diagState?.validationDiagnostics ?? [])]
+    : diagState?.validationDiagnostics ?? [], [buildFailure, diagState?.validationDiagnostics])
   const problemSummary = useMemo(() => {
     const merged = mergeSsisDiagnostics(validationDiagnostics, linterDiagnostics, graphMeta?.packageName || packageName)
     return countMergedDiagnostics(merged)
@@ -2305,8 +2308,15 @@ export default function PackageDesignerTab({
   const problemTargetOf = useMemo(() => model && graphMeta
     ? problemTargets({ model, packageName: graphMeta.packageName, packageRefId: graphMeta.refId, packageDtsId: model.packageProperties?.dtsId, connections: availableConnections })
     : undefined, [model, graphMeta, availableConnections])
-  const canJumpToDiagnostic = useCallback((diag: SsisDiagnosticItem) => !!problemTargetOf?.(diag), [problemTargetOf])
+  const canJumpToDiagnostic = useCallback((diag: SsisDiagnosticItem) =>
+    diag.source === 'build' ? !!(diag.scriptLocation && ssisDocuments) : !!problemTargetOf?.(diag), [problemTargetOf, ssisDocuments])
   const handleJumpToDiagnostic = useCallback((diag: SsisDiagnosticItem) => {
+    if (diag.scriptLocation && ssisDocuments) {
+      void ssisDocuments.openScriptDiagnostic(diag.scriptLocation, solutionId).catch(error => {
+        if (mountedRef.current) setSaveError(error instanceof Error ? error.message : 'Could not open the script.')
+      })
+      return
+    }
     const target = problemTargetOf?.(diag)
     if (!target || !graphMeta) return
     switch (target.kind) {
@@ -2340,7 +2350,13 @@ export default function PackageDesignerTab({
     requestAnimationFrame(() => {
       (target.kind === 'handlerTask' ? ehCanvasHandleRef : cfCanvasHandleRef).current?.panToNode(target.taskId)
     })
-  }, [problemTargetOf, graphMeta, projectId, packageId, packageName, ssisStudio, ssisDocuments])
+  }, [problemTargetOf, graphMeta, projectId, packageId, packageName, ssisStudio, ssisDocuments, solutionId])
+
+  const buildEntries = useMemo(() => buildFailure?.outputCleared ? [] : buildFailure?.items.map((item, seq) => ({
+    seq, timestamp: buildFailure.timestamp, level: item.severity, source: item.objectName ?? 'Script build',
+    message: `${item.code} ${item.message}`,
+    ...(canJumpToDiagnostic(item) ? { openScript: () => handleJumpToDiagnostic(item) } : {})
+  })), [buildFailure, canJumpToDiagnostic, handleJumpToDiagnostic])
 
   const selectedTargetId = executionTargets?.selectedTargetId
   const resolvedTargetId = executionTargets?.resolvedTargetId
@@ -2638,6 +2654,7 @@ export default function PackageDesignerTab({
       }
     } catch (error) {
       if (!mountedRef.current) return
+      if (ssisStudio.getSnapshot().diagnosticsByPackage[packageId]?.buildFailure) setActiveDockTab('output')
       setSaveError(error instanceof Error ? error.message : 'Could not start local SSIS execution.')
     } finally {
       if (!started) cfCanvasHandleRef.current?.cancelRunReveal()
@@ -3736,6 +3753,7 @@ export default function PackageDesignerTab({
   const effectiveExecStatus = isStartingNewRun ? 'starting' : execStatus
   /** The run that the bar, the canvases and the docks show: none while a new one is starting. */
   const shownExec = isStartingNewRun ? undefined : execState
+  const outputExec = buildFailure ? undefined : shownExec
   const runClock = shownExec && runBarClock(shownExec)
   const anyLogicalDirty = isLogicalDirty || dataFlowDirty || hasDirtyOpenEditor
 
@@ -4288,18 +4306,18 @@ export default function PackageDesignerTab({
       dockLayout={bottomDocks.outputDock}
       activeTab={activeDockTab}
       onSelectTab={setActiveDockTab}
-      status={effectiveExecStatus}
+      status={buildFailure ? 'failed' : effectiveExecStatus}
       packageName={graphMeta.packageName || packageName}
-      ssisHostPid={shownExec?.ssisHostPid}
-      scriptProxyPid={shownExec?.scriptProxyPid}
-      entries={shownExec?.logs ?? []}
-      nodeStatuses={shownExec?.nodeStatuses}
+      ssisHostPid={outputExec?.ssisHostPid}
+      scriptProxyPid={outputExec?.scriptProxyPid}
+      entries={buildEntries ?? outputExec?.logs ?? []}
+      nodeStatuses={outputExec?.nodeStatuses}
       knownNodes={knownOutputNodes}
-      errorCount={shownExec?.errorCount ?? 0}
-      warningCount={shownExec?.warningCount ?? 0}
-      droppedCount={shownExec?.droppedCount ?? 0}
-      trimmedCount={shownExec?.trimmedCount}
-      summary={shownExec?.summary}
+      errorCount={buildEntries?.filter(entry => entry.level === 'error').length ?? outputExec?.errorCount ?? 0}
+      warningCount={buildEntries?.filter(entry => entry.level === 'warning').length ?? outputExec?.warningCount ?? 0}
+      droppedCount={outputExec?.droppedCount ?? 0}
+      trimmedCount={outputExec?.trimmedCount}
+      summary={outputExec?.summary}
       linterDiagnostics={linterDiagnostics}
       validationDiagnostics={validationDiagnostics}
       linting={diagState?.linting ?? false}

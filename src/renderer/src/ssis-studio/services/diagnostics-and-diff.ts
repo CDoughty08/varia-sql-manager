@@ -33,6 +33,28 @@ import { unwrap, type SsisPackageDiagnosticsState, type SsisServiceHost } from '
  * and installed SSIS Extensions discovery across all open solutions.
  */
 export class SsisDiagnosticsAndDiffController {
+  /** Clear the package's visible diagnostics stream, keeping any earlier run while a failed build is shown. */
+  clearExecutionOutput(packageId: string): void {
+    const { diagnosticsByPackage, executionsByPackage } = this.host.getSnapshot()
+    const diagnostics = diagnosticsByPackage[packageId]
+    if (diagnostics?.buildFailure) {
+      // The compiler owns the current output. Retain Problems and the previous execution.
+      this.host.patch({ diagnosticsByPackage: {
+        ...diagnosticsByPackage,
+        [packageId]: { ...diagnostics, buildFailure: { ...diagnostics.buildFailure, outputCleared: true } }
+      } })
+      return
+    }
+    const current = executionsByPackage[packageId]
+    if (!current) return
+    this.host.patch({
+      executionsByPackage: {
+        ...executionsByPackage,
+        [packageId]: { ...current, logs: [], errorCount: 0, warningCount: 0, droppedCount: 0, trimmedCount: 0 }
+      }
+    })
+  }
+
   readonly lintGenByPackage = new Map<string, number>()
   readonly validateGenByPackage = new Map<string, number>()
   private extensionsSeq = 0
@@ -59,6 +81,13 @@ export class SsisDiagnosticsAndDiffController {
     const existing = cur[packageId] ?? this.emptyDiagnosticsState(packageId)
     this.host.patch({
       diagnosticsByPackage: { ...cur, [packageId]: { ...existing, ...update } }
+    })
+  }
+
+  setBuildDiagnostics(packageId: string, items?: SsisPackageDiagnosticsState['validationDiagnostics']): void {
+    if (!items?.length && !this.host.getSnapshot().diagnosticsByPackage[packageId]?.buildFailure) return
+    this.patchPackageDiagnostics(packageId, {
+      buildFailure: items?.length ? { items, timestamp: new Date().toISOString() } : undefined
     })
   }
 
@@ -116,10 +145,17 @@ export class SsisDiagnosticsAndDiffController {
       })
       return unsupported
     }
-    this.patchPackageDiagnostics(packageId, { validating: true, validationSummary: undefined })
+    this.patchPackageDiagnostics(packageId, { validating: true, validationSummary: undefined, buildFailure: undefined })
     try {
-      requireSavedScripts(this.host.getSnapshot(), packageId)
-      const result = unwrap(await ssis.validatePackage({ packageId }))
+      if (this.host.getSnapshot().dirtyDocuments?.some(doc => doc.id.startsWith('ssis-script:'))) {
+        await requireSavedScripts(this.host, packageId)
+        if (this.host.isDisposed() || this.validateGenByPackage.get(packageId) !== gen) throw new Error('Validation was canceled.')
+      }
+      const reply = await ssis.validatePackage({ packageId })
+      if (!reply.ok && this.validateGenByPackage.get(packageId) === gen) {
+        this.setBuildDiagnostics(packageId, reply.details?.scriptDiagnostics)
+      }
+      const result = unwrap(reply)
       if (!this.host.isDisposed() && this.validateGenByPackage.get(packageId) === gen) {
         if (!result.supported) {
           this.patchPackageDiagnostics(packageId, {
@@ -163,6 +199,7 @@ export class SsisDiagnosticsAndDiffController {
       validating: false,
       validationStale: false,
       validationDiagnostics: [],
+      buildFailure: undefined,
       validationTruncated: false,
       validationStatus: 'idle',
       validationMode: undefined,

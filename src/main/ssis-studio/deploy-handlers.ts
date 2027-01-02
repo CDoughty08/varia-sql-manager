@@ -26,7 +26,8 @@ import {
   type SsisStudioCompiledScriptRef
 } from '../../shared/ssis-studio/deploy.ts'
 import type { SsisExecutionTargetKind } from '../../shared/ssis-studio/portability.ts'
-import type { SsisRuntimeDeploymentMode } from '../../shared/ssis-studio/scripts.ts'
+import type { SsisPackageScriptView, SsisRuntimeDeploymentMode, SsisScriptBuildResult } from '../../shared/ssis-studio/scripts.ts'
+import type { SsisDiagnosticItem } from '../../shared/ssis-studio/diagnostics'
 import {
   canonicalizeWorkspaceRoot,
   displayLocationOf,
@@ -41,7 +42,7 @@ import {
 import type { SsisWorkspaceTrustStore } from '../ssis-workspace-trust'
 import { computeScriptBuildMemoKey, hashScriptSourceTree, tierAReferenceNote, type ScriptBuildRunner } from './script-build-runner'
 import type { SsisStudioSessionService } from './session'
-import { asFailure } from './failure'
+import { asFailure, ScriptBuildFailure } from './failure'
 
 const MAX_ISPAC_PICK_BYTES = 256 * 1024 * 1024
 const MAX_TRACKED_HANDLES = 128
@@ -86,6 +87,38 @@ function makeCodedError(code: string, message: string): Error & { code: string }
   const err = new Error(message) as Error & { code: string }
   err.code = code
   return err
+}
+
+function scriptBuildError(
+  result: SsisScriptBuildResult, script: SsisPackageScriptView, packageName: string,
+  projectId: string, packageId: string, stagingDir: string, referenceNote?: string
+): Error {
+  const code = result.code ?? 'BUILD_FAILED'
+  const title = `Failed to build script '${script.displayName}' for package '${packageName}'`
+  if (code === 'BUILD_FAILED' && result.diagnostics?.some(item => item.severity === 'error')) {
+    // Only carry parsed diagnostics across IPC. Never send the whole restore/build log or
+    // use a compiler-supplied path to open a file outside this script's existing editor session.
+    const diagnostics: SsisDiagnosticItem[] = result.diagnostics.map(item => {
+      const path = item.file?.replace(/\\/g, '/').replace(/^\.\//, '')
+      const staged = path && isRootedSyntax(path) ? relativeDisplay(stagingDir, path) : path
+      // Strip the stager's source folder exactly once. User folders may also be named "src".
+      const file = staged?.replace(/^(?:(?:worker|shim|shared\/[^/]+)\/)?src\//i, '')
+      const location = file && item.line ? `${file}(${item.line},${item.column ?? 1})` : file
+      return {
+        source: 'build', surface: 'scripts', severity: item.severity, code: item.code ?? 'MSBUILD',
+        objectName: `${packageName} · ${script.displayName}`,
+        message: [location, item.message].filter(Boolean).join(' · '),
+        ...(file && item.line ? { scriptLocation: {
+          script: { projectId, packageId, sourcePath: script.sourcePath, scriptName: script.displayName,
+            targetId: script.targetId, kind: script.kind, packageName },
+          file, line: item.line, column: item.column ?? 1
+        } } : {})
+      }
+    })
+    const first = diagnostics.find(item => item.severity === 'error')!
+    return new ScriptBuildFailure(code, `${title}: ${first.code} ${first.message}`, diagnostics)
+  }
+  return makeCodedError(code, [`${title}:`, referenceNote, result.error ?? 'build failed'].filter(Boolean).join(' '))
 }
 
 async function fileExists(path: string): Promise<boolean> {
@@ -300,18 +333,41 @@ export class SsisDeployCoordinator {
     }
   }
 
-  async compileForExecution(
-    target: ReturnType<SsisStudioSessionService['resolvePackageTarget']>,
-    kind: SsisExecutionTargetKind,
-    requestId?: string
-  ) {
+  private async executionProject(target: ReturnType<SsisStudioSessionService['resolvePackageTarget']>) {
     // Standalone packages use their own handle as the project id.
     const project = this.deps.session.resolveConnectionProject(target.projectId ?? target.packageId)
     if (project.canonicalRoot !== target.canonicalRoot || project.solutionSessionId !== target.solutionSessionId
       || !await this.deps.trust?.isTrusted(project.canonicalRoot)) {
       throw makeCodedError('SSIS_UNTRUSTED_WORKSPACE', 'Trust this workspace folder before building scripts.')
     }
-    const batch = await this.compileProjectScripts(project, requestId, kind)
+    return project
+  }
+
+  /** Ask to save only open editors whose source or shared library the selected run will build. */
+  async executionScriptSources(packageId: string): Promise<string[]> {
+    const project = await this.executionProject(this.deps.session.resolvePackageTarget(packageId))
+    const root = await canonicalizeWorkspaceRoot(project.canonicalRoot)
+    const sources = new Set<string>()
+    for await (const { inspected } of this.inspectPackages(project, root, packageId, 'localWindows')) {
+      for (const script of inspected.scripts) {
+        if (!script.externalized && !script.isLinked) continue
+        for (const path of [script.sourcePath, ...script.sharedLibraries]) {
+          const resolved = await resolveContainedPath(root, path)
+          const dir = (await stat(resolved)).isDirectory() ? resolved : dirname(resolved)
+          sources.add(relative(root, dir).replace(/\\/g, '/'))
+        }
+      }
+    }
+    return [...sources]
+  }
+
+  async compileForExecution(
+    target: ReturnType<SsisStudioSessionService['resolvePackageTarget']>,
+    kind: SsisExecutionTargetKind,
+    requestId?: string
+  ) {
+    const project = await this.executionProject(target)
+    const batch = await this.compileProjectScripts(project, requestId, kind, target.packageId)
     try {
       if (requestId && this.deps.session.isRequestCancelled?.(requestId)) {
         throw makeCodedError('BUILD_CANCELLED', 'SSIS script build was canceled.')
@@ -334,13 +390,14 @@ export class SsisDeployCoordinator {
   private async compileProjectScripts(
     project: ReturnType<SsisStudioSessionService['resolveConnectionProject']>,
     requestId?: string,
-    kind?: SsisExecutionTargetKind
+    kind?: SsisExecutionTargetKind,
+    packageId?: string
   ) {
     const hold = this.holdScriptCache()
     let stagingDir: string | undefined
     try {
       const built = await this.buildExternalizedProjectScripts(
-        project, `.varia/build-staging/${randomUUID()}`, dir => { stagingDir = dir }, requestId, kind
+        project, `.varia/build-staging/${randomUUID()}`, dir => { stagingDir = dir }, requestId, kind, packageId
       )
       return { ...built, ...hold }
     } catch (error) {
@@ -352,41 +409,18 @@ export class SsisDeployCoordinator {
     }
   }
 
-  /**
-   * Builds all externalized and linked shared scripts referenced by packages in `project` inside a
-   * workspace-contained `.varia/build-staging/<buildId>/` directory (cleaned in `finally`) and memoizes
-   * compiled outputs into `.varia/script-cache/<memoHash>/` strictly keyed on
-   * `(sourcePath, sourceContentHash, sharedLibsContentHash, vstaProjectName, bindingHash, targetServerVersion, tier, runtimeDeployment)`.
-   */
-  private async buildExternalizedProjectScripts(
+  /** Deployment starts with the whole project. Run and Validate expand saved Execute Package
+   * references from the selected package, inspecting each package at most once per traversal. */
+  private async *inspectPackages(
     project: ReturnType<SsisStudioSessionService['resolveConnectionProject']>,
-    stagingBaseRel: string,
-    onStagingRootCreated?: (dir: string) => void,
-    requestId?: string,
-    kind?: SsisExecutionTargetKind
-  ): Promise<{ scripts: SsisStudioCompiledScriptRef[]; targetServerVersion?: SsisTargetServerVersion }> {
-    const buildRunner = this.deps.buildRunner
-    if (!buildRunner || !project.packages.length) return { scripts: [] }
-
-    const canonicalRoot = await canonicalizeWorkspaceRoot(project.canonicalRoot)
+    canonicalRoot: string, packageId?: string, kind?: SsisExecutionTargetKind, requestId?: string
+  ) {
     const projectDir = await canonicalizeWorkspaceRoot(dirname(project.canonicalPath))
-    let version = project.targetServerVersion
-    const compiledScripts: SsisStudioCompiledScriptRef[] = []
-    const verifyInputs: (() => Promise<void>)[] = []
-    const completed = new Map<string, MemoizedScriptBuildArtifact>()
-    const changed = () => makeCodedError('BUILD_FAILED', 'Script inputs changed during the build. Review the saved files and try again.')
-    let stagingRoot: string | null = null
-
-    const ensureStagingRoot = async (): Promise<string> => {
-      if (stagingRoot) return stagingRoot
-      const resolved = await resolveContainedPath(canonicalRoot, stagingBaseRel)
-      onStagingRootCreated?.(resolved)
-      await mkdir(resolved, { recursive: true })
-      stagingRoot = resolved
-      return resolved
-    }
-
-    for (const pkg of project.packages) {
+    const pending = project.packages.filter(pkg => !packageId || pkg.id === packageId)
+    if (packageId && !pending.length) throw makeCodedError('BUILD_CANCELLED', 'The selected package is no longer in this project.')
+    const remaining = new Map(project.packages.filter(pkg => packageId && pkg.id !== packageId)
+      .map(pkg => [basename(pkg.relativePath.replace(/\\/g, '/')).toLowerCase(), pkg]))
+    for (const pkg of pending) {
       if (requestId && this.deps.session.isRequestCancelled?.(requestId)) {
         throw makeCodedError('BUILD_CANCELLED', 'SSIS script build was canceled.')
       }
@@ -403,6 +437,58 @@ export class SsisDeployCoordinator {
         rootPath: canonicalRoot, ...packageContext
       }, requestId)
       const inspected = await inspect()
+      if (inspected.projectCalls == null) {
+        pending.push(...remaining.values())
+        remaining.clear()
+      } else {
+        for (const name of inspected.projectCalls) {
+          const key = name.toLowerCase()
+          const child = remaining.get(key)
+          if (child) {
+            pending.push(child)
+            remaining.delete(key)
+          }
+        }
+      }
+      yield { pkg, packageContext, inspect, inspected }
+    }
+  }
+
+  /**
+   * Builds externalized and linked shared scripts referenced by the selected packages inside a
+   * workspace-contained `.varia/build-staging/<buildId>/` directory (cleaned in `finally`) and memoizes
+   * compiled outputs into `.varia/script-cache/<memoHash>/` strictly keyed on
+   * `(sourcePath, sourceContentHash, sharedLibsContentHash, vstaProjectName, bindingHash, targetServerVersion, tier, runtimeDeployment)`.
+   */
+  private async buildExternalizedProjectScripts(
+    project: ReturnType<SsisStudioSessionService['resolveConnectionProject']>,
+    stagingBaseRel: string,
+    onStagingRootCreated?: (dir: string) => void,
+    requestId?: string,
+    kind?: SsisExecutionTargetKind,
+    packageId?: string
+  ): Promise<{ scripts: SsisStudioCompiledScriptRef[]; targetServerVersion?: SsisTargetServerVersion }> {
+    const buildRunner = this.deps.buildRunner
+    if (!buildRunner || !project.packages.length) return { scripts: [] }
+
+    const canonicalRoot = await canonicalizeWorkspaceRoot(project.canonicalRoot)
+    let version = project.targetServerVersion
+    const compiledScripts: SsisStudioCompiledScriptRef[] = []
+    const verifyInputs: (() => Promise<void>)[] = []
+    const completed = new Map<string, MemoizedScriptBuildArtifact>()
+    const changed = () => makeCodedError('BUILD_FAILED', 'Script inputs changed during the build. Review the saved files and try again.')
+    let stagingRoot: string | null = null
+
+    const ensureStagingRoot = async (): Promise<string> => {
+      if (stagingRoot) return stagingRoot
+      const resolved = await resolveContainedPath(canonicalRoot, stagingBaseRel)
+      onStagingRootCreated?.(resolved)
+      await mkdir(resolved, { recursive: true })
+      stagingRoot = resolved
+      return resolved
+    }
+
+    for await (const { pkg, packageContext, inspect, inspected } of this.inspectPackages(project, canonicalRoot, packageId, kind, requestId)) {
       if (inspected.scripts.some(s => s.externalized || s.isLinked)) {
         // A later script's manifest can change while compiling an earlier script. Check
         // all staging inputs, including delivery mode, independently of the source hashes.
@@ -413,7 +499,7 @@ export class SsisDeployCoordinator {
         })
       }
 
-      const pkgFileName = basename(resolvedPkgPath)
+      const pkgFileName = basename(packageContext.packagePath)
       // A linked script may omit the version. Resolve the whole standalone package first.
       const scripts = inspected.scripts.filter(s => s.externalized || s.isLinked)
       if (project.isStandalone) {
@@ -543,10 +629,7 @@ export class SsisDeployCoordinator {
             unregisterCancel?.()
           }
           if (!buildResult.ok) {
-            throw makeCodedError(
-              buildResult.code ?? 'BUILD_FAILED',
-              `Failed to build linked Tier B script '${script.displayName}' for package '${pkgFileName}': ${buildResult.error ?? 'build failed'}`
-            )
+            throw scriptBuildError(buildResult, script, pkgFileName, project.projectId, pkg.id, staged.stagingDir)
           }
 
           const finalized = await this.deps.session.invokeBackend('ssisStudio.scripts.finalizeTierB', {
@@ -636,11 +719,7 @@ export class SsisDeployCoordinator {
             unregisterCancel?.()
           }
           if (!buildResult.ok) {
-            throw makeCodedError(
-              buildResult.code ?? 'BUILD_FAILED',
-              [`Failed to build script '${script.displayName}' for package '${pkgFileName}':`,
-                tierAReferenceNote(targetServerVersion, staged), buildResult.error ?? 'build failed'].filter(Boolean).join(' ')
-            )
+            throw scriptBuildError(buildResult, script, pkgFileName, project.projectId, pkg.id, staged.stagingDir, tierAReferenceNote(targetServerVersion, staged))
           }
 
           const finalized = await this.deps.session.invokeBackend('ssisStudio.scripts.finalizeTierA', {
