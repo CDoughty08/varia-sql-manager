@@ -25,6 +25,7 @@ internal static class SsisExpressionChecks
         await CheckBackendHandlersAndSecretIsolationAsync(check, json);
         await CheckNewRowUnderAFormerNameAsync(check, json);
         await CheckEventHandlerVariablesAsync(check, json);
+        await CheckObjectVariablesAsync(check, json);
         await SsisUnreadableFileChecks.RunAsync(check, json);
     }
 
@@ -48,6 +49,67 @@ internal static class SsisExpressionChecks
         SsisSystemVariables.PopulateContext(swedish, new DtsxPackage { ObjectName = "Swedish", LocaleId = 1053 });
         var comparison = SsisExpressionEngine.Evaluate("\"ä\" < \"z\"", swedish);
         check(comparison.Valid && comparison.Value?.RawValue is false, "String comparisons use the package locale");
+    }
+
+    private static async Task CheckObjectVariablesAsync(Action<bool, string> check, JsonSerializerOptions json)
+    {
+        var root = Directory.CreateTempSubdirectory("varia-object-variable-");
+        try
+        {
+            var path = Path.Combine(root.FullName, "Rows.dtsx");
+            File.WriteAllText(path, DtsxSerializer.Write(new DtsxPackage { ObjectName = "Rows", DtsId = Guid.NewGuid().ToString("B") }));
+            using var dispatcher = new SsisStudioDispatcher();
+            async Task<SsisStudioPackageVariablesResult> Save(params SsisStudioVariableWriteDto[] rows) =>
+                (SsisStudioPackageVariablesResult)await dispatcher.DispatchAsync("ssisStudio.savePackageVariables",
+                    JsonSerializer.SerializeToElement(new SsisStudioSavePackageVariablesArgs("rows", root.FullName, path, null, null, [.. rows]), json),
+                    json, CancellationToken.None);
+
+            var row = new SsisStudioVariableWriteDto(null, "Package", "User", "FullResult", 13, "", false, false, false, false, false, "");
+            var before = File.ReadAllText(path);
+            var refused = false;
+            try { await Save(row with { Value = "plain text" }); }
+            catch (RequestException error) when (error.Code == "INVALID_PARAMS") { refused = true; }
+            check(refused && File.ReadAllText(path) == before, "Object design text is refused before changing the package");
+            var first = await Save(row);
+            XNamespace soap = "http://schemas.xmlsoap.org/soap/envelope/";
+            XNamespace xsd = "http://www.w3.org/2001/XMLSchema";
+            XNamespace dts = SsisNamespaces.Dts;
+            var value = SsisXml.LoadFile(root.FullName, path).Descendants(dts + "VariableValue").Single();
+            var envelope = value.Element(soap + "Envelope");
+            var payload = envelope?.Element(soap + "Body")?.Element(xsd + "anyType");
+            check((string?)value.Attribute(dts + "DataType") == "13" && (string?)value.Attribute(dts + "DataSubType") == "ManagedSerializable"
+                && (string?)envelope?.Attribute(soap + "encodingStyle") == "http://schemas.xmlsoap.org/soap/encoding/"
+                && (string?)payload?.Attribute("id") == "ref-1" && payload is { HasElements: false, Value.Length: 0 },
+                "Variables saves a new Object as the SSIS empty managed SOAP object, not a blank scalar");
+
+            // The grid knows neither the serialized object nor its extra metadata. Preserve both on a rename and re-save.
+            var package = DtsxSerializer.Parse(File.ReadAllText(path));
+            var stored = package.Variables.Single();
+            stored.UnknownValueAttributes["custom"] = "keep";
+            stored.RawEncryptedElement!.Element(soap + "Body")!.ReplaceNodes(new XElement(xsd + "string", new XAttribute("id", "ref-1"), "stored object"));
+            File.WriteAllText(path, DtsxSerializer.Write(package));
+            var renamed = row with { DtsId = first.Variables.Single().DtsId, Name = "ResultRows" };
+            var second = await Save(renamed, row with { Name = "Batch", DataType = 3, Value = "4" });
+            var reopened = DtsxSerializer.Parse(File.ReadAllText(path)).Variables.Single(v => v.ObjectName == "ResultRows");
+            check(reopened.DataSubType == "ManagedSerializable" && reopened.UnknownValueAttributes.GetValueOrDefault(XName.Get("custom")) == "keep"
+                && reopened.RawEncryptedElement?.Descendants(xsd + "string").Single().Value == "stored object"
+                && !JsonSerializer.Serialize(second, json).Contains("stored object", StringComparison.Ordinal),
+                "saving an existing Object preserves opaque serialized data without copying it to a Variables row");
+            await Save(renamed with { DataType = 8, Value = "text" });
+            var scalar = DtsxSerializer.Parse(File.ReadAllText(path)).Variables.Single();
+            check(scalar is { DataType: 8, Value: "text", DataSubType: null, RawEncryptedElement: null },
+                "changing an Object to String removes its serialized metadata");
+
+            var masked = renamed with { DataType = 8, Value = null, Sensitive = true, ClearSecret = true };
+            await Save(masked);
+            var original = File.ReadAllText(path);
+            refused = false;
+            try { await Save(masked with { DataType = 13, ClearSecret = false }); }
+            catch (RequestException error) when (error.Code == "INVALID_PARAMS" && error.Details is { Row: 1, Field: "value" }) { refused = true; }
+            check(refused && File.ReadAllText(path) == original,
+                "a masked scalar cannot be relabeled as an Object even when its sensitive slot is empty");
+        }
+        finally { root.Delete(recursive: true); }
     }
 
     private static async Task CheckEventHandlerVariablesAsync(Action<bool, string> check, JsonSerializerOptions json)

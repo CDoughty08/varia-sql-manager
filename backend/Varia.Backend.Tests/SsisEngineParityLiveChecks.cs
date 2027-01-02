@@ -2287,7 +2287,7 @@ internal static partial class SsisEngineParityLiveChecks
         pkg.Variables.Add(MakeVar("LoopSum", 3, "0"));
         pkg.Variables.Add(MakeVar("CurrentItem", 8, ""));
         pkg.Variables.Add(MakeVar("ItemConcat", 8, ""));
-        pkg.Variables.Add(MakeObjectVar("AdoResult"));
+        pkg.Variables.Add(MakeVar("AdoResult", 13, string.Empty));
         pkg.Variables.Add(MakeVar("CurrentAdoId", 3, "0"));
         pkg.Variables.Add(MakeVar("CurrentAdoName", 8, ""));
         pkg.Variables.Add(MakeVar("AdoConcat", 8, ""));
@@ -3438,23 +3438,6 @@ internal static partial class SsisEngineParityLiveChecks
             pkg.UnknownAttributes[SsisNamespaces.Dts + "MaxErrorCount"] = maxErrors.ToString(CultureInfo.InvariantCulture);
         }
         return pkg;
-    }
-
-    private static DtsxVariable MakeObjectVar(string name, string ns = "User")
-    {
-        var soapEnv = XElement.Parse(
-            """<SOAP-ENV:Envelope xmlns:clr="http://schemas.microsoft.com/soap/encoding/clr/1.0" xmlns:SOAP-ENC="http://schemas.xmlsoap.org/soap/encoding/" xmlns:SOAP-ENV="http://schemas.xmlsoap.org/soap/envelope/" xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" SOAP-ENV:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"><SOAP-ENV:Body><xsd:anyType id="ref-1"></xsd:anyType></SOAP-ENV:Body></SOAP-ENV:Envelope>""");
-        return new DtsxVariable
-        {
-            DtsId = NewGuid(),
-            RefId = $"Package.Variables[{ns}::{name}]",
-            Namespace = ns,
-            ObjectName = name,
-            DataType = 13,
-            DataSubType = "ManagedSerializable",
-            Value = string.Empty,
-            RawEncryptedElement = soapEnv,
-        };
     }
 
     private static DtsxVariable MakeVar(string name, int dataType, string value, string ns = "User") => new()

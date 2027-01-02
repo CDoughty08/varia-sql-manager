@@ -26,12 +26,14 @@ import type { SsisHostMetadataClient } from '../ssis-host/metadata-client'
 import type { SsisWorkspaceTrustStore } from '../ssis-workspace-trust'
 import type { SsisExecutionRouter } from './execution-router'
 import type { SsisStudioSessionService } from './session'
+import { withPasswordRemovalConfirmation } from './connections'
 import { asFailure } from './failure'
 
 export interface SsisStudioDataFlowIpcDeps {
   readonly ipcMain: Pick<IpcMain, 'handle'>
   readonly trusted: (event: IpcMainInvokeEvent) => boolean
   readonly session: SsisStudioSessionService
+  readonly confirmPasswordRemoval?: (names: string) => Promise<boolean>
   readonly trust?: Pick<SsisWorkspaceTrustStore, 'isTrusted'>
   readonly router?: Pick<SsisExecutionRouter, 'resolveExecutableProvider'>
   readonly hostMetadata?: Pick<SsisHostMetadataClient, 'supported' | 'refreshMetadata'>
@@ -97,7 +99,8 @@ export async function loadSsisDataFlow(
  */
 export async function saveSsisDataFlow(
   session: SsisStudioSessionService,
-  input: SsisSaveDataFlowInput
+  input: SsisSaveDataFlowInput,
+  confirmedPasswordRemoval?: string
 ): Promise<SsisSaveDataFlowResult> {
   const target = session.resolvePackageTarget(input.packageId)
   const res = await session.invokeBackend('ssisStudio.saveDataFlow', {
@@ -110,6 +113,7 @@ export async function saveSsisDataFlow(
     paths: input.paths,
     ...(input.taskLayout ? { taskLayout: input.taskLayout } : {}),
     ...(input.cleanGitMode !== undefined ? { cleanGitMode: input.cleanGitMode } : {}),
+    ...(confirmedPasswordRemoval ? { confirmedPasswordRemoval } : {}),
     ...(input.baseSha256 ? { baseSha256: input.baseSha256 } : {})
   }, input.requestId)
   if (res.layoutSaved) {
@@ -135,7 +139,7 @@ export async function saveSsisDataFlow(
  *    cross-platform `Varia.Backend` (`sp_describe_first_result_set` or Flat File inference).
  */
 export async function refreshSsisMetadata(
-  deps: Pick<SsisStudioDataFlowIpcDeps, 'session' | 'trust' | 'router' | 'hostMetadata' | 'providerOfConnection'>,
+  deps: Pick<SsisStudioDataFlowIpcDeps, 'session' | 'trust' | 'router' | 'hostMetadata' | 'providerOfConnection' | 'confirmPasswordRemoval'>,
   input: SsisRefreshMetadataInput
 ): Promise<SsisRefreshMetadataResult> {
   const target = deps.session.resolvePackageTarget(input.packageId)
@@ -260,7 +264,8 @@ export async function refreshSsisMetadata(
   }
 
   // 4. Cross-platform Varia.Backend refresh (or applying hostRefreshedColumns into canonical pipeline model).
-  const backendRes = await deps.session.invokeBackend('ssisStudio.refreshMetadata', {
+  const backendRes = await withPasswordRemovalConfirmation(deps.confirmPasswordRemoval, confirmedPasswordRemoval => deps.session.invokeBackend('ssisStudio.refreshMetadata', {
+    ...(confirmedPasswordRemoval ? { confirmedPasswordRemoval } : {}),
     rootPath: target.canonicalRoot,
     packagePath: target.canonicalPath,
     taskId: input.taskId,
@@ -279,7 +284,7 @@ export async function refreshSsisMetadata(
     ...(input.timeoutSeconds !== undefined ? { timeoutSeconds: input.timeoutSeconds } : {}),
     ...(input.persistToDisk !== undefined ? { persistToDisk: input.persistToDisk } : {}),
     ...(hostRefreshedColumns ? { hostRefreshedColumns } : {})
-  }, input.requestId)
+  }, input.requestId))
 
   return {
     ok: backendRes.ok,
@@ -377,7 +382,7 @@ export function registerSsisStudioDataFlowIpc(deps: SsisStudioDataFlowIpcDeps): 
 
   register('varia:ssis-studio-save-data-flow', async arg => {
     const input = ssisSaveDataFlowSchema.parse(arg)
-    return saveSsisDataFlow(session, input)
+    return withPasswordRemovalConfirmation(deps.confirmPasswordRemoval, names => saveSsisDataFlow(session, input, names))
   }, 'Could not save SSIS Data Flow pipeline.')
 
   register('varia:ssis-studio-refresh-metadata', async arg => {

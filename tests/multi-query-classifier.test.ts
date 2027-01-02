@@ -1616,6 +1616,10 @@ describe('checkCrossEngineReadOnly & hasExecutableSql', () => {
   it('accepts read-only BigQuery pipes, counting only a real pipe on the main FROM query', () => {
     for (const sql of [
       'FROM sales.orders |> SELECT id |> LIMIT 5',
+      'FROM sales.orders |> SELECT id |> CALL sales.p()',
+      'SELECT 1 |> CALL f()', 'FROM t |> SELECT (FROM u |> CALL f())',
+      'WITH c AS (FROM t |> cAlL `my-project.ds.f`(1) AS a |> CALL ds.g(2)) SELECT * FROM c',
+      'DECLARE n INT64 DEFAULT (FROM t |> CALL p()); SELECT n',
       '/* |> CALL */ (fRoM `sales.orders` |> /* keep */ WhErE id > 0 |> DISTINCT);',
       '(FROM orders) |> LEFT OUTER JOIN customers USING (id) |> ORDER BY id',
       'WITH c AS (FROM sales.orders |> LIMIT 9) FROM c |> AGGREGATE COUNT(*) AS n',
@@ -1641,16 +1645,17 @@ describe('checkCrossEngineReadOnly & hasExecutableSql', () => {
     for (const sql of [
       'FROM', '(FROM)', 'FROM (|> SELECT 1) |> LIMIT 1', 'FROM t', 'FROM |> SELECT id', 'FROM t /* |> SELECT id */', 'FROM (SELECT 1 |> LIMIT 1)',
       'WITH c AS (FROM t |> SELECT id) FROM c', 'FROM t | /* split */ > SELECT id',
-      'FROM t |> SELECT id |> CALL p()', 'FROM t |> INSERT INTO t2', 'FROM t |> EXPORT DATA',
+      'FROM t |> CALL sales.p() |> INSERT INTO t2', 'FROM t |> INSERT INTO t2', 'FROM t |> EXPORT DATA',
       'FROM t |> future_op id', 'FROM t |> `SELECT` id', 'FROM t |>', 'FROM t |> LIMIT',
       'FROM t |> DISTINCT | 1', 'FROM t |> SELECT | 1', 'FROM t |> DROP id | 1',
       'FROM t |> SELECT |> LIMIT 1', 'FROM t |> ORDER id', 'FROM t |> LEFT OUTER t',
       'FROM t |> RENAME id AS', 'FROM t |> RENAME a b, c', 'FROM t |> RENAME a b,',
       'FROM t |> RIGHT UNION ALL (SELECT 1)', 'FROM t |> INNER OUTER JOIN u', 'FROM t |> OUTER CALL p()',
       'FROM t |> DROP TABLE orders', 'FROM t |> DROP id,', 'FROM t |> RENAME id', 'FROM t |> SET @@dataset_id = "other"',
-      'SELECT 1 |> CALL f()', 'FROM t |> SELECT (FROM u |> CALL f())',
-      'WITH c AS (FROM t |> CALL p()) SELECT * FROM c',
-      'DECLARE n INT64 DEFAULT (FROM t |> CALL p()); SELECT n',
+      'SELECT 1 |> CALL', 'SELECT 1 |> CALL f', 'SELECT 1 |> CALL .f()', 'SELECT 1 |> CALL ds.()',
+      'SELECT 1 |> CALL f(); CALL ds.p()', 'FROM t |> SELECT (FROM u |> CALL f() |> DELETE)',
+      'WITH c AS (FROM t |> CALL p() |> WRITE) SELECT * FROM c',
+      'DECLARE n INT64 DEFAULT (FROM t |> CALL p() |> WRITE); SELECT n',
       'FROM t |> SELECT id; DELETE FROM t WHERE TRUE'
     ]) expect(checkCrossEngineReadOnly(sql, 'bigquery'), sql).not.toEqual([])
   })

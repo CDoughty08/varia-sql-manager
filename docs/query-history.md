@@ -25,6 +25,9 @@ below the title. Use the arrows beside them to see more. The recording, refresh 
 The selected status has a check mark. Turn on **Pinned** to show only pinned entries with that status. Its pin changes to a check mark.
 In a narrow pane, use the arrows at either end of the filter, action or details row to see the remaining items.
 
+Use Up and Down to select an entry. Press Enter or double-click the entry to open its SQL in a new tab.
+Press Delete in the list to remove that entry from history. Opening an entry does not run its SQL.
+
 - **Search:** Matches server names, databases/datasets, environment tags, error summaries, and full SQL text (loading individual encrypted payloads lazily on demand).
 - **Filters:** Narrow entries by engine (the **All engines** list: **SQL Server**, **BigQuery**), execution outcome (**Succeeded**, **Failed**, **Canceled**, **Left running**), **Pinned** favorites, server, and environment tag. A long server name is shortened in its list and in the details row; its tooltip has the whole name.
 - **Date grouping:** Entries are grouped into **Today**, **Yesterday**, **This Week**, and **Older**.

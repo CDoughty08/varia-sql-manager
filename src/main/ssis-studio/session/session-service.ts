@@ -500,14 +500,18 @@ export class SsisStudioSessionService {
   getPackageVariables(input: { readonly projectId?: string; readonly packageId: string; readonly requestId?: string }): Promise<SsisPackageVariablesSnapshot> {
     return this.packageOps.getPackageVariables(input)
   }
-  savePackageVariables(input: SsisSavePackageVariablesInput): Promise<SsisPackageVariablesSnapshot> { return this.packageOps.savePackageVariables(input) }
+  savePackageVariables(input: SsisSavePackageVariablesInput, confirmedPasswordRemoval?: string): Promise<SsisPackageVariablesSnapshot> {
+    return this.packageOps.savePackageVariables(input, confirmedPasswordRemoval)
+  }
   evaluateExpression(input: SsisEvaluateExpressionInput): Promise<SsisEvaluateExpressionResult> { return this.packageOps.evaluateExpression(input) }
   getProjectProperties(projectId: string, requestId?: string): Promise<SsisProjectPropertiesDto> { return this.packageOps.getProjectProperties(projectId, requestId) }
   saveProjectProperties(input: SsisSaveProjectPropertiesInput, confirmedPasswordRemoval?: string): Promise<SsisSaveProjectPropertiesResult> {
     return this.packageOps.saveProjectProperties(input, confirmedPasswordRemoval)
   }
   getPackageProperties(packageId: string, requestId?: string): Promise<SsisPackagePropertiesSnapshot> { return this.packageOps.getPackageProperties(packageId, requestId) }
-  savePackageProperties(input: SsisSavePackagePropertiesInput): Promise<SsisSavePackagePropertiesResult> { return this.packageOps.savePackageProperties(input) }
+  savePackageProperties(input: SsisSavePackagePropertiesInput, confirmedPasswordRemoval?: string): Promise<SsisSavePackagePropertiesResult> {
+    return this.packageOps.savePackageProperties(input, confirmedPasswordRemoval)
+  }
 
   resolveSearchWorkspaces(solutionId?: string): readonly SsisResolvedSearchWorkspace[] {
     if (solutionId !== undefined) {
