@@ -210,6 +210,10 @@ Every editor of a package (designer, Data Flow, Variables, Properties and connec
 
 ---
 
+### Duplicate a package with scripts
+
+In Solution Explorer, right-click a package and choose **Duplicate**. The copy gets its own source files and script project names for local Script Tasks and Script Components. Save your changes first so the copy includes them. Links to the Solution Library stay shared. To edit one of those scripts independently, choose **Detach to Local Copy** in the duplicate.
+
 ## Connection Managers Studio & SQL Workbench Bridges
 
 In **New Connection Manager**, choose **Package** for **Scope** to save the connection in a `.dtsx` file. **Target Package** starts on the active package if it belongs to that project, otherwise on the first package in the project. The scope shows the selected package name. You can change the target before saving.

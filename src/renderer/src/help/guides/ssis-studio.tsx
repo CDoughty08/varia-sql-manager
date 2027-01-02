@@ -32,6 +32,7 @@ export default function SsisStudioGuide({ documentId }: GuideProps) {
         <li>Choose <strong>Favorite</strong> on a solution’s overview to pin it in Solution Explorer. A dot beside a favorite means it’s open. Tab into the row to change its color or alias or remove it from Favorites.</li>
         <li><strong>Password-protected projects:</strong> 3DES-CBC and AES-256-CBC projects auto-unlock silently from the OS credential store or stay inline in a non-blocking Locked state. Manage saved passwords with <CommandRef id="ssisStudio.manageVault" context="workbench" />.</li>
       </ul>
+      <p>Save your edits before choosing <strong>Duplicate</strong> on a package. The copy gets independent local scripts. Solution Library links stay shared, so edits to a linked script still affect both packages. Choose <strong>Detach to Local Copy</strong> in the duplicate to edit it separately.</p>
       <SsisCleanGitTreeVisual />
       <p>If you trust the solution’s source, select <strong>Restricted Mode</strong> on the status bar and choose <strong>Trust Folder</strong>. You can also select the warning button on that solution’s row in Solution Explorer. Check the folder in the confirmation before granting trust.</p>
       <SsisTrustModeVisual />
