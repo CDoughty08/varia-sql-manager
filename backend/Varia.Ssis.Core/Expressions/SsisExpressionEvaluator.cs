@@ -196,11 +196,14 @@ public static class SsisExpressionEngine
     /// <summary>
     /// Evaluates a pre-parsed <see cref="SsisExpressionParseResult"/> AST against <paramref name="context"/>
     /// without re-lexing or re-parsing (used by Data Flow transforms to evaluate compiled expressions per row).
+    /// A Derived Column that ignores truncation can keep the shortened string and evaluate the rest
+    /// of the expression. Explicit string casts otherwise fail on overflow.
     /// </summary>
     public static SsisExpressionEvaluationResult EvaluateParsed(
         SsisExpressionParseResult parse,
         SsisExpressionEvaluationContext? context = null,
-        SsisExpressionLimits? limits = null)
+        SsisExpressionLimits? limits = null,
+        bool allowStringCastTruncation = false)
     {
         ArgumentNullException.ThrowIfNull(parse);
         var effectiveLimits = limits ?? SsisExpressionLimits.Default;
@@ -228,7 +231,7 @@ public static class SsisExpressionEngine
         var diagnostics = parse.Diagnostics.Count == 0
             ? new List<SsisExpressionDiagnostic>(0)
             : new List<SsisExpressionDiagnostic>(parse.Diagnostics);
-        var evaluator = new EvaluatorState(context ?? new SsisExpressionEvaluationContext(), effectiveLimits, diagnostics);
+        var evaluator = new EvaluatorState(context ?? new SsisExpressionEvaluationContext(), effectiveLimits, diagnostics, allowStringCastTruncation);
         var value = evaluator.Evaluate(parse.Root);
         var hasErrors = false;
         for (var i = 0; i < diagnostics.Count; i++)
@@ -252,7 +255,8 @@ public static class SsisExpressionEngine
     internal sealed class EvaluatorState(
         SsisExpressionEvaluationContext context,
         SsisExpressionLimits limits,
-        List<SsisExpressionDiagnostic> diagnostics)
+        List<SsisExpressionDiagnostic> diagnostics,
+        bool allowStringCastTruncation)
     {
         private int steps;
         private bool stepLimitHit;
@@ -1132,12 +1136,13 @@ public static class SsisExpressionEngine
                         var maxLen = target.Length ?? 4000;
                         if (str.Length > maxLen)
                         {
-                            if (!assignment)
+                            if (!assignment && !allowStringCastTruncation)
                             {
                                 AddError(SsisExpressionDiagnosticCodes.CastTruncation,
                                     $"The string needs {str.Length} characters and does not fit in {target.ToSsisString()}.", node);
                                 return null;
                             }
+                            if (!assignment && maxLen > 0 && char.IsSurrogatePair(str, maxLen - 1)) maxLen--;
                             AddWarning(SsisExpressionDiagnosticCodes.CastTruncation,
                                 $"Cast to {target.ToSsisString()} truncated string from {str.Length} to {maxLen} characters.", node);
                             str = str[..maxLen];
@@ -1160,7 +1165,7 @@ public static class SsisExpressionEngine
                         var (truncatedStr, originalBytes, _, wasTruncated) = SsisCodePages.TruncateToCodePageBytes(str, encoding, maxBytes);
                         if (wasTruncated)
                         {
-                            if (!assignment)
+                            if (!assignment && !allowStringCastTruncation)
                             {
                                 AddError(SsisExpressionDiagnosticCodes.CastTruncation,
                                     $"The string needs {originalBytes} bytes in code page {codePage} and does not fit in {target.ToSsisString()}.", node);
