@@ -19,7 +19,22 @@ internal static class DataFlowNativeMetadata
     private static bool UsesReferences(DtsxPipelineComponent component) =>
         component.RefId.Length > 0 && (component.Id.Length == 0 || component.Id == component.RefId);
 
-    public static void Complete(DtsxDataFlowPipeline pipeline, int? packageLocaleId = null)
+    // Only a byte-for-byte match with the previous mapping's generated property can be
+    // refreshed. Never reinterpret an imported schema, an opaque value or a later explicit edit.
+    internal static IReadOnlyDictionary<DtsxComponentProperty, string> CaptureGeneratedLookupReferences(DtsxDataFlowPipeline pipeline)
+    {
+        var generated = new Dictionary<DtsxComponentProperty, string>();
+        foreach (var component in pipeline.Components)
+        {
+            if (!UsesReferences(component) || LookupReference(component) is not { } metadata
+                || metadata.Description is not null || metadata.Value is not { Length: > 0 } saved) continue;
+            if (saved == BuildLookupReference(component)) generated[metadata] = saved;
+        }
+        return generated;
+    }
+
+    public static void Complete(DtsxDataFlowPipeline pipeline, int? packageLocaleId = null,
+        IReadOnlyDictionary<DtsxComponentProperty, string>? generatedLookupReferences = null)
     {
         var consumers = new List<DtsxPipelineComponent>();
         foreach (var component in pipeline.Components)
@@ -66,7 +81,19 @@ internal static class DataFlowNativeMetadata
             consumers.Add(component);
         }
 
-        if (consumers.Count == 0 || pipeline.Paths.Count == 0) return;
+        if (consumers.Count == 0) return;
+        if (pipeline.Paths.Count > 0) FillInputTypes(pipeline, consumers);
+        foreach (var component in consumers)
+        {
+            if (LookupReference(component) is not { } metadata) continue;
+            if (string.IsNullOrWhiteSpace(metadata.Value)
+                || generatedLookupReferences?.GetValueOrDefault(metadata) == metadata.Value)
+                metadata.Value = BuildLookupReference(component);
+        }
+    }
+
+    private static void FillInputTypes(DtsxDataFlowPipeline pipeline, List<DtsxPipelineComponent> consumers)
+    {
         var paths = DataFlowLineageEngine.Analyze(pipeline, includeTraces: false).Paths
             .ToLookup(path => path.TargetInputId, StringComparer.OrdinalIgnoreCase);
         var columns = new Dictionary<string, DtsxPipelineColumn>(StringComparer.OrdinalIgnoreCase);
@@ -92,16 +119,22 @@ internal static class DataFlowNativeMetadata
                 var external = externalColumns[externalId].FirstOrDefault();
                 if (external is not null) FillType(external, column);
             }
-            if (component.ComponentClassId == Lookup) CompleteLookupReference(component, input);
         }
+    }
+
+    private static DtsxComponentProperty? LookupReference(DtsxPipelineComponent component)
+    {
+        if (component.ComponentClassId != Lookup || component.Inputs.Count != 1) return null;
+        var matches = component.Properties.Where(p => p.Name.Equals("ReferenceMetadataXml", StringComparison.OrdinalIgnoreCase))
+            .Take(2).ToArray();
+        return matches is [{ RawElement: null, State: null, IsArray: false, DataType: "System.String", UnknownAttributes.Count: 0 } property]
+            ? property : null;
     }
 
     // A new Lookup has no design-time connection to read the reference schema from. SSIS still
     // needs the types of the columns used by the join and copies, even during offline validation.
-    private static void CompleteLookupReference(DtsxPipelineComponent component, DtsxComponentInput input)
+    private static string BuildLookupReference(DtsxPipelineComponent component)
     {
-        var metadata = component.Properties.First(p => p.Name.Equals("ReferenceMetadataXml", StringComparison.OrdinalIgnoreCase));
-        if (!string.IsNullOrWhiteSpace(metadata.Value)) return;
         var references = new XElement("referenceColumns");
         var seen = new HashSet<string>(StringComparer.Ordinal);
         void AddColumn(DtsxPipelineColumn column, string property)
@@ -115,15 +148,16 @@ internal static class DataFlowNativeMetadata
                 new XAttribute("length", length ?? 0), new XAttribute("precision", precision ?? 0),
                 new XAttribute("scale", scale ?? 0), new XAttribute("codePage", codePage ?? 0)));
         }
-        foreach (var column in input.InputColumns)
+        foreach (var column in component.Inputs[0].InputColumns)
         {
             AddColumn(column, "JoinToReferenceColumn");
             AddColumn(column, "CopyFromReferenceColumn");
         }
         foreach (var column in component.Outputs.Where(o => !o.IsErrorOut).SelectMany(o => o.OutputColumns))
             AddColumn(column, "CopyFromReferenceColumn");
-        if (references.HasElements)
-            metadata.Value = new XElement("referenceMetadata", references).ToString(SaveOptions.DisableFormatting);
+        return references.HasElements
+            ? new XElement("referenceMetadata", references).ToString(SaveOptions.DisableFormatting)
+            : string.Empty;
     }
 
     // Mirrors the built-in adapters' ProvideComponentProperties. Editor values and existing
@@ -215,7 +249,8 @@ internal static class DataFlowNativeMetadata
                 AddDefault(component, property, "System.Int32", "0");
             // Earlier Varia packages implied redirection by wiring the No Match output.
             var redirects = component.Outputs.Any(o => !o.IsErrorOut && o.Name.Contains("No Match", StringComparison.OrdinalIgnoreCase)
-                && paths.Any(p => string.Equals(p.StartId, DataFlowComponentCatalog.ResolveOutputKey(o), StringComparison.OrdinalIgnoreCase)));
+                && paths.Any(p => string.Equals(p.StartId, DataFlowComponentCatalog.ResolveOutputKey(o), StringComparison.OrdinalIgnoreCase)
+                    || (!string.IsNullOrWhiteSpace(o.Id) && string.Equals(p.StartId, o.Id, StringComparison.OrdinalIgnoreCase))));
             AddDefault(component, "NoMatchBehavior", "System.Int32", redirects ? "1" : "0");
             if (DataFlowComponentCatalog.GetPropertyValue(component, "NoMatchBehavior") == "0"
                 && component.Outputs.FirstOrDefault(o => !o.IsErrorOut && o.Name.Equals("Lookup Match Output", StringComparison.OrdinalIgnoreCase)) is { } match)

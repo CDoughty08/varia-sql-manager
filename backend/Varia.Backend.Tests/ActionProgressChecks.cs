@@ -34,13 +34,14 @@ internal static class ActionProgressChecks
         using var source = new CancellationTokenSource();
         using var release = new ManualResetEventSlim();
         var entered = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var closes = 0;
-        var warnings = 0;
+        var offers = 0;
+        var removals = 0;
+        Action Offer(SqlBatchStop _) { offers++; return () => removals++; }
         var stop = new SqlBatchStop(connection, source.Token, () =>
         {
             entered.SetResult(Environment.CurrentManagedThreadId);
             release.Wait(TimeSpan.FromSeconds(30));
-        }, () => { Interlocked.Increment(ref closes); release.Set(); }, () => warnings++);
+        }, Offer);
         try
         {
             var requestThread = Environment.CurrentManagedThreadId;
@@ -48,21 +49,38 @@ internal static class ActionProgressChecks
             var sender = await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
             var finishing = stop.FinishAsync(null);
             check(sender != requestThread && !finishing.IsCompleted, "a blocked attention leaves the request thread free and keeps the connection reserved");
-            stop.Escalate();
-            string? code = null;
-            try { await finishing.WaitAsync(TimeSpan.FromSeconds(10)); }
-            catch (RequestException error) { code = error.Code; }
-            stop.Escalate();
-            check(code == "CANCEL_UNCONFIRMED" && closes == 1 && warnings == 1, "escalation closes just once and never claims cancellation succeeded");
+            stop.NotifyDelayed();
+            stop.NotifyDelayed();
+            check(!finishing.IsCompleted && !release.IsSet && offers == 1 && removals == 0,
+                "a slow attention offers a choice once without racing a connection close or declaring failure");
+            release.Set();
+            await finishing.WaitAsync(TimeSpan.FromSeconds(10));
+            stop.IfWaiting(() => offers++);
+            check(offers == 1 && removals == 1 && !await stop.CloseFromObserverAsync(() => Task.FromResult(true)),
+                "normal completion withdraws the offer and refuses late observer results and a late Close Connection");
         }
         finally { release.Set(); }
 
         using var settled = new CancellationTokenSource();
-        var next = new SqlBatchStop(connection, settled.Token, () => { }, () => closes++, () => warnings++);
+        var next = new SqlBatchStop(connection, settled.Token, () => { }, Offer);
         await next.FinishAsync(null);
         settled.Cancel();
-        next.Escalate();
-        check(closes == 1 && warnings == 1, "a queued watchdog cannot close the next batch's session");
+        next.NotifyDelayed();
+        check(offers == 1 && removals == 1, "a queued progress timer cannot offer to close the next batch's session");
+
+        using var ending = new CancellationTokenSource();
+        var explicitStop = new SqlBatchStop(connection, ending.Token, () => { }, Offer);
+        check(!await explicitStop.CloseFromObserverAsync(() => Task.FromResult(true)), "a running command cannot be killed by a close request");
+        ending.Cancel();
+        explicitStop.NotifyDelayed();
+        var answer = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var closing = explicitStop.CloseFromObserverAsync(() => answer.Task);
+        check(!await explicitStop.CloseFromObserverAsync(() => Task.FromResult(true)), "a second close cannot race the first");
+        var finished = explicitStop.FinishAsync(null);
+        check(!finished.IsCompleted, "a session stays reserved until an already sent close answers");
+        answer.SetResult(true);
+        await finished.WaitAsync(TimeSpan.FromSeconds(10));
+        check(await closing && offers == 2 && removals == 2, "the claimed close completed before the batch released its session");
     }
 
     /// <summary>A host whose connections open only once released, so a job holds its gates for as long as a check needs.</summary>

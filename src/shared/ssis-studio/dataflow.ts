@@ -127,6 +127,7 @@ export interface SsisDataFlowOutputDetailDto {
   readonly isErrorOut: boolean
   readonly synchronousInputId?: string
   readonly exclusionGroup?: number
+  readonly errorRowDisposition?: string
   readonly properties?: readonly SsisDataFlowPropertyDto[]
   readonly outputColumns: readonly SsisDataFlowColumnDetailDto[]
   readonly externalMetadataColumns: readonly SsisDataFlowColumnDetailDto[]
@@ -878,6 +879,7 @@ export const ssisDataFlowOutputDetailSchema = z.object({
   isErrorOut: z.boolean(),
   synchronousInputId: z.string().max(ssisDataFlowLimits.maxRefIdChars).optional(),
   exclusionGroup: z.number().int().min(0).max(1024).optional(),
+  errorRowDisposition: z.string().max(64).optional(),
   properties: z.array(ssisDataFlowPropertySchema).max(ssisDataFlowLimits.maxPropertiesPerComponent).optional(),
   outputColumns: z.array(ssisDataFlowColumnDetailSchema).max(ssisDataFlowLimits.maxColumnsPerComponent),
   externalMetadataColumns: z.array(ssisDataFlowColumnDetailSchema).max(ssisDataFlowLimits.maxColumnsPerComponent)

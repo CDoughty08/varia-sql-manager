@@ -1,4 +1,5 @@
 import type { ContextKeys } from '../../../shared/commands/context-keys'
+import type { GestureId } from '../../../shared/commands/gestures'
 import type { QueryMultiResult, QueryResult } from '../../../shared/contracts'
 import type { SsisSqlWorkbenchBridgePlan } from '../../../shared/ssis-studio/connections'
 import type { ResultHandle } from '../results/ResultClient'
@@ -25,6 +26,8 @@ export interface CommandContext {
   readonly settingsPage?: string
   /** The setting Options focuses when it opens, on its own page (`settingsPage` is then not needed). */
   readonly setting?: string
+  /** The mouse gesture Options reveals in Shortcuts. */
+  readonly gesture?: GestureId
   /** The exact advertised release; omitted when Help opens notes for the running application. */
   readonly releaseVersion?: string
   /** The tab a tab-strip button acts on. */

@@ -655,6 +655,7 @@ export interface ForEachLoopConfig {
   readonly rootAttributes?: Readonly<Record<string, string>>
   readonly extraRootChildren?: readonly XmlElementNode[]
   readonly preservedEnumeratorObjectData?: readonly XmlElementNode[]
+  readonly customEnumerator?: { readonly node: XmlElementNode; readonly expressions: readonly SsisPropertyExpressionDto[] }
   /** Set when incoming Foreach XML failed to parse; `rawForEachXml` is preserved untouched on save. */
   readonly parseError?: string
   readonly rawForEachXml?: string
@@ -675,16 +676,16 @@ const enumeratorCreationNames: Readonly<Record<ForEachStandardEnumeratorKind, st
 function classifyForEachEnumerator(creationName: string): ForEachEnumeratorKind {
   const lower = creationName.trim().toLowerCase()
   if (!lower) return 'File'
-  // Non-standard enumerators whose names contain "ado" (e.g. ForEachADOSchemaRowsetEnumerator) must stay Custom.
-  if (lower.includes('adoschemarowset') || lower.includes('schemarowset') || lower.includes('smoenumerator')) {
-    return 'Custom'
+  // Only the built-in names select an editable codec. ForEachBlobFsFileEnumerator
+  // and third-party enumerators can end with the same words as a built-in.
+  switch (lower.replace(/^microsoft\./, '')) {
+    case 'file': case 'fileenumerator': case 'foreachfileenumerator': return 'File'
+    case 'ado': case 'adoenumerator': case 'foreachadoenumerator': return 'ADO'
+    case 'variable': case 'fromvar': case 'foreachfromvarenumerator': case 'foreachvariableenumerator': return 'Variable'
+    case 'item': case 'itemenumerator': case 'foreachitemenumerator': return 'Item'
+    case 'nodelist': case 'nodelistenumerator': case 'foreachnodelistenumerator': return 'Nodelist'
+    default: return 'Custom'
   }
-  if (lower === 'file' || lower.includes('foreachfileenumerator') || lower.includes('fileenumerator')) return 'File'
-  if (lower === 'ado' || lower.includes('foreachadoenumerator') || lower.includes('adoenumerator')) return 'ADO'
-  if (lower === 'variable' || lower.includes('fromvar') || lower.includes('foreachvariable')) return 'Variable'
-  if (lower === 'item' || lower.includes('foreachitemenumerator') || lower.includes('itemenumerator')) return 'Item'
-  if (lower === 'nodelist' || lower.includes('nodelist')) return 'Nodelist'
-  return 'Custom'
 }
 
 function parseRetrieveMode(raw: string | undefined): ForEachFileRetrieveMode {
@@ -925,6 +926,7 @@ export function parseForEachLoopConfigResult(forEachXml?: string): ParseForEachL
     config: {
       enumeratorKind,
       creationName,
+      ...(enumeratorKind === 'Custom' && enumNode ? { customEnumerator: { node: enumNode, expressions: enumeratorPropertyExpressions } } : {}),
       directory,
       fileSpec,
       retrieveFileName,
@@ -1071,7 +1073,14 @@ export function serializeForEachLoopConfig(config: ForEachLoopConfig): string {
     text: ''
   }
 
-  const children: XmlElementNode[] = [enumeratorNode]
+  // Mapping edits are siblings of the enumerator. Keep the entire extension-owned
+  // subtree, including the order of unknown children and any missing ObjectData.
+  const original = config.enumeratorKind === 'Custom' ? config.customEnumerator : undefined
+  const expressions = config.enumeratorPropertyExpressions ?? []
+  const unchanged = original && creationName === getAttrByLocal(original.node.attributes, 'CreationName')?.trim()
+    && expressions.length === original.expressions.length
+    && expressions.every((expr, i) => expr.name === original.expressions[i].name && expr.expression === original.expressions[i].expression)
+  const children: XmlElementNode[] = [unchanged ? original.node : enumeratorNode]
 
   if (config.variableMappings.length > 0 || (config.unknownVariableMappingsChildren && config.unknownVariableMappingsChildren.length > 0)) {
     children.push({
@@ -1189,7 +1198,7 @@ export const standardExecutableAttributes: readonly StandardExecutableAttributeS
   { key: 'DTS:FailParentOnFailure', label: 'FailParentOnFailure', category: 'Execution', type: 'boolean', defaultValue: 'False', description: 'Fail the immediate parent container on failure.', expressionName: 'FailParentOnFailure' },
   { key: 'DTS:ForceExecutionResult', label: 'ForceExecutionResult', category: 'Execution', type: 'enum', options: ['-1 (None)', '0 (Success)', '1 (Failure)', '2 (Completion)'], defaultValue: '-1 (None)', description: 'Optionally force the execution result for testing.', expressionName: 'ForceExecutionResult' },
   { key: 'DTS:TransactionOption', label: 'TransactionOption', category: 'Transactions', type: 'enum', options: ['0 (NotSupported)', '1 (Supported)', '2 (Required)'], defaultValue: '1 (Supported)', description: 'MSDTC transaction participation mode.' },
-  { key: 'DTS:IsolationLevel', label: 'IsolationLevel', category: 'Transactions', type: 'enum', options: ['1048576 (Serializable)', '65536 (RepeatableRead)', '4096 (ReadCommitted)', '256 (ReadUncommitted)', '16777216 (Snapshot)'], defaultValue: '1048576 (Serializable)', description: 'Transaction isolation level.' }
+  { key: 'DTS:ISOLevel', label: 'IsolationLevel', category: 'Transactions', type: 'enum', options: ['1048576 (Serializable)', '65536 (RepeatableRead)', '4096 (ReadCommitted)', '256 (ReadUncommitted)', '16777216 (Snapshot)'], defaultValue: '1048576 (Serializable)', description: 'Transaction isolation level.' }
 ]
 
 export function extractGenericExecutableState(exec: SsisExecutableDto): {
@@ -1571,15 +1580,6 @@ function resolvePreservedExpression(
   return { expression: editedExpression, friendlyExpression: editedExpression }
 }
 
-function dropDfProps(
-  existing: readonly SsisDataFlowPropertyDto[] | undefined,
-  names: readonly string[]
-): readonly SsisDataFlowPropertyDto[] {
-  if (!existing || existing.length === 0) return []
-  const drop = new Set(names.map(n => n.toLowerCase()))
-  return existing.filter(p => !drop.has(p.name.toLowerCase()))
-}
-
 export function applyDerivedColumnConfig(
   comp: SsisDataFlowComponentDto,
   config: DerivedColumnConfig
@@ -1799,6 +1799,11 @@ export interface LookupConfig {
   readonly outputs: readonly LookupOutputMapping[]
 }
 
+function lookupMatchOutput<T extends { readonly name: string; readonly isErrorOut: boolean }>(outputs?: readonly T[]): T | undefined {
+  return outputs?.find(o => !o.isErrorOut && o.name.toLowerCase() === 'lookup match output')
+    ?? outputs?.find(o => !o.isErrorOut && !o.name.toLowerCase().includes('no match'))
+}
+
 export function parseLookupConfig(comp: SsisDataFlowComponentDto): LookupConfig {
   const cacheRaw = getDfPropVal(comp.properties, 'CacheType', '0')
   const cacheMode: LookupCacheMode = cacheRaw === '1' ? 'Partial' : cacheRaw === '2' ? 'None' : 'Full'
@@ -1806,11 +1811,15 @@ export function parseLookupConfig(comp: SsisDataFlowComponentDto): LookupConfig 
   const connectionType: LookupConnectionType = connTypeRaw === '1' ? 'Cache' : 'OLE DB'
   const noMatchRaw = getDfPropVal(comp.properties, 'NoMatchBehavior', '0')
   const primaryIn = comp.inputDetails?.[0]
+  const matchOut = lookupMatchOutput(comp.outputDetails)
+  // SSIS stores this on the match output. Recover the choice from an older Varia input
+  // only when the native setting is missing, then repair the input on Apply.
+  const disposition = matchOut?.errorRowDisposition ?? primaryIn?.errorRowDisposition
   const noMatchBehavior: LookupNoMatchBehavior = noMatchRaw === '1'
     ? 'RedirectRowsToNoMatchOutput'
-    : primaryIn?.errorRowDisposition === 'IgnoreFailure'
+    : disposition === 'IgnoreFailure'
       ? 'IgnoreFailure'
-      : primaryIn?.errorRowDisposition === 'RedirectRow'
+      : disposition === 'RedirectRow'
         ? 'RedirectRowsToErrorOutput'
         : 'FailComponent'
 
@@ -1857,8 +1866,6 @@ export function parseLookupConfig(comp: SsisDataFlowComponentDto): LookupConfig 
     })
   }
 
-  const matchOut = comp.outputDetails?.find(o => !o.isErrorOut && !o.name.toLowerCase().includes('no match'))
-    ?? comp.outputDetails?.find(o => !o.isErrorOut)
   if (matchOut) {
     matchOut.outputColumns.forEach((col, idx) => {
       const copyRef = getDfPropVal(col.properties, 'CopyFromReferenceColumn') || col.name
@@ -1897,13 +1904,61 @@ export function parseLookupConfig(comp: SsisDataFlowComponentDto): LookupConfig 
   }
 }
 
+// The backend preserves omitted properties. Send an explicit native null for a binding
+// removed from a column that remains in use for the other operation.
+function lookupInputProperties(column: SsisDataFlowColumnDetailDto | undefined, join?: LookupJoinMapping, copy?: LookupOutputMapping) {
+  const properties = [...(column?.properties ?? [])]
+  for (const [name, value] of [
+    ['JoinToReferenceColumn', join?.lookupColumnName.trim()],
+    ['CopyFromReferenceColumn', copy?.lookupColumnName.trim()]
+  ] as const) {
+    const previous = findDfProp(properties, name)
+    if (previous?.isSensitive || previous?.isReadOnly || (!previous && !value)) continue
+    const next = { ...previous, name, value: value ?? '', dataType: value ? 'System.String' : 'System.Null' }
+    if (previous) properties[properties.indexOf(previous)] = next
+    else properties.push(next)
+  }
+  return properties
+}
+
 export function applyLookupConfig(comp: SsisDataFlowComponentDto, config: LookupConfig): SsisDataFlowComponentDto {
+  const saved = parseLookupConfig(comp)
+  const matchOut = lookupMatchOutput(comp.outputDetails)
+  const behaviorChanged = config.noMatchBehavior !== saved.noMatchBehavior
+  const repairInput = comp.inputDetails?.[0]?.errorRowDisposition !== undefined
+  const noMatchCode = config.noMatchBehavior === 'RedirectRowsToNoMatchOutput' ? '1' : '0'
+  const withDisposition = (output: SsisDataFlowOutputDetailDto): SsisDataFlowOutputDetailDto => {
+    if (!behaviorChanged && (!repairInput || output.errorRowDisposition !== undefined || noMatchCode === '1')) return output
+    const { errorRowDisposition: _previous, ...rest } = output
+    if (noMatchCode === '1') return rest
+    return { ...rest, errorRowDisposition: config.noMatchBehavior === 'RedirectRowsToErrorOutput' ? 'RedirectRow' : config.noMatchBehavior }
+  }
+  const cleanInput = (input: SsisDataFlowInputDetailDto) => {
+    const { errorRowDisposition: _legacy, ...rest } = input
+    return rest
+  }
+
+  // A saved Lookup can have SQL formatting, connection metadata and column properties
+  // outside this editor. Changing only the disposition must leave all of those alone.
+  if (JSON.stringify({ ...config, noMatchBehavior: saved.noMatchBehavior }) === JSON.stringify(saved)) {
+    if (!behaviorChanged && !repairInput) return comp
+    if (matchOut) {
+      return {
+        ...comp,
+        ...(behaviorChanged && noMatchCode !== getDfPropVal(comp.properties, 'NoMatchBehavior') ? { properties: upsertDfProps(comp.properties, {
+          NoMatchBehavior: { value: noMatchCode, dataType: 'System.Int32' }
+        }) } : {}),
+        ...(repairInput ? { inputDetails: comp.inputDetails?.map(cleanInput) } : {}),
+        outputDetails: comp.outputDetails?.map(o => o === matchOut ? withDisposition(o) : o)
+      }
+    }
+  }
+
   const effectiveSql = config.queryMode === 'table' && config.tableName.trim()
     ? `select * from ${config.tableName.trim()}`
     : config.sqlCommand
   const cacheCode = config.cacheMode === 'Partial' ? '1' : config.cacheMode === 'None' ? '2' : '0'
   const connTypeCode = config.connectionType === 'Cache' ? '1' : '0'
-  const noMatchCode = config.noMatchBehavior === 'RedirectRowsToNoMatchOutput' ? '1' : '0'
   const connName = config.connectionType === 'Cache' ? 'CacheConnection' : 'OleDbConnection'
   const oppositeConnName = config.connectionType === 'Cache' ? 'OleDbConnection' : 'CacheConnection'
 
@@ -2001,10 +2056,6 @@ export function applyLookupConfig(comp: SsisDataFlowComponentDto, config: Lookup
       const j = joins[0]
       const existing = existingList[0]
       const colName = j?.inputColumnName || rep?.outputAlias || existing?.cachedName || existing?.name || key
-      const baseProps = dropDfProps(existing?.properties, ['JoinToReferenceColumn', 'CopyFromReferenceColumn'])
-      const propUpdates: Record<string, { readonly value: string; readonly dataType: string }> = {}
-      if (j) propUpdates.JoinToReferenceColumn = { value: j.lookupColumnName.trim(), dataType: 'System.String' }
-      if (rep) propUpdates.CopyFromReferenceColumn = { value: rep.lookupColumnName.trim(), dataType: 'System.String' }
       const colRef = existing?.refId || `${inRef}.Columns[${colName}]`
       const baseCol: SsisDataFlowColumnDetailDto = {
         ...(existing ?? {}),
@@ -2017,7 +2068,7 @@ export function applyLookupConfig(comp: SsisDataFlowComponentDto, config: Lookup
         ...(rep?.errorRowDisposition ? { errorRowDisposition: rep.errorRowDisposition } : {}),
         ...(rep?.truncationRowDisposition ? { truncationRowDisposition: rep.truncationRowDisposition } : {}),
         usageType: rep ? 'readWrite' : 'readOnly',
-        properties: upsertDfProps(baseProps, propUpdates)
+        properties: lookupInputProperties(existing, j, rep)
       }
       nextInputCols.push(rep ? stripUndefinedFacets(baseCol, applyLookupColumnFacets(existing, rep.dataType, rep)) : baseCol)
     } else {
@@ -2042,11 +2093,6 @@ export function applyLookupConfig(comp: SsisDataFlowComponentDto, config: Lookup
         const existing = matchedByJoin[idx]
         const attachRep = idx === 0 ? rep : undefined
         const colName = j.inputColumnName || attachRep?.outputAlias || existing?.cachedName || existing?.name || key
-        const baseProps = dropDfProps(existing?.properties, ['JoinToReferenceColumn', 'CopyFromReferenceColumn'])
-        const propUpdates: Record<string, { readonly value: string; readonly dataType: string }> = {
-          JoinToReferenceColumn: { value: j.lookupColumnName.trim(), dataType: 'System.String' }
-        }
-        if (attachRep) propUpdates.CopyFromReferenceColumn = { value: attachRep.lookupColumnName.trim(), dataType: 'System.String' }
         let colRef = existing?.refId || (idx === 0 ? `${inRef}.Columns[${colName}]` : `${inRef}.Columns[${colName}_${idx + 1}]`)
         if (usedRefs.has(colRef)) {
           let suffix = idx + 1
@@ -2065,7 +2111,7 @@ export function applyLookupConfig(comp: SsisDataFlowComponentDto, config: Lookup
           ...(attachRep?.errorRowDisposition ? { errorRowDisposition: attachRep.errorRowDisposition } : {}),
           ...(attachRep?.truncationRowDisposition ? { truncationRowDisposition: attachRep.truncationRowDisposition } : {}),
           usageType: attachRep ? 'readWrite' : 'readOnly',
-          properties: upsertDfProps(baseProps, propUpdates)
+          properties: lookupInputProperties(existing, j, attachRep)
         }
         nextInputCols.push(attachRep ? stripUndefinedFacets(baseCol, applyLookupColumnFacets(existing, attachRep.dataType, attachRep)) : baseCol)
         if (existing?.id) usedRefs.add(`id:${existing.id}`)
@@ -2073,23 +2119,15 @@ export function applyLookupConfig(comp: SsisDataFlowComponentDto, config: Lookup
     }
   }
 
-  const nextInputDisposition = config.noMatchBehavior === 'IgnoreFailure'
-    ? 'IgnoreFailure'
-    : config.noMatchBehavior === 'RedirectRowsToErrorOutput'
-      ? 'RedirectRow'
-      : config.noMatchBehavior === 'RedirectRowsToNoMatchOutput'
-        ? (baseIn.errorRowDisposition === 'RedirectRow' ? 'RedirectRow' : 'FailComponent')
-        : 'FailComponent'
-
   const updatedIn: SsisDataFlowInputDetailDto = {
-    ...baseIn,
-    errorRowDisposition: nextInputDisposition,
+    ...cleanInput(baseIn),
     inputColumns: nextInputCols
   }
 
-  const baseMatchOut = comp.outputDetails?.find(o => !o.isErrorOut && !o.name.toLowerCase().includes('no match'))
-    ?? ensurePrimaryOutputDetail(comp)
-  const otherOutputs = (comp.outputDetails ?? []).filter(o => o.id !== baseMatchOut.id)
+  const endpoint = lookupMatchOutput(comp.outputs)
+  const baseMatchOut = matchOut ?? ensurePrimaryOutputDetail({
+    ...comp, displayLabel: 'Lookup Match', outputDetails: [], outputs: endpoint ? [endpoint] : []
+  })
   const outRef = baseMatchOut.refId || baseMatchOut.id
 
   const existingMatchByLid = new Map<string, SsisDataFlowColumnDetailDto>()
@@ -2131,7 +2169,7 @@ export function applyLookupConfig(comp: SsisDataFlowComponentDto, config: Lookup
     })
 
   const updatedMatchOut: SsisDataFlowOutputDetailDto = {
-    ...baseMatchOut,
+    ...withDisposition(baseMatchOut),
     outputColumns: nextMatchCols
   }
 
@@ -2166,7 +2204,9 @@ export function applyLookupConfig(comp: SsisDataFlowComponentDto, config: Lookup
     properties: nextProps,
     connections: nextConns,
     inputDetails: [updatedIn, ...(comp.inputDetails?.slice(1) ?? [])],
-    outputDetails: [updatedMatchOut, ...otherOutputs],
+    outputDetails: matchOut
+      ? comp.outputDetails?.map(o => o === matchOut ? updatedMatchOut : o)
+      : [updatedMatchOut, ...(comp.outputDetails ?? [])],
     columns: nextColumns
   }
 }
@@ -2932,6 +2972,7 @@ export function serializeDataFlowComponentXml(comp: SsisDataFlowComponentDto): s
             name: out.name,
             ...(out.refId ? { refId: out.refId } : {}),
             ...(out.isErrorOut ? { isErrorOut: 'true' } : {}),
+            ...(out.errorRowDisposition ? { errorRowDisposition: out.errorRowDisposition } : {}),
             ...(out.synchronousInputId ? { synchronousInputId: out.synchronousInputId } : {}),
             ...(out.exclusionGroup !== undefined ? { exclusionGroup: String(out.exclusionGroup) } : {})
           },

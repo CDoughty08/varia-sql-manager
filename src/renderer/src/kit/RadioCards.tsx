@@ -7,6 +7,7 @@ export interface RadioCard<T extends string> {
   readonly content: ReactNode
 }
 interface Props<T extends string> {
+  readonly id?: string
   /** The group's accessible name. */
   readonly label: string
   /** The group's class, which lays the cards out. */

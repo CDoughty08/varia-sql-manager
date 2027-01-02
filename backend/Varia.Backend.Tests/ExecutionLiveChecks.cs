@@ -42,7 +42,7 @@ internal static class ExecutionLiveChecks
             var result = await Run(OptionsQuery, sessionId);
             return result.Status == "completed" ? LiveResultChecks.RowsOf(store, result.ResultSets[0])[0][0] : result.Error?.Message;
         }
-        const string ClosedNote = "The SQL session closed. The next execution opens a new session; previous SET options and temporary objects will be lost.";
+        const string ClosedNote = "The SQL session closed. Any open transaction, temporary tables and SET options are lost. The next execution opens a new session.";
         try
         {
             // SSMS's SET prologue: on open, kept across executions (a script's own SET wins), and again on every reopen.

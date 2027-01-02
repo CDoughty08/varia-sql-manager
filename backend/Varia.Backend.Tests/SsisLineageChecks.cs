@@ -24,6 +24,7 @@ internal static class SsisLineageChecks
         CheckDestinationColumnIdentity(check);
         CheckNativeDataFlowMetadata(check);
         CheckAdoNetToolboxMetadata(check);
+        await CheckLookupDispositionAsync(check, json);
         CheckToolboxAdapters(check);
         await CheckLoadSaveAndCleanGitIsolationAsync(check, json);
         await CheckMetadataRefreshTrustProvidersFlatFileAndEncryptionAsync(check, json);
@@ -599,6 +600,75 @@ internal static class SsisLineageChecks
             "A wired legacy No Match output keeps redirecting when native defaults are added");
         check(DataFlowComponentCatalog.GetPropertyValue(legacy, "ReferenceMetadataXml") == original,
             "Lookups keep their existing native reference metadata");
+        legacy.Properties.RemoveAll(p => p.Name == "NoMatchBehavior");
+        legacy.Outputs.Single(o => o.Name == "Lookup No Match Output").Id = "201";
+        reopened.DataFlow.Paths.Single(p => p.Name == "Matched").StartId = "201";
+        DataFlowNativeMetadata.Complete(reopened.DataFlow);
+        check(DataFlowComponentCatalog.GetPropertyValue(legacy, "NoMatchBehavior") == "1",
+            "A No Match path wired by id still redirects when its output also has a refId");
+        legacy.Properties.Single(p => p.Name == "NoMatchBehavior").Value = "0";
+        var match = legacy.Outputs.Single(o => o.Name == "Lookup Match Output");
+        match.UnknownAttributes["errorRowDisposition"] = "IgnoreFailure";
+        DataFlowNativeMetadata.Complete(reopened.DataFlow);
+        check(DataFlowComponentCatalog.GetPropertyValue(legacy, "NoMatchBehavior") == "0"
+            && match.UnknownAttributes["errorRowDisposition"] == "IgnoreFailure",
+            "Explicit Lookup behavior and the saved match disposition win over a wired No Match path");
+
+        var generated = Prop(find, "ReferenceMetadataXml").Value;
+        string SaveLookup(string saved, string incoming, string key, bool addCopy = false)
+        {
+            var copy = DtsxSerializer.Parse(xml);
+            var flow = copy.Executables.Single();
+            var property = flow.DataFlow!.Components.Single(c => c.Name == "Find").Properties.Single(p => p.Name == "ReferenceMetadataXml");
+            property.Value = saved;
+            var mappings = new List<DataFlowPropertyEdit> { new("JoinToReferenceColumn", key, "System.String") };
+            if (addCopy) mappings.Add(new("CopyFromReferenceColumn", "Total", "System.String"));
+            var sql = $"SELECT 10 AS [{key}]" + (addCopy ? ", 20 AS Total" : "");
+            var changed = edits.Select(e => e.Id != lookup ? e : e with
+            {
+                Properties = [new("ReferenceMetadataXml", incoming, "System.String"), new("SqlCommand", sql, "System.String")],
+                InputDetails = [new(lookup + ".Inputs[Lookup Input]", "Lookup Input",
+                    InputColumns: [new("Amount", LineageId: line, UsageType: addCopy ? "readWrite" : "readOnly", Properties: mappings)])]
+            }).ToArray();
+            DataFlowPipelineEditor.MergePipelineEdits(flow, changed, paths);
+            var serialized = DtsxSerializer.Write(copy);
+            var savedLookup = XDocument.Parse(serialized).Descendants("component").Single(c => (string?)c.Attribute("name") == "Find");
+            if (addCopy)
+            {
+                check((string?)Prop(savedLookup.Descendants("inputColumn").Single(), "CopyFromReferenceColumn").Attribute("dataType") == "System.String",
+                    "Mapping an empty Lookup copy slot replaces its System.Null type");
+                var cleared = DtsxSerializer.Parse(serialized);
+                var clearCopy = edits.Select(e => e.Id != lookup ? e : e with
+                {
+                    InputDetails = [new(lookup + ".Inputs[Lookup Input]", "Lookup Input",
+                        InputColumns: [new("Amount", LineageId: line, UsageType: "readOnly", Properties: [
+                            new("JoinToReferenceColumn", key, "System.String"), new("CopyFromReferenceColumn", "", "System.Null")])])]
+                }).ToArray();
+                DataFlowPipelineEditor.MergePipelineEdits(cleared.Executables.Single(), clearCopy, paths);
+                var after = XDocument.Parse(DtsxSerializer.Write(cleared)).Descendants("component").Single(c => (string?)c.Attribute("name") == "Find");
+                check((string?)Prop(after.Descendants("inputColumn").Single(), "CopyFromReferenceColumn").Attribute("dataType") == "System.Null"
+                    && Prop(after, "ReferenceMetadataXml").Value == generated,
+                    "Removing the copy after reopening keeps only the join in the generated schema");
+            }
+            return Prop(savedLookup, "ReferenceMetadataXml").Value;
+        }
+        var remapped = SaveLookup(generated, generated, "Amount2");
+        var changedColumn = XElement.Parse(remapped).Descendants("referenceColumn").Single();
+        check((string?)changedColumn.Attribute("name") == "Amount2" && (string?)changedColumn.Attribute("dataType") == "DT_I4"
+            && SaveLookup(generated, generated, "Amount") == generated,
+            "Saving a new join rebuilds generated Lookup metadata and leaves an unchanged join alone");
+        var copied = XElement.Parse(SaveLookup(generated, generated, "Amount", addCopy: true));
+        check(copied.Descendants("referenceColumn").Select(c => (string?)c.Attribute("name")).SequenceEqual(["Amount", "Total"]),
+            "A mapped copy appears beside its join key in the generated Lookup schema");
+        check(SaveLookup(original, original, "Amount2") == original && SaveLookup(generated, original, "Amount2") == original
+            && SaveLookup(remapped, remapped, "Amount3") == remapped,
+            "Saved native, explicitly replaced and mismatched Lookup metadata are preserved");
+        var nested = legacy.Properties.Single(p => p.Name == "ReferenceMetadataXml");
+        nested.Value = null;
+        nested.RawElement = new XElement("property", XElement.Parse(original));
+        DataFlowNativeMetadata.Complete(reopened.DataFlow);
+        check(nested.Value is null && nested.RawElement.Descendants("referenceColumn").Single().Attribute("name")?.Value == "Native",
+            "An imported XML property with a nested payload is not an empty Lookup schema");
         var operation = reopened.DataFlow.Components.Single(c => c.Name == "Total").Outputs.Single().OutputColumns.Single()
             .UnknownElements.Elements("property").Single(p => (string?)p.Attribute("name") == "AggregationType");
         operation.Value = "4";
@@ -817,6 +887,76 @@ internal static class SsisLineageChecks
         {
             try { Directory.Delete(tempDir, recursive: true); } catch { }
         }
+    }
+
+    private static async Task CheckLookupDispositionAsync(Action<bool, string> check, JsonSerializerOptions json)
+    {
+        var root = Directory.CreateTempSubdirectory("varia-lookup-");
+        try
+        {
+            // Native Lookup v6 stores the operation on the match output, independently
+            // of the Copy Column operation and the NoMatchBehavior component property.
+            const string xml = """
+                <DTS:Executable xmlns:DTS="www.microsoft.com/SqlServer/Dts" DTS:ObjectName="Load" DTS:ProtectionLevel="0">
+                  <DTS:Executables><DTS:Executable DTS:ObjectName="Flow" DTS:refId="Package\Flow" DTS:ExecutableType="Microsoft.Pipeline">
+                    <DTS:ObjectData><pipeline><components>
+                      <component name="Region" refId="Package\Flow\Region" componentClassID="Microsoft.Lookup" version="6" usesDispositions="true">
+                        <properties><property name="NoMatchBehavior" dataType="System.Int32">0</property></properties>
+                        <inputs><input refId="Package\Flow\Region.Inputs[Lookup Input]" name="Lookup Input" /></inputs>
+                        <outputs>
+                          <output refId="Package\Flow\Region.Outputs[Lookup No Match Output]" name="Lookup No Match Output" />
+                          <output refId="Package\Flow\Region.Outputs[Lookup Match Output]" name="Lookup Match Output"
+                                  errorOrTruncationOperation="Lookup" errorRowDisposition="IgnoreFailure">
+                            <outputColumns><outputColumn name="Region" refId="Package\Flow\Region.Outputs[Lookup Match Output].Columns[Region]"
+                              lineageId="42" dataType="i4" errorOrTruncationOperation="Copy Column" truncationRowDisposition="FailComponent" /></outputColumns>
+                          </output>
+                          <output refId="Package\Flow\Region.Outputs[Lookup Error Output]" name="Lookup Error Output" isErrorOut="true" />
+                        </outputs>
+                      </component>
+                    </components></pipeline></DTS:ObjectData>
+                  </DTS:Executable></DTS:Executables>
+                </DTS:Executable>
+                """;
+            var file = Path.Combine(root.FullName, "Load.dtsx");
+            File.WriteAllText(file, xml);
+            using var dispatcher = new SsisStudioDispatcher();
+            const string task = @"Package\Flow";
+            var loaded = (SsisStudioLoadDataFlowResult)await dispatcher.DispatchAsync("ssisStudio.loadDataFlow",
+                JsonSerializer.SerializeToElement(new SsisStudioLoadDataFlowArgs(root.FullName, file, task), json), json, CancellationToken.None);
+            var lookup = loaded.Components.Single();
+            check(lookup.OutputDetails![1].ErrorRowDisposition == "IgnoreFailure" && lookup.InputDetails!.Single().ErrorRowDisposition is null,
+                "Load exposes the native Lookup match disposition without adding an input disposition");
+
+            async Task Save(string? disposition, bool redirect = false)
+            {
+                var edit = new SsisStudioDataFlowComponentEditDto(lookup.Id, lookup.Name, lookup.ComponentClassId, lookup.RefId,
+                    Properties: [new SsisStudioDataFlowPropertyDto("NoMatchBehavior", redirect ? "1" : "0", "System.Int32")],
+                    InputDetails: lookup.InputDetails,
+                    OutputDetails: lookup.OutputDetails!.Select(o => o.Name == "Lookup Match Output"
+                        ? o with { ErrorRowDisposition = disposition } : o).ToList());
+                var saved = (SsisStudioSaveDataFlowResult)await dispatcher.DispatchAsync("ssisStudio.saveDataFlow",
+                    JsonSerializer.SerializeToElement(new SsisStudioSaveDataFlowArgs(root.FullName, file, task, [edit], []), json),
+                    json, CancellationToken.None);
+                var component = SsisXml.LoadFile(root.FullName, file).Descendants("component").Single();
+                var match = component.Descendants("output").ElementAt(1);
+                check(saved.DataFlow.Components.Single().OutputDetails![1].ErrorRowDisposition == disposition
+                    && (string?)match.Attribute("errorRowDisposition") == disposition
+                    && (string?)match.Attribute("errorOrTruncationOperation") == (redirect ? null : "Lookup")
+                    && component.Descendants().Attributes("errorRowDisposition").All(a => a.Parent == match)
+                    && (string?)match.Descendants("outputColumn").Single().Attribute("truncationRowDisposition") == "FailComponent",
+                    $"Lookup save persists {disposition ?? "No Match Output"} only on the match output and preserves column settings");
+            }
+
+            await Save("IgnoreFailure");
+            await Save("RedirectRow");
+            await Save(null, redirect: true);
+            await Save("FailComponent");
+            // Older saves left the invalid input attribute on disk. Omitting it from the
+            // edit must remove it during merge without overriding the native output.
+            File.WriteAllText(file, xml.Replace("name=\"Lookup Input\"", "name=\"Lookup Input\" errorRowDisposition=\"FailComponent\"", StringComparison.Ordinal));
+            await Save("IgnoreFailure");
+        }
+        finally { root.Delete(recursive: true); }
     }
 
     private static async Task CheckMetadataRefreshTrustProvidersFlatFileAndEncryptionAsync(Action<bool, string> check, JsonSerializerOptions json)
