@@ -211,6 +211,7 @@ interface HistoryRowProps {
   readonly selected: boolean
   readonly roving: boolean
   readonly onSelect: (entryId: string) => void
+  readonly onOpen: (entryId: string) => void
   readonly onKeyDown: (event: KeyboardEvent<HTMLDivElement>, entryId: string) => void
   readonly onTogglePin: (entryId: string) => void
   readonly onDelete: (entryId: string) => void
@@ -221,6 +222,7 @@ const HistoryRow = memo(function HistoryRow({
   selected,
   roving,
   onSelect,
+  onOpen,
   onKeyDown,
   onTogglePin,
   onDelete
@@ -236,6 +238,7 @@ const HistoryRow = memo(function HistoryRow({
         data-qh-option={entry.id}
         className="qh-item-select"
         onClick={() => onSelect(entry.id)}
+        onDoubleClick={() => onOpen(entry.id)}
         onKeyDown={event => onKeyDown(event, entry.id)}
       >
         <div className="qh-item-top">
@@ -388,7 +391,25 @@ export default function QueryHistoryPanel({ documentId }: { readonly documentId:
     void queryHistory.togglePin(entryId)
   }, [queryHistory])
 
-  // H3: Roving tabIndex + ArrowUp/ArrowDown/Home/End/Enter/Space keyboard navigation on option elements only.
+  const handleOpenEntry = useCallback((entryId: string) => {
+    void queryHistory.openInNewTab(entryId)
+  }, [queryHistory])
+
+  const handleDeleteEntry = useCallback((entryId: string) => {
+    const doc = listPaneRef.current?.ownerDocument
+    const origin = doc?.activeElement
+    void queryHistory.deleteEntry(entryId).then(nextId => {
+      const restore = () => {
+        if (!listPaneRef.current || !doc || doc !== listPaneRef.current.ownerDocument) return
+        if (doc.activeElement === origin || (!origin?.isConnected && doc.activeElement === doc.body)) focusOptionById(nextId)
+      }
+      const view = doc?.defaultView
+      if (view?.requestAnimationFrame) view.requestAnimationFrame(restore)
+      else restore()
+    })
+  }, [queryHistory, focusOptionById])
+
+  // Row actions use the focused entry, without intercepting keys from other controls.
   const handleOptionKeyDown = useCallback((event: KeyboardEvent<HTMLDivElement>, entryId: string) => {
     if (event.target !== event.currentTarget) return
     const entries = queryHistory.getSnapshot().entries
@@ -399,7 +420,16 @@ export default function QueryHistoryPanel({ documentId }: { readonly documentId:
     else if (event.key === 'ArrowUp') nextIdx = Math.max(0, idx - 1)
     else if (event.key === 'Home') nextIdx = 0
     else if (event.key === 'End') nextIdx = entries.length - 1
-    else if (event.key === 'Enter' || event.key === ' ') {
+    else if (event.key === 'Enter' || event.key === 'Delete') {
+      if (event.ctrlKey || event.altKey || event.metaKey || event.shiftKey || event.nativeEvent.isComposing || event.keyCode === 229) return
+      event.preventDefault()
+      event.stopPropagation()
+      if (!event.repeat) {
+        if (event.key === 'Enter') handleOpenEntry(entryId)
+        else handleDeleteEntry(entryId)
+      }
+      return
+    } else if (event.key === ' ') {
       event.preventDefault()
       queryHistory.select(entryId)
       return
@@ -410,18 +440,7 @@ export default function QueryHistoryPanel({ documentId }: { readonly documentId:
       queryHistory.select(nextId)
       focusOptionById(nextId)
     }
-  }, [queryHistory, focusOptionById])
-
-  const handleDeleteEntry = useCallback((entryId: string) => {
-    void queryHistory.deleteEntry(entryId).then(nextId => {
-      const view = listPaneRef.current ? windowOf(listPaneRef.current) : window
-      if (typeof view.requestAnimationFrame === 'function') {
-        view.requestAnimationFrame(() => focusOptionById(nextId))
-      } else {
-        focusOptionById(nextId)
-      }
-    })
-  }, [queryHistory, focusOptionById])
+  }, [queryHistory, focusOptionById, handleOpenEntry, handleDeleteEntry])
 
   const handleClearHistory = useCallback(async (keepPinned: boolean) => {
     setClearConfirmOpen(false)
@@ -687,6 +706,7 @@ export default function QueryHistoryPanel({ documentId }: { readonly documentId:
                         selected={entry.id === state.selectedId}
                         roving={entry.id === rovingTargetId}
                         onSelect={handleSelectEntry}
+                        onOpen={handleOpenEntry}
                         onKeyDown={handleOptionKeyDown}
                         onTogglePin={handleTogglePin}
                         onDelete={handleDeleteEntry}

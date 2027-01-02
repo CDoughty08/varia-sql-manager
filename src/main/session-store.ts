@@ -59,6 +59,24 @@ const fields = { ...legacyFields, database: database.optional(), targetId: z.uui
 /** Version 3: the tab's provider, a BigQuery tab's dataset at BigQuery's length (SQL Server's 128 characters otherwise), and
  *  its job key (docs/bigquery.md, Re-attaching to jobs). */
 const providerFields = { ...fields, kind: z.enum([...documentKinds, ...keptCustomKinds]), provider: z.enum(providerIds).optional(), database: dataset.optional(), jobKey: jobKeySchema.optional() }
+export const sessionQueryBindingSchema = z.object({
+  provider: providerFields.provider, targetId: fields.targetId, attachWanted: fields.attachWanted,
+  database: providerFields.database, jobKey: providerFields.jobKey,
+  multiMode: multiFields.multiMode, multiTargets: multiFields.multiTargets
+}).strict()
+type QueryBinding = z.infer<typeof sessionQueryBindingSchema>
+/** Compare to the disk checkpoint, even across renderer reloads. A Save never authorizes a new target. */
+function sameBinding(tab: QueryBinding, saved: QueryBinding | undefined): boolean {
+  if ((tab.provider ?? 'sqlserver') !== (saved?.provider ?? 'sqlserver') || tab.multiMode !== saved?.multiMode
+    || tab.jobKey !== saved?.jobKey || tab.targetId !== saved?.targetId || tab.attachWanted !== saved?.attachWanted) return false
+  if (!tab.multiMode) return !tab.targetId || tab.database === saved?.database
+  const targets = tab.multiTargets ?? []
+  return targets.length === saved?.multiTargets?.length && targets.every((target, index) => {
+    const other = saved?.multiTargets?.[index]
+    return other?.provider === target.provider && other.targetId === target.targetId && other.attachWanted === target.attachWanted
+      && other.database === target.database && other.enabled === target.enabled
+  })
+}
 const databaseFits = (document: { provider?: string; database?: string }) => document.provider === 'bigquery' || (document.database ?? '').length <= sessionLimits.databaseChars
 const associated = (document: { kind: string; targetId?: string; attachWanted?: boolean; database?: string }) => document.targetId
   ? (document.kind === 'sql' || isKeptCustomKind(document.kind)) && document.attachWanted !== undefined && document.database !== undefined
@@ -90,7 +108,7 @@ function distinctRecoveryIds(session: { documents: readonly { recoveryId?: strin
   const seen = new Set<string>()
   for (const doc of session.documents) {
     if (!doc.recoveryId) continue
-    if (isKeptCustomKind(doc.kind) || seen.has(doc.recoveryId)) return false
+    if (seen.has(doc.recoveryId)) return false
     seen.add(doc.recoveryId)
   }
   return true
@@ -397,7 +415,7 @@ export function encodeReloadSession(session: SessionInput, recoveryIds: readonly
   // A matching path and kind let an owned reservation carry a newer edit than the timer's last copy.
   const documents = session.documents.map(({ recoveryId: _id, ...doc }, index) => {
     const id = recoveryIds[index]
-    return id && reserved?.(id) && !isKeptCustomKind(doc.kind) ? { ...doc, recoveryId: id } : doc
+    return id && reserved?.(id) ? { ...doc, recoveryId: id } : doc
   })
   const { record, sourceIndices } = encodeSession({ ...session, documents })
   return { record, recoveryIds: sourceIndices.map(index => recoveryIds[index] ?? null) }
@@ -455,6 +473,47 @@ export class SessionStore {
 
   /** A page reopened what `take` handed it: its files are no longer the only copy of tabs nobody saw. */
   restored(): void { this.unrestored = false }
+
+  /** A completed Save or Reload supersedes the kept text, and an explicit Close retires the tab.
+   * Only touch the old checkpoint, never a new session being written for shutdown. */
+  settleDocument(id: string, file?: { readonly path: string; readonly name: string }, query?: QueryBinding): Promise<void> {
+    return this.serial(async () => {
+      if (this.options.pathsRefused) return
+      const record = await this.read(this.previous)
+      if (!record || legacyBigQueryExtraProjects(record)) return
+      const index = record.documents.findIndex(tab => tab.recoveryId === id)
+      if (index < 0) return
+      const documents = [...record.documents]
+      let { activeIndex, groups } = record
+      if (file) {
+        const { text, fileSha256: _baseline, ...tab } = documents[index]
+        const detach = tab.kind === 'sql' && !sameBinding(tab, query)
+        if (isKeptCustomKind(tab.kind) || (!detach && text === undefined && tab.path === file.path)) return
+        if (detach) {
+          // Never reopen a different target's saved SQL on the old connection, including multi-server targets.
+          tab.targetId = tab.attachWanted = tab.server = tab.database = tab.jobKey = undefined
+          tab.provider = query?.provider
+          tab.multiMode = query?.multiMode
+          tab.multiTargets = query?.multiMode ? [] : undefined
+          tab.crossView = query?.multiMode === 'cross' ? 'file' : undefined
+          tab.secondaryPosition = undefined
+        }
+        documents[index] = {
+          ...tab, path: file.path, dirty: false,
+          ...tab.baseName ? { baseName: file.name } : { name: file.name }
+        }
+      } else {
+        documents.splice(index, 1)
+        const remap = (place: number) => place === index ? undefined : place < index ? place : place - 1
+        activeIndex = remap(activeIndex) ?? -1
+        if (groups) groups = remapEditorGroups(groups, remap)
+      }
+      const updated = recordSchema.parse({ ...record, activeIndex, documents, groups })
+      const bytes = Buffer.from(JSON.stringify(updated) + '\n')
+      if (bytes.length > (this.options.totalBytes ?? sessionLimits.totalBytes)) throw new Error(sessionCapMessage)
+      await writeBytesAtomic(this.previous, bytes, { mode: 0o600 })
+    })
+  }
 
   /**
    * A take that no page acknowledged (the read failed, or the restore stopped part-way) leaves the files as the only copy
@@ -575,6 +634,7 @@ export interface RestoreSessionDocumentsOptions {
   readonly documents: readonly SessionRecordDocument[]
   readonly activeIndex: number
   readonly reopen: (document: SessionRecordDocument) => Promise<RestoredDocument>
+  readonly changedOnDisk?: (fileId: string) => boolean
   readonly resumeReloaded?: (index: number, document: RestoredDocument) => Promise<string | undefined>
   readonly loadJobs?: () => Promise<boolean>
   readonly jobsForKey?: (jobKey: string) => readonly RestoredJob[]
@@ -608,6 +668,8 @@ export async function restoreSessionDocuments(options: RestoreSessionDocumentsOp
     if (!slot) break
     if (!slot.ok) { problems.push(slot.problem); continue }
     const restored = slot.document
+    if (restored.dirty && restored.file && options.changedOnDisk?.(restored.file.id))
+      problems.push(`${restored.file.name} has changed on disk. The restored unsaved text may be older. Review it before saving or reload the file from disk.`)
     const recoveryId = restored.dirty && resumeReloaded ? await resumeReloaded(index, restored).catch(() => undefined) : undefined
     if (cancelled?.()) break
     if (index === savedActiveIndex) activeIndex = documents.length

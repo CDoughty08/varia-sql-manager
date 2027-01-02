@@ -70,7 +70,8 @@ Open a Cross-Engine tab from Object Explorer's context menu (**New Cross-Engine 
   one `|>` stage of its own. A pipe inside a subquery, comment or string does not count.
   Varia checks every pipe operator, including those inside common table expressions, subqueries and
   `DECLARE` defaults. You can use `|> SET` to change a result column and `|> DROP` to leave one out.
-  Standalone `SET`, `DROP TABLE`, writes, `CALL`, unknown operators and extra statements are blocked.
+  Use `|> CALL sales.p()` to pass the preceding rows to a table function. Standalone procedure calls,
+  `SET` statements, `DROP TABLE`, writes, unknown operators and extra statements are blocked.
 - **Three-layer read-only guard.**
   1. **Live editor diagnostics:** Debounced (150 ms) allowlist scanning marks blocked statements (`INSERT`, `UPDATE`, `DELETE`, `MERGE`, `CREATE`, `ALTER`, `DROP`, `EXEC`, `SELECT INTO`, `OPENROWSET`, `OPENQUERY`, `OPENXML`, `NEXT VALUE FOR`, etc.) with red squiggles (`varia-cross-engine-guard`) and one summary strip along the bottom of each pane, so the first line never moves and the line being typed stays in view, offering **Next blocked** and **Open in SQL Server / BigQuery tab**.
   2. **Pre-execute refusal:** Pressing Execute with violations sends zero IPC, reveals the offending line, and logs a clickable `READ_ONLY_VIOLATION` entry in Messages.

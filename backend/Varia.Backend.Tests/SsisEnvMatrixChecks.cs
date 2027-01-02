@@ -162,6 +162,25 @@ internal static partial class SsisEnvMatrixChecks
         check(deployedOnly is { Sensitive: true, LocalDisplayValue: "[Sensitive]" },
             "a parameter that is sensitive only on the server is a sensitive row, its local value masked too");
 
+        var connection = new SsisEnvRemoteParam(30, "Load.dtsx", "CM.Output.ConnectionString", "String",
+            false, false, "Data Source=Reports;Initial Catalog=Warehouse", null, "V", false, null);
+        var remoteDefaults = Compare([], [connection, connection with { ParameterName = "CM.Output.Timeout",
+            DataType = "Int32", DesignDefaultValue = "30" }]);
+        check(remoteDefaults.Rows.All(r => !r.HasLocalDefinition && r.LocalDisplayValue is null)
+            && JsonSerializer.Serialize(remoteDefaults, json).Contains(connection.DesignDefaultValue!, StringComparison.Ordinal)
+            && JsonSerializer.Serialize(remoteDefaults, json).Contains("\"deployedDesignDefaultValue\":\"30\"", StringComparison.Ordinal),
+            "remote-only connection manager design defaults reach the matrix without becoming local design values");
+        foreach (var protectedDefaults in new[]
+        {
+            Compare([], [connection with { Sensitive = true, DesignDefaultValue = Secret }]),
+            Compare([Local("P", true)], [Remote("P", false, null) with { DesignDefaultValue = Secret }]),
+            Compare([], [connection with { DesignDefaultValue = $"Data Source=Reports;Password={Secret}" }]),
+            SsisEnvMatrixComparer.Compare("Fin", [], [connection with { DesignDefaultValue = Secret }], [],
+                [new("Fin", "Dev")], [], maskAllValues: true)
+        })
+            check(!JsonSerializer.Serialize(protectedDefaults, json).Contains(Secret, StringComparison.Ordinal),
+                "deployed defaults never disclose sensitive, locked or credential-bearing values");
+
         // Another parameter that uses the same variable must not show, or confirm through Matched, what the sensitive one hides.
         var shared = Compare(
             [Local("Secret", true), Local("Bound", false, value: Secret), Local("V", false, value: Secret)],
@@ -421,6 +440,27 @@ internal static partial class SsisEnvMatrixChecks
             && refusedGen.Refusals[4].Code == "UNSUPPORTED_DATA_TYPE",
             "sync generator explicitly refuses >4000-char strings, UInt64 > Int64.MaxValue, >38-digit decimals, UInt16, and Char");
 
+        var create = new SsisEnvSyncOperation(SsisEnvSyncOpKind.CreateVariable, "F", EnvironmentName: "E",
+            VariableName: "Timeout", DataType: "Int32", Value: "not an integer");
+        var bind = new SsisEnvSyncOperation(SsisEnvSyncOpKind.BindParameterToEnvVar, "F", ObjectType: 30,
+            ProjectName: "Etl", ObjectName: "Load.dtsx", ParameterName: "Timeout", ReferencedVariableName: "TIMEOUT");
+        var refusedBindings = SsisEnvSyncScriptGenerator.Generate([
+            create, bind, bind with { ObjectName = "Export.dtsx" },
+            create with { VariableName = "NoDefault", DataType = "String", Value = null },
+            create with { VariableName = "Empty", DataType = "String", Value = "" }
+        ]);
+        check(refusedBindings.OperationCount == 1 && refusedBindings.Refusals.Count == 4
+            && refusedBindings.Refusals.Count(r => r.Code == "CREATE_REQUIRED") == 2
+            && !refusedBindings.Script.Contains("set_object_parameter_value", StringComparison.Ordinal)
+            && refusedBindings.Script.Contains("Load.dtsx", StringComparison.Ordinal)
+            && refusedBindings.Script.Contains("Export.dtsx", StringComparison.Ordinal)
+            && refusedBindings.Script.Contains("CAST(N'' AS nvarchar(4000))", StringComparison.Ordinal),
+            "refused creates leave no executable bindings, name the skipped packages, and only an explicit empty String writes empty");
+        var placeholderBind = SsisEnvSyncScriptGenerator.Generate([create with { Sensitive = true }, bind]);
+        check(placeholderBind.SensitivePlaceholderCount == 1 && placeholderBind.Refusals.Single().Code == "CREATE_REQUIRED"
+            && !placeholderBind.Script.Contains("set_object_parameter_value", StringComparison.Ordinal),
+            "a commented write-only Create cannot leave an executable package binding");
+
         // Exactly 4000-char string succeeds!
         var exact4000 = SsisEnvSyncScriptGenerator.Generate(
         [
@@ -568,7 +608,7 @@ internal static partial class SsisEnvMatrixChecks
         check(applyValidationCode == "INVALID_PARAMS" && !applyValidationLeaked,
             "ApplySyncAsync validation redacts sensitive write-only values from INVALID_PARAMS errors");
 
-        foreach (var op in new[] { maskedCreate, maskedCreate with { Value = "" }, maskedCreate with { DataType = "Int32", Value = secretVal },
+        foreach (var op in new[] { maskedCreate, maskedCreate with { WriteOnly = false, Value = null }, maskedCreate with { Value = "" }, maskedCreate with { DataType = "Int32", Value = secretVal },
             maskedUpdate, maskedUpdate with { DataType = "Int32", Value = secretVal } })
         {
             var rejected = false;
@@ -580,7 +620,7 @@ internal static partial class SsisEnvMatrixChecks
             {
                 rejected = !ex.Message.Contains(secretVal, StringComparison.Ordinal);
             }
-            check(rejected, $"a public write-only {op.Kind} requires a fresh, valid value and never echoes rejected input");
+            check(rejected, $"a public {op.Kind} requires a supplied, valid value and never echoes rejected input");
         }
 
         var emptySensitive = maskedCreate with { Sensitive = true, WriteOnly = false, Value = "" };

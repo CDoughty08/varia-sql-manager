@@ -356,7 +356,7 @@ internal static class DataFlowNativeMetadata
         }
     }
 
-    public static void CompleteSource(DtsxPipelineComponent component)
+    public static void CompleteSource(DtsxPipelineComponent component, bool firstDescription = false)
     {
         if (component.ComponentClassId is not (Source or FlatSource) || !UsesReferences(component)
             || component.Outputs.FirstOrDefault(o => !o.IsErrorOut) is not { } primary) return;
@@ -400,18 +400,27 @@ internal static class DataFlowNativeMetadata
         if (flat)
         {
             // A flat file error row carries one raw line, not a copy of each parsed field.
-            if (error.OutputColumns.All(c => c.UnknownAttributes.ContainsKey("specialFlags")))
+            const string name = "Flat File Source Error Output Column";
+            var id = $"{error.RefId}.Columns[{name}]";
+            var lines = error.OutputColumns.Where(c => !c.UnknownAttributes.ContainsKey("specialFlags")).Take(2).ToArray();
+            DtsxPipelineColumn raw;
+            if (lines.Length == 0)
             {
-                const string name = "Flat File Source Error Output Column";
-                var id = $"{error.RefId}.Columns[{name}]";
-                var page = primary.OutputColumns.Select(c => c.CodePage).FirstOrDefault(cp => cp > 0);
-                var unicode = page is null && primary.OutputColumns.Any(c => c.DataType is "wstr" or "nText");
-                error.OutputColumns.Insert(0, new DtsxPipelineColumn
-                {
-                    Id = id, RefId = id, LineageId = id, Name = name, DataType = unicode ? "nText" : "text",
-                    CodePage = unicode ? null : page ?? 1252
-                });
+                raw = new DtsxPipelineColumn { Id = id, RefId = id, LineageId = id, Name = name };
+                error.OutputColumns.Insert(0, raw);
             }
+            // Saving before Refresh Metadata creates an ANSI placeholder. Only refine the
+            // untouched default on first description, keeping any references to its lineage.
+            else if (firstDescription && lines is [{
+                Name: name, DataType: "text", CodePage: 1252, CachedName: null, ExternalMetadataColumnId: null,
+                UsageType: null, Length: null, Precision: null, Scale: null, UnknownAttributes.Count: 0, UnknownElements.Count: 0
+            } saved] && saved.Id == id && saved.RefId == id && saved.LineageId == id)
+                raw = saved;
+            else return;
+            var page = primary.OutputColumns.Select(c => c.CodePage).FirstOrDefault(cp => cp > 0);
+            var unicode = page is null && primary.OutputColumns.Any(c => c.DataType is "wstr" or "nText");
+            raw.DataType = unicode ? "nText" : "text";
+            raw.CodePage = unicode ? null : page ?? 1252;
             return;
         }
         var flags = error.OutputColumns.Where(c => c.UnknownAttributes.GetValueOrDefault("specialFlags") is "1" or "2").ToList();

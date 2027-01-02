@@ -8,6 +8,7 @@ import type { ProviderId } from '../../shared/providers'
 import { bigQueryDefaults } from './bigquery-connect-form'
 import type { PendingQuery } from './services/connection-opening'
 import { optionsWith } from './services/connections'
+import type { QueryDocument } from './documents'
 
 /** Initial SQL and target database handed over by an SSIS Studio -> SQL Workbench bridge request. */
 export interface PendingBridgeSql {
@@ -48,6 +49,13 @@ export interface ConnectRequestTrigger {
   /** The engine a request without server details is for (F5 on a query tab, Activity Monitor): a closed dialog opens a
    *  new connection of that type, not the type History used last. An open dialog keeps its form. */
   readonly engine?: ProviderId
+}
+/** F5 can offer an unbound query's destination in Connect. Never choose a target, account or saved profile from a hint. */
+export function queryConnectHints(tab: QueryDocument | undefined, blank: ConnectionOptions): ProviderConnectionOptions | undefined {
+  if (!tab?.lastServer || tab.kind || tab.multiMode || tab.connectionId || tab.targetId) return
+  return tab.provider === 'bigquery'
+    ? { ...bigQueryDefaults(), project: tab.lastServer, dataset: tab.database }
+    : { ...blank, server: tab.lastServer, database: tab.database }
 }
 export type ConnectRequestPlan =
   | { readonly action: 'open'; readonly reconnecting?: string; readonly options: ProviderConnectionOptions; readonly engine?: ProviderId; readonly pendingExecute?: PendingQuery; readonly pendingMonitor: boolean; readonly pendingBridgeSql?: PendingBridgeSql; readonly keepFocus?: boolean; readonly stayInDocument?: boolean }

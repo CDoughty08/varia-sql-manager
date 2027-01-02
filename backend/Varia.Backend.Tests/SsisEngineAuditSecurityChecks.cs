@@ -259,35 +259,32 @@ internal static class SsisEngineAuditSecurityChecks
     {
         var executor = new SsisEngineExecutor();
 
-        // 1. Mixed AND/OR precedence constraints: (A && B) || C
-        // Case 1a: A succeeds, B fails, C succeeds -> Target MUST run (via OR group C)!
-        DtsxPackage BuildMixedPrecedencePkg(bool bSucceeds, bool cSucceeds) => new()
+        // SSIS takes the first LogicalAnd for the entire destination. Only B satisfies its edge.
+        foreach (var requireAll in new[] { true, false })
         {
-            ObjectName = "MixedPrecPkg",
-            DtsId = "{B1140001-0000-0000-0000-000000000001}",
-            Variables = { MakeVar("TargetRan", 11, false) },
-            Executables =
+            var mixed = new DtsxPackage
             {
-                MakeExprTask("A", "1 == 1"),
-                MakeExprTask("B", bSucceeds ? "1 == 1" : "1 / 0 == 0"),
-                MakeExprTask("C", cSucceeds ? "1 == 1" : "1 / 0 == 0"),
-                MakeExprTask("Target", "@[User::TargetRan] = TRUE"),
-            },
-            PrecedenceConstraints =
-            {
-                new DtsxPrecedenceConstraint { From = "Package\\A", To = "Package\\Target", Value = 0, LogicalAnd = true },
-                new DtsxPrecedenceConstraint { From = "Package\\B", To = "Package\\Target", Value = 0, LogicalAnd = true },
-                new DtsxPrecedenceConstraint { From = "Package\\C", To = "Package\\Target", Value = 0, LogicalAnd = false },
-            },
-        };
-
-        var orPassRes = await executor.ExecutePackageAsync(BuildMixedPrecedencePkg(bSucceeds: false, cSucceeds: true));
-        check(Equals(orPassRes.FinalVariables["User::TargetRan"], true),
-            "P1-14: Mixed AND/OR precedence runs target when OR branch succeeds even if an AND branch fails");
-
-        var bothFailRes = await executor.ExecutePackageAsync(BuildMixedPrecedencePkg(bSucceeds: false, cSucceeds: false));
-        check(Equals(bothFailRes.FinalVariables["User::TargetRan"], false),
-            "P1-14: Mixed AND/OR precedence skips target when neither full AND group nor OR branch is satisfied");
+                ObjectName = "MixedPrecPkg",
+                DtsId = "{B1140001-0000-0000-0000-000000000001}",
+                Variables = { MakeVar("TargetRan", 11, false) },
+                Executables =
+                {
+                    MakeExprTask("A", "1 == 1"),
+                    MakeExprTask("B", "1 == 1"),
+                    MakeExprTask("C", "1 == 1"),
+                    MakeExprTask("Target", "@[User::TargetRan] = TRUE"),
+                },
+                PrecedenceConstraints =
+                {
+                    new DtsxPrecedenceConstraint { From = @"Package\A", To = @"Package\Target", Value = 1, LogicalAnd = requireAll ? true : null },
+                    new DtsxPrecedenceConstraint { From = @"Package\B", To = @"Package\Target", Value = 0, LogicalAnd = !requireAll },
+                    new DtsxPrecedenceConstraint { From = @"Package\C", To = @"Package\Target", Value = 1, LogicalAnd = true },
+                }
+            };
+            var result = await executor.ExecutePackageAsync(mixed);
+            check(result.Succeeded && Equals(result.FinalVariables["User::TargetRan"], !requireAll),
+                $"The first incoming constraint sets LogicalAnd={requireAll} for the whole mixed join");
+        }
 
         // 2. FailParentOnFailure inside ForLoop aborts remaining iterations immediately!
         var loopPkg = new DtsxPackage

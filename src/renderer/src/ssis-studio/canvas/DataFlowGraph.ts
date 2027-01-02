@@ -19,7 +19,7 @@ import {
   type SsisDataFlowPropertyDto,
   type SsisDataFlowRole
 } from '../../../../shared/ssis-studio/dataflow'
-import { oleDbDestinationTarget, type OleDbDestinationTarget } from '../../../../shared/ssis-studio/editor-codecs'
+import { destinationColumnReferences, oleDbDestinationTarget, type OleDbDestinationTarget } from '../../../../shared/ssis-studio/editor-codecs'
 import { withDefaultsSetLater } from '../../../../shared/ssis-studio/properties'
 import type { SsisExtensionComponentView } from '../../../../shared/ssis-studio/extensions'
 import type { SsisCanvasLayoutDto, SsisExecutableDto, SsisLayoutSidecarDto, SsisNodeGeometryDto } from '../../../../shared/ssis-studio/graph'
@@ -1821,6 +1821,44 @@ export function withComponentRefId(c: SsisDataFlowComponentDto, newRefId: string
   return c.refId === newRefId ? c : { ...withRenamedReferences(c, refIdRenamer([[c.refId, newRefId]])), refId: newRefId }
 }
 
+/** Refresh reads the saved component. Only the described columns belong to the edit on screen. */
+export function withRefreshedColumns(current: SsisDataFlowComponentDto, saved: SsisDataFlowComponentDto): SsisDataFlowComponentDto {
+  const refreshed = withComponentRefId(saved, current.refId)
+  if (current.role === 'Destination') {
+    const input = current.inputDetails?.[0]
+    const incoming = refreshed.inputDetails?.[0]
+    if (!input || !incoming || input.id !== incoming.id)
+      throw new Error('The destination input has changed. Save the package and refresh again.')
+    const previous = destinationColumnReferences(input.externalMetadataColumns)
+    const references = destinationColumnReferences(incoming.externalMetadataColumns)
+    for (const column of input.inputColumns) {
+      const id = column.externalMetadataColumnId
+      if (!id || id === '0') continue
+      const before = previous.resolve(id), after = references.resolve(id)
+      // A removed exact mapping must not fall through to another column with a folded ID.
+      if (!after || (input.externalMetadataColumns.length && (!before
+        || (before.refId || before.id || before.name) !== (after.refId || after.id || after.name))))
+        throw new Error('A mapped destination column is missing. Review the mappings, save the package and refresh again.')
+    }
+    return { ...current, inputDetails: [{ ...input, externalMetadataColumns: incoming.externalMetadataColumns }] }
+  }
+
+  const outputs = refreshed.outputs.map(output => {
+    const live = current.outputs.find(o => o.id === output.id)
+    return live ? { ...live, columnCount: output.columnCount } : output
+  })
+  const outputDetails = refreshed.outputDetails?.map(output => {
+    const live = current.outputDetails?.find(o => o.id === output.id)
+    return live ? { ...live, outputColumns: output.outputColumns, externalMetadataColumns: output.externalMetadataColumns } : output
+  })
+  const columns = refreshed.columns.map(column => ({
+    ...column,
+    ...(column.componentId === saved.id ? { componentName: current.name } : {}),
+    ...(column.originComponentId === saved.id ? { originComponentName: current.name } : {})
+  }))
+  return { ...current, columns, outputs, ...(outputDetails ? { outputDetails } : {}) }
+}
+
 /** A component as `rekeyDataFlowModelForTaskRename` leaves it in the model. */
 export function rekeyDataFlowComponentForTaskRename(component: SsisDataFlowComponentDto, oldTaskRefId: string, newTaskRefId: string): SsisDataFlowComponentDto {
   return rekeyDataFlowModelForTaskRename({ components: [component], paths: [], layout: { nodes: {}, annotations: [] } }, oldTaskRefId, newTaskRefId).components[0]!
@@ -2322,7 +2360,13 @@ export function toPathEdits(paths: readonly SsisDataFlowPathDto[]): readonly Ssi
 /** One component through every snapshot of a history. Its id is not enough: a new component can get the id that a deleted or renamed one had. */
 interface ComponentIdentity {
   id: string
-  destinationTarget?: OleDbDestinationTarget
+  initialDestinationTarget?: OleDbDestinationTarget
+}
+
+export interface MetadataRefresh {
+  readonly component: SsisDataFlowComponentDto
+  readonly tableName: string
+  readonly sqlCommand: string
 }
 
 export type DataFlowComponentIdentity = Readonly<ComponentIdentity>
@@ -2330,6 +2374,7 @@ type ComponentIdentities = ReadonlyMap<string, ComponentIdentity>
 
 interface HistoryEntry {
   readonly model: DataFlowModelState
+  readonly refreshedTargets?: ReadonlyMap<DataFlowComponentIdentity, OleDbDestinationTarget>
   readonly logicalVersion: number
   readonly layoutVersion: number
 }
@@ -2365,7 +2410,7 @@ export class DataFlowHistory {
         const identity = from.get(comp.id) ?? this.newIdentity(comp.id)
         // Apply and Save retain existing external columns. Remember the target they came from even after a rename.
         if (comp.kind === 'OleDbDestination' && comp.inputDetails?.[0]?.externalMetadataColumns.length)
-          identity.destinationTarget ??= oleDbDestinationTarget(comp)
+          identity.initialDestinationTarget ??= oleDbDestinationTarget(comp)
         return [comp.id, identity]
       }))
       this.identitiesOf.set(components, found)
@@ -2399,9 +2444,15 @@ export class DataFlowHistory {
   get isLogicalDirty(): boolean { return this.logicalRevision !== this.savedLogicalVersion }
   get isLayoutDirty(): boolean { return this.layoutRevision !== this.savedLayoutVersion }
 
-  pushLogical(model: DataFlowModelState): void {
+  /** External columns belong to the last refresh in this snapshot, including through Apply and Save. */
+  destinationTargetOf(id: string): OleDbDestinationTarget | undefined {
+    const identity = this.identitiesIn(this.current).get(id)
+    return identity && (this.entries[this.index]!.refreshedTargets?.get(identity) ?? identity.initialDestinationTarget)
+  }
+
+  pushLogical(model: DataFlowModelState, refresh?: MetadataRefresh): void {
     const before = new Map(this.current.components.map(comp => [comp.id, comp]))
-    this.identify(model.components, this.identitiesIn(this.current))
+    const identities = this.identify(model.components, this.identitiesIn(this.current))
     const gained = new Map(model.components.filter(comp => {
       const earlier = before.get(comp.id)
       return earlier && earlier.properties !== comp.properties && withDefaultsSetLater(earlier, comp) !== earlier
@@ -2411,8 +2462,20 @@ export class DataFlowHistory {
       this.updateSnapshots(comp => gained.has(comp.id) ? withDefaultsSetLater(comp, gained.get(comp.id)!) : comp)
     }
     const cur = this.entries[this.index]!
+    let refreshedTargets = cur.refreshedTargets
+    if (refresh?.component.kind === 'OleDbDestination') {
+      const identity = identities.get(refresh.component.id)
+      // The refresh drawer can override the saved query or table without editing the component.
+      const saved = oleDbDestinationTarget(refresh.component)
+      if (identity) refreshedTargets = new Map(refreshedTargets).set(identity, {
+        ...saved,
+        openRowset: refresh.tableName.trim() || saved.openRowset,
+        sqlCommand: refresh.sqlCommand.trim() || saved.sqlCommand
+      })
+    }
     this.entries.push({
       model,
+      refreshedTargets,
       logicalVersion: ++this.nextLogical,
       layoutVersion: model.layout !== cur.model.layout ? ++this.nextLayout : cur.layoutVersion
     })
@@ -2435,6 +2498,7 @@ export class DataFlowHistory {
     this.entries = this.entries.slice(0, this.index + 1)
     this.entries.push({
       model,
+      refreshedTargets: cur.refreshedTargets,
       logicalVersion: cur.logicalVersion,
       layoutVersion: ++this.nextLayout
     })
