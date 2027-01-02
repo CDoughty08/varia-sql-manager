@@ -112,6 +112,7 @@ export interface SsisSaveConnectionManagerInput {
   readonly retainSameConnection: boolean
   /** Non-secret connection string; passwords route exclusively through write-only `ssisStudio.setSecret`. */
   readonly connectionString: string
+  readonly httpServerUserName?: string
   readonly clearPassword?: boolean
   readonly secretSlotOwnerId?: string
   readonly propertyExpressions: readonly SsisPropertyExpressionView[]
@@ -208,6 +209,7 @@ export interface BackendSsisConnectionDetailDto {
   readonly delayValidation: boolean
   readonly retainSameConnection: boolean
   readonly sanitizedConnectionString: string
+  readonly httpServerUserName?: string
   readonly hasPassword: boolean
   readonly secretSlotOwnerId: string
   readonly propertyExpressions: readonly SsisPropertyExpressionView[]
@@ -271,6 +273,7 @@ export interface SsisStudioConnectionMainMethods {
       readonly delayValidation: boolean
       readonly retainSameConnection: boolean
       readonly connectionString: string
+      readonly httpServerUserName?: string
       readonly clearPassword?: boolean
       readonly secretSlotOwnerId?: string
       readonly propertyExpressions: readonly SsisPropertyExpressionView[]
@@ -452,6 +455,21 @@ function quoteIfNeeded(value: string): string {
 /** Strips sensitive keys (Password, Pwd, AccessToken, etc.) from a semicolon-delimited SSIS connection string. */
 export function sanitizeSsisConnectionString(connectionString: string): { readonly sanitized: string; readonly hadSensitive: boolean } {
   if (!connectionString) return { sanitized: '', hadSensitive: false }
+  const trimmedUrl = connectionString.trim()
+  if (/^https?:\/\//i.test(trimmedUrl)) {
+    // A URL can contain path parameters and repeated semicolons. Do not
+    // reconstruct it as a provider keyword list or forward credentials.
+    try {
+      const url = new URL(trimmedUrl)
+      const secret = url.username || url.password || trimmedUrl.split(/[?&;#]/).some(part => {
+        const eq = part.indexOf('=')
+        return eq > 0 && /(?:password|pwd|passphrase|secret|secretkey|token|apikey|accesskey|accountkey|privatekey|sharedaccesssignature|^sig|^signature|^serviceaccountjson)$/i
+          .test(decodeURIComponent(part.slice(0, eq)).replace(/[^a-z0-9]/gi, ''))
+      })
+      if (!secret) return { sanitized: trimmedUrl, hadSensitive: false }
+    } catch { /* Malformed URL. The save handler will require a valid one. */ }
+    return { sanitized: '', hadSensitive: true }
+  }
   const kept: string[] = []
   let hadSensitive = false
   for (const seg of splitConnectionSegments(connectionString)) {
@@ -530,7 +548,7 @@ export function parseSsisConnectionFields(creationName: string, connectionString
   if (kind === 'flatfile' || kind === 'file') {
     return { filePath: trimmed }
   }
-  if (kind === 'http' && /^https?:\/\//i.test(trimmed) && !trimmed.includes(';')) {
+  if (kind === 'http' && /^https?:\/\//i.test(trimmed)) {
     return { url: trimmed }
   }
 
@@ -646,7 +664,6 @@ const sqlManagedKeys = new Set([
   'connect timeout', 'connection timeout', 'timeout'
 ])
 const oledbManagedKeys = new Set([...sqlManagedKeys, 'provider'])
-const httpManagedKeys = new Set(['serverurl', 'serverusername', 'timeout'])
 const smtpManagedKeys = new Set(['smtpserver', 'usewindowsauthentication', 'enablessl'])
 const excelManagedKeys = new Set(['provider', 'data source', 'server'])
 
@@ -666,15 +683,8 @@ export function buildSsisConnectionString(
   if (kind === 'flatfile' || kind === 'file') {
     return (fields.filePath ?? '').trim()
   }
-  if (kind === 'http') {
-    const { extras } = preservedExtraSegments(existingConnectionString, httpManagedKeys)
-    const parts: string[] = []
-    if (fields.url?.trim()) parts.push(`ServerURL=${quoteIfNeeded(fields.url.trim())}`)
-    if (fields.userId?.trim()) parts.push(`ServerUserName=${quoteIfNeeded(fields.userId.trim())}`)
-    if (fields.timeoutSeconds && fields.timeoutSeconds > 0) parts.push(`TimeOut=${Math.floor(fields.timeoutSeconds)}`)
-    parts.push(...extras)
-    return parts.length > 0 ? `${parts.join(';')};` : ''
-  }
+  // SSIS reads ConnectionString verbatim as the URL. The user name lives on HttpConnection.
+  if (kind === 'http') return fields.url?.trim() ?? ''
   if (kind === 'smtp') {
     const { extras } = preservedExtraSegments(existingConnectionString, smtpManagedKeys)
     const parts: string[] = []

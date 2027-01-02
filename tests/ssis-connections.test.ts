@@ -361,6 +361,43 @@ describe('Main-process SsisConnectionsService (Trust gate, Providers parity, Ssi
     return { service, backendRequest, hostTest, projectId }
   }
 
+  it('saves and reopens a native HTTP URL and user name through the editor and IPC', async () => {
+    const { service, backendRequest, projectId } = createHarness({ trusted: true, hostSupported: false })
+    const url = 'https://example.invalid/orders;;batch?item=1&part=2'
+    const user = 'fixtureUser'
+    const legacy = parseSsisConnectionFields('HTTP', 'ServerURL="https://example.invalid/previous?id=1";ServerUserName=legacy;')
+    expect(legacy).toMatchObject({ url: 'https://example.invalid/previous?id=1', userId: 'legacy' })
+    const onSave = vi.fn(async (_input: SsisSaveConnectionManagerInput) => {})
+    const host = mount(createElement(ConnectionManagerEditor, {
+      mode: 'edit', project: sampleProject, trusted: true, onSave, onTest: vi.fn(), onClose: () => {},
+      initialConnection: { ...sampleConnections[0]!, kind: 'http', creationName: 'HTTP', sanitizedConnectionString: url,
+        hasPassword: false, parsedFields: { url, userId: user }, retainSameConnection: false, propertyExpressions: [] }
+    }))
+    expect(host.querySelector<HTMLInputElement>('#ssis-cm-http-user')!.value).toBe(user)
+    await act(async () => { host.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })) })
+    const input = ssisSaveConnectionSchema.parse(onSave.mock.calls[0]![0])
+    expect(input).toMatchObject({ connectionString: url, httpServerUserName: user })
+    backendRequest.mockResolvedValueOnce({ connection: {
+      scope: 'project', dtsId: '{CCCC}', name: 'Web', creationName: 'HTTP', sanitizedConnectionString: url,
+      httpServerUserName: user, hasPassword: false, secretSlotOwnerId: 'proj:cccc', delayValidation: false,
+      retainSameConnection: false, propertyExpressions: []
+    } } as never)
+    const saved = await service.saveConnection({ ...input, projectId })
+    expect(backendRequest.mock.calls[0]![1]).toMatchObject({ connectionString: url, httpServerUserName: user })
+    expect(saved.parsedFields).toMatchObject({ url, userId: user })
+    expect(sanitizeSsisConnectionString('https://example.invalid/?access_token=fixture').sanitized).toBe('')
+    expect(sanitizeSsisConnectionString(' https://user:fixture@example.invalid/ ').sanitized).toBe('')
+    expect(sanitizeSsisConnectionString(' https://example.invalid/?sig=fixture ').sanitized).toBe('')
+  })
+
+  it('edits the native SMTP server without losing authentication, TLS or timeout', () => {
+    const native = 'SmtpServer=mail.example.invalid;UseWindowsAuthentication=True;EnableSsl=True;Timeout=25;'
+    const fields = parseSsisConnectionFields('SMTP', native)
+    expect(fields).toMatchObject({ smtpServer: 'mail.example.invalid', useWindowsAuth: true, enableSsl: true })
+    expect(buildSsisConnectionString('smtp', { ...fields, smtpServer: 'relay.example.invalid' }, native))
+      .toBe(native.replace('mail.example', 'relay.example'))
+  })
+
   it('refuses Test Connection in Restricted (Untrusted) Mode without touching backend or SsisHost', async () => {
     const { service, backendRequest, hostTest, projectId } = createHarness({ trusted: false, hostSupported: true })
     const result = await service.testConnection({
