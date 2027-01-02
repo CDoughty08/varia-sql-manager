@@ -60,6 +60,8 @@
 - BigQuery’s **TXN (?)** menu now offers **End Session** if BigQuery refuses to commit or roll back because the transaction already ended.
 - Recent Deadlocks now shows events for names containing `&` or `<`. If a report still cannot be read, you can inspect its XML.
 - Log File Viewer keeps reading SQL Server and Agent logs when a filter finds no matches. An empty archive no longer hides entries from other logs.
+- Log File Viewer shows **Filtering…** while it waits for SQL Server or Agent log entries that match a changed filter.
+- Deadlock graphs show the execution context ID (ECID) on cards and chips when parallel workers share a session ID.
 - Results honor SQL Server `_BIN2` when sorting, filtering and comparing text. Filters and comparisons distinguish values that differ by a soft hyphen or a zero-width space.
 - Binary sorts in Results and Column Profile use UTF-16 units for Unicode `_BIN2` text and the column’s code page for `varchar` under `_BIN` or `_BIN2`. Shorter values compare as if padded with spaces.
 - Results distinguishes `m2` from `m²` in `SQL_Latin1_General_CP1_CI_AS` varchar columns. On Windows, other ordinary SQL Server text uses Windows collation rules in sorting, selected-value filters, Compare and Column Profile. Compare explains when equality can differ and how to use **Exact text**.

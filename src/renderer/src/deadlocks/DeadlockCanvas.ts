@@ -454,7 +454,7 @@ export class DeadlockCanvas {
       const selected = placed.id === this.selectedId
 
       if (placed.kind === 'process') {
-        const proc = graph.processes[placed.index]
+        const proc = layout.processes[placed.index]
         if (!proc) continue
         const borderColor = selected ? colors.accent : proc.isVictim ? colors.victimBorder : colors.border
         const borderWidth = selected ? 2.5 : proc.isVictim ? 2 : 1.25
@@ -471,7 +471,6 @@ export class DeadlockCanvas {
           .fill({ color: proc.isVictim ? colors.victimBg : colors.headerBg })
 
         if (this.camera.scale >= 0.3) {
-          const spidTitle = proc.spid !== undefined ? `SPID ${proc.spid}` : proc.id
           const pillLabel = proc.isVictim ? 'VICTIM' : 'SURVIVOR'
           const glyphW = proc.isVictim ? victimGlyph.size + 4 : 0
           const pillW = Math.ceil(CanvasTextMetrics.measureText(pillLabel, this.pillStyle).width) + 12 + glyphW
@@ -489,7 +488,7 @@ export class DeadlockCanvas {
 
           putLabel(
             `p:${proc.id}:title`,
-            this.fitText(spidTitle, placed.width - pillW - 28, this.titleStyle),
+            this.fitText(proc.title, placed.width - pillW - 28, this.titleStyle),
             placed.x + 12,
             placed.y + 6,
             this.titleStyle,

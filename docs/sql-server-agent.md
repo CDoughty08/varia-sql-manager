@@ -1067,7 +1067,9 @@ apply is grayed and says why. The **Select logs** rail has a search, the jobs th
 error logs; at most `historyJobs` jobs may be checked unless all are. The filter bar has Window (24 h, Last 7 days,
 30 days or All), Outcome, a text filter, Step # and Clear. The window uses the server's clock from the same sample.
 **Filter Runs** matches job names, step names and messages. **Filter Logs** matches error log messages. When you
-check both jobs and error logs, **Filter Text** searches both. Each Message column takes the width the others leave
+check both jobs and error logs, **Filter Text** searches both. **Filtering…** means the viewer is still
+waiting for new error log rows. With both logs selected, the indicator stays until both have answered.
+Each Message column takes the width the others leave
 (`fillColumn` in `GridView.ts`), unless you size it. When no entries match, the viewer clears the message
 and keeps reading. An empty archive leaves the other checked logs visible.
 
