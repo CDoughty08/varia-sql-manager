@@ -773,7 +773,11 @@ internal sealed partial class SqlService
                 {
                     if (!script) session.Transaction = BigQueryService.Apply(startState, statement, jobFailed is not null);
                     else if (children is not null && listedAll)
-                        session.Transaction = children.Aggregate(startState, (state, child) => BigQueryService.Apply(state, child.StatementType, child.Error is not null || !child.Done));
+                    {
+                        // COMMIT followed by BEGIN in one script must restart the clock even if both endpoints are open.
+                        foreach (var child in children)
+                            session.Transaction = BigQueryService.Apply(session.Transaction, child.StatementType, child.Error is not null || !child.Done);
+                    }
                     else session.Transaction = BigQueryTransaction.Unknown;
                     // The temp tables its statements created or dropped, for the query bar's Session chip.
                     if (!script)

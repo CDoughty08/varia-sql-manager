@@ -55,7 +55,8 @@ public sealed record DataFlowOutputDetailEdit(
     int? ExclusionGroup = null,
     IReadOnlyList<DataFlowPropertyEdit>? Properties = null,
     IReadOnlyList<DataFlowColumnDetailEdit>? OutputColumns = null,
-    IReadOnlyList<DataFlowColumnDetailEdit>? ExternalMetadataColumns = null);
+    IReadOnlyList<DataFlowColumnDetailEdit>? ExternalMetadataColumns = null,
+    string? ErrorRowDisposition = null);
 
 public sealed record DataFlowComponentEdit(
     string Id,
@@ -695,6 +696,8 @@ public static class DataFlowPipelineEditor
 
     private static void ApplyDetailedComponentEdits(DtsxPipelineComponent component, DataFlowComponentEdit edit, bool preserveOmittedErrorOutputs)
     {
+        var lookup = DataFlowComponentCatalog.Classify(component).Kind == "Lookup";
+        var usedNoMatchOutput = lookup && DataFlowComponentCatalog.GetPropertyValue(component, "NoMatchBehavior") == "1";
         if (edit.Properties is not null)
         {
             ApplyComponentProperties(component, edit.Properties);
@@ -710,6 +713,30 @@ public static class DataFlowPipelineEditor
         if (edit.OutputDetails is not null)
         {
             ApplyOutputDetails(component, edit.OutputDetails, preserveOmittedErrorOutputs);
+        }
+        if (lookup) CompleteLookupDisposition(component, usedNoMatchOutput);
+    }
+
+    private static void CompleteLookupDisposition(DtsxPipelineComponent component, bool usedNoMatchOutput)
+    {
+        // Older editor saves put this on the input, which ManagedDTS rejects. The native
+        // Match output wins when both exist. Leave per-column dispositions untouched.
+        var legacy = component.Inputs.FirstOrDefault()?.ErrorRowDisposition;
+        foreach (var input in component.Inputs) input.ErrorRowDisposition = null;
+        var match = component.Outputs.FirstOrDefault(o => !o.IsErrorOut && o.Name.Equals("Lookup Match Output", StringComparison.OrdinalIgnoreCase))
+            ?? component.Outputs.FirstOrDefault(o => !o.IsErrorOut && !o.Name.Contains("No Match", StringComparison.OrdinalIgnoreCase));
+        if (match is null) return;
+        if (DataFlowComponentCatalog.GetPropertyValue(component, "NoMatchBehavior") == "1")
+        {
+            if (!usedNoMatchOutput)
+            {
+                match.UnknownAttributes.Remove("errorRowDisposition");
+                match.UnknownAttributes.Remove("errorOrTruncationOperation");
+            }
+        }
+        else if (!string.IsNullOrWhiteSpace(legacy) && match.UnknownAttributes.TryAdd("errorRowDisposition", legacy))
+        {
+            match.UnknownAttributes.TryAdd("errorOrTruncationOperation", "Lookup");
         }
     }
 
@@ -887,6 +914,12 @@ public static class DataFlowPipelineEditor
             target.IsErrorOut = item.IsErrorOut;
             if (item.SynchronousInputId is not null) target.SynchronousInputId = item.SynchronousInputId;
             if (item.ExclusionGroup is not null) target.ExclusionGroup = item.ExclusionGroup;
+            if (item.ErrorRowDisposition is not null)
+            {
+                if (!target.UnknownAttributes.ContainsKey("errorRowDisposition") && DataFlowComponentCatalog.Classify(component).Kind == "Lookup")
+                    target.UnknownAttributes.TryAdd("errorOrTruncationOperation", "Lookup");
+                target.UnknownAttributes["errorRowDisposition"] = item.ErrorRowDisposition;
+            }
             if (item.Properties is not null)
             {
                 MergeNestedPropertiesElement(target.UnknownElements, item.Properties);
