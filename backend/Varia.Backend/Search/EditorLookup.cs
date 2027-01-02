@@ -224,10 +224,15 @@ internal static class EditorLookup
                 else if (request.Details == true && !read.ChildrenLeftOut)
                 {
                     var schema = request.Path[1];
-                    var exists = schema == "*"
-                        ? lookup.Objects(db.Database, "*", request.Path[2]).Value.Count > 0 || lookup.Objects(db.Database, null, request.Path[2]).Value.Count > 0
-                        : lookup.Objects(db.Database, schema, request.Path[2]).Value.Count > 0;
-                    if (exists) Add(read, ObjectSearchService.ColdTiers(read, IndexLedgerTier.Children));
+                    var matches = lookup.Objects(db.Database, schema, request.Path[2]).Value;
+                    if (schema == "*" && matches.Count == 0) matches = lookup.Objects(db.Database, null, request.Path[2]).Value;
+                    if (matches.Count > 0) Add(read, ObjectSearchService.ColdTiers(read, IndexLedgerTier.Children));
+                    if (matches is [{ Kind: "synonym" } synonym])
+                    {
+                        lookup.ResolveSynonym(synonym, out var target);
+                        if (target?.Held is { } owner && !owner.ChildrenLeftOut)
+                            Add(owner, ObjectSearchService.ColdTiers(owner, IndexLedgerTier.Names | IndexLedgerTier.Children));
+                    }
                 }
             }
         }
@@ -356,9 +361,16 @@ internal static class EditorLookup
                     return new(IsLoading(db, needChildren: false) ? "loading" : State(db.State), earlyPath, [], false, Skip: db.Skip?.Code);
                 }
                 var entry = summary.Object;
+                // Preserve the synonym's own request path and identity. Only its column list
+                // comes from the base, subject to the same visibility and truncation checks.
+                LookupDatabase? target = null;
+                if (request.Details == true && summary.SingleMatch && entry.Kind == "synonym"
+                    && lookup.ResolveSynonym(entry, out target) is { } owner)
+                    summary = summary with { Columns = lookup.Columns(owner) };
                 var resolvedSchema = entry.Schema is { Length: > 0 } s ? s : path[1];
                 var resolvedPath = new List<string> { summary.Database.Database, resolvedSchema, entry.Name };
-                var detailed = !summary.Database.Gaps.HasFlag(LookupGaps.ChildrenLeftOut);
+                var detailed = !summary.Database.Gaps.HasFlag(LookupGaps.ChildrenLeftOut)
+                    && (target is null || !target.NamesCold && !target.ChildrenCold && !target.Gaps.HasFlag(LookupGaps.ChildrenLeftOut));
                 var signature = SqlSignature(summary);
                 // Show the existing HIDDEN and COLUMN_SET markers, but do not treat an unmarked
                 // column as visible unless the complete object has both catalog facts for each column.
@@ -373,7 +385,8 @@ internal static class EditorLookup
                     Signature: signature is null ? null : ClipDetail(signature), Modified: entry.Table.Modified(entry.At),
                     Ambiguous: summary.Ambiguous ? true : null, StarVisibilityKnown: visibility ? true : null,
                     RequestPath: echo ? [.. path] : null);
-                var answerState = IsLoading(summary.Database, needChildren: request.Details == true) ? "loading" : State(summary.Database.State);
+                var answerState = IsLoading(summary.Database, needChildren: request.Details == true)
+                    || target is not null && IsLoading(target, needChildren: true) ? "loading" : State(summary.Database.State);
                 var baseOverhead = AnswerOverheadBytes(resolvedPath, summary.Database.Skip?.Code);
                 var availableForObject = Math.Max(0, bytesLeft - reserveForLater - baseOverhead);
                 if (ObjectBytes(shown) > availableForObject)

@@ -483,7 +483,7 @@ internal static class TsqlCompletionService
         }
     }
 
-    private static readonly IReadOnlySet<string> ProcedureKinds = new HashSet<string>(StringComparer.Ordinal) { "procedure" };
+    private static readonly IReadOnlySet<string> ProcedureKinds = new HashSet<string>(StringComparer.Ordinal) { "procedure", "synonym" };
 
     private static void EmitProcedureParameters(TsqlExecArguments args, string? activeDb, IndexLookup lookup, AddItem add, ref bool incomplete)
     {
@@ -493,9 +493,20 @@ internal static class TsqlCompletionService
         var found = lookup.Objects(database, name.Schema, name.Name, ProcedureKinds);
         var db = found.Database;
         if (db.State == LookupState.Building || db.NamesCold || db.ChildrenCold || db.Gaps.HasFlag(LookupGaps.ChildrenLeftOut)) incomplete = true;
-        if (db.State is LookupState.Skipped or LookupState.Absent || found.Value.Count != 1) return;
+        if (db.State is LookupState.Skipped or LookupState.Absent || found.Value.Count == 0) return;
+        var matches = found.Value;
+        if (matches.Count > 1 && name.Schema is null)
+            matches = matches.Where(item => CollationComparer(db).Equals(item.Schema, "dbo")).ToArray();
+        if (matches.Count != 1) return;
+        var procedure = matches[0];
+        if (procedure.Kind == "synonym")
+        {
+            if (lookup.ResolveSynonym(procedure, out _, procedure: true) is not { } target) { incomplete = true; return; }
+            procedure = target;
+            db = lookup.Database(target.Database);
+        }
         var named = new HashSet<string>(args.Named, CollationComparer(db));
-        foreach (var p in lookup.Parameters(found.Value[0]).Skip(args.Positional))
+        foreach (var p in lookup.Parameters(procedure).Skip(args.Positional))
         {
             if (!p.Name.StartsWith('@') || named.Contains(p.Name)) continue;
             var detail = p.Type is { } type ? $"Parameter · {type.TypeText}" : "Parameter";
@@ -616,14 +627,29 @@ internal static class TsqlCompletionService
 
     private static void EmitObjectCompletions(TsqlCompletionContext ctx, IndexLookup? lookup, AddItem add, ref bool incomplete, CancellationToken cancellationToken)
     {
-        if (!SchemaOnly(ctx.ObjectHint)) EmitLocalObjects(ctx, lookup, add);
+        if (ctx.ObjectHint is TsqlObjectHint.TableDdl or TsqlObjectHint.TableOrViewDdl) EmitTempTables(ctx, add);
+        else if (!SchemaOnly(ctx.ObjectHint)) EmitLocalObjects(ctx, lookup, add);
+        if (ctx.ObjectHint == TsqlObjectHint.TableSource)
+        {
+            EmitBuiltIns(add, table: true);
+            if (ctx.InTrigger)
+                foreach (var name in new[] { "inserted", "deleted" })
+                    add(name, 7, "Trigger table", null, name, name, $"10:{name}", priority: 10);
+        }
         if (lookup is null) return;
         EmitIndexedObjects(ctx, lookup, add, ref incomplete, cancellationToken);
     }
 
     private static bool SchemaOnly(TsqlObjectHint hint) =>
         hint is TsqlObjectHint.ProcedureDdl or TsqlObjectHint.View or TsqlObjectHint.Function
-            or TsqlObjectHint.Trigger or TsqlObjectHint.Grantable or TsqlObjectHint.DataType;
+            or TsqlObjectHint.Trigger or TsqlObjectHint.Grantable or TsqlObjectHint.DataType or TsqlObjectHint.TableDdl
+            or TsqlObjectHint.TableOrViewDdl or TsqlObjectHint.Synonym or TsqlObjectHint.Sequence or TsqlObjectHint.SynonymBase or TsqlObjectHint.Any;
+
+    private static void EmitTempTables(TsqlCompletionContext ctx, AddItem add)
+    {
+        foreach (var temp in ctx.TempTables.Values)
+            add(temp.Name, 7, temp.Name.StartsWith("##", StringComparison.Ordinal) ? "Global temporary table" : "Temporary table", null, temp.Name, temp.Name, $"12:{temp.Name}", priority: 12);
+    }
 
     private static void EmitLocalObjects(TsqlCompletionContext ctx, IndexLookup? lookup, AddItem add)
     {
@@ -632,8 +658,7 @@ internal static class TsqlCompletionService
             add(cte.Name, 7, "CTE", null, cte.Name, cte.Name, $"10:{cte.Name}", priority: 10);
 
         // 2. Script-local #temp / ##global_temp tables
-        foreach (var temp in ctx.TempTables.Values)
-            add(temp.Name, 7, temp.Name.StartsWith("##", StringComparison.Ordinal) ? "Global temporary table" : "Temporary table", null, temp.Name, temp.Name, $"12:{temp.Name}", priority: 12);
+        EmitTempTables(ctx, add);
 
         // 3. Batch-local @table variables (excluding scalar UDTs that do not resolve to a tableType)
         foreach (var tv in ctx.TableVariables.Values)
@@ -962,16 +987,19 @@ internal static class TsqlCompletionService
         foreach (var v in ctx.ScalarVariables.Values)
             add(v.Name, 6, v.TypeText ?? "Local variable", null, v.Name, v.Name, $"35:{v.Name}", priority: 35);
 
-        // 5. Built-in T-SQL functions.
+        EmitBuiltIns(add, table: false);
+        EmitKeywords(TsqlCatalog.ExpressionKeywords, add);
+    }
+
+    private static void EmitBuiltIns(AddItem add, bool table)
+    {
         for (var i = 0; i < TsqlCatalog.BuiltInFunctions.Count; i++)
         {
             var fn = TsqlCatalog.BuiltInFunctions[i];
+            if ((fn.ReturnType == "table") != table) continue;
             var doc = fn.Summary + (fn.Signatures.Length > 0 ? "\n\n" + string.Join("\n", fn.Signatures) : "");
             add(fn.Name, 3, $"Function · {fn.ReturnType}", doc, fn.Name, fn.Name, $"6{i:D3}:{fn.Name}", priority: 60);
         }
-
-        // 6. Expression keywords.
-        EmitKeywords(TsqlCatalog.ExpressionKeywords, add);
     }
 
     private static void EmitSourceColumns(
@@ -1027,7 +1055,7 @@ internal static class TsqlCompletionService
             if (building) incomplete = true;
             if (obj is { Kind: "synonym" } synonym)
             {
-                obj = ResolveSynonym(synonym, lookup);
+                obj = lookup.ResolveSynonym(synonym, out _);
                 if (obj is null) incomplete = true;
             }
             if (obj is { } found)
@@ -1108,22 +1136,6 @@ internal static class TsqlCompletionService
         }
 
         return (result, incomplete, catalogObj);
-    }
-
-    private static LookupObject? ResolveSynonym(LookupObject synonym, IndexLookup lookup)
-    {
-        if (lookup.Database(synonym.Database).State is not (LookupState.Ready or LookupState.Partial)
-            || lookup.SynonymTarget(synonym) is not { } path || TsqlScopeReader.SynonymName(path) is not { } target) return null;
-        // Never fall back to a different database or pick a schema by preference. SQL Server
-        // does not support chaining synonyms, so following a single hop also rules out cycles.
-        var answer = lookup.Objects(target.Database ?? synonym.Database, target.Schema, target.Name, QueryableKinds);
-        if (answer.Database.State is not (LookupState.Ready or LookupState.Partial)
-            || !answer.Database.NamesCold && answer.Value.Count != 1) return null;
-        lookup.NeedColumns(answer.Database);
-        if (answer.Database.NamesCold || answer.Database.ChildrenCold) return null;
-        var found = answer.Value[0];
-        return found.Kind is "table" or "view" || found is { Kind: "function", Subtype: "inline" or "tableValued" or "clrTableValued" }
-            ? found : null;
     }
 
     internal static LookupObject? ResolveCatalogObjectForSource(
@@ -1211,13 +1223,18 @@ internal static class TsqlCompletionService
     private static bool MatchesObjectKind(string kind, string? subtype, TsqlObjectHint hint) => hint switch
     {
         TsqlObjectHint.Procedure or TsqlObjectHint.ProcedureDdl => kind == "procedure",
+        TsqlObjectHint.TableDdl => kind == "table",
+        TsqlObjectHint.TableOrViewDdl => kind is "table" or "view",
+        TsqlObjectHint.Sequence => kind == "sequence",
+        TsqlObjectHint.Synonym => kind == "synonym",
+        TsqlObjectHint.SynonymBase => kind is "table" or "view" or "procedure" or "function",
         TsqlObjectHint.View => kind == "view",
         TsqlObjectHint.Function => kind == "function",
         TsqlObjectHint.Trigger => kind == "trigger",
         TsqlObjectHint.Grantable => kind is "table" or "view" or "procedure" or "function" or "synonym" or "sequence" or "rule" or "default",
         TsqlObjectHint.DataType => kind is "type" or "tableType",
         TsqlObjectHint.TableValuedFunction => kind == "function" && subtype is "inline" or "tableValued" or "clrTableValued",
-        TsqlObjectHint.TableOrView => kind is "table" or "view" or "synonym" || (kind == "function" && subtype is "inline" or "tableValued" or "clrTableValued"),
+        TsqlObjectHint.TableOrView or TsqlObjectHint.TableSource => kind is "table" or "view" or "synonym" || (kind == "function" && subtype is "inline" or "tableValued" or "clrTableValued"),
         _ => kind is "table" or "view" or "procedure" or "function" or "synonym" or "sequence" or "tableType"
     };
 
