@@ -158,6 +158,10 @@ Double-clicking a task, precedence constraint, or Data Flow component (or clicki
 
 ## Properties Pane
 
+When two packages are side by side, **Properties** follows the selection in the active tab unless you pin the pane.
+The object list includes the inspected package's connections and shared project connections. On Overview, each
+package connection in the Connection Managers tray shows the package name so you can tell matching names apart.
+
 The docked **Properties** pane inspects and edits properties across projects, packages, executables, precedence constraints, event handlers, Data Flow components and paths, and connection managers through one shared property grid:
 
 - **Docking & Data Flow coexistence:** Open or focus it anytime with **F4**, **Alt+Enter** (outside Monaco and text inputs), the toolbar **Properties** toggle, **Window › Properties**, or the **Properties** item in Solution Explorer and canvas context menus. On Data Flow tabs, **Properties** and **Column Lineage** share the right dock as tabs (**Window › Column Lineage**). Opening a Data Flow brings Column Lineage to the front while the keyboard goes to the Data Flow's canvas, and leaving it brings back the tab that was there, unless you have chosen one yourself. Choosing a column on the canvas also brings Column Lineage up just for that visit. The two can be dragged apart, split side by side, or popped out into separate OS windows. Both follow the last selection in any window: Column Lineage always names its package, and Properties names it when it is not the package in front (for example *LoadSales.dtsx, in another window*). In a narrow Properties tab that name is an icon with a tooltip.

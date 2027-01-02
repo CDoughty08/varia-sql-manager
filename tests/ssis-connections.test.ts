@@ -589,6 +589,9 @@ describe('Calm Pro Connection Managers UI & cross-workspace SQL Workbench bridge
       onOpenInSqlWorkbench: onOpenWorkbench
     }))
     expect(trayHost.textContent).toContain('DW_Prod')
+    const tile = trayHost.querySelector('[data-connection-scope="package"]')!
+    expect(tile.querySelector('.ssis-conn-tile-sub')!.textContent).toContain('GlMonthlyClose.dtsx')
+    expect(tile.querySelector('.ssis-conn-tile-name')!.getAttribute('aria-label')).toContain('GlMonthlyClose.dtsx')
     expect(trayHost.textContent).toContain('SQL Workbench')
     expect(trayHost.textContent).not.toContain('→')
     expect(trayHost.querySelector('.codicon-arrow-right')).not.toBeNull()

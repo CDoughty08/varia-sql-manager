@@ -35,6 +35,8 @@
 - Search Objects checks the database and repeats your search when another connection with the same SQL Server login updates the saved index. Columns, indexes and statistics no longer disappear from the older connection’s results.
 - Connect points to **Server Name** before loading databases, testing, saving or connecting when a SQL Server name is missing.
 - SSIS Studio opens **Properties** on the right with your first solution or package, even if you restarted from the Start Page. It respects your saved layout.
+- SSIS Studio keeps other packages' connections out of the Properties list. Overview shows which package owns each connection.
+- With SSIS packages side by side, switching tabs now updates **Properties** to the active package's selection unless you pinned the pane.
 - Renaming a database in Object Explorer keeps Table Designer and Table Properties edits attached to the new name and updates the database filter in Search Objects.
 - SSIS Studio now uses the SQL Server password you entered for a connection or saved in an encrypted project when you run or validate a package.
 - In SSIS Studio, **Find All References** highlights the variable name and leaves unrelated task text unmarked.
