@@ -144,6 +144,7 @@
 - **Sensitive values shown in the Environment Matrix:** SSIS Studio showed the plain value of an environment variable when the parameter was sensitive only on the server, and the filter could find one that the matrix had masked. The value is now masked, there and in the preview in `Project.params`, when the variable, the local parameter or the deployed parameter is sensitive.
 - **Plain parameters showing a sensitive parameter's value:** In Execute Package, a parameter bound to the same environment variable as a sensitive one showed the variable's value. The value is now masked for both.
 - **Queued changes in the Environment Matrix** follow the matrix when it reloads. A change that no longer does what you queued leaves the queue instead of writing an outdated value.
+- **Select Syncable** in Environment Matrix uses deployed connection manager defaults and skips cells without values. Shared variables are created once, Apply names the packages, and generated scripts omit bindings when the variable cannot be created.
 - **SSIS Studio** keeps your solutions, pinned tabs and split editor groups if you close or reload Varia while they are reopening.
 - Closing Varia with Options or About open no longer interrupts shutdown with a JavaScript error box.
 - Closing the Options window while typing in a field no longer logs a focus error.

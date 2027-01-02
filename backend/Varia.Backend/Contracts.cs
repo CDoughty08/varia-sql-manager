@@ -3678,7 +3678,8 @@ internal sealed record SsisStudioEnvMatrixRowDto(
     string? LocalDisplayValue,
     string? ReferencedVariableName,
     string? RemoteValueType,
-    List<SsisStudioEnvMatrixCellDto> Cells);
+    List<SsisStudioEnvMatrixCellDto> Cells,
+    string? DeployedDesignDefaultValue = null);
 internal sealed record SsisStudioEnvMatrixSummaryDto(
     int TotalParameterRows,
     int TotalOrphanRows,
