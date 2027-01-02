@@ -27,11 +27,16 @@ export function appendDocumentWords(monaco: typeof Monaco, suggestions: Monaco.l
   const prefix = word.word.slice(0, position.column - word.startColumn).toLowerCase()
   const insert = { startLineNumber: position.lineNumber, endLineNumber: position.lineNumber, startColumn: word.startColumn, endColumn: position.column }
   const range = { insert, replace: { ...insert, endColumn: word.endColumn } }
+  // Monaco scores case and prefix before sortText. A plain word such as "selected" would
+  // outrank SELECT for "sel". Both providers recheck as the prefix grows, including cache hits.
   const seen = new Set([word.word.toLowerCase()])
   for (const suggestion of suggestions) {
     const label = typeof suggestion.label === 'string' ? suggestion.label : suggestion.label.label
-    seen.add(label.replace(/^[["`]|[\]"`]$/g, '').toLowerCase())
-    if (suggestion.filterText) seen.add(suggestion.filterText.toLowerCase())
+    const name = label.replace(/^[["`]|[\]"`]$/g, '').toLowerCase()
+    const filter = suggestion.filterText?.toLowerCase()
+    if (name.startsWith(prefix) || filter?.startsWith(prefix)) return
+    seen.add(name)
+    if (filter) seen.add(filter)
   }
   let count = 0
   const collect = (source: string) => {

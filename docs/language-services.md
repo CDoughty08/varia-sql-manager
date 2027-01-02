@@ -544,7 +544,9 @@ change the highlight style. Escape, **Clear Column Trace** or an edit clears a p
   name with right-aligned kind/type metadata. To include plain words alongside IntelliSense, go to **Tools › Options ›
   Text Editor › Monaco Advanced › Document Word Suggestions**. The default is **Off**. Choose **Current query** to match
   the prefix you type against words in this script, including comments and strings. **Open queries** also checks other
-  queries in the same language. Matching runs locally, even when disconnected. Each list adds up to 100 words, each at
+  queries in the same language. When a SQL or GoogleSQL suggestion starts with the typed prefix, Varia leaves
+  plain words out so that a word from a comment cannot displace the keyword, column or table. Keep typing to see
+  words once the prefix no longer matches. Matching runs locally, even when disconnected. Each list adds up to 100 words, each at
   most 128 characters. Other queries share a 250,000-character budget and scripts too large to fit are skipped.
   Accept suggestions with **Tab**, **Enter** or click. In a list that opened as
   you typed, Enter starts a new line instead when accepting would not just finish the word you are typing:
@@ -677,10 +679,14 @@ change the highlight style. Escape, **Clear Column Trace** or an edit clears a p
   nothing matches, instead of keeping the last matches.
 - A table created after the query's metadata was loaded is not suggested until **Refresh Local Cache** (below).
 - **Existing object names.** After `DROP`, `ALTER` or `CREATE OR ALTER`, suggestions for procedures, views,
-  functions and triggers match the requested kind. For example, `DROP PROCEDURE sales.` lists procedures in
-  `sales`. After `GRANT`, `DENY` or `REVOKE … ON`, the list includes grantable objects in the named schema.
+  functions, triggers, tables, sequences, types and synonyms match the requested kind. For example,
+  `DROP TABLE IF EXISTS sales.` lists tables in `sales` and `NEXT VALUE FOR sales.` lists sequences.
+  Index and trigger targets offer tables and views. After `GRANT`, `DENY` or `REVOKE … ON`, the list includes
+  grantable objects in the named schema.
 - **Procedure calls and types.** Type `@` at the start of an `EXEC` argument to list the procedure's remaining
-  parameters before variables and globals. A schema in a type position, such as `DECLARE @i sales.`, offers
+  parameters before variables and globals. This works through an indexed procedure synonym. For a name in several
+  schemas, completion prefers the procedure in `dbo` unless you type a schema.
+  A schema in a type position, such as `DECLARE @i sales.`, offers
   indexed user-defined types, including alias types and table types.
 - **Columns, scope & script-local objects.** Columns rank ahead of general suggestions of equal match quality. In-process
   `ScriptDom` (`TsqlScopeReader`) resolves `FROM` / `JOIN` / `CROSS APPLY` / `OUTER APPLY` / `PIVOT` / `UNPIVOT` /
@@ -691,8 +697,16 @@ change the highlight style. Escape, **Clear Column Trace** or an edit clears a p
   collation case rules including case-sensitive and Turkish/Azeri dotted-I collations, plus `sys` and
   `INFORMATION_SCHEMA` resource objects). Aliased and multi-source unqualified columns carry their source qualifier
   (`t.[high]`, `b.[high]`; `hi` matches both), and `t.` returns only that source's columns.
-  For a synonym, columns come from its target when the index can identify one accessible table, view or
-  table-valued function on this server. Varia does not follow linked servers or chains of synonyms.
+  Completion, column hover and procedure arguments accept `database..object`. Query hints use the current
+  database's known default schema or a unique indexed `dbo` object when the default is unknown.
+  For a synonym, completion and **Expand \*** use columns from one accessible indexed table, view or
+  table-valued function on this server, including a target named `database..object`. Expansion still needs
+  verified column visibility. Varia does not follow linked servers or chains of synonyms.
+- **Table and column positions.** Index keys, included columns, filtered indexes, statistics, foreign keys,
+  `REFERENCES`, `ALTER COLUMN` and `DROP COLUMN` use the named table's columns. Trigger code offers
+  `inserted`, `deleted` and the target columns for `UPDATE()`. A `MERGE` insert list uses the target.
+  `FROM t WITH (` lists table hints. Table-valued built-ins such as `STRING_SPLIT`, `OPENJSON` and
+  `GENERATE_SERIES` appear at table source positions after `FROM`, `JOIN` and `APPLY`.
 - **FK-aware `JOIN … ON` & cross-DB fuzzy `FROM` jump.** Inside `JOIN … ON |`, `IndexLookup` foreign keys (outgoing,
   incoming, and multi-column composite FKs) suggest the join predicate (`o.[CustomerId] = c.[Id]`) ranked **#1** ahead of
   individual columns. Typing 2+ characters at an unqualified `FROM` / `JOIN` site performs a bounded cross-schema and

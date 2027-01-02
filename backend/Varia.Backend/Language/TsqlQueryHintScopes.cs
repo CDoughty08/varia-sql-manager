@@ -304,6 +304,8 @@ internal sealed partial class TsqlQueryHints
                     continue;
                 case NamedTableReference table:
                     var path = table.SchemaObject.Identifiers.Select(part => part?.Value ?? "").ToArray();
+                    if (path is [_, "", _] && catalog?.Schema(database, table.SchemaObject) is { } schema)
+                        path[1] = schema;
                     if (path.Length is < 1 or > 4 || path.Any(part => !Safe(part))) return null;
                     var key = Key(path[^1]);
                     if (path.Length == 1 && ctes.TryGetValue(key, out var cte))

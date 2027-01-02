@@ -22,6 +22,12 @@
 - BigQuery connections show the exact saved **Maximum Bytes Billed** limit, including fractions of a MiB.
 - SQL Server IntelliSense now suggests the right kind of procedure, view, function or trigger for `DROP`, `ALTER` and `CREATE OR ALTER`, and lists grantable objects after `ON` in permission statements.
 - SQL Server IntelliSense lists unused `EXEC` parameters first, offers columns through synonyms with indexed targets, and suggests user-defined types after a schema name.
+- SQL Server IntelliSense now suggests the right object kind in more statements, including `DROP TABLE IF EXISTS`, `CREATE INDEX … ON` and `NEXT VALUE FOR`.
+- SQL Server column suggestions, hover, `EXEC` parameters and query hints now understand `database..object` when the schema is omitted.
+- Words from comments and open queries no longer displace SQL or GoogleSQL suggestions that start with the same text.
+- SQL Server suggests columns for indexes, keys, statistics, trigger code and `MERGE` insert lists. A table’s `WITH (` offers table hints.
+- **Expand \*** and `EXEC` now follow indexed SQL Server synonyms. Unqualified procedure calls prefer `dbo` when several schemas match.
+- Built-in SQL Server functions that return a table now appear after `FROM`, `JOIN` and `APPLY` and stay out of scalar expressions.
 - When a database action closes a SQL Server session, the query tab clears its session number and transaction indicator and explains the closure in Messages.
 - Recent Deadlocks now shows events for names containing `&` or `<`. If a report still cannot be read, you can inspect its XML.
 - Log File Viewer keeps reading SQL Server and Agent logs when a filter finds no matches. An empty archive no longer hides entries from other logs.
