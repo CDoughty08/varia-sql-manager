@@ -294,6 +294,12 @@ public static class SsisExpressionEngine
         public SsisValue? Evaluate(SsisExprNode node)
         {
             if (!ConsumeStep(node)) return null;
+            if (node is SsisWideNumericNode)
+            {
+                AddError(SsisExpressionDiagnosticCodes.ArithmeticOverflow,
+                    "Local .NET can only cast this 39-digit literal directly to text. Use Windows SSIS for calculations.", node);
+                return null;
+            }
 
             return node switch
             {
@@ -493,6 +499,9 @@ public static class SsisExpressionEngine
 
         private SsisValue? EvaluateCast(SsisCastNode node)
         {
+            if (node.Operand is SsisWideNumericNode wide && node.TargetType.IsString)
+                return ConsumeStep(wide) ? CastValue(SsisValue.FromString(wide.Text), node.TargetType, node) : null;
+
             var operand = Evaluate(node.Operand);
             if (operand is null) return null;
             return CastValue(operand.Value, node.TargetType, node);
@@ -508,188 +517,18 @@ public static class SsisExpressionEngine
                 return null;
             }
 
-            if (cond.Value.IsNull)
-            {
-                // Condition is NULL -> infer branch types statically without eagerly evaluating runtime
-                // operations (e.g. 1/0, out-of-range substring, side effects) on unevaluated branches.
-                var trueType = InferStaticType(node.WhenTrue);
-                if (trueType is null) return null;
-                var falseType = InferStaticType(node.WhenFalse);
-                if (falseType is null) return null;
-
-                var commonType = ResolveConditionalBranchType(trueType.Value, falseType.Value, node);
-                if (commonType is null) return null;
-                return SsisValue.Null(commonType.Value);
-            }
-
-            return (bool)cond.Value.RawValue!
-                ? Evaluate(node.WhenTrue)
-                : Evaluate(node.WhenFalse);
-        }
-
-        private SsisDataType? InferStaticType(SsisExprNode node)
-        {
-            if (!ConsumeStep(node)) return null;
-
-            switch (node)
-            {
-                case SsisLiteralNode lit:
-                    return lit.Value.DataType;
-
-                case SsisVariableRefNode varRef:
-                    if (!context.TryResolve(varRef.Namespace, varRef.Name, varRef.IsColumn, out var binding) || binding is null)
-                    {
-                        AddError(
-                            SsisExpressionDiagnosticCodes.UnresolvedReference,
-                            varRef.IsColumn
-                                ? $"Column '{varRef.RawToken}' was not found in the current scope. Provide a test override value to preview."
-                                : $"Variable or parameter '{varRef.RawToken}' was not found in the current scope.",
-                            varRef);
-                        return null;
-                    }
-                    return binding.Value.DataType;
-
-                case SsisLineageRefNode linRef:
-                    if (!context.TryResolveLineage(linRef.LineageId, out var linBinding) || linBinding is null)
-                    {
-                        AddError(
-                            SsisExpressionDiagnosticCodes.UnresolvedReference,
-                            $"Lineage column '{linRef.RawToken}' was not found in the current Data Flow scope.",
-                            linRef);
-                        return null;
-                    }
-                    return linBinding.Value.DataType;
-
-                case SsisCastNode cast:
-                    return cast.TargetType;
-
-                case SsisUnaryNode unary:
-                    if (unary.Operator == "!") return SsisDataType.Bool;
-                    return InferStaticType(unary.Operand);
-
-                case SsisBinaryNode bin:
-                {
-                    if (bin.Operator is "==" or "!=" or "<" or "<=" or ">" or ">=" or "&&" or "||")
-                    {
-                        return SsisDataType.Bool;
-                    }
-                    var leftType = InferStaticType(bin.Left);
-                    if (leftType is null) return null;
-                    var rightType = InferStaticType(bin.Right);
-                    if (rightType is null) return null;
-                    if (bin.Operator == "+" && leftType.Value.IsString && rightType.Value.IsString)
-                    {
-                        var maxLen = Math.Max(leftType.Value.Length ?? 4000, rightType.Value.Length ?? 4000);
-                        return leftType.Value.Kind == SsisDataTypeKind.Str && rightType.Value.Kind == SsisDataTypeKind.Str
-                            ? SsisDataType.Str(maxLen, leftType.Value.CodePage ?? rightType.Value.CodePage ?? 1252)
-                            : SsisDataType.Wstr(maxLen);
-                    }
-                    if (leftType.Value.IsNumeric && rightType.Value.IsNumeric)
-                    {
-                        return PromoteNumeric(leftType.Value, rightType.Value, bin.Operator);
-                    }
-                    return leftType.Value.Kind != SsisDataTypeKind.Unknown ? leftType.Value : rightType.Value;
-                }
-
-                case SsisConditionalNode cond:
-                {
-                    var t = InferStaticType(cond.WhenTrue);
-                    if (t is null) return null;
-                    var f = InferStaticType(cond.WhenFalse);
-                    if (f is null) return null;
-                    return ResolveConditionalBranchType(t.Value, f.Value, cond);
-                }
-
-                case SsisAssignmentNode assign:
-                    return InferStaticType(assign.Value);
-
-                case SsisFunctionCallNode call:
-                    return InferFunctionReturnType(call);
-
-                case SsisErrorNode:
-                    return null;
-
-                default:
-                    return SsisDataType.Unknown;
-            }
-        }
-
-        private SsisDataType? InferFunctionReturnType(SsisFunctionCallNode call)
-        {
-            var fn = call.FunctionName.ToUpperInvariant();
-            switch (fn)
-            {
-                case "ISNULL":
-                    return SsisDataType.Bool;
-
-                case "LEN":
-                case "FINDSTRING":
-                case "DATEPART":
-                case "DATEDIFF":
-                case "YEAR":
-                case "MONTH":
-                case "DAY":
-                case "SIGN":
-                case "TOKENCOUNT":
-                    return SsisDataType.I4;
-
-                case "CODEPOINT":
-                    return SsisDataType.UI2;
-
-                case "GETDATE":
-                case "GETUTCDATE":
-                case "DATEADD":
-                    return SsisDataType.DbTimestamp;
-
-                case "UPPER":
-                case "LOWER":
-                case "TRIM":
-                case "LTRIM":
-                case "RTRIM":
-                case "SUBSTRING":
-                case "REPLACE":
-                case "LEFT":
-                case "RIGHT":
-                case "REVERSE":
-                case "REPLICATE":
-                case "HEX":
-                case "TOKEN":
-                    return SsisDataType.Wstr(4000);
-
-                case "SQRT":
-                case "SQUARE":
-                case "POWER":
-                case "EXP":
-                case "LN":
-                case "LOG":
-                    return SsisDataType.R8;
-
-                case "CEILING":
-                case "FLOOR":
-                {
-                    if (call.Arguments.Count == 0) return SsisDataType.R8;
-                    var argType = InferStaticType(call.Arguments[0]);
-                    if (argType is null) return null;
-                    return argType.Value.IsDecimalLike ? argType.Value with { Scale = 0 } : SsisDataType.R8;
-                }
-
-                case "ABS":
-                case "ROUND":
-                    return call.Arguments.Count > 0 ? InferStaticType(call.Arguments[0]) : SsisDataType.R8;
-
-                case "REPLACENULL":
-                    if (call.Arguments.Count == 2)
-                    {
-                        var a = InferStaticType(call.Arguments[0]);
-                        var b = InferStaticType(call.Arguments[1]);
-                        if (a is null || b is null) return null;
-                        return a.Value.Kind != SsisDataTypeKind.Unknown ? a.Value : b.Value;
-                    }
-                    return SsisDataType.Unknown;
-
-                default:
-                    return SsisDataType.Unknown;
-            }
+            // The SSIS evaluator reports operand failures even on the unselected
+            // side. The parser permits assignments only outside the conditional.
+            var whenTrue = Evaluate(node.WhenTrue);
+            if (whenTrue is null) return null;
+            var whenFalse = Evaluate(node.WhenFalse);
+            if (whenFalse is null) return null;
+            var common = ResolveConditionalBranchType(whenTrue.Value.DataType, whenFalse.Value.DataType, node);
+            if (common is null) return null;
+            if (cond.Value.IsNull) return SsisValue.Null(common.Value);
+            var selected = cond.Value.RawValue is true ? whenTrue.Value : whenFalse.Value;
+            return common.Value.IsNumeric && common.Value != selected.DataType
+                ? CastValue(selected, common.Value, node) : selected;
         }
 
         private SsisDataType? ResolveConditionalBranchType(SsisDataType left, SsisDataType right, SsisConditionalNode node)
@@ -703,7 +542,8 @@ public static class SsisExpressionEngine
                     ? SsisDataType.Str(maxLen, left.CodePage ?? right.CodePage ?? 1252)
                     : SsisDataType.Wstr(maxLen);
             }
-            if (left.IsNumeric && right.IsNumeric) return PromoteNumeric(left, right);
+            if (left.IsNumeric && right.IsNumeric && !MixedUi8(left, right))
+                return left == right ? left : PromoteNumeric(left, right);
             if (left.IsBoolean && right.IsBoolean) return SsisDataType.Bool;
             if (left.IsTime && right.IsTime)
             {
@@ -728,43 +568,6 @@ public static class SsisExpressionEngine
 
         private SsisValue? EvaluateBinary(SsisBinaryNode node)
         {
-            // Short-circuit logical operators with authentic SSIS 3-valued logic
-            // (FALSE && NULL == FALSE, NULL && FALSE == FALSE, TRUE || NULL == TRUE, NULL || TRUE == TRUE).
-            if (node.Operator is "&&" or "||")
-            {
-                var left = Evaluate(node.Left);
-                if (left is null) return null;
-                if (!left.Value.DataType.IsBoolean)
-                {
-                    AddError(SsisExpressionDiagnosticCodes.TypeMismatch, $"Logical '{node.Operator}' requires DT_BOOL operands, got {left.Value.DataType.ToSsisString()}.", node.Left);
-                    return null;
-                }
-
-                if (!left.Value.IsNull)
-                {
-                    var leftBool = (bool)left.Value.RawValue!;
-                    if (node.Operator == "&&" && !leftBool) return SsisValue.FromBool(false);
-                    if (node.Operator == "||" && leftBool) return SsisValue.FromBool(true);
-                }
-
-                var right = Evaluate(node.Right);
-                if (right is null) return null;
-                if (!right.Value.DataType.IsBoolean)
-                {
-                    AddError(SsisExpressionDiagnosticCodes.TypeMismatch, $"Logical '{node.Operator}' requires DT_BOOL operands, got {right.Value.DataType.ToSsisString()}.", node.Right);
-                    return null;
-                }
-                if (right.Value.IsNull) return SsisValue.Null(SsisDataType.Bool);
-                var rightBool = (bool)right.Value.RawValue!;
-                if (left.Value.IsNull)
-                {
-                    if (node.Operator == "&&" && !rightBool) return SsisValue.FromBool(false);
-                    if (node.Operator == "||" && rightBool) return SsisValue.FromBool(true);
-                    return SsisValue.Null(SsisDataType.Bool);
-                }
-                return SsisValue.FromBool(rightBool);
-            }
-
             var lv = Evaluate(node.Left);
             if (lv is null) return null;
             var rv = Evaluate(node.Right);
@@ -772,15 +575,34 @@ public static class SsisExpressionEngine
 
             var l = lv.Value;
             var r = rv.Value;
+            if (MixedUi8(l.DataType, r.DataType))
+            {
+                AddError(SsisExpressionDiagnosticCodes.TypeMismatch, "DT_UI8 and signed integers require an explicit conversion.", node);
+                return null;
+            }
 
             return node.Operator switch
             {
+                "&&" or "||" => EvaluateLogical(l, r, node),
                 "+" => EvaluatePlus(l, r, node),
                 "-" or "*" or "/" or "%" => EvaluateArithmetic(l, r, node.Operator, node),
                 "&" or "|" or "^" => EvaluateBitwise(l, r, node.Operator, node),
                 "==" or "!=" or "<" or "<=" or ">" or ">=" => EvaluateComparison(l, r, node.Operator, node),
                 _ => null
             };
+        }
+
+        private SsisValue? EvaluateLogical(SsisValue left, SsisValue right, SsisBinaryNode node)
+        {
+            if (!left.DataType.IsBoolean || !right.DataType.IsBoolean)
+            {
+                AddError(SsisExpressionDiagnosticCodes.TypeMismatch, $"Logical '{node.Operator}' requires DT_BOOL operands.", node);
+                return null;
+            }
+            var l = (bool?)left.RawValue;
+            var r = (bool?)right.RawValue;
+            var result = node.Operator == "&&" ? l & r : l | r;
+            return result.HasValue ? SsisValue.FromBool(result.Value) : SsisValue.Null(SsisDataType.Bool);
         }
 
         private SsisValue? EvaluatePlus(SsisValue l, SsisValue r, SsisBinaryNode node)
@@ -847,8 +669,9 @@ public static class SsisExpressionEngine
             {
                 if (promoted.IsFloatingPoint)
                 {
-                    var dl = ToDouble(l);
-                    var dr = ToDouble(r);
+                    var single = promoted.Kind == SsisDataTypeKind.R4;
+                    var dl = single ? (float)ToDouble(l) : ToDouble(l);
+                    var dr = single ? (float)ToDouble(r) : ToDouble(r);
                     if (op == "/" && dr == 0d)
                     {
                         AddError(SsisExpressionDiagnosticCodes.DivideByZero, "Division by zero.", node);
@@ -862,12 +685,12 @@ public static class SsisExpressionEngine
                         "/" => dl / dr,
                         _ => 0d
                     };
-                    if (!double.IsFinite(res))
+                    if (!double.IsFinite(res) || single && !float.IsFinite((float)res))
                     {
                         AddError(SsisExpressionDiagnosticCodes.ArithmeticOverflow, "Floating-point overflow during arithmetic operation.", node);
                         return null;
                     }
-                    return SsisValue.FromR8(res);
+                    return single ? new SsisValue(promoted, (float)res) : SsisValue.FromR8(res);
                 }
 
                 if (promoted.IsDecimalLike)
@@ -919,7 +742,7 @@ public static class SsisExpressionEngine
                     return new SsisValue(SsisDataType.UI8, res);
                 }
 
-                // Signed integral promotion (I4 or I8)
+                // Compute in I8, then enforce the result width, including narrow column arithmetic.
                 var il = Convert.ToInt64(l.RawValue, CultureInfo.InvariantCulture);
                 var ir = Convert.ToInt64(r.RawValue, CultureInfo.InvariantCulture);
                 if (op is "/" or "%" && ir == 0L)
@@ -936,6 +759,8 @@ public static class SsisExpressionEngine
                     "%" => checked(il % ir),
                     _ => 0L
                 };
+                if (promoted.Kind is not (SsisDataTypeKind.I4 or SsisDataTypeKind.I8))
+                    return CastValue(SsisValue.FromI8(ires), promoted, node);
                 if (promoted.Kind == SsisDataTypeKind.I4)
                 {
                     if (ires < int.MinValue || ires > int.MaxValue)
@@ -1042,19 +867,16 @@ public static class SsisExpressionEngine
             int cmp;
             if (l.DataType.IsString && r.DataType.IsString)
             {
-                var locale = context.TryResolve("System", "LocaleID", false, out var binding)
-                    && binding?.Value.RawValue is int id ? id : 1033;
-                CultureInfo culture;
-                try { culture = CultureInfo.GetCultureInfo(locale); }
-                catch (ArgumentException) { culture = CultureInfo.GetCultureInfo(1033); }
-                cmp = culture.CompareInfo.Compare((string)l.RawValue!, (string)r.RawValue!, CompareOptions.None);
+                cmp = SsisExpressionConversion.Compare((string)l.RawValue!, (string)r.RawValue!, PackageCulture);
             }
             else if (l.DataType.IsNumeric && r.DataType.IsNumeric)
             {
                 var promoted = PromoteNumeric(l.DataType, r.DataType);
                 if (promoted.IsFloatingPoint)
                 {
-                    cmp = ToDouble(l).CompareTo(ToDouble(r));
+                    cmp = promoted.Kind == SsisDataTypeKind.R4
+                        ? ((float)ToDouble(l)).CompareTo((float)ToDouble(r))
+                        : ToDouble(l).CompareTo(ToDouble(r));
                 }
                 else if (promoted.IsDecimalLike)
                 {
@@ -1119,7 +941,18 @@ public static class SsisExpressionEngine
             return SsisValue.FromBool(result);
         }
 
-        private SsisValue? CastValue(SsisValue source, SsisDataType target, SsisExprNode node, bool assignment = false)
+        private CultureInfo PackageCulture
+        {
+            get
+            {
+                var locale = context.TryResolve("System", "LocaleID", false, out var binding)
+                    && binding?.Value.RawValue is int id ? id : 1033;
+                try { return CultureInfo.GetCultureInfo(locale); }
+                catch (ArgumentException) { return CultureInfo.GetCultureInfo(1033); }
+            }
+        }
+
+        internal SsisValue? CastValue(SsisValue source, SsisDataType target, SsisExprNode node, bool assignment = false)
         {
             if (source.IsNull)
             {
@@ -1132,7 +965,7 @@ public static class SsisExpressionEngine
                 {
                     case SsisDataTypeKind.Wstr:
                     {
-                        var str = source.FormatDisplay();
+                        var str = SsisExpressionConversion.ToText(source, PackageCulture);
                         var maxLen = target.Length ?? 4000;
                         if (str.Length > maxLen)
                         {
@@ -1152,7 +985,7 @@ public static class SsisExpressionEngine
 
                     case SsisDataTypeKind.Str:
                     {
-                        var str = source.FormatDisplay();
+                        var str = SsisExpressionConversion.ToText(source, PackageCulture);
                         var maxBytes = target.Length ?? 255;
                         var codePage = target.CodePage ?? 1252;
                         if (!SsisCodePages.TryGetEncoding(codePage, out var encoding))
@@ -1178,7 +1011,7 @@ public static class SsisExpressionEngine
                     }
 
                     case SsisDataTypeKind.NText or SsisDataTypeKind.Text:
-                        return new SsisValue(target, source.FormatDisplay());
+                        return new SsisValue(target, SsisExpressionConversion.ToText(source, PackageCulture));
 
                     case SsisDataTypeKind.Bool:
                     {
@@ -1189,8 +1022,8 @@ public static class SsisExpressionEngine
                         {
                             var t = s.Trim();
                             if (bool.TryParse(t, out var pb)) return SsisValue.FromBool(pb);
-                            if (t is "1" or "-1") return SsisValue.FromBool(true);
-                            if (t == "0") return SsisValue.FromBool(false);
+                            if (double.TryParse(t, NumberStyles.Float, CultureInfo.InvariantCulture, out var number) && double.IsFinite(number))
+                                return SsisValue.FromBool(number != 0);
                         }
                         AddError(SsisExpressionDiagnosticCodes.TypeMismatch, $"Cannot cast value '{source.FormatDisplay()}' to DT_BOOL.", node);
                         return null;
@@ -1217,6 +1050,9 @@ public static class SsisExpressionEngine
                     {
                         var f = source.RawValue switch
                         {
+                            bool b => b ? -1f : 0f,
+                            DateTime dt when source.DataType.Kind == SsisDataTypeKind.Date => (float)dt.ToOADate(),
+                            DateTime or DateTimeOffset => throw new FormatException(),
                             string s => float.Parse(s.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture),
                             SqlDecimal sd => (float)sd.ToDouble(),
                             _ => Convert.ToSingle(source.RawValue, CultureInfo.InvariantCulture)
@@ -1233,6 +1069,9 @@ public static class SsisExpressionEngine
                     {
                         var d = source.RawValue switch
                         {
+                            bool b => b ? -1d : 0d,
+                            DateTime dt when source.DataType.Kind == SsisDataTypeKind.Date => dt.ToOADate(),
+                            DateTime or DateTimeOffset => throw new FormatException(),
                             string s => double.Parse(s.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture),
                             SqlDecimal sd => sd.ToDouble(),
                             _ => Convert.ToDouble(source.RawValue, CultureInfo.InvariantCulture)
@@ -1283,34 +1122,8 @@ public static class SsisExpressionEngine
                     }
 
                     case SsisDataTypeKind.Date or SsisDataTypeKind.DbDate or SsisDataTypeKind.DbTimestamp
-                        or SsisDataTypeKind.DbTimestamp2 or SsisDataTypeKind.FileTime:
-                    {
-                        DateTime dt;
-                        if (source.RawValue is DateTime existing) dt = existing;
-                        else if (source.RawValue is DateTimeOffset dto) dt = dto.DateTime;
-                        else if (source.RawValue is string s) dt = DateTime.Parse(s.Trim(), CultureInfo.InvariantCulture, DateTimeStyles.AllowWhiteSpaces);
-                        else
-                        {
-                            AddError(SsisExpressionDiagnosticCodes.TypeMismatch, $"Cannot cast {source.DataType.ToSsisString()} to {target.ToSsisString()}.", node);
-                            return null;
-                        }
-                        if (target.Kind == SsisDataTypeKind.DbDate) dt = dt.Date;
-                        return new SsisValue(target, dt);
-                    }
-
-                    case SsisDataTypeKind.DbTimestampOffset:
-                    {
-                        DateTimeOffset dto;
-                        if (source.RawValue is DateTimeOffset existing) dto = existing;
-                        else if (source.RawValue is DateTime dt) dto = new DateTimeOffset(dt);
-                        else if (source.RawValue is string s) dto = DateTimeOffset.Parse(s.Trim(), CultureInfo.InvariantCulture, DateTimeStyles.AllowWhiteSpaces);
-                        else
-                        {
-                            AddError(SsisExpressionDiagnosticCodes.TypeMismatch, $"Cannot cast {source.DataType.ToSsisString()} to {target.ToSsisString()}.", node);
-                            return null;
-                        }
-                        return new SsisValue(target, dto);
-                    }
+                        or SsisDataTypeKind.DbTimestamp2 or SsisDataTypeKind.FileTime or SsisDataTypeKind.DbTimestampOffset:
+                        return SsisExpressionConversion.DateCast(source, target);
 
                     case SsisDataTypeKind.DbTime or SsisDataTypeKind.DbTime2:
                     {
@@ -1323,6 +1136,7 @@ public static class SsisExpressionEngine
                             AddError(SsisExpressionDiagnosticCodes.TypeMismatch, $"Cannot cast {source.DataType.ToSsisString()} to {target.ToSsisString()}.", node);
                             return null;
                         }
+                        SsisExpressionConversion.CheckScale(ts.Ticks, target.Scale ?? 0);
                         return new SsisValue(target, ts);
                     }
 
@@ -1336,21 +1150,19 @@ public static class SsisExpressionEngine
 
                     case SsisDataTypeKind.Bytes:
                     {
-                        byte[] bytes;
-                        if (source.RawValue is byte[] b) bytes = b;
-                        else if (source.RawValue is string s) bytes = Encoding.UTF8.GetBytes(s);
-                        else
+                        // Integer casts copy the native 4 or 8 bytes. The length is a
+                        // capacity, not an instruction to pad or drop significant bytes.
+                        byte[] bytes = source.RawValue switch
                         {
-                            AddError(SsisExpressionDiagnosticCodes.TypeMismatch, $"Cannot cast {source.DataType.ToSsisString()} to {target.ToSsisString()}.", node);
-                            return null;
-                        }
-                        var maxLen = target.Length ?? 256;
-                        if (bytes.Length > maxLen)
-                        {
-                            AddWarning(SsisExpressionDiagnosticCodes.CastTruncation,
-                                $"Cast to {target.ToSsisString()} truncated byte array from {bytes.Length} to {maxLen} bytes.", node);
-                            bytes = bytes[..maxLen];
-                        }
+                            byte[] b => b,
+                            string s => Convert.FromHexString(s),
+                            int i => BitConverter.GetBytes(i),
+                            uint i => BitConverter.GetBytes(i),
+                            long i => BitConverter.GetBytes(i),
+                            ulong i => BitConverter.GetBytes(i),
+                            _ => throw new FormatException()
+                        };
+                        if (bytes.Length > (target.Length ?? 256)) throw new OverflowException();
                         return new SsisValue(target, bytes);
                     }
 
@@ -1363,7 +1175,7 @@ public static class SsisExpressionEngine
                 AddError(SsisExpressionDiagnosticCodes.CastOverflow, $"Value '{source.FormatDisplay()}' overflows {target.ToSsisString()}.", node);
                 return null;
             }
-            catch (FormatException)
+            catch (Exception ex) when (ex is FormatException or ArgumentException or InvalidCastException)
             {
                 AddError(SsisExpressionDiagnosticCodes.TypeMismatch, $"Cannot parse '{source.FormatDisplay()}' as {target.ToSsisString()}.", node);
                 return null;
@@ -1385,7 +1197,22 @@ public static class SsisExpressionEngine
             }
             else if (source.RawValue is string s)
             {
-                d = decimal.Parse(s.Trim(), NumberStyles.Number, CultureInfo.InvariantCulture);
+                d = decimal.Parse(s.Trim(), NumberStyles.Number | NumberStyles.AllowExponent, CultureInfo.InvariantCulture);
+            }
+            else if (source.RawValue is DateTime date && source.DataType.Kind == SsisDataTypeKind.Date)
+            {
+                d = (decimal)date.ToOADate();
+            }
+            else if (source.RawValue is byte[] bytes)
+            {
+                d = target.Kind switch
+                {
+                    SsisDataTypeKind.I4 when bytes.Length == 4 => BitConverter.ToInt32(bytes),
+                    SsisDataTypeKind.UI4 when bytes.Length == 4 => BitConverter.ToUInt32(bytes),
+                    SsisDataTypeKind.I8 when bytes.Length == 8 => BitConverter.ToInt64(bytes),
+                    SsisDataTypeKind.UI8 when bytes.Length == 8 => BitConverter.ToUInt64(bytes),
+                    _ => throw new FormatException()
+                };
             }
             else if (source.DataType.Kind == SsisDataTypeKind.Numeric || source.RawValue is SqlDecimal)
             {
@@ -1443,7 +1270,8 @@ public static class SsisExpressionEngine
         private static decimal ToDecimalForCast(SsisValue source) => source.RawValue switch
         {
             bool b => b ? -1m : 0m,
-            string s => decimal.Parse(s.Trim(), NumberStyles.Number, CultureInfo.InvariantCulture),
+            DateTime dt when source.DataType.Kind == SsisDataTypeKind.Date => (decimal)dt.ToOADate(),
+            string s => decimal.Parse(s.Trim(), NumberStyles.Number | NumberStyles.AllowExponent, CultureInfo.InvariantCulture),
             SqlDecimal sd => CurrencyOperand(sd),
             _ => Convert.ToDecimal(source.RawValue, CultureInfo.InvariantCulture)
         };
@@ -1479,6 +1307,8 @@ public static class SsisExpressionEngine
         private static SqlDecimal ToSqlDecimalForCast(SsisValue source) => source.RawValue switch
         {
             bool b => new SqlDecimal(b ? -1 : 0),
+            DateTime dt when source.DataType.Kind == SsisDataTypeKind.Date => new SqlDecimal((decimal)dt.ToOADate()),
+            string s when s.AsSpan().ContainsAny('e', 'E') => new SqlDecimal(decimal.Parse(s.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture)),
             string s => SqlDecimal.Parse(s.Trim()),
             SqlDecimal sd => sd,
             _ => ToSqlDecimal(source)
@@ -1534,7 +1364,11 @@ public static class SsisExpressionEngine
         private static SqlDecimal NumericOperand(SsisValue value)
         {
             var (precision, scale) = NumericSize(value.DataType);
-            return SqlDecimal.ConvertToPrecScale(ToSqlDecimal(value), precision, scale);
+            // VT_DECIMAL variables carry their actual scale in the value. Four
+            // is a design default, and padding to it changes product and quotient scales.
+            var number = ToSqlDecimal(value);
+            return SqlDecimal.ConvertToPrecScale(number, precision,
+                value.DataType.Kind == SsisDataTypeKind.Decimal ? number.Scale : scale);
         }
 
         private static bool AreComparable(SsisDataType l, SsisDataType r)
@@ -1544,7 +1378,6 @@ public static class SsisExpressionEngine
             if (l.IsBoolean && r.IsBoolean) return true;
             if (l.IsTime && r.IsTime) return true;
             if (l.IsDateTime && r.IsDateTime) return true;
-            if (l.Kind == SsisDataTypeKind.Guid && r.Kind == SsisDataTypeKind.Guid) return true;
             return false;
         }
 
@@ -1564,9 +1397,14 @@ public static class SsisExpressionEngine
             _ => DateTime.MinValue
         };
 
+        private static bool MixedUi8(SsisDataType left, SsisDataType right) =>
+            left.Kind == SsisDataTypeKind.UI8 && right.IsSignedIntegral || right.Kind == SsisDataTypeKind.UI8 && left.IsSignedIntegral;
+
         public static SsisDataType PromoteNumeric(SsisDataType l, SsisDataType r, string? op = null)
         {
-            if (l.IsFloatingPoint || r.IsFloatingPoint) return SsisDataType.R8;
+            if (l.Kind == SsisDataTypeKind.R8 || r.Kind == SsisDataTypeKind.R8) return SsisDataType.R8;
+            if (l.Kind == SsisDataTypeKind.R4 || r.Kind == SsisDataTypeKind.R4) return SsisDataType.R4;
+            if (l.Kind == r.Kind && l.IsIntegral) return l;
             if (l.IsDecimalLike || r.IsDecimalLike)
             {
                 if (l.Kind == SsisDataTypeKind.Cy && r.Kind == SsisDataTypeKind.Cy) return SsisDataType.Cy;
@@ -1585,8 +1423,6 @@ public static class SsisExpressionEngine
             }
             if (l.Kind == SsisDataTypeKind.UI8 || r.Kind == SsisDataTypeKind.UI8)
             {
-                // Mixing signed + UI8 promotes to numeric in SSIS
-                if (l.IsSignedIntegral || r.IsSignedIntegral) return SsisDataType.Numeric(20, 0);
                 return SsisDataType.UI8;
             }
             if (l.Kind == SsisDataTypeKind.I8 || r.Kind == SsisDataTypeKind.I8
