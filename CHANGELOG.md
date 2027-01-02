@@ -214,6 +214,8 @@
 - **Find covering a match on the first line of a query:** The text now moves down when the current match is behind the Find box, and moves back when Find closes.
 - **Hover cards covering the query bar:** A card for one of the first lines of a query now opens below the line.
 - Read-Only messages now name statements in SQL words, such as **CREATE TABLE** and **DISABLE TRIGGER**.
+- Read-Only now names the SQL operation when it blocks changes such as **ALTER TABLE DROP COLUMN**. A query on one server no longer refers to Cross-Engine.
+- The query status bar now shows **End Time** in the same 24-hour format as the results header.
 - **Plan, Client Statistics and Read-Only showing "on" in different ways:** The three buttons on the query bar now look the same when they are on.
 - **Query bar buttons moving when a server connects:** The server and database boxes were as wide as the longest connected name. They now fit what the query itself uses.
 - **Execute off without saying which server is disconnected:** With several targets, its tooltip now names the disconnected ones.

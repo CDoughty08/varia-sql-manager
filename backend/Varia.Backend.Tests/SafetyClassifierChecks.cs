@@ -28,6 +28,25 @@ internal static class SafetyClassifierChecks
         foreach (var (sql, label) in new[]
         {
             ("CREATE TABLE dbo.t (id int)", "CREATE TABLE"),
+            ("ALTER TABLE t ADD c int", "ALTER TABLE ADD"),
+            ("ALTER TABLE t DROP COLUMN c", "ALTER TABLE DROP COLUMN"),
+            ("ALTER TABLE t DROP CONSTRAINT c", "ALTER TABLE DROP CONSTRAINT"),
+            ("ALTER TABLE t NOCHECK CONSTRAINT ALL", "ALTER TABLE NOCHECK CONSTRAINT"),
+            ("ALTER TABLE t WITH NOCHECK CHECK CONSTRAINT c", "ALTER TABLE CHECK CONSTRAINT"),
+            ("ALTER TABLE t DISABLE TRIGGER ALL", "ALTER TABLE DISABLE TRIGGER"),
+            ("ALTER TABLE t ENABLE TRIGGER tr", "ALTER TABLE ENABLE TRIGGER"),
+            ("ALTER TABLE t SWITCH TO u", "ALTER TABLE SWITCH TO"),
+            ("ALTER LOGIN [disable] ENABLE", "ALTER LOGIN ENABLE"),
+            ("ALTER LOGIN l DISABLE", "ALTER LOGIN DISABLE"),
+            ("CREATE COLUMNSTORE INDEX i ON t (c)", "CREATE COLUMNSTORE INDEX"),
+            ("CREATE CLUSTERED COLUMNSTORE INDEX i ON t", "CREATE CLUSTERED COLUMNSTORE INDEX"),
+            ("WAITFOR DELAY '00:00:05'", "WAITFOR DELAY"),
+            ("WAITFOR TIME '17:00:00'", "WAITFOR TIME"),
+            ("WRITETEXT dbo.t.c @ptr 'text'", "WRITETEXT"),
+            ("READTEXT dbo.t.c @ptr 0 10", "READTEXT"),
+            ("UPDATETEXT dbo.t.c @ptr 0 1 'new'", "UPDATETEXT"),
+            ("SET CONTEXT_INFO 0x01", "SET CONTEXT_INFO"),
+            ("SET IDENTITY_INSERT t ON", "SET IDENTITY_INSERT"),
             ("UPDATE STATISTICS dbo.t", "UPDATE STATISTICS"),
             ("BEGIN TRANSACTION", "BEGIN TRANSACTION"),
             ("SET FIPS_FLAGGER 'ENTRY'", "SET FIPS_FLAGGER"),
@@ -44,6 +63,17 @@ internal static class SafetyClassifierChecks
             check(!result.HasSyntaxErrors && !result.ReadOnlySafe && result.Statements is [{ ReadOnlyAllowed: false } blocked]
                 && blocked.Kind == label && blocked.ReadOnlyReason == $"{label} is not allowed in Read-Only mode.",
                 $"Read-Only names {label} as SQL words without quoting user input");
+        }
+
+        foreach (var sql in new[] { "SELECT NEXT VALUE FOR dbo.seq", "SELECT * FROM OPENROWSET('SQLNCLI', 'Server=x;', 'SELECT 1')" })
+        {
+            var local = await StatementSafetyClassifier.ClassifyAsync(
+                new ClassifySafetyArgs(sql, Dialect: Providers.SqlServer), CancellationToken.None);
+            var cross = await new MultiQuery.ReadOnlySqlValidator().ValidateTSqlAsync(sql, 1, CancellationToken.None);
+            check(local.Statements is [{ ReadOnlyAllowed: false, ReadOnlyReason: { } reason }]
+                && reason.EndsWith("in Read-Only mode.", StringComparison.Ordinal)
+                && cross is [var violation] && violation.Message.EndsWith("in cross-engine read-only mode.", StringComparison.Ordinal),
+                $"Read-Only names the correct query mode for {sql}");
         }
 
         // Pure read-only + safe session SETs.

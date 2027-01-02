@@ -2,6 +2,10 @@
 
 ## Output travels with the query
 
+With **Display Execution Time** set to **End**, the query status bar uses the same 24-hour clock as the results header.
+While the query runs, it shows elapsed time. When **Read-Only** blocks a statement, the query bar names the SQL
+operation, such as **ALTER TABLE DROP COLUMN**, so you can locate it in the script.
+
 Open two queries in separate [editor groups](editor-groups.md) and execute both. Each shows its own rows,
 messages and plans. You can keep one grid visible while you read the other query's messages. Moving a query
 to another group or window takes its output with it.
