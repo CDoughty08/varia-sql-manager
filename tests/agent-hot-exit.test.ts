@@ -1,4 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { StaleCompare } from '../src/renderer/src/agent/JobDocument'
 import { initialAgentJobDraft, uncategorizedCategory, type AgentJobDocumentModel, type AgentJobRecord } from '../src/shared/actions/agent-job'
 import type { AgentProxyDocumentModel, CredentialDocumentModel } from '../src/shared/actions/agent-proxy'
 import { notifyEmail, type AgentAlertDocumentModel, type AgentAlertRecord } from '../src/shared/actions/agent-alert'
@@ -297,6 +300,10 @@ describe('hot exit for SQL Server Agent documents', () => {
     const job = f.jobDocuments.get(document.id)!
     expect(job.stale?.rows.map(row => [row.field, row.conflict])).toEqual([['description', true]])
     expect(job.error).toMatchObject({ code: 'STALE', message: keptAgentText.jobChanged })
+    const comparison = renderToStaticMarkup(createElement(StaleCompare, { state: job, service: f.jobDocuments }))
+    expect(comparison).toContain(keptAgentText.jobChanged)
+    expect(comparison).not.toContain('Not saved')
+    expect(comparison).not.toContain('The save checked')
     expect(job.model?.job?.version).toBe(7)
     f.jobDocuments.reloadKeep(document.id)
     expect(f.jobDocuments.get(document.id)).toMatchObject({ draft: { description: 'Mine' }, model: { job: { version: 8 } } })
