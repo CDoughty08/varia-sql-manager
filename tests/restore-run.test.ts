@@ -17,7 +17,7 @@ import RestoreDatabase from '../src/renderer/src/restore/RestoreDatabase'
 import { restoreServiceMessages } from '../src/renderer/src/restore/RestoreService'
 import { closesConnections, draftProblems, restoreNeeds, sameDatabase } from '../src/renderer/src/restore/model'
 import { confirmLines, confirmTabNames, outcomeOf, overallPercent, plannedSteps, restoredText, runSteps, sectionSummaries, setWhere, stopQuestion } from '../src/renderer/src/restore/run'
-import { connectionInfo, workbenchFixture } from './fixtures/workbench'
+import { connectionInfo, queryOutput, workbenchFixture } from './fixtures/workbench'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 const cleanups: (() => void)[] = []
@@ -503,6 +503,44 @@ describe('Restore Database\'s questions on the page', () => {
 })
 
 describe('Restore Database\'s run and Stop', () => {
+  it.each(['success', 'failure', 'stop', 'rejected IPC', 'without closing'] as const)('rechecks the destination only after a submitted restore that closes connections (%s)', async outcome => {
+    const { restore, id, api, documents, queries, sessionStates, pending, sent } = await opened()
+    const affected = documents.create('Sales.sql', 'BEGIN TRAN', 'Sales', conn)
+    const other = documents.create('Other.sql', 'BEGIN TRAN', 'Other', conn)
+    for (const [i, tab] of [affected, other].entries()) {
+      api.execute.mockResolvedValueOnce({ ok: true, value: { ...queryOutput, database: tab.database, spid: 60 + i, tranState: 'open', tranCount: 1 } })
+      await queries.execute(tab.id)
+      sessionStates.set(tab.id, 1)
+    }
+    const message = vi.spyOn(queries, 'addSessionMessage')
+    documents.activate(id)
+    const closeConnections = outcome !== 'without closing'
+    restore.updateDraft(id, { replace: true, closeConnections, destination: 'sales' })
+    await restore.run(id)
+    expect(sent()).toEqual([])
+    expect(api.querySessionState.mock.calls.some(([, options]) => options?.inspectXactState)).toBe(false)
+    api.querySessionState.mockClear()
+    if (outcome === 'rejected IPC') api.executeObjectAction.mockRejectedValueOnce(new Error('No reply'))
+    sessionStates.delete(affected.id)
+    const done = restore.confirmRun(id)
+    expect(sent()[0]?.restore.closeConnections).toBe(closeConnections)
+    if (outcome === 'stop') {
+      restore.stop(id)
+      restore.answerStop(id, true)
+      pending.resolve(reply({ error: { code: 'CANCELLED', message: 'Stopped.', retryable: false } }))
+    } else pending.resolve(reply(outcome === 'failure' ? { error: { code: 'SQL_ERROR', message: 'Restore failed.', retryable: false } } : {}))
+    await done
+    await settled()
+    expect(api.querySessionState.mock.calls).toEqual(closeConnections ? [[affected.id, { inspectXactState: true }]] : [])
+    if (closeConnections) {
+      expect(queries.getSnapshot()[affected.id]?.transaction).toBeUndefined()
+      expect(queries.getSnapshot()[affected.id]?.session).toBeUndefined()
+      expect(documents.get(affected.id)?.sessionNotice).toBe('lost')
+      expect(message).toHaveBeenCalledWith(affected.id, expect.stringContaining('session was closed'))
+    } else expect(queries.getSnapshot()[affected.id]?.transaction?.tranCount).toBe(1)
+    expect(queries.getSnapshot()[other.id]?.session?.spid).toBe(61)
+  })
+
   it('runs a new database at once as a long run, follows its progress, refuses a close, and on Stop shows the cleanup and reconciles the folder', async () => {
     const { restore, id, state, sent, pending, progress, keys, longRuns, api, documents, reconcile } = await opened()
     restore.updateDraft(id, { destination: 'Sales_copy' })

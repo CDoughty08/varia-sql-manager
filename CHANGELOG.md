@@ -23,6 +23,9 @@
 - SQL Server IntelliSense now suggests the right kind of procedure, view, function or trigger for `DROP`, `ALTER` and `CREATE OR ALTER`, and lists grantable objects after `ON` in permission statements.
 - SQL Server IntelliSense lists unused `EXEC` parameters first, offers columns through synonyms with indexed targets, and suggests user-defined types after a schema name.
 - When a database action closes a SQL Server session, the query tab clears its session number and transaction indicator and explains the closure in Messages.
+- Restore Database now checks for closed query sessions after **Close existing connections**, even if the restore fails or stops.
+- A quiet **TXN (?)** indicator lets you check a SQL Server transaction when your login cannot read its status automatically.
+- BigQuery’s **TXN (?)** menu now offers **End Session** if BigQuery refuses to commit or roll back because the transaction already ended.
 - Recent Deadlocks now shows events for names containing `&` or `<`. If a report still cannot be read, you can inspect its XML.
 - Log File Viewer keeps reading SQL Server and Agent logs when a filter finds no matches. An empty archive no longer hides entries from other logs.
 - Results sort SQL Server `_BIN2` text by code point. Filters and comparisons distinguish values that differ by a soft hyphen or a zero-width space.

@@ -862,6 +862,10 @@ RESTORE's STATS percent (`action.progress`), an overall percent (the sets done a
 alike) and the time. Answering moves focus to the Run panel's title (Restore, Stop) or back to the verb (Cancel,
 Keep restoring).
 
+When the restore requests **Close existing connections**, Varia checks idle query sessions in the destination
+afterwards, even on failure or Stop. A query whose session closed clears its session number and transaction mark
+and reports the closure in Messages.
+
 For a new destination, a login can restore with `CREATE DATABASE` in master, `CREATE ANY DATABASE` on the server,
 or membership in dbcreator or sysadmin.
 

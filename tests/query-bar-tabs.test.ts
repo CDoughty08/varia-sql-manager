@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { useServiceSelector, WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import QueryBar from '../src/renderer/src/QueryBar'
+import ConnectedOpenTransactionChip from '../src/renderer/src/OpenTransactionPopover'
 import StandardToolbar from '../src/renderer/src/ShellToolbar'
 import { keepFocusOnChrome } from '../src/renderer/src/core/keep-focus'
 import { windows } from '../src/renderer/src/core/windows'
@@ -21,6 +22,7 @@ import { SnapshotStore } from '../src/renderer/src/core/store'
 import { connectionTargetOptions } from '../src/shared/connection-targets'
 import { CostPromptService } from '../src/renderer/src/services/bigquery-cost-prompt'
 import { stylesheetRules } from './fixtures/css-rules'
+import { deferred } from './fixtures/documents'
 import { connectionInfo, connectionOptions, queryOutput, readyBackend, workbenchFixture } from './fixtures/workbench'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -430,6 +432,81 @@ describe('unified Plan menu & morphing Execute/Cancel', () => {
     expect(cancel().dataset.waiting).toBeUndefined()
     expect(cancel().querySelector('.query-run-face .query-elapsed')).not.toBeNull()
     answer.abort()
+  })
+
+  it.each([1, 0, 'unchecked'] as const)('shows a quiet SQL Server mark and checks the session only on request (%s)', async count => {
+    const { connections, documents, queries, commands, api, sessionStates, mount } = fixture()
+    connections.add(connectionInfo('a'), connectionOptions)
+    const q = documents.create('q.sql', 'BEGIN TRAN', 'master', 'a')
+    api.execute.mockResolvedValueOnce({ ok: true, value: { ...queryOutput, spid: 64, tranCount: 0, tranState: 'unknown', xactState: 'unknown' } })
+    await queries.execute(q.id)
+    sessionStates.set(q.id, count)
+    const checked = deferred<void>(), editor = document.body.appendChild(document.createElement('textarea'))
+    if (count === 0) {
+      vi.spyOn(documents, 'editorOf').mockImplementation(id => id === q.id ? { getContainerDomNode: () => editor, focus: () => editor.focus() } as never : undefined)
+      api.querySessionState.mockImplementationOnce(async () => {
+        await checked.promise
+        return { ok: true, value: { transactionCount: 0, checked: true } }
+      })
+    }
+    const { host } = await mount(createElement(Fragment, null,
+      createElement(ConnectedOpenTransactionChip, { tabId: q.id, placement: 'below' }),
+      createElement(ConnectedOpenTransactionChip, { tabId: q.id, placement: 'above', variant: 'status' })))
+    const marks = () => [...host.querySelectorAll<HTMLButtonElement>('.query-txn-chip')]
+    expect(marks().map(button => [button.textContent, button.dataset.tone])).toEqual([['TXN (?)', 'info'], ['TXN (?)', 'info']])
+    expect(api.querySessionState).not.toHaveBeenCalled()
+    expect(commands.isEnabled('query.commitTransaction')).toBe(false)
+    await act(async () => {
+      const button = marks()[count === 1 ? 0 : 1]
+      button.focus()
+      button.click()
+    })
+    expect(api.querySessionState).toHaveBeenCalledExactlyOnceWith(q.id, { inspectXactState: true })
+    if (count === 0) {
+      expect(document.querySelector('.query-txn-popover')?.contains(document.activeElement)).toBe(true)
+      await act(async () => { checked.resolve() })
+      expect(document.activeElement).toBe(editor)
+      expect(marks()).toHaveLength(0)
+      expect(document.querySelector('.query-txn-popover')).toBeNull()
+      return
+    }
+    const buttons = [...document.querySelectorAll<HTMLButtonElement>('.query-txn-actions button')]
+    expect(buttons.some(button => button.textContent === 'Commit')).toBe(count === 1)
+    expect(buttons.some(button => button.textContent === 'Roll Back')).toBe(count === 1)
+    expect(marks().every(button => button.textContent?.includes(count === 1 ? 'TXN (1)' : 'TXN (?)'))).toBe(true)
+    const execute = vi.spyOn(commands, 'execute')
+    await act(async () => { buttons.find(button => button.textContent === 'Transaction Probe Settings…')!.click() })
+    expect(execute).toHaveBeenCalledWith('preferences.options', { setting: 'queryExecution.sqlServer.openTransactionFallbackProbe' }, 'toolbar')
+  })
+
+  it('offers to end the BigQuery session after a refused rollback, honoring Cancel and the confirmed Fresh each run switch', async () => {
+    const { connections, documents, queries, api, sessionStates, mount } = fixture()
+    connections.add({ ...connectionInfo('bq'), providerId: 'bigquery' }, connectionOptions)
+    const q = documents.create('q.sql', 'BEGIN TRANSACTION', 'sales', 'bq')
+    documents.update(q.id, { bigQueryMode: 'session' })
+    api.execute.mockResolvedValueOnce({ ok: true, value: { ...queryOutput, status: 'failed', tranCount: 0, tranState: 'unknown',
+      xactState: 'unknown', bigQuerySession: { tempTables: [], tempTableCount: 0, transaction: 'unknown' } } })
+    await queries.execute(q.id)
+    sessionStates.set(q.id, 'unchecked')
+    const refusal = 'Transaction control statement ROLLBACK requires an active transaction.'
+    Object.assign(api, { transactionAction: vi.fn(async () => ({ ok: false, code: 'SQL_ERROR', error: refusal })) })
+    const { host } = await mount(createElement(ConnectedOpenTransactionChip, { tabId: q.id, placement: 'above', variant: 'status' }))
+    const open = () => act(async () => { host.querySelector<HTMLButtonElement>('.query-txn-chip')!.click() })
+    const click = (label: string) => act(async () => { [...document.querySelectorAll<HTMLButtonElement>('.query-txn-actions button')].find(button => button.textContent === label)!.click() })
+    await open()
+    await click('Roll Back')
+    expect(document.querySelector('.query-txn-error')?.textContent).toContain(refusal)
+    expect(document.querySelector('.query-txn-note')?.textContent).toContain('Fresh each run')
+    await click('End Session…')
+    expect(api.confirmSessions).toHaveBeenCalledWith(expect.objectContaining({ action: 'freshMode' }))
+    expect(api.closeQuerySession).not.toHaveBeenCalled()
+    expect(documents.get(q.id)?.bigQueryMode).toBe('session')
+    api.confirmSessions.mockResolvedValueOnce({ ok: true, value: 'rollback' })
+    await open()
+    await click('End Session…')
+    expect(api.closeQuerySession).toHaveBeenCalledExactlyOnceWith(q.id, { transaction: 'rollback' })
+    expect(documents.get(q.id)?.bigQueryMode).toBe('fresh')
+    expect(host.querySelector('.query-txn-chip')).toBeNull()
   })
 
   it('shows a time that only goes up, from when the query is sent, however long its safety check and dry run take', async () => {

@@ -366,6 +366,9 @@ refused, or whose request never left the machine, holds nothing; nor does one cu
   `QueryResult` carries `{ tranCount, tranState, xactState, tranOpenedAt }` from `BigQueryTabSession.Transaction`, and `query.session.state` answers from this, with no request to BigQuery: open is
   `{ transactionCount: 1, checked: true }` (plus `xactState` when `inspectXactState: true`), unknown or a stopped job not yet DONE is `checked: false`, and a running query
   answers `SESSION_BUSY`. `query.transactionAction` runs `BigQuerySql.Commit` (`COMMIT TRANSACTION`) or `BigQuerySql.Rollback` (`ROLLBACK TRANSACTION`) serialized through `BigQueryTabSession.Queue` (guarded against `Active`, `HoldsJob`, and `Tail`, and rejecting nested `commitAll` with `INVALID_PARAMS`).
+  If BigQuery reports that no transaction is active, choose **End Session** in **TXN (?)** to switch this tab
+  to **Fresh each run**. Ending the session discards its temporary tables and variables. To open a new session
+  on your next run, switch back to **In a session**.
 - **Closing.** A locked Read-Only tab with an open or unchecked transaction offers Roll Back or Cancel.
   Cancel and unlock the tab if you intend to commit. For unlocked tabs, Close, Change Connection, Disconnect and quitting ask Commit or Roll Back for an open or unchecked
   transaction as they do for SQL Server, with BigQuery's own "not checked" note; a tab holding a job is asked about the

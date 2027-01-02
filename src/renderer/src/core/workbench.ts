@@ -945,7 +945,8 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   // Before Restore Database, whose runs track their STATS progress in it.
   const actionProgress = new ActionProgressService(api)
   const restore = new RestoreService({
-    api, documents, files, connections, longRuns, progress: actionProgress, explorer, transactions: queries, targetIdOf, focusEditor: () => focusLater(() => documents.focusActive()),
+    api, documents, files, connections, longRuns, progress: actionProgress, explorer, transactions: queries,
+    recheckSessions: (connectionId, database) => databaseHooks.recheckSessions(connectionId, database), targetIdOf, focusEditor: () => focusLater(() => documents.focusActive()),
     focus: id => focusLater(() => findInWindows(`[data-restore="${CSS.escape(id)}"] .document-nav-item[tabindex="0"]`)?.focus())
   })
   // A database Delete or Detach removed: its Properties documents turn orphan and a toast counts the query windows left on it

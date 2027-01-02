@@ -110,6 +110,7 @@ export interface RestoreServiceOptions extends CustomDocumentTargetOptions {
   }
   /** This window's queries in the destination that closing connections would roll back (critic A7). */
   readonly transactions?: { transactionTabs(connectionId: string, database: string): Promise<string[]> }
+  readonly recheckSessions?: (connectionId: string, database: string) => void
   readonly focusEditor?: () => void
   readonly focus?: (id: string) => void
   readonly timers?: Timers
@@ -496,6 +497,11 @@ export class RestoreService extends SnapshotStore<RestoreSnapshot> implements Di
     try { result = await this.call(() => this.options.api.executeObjectAction(request)) } finally {
       longRun?.dispose()
       this.options.progress?.forget(requestId)
+      // SINGLE_USER may already have ended query sessions even if RESTORE failed or was stopped.
+      if (request.action === 'restore' && request.restore.closeConnections) {
+        const database = destinationOf(state.facts, request.target.name)?.name ?? request.target.name
+        this.options.recheckSessions?.(request.connectionId, database)
+      }
     }
     const current = this.get(id)
     if (this.disposed || !current?.run || current.run.requestId !== requestId) return
