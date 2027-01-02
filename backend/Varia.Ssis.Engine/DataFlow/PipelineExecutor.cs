@@ -116,6 +116,11 @@ public sealed class PipelineExecutor
             if (!outputOwners.TryGetValue(path.StartId.Trim(), out var src)) continue;
             if (!inputOwners.TryGetValue(path.EndId.Trim(), out var dst)) continue;
 
+            // Tier B exposes one input row at a time. Reject extra paths before any producer can fill an unread channel.
+            if (inDegree[dst.Node.Index] > 0 && dst.Node.Operator is ScriptTransformOperator or ScriptDestinationOperator)
+                throw new SsisEngineException(SsisEngineErrorCodes.DataFlowFailed,
+                    $"Script Component '{dst.Node.Component.Name}' supports only one connected input on Local .NET.");
+
             resolvedPaths.Add((path, src.Node, src.Output, dst.Node, dst.Input));
             outgoingEdges[src.Node.Index].Add(dst.Node.Index);
             incomingEdges[dst.Node.Index].Add(src.Node.Index);
