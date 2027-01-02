@@ -633,9 +633,11 @@ describe('SSISDB Environment Matrix schemas & Main IPC handlers (PR 7D)', () => 
       onPinEnvPreview: vi.fn()
     }))
 
-    // Queue all 3 cells (DEV, QA, PROD-blocked)
+    // Write-only cells have no default to bulk-select. Queue all three manually.
     const selectSyncable = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Select Syncable'))!
     act(() => { selectSyncable.click() })
+    expect(host.textContent).not.toContain('Clear (')
+    for (const cell of host.querySelectorAll<HTMLInputElement>('input[aria-label^="Sync ApiSecret on"]')) act(() => { cell.click() })
     expect(host.textContent).toContain('Clear (3)')
 
     // Adding a new column loads ONLY the newly added group and preserves queuedMap!
@@ -1003,7 +1005,7 @@ describe('SSISDB Environment Matrix schemas & Main IPC handlers (PR 7D)', () => 
     }
   }
 
-  function queueRegion(cachedMatrix = regionMatrix(false)) {
+  function queueRegion(cachedMatrix = regionMatrix(false), queueFirst = true) {
     const connection = { id: connUuid, server: 'SQL-DEV', database: 'SSISDB', serverVersion: '17.0', generation: 1, options: { server: 'SQL-DEV', database: 'SSISDB', authentication: 'windows' as const, trustServerCertificate: true } }
     const store = new EnvMatrixSessionStore()
     matrixCleanups.push(() => store.dispose())
@@ -1024,9 +1026,135 @@ describe('SSISDB Environment Matrix schemas & Main IPC handlers (PR 7D)', () => 
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value)
       input.dispatchEvent(new Event('input', { bubbles: true }))
     })
-    act(() => { check().click() })
+    if (queueFirst) act(() => { check().click() })
     return { store, session, button, press, check, type, apply, script, reload, host }
   }
+
+  function packageMatrix(defaults: readonly (string | null)[]): SsisEnvMatrixLoadView {
+    const matrix = regionMatrix(true)
+    const region = matrix.rows[0]!
+    const parameterName = 'CM.Output.ConnectionString'
+    return {
+      ...matrix,
+      rows: defaults.map((deployedDesignDefaultValue, index) => {
+        const objectName = `Load${index}.dtsx`
+        return {
+          ...region, objectType: 30, objectName, parameterName, rowId: `30:${objectName}:${parameterName}`,
+          hasLocalDefinition: false, localDisplayValue: null, deployedDesignDefaultValue,
+          cells: [{ ...region.cells[0]!, status: 'UnreferencedLocalParam' }]
+        }
+      })
+    }
+  }
+
+  it('bulk selects deployed package defaults and sends one shared Create with two named Binds to both Script and Apply', async () => {
+    const value = 'Data Source=Reports;Initial Catalog=Warehouse'
+    const { press, host, script, apply, session } = queueRegion(packageMatrix([value, value, null, '']), false)
+    expect(host.textContent).toContain('Deployed default · ' + value)
+    await press('Select Syncable')
+    expect(Object.values(session.queuedMap).map(item => item.draftValue)).toEqual([value, value])
+    await press('Generate Sync T-SQL')
+    await press('Apply Sync')
+    const dialog = document.querySelector('.ssis-env-apply-modal')!
+    const steps = [...dialog.querySelectorAll('.ssis-env-op-item')].map(step => step.textContent)
+    expect(steps).toHaveLength(3)
+    expect(steps[0]).toContain(value)
+    expect(steps[1]).toContain('Load0.dtsx')
+    expect(steps[2]).toContain('Load1.dtsx')
+    expect(dialog.textContent).toContain('Load2.dtsx')
+    expect(dialog.textContent).toContain('Load3.dtsx')
+    await press('Apply Ready')
+    const operations = ssisEnvGenerateSyncScriptSchema.parse(script.mock.calls[0][0]).operations
+    expect(operations).toMatchObject([
+      { kind: 'createVariable', variableName: 'CM.Output.ConnectionString', value },
+      { kind: 'bindParameterToEnvVar', objectName: 'Load0.dtsx' },
+      { kind: 'bindParameterToEnvVar', objectName: 'Load1.dtsx' }
+    ])
+    expect(ssisEnvApplySyncSchema.parse(apply.mock.calls[0][0]).operations).toEqual(operations)
+  })
+
+  it('blocks conflicting defaults for a shared variable until the user resolves them', async () => {
+    const { press, script, apply, type, session } = queueRegion(packageMatrix(['A', 'B']), false)
+    await press('Select Syncable')
+    await press('Generate Sync T-SQL')
+    expect(script).not.toHaveBeenCalled()
+    expect(session.error).toContain('Load0.dtsx')
+    expect(session.error).toContain('Load1.dtsx')
+    await press('Apply Sync')
+    await press('Apply Ready')
+    expect(apply).not.toHaveBeenCalled()
+    await press('Cancel')
+    type('B')
+    await press('Generate Sync T-SQL')
+    expect(script.mock.calls[0][0].operations).toMatchObject([{ value: 'B' }, { objectName: 'Load0.dtsx' }, { objectName: 'Load1.dtsx' }])
+  })
+
+  it.each([[false, false], [true, false], [false, true]] as const)('does not bulk-bind a parameter when another selected environment lacks its variable (reverse %s, literal %s)', async (reverse, literal) => {
+    const otherId = '22222222-2222-4222-8222-222222222222'
+    const dev = regionMatrix(true, 'North')
+    const qa = { ...regionMatrix(!literal).rows[0]!.cells[0]!, status: literal ? 'OverrideActive' as const : 'MissingRequired' as const,
+      displayValue: literal ? 'West' : null, columnId: 'Finance/QA', environmentName: 'QA' }
+    const both = { ...dev, columns: sampleMatrix.columns.slice(0, 2),
+      rows: [{ ...dev.rows[0]!, localDisplayValue: null, cells: [...dev.rows[0]!.cells, qa] }] }
+    const connections = [connUuid, otherId].map((id, i) => ({
+      id, server: 'SQL' + i, database: 'SSISDB', serverVersion: '17.0', generation: 1,
+      options: { server: 'SQL' + i, database: 'SSISDB', authentication: 'windows' as const, trustServerCertificate: true }
+    }))
+    const specs = connections.flatMap(c => (c.id === connUuid ? ['Dev', 'QA'] : ['Dev']).map(env => ({
+      key: makeServerColumnKey(c.id, 'Finance', env, 'Finance', 'SalesEtl'), connectionId: c.id, serverLabel: c.server,
+      folderName: 'Finance', projectFolderName: 'Finance', projectName: 'SalesEtl', environmentName: env
+    })))
+    const script = vi.fn().mockResolvedValue({ script: '-- bind', catalogDatabase: 'SSISDB', operationCount: 1, sensitivePlaceholderCount: 0, refusals: [] })
+    const apply = vi.fn().mockResolvedValue({ ok: false, appliedCount: 0, steps: [] })
+    const { host } = mountMatrix(createElement(EnvMatrixTab, {
+      projectId: 'proj-1', projectName: 'SalesEtl', trusted: true, connections,
+      initialColumns: reverse ? specs.reverse() : specs,
+      initialResultsByGroup: {
+        [makeLoadGroupKey(connUuid, 'Finance', 'SalesEtl')]: both,
+        [makeLoadGroupKey(otherId, 'Finance', 'SalesEtl')]: dev
+      },
+      onLoadMatrix: vi.fn(), onGenerateSyncScript: script, onApplySync: apply, onOpenSqlScript: vi.fn(),
+      onTrustWorkspace: vi.fn(), onPinEnvPreview: vi.fn()
+    }))
+    const press = (name: string) => act(async () => { [...document.querySelectorAll('button')].find(b => b.textContent?.startsWith(name))!.click() })
+    await press('Select Syncable')
+    expect(host.querySelector<HTMLInputElement>('input[aria-label="Sync Region on SQL0 Dev"]')!.checked).toBe(false)
+    expect(host.querySelector<HTMLInputElement>('input[aria-label="Sync Region on SQL0 QA"]')!.checked).toBe(false)
+    expect(host.querySelector<HTMLInputElement>('input[aria-label="Sync Region on SQL1 Dev"]')!.checked).toBe(true)
+    await press('Generate Sync T-SQL')
+    expect(script).toHaveBeenCalledTimes(1)
+    await press('Apply Sync')
+    await press('Apply Ready')
+    expect(apply).toHaveBeenCalledTimes(1)
+    expect(apply.mock.calls[0][0]).toMatchObject({ connectionId: otherId, operations: [{ kind: 'bindParameterToEnvVar' }] })
+  })
+
+  it('distinguishes a deliberately cleared String from an untouched missing default, including pending edits', async () => {
+    const matrix = regionMatrix(true)
+    const { press, script, type, apply } = queueRegion({ ...matrix, rows: [{ ...matrix.rows[0]!, localDisplayValue: null }] })
+    await press('Generate Sync T-SQL')
+    expect(script).not.toHaveBeenCalled()
+    await press('Apply Sync')
+    await press('Apply Ready')
+    expect(apply).not.toHaveBeenCalled()
+    await press('Cancel')
+    type('West')
+    type('')
+    await press('Generate Sync T-SQL')
+    expect(script.mock.calls[0][0].operations[0]).toMatchObject({ kind: 'createVariable', value: '' })
+    await press('Apply Sync')
+    expect(document.querySelector('.ssis-env-apply-modal')!.textContent).toContain('(empty string)')
+    await press('Apply Ready')
+    expect(apply.mock.calls[0][0].operations[0]).toMatchObject({ kind: 'createVariable', value: '' })
+  })
+
+  it('names partial script refusals even when other operations succeeded', async () => {
+    const { press, script, session } = queueRegion()
+    script.mockResolvedValueOnce({ script: '-- partial', catalogDatabase: 'SSISDB', operationCount: 1, sensitivePlaceholderCount: 0,
+      warnings: [], refusals: [{ operationIndex: 1, code: 'CREATE_REQUIRED', message: 'Load.dtsx.Timeout requires a Create.' }] })
+    await press('Generate Sync T-SQL')
+    expect(session.notice).toContain('Load.dtsx.Timeout')
+  })
 
   it('does not infer the protection of a missing parameter from another server', () => {
     const a = { key: 'a', connectionId: connUuid, serverLabel: 'A', folderName: 'Finance', projectName: 'SalesEtl', environmentName: 'Dev' }

@@ -61,6 +61,6 @@
       "backendOnly": ["x2345678-1234-1234-1234-1234567890ab"]
     },
     "String": { "accept": ["", "anything"], "refuse": [], "backendOnly": [] },
-    "Object": { "accept": ["", "anything"], "refuse": [], "backendOnly": [] }
+    "Object": { "accept": [""], "refuse": ["anything", " ", "<Object />"], "backendOnly": [] }
   }
 }

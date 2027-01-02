@@ -99,6 +99,7 @@ export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequ
   const passwordPrompt = useServiceSelector(store, s => s.passwordPrompt)
   const workspaces = useServiceSelector(ssisStudio, activeWorkspacesFromSnapshot)
   const connectionsByProject = useServiceSelector(ssisStudio, s => s.connectionsByProject)
+  const activePackageId = useServiceSelector(ssisStudio, s => s.activePackageId)
   const vaultAvailable = useServiceSelector(ssisStudio, s => s.vault.available)
 
   const targetKey = target ? propertyTargetKey(target) : ''
@@ -358,7 +359,7 @@ export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequ
 
     const activePkgId = (target && 'packageId' in target && target.packageId)
       ? target.packageId
-      : ssisStudio.getSnapshot().activePackageId ?? undefined
+      : activePackageId ?? undefined
     if (activePkgId) {
       const pkgSource = store.liveSource(liveSourceKeyForPackage(activePkgId))
       if (pkgSource) {
@@ -380,6 +381,7 @@ export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequ
     const connProjId = activeProject?.id ?? activePkgId
     if (connProjId) {
       for (const conn of connectionsByProject[connProjId] ?? []) {
+        if (conn.packageId && conn.packageId !== activePkgId) continue
         push({
           key: `conn:${conn.projectId}:${conn.id}`,
           target: {
@@ -398,7 +400,7 @@ export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequ
     }
 
     return opts
-  }, [workspaces, target, ssisStudio, store, connectionsByProject, sourcesRev])
+  }, [workspaces, target, ssisStudio, activePackageId, store, connectionsByProject, sourcesRev])
 
   // Property mutation handlers
   const handleChange = useCallback((descriptorId: string, nextValue: string | undefined) => {

@@ -5,7 +5,7 @@
 // reads decoded pages (src/shared/ipc/wire/pages.ts) and works on UTF-8 bytes, as the C# writer does. Plain erasable
 // TypeScript, so Node runs it unbuilt.
 import type { ColumnView, PageView, WireKind } from '../ipc/wire/pages.ts'
-import { sortKindOf, type SortKind } from './sort-kind.ts'
+import { baseTypeName, sortKindOf, type SortKind } from './sort-kind.ts'
 
 export const MAX_SAFE = Number.MAX_SAFE_INTEGER
 export const NO_COLUMN_NAME = '(No column name)'
@@ -150,9 +150,16 @@ function kind(column: TextColumn): CellKind {
   const sort = sortKindOf(column)
   return sort === 'boolean' ? 'bit' : numberKinds.has(sort) ? 'number' : 'text'
 }
-function isTemporal(column: TextColumn): boolean {
+type SqlStyle = 'ordinary' | 'temporal' | 'legacyDate' | 'NUMERIC' | 'BIGNUMERIC'
+function sqlStyle(column: TextColumn): SqlStyle {
   const sort = sortKindOf(column)
-  return sort === 'date' || sort === 'time' || sort === 'datetime' || sort === 'timestamp'
+  if (sort === 'datetime' && ['datetime', 'smalldatetime'].includes(baseTypeName(column.dataType))) return 'legacyDate'
+  if (sort === 'decimal') {
+    const base = baseTypeName(column.dataType)
+    if (base === 'numeric') return 'NUMERIC'
+    if (base === 'bignumeric') return 'BIGNUMERIC'
+  }
+  return sort === 'date' || sort === 'time' || sort === 'datetime' || sort === 'timestamp' ? 'temporal' : 'ordinary'
 }
 
 /** `name`, or with _2, _3 and so on when it is already used. */
@@ -320,12 +327,17 @@ function hex(out: ChunkedBytes, data: Uint8Array): void {
 
 const sqlNumber = /^-?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/
 
-function writeSqlServerString(out: ChunkedBytes, text: Uint8Array, national: boolean, clipboard: boolean | undefined): void {
-  out.write(literal(national ? "N'" : "'"))
+function writeSqlServerString(out: ChunkedBytes, text: Uint8Array, style: SqlStyle, clipboard: boolean | undefined): void {
+  out.write(literal(style === 'temporal' || style === 'legacyDate' ? "'" : "N'"))
   let start = 0
   for (let i = 0; i < text.length; i++) {
     const value = text[i]
-    if (value === 39) {
+    if (i === 10 && value === 32 && style === 'legacyDate') {
+      // The ISO separator keeps datetime and smalldatetime independent of SET DATEFORMAT.
+      out.write(text.subarray(start, i))
+      out.write(literal('T'))
+      start = i + 1
+    } else if (value === 39) {
       out.write(text.subarray(start, i))
       out.write(literal("''"))
       start = i + 1
@@ -419,6 +431,15 @@ function bigQueryInsertType(column: TextColumn): InsertType | undefined {
       if (!['DATE', 'DATETIME', 'TIMESTAMP'].includes(bound) || next() !== '>') return
       return { sql: 'RANGE<' + bound + '>' }
     }
+    if (words[at] === '(' && /^(STRING|BYTES|NUMERIC|BIGNUMERIC)$/.test(sql)) {
+      at++
+      if (!/^\d+$/.test(next())) return
+      if ((sql === 'NUMERIC' || sql === 'BIGNUMERIC') && words[at] === ',') {
+        at++
+        if (!/^\d+$/.test(next())) return
+      }
+      if (next() !== ')') return
+    }
     if ((sql === 'JSON' && depth === 0) || /^(STRING|BYTES|BOOL|INT64|FLOAT64|NUMERIC|BIGNUMERIC|DATE|TIME|DATETIME|TIMESTAMP|GEOGRAPHY|INTERVAL)$/.test(sql)) return { sql }
     return
   }
@@ -482,7 +503,7 @@ function writeBigQueryInsert(out: ChunkedBytes, type: InsertType, data: Uint8Arr
   member(type, parsed)
 }
 
-function writeSqlValue(out: ChunkedBytes, value: Uint8Array, cellKind: CellKind, temporal: boolean, dialect: SqlDialect, clipboard: boolean | undefined): void {
+function writeSqlValue(out: ChunkedBytes, value: Uint8Array, cellKind: CellKind, style: SqlStyle, dialect: SqlDialect, clipboard: boolean | undefined): void {
   if (cellKind === 'binary') {
     if (dialect === 'bigquery') {
       out.write(literal("FROM_HEX('"))
@@ -509,11 +530,23 @@ function writeSqlValue(out: ChunkedBytes, value: Uint8Array, cellKind: CellKind,
       if (lower === 'nan') { out.write(literal(dialect === 'bigquery' ? "CAST('NaN' AS FLOAT64)" : 'CAST(NULL AS float)')); return }
       if (lower === 'infinity' || lower === '+infinity' || lower === 'inf' || lower === '+inf') { out.write(literal(dialect === 'bigquery' ? "CAST('Infinity' AS FLOAT64)" : 'CAST(NULL AS float)')); return }
       if (lower === '-infinity' || lower === '-inf') { out.write(literal(dialect === 'bigquery' ? "CAST('-Infinity' AS FLOAT64)" : 'CAST(NULL AS float)')); return }
-      if (sqlNumber.test(ascii)) { out.write(trimmed); return }
+      if (sqlNumber.test(ascii)) {
+        if (dialect === 'bigquery' && (style === 'NUMERIC' || style === 'BIGNUMERIC') && /^-?\d{19,}$/.test(ascii)) {
+          const integer = BigInt(ascii)
+          if (BigInt.asIntN(64, integer) !== integer) {
+            out.write(literal(style === 'NUMERIC' ? "NUMERIC '" : "BIGNUMERIC '"))
+            out.write(trimmed)
+            out.write(literal("'"))
+            return
+          }
+        }
+        out.write(trimmed)
+        return
+      }
     }
   }
   if (dialect === 'bigquery') writeBigQueryString(out, value, clipboard)
-  else writeSqlServerString(out, value, !temporal, clipboard)
+  else writeSqlServerString(out, value, style, clipboard)
 }
 
 function sanitizeClipboardString(text: string, clipboard: boolean | undefined): string {
@@ -633,7 +666,7 @@ export class TextWriter {
   truncatedCells = 0
   nullsOmitted = 0
   private readonly kinds: CellKind[]
-  private readonly temporals: boolean[]
+  private readonly sqlStyles: SqlStyle[]
   private readonly keys: Uint8Array[] | undefined
   private fieldKeys: Uint8Array[] = []
   private field = 0
@@ -655,7 +688,7 @@ export class TextWriter {
     this.out = out
     this.kinds = columns.map(kind)
     if (options.format === 'sqlInsert' && options.dialect === 'bigquery') this.insertTypes = columns.map(bigQueryInsertType)
-    this.temporals = columns.map(isTemporal)
+    this.sqlStyles = columns.map(sqlStyle)
     this.keys = options.format === 'json' ? jsonKeys(columns) : undefined
     this.eol = bytes(options.crlf ? '\r\n' : '\n')
     this.separator = bytes(options.format === 'csv' ? ',' : '\t')
@@ -802,7 +835,7 @@ export class TextWriter {
     const name = bytes(this.columns[column].name === '' ? NO_COLUMN_NAME : this.columns[column].name)
     if (this.options.format === 'sqlInsert') {
       this.beginInsertRow()
-      writeSqlValue(this.out, name, 'text', false, this.dialect, this.options.clipboard)
+      writeSqlValue(this.out, name, 'text', 'ordinary', this.dialect, this.options.clipboard)
       return
     }
     if (this.options.format === 'markdown') {
@@ -892,7 +925,7 @@ export class TextWriter {
     const value = chunk.data.subarray(chunk.offsets[row], chunk.offsets[row + 1])
     if (this.seenInValues) {
       const temp = new ChunkedBytes(1024)
-      writeSqlValue(temp, value, this.kinds[column], this.temporals[column], this.dialect, this.options.clipboard)
+      writeSqlValue(temp, value, this.kinds[column], this.sqlStyles[column], this.dialect, this.options.clipboard)
       const encoded = temp.bytes()
       const key = fieldDecoder.decode(encoded)
       if (this.seenInValues.has(key)) return
@@ -901,7 +934,7 @@ export class TextWriter {
       this.out.write(encoded)
     } else {
       this.out.write(literal(this.sqlInCount === 0 ? 'IN (' : ', '))
-      writeSqlValue(this.out, value, this.kinds[column], this.temporals[column], this.dialect, this.options.clipboard)
+      writeSqlValue(this.out, value, this.kinds[column], this.sqlStyles[column], this.dialect, this.options.clipboard)
     }
     this.sqlInCount++
   }
@@ -917,7 +950,7 @@ export class TextWriter {
     if (this.options.format === 'sqlInsert') {
       const type = this.insertTypes?.[column]
       if (type) return writeBigQueryInsert(this.out, type, value, this.columns[column].name || 'Column' + (column + 1), bit(chunk.truncated, row), this.options.clipboard)
-      writeSqlValue(this.out, value, this.kinds[column], this.temporals[column], this.dialect, this.options.clipboard)
+      writeSqlValue(this.out, value, this.kinds[column], this.sqlStyles[column], this.dialect, this.options.clipboard)
       return
     }
     if (this.options.format === 'markdown') {

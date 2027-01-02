@@ -2457,7 +2457,8 @@ internal sealed record SsisStudioSaveConnectionArgs(
     bool? ClearPassword = null,
     string? SecretSlotOwnerId = null,
     string? BaseSha256 = null,
-    string? ConfirmedPasswordRemoval = null);
+    string? ConfirmedPasswordRemoval = null,
+    string? HttpServerUserName = null);
 internal sealed record SsisStudioDeleteConnectionArgs(
     string SolutionSessionId,
     string RootPath,
@@ -2514,7 +2515,8 @@ internal sealed record SsisStudioConnectionDetailDto(
     string SecretSlotOwnerId,
     List<SsisStudioPropertyExpressionDto> PropertyExpressions,
     string? RelativePath = null,
-    string? FileSha256 = null);
+    string? FileSha256 = null,
+    string? HttpServerUserName = null);
 internal sealed record SsisStudioListConnectionsResult(List<SsisStudioConnectionDetailDto> Connections);
 internal sealed record SsisStudioSaveConnectionResult(SsisStudioConnectionDetailDto Connection);
 internal sealed record SsisStudioDeleteConnectionResult(bool Deleted);
@@ -3676,7 +3678,8 @@ internal sealed record SsisStudioEnvMatrixRowDto(
     string? LocalDisplayValue,
     string? ReferencedVariableName,
     string? RemoteValueType,
-    List<SsisStudioEnvMatrixCellDto> Cells);
+    List<SsisStudioEnvMatrixCellDto> Cells,
+    string? DeployedDesignDefaultValue = null);
 internal sealed record SsisStudioEnvMatrixSummaryDto(
     int TotalParameterRows,
     int TotalOrphanRows,

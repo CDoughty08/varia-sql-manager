@@ -26,6 +26,17 @@ internal sealed partial class ResultTextWriter
             {
                 if (depth > 32) return null;
                 var name = Next().ToUpperInvariant();
+                if (name is "STRING" or "BYTES" or "NUMERIC" or "BIGNUMERIC" && at < words.Length && words[at] == "(")
+                {
+                    at++;
+                    if (!Regex.IsMatch(Next(), @"^[0-9]+$")) return null;
+                    if (name is "NUMERIC" or "BIGNUMERIC" && at < words.Length && words[at] == ",")
+                    {
+                        at++;
+                        if (!Regex.IsMatch(Next(), @"^[0-9]+$")) return null;
+                    }
+                    if (Next() != ")") return null;
+                }
                 switch (name)
                 {
                     case "ARRAY":
